@@ -558,6 +558,15 @@ impl Default for Book {
 }
 
 #[cfg(test)]
+impl Book {
+    /// Break the count of emptied orders, so [`Self::check_structure`]
+    /// fails. For tests of the code that relies on that check.
+    pub(crate) fn corrupt_for_test(&mut self) {
+        self.zero_sized += 1;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -609,6 +618,48 @@ mod tests {
         b.add(4, Side::Ask, Px(101), Sz(0), None).unwrap();
         assert_eq!((b.zero_size_orders(), b.best_ask()), (1, None));
         b.check_structure().unwrap();
+    }
+
+    /// The structure check is the last defense against a bug in the book
+    /// itself, so each invariant it names must trip it.
+    #[test]
+    fn check_structure_catches_each_broken_invariant() {
+        let healthy = || {
+            let mut b = Book::default();
+            b.add(1, Side::Bid, Px(100), Sz(5), None).unwrap();
+            b.add(2, Side::Bid, Px(100), Sz(3), None).unwrap();
+            b.add(3, Side::Ask, Px(101), Sz(2), None).unwrap();
+            b.check_structure().unwrap();
+            b
+        };
+        let broken = |b: &Book| b.check_structure().unwrap_err();
+
+        let mut b = healthy(); // an order's size changes behind its level's back
+        let slot = b.index[&1] as usize;
+        b.nodes[slot].sz = Sz(4);
+        assert!(broken(&b).contains("level says total 8"), "{}", broken(&b));
+
+        let mut b = healthy(); // a level counts an order it does not hold
+        b.bids.get_mut(Px(100)).unwrap().count += 1;
+        assert!(broken(&b).contains("count 3"), "{}", broken(&b));
+
+        let mut b = healthy(); // a back link is cut
+        let slot = b.index[&2] as usize;
+        b.nodes[slot].prev = NIL;
+        assert!(broken(&b).contains("at oid 2"), "{}", broken(&b));
+
+        let mut b = healthy(); // the index points at another order's slot
+        let slot = b.index[&1];
+        b.index.insert(2, slot);
+        assert!(broken(&b).contains("at oid 2"), "{}", broken(&b));
+
+        let mut b = healthy(); // the index holds an oid that no level holds
+        b.index.insert(9, 0);
+        assert!(broken(&b).contains("index has 4 oids"), "{}", broken(&b));
+
+        let mut b = healthy(); // the count of emptied orders drifts
+        b.corrupt_for_test();
+        assert!(broken(&b).contains("the book counts 1"), "{}", broken(&b));
     }
 
     #[test]
