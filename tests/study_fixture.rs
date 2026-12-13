@@ -67,10 +67,11 @@ fn the_fixture_numbers_are_pinned() {
 }
 
 /// The fixture's 180 s are three minutes. They add up to the arms they
-/// split. The joint arm's share of the traded size is 25.5%, 8.0% and 1.7%
-/// in the three.
+/// split, and they are far too few for an interval that means anything:
+/// the joint arm's share of the traded size is 25.5%, 8.0% and 1.7% in the
+/// three, and the interval is wider than a share can be.
 #[test]
-fn the_minutes_add_up_to_the_arms() {
+fn the_minutes_add_up_and_feed_the_jackknife() {
     let r = run();
     assert_eq!(r.minutes.len(), 3);
     let all = r.spans(3);
@@ -92,4 +93,28 @@ fn the_minutes_add_up_to_the_arms() {
         shares.iter().zip(want).all(|(&s, w)| close(s, w, 1e-6)),
         "{shares:?}"
     );
+
+    let j = r.jackknife(1);
+    assert_eq!(j.spans, 3);
+    let share = j.share.unwrap();
+    assert!(
+        close(share.value, 20.397_33 / 255.535_22, 1e-9),
+        "{share:?}"
+    );
+    // Without the first minute the share is 2.8%, without the last 19.0%.
+    let (lowest, highest) = share.leave_one_out;
+    assert!(close(lowest, 0.027_776, 1e-6) && close(highest, 0.189_598, 1e-6));
+    // Standard error 0.0954, times 4.302653 for two degrees of freedom.
+    assert!(
+        close(share.lo, -0.330_603, 1e-6) && close(share.hi, 0.490_247, 1e-6),
+        "{share:?}"
+    );
+    // At 1 s the joint arm made -0.04 bps and the fills that happened
+    // -0.56 bps: a gap of +0.52 bps, with an interval that spans zero.
+    let m = j.markouts[1].unwrap();
+    assert!(close(m.gap.value, 0.5160, 5e-5), "{m:?}");
+    assert!(m.gap.lo < 0.0 && 0.0 < m.gap.hi, "{m:?}");
+    assert!(j.markouts.iter().all(Option::is_some));
+    let whole = r.jackknife(3);
+    assert!(whole.spans == 1 && whole.share.is_none(), "one span");
 }
