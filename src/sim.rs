@@ -3,10 +3,14 @@
 //!
 //! The historical book is never changed by hypothetical orders (no market
 //! impact). A hypothetical order is tracked by a [`Queue`]: the historical
-//! orders resting ahead of it at its price. It fills when historical fills
-//! consume that queue and then reach orders behind it, or when historical
-//! fills print through its price. Cancels of orders ahead move it up but
-//! never fill it.
+//! orders resting ahead of it at its price. It fills in three cases: when
+//! historical fills consume that queue and then reach orders behind it,
+//! when historical fills print through its price, and when an order that
+//! could take liquidity comes to rest on the other side at a price that
+//! crosses it, because that order would have traded with it first. A
+//! post-only order that rests at such a price fills nothing: Hyperliquid
+//! would have rejected it. Cancels of orders ahead move the hypothetical
+//! order up but never fill it.
 //!
 //! Latency is counted in blocks, the replay's time unit (DESIGN.md D3): an
 //! action submitted after block `t` with latency `k` takes effect in block
@@ -130,9 +134,25 @@ impl Queue {
     /// block. When they clear the queue ahead, the owed size fills this
     /// order. What is still owed when the block ends is an anomaly
     /// ([`Self::end_block`]).
+    ///
+    /// An order on the other side that could take liquidity (any order that
+    /// is not post-only) and comes to rest at a price that crosses this
+    /// order would have traded with it before resting, so the size it rests
+    /// with fills this order. History never shows that for a real resting
+    /// order, only for a hypothetical one.
     pub fn on_event(&mut self, book: &Book, e: &Event) -> u64 {
-        if e.side != self.side || self.remaining == 0 {
+        if self.remaining == 0 {
             return 0;
+        }
+        if e.side != self.side {
+            let crosses = match self.side {
+                Side::Bid => e.px <= self.px,
+                Side::Ask => e.px >= self.px,
+            };
+            return match e.kind {
+                EventKind::Add { sz, .. } if crosses && e.class == Class::Taker => self.take(sz.0),
+                _ => 0,
+            };
         }
         // (size traded against the resting order, size it leaves the level with)
         let (traded, left) = match e.kind {
@@ -786,6 +806,14 @@ mod tests {
             };
             self.push(ts, oid, side, px, k, Class::Taker);
         }
+        /// An order that is not post-only comes to rest.
+        fn rests(&mut self, ts: u64, oid: u64, side: Side, px: i64, sz: u64) {
+            let k = EventKind::Add {
+                sz: Sz(sz),
+                insert_before: None,
+            };
+            self.push(ts, oid, side, px, k, Class::Taker);
+        }
         /// A removal. A fill's removal and a cancel by the matching engine
         /// are side effects of the takers; any other cancel is its owner's.
         fn gone(&mut self, ts: u64, oid: u64, side: Side, px: i64, reason: RemoveReason) {
@@ -850,6 +878,52 @@ mod tests {
             }]
         );
         assert_eq!(s.anomalies(), 0);
+    }
+
+    /// An order that could take and comes to rest at a price that crosses
+    /// ours would have traded with us first: the size it rests with fills
+    /// us, at our price. A post-only order would have been rejected, so it
+    /// fills nothing. `px` and `sz` are the bid that rests against our ask
+    /// of 3 at 100. Returns what we filled and at which prices.
+    fn bid_rests_against_our_ask(post_only: bool, px: i64, sz: u64) -> (Sz, Vec<Px>) {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 2); // block 0: A rests at 100
+        e.add(20, 2, BID, 90, 1); // block 1: we join behind A
+        e.gone(30, 1, ASK, 100, RemoveReason::Cancel); // block 2: A cancels
+        if post_only {
+            e.add(40, 3, BID, px, sz); // block 3: the bid rests
+        } else {
+            e.rests(40, 3, BID, px, sz);
+        }
+        e.add(50, 4, BID, 90, 1); // block 4
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(ASK, Px(100), Sz(3), Tif::Alo);
+        while s.step().is_some() {}
+        assert_eq!(s.anomalies(), 0);
+        (s.order(id).filled, s.fills().iter().map(|f| f.px).collect())
+    }
+
+    #[test]
+    fn a_taker_that_rests_through_our_price_fills_us() {
+        let at_ours = vec![Px(100)];
+        assert_eq!(
+            bid_rests_against_our_ask(false, 100, 2),
+            (Sz(2), at_ours.clone())
+        );
+        assert_eq!(
+            bid_rests_against_our_ask(false, 101, 2),
+            (Sz(2), at_ours.clone())
+        );
+        assert_eq!(bid_rests_against_our_ask(false, 101, 5), (Sz(3), at_ours));
+        // A bid below our ask does not reach us.
+        assert_eq!(bid_rests_against_our_ask(false, 99, 5), (Sz(0), vec![]));
+    }
+
+    #[test]
+    fn a_post_only_order_that_rests_through_our_price_does_not_fill_us() {
+        assert_eq!(bid_rests_against_our_ask(true, 100, 5), (Sz(0), vec![]));
+        assert_eq!(bid_rests_against_our_ask(true, 101, 5), (Sz(0), vec![]));
     }
 
     /// The order ahead of ours (A) is skipped by the matching engine, which

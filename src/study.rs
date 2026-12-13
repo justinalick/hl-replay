@@ -179,6 +179,9 @@ impl State {
     fn allocate_jointly(&mut self, e: &Event, block: u64, claims: &mut [(usize, u64)]) {
         let mut pool = match e.kind {
             EventKind::Fill { before, after } => before.0 - after.0,
+            // A taker that came to rest through the twins' prices: the size
+            // it rests with is all it has left to trade.
+            EventKind::Add { sz, .. } => sz.0,
             // Owed size released by a match-time cancel: not shared.
             _ => u64::MAX,
         };
@@ -453,6 +456,48 @@ mod tests {
 
     fn close(got: f64, want: f64) -> bool {
         (got - want).abs() < 1e-9
+    }
+
+    /// A buy that is not post-only arrives after two asks at 100.0 were
+    /// canceled in its block, finds nothing at or below its limit of 100.2
+    /// and rests there with 0.6 coins. Had the cancels run after it, it
+    /// would have bought from the canceled asks before resting.
+    #[test]
+    fn a_taker_that_rests_where_the_canceled_orders_were_fills_them() {
+        let scale = Scale::perp(5);
+        let cancel = |seq, oid| {
+            let k = EventKind::Remove {
+                reason: RemoveReason::Cancel,
+            };
+            ev(seq, 10, oid, Side::Ask, 1000, k, Class::Cancel)
+        };
+        let rests = EventKind::Add {
+            sz: Sz(60_000),
+            insert_before: None,
+        };
+        let events = [
+            add(0, 0, 1, Side::Ask, 1000, 50_000),  // ask 100.0, 0.5 coins
+            add(1, 0, 2, Side::Ask, 1000, 50_000),  // behind it, 0.5 coins
+            add(2, 0, 3, Side::Ask, 1005, 100_000), // ask 100.5
+            add(3, 0, 4, Side::Bid, 990, 100_000),  // bid 99.0
+            cancel(4, 1),
+            cancel(5, 2),
+            ev(6, 10, 5, Side::Bid, 1002, rests, Class::Taker),
+        ];
+        let r = cancels_before_takers(Book::default(), &events, scale, &[0]).unwrap();
+        assert_eq!((r.cancels, r.cancels_with_takers, r.anomalies), (2, 2, 0));
+        assert_eq!(r.baseline.fills, 0, "nothing traded in the data");
+        // One cancel moved at a time: each ask alone sells its 0.5 coins.
+        assert_eq!((r.after_all.orders, r.after_all.fills), (2, 2));
+        assert!(close(r.after_all.size, 1.0));
+        // Both moved at once: the buy has 0.6 coins to trade, so the ask
+        // first in the queue sells 0.5 and the one behind it 0.1.
+        let joint = &r.after_all_joint;
+        assert_eq!((joint.orders, joint.fills), (2, 2));
+        assert!(close(joint.size, 0.6) && close(joint.notional, 60.0));
+        // They sell at their own price, 100.0. The block ends with the bid
+        // at 100.2 and the ask at 100.5, a mid of 100.35: 0.6 * -0.35.
+        assert!(close(joint.markouts[0].pnl, -0.21));
     }
 
     #[test]
