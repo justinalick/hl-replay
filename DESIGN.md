@@ -258,6 +258,36 @@ Orders that rest through the whole horizon untouched are invisible to all three 
 
 **What the checks cannot see.** An order that rests untouched through the whole window (section 5). The size of a seeded order before its first event. The last partial fill of an order that is still resting when the data ends. The size of a reduce-only order until a cancel or a fill pins it. A trade missing from the diffs and the trade file alike is caught by its aggressor's statuses, unless the aggressor is a TWAP slice or a reduce-only order. The time of a trade taken by a TWAP slice that leaves the resting order on the book has no second record: the trade file alone dates it. The run reports both counts. On the fixture, 3,193 of the 3,253 fills have their time confirmed by a second record (3,078 by the aggressor's status and 115 by the resting order's `filled` status), which leaves 60 on the trade file alone, and 2,504 have their size confirmed by the aggressor's statuses [FIX]. On the two full hours the trade file alone dates 1,843 of 101,114 fills and 1,947 of 40,820.
 
+**Fault injection.** `examples/inject_errors.rs` measures what gets past the checks. Each trial corrupts one record of the fixture and runs the join, the reconciliation and the queue-model check on the result; a trial is missed when all three pass. The errors come in three groups: in the diff stream alone, in the diff stream and the trade file together (the two then agree, so only the statuses and the book invariants can notice), and in the trade file alone. With 400 trials per kind of error, or every site where there are fewer, drawn from a fixed seed [FIX]:
+
+| Error, one per trial | Sites | Missed by 0.1.1 | Missed now |
+|---|---|---|---|
+| Diffs: drop the add of a post-only order | 82,740 | 0 of 200 | 0 of 400 |
+| Diffs: drop the add of an order that is not post-only | 2,353 | 185 of 200 | 0 of 400 |
+| Diffs: halve the add of a post-only order | 82,740 | 0 of 200 | 0 of 400 |
+| Diffs: halve the add of an order that is not post-only | 2,353 | 196 of 200 | 14 of 400 |
+| Diffs: halve the add of such an order that never trades | 1,336 | 200 of 200 | 0 of 400 |
+| Diffs: move the add of a post-only order by one price unit | 82,740 | 0 of 200 | 0 of 400 |
+| Diffs: drop the remove of a cancel | 83,079 | 6 of 200 | 0 of 400 |
+| Diffs: drop the remove of a filled order | 1,933 | 0 of 200 | 0 of 400 |
+| Diffs: drop a fill that is not its order's last | 1,008 | 2 of 200 | 0 of 400 |
+| Diffs: drop the fill that empties an order | 1,933 | 178 of 200 | 0 of 400 |
+| Diffs: drop an order's last partial fill | 312 | 200 of 200 | 0 of 312 |
+| Diffs: make a fill one unit smaller | 3,247 | 23 of 200 | 0 of 400 |
+| Diffs: make a fill one unit bigger | 1,320 | 51 of 200 | 0 of 400 |
+| Diffs: swap two adds of one queue and block | 47,426 | 200 of 200 | 0 of 400 |
+| Diffs: swap two fills of one queue and block | 1,144 | 200 of 200 | 0 of 400 |
+| Diffs and trades: drop a fill that is not its order's last | 1,008 | | 0 of 400 |
+| Diffs and trades: drop the fill that empties an order | 1,933 | | 0 of 400 |
+| Diffs and trades: drop an order's last partial fill | 312 | | 2 of 312 |
+| Diffs and trades: make a fill one unit smaller | 3,247 | | 0 of 400 |
+| Diffs and trades: make a fill one unit bigger | 1,320 | | 0 of 400 |
+| Diffs and trades: swap two fills of one queue and block | 1,144 | | 0 of 400 |
+| Trades: drop a trade | 3,253 | | 0 of 400 |
+| Trades: date the first trade of a block one block early | 51 | | 27 of 51 |
+
+The 0.1.1 column is the audit's run of the same errors against that version (issue 8), which had no trade input, so the last two groups do not apply to it. The three kinds that still get through are the limits named above, and the example prints what each missed error sat on. The 14 halved adds are all reduce-only orders with no other event in the window, so no cancel or fill pins their size. The 2 dropped fills were each the first event of an order placed before the data, whose size before that event nothing shows, and were taken by a reduce-only order, which may take less than its size. The 27 misdated trades were all taken by TWAP slices and left the order resting.
+
 **History.** Versions 0.1.0 and 0.1.1 checked less than this section then said: add sizes were exact only for post-only orders, a cancel was not compared with its status size, time priority inside a level was not checked, and no test fed any check a failing input (audit finding 3).
 
 ## 7. Hyperliquid matching semantics to model
