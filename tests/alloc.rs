@@ -15,23 +15,23 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 fn replay_hot_path_does_not_allocate() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let joined = common::load().reconciled();
+    let seeded = joined.seeded_book().unwrap();
 
-    let mut r = Replay::new(
-        joined.seeded_book().unwrap(),
-        &joined.events,
-        ReplayConfig::default(),
-    );
-    let mut d = Digest::default();
-    let before = dhat::HeapStats::get().total_blocks;
-    let blocks = r.run(|book, b| d.write_block(book, &joined.events, b, 5));
-    let after = dhat::HeapStats::get().total_blocks;
-    let blocks = blocks.unwrap();
-    assert!(blocks > 0);
-    assert_eq!(
-        after - before,
-        0,
-        "{} allocations during {} events",
-        after - before,
-        joined.events.len()
-    );
+    // On the seeded book, and on a copy of it, which is what the benches
+    // time.
+    for (name, book) in [("copy", seeded.clone()), ("seeded book", seeded)] {
+        let mut r = Replay::new(book, &joined.events, ReplayConfig::default());
+        let mut d = Digest::default();
+        let before = dhat::HeapStats::get().total_blocks;
+        let blocks = r.run(|book, b| d.write_block(book, &joined.events, b, 5));
+        let after = dhat::HeapStats::get().total_blocks;
+        assert!(blocks.unwrap() > 0);
+        assert_eq!(
+            after - before,
+            0,
+            "{name}: {} allocations during {} events",
+            after - before,
+            joined.events.len()
+        );
+    }
 }

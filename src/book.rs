@@ -113,7 +113,7 @@ impl fmt::Display for BookError {
 impl std::error::Error for BookError {}
 
 /// One coin's L4 book.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Book {
     nodes: Vec<Node>,
     free: Vec<u32>,
@@ -122,6 +122,26 @@ pub struct Book {
     asks: SortedLevels<Level>,
     /// Resting orders whose size is zero (filled, not yet removed).
     zero_sized: usize,
+}
+
+/// A copy keeps the room the original has reserved ([`Book::with_capacity`]),
+/// so a replay on a copy of a seeded book does not reallocate either. A
+/// derived `Clone` would copy the contents and drop the spare room.
+impl Clone for Book {
+    fn clone(&self) -> Self {
+        let mut nodes = Vec::with_capacity(self.nodes.capacity());
+        nodes.extend_from_slice(&self.nodes);
+        let mut free = Vec::with_capacity(self.free.capacity());
+        free.extend_from_slice(&self.free);
+        Self {
+            nodes,
+            free,
+            index: self.index.clone(),
+            bids: self.bids.clone(),
+            asks: self.asks.clone(),
+            zero_sized: self.zero_sized,
+        }
+    }
 }
 
 /// One order in a snapshot: `(oid, size)`.
@@ -413,6 +433,21 @@ impl Book {
         self.zero_sized
     }
 
+    /// Orders the book can hold before its storage grows.
+    #[cfg(test)]
+    pub(crate) fn order_capacity(&self) -> usize {
+        self.nodes
+            .capacity()
+            .min(self.free.capacity())
+            .min(self.index.capacity())
+    }
+
+    /// Price levels each side can hold before its storage grows.
+    #[cfg(test)]
+    pub(crate) fn level_capacity(&self) -> usize {
+        self.bids.capacity().min(self.asks.capacity())
+    }
+
     /// Number of resting orders.
     pub fn len(&self) -> usize {
         self.index.len()
@@ -569,6 +604,22 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Up to 0.1.1 `Clone` was derived, and a copy had room for the orders
+    /// it held and nothing more: the benchmarks, which replay on a copy of
+    /// the seeded book, timed a book that grew as it went.
+    #[test]
+    fn a_copy_keeps_the_room_the_original_reserved() {
+        let mut b = Book::with_capacity(100, 40);
+        b.add(1, Side::Bid, Px(100), Sz(5), None).unwrap();
+        b.add(2, Side::Ask, Px(101), Sz(5), None).unwrap();
+        b.remove(2).unwrap();
+        assert_eq!((b.order_capacity(), b.level_capacity()), (100, 40));
+        let copy = b.clone();
+        assert_eq!((copy.order_capacity(), copy.level_capacity()), (100, 40));
+        assert_eq!(copy.snapshot(), b.snapshot());
+        copy.check_structure().unwrap();
+    }
 
     #[test]
     fn fifo_cancel_fill_and_queue() {

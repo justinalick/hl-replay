@@ -10,12 +10,22 @@ use crate::event::Side;
 use crate::num::Px;
 
 /// Sorted levels for one side. `V` is the per-level payload.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SortedLevels<V> {
     side: Side,
     // (key, value) with key ascending; key = px for bids, -px for asks, so the
     // best level is always last.
     v: Vec<(i64, V)>,
+}
+
+/// A copy keeps the room the original has reserved; a derived `Clone` would
+/// drop it.
+impl<V: Clone> Clone for SortedLevels<V> {
+    fn clone(&self) -> Self {
+        let mut v = Vec::with_capacity(self.v.capacity());
+        v.extend_from_slice(&self.v);
+        Self { side: self.side, v }
+    }
 }
 
 impl<V> SortedLevels<V> {
@@ -25,6 +35,12 @@ impl<V> SortedLevels<V> {
             side,
             v: Vec::with_capacity(cap),
         }
+    }
+
+    /// Levels the index can hold before its storage grows.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.v.capacity()
     }
 
     fn key(&self, px: Px) -> i64 {
