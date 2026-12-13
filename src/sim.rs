@@ -471,6 +471,9 @@ impl State {
                 break;
             }
             let f = left.min(l.total);
+            if f == 0 {
+                continue; // a level emptied by fills, not yet removed
+            }
             left -= f;
             self.fills.push(SimFill {
                 id,

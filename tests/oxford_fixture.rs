@@ -5,7 +5,7 @@ use std::path::Path;
 
 use hl_replay::oxford::{self, status::status_id};
 use hl_replay::reconcile::replay_oxford;
-use hl_replay::{EventKind, Sz};
+use hl_replay::{EventKind, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -90,6 +90,65 @@ fn fills_carry_their_trade_time() {
         }
     }
     assert!(emptied.is_empty());
+}
+
+/// Audit finding 2: with fills stamped a block early, v0.1.1 left 146
+/// emptied orders resting across a block boundary on this fixture, and the
+/// best-price calls returned levels with nothing in them. No empty order
+/// outlives its block, and the best prices always have size behind them,
+/// inside a block too.
+#[test]
+fn no_empty_order_rests_and_best_prices_have_size() {
+    let f = common::load();
+    let joined = f.reconciled();
+    let mut book = joined.seeded_book().unwrap();
+    let (mut blocks, mut empty_touch) = (0u32, 0u32);
+    for (i, e) in joined.events.iter().enumerate() {
+        if i > 0 && e.ts_ns != joined.events[i - 1].ts_ns {
+            blocks += 1;
+            assert_eq!(book.zero_size_orders(), 0, "before event {}", e.seq);
+        }
+        book.apply(e).unwrap();
+        for (side, best) in [(Side::Bid, book.best_bid()), (Side::Ask, book.best_ask())] {
+            let px = best.unwrap();
+            assert!(book.level(side, px).unwrap().total > 0, "event {}", e.seq);
+            let (touch, level) = book.levels_best_first(side).next().unwrap();
+            if level.total == 0 {
+                // The level a fill just emptied is still listed, but it is
+                // not the best price.
+                empty_touch += 1;
+                assert_ne!(touch, px);
+            }
+        }
+    }
+    assert_eq!(book.zero_size_orders(), 0);
+    println!("{blocks} block boundaries, {empty_touch} events leave an emptied level at the touch");
+    assert!(
+        empty_touch > 0,
+        "the fixture exercises the emptied-level case"
+    );
+}
+
+/// The same finding as a failing input: stamp one fill to zero with the
+/// time of the block before it, as v0.1.1 did, and reconciliation refuses.
+#[test]
+fn a_fill_stamped_one_block_early_fails() {
+    let f = common::load();
+    let mut joined = f.reconciled();
+    let i = (1..joined.events.len())
+        .find(|&i| {
+            let (prev, e) = (&joined.events[i - 1], &joined.events[i]);
+            prev.ts_ns != e.ts_ns && matches!(e.kind, EventKind::Fill { after: Sz(0), .. })
+        })
+        .expect("a fill to zero opens a block");
+    let oid = joined.events[i].oid;
+    joined.events[i].ts_ns = joined.events[i - 1].ts_ns;
+    let err = replay_oxford(&joined, &f.statuses, f.scale).unwrap_err();
+    println!("{err}");
+    assert_eq!(
+        (err.check, err.oid),
+        ("no zero-size order rests at a block boundary", Some(oid))
+    );
 }
 
 #[test]
