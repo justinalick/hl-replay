@@ -1,6 +1,6 @@
 //! M3 cancels-before-takers study on the committed fixture.
 
-use hl_replay::study::{Arm, DEFAULT_HORIZONS_NS, Report, cancels_before_takers};
+use hl_replay::study::{Arm, DEFAULT_HORIZONS_NS, Report, Span, cancels_before_takers};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -64,4 +64,32 @@ fn the_fixture_numbers_are_pinned() {
     );
     let bps = [0.1940, -0.5585, 2.4589, 2.3674];
     assert!(pinned(&r.baseline, 2245, 3253, 255.535_22, bps), "{r:#?}");
+}
+
+/// The fixture's 180 s are three minutes. They add up to the arms they
+/// split. The joint arm's share of the traded size is 25.5%, 8.0% and 1.7%
+/// in the three.
+#[test]
+fn the_minutes_add_up_to_the_arms() {
+    let r = run();
+    assert_eq!(r.minutes.len(), 3);
+    let all = r.spans(3);
+    let [Span { joint, baseline }] = all.as_slice() else {
+        panic!("one span of three minutes: {all:?}");
+    };
+    for (sum, arm) in [(joint, &r.after_all_joint), (baseline, &r.baseline)] {
+        assert!(close(sum.size, arm.size, 1e-9));
+        for (sums, arms) in sum.by_side.iter().zip(&arm.by_side) {
+            for (s, a) in sums.iter().zip(arms) {
+                assert_eq!(s.fills, a.fills);
+                assert!(close(s.notional, a.notional, 1e-6) && close(s.pnl, a.pnl, 1e-6));
+            }
+        }
+    }
+    let shares: Vec<f64> = r.minutes.iter().map(|m| m.share().unwrap()).collect();
+    let want = [0.255_054, 0.079_815, 0.016_577];
+    assert!(
+        shares.iter().zip(want).all(|(&s, w)| close(s, w, 1e-6)),
+        "{shares:?}"
+    );
 }
