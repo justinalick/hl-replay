@@ -555,18 +555,22 @@ mod tests {
             add(3, 20, Class::Maker),
         ];
         let mut r = Replay::new(Book::default(), &v, ReplayConfig::default());
+        assert_eq!(r.position(), 0);
         let b = r.step().unwrap().unwrap();
         assert_eq!(
             (b.index, b.ts_ns, b.start, b.end, b.batches),
             (0, 10, 0, 3, 2)
         );
         assert_eq!((r.book().len(), r.blocks_done()), (3, 1));
+        // The next event to apply is the first of the next block.
+        assert_eq!(r.position(), 3);
         let b = r.step().unwrap().unwrap();
         assert_eq!(
             (b.index, b.ts_ns, b.start, b.end, b.batches),
             (1, 20, 3, 4, 1)
         );
         assert!(r.step().is_none());
+        assert_eq!(r.position(), 4);
         // The replay hands back the slice it was given, whole, and then
         // the book as the last block left it.
         assert_eq!(r.events(), &v[..]);
