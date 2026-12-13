@@ -56,7 +56,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. M7 and M8 wait: the maintainer judged a rented node too expensive (2026-12-13), so M9 runs first, on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -116,7 +116,7 @@ Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority an
 
 ### M9. Cancel-first study at scale (B16)
 
-- [ ] Analysis plan committed before any new hour is run: hypotheses, sample, test statistic, horizons, correction for multiple tests, and what counts as a null result. Changes after that are listed in the report as deviations
+- [x] Analysis plan committed before any new hour is run: hypotheses, sample, test statistic, horizons, correction for multiple tests, and what counts as a null result. Changes after that are listed in the report as deviations ([docs/m9-analysis-plan.md](docs/m9-analysis-plan.md))
 - [ ] Sample: BTC, ETH and SOL (the Oxford coins), at least 10 days of December 2025, every hour of each chosen day; days chosen by a fixed seed, written in the plan
 - [ ] Every hour passes reconciliation and `sim::validate_queue_model` with zero mismatches. A failing hour blocks the milestone until it is explained; it is never dropped silently
 - [ ] Counterfactual named as in 0.1.2: "takers before cancels", an upper bound, never what the rule is "worth". Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of the extra fills under takers-before-cancels minus that of actual maker fills, with 95% intervals and Holm-adjusted p-values across coins and horizons
