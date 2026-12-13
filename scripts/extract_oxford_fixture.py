@@ -47,6 +47,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import re
 import zlib
 from pathlib import Path
 
@@ -60,6 +61,10 @@ SIDE_INFO_KEYS = ("oid", "twap_id")
 # statusId values that never change the visible book (SCHEMA.md, statuses.csv).
 REJECTED = {0, 3, 6, 8, 15, 17}
 MAX_DISK_WRITE = 2 * 1024**3
+TIME = re.compile(rb'"time":"([^"]+)"')
+USER = re.compile(rb'\{"user":"0x[0-9a-fA-F]*",')
+# gzip level of the extracts: 9 for the committed fixture, 1 with --fast.
+GZ_LEVEL = 9
 CHUNK = 1 << 16
 
 
@@ -235,6 +240,8 @@ def stream_diffs(coin, date, hour, max_open_oid):
     buf = b""
     out = []
     stats = {"new": 0, "remove": 0, "update": 0, "non_monotone_new_oids": 0}
+    want = b'"coin":"' + coin.encode() + b'"'
+    seen_new, preexisting = set(), set()
     last_new = 0
     done = False
     while not done:
@@ -244,6 +251,10 @@ def stream_diffs(coin, date, hour, max_open_oid):
         buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
+            # Most lines are other coins: skip them unparsed. A line that
+            # does not spell its coin the compact way is parsed to be sure.
+            if want not in line and b'"coin":"' in line:
+                continue
             r = json.loads(line)
             if r["coin"] != coin:
                 continue
@@ -257,10 +268,21 @@ def stream_diffs(coin, date, hour, max_open_oid):
                     stats["non_monotone_new_oids"] += 1
                 last_new = max(last_new, r["oid"])
             stats[kind] += 1
-            del r["user"]
-            out.append(json.dumps(r, separators=(",", ":")).encode())
+            if kind == "new":
+                seen_new.add(r["oid"])
+            elif r["oid"] not in seen_new:
+                preexisting.add(r["oid"])
+            # Dropping the leading "user" field from the compact line gives
+            # the bytes json.dumps would; anything else goes the long way.
+            m = USER.match(line)
+            if m and list(r)[0] == "user":
+                out.append(b"{" + line[m.end():])
+            else:
+                del r["user"]
+                out.append(json.dumps(r, separators=(",", ":")).encode())
     p.kill()
     p.wait()
+    stats["oids_touched_before_new"] = len(preexisting)
     return out, stats, (start, size)
 
 
@@ -287,6 +309,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     buf = b""
     out = []
     twap = 0
+    want = b'"coin":"' + coin.encode() + b'"'
     prev = 0
     done = False
     while not done:
@@ -296,6 +319,18 @@ def stream_trades(coin, date, hour, t_first, cutoff):
         buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
+            # Other coins only matter for their time (the sort check and
+            # the cutoff): read it without parsing the line.
+            m = None if want in line else TIME.search(line)
+            if m:
+                t = time_ns(m.group(1).decode())
+                if t < prev:
+                    sys.exit("trades are not sorted by time; window cut would be wrong")
+                prev = t
+                if t >= cutoff:
+                    done = True
+                    break
+                continue
             r = json.loads(line)
             t = time_ns(r["time"])
             if t < prev:
@@ -318,7 +353,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
 def write_gz(path, data):
     # mtime=0 and no filename make the bytes deterministic.
     with open(path, "wb") as fh:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0, compresslevel=9) as g:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0, compresslevel=GZ_LEVEL) as g:
             g.write(data)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -331,9 +366,12 @@ def main():
     ap.add_argument("--seconds", type=float, default=120.0)
     ap.add_argument("--out", type=Path, default=Path("tests/fixtures/oxford"))
     ap.add_argument("--mirror", type=Path, help="read members from a scripts/mirror_oxford.py directory")
+    ap.add_argument("--fast", action="store_true", help="gzip level 1 (same content, other bytes)")
     a = ap.parse_args()
-    global MIRROR
+    global MIRROR, GZ_LEVEL
     MIRROR = a.mirror
+    if a.fast:
+        GZ_LEVEL = 1
 
     a.out.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(a.out).free
@@ -347,15 +385,7 @@ def main():
     diffs, stats, (d_off, d_size) = stream_diffs(a.coin, a.date, a.hour, max_open_oid)
     trades, twap, (t_off, t_size) = stream_trades(a.coin, a.date, a.hour, t_first, cutoff)
 
-    seen_new = set()
-    preexisting = set()
-    for line in diffs:
-        r = json.loads(line)
-        d = r["raw_book_diff"]
-        if isinstance(d, dict) and "new" in d:
-            seen_new.add(r["oid"])
-        elif r["oid"] not in seen_new:
-            preexisting.add(r["oid"])
+    preexisting = range(stats["oids_touched_before_new"])  # counted while streaming
 
     stem = f"{a.coin.lower()}_{a.date}_{a.hour:02d}"
     diff_path = a.out / f"{stem}_book_diffs.jsonl.gz"
