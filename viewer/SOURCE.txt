@@ -1,0 +1,1 @@
+Oxford L4 dataset: Albers, Cucuringu, Howison, Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange", SSRN 6465720 (2026); doi:10.5281/zenodo.18184441, CC BY 4.0

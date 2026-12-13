@@ -40,10 +40,10 @@ This file is the plan of record. Contributors, human or agent, work from it.
 ### M3. Simulation (week 3)
 
 - [x] Hypothetical order API: submit, cancel, query queue position
-- [x] Latency modeled in blocks (submit at block t, live at block t + k); Oxford has no block numbers, so the unit is the batch (DESIGN.md D3)
+- [x] Latency modeled in blocks (submit at block t, live at block t + k). 0.1.0 used an inferred batch; 0.1.2 replaced it with the block, one Oxford block time (DESIGN.md D3)
 - [x] Fill simulation for hypothetical orders using exact queue position
 - [x] hftbacktest-compatible export
-- [x] Cancel-first impact study: what HL's cancel priority is worth to a resting maker, with method and caveats in `docs/cancel-first.md`
+- [x] Cancel-first study: what changes for resting makers if takers run before cancels (an upper bound, revised in 0.1.2), with method and caveats in `docs/cancel-first.md`
 
 ### M4. Ship v0.1 (week 4)
 
@@ -54,46 +54,46 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13)
 - [ ] Writeup published on justinalick.com
 
-## Milestones (v0.2, draft)
+## Milestones (v0.2)
 
-Status: draft for maintainer approval. Nothing below is started. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M5 is done except the writeup. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
-**Entry condition.** v0.2 starts only when M4 is closed. Under rule 1, M4 is still the current milestone: the crates.io/PyPI publish and the writeup are open. The maintainer either finishes them or moves the publish item to v0.2's non-goals in a commit. The writeup stays required; it is the part of v0.1 a hiring manager actually reads.
+**Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
-**Goal.** Close the gap between the pitch and the evidence. The README says "latency in blocks", but Oxford data has no block numbers, so v0.1 uses an inferred batch (DESIGN.md D3), and its headline study number rests on one hour of one coin. v0.2 adds block-level ground truth, a second independent correctness check, and a study result with confidence intervals. It adds no new kind of feature.
+**Goal.** Close the gap between the pitch and the evidence. 0.1.2 settled the unit (the block, DESIGN.md D3) and put intervals on two hours of one coin. v0.2 adds a visible replay, exact snapshot reconciliation on node data, a cross-check against another reconstructor, and a study across coins and days. It adds no new kind of feature.
 
 **Order.** Audit report, then fixes shipped as 0.1.2 with the writeup corrected (M5), then the replay viewer on the corrected semantics (M6), then the rest.
 
 **Budget.** Five weekends: M5 0.5 (to be revised when the audit reports), M6 1, M7 1.5, M8 0.5, M9 1, M10 0.5.
 
-### M5. Audit fixes (placeholder)
+### M5. Audit fixes
 
-Filled in when the independent pre-v0.1 audit reports. Until then the criteria are:
+An audit of 0.1.1 reported seven findings, filed as issues 6 to 12 (label `audit`) and fixed in PR 13.
 
-- [ ] Every audit finding has an issue, rated blocker, major or minor
-- [ ] Every blocker and major finding is fixed with a regression test that fails before the fix, or closed with a written reason in its issue
-- [ ] Minor findings are tagged `found-work`; none is fixed unless it blocks a criterion here
-- [ ] If a fix changes replay output, the golden digest is updated in the same commit with the reason, and the cancel-first and benchmark numbers in the README are rerun before the commit merges
-- [ ] Specific findings listed here once the audit reports: _none yet_
-- [ ] Fixes released as 0.1.2 on crates.io and PyPI, with README numbers matching the corrected code
+- [x] Every audit finding has an issue, rated blocker, major or minor
+- [x] Every blocker and major finding is fixed with a regression test that fails before the fix, or closed with a written reason in its issue
+- [x] Minor findings are tagged `found-work`; none is fixed unless it blocks a criterion here
+- [x] If a fix changes replay output, the golden digest is updated in the same commit with the reason, and the cancel-first and benchmark numbers in the README are rerun before the commit merges
+- [x] Findings: F1 batch unit split blocks at modifies (blocker, #6); F2 fills stamped with the previous block's time (blocker, #7); F3 checks passed dropped trades and mis-sized orders (major, #8); F4 study did not replicate and mislabeled its counterfactual (major, #9); F5 simulator and hftbacktest export disagreed on fill times (major, #10); F6 hour-scale replay slower than the fixture figure (major, #11); F7 release and packaging hygiene (minor, #12, open as `found-work`)
+- [x] Fixes released as 0.1.2 on crates.io and PyPI, with README numbers matching the corrected code
 - [ ] Writeup corrected to the post-audit numbers and semantics, then published on justinalick.com (held until then)
 
 ### M6. Browser replay viewer, precomputed clip (B12)
 
 An animated replay of the book for a visitor on justinalick.com: limit orders added and removed, market orders taking liquidity. The cheap version first: about 60 s of the committed fixture, precomputed and rendered client-side. Starts only after M5 is done, because it puts the replay's semantics on screen.
 
-- [ ] Clip generated by an example in this repo (`cargo run --example viewer_clip`) from the fixture, byte-reproducible, with its SHA-256 recorded; under 2 MB
-- [ ] Frames step by the unit M5 settles (block time or `ts` group), not the inferred batch unless the audit fixes vindicate it
-- [ ] Every frame's book comes from a reconciled replay, and a test checks that the clip's book at each frame equals the engine's book
-- [ ] Shows the depth ladder by price level, with adds, cancels and fills marked differently, a trade tape, and taker sweeps visible as they cross levels; play, pause, scrub and speed controls
-- [ ] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
-- [ ] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
+- [x] Clip generated by an example in this repo (`cargo run --example viewer_clip`) from the fixture, byte-reproducible (a test regenerates it and compares byte for byte); under 2 MB (1.08 MB, 195 KB gzipped)
+- [x] Frames step by block (one Oxford block time), the unit 0.1.2 settled; each block's phase counts (post-only, cancels, takers) are shown
+- [x] Every frame's book comes from a reconciled replay, and a test checks that the clip's book at each frame equals the engine's book (`tests/viewer_clip.rs`)
+- [x] Shows the depth ladder by price level, with adds, cancels and fills marked differently, a trade tape, and taker sweeps visible as they cross levels; play, pause, scrub and speed controls
+- [x] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
+- [x] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
 - [ ] Hosted on justinalick.com through the site's normal PR and deploy path
 
 
 ### M7. Node ingest and block ground truth (B1)
 
-The claim this milestone tests, not assumes: that node output resolves what D3 left open. Oxford `ts` is treated as block time, so a `ts` group may already be one block; what D3 could not settle is the sort unit inside a block (up to nine ALO/cancel cycles per `ts`, DESIGN.md S7). Node diffs written `--batch-by-block` give one line per block and may not mark consensus batches either. The criteria are written so the milestone is done whichever way that lands.
+0.1.2 settled the unit on Oxford data: one block time is one block, and about 99% of blocks are one sorted run (DESIGN.md S7, D3). What node data adds is block numbers to check that against, L4 snapshots for exact reconciliation, and data from the current fee regime (priority ALO).
 
 - [ ] Data source recorded in DESIGN.md: a non-validator node run for a bounded window (hyperliquid-dex/node README lists 16 vCPUs, 128 GB RAM, 500 GB SSD, and about 100 GB of output per day), with its cost, the dates recorded, and the redistribution status of a committed slice. Self-recorded data only; no vendor feeds
 - [ ] Parser for `node_raw_book_diffs` and `node_order_statuses` in `--batch-by-block` form, mapping into the existing event type with `block: Some(n)`; side spelling per D8
@@ -101,8 +101,8 @@ The claim this milestone tests, not assumes: that node output resolves what D3 l
 - [ ] Level 3 reconciliation (DESIGN.md section 6) on real data: seed from a node L4 snapshot (`compute-l4-snapshots`), replay to the next periodic snapshot, and require full equality of oid set, sizes and queue order at every level. Any mismatch fails the run
 - [ ] Node fixture under `tests/fixtures/node/`, under 5 MB, with provenance, extraction script and SHA-256; if redistribution is not clearly allowed, the test is local-only and CI runs on a synthetic fixture in the same format
 - [ ] Every parser (Oxford and node) has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
-- [ ] D3 answered with data and recorded in DESIGN.md: is `block_time` unique per `block_number`, and do in-block category cycles persist when blocks are known? If the sort unit still cannot be observed, D3 stays open and names the source that could settle it (`replica_cmds`); building on it is out of scope
-- [ ] The latency API takes blocks on node data and batches on Oxford data, and the README says which unit each source uses
+- [ ] D3 checked with block numbers and recorded in DESIGN.md: is `block_time` unique per `block_number`, and is the share of blocks with more than one sorted run close to Oxford's 1%? If not, D3 is reopened with the evidence
+- [ ] The latency API counts node blocks by `block_number`, and the README says how that relates to Oxford block times
 - [ ] Benchmark table rerun on the node fixture, same harness, reported next to the Oxford numbers
 
 ### M8. Cross-validation against oxarchive (B2)
@@ -110,7 +110,7 @@ The claim this milestone tests, not assumes: that node output resolves what D3 l
 Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
 
 - [ ] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
-- [ ] On the Oxford fixture and the node fixture, oid set and per-level total size are compared at every `ts` group (Oxford) and every block (node)
+- [ ] On the Oxford fixture and the node fixture, oid set and per-level total size are compared at every block, Oxford and node
 - [ ] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
 - [ ] No vendor data is fetched, stored or committed
 
@@ -119,8 +119,10 @@ Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority an
 - [ ] Analysis plan committed before any new hour is run: hypotheses, sample, test statistic, horizons, correction for multiple tests, and what counts as a null result. Changes after that are listed in the report as deviations
 - [ ] Sample: BTC, ETH and SOL (the Oxford coins), at least 10 days of December 2025, every hour of each chosen day; days chosen by a fixed seed, written in the plan
 - [ ] Every hour passes reconciliation and `sim::validate_queue_model` with zero mismatches. A failing hour blocks the milestone until it is explained; it is never dropped silently
-- [ ] Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of avoided fills (joint arm) minus that of actual maker fills, with a 95% cluster-bootstrap interval and Holm-adjusted p-values across coins and horizons
-- [ ] Robustness arm: the same estimate with the `ts` group instead of the inferred batch as the sort unit, so the result does not hang on D3
+- [ ] Counterfactual named as in 0.1.2: "takers before cancels", an upper bound, never what the rule is "worth". Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of the extra fills under takers-before-cancels minus that of actual maker fills, with 95% intervals and Holm-adjusted p-values across coins and horizons
+- [ ] The interval method is checked for coverage by simulation at the sample's cluster count before it is used. With 12 spans the percentile bootstrap covered 90% where it claimed 95% and the jackknife with Student's t covered 94% (issue 9), so the plan picks the method by measured coverage
+- [ ] Concentration reported: the share of profit from the top minute (one minute carried 43% of an hour's 1 s profit in 0.1.2), with results shown with and without the top minutes
+- [ ] Zero-fill IOC takers either modeled or bounded (about 220 BTC unmodeled in the first 0.1.2 hour)
 - [ ] `docs/cancel-first.md` replaces the one-hour headline with the pooled and per-coin results, intervals included; the README headline quotes an interval, not a point estimate
 - [ ] One command reproduces the study from Zenodo, with the list of hours and expected SHA-256 of each extract
 
@@ -170,7 +172,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | ID | Feature | Why it matters | Depends on | Effort |
 |---|---|---|---|---|
 | B1 | Hyperliquid node output ingest (`node_raw_book_diffs`, `node_order_statuses`) | Real block numbers and L4 snapshots for level 3 reconciliation; lets users replay data they record themselves | M1 | 1.5 |
-| B2 | Cross-validation against oxarchive's reconstructor | Independent correctness evidence | M2 | 0.5 |
+| B2 | Cross-validation against oxarchive's reconstructor | A second implementation as correctness evidence | M2 | 0.5 |
 | B3 | Parser fuzzing with cargo-fuzz | Malformed input must never panic | M1 | 0.5 |
 | B4 | Benchmark regression tracking in CI | Catches performance regressions per commit | M2 | 0.5 |
 | B5 | HIP-3 and multi-coin replay in one run | HIP-3 markets are where microstructure is most interesting | M2 | 1 |

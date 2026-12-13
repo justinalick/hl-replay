@@ -19,6 +19,12 @@ All numbers are on real data: two hours of BTC from the Oxford L4 dataset, 2025-
 
 Version 0.1.2 answers an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): the two blockers and four majors are fixed, the minor one in part. It withdraws 0.1.1's study headline and its fixture-only benchmark numbers, and it changes the API: [CHANGELOG.md](CHANGELOG.md).
 
+## See it
+
+[![The replay viewer: a depth ladder of Hyperliquid's BTC book with a taker sweeping eleven ask levels, and the trade tape](docs/img/viewer.png)](viewer/)
+
+`viewer/` plays one minute of the fixture in the browser, block by block: the depth ladder, adds and cancels at each level, a trade tape, and the levels a taker sweeps. It is static files with a precomputed clip (`cargo run --example viewer_clip`); a test decodes the clip and checks every level against the engine after every block. Run it locally with `python3 -m http.server -d viewer` and open <http://localhost:8000>.
+
 ## Architecture in five minutes
 
 ```mermaid
