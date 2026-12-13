@@ -1,6 +1,10 @@
 //! Verifies the replay hot path is allocation-free in steady state
 //! (ROADMAP.md M2). dhat's counting allocator wraps the system allocator;
-//! the allocation count must not move while the whole fixture replays.
+//! the allocation count must not move while the whole input replays.
+//!
+//! The input is the committed fixture. To check a longer extract, name its
+//! directory in `HL_REPLAY_DATA` and build with `--release`
+//! (`docs/benchmarks.md`).
 
 use hl_replay::replay::{Digest, Replay, ReplayConfig};
 
@@ -14,7 +18,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 #[test]
 fn replay_hot_path_does_not_allocate() {
     let _profiler = dhat::Profiler::builder().testing().build();
-    let joined = common::load().reconciled();
+    let joined = common::load_env().reconciled();
     let seeded = joined.seeded_book().unwrap();
 
     // On the seeded book, and on a copy of it, which is what the benches
