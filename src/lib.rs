@@ -6,6 +6,7 @@
 
 pub mod book;
 pub mod event;
+pub mod hftbacktest;
 pub mod levels;
 pub mod num;
 pub mod oxford;
