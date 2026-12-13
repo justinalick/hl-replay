@@ -16,7 +16,10 @@ use hl_replay::Scale;
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::sim::validate_queue_model;
-use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS, Report};
+use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS, Estimate, Report};
+
+/// Span length behind the intervals, in minutes. One hour gives 12 spans.
+const SPAN_MINUTES: usize = 5;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -141,7 +144,6 @@ fn print(r: &Report) {
             .iter()
             .enumerate()
             .map(|(h, m)| {
-                let bps = |x: Option<f64>| x.map_or("n/a".to_string(), |x| format!("{x:+.2}"));
                 format!(
                     "{:.0} ({} / {})",
                     m.pnl,
@@ -163,4 +165,159 @@ fn print(r: &Report) {
     row("cancel at random taker position", &r.random);
     row("all cancels after all takers, joint", &r.after_all_joint);
     row("fills that happened (baseline)", &r.baseline);
+    print_intervals(r, &hz);
+    print_span_lengths(r, &hz);
+    print_one_minute_left_out(r, &hz);
+    print_by_ten_minutes(r, &hz);
+}
+
+fn bps(x: Option<f64>) -> String {
+    x.map_or("n/a".to_string(), |x| format!("{x:+.2}"))
+}
+
+fn pct(x: f64) -> String {
+    format!("{:.2}%", 100.0 * x)
+}
+
+/// `value [low, high]`, or the value alone where there is no interval.
+fn with_interval(e: Option<Estimate>, value: Option<f64>) -> String {
+    match e {
+        Some(e) => format!("{:+.2} [{:+.2}, {:+.2}]", e.value, e.lo, e.hi),
+        None => format!("{} [no interval]", bps(value)),
+    }
+}
+
+fn share(e: Option<Estimate>, value: Option<f64>) -> String {
+    match e {
+        Some(e) => format!("{} [{}, {}]", pct(e.value), pct(e.lo), pct(e.hi)),
+        None => format!("{} [no interval]", value.map_or("n/a".to_string(), pct)),
+    }
+}
+
+/// Size of the joint arm over the size that traded.
+fn joint_share(r: &Report) -> Option<f64> {
+    (r.baseline.size > 0.0).then(|| r.after_all_joint.size / r.baseline.size)
+}
+
+/// Side-balanced markout of the joint arm minus that of the fills that
+/// happened.
+fn gap(r: &Report, k: usize) -> Option<f64> {
+    Some(r.after_all_joint.side_balanced_bps(k)? - r.baseline.side_balanced_bps(k)?)
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// The joint arm against the fills that happened, with 95% intervals.
+fn print_intervals(r: &Report, hz: &[String]) {
+    let j = r.jackknife(SPAN_MINUTES);
+    println!();
+    println!(
+        "95% intervals: delete-one jackknife over {} span{} of {SPAN_MINUTES} minutes, Student's t",
+        j.spans,
+        plural(j.spans)
+    );
+    println!(
+        "joint arm as a share of the size that traded: {}",
+        share(j.share, joint_share(r))
+    );
+    println!();
+    println!(
+        "| side-balanced markout, bps | joint arm | fills that happened | joint minus happened |"
+    );
+    println!("|---|---:|---:|---:|");
+    for (k, h) in hz.iter().enumerate() {
+        let m = j.markouts[k];
+        println!(
+            "| {h} | {} | {} | {} |",
+            with_interval(m.map(|m| m.joint), r.after_all_joint.side_balanced_bps(k)),
+            with_interval(m.map(|m| m.baseline), r.baseline.side_balanced_bps(k)),
+            with_interval(m.map(|m| m.gap), gap(r, k))
+        );
+    }
+}
+
+/// The same intervals with shorter and longer spans.
+fn print_span_lengths(r: &Report, hz: &[String]) {
+    println!();
+    println!(
+        "| spans | share | {} |",
+        hz.iter()
+            .map(|h| format!("joint minus happened, {h}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    println!("|---|---:|{}", "---:|".repeat(hz.len()));
+    for minutes in [1, SPAN_MINUTES, 10] {
+        let j = r.jackknife(minutes);
+        let gaps: Vec<String> = (0..hz.len())
+            .map(|k| with_interval(j.markouts[k].map(|m| m.gap), gap(r, k)))
+            .collect();
+        println!(
+            "| {} of {minutes} min | {} | {} |",
+            j.spans,
+            share(j.share, joint_share(r)),
+            gaps.join(" | ")
+        );
+    }
+}
+
+/// How far one minute moves each number: the lowest and the highest value
+/// with a single minute left out.
+fn print_one_minute_left_out(r: &Report, hz: &[String]) {
+    let j = r.jackknife(1);
+    let range = |e: Option<Estimate>, f: &dyn Fn(f64) -> String| {
+        e.map_or("n/a".to_string(), |e| {
+            format!("{} to {}", f(e.leave_one_out.0), f(e.leave_one_out.1))
+        })
+    };
+    println!();
+    println!(
+        "one minute left out, lowest to highest: share {}",
+        range(j.share, &pct)
+    );
+    println!();
+    println!(
+        "| one minute left out, bps | joint arm | fills that happened | joint minus happened |"
+    );
+    println!("|---|---:|---:|---:|");
+    let signed = |x: f64| format!("{x:+.2}");
+    for (k, h) in hz.iter().enumerate() {
+        let m = j.markouts[k];
+        println!(
+            "| {h} | {} | {} | {} |",
+            range(m.map(|m| m.joint), &signed),
+            range(m.map(|m| m.baseline), &signed),
+            range(m.map(|m| m.gap), &signed)
+        );
+    }
+}
+
+/// How steady the result is inside the window: ten minutes at a time.
+fn print_by_ten_minutes(r: &Report, hz: &[String]) {
+    println!();
+    let all = hz.join(", ");
+    println!(
+        "| minutes | traded | joint arm | share | joint arm, bps at {all} | fills that happened, bps at {all} |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|");
+    for (i, s) in r.spans(10).iter().enumerate() {
+        let side_balanced = |f: &dyn Fn(usize) -> Option<f64>| {
+            (0..hz.len())
+                .map(|k| bps(f(k)))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        println!(
+            "| {} to {} | {:.4} | {:.4} | {} | {} | {} |",
+            10 * i,
+            (10 * (i + 1)).min(r.minutes.len()),
+            s.baseline.size,
+            s.joint.size,
+            s.share().map_or("n/a".to_string(), pct),
+            side_balanced(&|k| s.joint.side_balanced_bps(k)),
+            side_balanced(&|k| s.baseline.side_balanced_bps(k))
+        );
+    }
 }
