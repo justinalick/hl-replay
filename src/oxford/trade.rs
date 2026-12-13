@@ -1,9 +1,10 @@
 //! Trades as JSON lines (DESIGN.md 2.4, Oxford SCHEMA.md section 3).
 //!
-//! The trade file is the only stream that dates a fill: book diffs carry no
-//! time, and most partial fills have no order status. Each trade names the
-//! resting order it filled, so the join gives every fill its trade's block
-//! time and reconciliation fails when fills and trades disagree.
+//! The trade file is the only stream that dates every fill: book diffs
+//! carry no time, and a resting order has no order status for a fill that
+//! leaves it size. Each trade names the resting order it filled, so the
+//! join gives every fill its trade's block time and reconciliation fails
+//! when fills and trades disagree.
 
 use std::borrow::Cow;
 

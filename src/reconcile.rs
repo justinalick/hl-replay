@@ -17,11 +17,12 @@
 //!      join when they activate, are exempt).
 //!    - Fills. Every fill is the next trade of the trade file (order, price,
 //!      size) and carries its time, and no trade is left over. The time is
-//!      confirmed twice more: by the `filled` status of the resting order,
-//!      when it has one for that remaining size, and by the status with
-//!      which the order that took the trade arrives (`open`, or `triggered`
-//!      for a trigger order), which is in the trade's block (a TWAP slice
-//!      has no status). A fill takes the first live order of the best
+//!      confirmed twice more: by the `filled` status of the resting order
+//!      when the fill empties it (a resting order has no status for a fill
+//!      that leaves it size), and by the status with which the order that
+//!      took the trade arrives (`open`, or `triggered` for a trigger
+//!      order), which is in the trade's block (a TWAP slice has no
+//!      status). A fill takes the first live order of the best
 //!      level: nothing rests at a better price or ahead of it in its queue,
 //!      except orders the matching engine skips and cancels in the same
 //!      block.
@@ -198,8 +199,6 @@ struct Tables<'a> {
     terminal: HashMap<u64, &'a StatusRecord>,
     /// The last status of any kind.
     last: HashMap<u64, &'a StatusRecord>,
-    /// Order and size left of every `filled` status that leaves size.
-    partial: HashSet<(u64, u64)>,
     /// Size each order took as the aggressor of its trades.
     taken: HashMap<u64, u64>,
     /// Orders the matching engine skipped and canceled (margin, self-trade,
@@ -216,7 +215,6 @@ impl<'a> Tables<'a> {
             any: HashMap::new(),
             terminal: HashMap::new(),
             last: HashMap::new(),
-            partial: HashSet::new(),
             taken: HashMap::new(),
             skipped: HashMap::new(),
         };
@@ -234,12 +232,6 @@ impl<'a> Tables<'a> {
             }
             if r.is_terminal() {
                 t.terminal.entry(r.oid).or_insert(r);
-            } else if r.status_id == status_id::FILLED {
-                // A partial fill. Sizes that do not fit the scale are the
-                // join's to report.
-                if let Ok(left) = scale.oxford_sz(r.sz) {
-                    t.partial.insert((r.oid, left.0));
-                }
             }
         }
         for trade in &joined.trades {
@@ -256,16 +248,16 @@ impl<'a> Tables<'a> {
         t
     }
 
-    /// Whether the order has a `filled` status for this size left. The join
+    /// Whether the resting order has a `filled` status for a fill that
+    /// leaves it with `left`. Only the fill that empties an order has one:
+    /// a `filled` status with size left is the aggressor's own. The join
     /// has already compared the time of that status with the trade's.
     fn has_filled_status(&self, oid: u64, left: u64) -> bool {
-        if left == 0 {
-            self.terminal
+        left == 0
+            && self
+                .terminal
                 .get(&oid)
                 .is_some_and(|r| r.status_id == status_id::FILLED)
-        } else {
-            self.partial.contains(&(oid, left))
-        }
     }
 }
 
@@ -502,7 +494,7 @@ type Failed = (&'static str, String);
 /// (`open`, `triggered` for a trigger order, or its only status for an
 /// order that has neither) is in the trade's block. A TWAP slice has no
 /// status: the only second record of its trade's time is the resting
-/// order's `filled` status, when the trade leaves a size that has one.
+/// order's `filled` status, which exists only when the trade empties it.
 fn check_fill_time(
     e: &Event,
     left: u64,

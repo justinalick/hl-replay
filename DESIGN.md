@@ -109,8 +109,8 @@ Files: `<date>/<coin>_<HH>.data.gz` (accepted) and `<coin>_<HH>_rejected.data.gz
 - Records are sorted by `ts`. The first record of `btc_00` is at 2025-11-30T23:59:59.867Z, so hourly files are split by block time, not wall clock.
 - All 175,345 BTC records have price `decimals = 1`. Size decimals range from 0 to 5.
 - The "accepted" file is not only accepted orders: it contains `perpMarginRejected` (status 3) in bulk, 1,084,935 of the 2,821,818 records in the hour's first 20 minutes. Only `badAloPxRejected` appears to be split into the `_rejected` file (consistent with [OX-SCHEMA], "Rejected orders appear exactly once with status badAloPxRejected").
-- On `filled`, `sz` is 0 (remaining size, not fill size). On `canceled`, `sz == origSz` for 1,995 of 2,000 orders that were opened inside the window, so `sz` is the remaining size at the event.
-- Partial fills mostly do **not** produce a status record: of 3,262 `update` diffs, 1,329 had no `filled` record to pair with. The book diff `update` is the authoritative partial-fill event, and the trade file dates it (2.4).
+- `sz` is the size left at the event, not the size of a fill. On `canceled`, `sz == origSz` for 1,995 of 2,000 orders that were opened inside the window. On `filled` it is 0 for 3,160 of the fixture's 3,326 records: 1,933 are a resting order emptied by a fill, and 1,227 an order that took and was filled completely.
+- A resting order has a `filled` record only for the fill that empties it. Of 3,262 `update` diffs, the 1,933 that take an order to zero have one. The other 1,329 (1,320 fills that leave size and 9 size cuts that are not trades) have none. The remaining 166 `filled` records carry size left, and every one belongs to the order that took a trade at that time without being filled completely (152 IOC, 12 market and 2 GTC orders); none is a resting order's. The two full hours agree: 4,225 and 2,119 such records, all the aggressor's. So the book diff `update` is the only record of a resting order's partial fill, and the trade file dates it (2.4).
 - A triggered stop-limit order appears as `open` (untriggered, `tifId` 3) and then `triggered` (status 9). It enters the book at trigger time with its original, older oid. This is why `new` diffs are not strictly oid-monotone (3 cases in the fixture).
 
 ### 2.3 Raw book diffs: JSON lines [OX-SCHEMA], [OX-READER]
@@ -216,12 +216,12 @@ Event {
 
 ## 5. Joining the three Oxford streams, and seeding
 
-**Why join.** The diffs define the book but carry no time and no reason for a removal. The statuses carry time, order type, TIF and the reason an order ended, but most partial fills have no status (2.2). The trades carry the time of every fill and name both orders (2.4). A replay needs all three: time to group events into blocks, reasons to tell a fill from a cancel, and the aggressor of each trade to place it in its block's sort order (section 7).
+**Why join.** The diffs define the book but carry no time and no reason for a removal. The statuses carry time, order type, TIF and the reason an order ended, but a resting order's partial fill has no status (2.2). The trades carry the time of every fill and name both orders (2.4). A replay needs all three: time to group events into blocks, reasons to tell a fill from a cancel, and the aggressor of each trade to place it in its block's sort order (section 7).
 
 **Join rule.** Walk the diff stream in order. Each diff takes its time from the record that matches it:
 
 - `new` takes the `ts` of the `open` status, or of `triggered` for a trigger order.
-- `remove` takes the `ts` and the reason of the **first** terminal status of its order. A `filled` with `sz == 0` is a fill. `canceled` and `scheduledCancel` are cancels the owner asked for. Any other terminal status is a cancel by the exchange and keeps its status id. (A `filled` with `sz > 0` is a partial fill, not terminal.)
+- `remove` takes the `ts` and the reason of the **first** terminal status of its order. A `filled` with `sz == 0` is a fill. `canceled` and `scheduledCancel` are cancels the owner asked for. Any other terminal status is a cancel by the exchange and keeps its status id. (A `filled` with `sz > 0` is not terminal: it belongs to an order that took part of its size, 2.2.)
 - `update` is a trade when the next unclaimed trade of the trade file names its order, price and size. It then takes that trade's time. Trades and fills come in the same order, so one cursor walks the trade file, and a trade left over at the end is an error.
 - An `update` that the next trade does not match is a size cut that is not a trade (`Resize`): a reduce-only order clipped to its position. It takes the time of the event before it. It is applied to the book like a fill but never fills a hypothetical order.
 
