@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hl-replay: one minute of Hyperliquid's BTC book</title>
+<meta name="description" content="A replay of every order on Hyperliquid's BTC book for one minute, block by block, from the Oxford L4 dataset.">
+<link rel="stylesheet" href="viewer.css">
+<script type="module" src="viewer.js"></script>
+</head>
+<body>
+<main class="wrap">
+  <header class="head">
+    <h1>One minute of Hyperliquid's BTC book, block by block</h1>
+    <p class="lede">Every order that rested, left or traded on the book during one minute just after midnight UTC on 1 December 2025, replayed in the order the exchange runs a block: post-only orders, then cancels, then takers.</p>
+  </header>
+
+  <section class="stage" aria-label="Replay">
+    <div class="clock" aria-live="off">
+      <span id="time">00:01:00.000</span>
+      <span id="block" class="muted">block 0 of 0</span>
+      <span id="spread" class="muted"></span>
+    </div>
+
+    <div class="board">
+      <figure class="ladder-wrap">
+        <canvas id="ladder" role="img" aria-label="Depth ladder: ask levels above, bid levels below, bar length is resting size"></canvas>
+      </figure>
+      <aside class="tape" aria-label="Trades">
+        <h2>Trades</h2>
+        <ol id="tape"></ol>
+      </aside>
+    </div>
+
+    <ol class="phases" aria-label="Phases of the current block">
+      <li id="ph-maker"><span class="swatch maker"></span>Post-only orders <b id="n-maker">0</b></li>
+      <li id="ph-cancel"><span class="swatch cancel"></span>Cancels <b id="n-cancel">0</b></li>
+      <li id="ph-taker"><span class="swatch taker"></span>Takers and fills <b id="n-taker">0</b></li>
+    </ol>
+
+    <div class="controls">
+      <button id="play" type="button" aria-pressed="false">Play</button>
+      <button id="step" type="button" title="Next block (right arrow)">Next block</button>
+      <label class="scrub">
+        <span class="sr">Position</span>
+        <input id="scrub" type="range" min="0" max="0" value="0" step="1">
+      </label>
+      <label class="speed">Speed
+        <select id="speed">
+          <option value="0.1">0.1×</option>
+          <option value="0.25">0.25×</option>
+          <option value="1" selected>1×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+    </div>
+    <p id="status" class="muted" role="status">Loading the clip…</p>
+  </section>
+
+  <section class="notes">
+    <h2>Reading it</h2>
+    <p>Each row is a price with orders resting at it: asks above the spread, bids below. A bar's length is the size resting there. A row lights gold when a resting order at that price trades; a run of gold rows is a taker sweeping through several levels. The thin mark at a row's left edge shows orders added (green or red) and canceled (grey).</p>
+    <p>Hyperliquid sorts each block's actions before it matches them, so a maker canceling in the same block as a taker gets out first. Most of what you see is that: post-only quotes placed and pulled every block, with a few takers in between.</p>
+    <p>The clip is precomputed by <a href="https://github.com/justinalick/hl-replay">hl-replay</a> from a replay that passes all of its consistency checks, and a test checks that the levels shown here equal the engine's book after every block.</p>
+    <p class="muted small" id="source"></p>
+  </section>
+</main>
+</body>
+</html>

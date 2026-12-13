@@ -66,6 +66,7 @@
 //! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
 pub mod book;
+pub mod clip;
 pub mod event;
 pub mod hftbacktest;
 pub mod levels;

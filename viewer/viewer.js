@@ -1,0 +1,297 @@
+// Plays viewer/clip.json, written by `cargo run --example viewer_clip`.
+// The clip holds the book's levels at the start and, for every event, its
+// side, price, size change and kind (src/clip.rs). This file rebuilds the
+// levels from those deltas; tests/viewer_clip.rs checks the same decoding
+// against the engine after every block.
+
+const FORMAT = 1;
+const KIND = { ADD: 0, FILL: 1, RESIZE: 2, CANCEL: 3, SYSCANCEL: 4, FILLREMOVE: 5, REMOVE: 6 };
+const COUNT_DELTA = [1, 0, 0, -1, -1, -1, -1];
+const CLASS = { LEAD: 0, MAKER: 1, CANCEL: 2, TAKER: 3 };
+const ROWS_PER_SIDE = 16;
+const FLASH_MS = 700;
+const TAPE_ROWS = 40;
+
+const $ = (id) => document.getElementById(id);
+const css = getComputedStyle(document.documentElement);
+const color = (name) => css.getPropertyValue(name).trim();
+const C = {
+  ink: color("--ink"), muted: color("--muted"), rule: color("--rule"), panel: color("--panel"),
+  bid: color("--bid"), ask: color("--ask"), fill: color("--fill"), cancel: color("--cancel"),
+};
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let clip, book, nextBlock, clock, playing = false, speed = 1, lastFrame = 0;
+// Flashes keyed by "side:px": { kind, at } where `at` is wall time.
+const flashes = new Map();
+
+const pxFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, useGrouping: false });
+function fmtPx(p) { return pxFmt.format((p + clip.px_base) / 10 ** clip.px_decimals); }
+function fmtSz(s) { return (s / 10 ** clip.sz_decimals).toFixed(clip.sz_decimals > 3 ? 4 : 2); }
+function fmtTime(ms) {
+  const d = new Date(Number(BigInt(clip.t0_ns) / 1000000n) + ms);
+  return d.toISOString().slice(11, 23);
+}
+
+function reset() {
+  book = [new Map(), new Map()];
+  for (const [side, rows] of [[0, clip.init.bids], [1, clip.init.asks]]) {
+    for (const [px, total, count] of rows) book[side].set(px, [total, count]);
+  }
+  nextBlock = 0;
+  clock = 0;
+  flashes.clear();
+  $("tape").replaceChildren();
+}
+
+// Apply one block; when `show` is set, record flashes, the tape and phase counts.
+function applyBlock(b, show) {
+  const ev = clip.ev;
+  const start = b === 0 ? 0 : clip.blocks.end[b - 1];
+  const end = clip.blocks.end[b];
+  const phase = [0, 0, 0, 0];
+  const trades = new Map(); // "side:px" -> size, for the tape
+  const now = performance.now();
+  for (let i = start; i < end; i++) {
+    const side = ev.side[i], px = ev.px[i], kind = ev.kind[i], d = ev.d[i];
+    const levels = book[side];
+    const level = levels.get(px) || [0, 0];
+    level[0] += d;
+    level[1] += COUNT_DELTA[kind];
+    if (level[1] <= 0) levels.delete(px); else levels.set(px, level);
+    if (!show) continue;
+    phase[ev.class[i]]++;
+    const key = side + ":" + px;
+    if (kind === KIND.FILL || kind === KIND.FILLREMOVE) {
+      if (d < 0) trades.set(key, (trades.get(key) || 0) - d);
+      flashes.set(key, { kind: "fill", at: now });
+    } else if (kind === KIND.ADD) {
+      if (flashes.get(key)?.kind !== "fill") flashes.set(key, { kind: "add", at: now });
+    } else if (kind !== KIND.RESIZE) {
+      if (!flashes.has(key) || now - flashes.get(key).at > 50) flashes.set(key, { kind: "cancel", at: now });
+    }
+  }
+  if (show) {
+    $("n-maker").textContent = phase[CLASS.MAKER];
+    $("n-cancel").textContent = phase[CLASS.CANCEL] + phase[CLASS.LEAD];
+    $("n-taker").textContent = phase[CLASS.TAKER];
+    $("ph-maker").classList.toggle("on", phase[CLASS.MAKER] > 0);
+    $("ph-cancel").classList.toggle("on", phase[CLASS.CANCEL] + phase[CLASS.LEAD] > 0);
+    $("ph-taker").classList.toggle("on", phase[CLASS.TAKER] > 0);
+    addTrades(trades, clip.blocks.t_ms[b]);
+  }
+}
+
+function addTrades(trades, tMs) {
+  const list = $("tape");
+  // A filled ask is a buy by the taker, a filled bid a sell. Best price first.
+  const rows = [...trades].map(([key, sz]) => {
+    const [side, px] = key.split(":").map(Number);
+    return { side, px, sz };
+  }).sort((a, b) => (a.side === 1 ? a.px - b.px : b.px - a.px));
+  for (const t of rows) {
+    const li = document.createElement("li");
+    li.className = (t.side === 1 ? "buy" : "sell") + (reduceMotion ? "" : " new");
+    li.title = fmtTime(tMs) + (t.side === 1 ? " buy" : " sell");
+    const px = document.createElement("span"); px.className = "px"; px.textContent = fmtPx(t.px);
+    const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = fmtSz(t.sz);
+    li.append(px, sz);
+    list.prepend(li);
+  }
+  while (list.children.length > TAPE_ROWS) list.lastChild.remove();
+}
+
+function seek(block) {
+  reset();
+  const target = Math.max(0, Math.min(block, clip.blocks.end.length));
+  for (let b = 0; b < target; b++) applyBlock(b, b >= target - 1);
+  nextBlock = target;
+  clock = target > 0 ? clip.blocks.t_ms[target - 1] : 0;
+  updateText();
+}
+
+function updateText() {
+  const n = clip.blocks.end.length;
+  $("time").textContent = fmtTime(clock);
+  $("block").textContent = `block ${nextBlock} of ${n}`;
+  $("scrub").value = String(nextBlock);
+  const bb = bestOf(0), ba = bestOf(1);
+  if (bb !== undefined && ba !== undefined) {
+    $("spread").textContent = `bid ${fmtPx(bb)}  ask ${fmtPx(ba)}`;
+  }
+}
+
+function bestOf(side) {
+  let best;
+  for (const px of book[side].keys()) {
+    if (best === undefined || (side === 0 ? px > best : px < best)) best = px;
+  }
+  return best;
+}
+
+// Best `n` levels of a side. Levels a taker just emptied stay on screen,
+// at size zero, until their flash fades, so a sweep shows as a run of rows.
+function topLevels(side, n) {
+  const keys = new Set(book[side].keys());
+  for (const [key, f] of flashes) {
+    const [s, px] = key.split(":").map(Number);
+    if (s === side && f.kind === "fill") keys.add(px);
+  }
+  return [...keys]
+    .sort((a, b) => (side === 0 ? b - a : a - b))
+    .slice(0, n)
+    .map((px) => [px, book[side].get(px)?.[0] ?? 0]);
+}
+
+const canvas = $("ladder");
+const ctx = canvas.getContext("2d");
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const asks = topLevels(1, ROWS_PER_SIDE), bids = topLevels(0, ROWS_PER_SIDE);
+  const rows = ROWS_PER_SIDE * 2 + 1;
+  const rowH = h / rows;
+  const priceW = Math.min(110, w * 0.26);
+  const barMax = w - priceW - 12;
+  const maxSz = Math.max(1, ...asks.map((l) => l[1]), ...bids.map((l) => l[1]));
+  const scale = (s) => (Math.sqrt(s) / Math.sqrt(maxSz)) * barMax;
+  const now = performance.now();
+  ctx.font = `${Math.max(11, Math.min(14, rowH * 0.62))}px system-ui, sans-serif`;
+  ctx.textBaseline = "middle";
+
+  const row = (y, side, px, sz) => {
+    const key = side + ":" + px;
+    const f = flashes.get(key);
+    if (f) {
+      const age = now - f.at;
+      if (age > FLASH_MS) flashes.delete(key);
+      else {
+        const fade = reduceMotion ? 1 : 1 - age / FLASH_MS;
+        if (f.kind === "fill") {
+          // Trades light the whole row: a run of lit rows is a sweep.
+          ctx.globalAlpha = 0.6 * fade;
+          ctx.fillStyle = C.fill;
+          ctx.fillRect(0, y + 1, w, rowH - 2);
+        } else {
+          // Adds and cancels are constant; mark them in a narrow strip only.
+          ctx.globalAlpha = fade;
+          ctx.fillStyle = f.kind === "add" ? (side === 0 ? C.bid : C.ask) : C.cancel;
+          ctx.fillRect(0, y + 3, 4, rowH - 6);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+    ctx.fillStyle = side === 0 ? C.bid : C.ask;
+    ctx.globalAlpha = 0.85;
+    if (sz > 0) ctx.fillRect(priceW + 6, y + 2, Math.max(1, scale(sz)), rowH - 4);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = C.ink;
+    ctx.textAlign = "right";
+    ctx.fillText(fmtPx(px), priceW - 8, y + rowH / 2);
+    if (sz === 0) return; // a level a taker just emptied
+    const label = fmtSz(sz);
+    const end = priceW + 6 + scale(sz);
+    if (end + 6 + ctx.measureText(label).width > w) {
+      // No room after the bar: write the size inside its end.
+      ctx.fillStyle = C.panel;
+      ctx.textAlign = "right";
+      ctx.fillText(label, end - 6, y + rowH / 2);
+    } else {
+      ctx.fillStyle = C.muted;
+      ctx.textAlign = "left";
+      ctx.fillText(label, end + 6, y + rowH / 2);
+    }
+  };
+
+  // Asks: best ask just above the middle row, worse prices going up.
+  asks.forEach(([px, sz], i) => row((ROWS_PER_SIDE - 1 - i) * rowH, 1, px, sz));
+  const mid = ROWS_PER_SIDE * rowH;
+  ctx.strokeStyle = C.rule;
+  ctx.beginPath();
+  ctx.moveTo(0, mid + rowH / 2);
+  ctx.lineTo(w, mid + rowH / 2);
+  ctx.stroke();
+  const bb = bestOf(0), ba = bestOf(1);
+  if (bb !== undefined && ba !== undefined) {
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = "right";
+    ctx.fillText(`spread ${fmtPx(ba - bb - clip.px_base)}`, priceW - 8, mid + rowH / 2);
+  }
+  bids.forEach(([px, sz], i) => row((ROWS_PER_SIDE + 1 + i) * rowH, 0, px, sz));
+}
+
+function frame(t) {
+  if (playing) {
+    const dt = lastFrame ? Math.min(250, t - lastFrame) : 0;
+    clock += dt * speed;
+    const n = clip.blocks.end.length;
+    let stepped = false;
+    while (nextBlock < n && clip.blocks.t_ms[nextBlock] <= clock) {
+      applyBlock(nextBlock, true);
+      nextBlock++;
+      stepped = true;
+    }
+    if (nextBlock >= n) setPlaying(false);
+    if (stepped) updateText();
+  }
+  lastFrame = t;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function setPlaying(on) {
+  playing = on;
+  if (on && nextBlock >= clip.blocks.end.length) seek(0);
+  $("play").textContent = on ? "Pause" : "Play";
+  $("play").setAttribute("aria-pressed", String(on));
+}
+
+function stepOnce() {
+  setPlaying(false);
+  if (nextBlock < clip.blocks.end.length) {
+    applyBlock(nextBlock, true);
+    clock = clip.blocks.t_ms[nextBlock];
+    nextBlock++;
+    updateText();
+  }
+}
+
+async function main() {
+  try {
+    const res = await fetch("clip.json");
+    if (!res.ok) throw new Error(`clip.json: HTTP ${res.status}`);
+    clip = await res.json();
+    if (clip.format !== FORMAT) throw new Error(`clip format ${clip.format}, viewer expects ${FORMAT}`);
+  } catch (e) {
+    $("status").textContent = `The clip did not load (${e.message}). Reload the page to try again.`;
+    return;
+  }
+  $("source").textContent = "Data: " + clip.source + ".";
+  const n = clip.blocks.end.length;
+  $("scrub").max = String(n);
+  $("status").textContent = `${n} blocks and ${clip.ev.kind.length.toLocaleString("en-US")} book events over ${(clip.blocks.t_ms[n - 1] / 1000).toFixed(0)} seconds. Space plays or pauses; the arrow keys step a block.`;
+  reset();
+  updateText();
+
+  $("play").addEventListener("click", () => setPlaying(!playing));
+  $("step").addEventListener("click", stepOnce);
+  $("scrub").addEventListener("input", (e) => seek(Number(e.target.value)));
+  $("speed").addEventListener("change", (e) => { speed = Number(e.target.value); });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest("input, select")) return;
+    if (e.key === " ") { e.preventDefault(); setPlaying(!playing); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); stepOnce(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); setPlaying(false); seek(nextBlock - 1); }
+  });
+  requestAnimationFrame(frame);
+}
+
+main();
