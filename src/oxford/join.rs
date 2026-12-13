@@ -181,25 +181,37 @@ impl<'a> StatusIndex<'a> {
 }
 
 impl Joined {
-    /// A book holding the seed orders, with capacity for every order and
-    /// price level in the input so the replay never reallocates.
+    /// A book holding the seed orders, with room for the most orders that
+    /// rest at once and for every price level in the input, so the replay
+    /// never reallocates.
+    ///
+    /// The room for orders is the peak, not every order the input adds. An
+    /// hour of BTC adds 2.5 million orders and never has more than about
+    /// 8,000 resting. Sized for all of them, the order index outgrows the
+    /// processor's cache and every lookup misses it (audit finding 6).
     ///
     /// # Errors
     ///
     /// Returns [`BookError`] if two seeds share an oid.
     pub fn seeded_book(&self) -> Result<Book, BookError> {
         let mut levels: HashSet<(bool, Px)> = HashSet::new();
-        let mut orders = self.seeds.len();
+        let mut live = self.seeds.len();
+        let mut peak = live;
         for s in &self.seeds {
             levels.insert((s.side == Side::Bid, s.px));
         }
         for e in &self.events {
-            if matches!(e.kind, EventKind::Add { .. }) {
-                orders += 1;
-                levels.insert((e.side == Side::Bid, e.px));
+            match e.kind {
+                EventKind::Add { .. } => {
+                    live += 1;
+                    peak = peak.max(live);
+                    levels.insert((e.side == Side::Bid, e.px));
+                }
+                EventKind::Remove { .. } => live = live.saturating_sub(1),
+                EventKind::Fill { .. } | EventKind::Resize { .. } => {}
             }
         }
-        let mut book = Book::with_capacity(orders, levels.len());
+        let mut book = Book::with_capacity(peak, levels.len());
         for s in &self.seeds {
             book.add(s.oid, s.side, s.px, s.sz, None)?;
         }
@@ -536,7 +548,7 @@ fn seed_for(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testkit::Case;
+    use super::super::testkit::{Case, PX, SZ};
     use super::*;
     use Class::{Cancel, Lead, Maker, Taker};
 
@@ -544,6 +556,35 @@ mod tests {
     const ASK: Side = Side::Ask;
     const REDUCE_ONLY_CANCELED: u8 = 7;
     const SELF_TRADE_CANCELED: u8 = 12;
+
+    /// Audit finding 6: up to 0.1.1 the book had room for every order the
+    /// input ever adds, here 51.
+    #[test]
+    fn the_seeded_book_has_room_for_the_orders_that_rest_at_once() {
+        let mut c = Case::default();
+        // An ask from before the data, canceled last, and 50 bids, each
+        // canceled before the next is placed.
+        c.seed(100, ASK, PX + 10, SZ);
+        for oid in 1..=50 {
+            c.add(10 * oid, 1, oid, BID, tif_id::ALO);
+            c.remove(10 * oid + 5, 1, oid, status_id::CANCELED);
+        }
+        c.remove(1000, 2, 100, status_id::CANCELED);
+        // A last bid at the price the ask had: a level of its own.
+        c.add_at(1010, 1, 51, BID, tif_id::ALO, (PX + 10, SZ));
+        let j = c.join();
+        assert_eq!((j.seeds.len(), j.events.len()), (1, 102));
+        let mut book = j.seeded_book().unwrap();
+        // Two orders rest at the peak: the ask and one bid. Three levels
+        // exist over the run: the ask's, and a bid level at each price.
+        assert_eq!((book.len(), book.order_capacity()), (1, 2));
+        assert_eq!(book.level_capacity(), 3);
+        for e in &j.events {
+            book.apply(e).unwrap();
+        }
+        assert_eq!((book.len(), book.order_capacity()), (1, 2), "never grew");
+        assert_eq!(book.level_capacity(), 3, "never grew");
+    }
 
     #[test]
     fn an_add_is_a_maker_only_if_it_is_post_only() {
