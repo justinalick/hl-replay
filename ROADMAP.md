@@ -95,11 +95,11 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 
 0.1.2 settled the unit on Oxford data: one block time is one block, and about 99% of blocks are one sorted run (DESIGN.md S7, D3). Block numbers can check the first half of that. The maintainer judged a rented node too expensive (2026-12-13), so M7 uses Hyperliquid's public requester-pays bucket `s3://hl-mainnet-node-data`, whose `node_fills_by_block` carries `block_number` and `block_time` for every block with a fill. That bucket has no book diffs, order statuses or L4 snapshots, so level 3 reconciliation, the node diff and status parser and `insertBefore` leave v0.2 (see the cut table).
 
-- [ ] Data source recorded in DESIGN.md: bucket, object keys, sizes, cost and fetch date for 2025-12-01 hours 0 and 1 (the 0.1.2 study hours). Raw node files are never committed, since their redistribution terms are not stated
-- [ ] `scripts/check_node_blocks.py` run on both hours, and its answer recorded in DESIGN.md S7 and D3: is `block_time` unique per `block_number`, and does every BTC, ETH and SOL Oxford trade join to exactly one node block with the same time? If an Oxford block time spans two blocks, D3 is reopened with the evidence
-- [ ] DESIGN.md says what node fills cannot settle: the ~1% of blocks with more than one sorted run need the actions in order (`replica_cmds`), which stays out of v0.2
+- [x] Data source recorded in DESIGN.md: bucket, object keys, sizes, cost and fetch date for 2025-12-01 hours 0 and 1 (the 0.1.2 study hours). Raw node files are never committed, since their redistribution terms are not stated
+- [x] `scripts/check_node_blocks.py` run on both hours, and its answer recorded in DESIGN.md S7 and D3: is `block_time` unique per `block_number`, and does every BTC, ETH and SOL Oxford trade join to exactly one node block with the same time? If an Oxford block time spans two blocks, D3 is reopened with the evidence. Answer: yes to both, 265,294 trades on 42,440 blocks, 0 exceptions (DESIGN.md S8)
+- [x] DESIGN.md says what node fills cannot settle: the ~1% of blocks with more than one sorted run need the actions in order (`replica_cmds`), which stays out of v0.2
 - [ ] Every Oxford parser has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
-- [ ] README states how Oxford block times relate to block numbers, and so what "latency in blocks" means
+- [x] README states how Oxford block times relate to block numbers, and so what "latency in blocks" means
 
 No node fills parser in the library: fills alone cannot rebuild a book, so it would serve no simulation feature.
 
@@ -107,10 +107,12 @@ No node fills parser in the library: fills alone cannot rebuild a book, so it wo
 
 Weaker evidence than snapshot equality would be: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
 
-- [ ] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
-- [ ] On the Oxford fixture, oid set and per-level total size are compared at every block
-- [ ] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
-- [ ] No vendor data is fetched, stored or committed
+- [x] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
+- [x] On the Oxford fixture, oid set and per-level total size are compared at every block
+- [x] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
+- [x] No vendor data is fetched, stored or committed
+
+Done: `xval/` (its own workspace), 1,776 of 1,776 fixture blocks agree, and withholding one diff makes it fail ([docs/cross-validation.md](docs/cross-validation.md)).
 
 ### M9. Cancel-first study at scale (B16)
 
