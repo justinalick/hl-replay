@@ -107,10 +107,12 @@ No node fills parser in the library: fills alone cannot rebuild a book, so it wo
 
 Weaker evidence than snapshot equality would be: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
 
-- [ ] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
-- [ ] On the Oxford fixture, oid set and per-level total size are compared at every block
-- [ ] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
-- [ ] No vendor data is fetched, stored or committed
+- [x] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
+- [x] On the Oxford fixture, oid set and per-level total size are compared at every block
+- [x] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
+- [x] No vendor data is fetched, stored or committed
+
+Done: `xval/` (its own workspace), 1,776 of 1,776 fixture blocks agree, and withholding one diff makes it fail ([docs/cross-validation.md](docs/cross-validation.md)).
 
 ### M9. Cancel-first study at scale (B16)
 
