@@ -65,7 +65,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::Scale;
 use crate::oxford::join::{JoinIssue, Joined};
-use crate::oxford::status::{StatusRecord, status_id, tif_id};
+use crate::oxford::status::{StatusRecord, order_type_id, status_id, tif_id};
 use crate::oxford::trade::Trade;
 
 /// Every name a [`Violation::check`] can carry. Each has a test with an
@@ -158,6 +158,9 @@ pub struct Report {
     pub adds_clipped: usize,
     /// Triggered position TP/SL adds whose status size is 0 (whole position).
     pub adds_position_sized: usize,
+    /// Triggered stop or take-profit market orders that rest at a price
+    /// other than their status price, within the 10% slippage tolerance.
+    pub adds_market_trigger_slipped: usize,
     /// Removes by reason: (fill, cancel).
     pub removes: (usize, usize),
     /// Fill removes of seeded orders whose last trade is before the data,
@@ -566,7 +569,22 @@ fn check_add(
         .oxford_px(r.limit_px)
         .map_err(|err| (STATUS, err.to_string()))?;
     if px != e.px {
-        return Err((STATUS, format!("px {}, status says {}", e.px.0, px.0)));
+        // A stop or take-profit market order is sent at its trigger price
+        // with a slippage tolerance of 10% (HL docs, TP/SL orders): it can
+        // rest anywhere from its status price to 10% through it.
+        let market_trigger = r.is_trigger
+            && matches!(
+                r.order_type_id,
+                order_type_id::STOP_MARKET | order_type_id::TP_MARKET
+            );
+        let (lo, hi) = match side {
+            Side::Bid => (i128::from(px.0) * 10, i128::from(px.0) * 11),
+            Side::Ask => (i128::from(px.0) * 9, i128::from(px.0) * 10),
+        };
+        if !(market_trigger && (lo..=hi).contains(&(i128::from(e.px.0) * 10))) {
+            return Err((STATUS, format!("px {}, status says {}", e.px.0, px.0)));
+        }
+        report.adds_market_trigger_slipped += 1;
     }
     let status_sz = t
         .scale
@@ -1053,6 +1071,37 @@ mod tests {
         let i = new_of(c, oid);
         c.diffs[i].px = Px(px);
         c.status_mut(oid, OPEN).limit_px = enc_px(px);
+    }
+
+    /// A triggered stop or take-profit market order rests at up to 10%
+    /// through its status price (BTC, 2025-12-02 10:35 UTC: a stop at
+    /// 50,728.0 rested as a bid at 55,800.0). Any other order, or any price
+    /// further away, fails the check.
+    #[test]
+    fn a_triggered_market_order_may_rest_within_its_slippage() {
+        const STATUS: &str = "add matches status";
+        let trigger = |c: &mut Case, kind: u8, status_px: i64| {
+            c.activate(60, 5, 80, BID);
+            let r = c.status_mut(80, status_id::TRIGGERED);
+            (r.order_type_id, r.limit_px) = (kind, enc_px(status_px));
+        };
+        for kind in [order_type_id::STOP_MARKET, order_type_id::TP_MARKET] {
+            let mut c = valid();
+            trigger(&mut c, kind, PX * 10 / 11 + 1);
+            let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+            assert_eq!(r.adds_market_trigger_slipped, 1);
+            assert_eq!(failing(|c| trigger(c, kind, PX * 10 / 11 - 1)), STATUS);
+            assert_eq!(failing(|c| trigger(c, kind, PX + 1)), STATUS);
+        }
+        assert_eq!(failing(|c| trigger(c, 0, PX - 10)), STATUS);
+        assert_eq!(failing(|c| trigger(c, 5, PX - 10)), STATUS);
+        // An ask goes the other way: down to 10% below.
+        let mut c = valid();
+        c.activate(60, 5, 80, ASK);
+        c.diffs.last_mut().unwrap().px = Px(PX + 100);
+        let r = c.status_mut(80, status_id::TRIGGERED);
+        (r.order_type_id, r.limit_px) = (order_type_id::STOP_MARKET, enc_px(PX + 111));
+        reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
     }
 
     #[test]

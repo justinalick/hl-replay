@@ -79,10 +79,11 @@ fn run(
         rep.fills_size_confirmed
     );
     println!(
-        "  adds: {} traded on arrival, {} reduce-only clipped, {} position-sized; removes: {} filled ({} of seeds with unknown size), {} canceled; {} GTC orders traded on arrival and never rested",
+        "  adds: {} traded on arrival, {} reduce-only clipped, {} position-sized, {} market triggers within slippage; removes: {} filled ({} of seeds with unknown size), {} canceled; {} GTC orders traded on arrival and never rested",
         rep.adds_partially_filled_on_arrival,
         rep.adds_clipped,
         rep.adds_position_sized,
+        rep.adds_market_trigger_slipped,
         rep.removes.0,
         rep.removes_fill_unverified,
         rep.removes.1,
