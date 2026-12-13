@@ -34,12 +34,17 @@ impl Scale {
 
     /// Scale for a coin symbol, if known.
     ///
-    /// Only BTC is listed: its `szDecimals = 5` is consistent with every
-    /// record in the committed fixture. Other coins are added when a fixture
-    /// verifies them.
+    /// The three Oxford coins. BTC's `szDecimals = 5` is consistent with
+    /// every record in the committed fixture. ETH's 4 and SOL's 2 are
+    /// consistent with every size and price in the Oxford book diffs of
+    /// 2025-12-01 00:00 UTC (at most 4 and 2 size decimals, at most 1 and 3
+    /// price decimals), and the M9 hours reconcile with them. Other coins
+    /// return `None`.
     pub fn for_coin(coin: &str) -> Option<Self> {
         match coin {
             "BTC" => Some(Self::perp(5)),
+            "ETH" => Some(Self::perp(4)),
+            "SOL" => Some(Self::perp(2)),
             _ => None,
         }
     }
@@ -186,7 +191,9 @@ mod tests {
             assert_eq!(Scale::perp(sz_decimals), expected);
         }
         assert_eq!(Scale::for_coin("BTC"), Some(Scale::perp(5)));
-        assert_eq!(Scale::for_coin("ETH"), None);
+        assert_eq!(Scale::for_coin("ETH"), Some(Scale::perp(4)));
+        assert_eq!(Scale::for_coin("SOL"), Some(Scale::perp(2)));
+        assert_eq!(Scale::for_coin("HYPE"), None);
     }
 
     #[test]

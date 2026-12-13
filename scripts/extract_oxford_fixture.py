@@ -63,6 +63,24 @@ MAX_DISK_WRITE = 2 * 1024**3
 CHUNK = 1 << 16
 
 
+# Set by --mirror: a directory written by scripts/mirror_oxford.py. Members
+# are then read from it instead of from Zenodo; the bytes are the same.
+MIRROR = None
+
+
+class Local:
+    """A local member file with the interface of a curl process."""
+
+    def __init__(self, path):
+        self.stdout = open(path, "rb")
+
+    def kill(self):
+        self.stdout.close()
+
+    def wait(self):
+        return 0
+
+
 def curl(url, byte_range=None):
     cmd = ["curl", "-sSfL", "--retry", "3"]
     if byte_range:
@@ -102,6 +120,8 @@ def stream_statuses(coin, date, hour, seconds):
     """Return (window records, first ts, cutoff ts, open-oid -> ts)."""
     url = BASE + f"{coin.lower()}_orders_202512.tar.xz/content"
     member = f"{date}/{coin.lower()}_{hour:02d}.data.gz"
+    if MIRROR:
+        return statuses_from(Local(MIRROR / "orders" / member).stdout, seconds)
     p = curl(url)
     xz = lzma.LZMADecompressor()
     tarbuf = b""
@@ -170,10 +190,47 @@ def stream_statuses(coin, date, hour, seconds):
     return kept, t_first, cutoff, opens
 
 
+def statuses_from(fh, seconds):
+    """The window of a local status member: same rules as the stream."""
+    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    rec = b""
+    kept, opens = [], {}
+    t_first = cutoff = None
+    prev_ts = 0
+    while True:
+        chunk = fh.read(CHUNK)
+        if not chunk:
+            sys.exit("member ended before the window was covered")
+        rec += gz.decompress(chunk)
+        n = len(rec) // RECORD.size
+        for i in range(n):
+            raw = rec[i * RECORD.size:(i + 1) * RECORD.size]
+            f = RECORD.unpack(raw)
+            ts, status, oid = f[0], f[3], f[7]
+            if ts < prev_ts:
+                sys.exit("order statuses are not sorted by ts; window cut would be wrong")
+            prev_ts = ts
+            if t_first is None:
+                t_first = ts
+                cutoff = ts + int(seconds * 1e9)
+            if ts >= cutoff:
+                fh.close()
+                return kept, t_first, cutoff, opens
+            if status == 1:
+                opens[oid] = ts
+            if status not in REJECTED:
+                kept.append(raw)
+        rec = rec[n * RECORD.size:]
+
+
 def stream_diffs(coin, date, hour, max_open_oid):
     """Keep coin diffs up to the first `new` whose oid is past the window."""
-    start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
-    p = curl(DIFFS_TAR, (start, start + size - 1))
+    if MIRROR:
+        path = MIRROR / "book_diffs" / date / f"ex{hour}.gz"
+        start, size, p = None, path.stat().st_size, Local(path)
+    else:
+        start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
+        p = curl(DIFFS_TAR, (start, start + size - 1))
     gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
     buf = b""
     out = []
@@ -220,8 +277,12 @@ def time_ns(iso):
 def stream_trades(coin, date, hour, t_first, cutoff):
     """Keep coin trades with t_first <= time < cutoff, without trader fields."""
     url = BASE + f"trades_{date[:4]}_{date[4:6]}.tar/content"
-    start, size = find_tar_member(url, f"{date}/{hour}.gz")
-    p = curl(url, (start, start + size - 1))
+    if MIRROR:
+        path = MIRROR / "trades" / date / f"{hour}.gz"
+        start, size, p = None, path.stat().st_size, Local(path)
+    else:
+        start, size = find_tar_member(url, f"{date}/{hour}.gz")
+        p = curl(url, (start, start + size - 1))
     gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
     buf = b""
     out = []
@@ -269,7 +330,10 @@ def main():
     ap.add_argument("--hour", type=int, default=0)
     ap.add_argument("--seconds", type=float, default=120.0)
     ap.add_argument("--out", type=Path, default=Path("tests/fixtures/oxford"))
+    ap.add_argument("--mirror", type=Path, help="read members from a scripts/mirror_oxford.py directory")
     a = ap.parse_args()
+    global MIRROR
+    MIRROR = a.mirror
 
     a.out.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(a.out).free
