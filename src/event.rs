@@ -33,11 +33,19 @@ pub enum EventKind {
         /// Oid of the order this one is placed directly in front of.
         insert_before: Option<u64>,
     },
-    /// Partial fill of a resting order.
+    /// Partial fill of a resting order: a trade.
     Fill {
         /// Size before this fill.
         before: Sz,
         /// Size after this fill.
+        after: Sz,
+    },
+    /// Size cut that is not a trade, such as a reduce-only order clipped to
+    /// the position. Applied like a fill but never fills anyone.
+    Resize {
+        /// Size before.
+        before: Sz,
+        /// Size after.
         after: Sz,
     },
     /// Order left the book.

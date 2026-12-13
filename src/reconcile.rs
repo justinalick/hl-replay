@@ -246,7 +246,7 @@ fn cross_check(
                 return Err(fail("remove has a status", "reason unknown".into()));
             }
         },
-        EventKind::Fill { before, after } => {
+        EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
             if after >= before {
                 return Err(fail(
                     "fill reduces size",
