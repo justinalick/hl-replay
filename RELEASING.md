@@ -1,14 +1,32 @@
 # Releasing
 
-Publishing cannot be undone (crates.io and PyPI keep every version), so the maintainer runs these steps.
+Treat every upload as permanent. PyPI never accepts the same file name twice. crates.io does not let a published version be replaced: an owner can yank it, and can delete the crate only under the conditions of its [usage policy](https://crates.io/policies). So everything below that can fail is made to fail before anything is uploaded.
 
-One-time setup:
+## What guards a release
 
-1. crates.io: `cargo login` with an API token from <https://crates.io/settings/tokens>.
-2. PyPI: add a pending trusted publisher at <https://pypi.org/manage/account/publishing/> for project `hl-replay`, owner `justinalick`, repository `hl-replay`, workflow `release.yml`, environment `pypi`. Then create the `pypi` environment under the repository's Settings, Environments.
+`.github/workflows/release.yml` runs on a version tag and, without the upload, on every pull request that changes what goes into a wheel.
 
-Each release:
+- The tag must be `vX.Y.Z` and nothing else. `v0.1.2-rc1` or `vtest` does not start it.
+- `scripts/check_version.sh` must find the same version in `Cargo.toml`, `python/Cargo.toml` (the package and its `hl-replay` dependency), `python/pyproject.toml`, `python/hl_replay/__init__.py` and `Cargo.lock`, and the tag must name that version.
+- The tagged commit must be on `main`.
+- Each of the five wheels (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64) is built on a runner of its own kind, installed there, and must pass the Python tests. The sdist is built, installed from source, and must pass them too.
+- Each wheel must carry both license files.
+- Only then does the publish job upload to PyPI, with trusted publishing: no token is stored in the repository.
 
-1. Confirm CI is green on `main` and the version in `Cargo.toml`, `python/Cargo.toml` and `python/pyproject.toml` matches.
-2. `cargo publish --dry-run`, then `cargo publish`.
-3. `git tag -a vX.Y.Z -m "hl-replay vX.Y.Z" && git push origin vX.Y.Z`. The tag runs `.github/workflows/release.yml`, which builds wheels for Linux, macOS and Windows plus the sdist, and publishes them to PyPI.
+Wheels come from this workflow only. Never upload one built on a personal machine: maturin writes a list of the build's dependencies into each wheel, and that list records the directory the build ran in.
+
+## One-time setup
+
+1. crates.io: an API token from <https://crates.io/settings/tokens>, in `CARGO_REGISTRY_TOKEN` or given to `cargo login`.
+2. PyPI: a trusted publisher at <https://pypi.org/manage/account/publishing/> for project `hl-replay`, owner `justinalick`, repository `hl-replay`, workflow `release.yml`, environment `pypi`, and a `pypi` environment under the repository's Settings, Environments.
+
+## Each release
+
+1. Set the new version in the places `scripts/check_version.sh` reads (run `cargo check` to update `Cargo.lock`), and add its section to `CHANGELOG.md`. Say there if the release breaks the API.
+2. Open a pull request. CI and the release workflow must both be green on it.
+3. Bring the commit to `main`.
+4. Tag it: `git tag -a vX.Y.Z -m "hl-replay vX.Y.Z" && git push origin vX.Y.Z`. Wait for the release workflow to finish. It publishes the wheels and the sdist to PyPI.
+5. `cargo publish --dry-run`, then `cargo publish`, from the tagged commit.
+6. Write the GitHub release from the changelog section.
+
+If the workflow stops before its publish job, nothing was uploaded: fix the cause on `main`, delete the tag, and tag again. If a published version turns out to be wrong, yank it (`cargo yank --version X.Y.Z`, and "Yank" under the release's options on PyPI) and release the fix under the next version number.
