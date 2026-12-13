@@ -13,6 +13,9 @@ The archives are tens of GB, so nothing is downloaded whole:
 * Order statuses (`btc_orders_202512.tar.xz`) are streamed through an xz
   decompressor and a tar header parser until the target member is reached, and
   the stream is closed as soon as the time window is covered.
+* Trades (`trades_2025_12.tar`, an uncompressed tar of gzip members, one per
+  hour, all coins) are located the same way as the book diffs, and the stream
+  is closed at the first trade past the time window.
 
 Only the output files are written to disk (a few MB). Requires Python 3.9+
 and curl (curl handles proxies and TLS). No third-party packages.
@@ -26,9 +29,16 @@ Transformations applied (CC BY 4.0 requires indicating changes):
   records inside the time window are kept, and records whose status never
   touches the book (rejections) are dropped. Kept records are the original
   54-byte records, byte for byte.
+* Trades: only records for the chosen coin inside the time window are kept.
+  Every field that identifies a trader is removed: `user` (an Ethereum
+  address), `start_pos` and `cloid` from both `side_info` entries, and the
+  transaction `hash`. `trade_dir_override` is removed as unused. The kept
+  fields (`coin`, `side`, `time`, `px`, `sz`, and `oid` and `twap_id` of both
+  sides) keep their original values and key order.
 """
 
 import argparse
+import calendar
 import gzip
 import hashlib
 import json
@@ -44,6 +54,9 @@ RECORD = struct.Struct("<QIBBBIIQIiBBBBBBBII")  # SCHEMA.md section 1
 assert RECORD.size == 54
 BASE = "https://zenodo.org/api/records/18184441/files/"
 DIFFS_TAR = BASE + "book_diffs_202512.tar/content"
+# Trade fields kept in the fixture; everything else identifies a trader.
+TRADE_KEYS = ("coin", "side", "time", "px", "sz")
+SIDE_INFO_KEYS = ("oid", "twap_id")
 # statusId values that never change the visible book (SCHEMA.md, statuses.csv).
 REJECTED = {0, 3, 6, 8, 15, 17}
 MAX_DISK_WRITE = 2 * 1024**3
@@ -194,6 +207,53 @@ def stream_diffs(coin, date, hour, max_open_oid):
     return out, stats, (start, size)
 
 
+def time_ns(iso):
+    """Nanoseconds since the epoch of `2025-12-01T00:00:00.123456789` (UTC)."""
+    whole, _, frac = iso.partition(".")
+    date, clock = whole.split("T")
+    y, mo, d = (int(x) for x in date.split("-"))
+    h, mi, sec = (int(x) for x in clock.split(":"))
+    secs = calendar.timegm((y, mo, d, h, mi, sec))
+    return secs * 1_000_000_000 + int(frac.ljust(9, "0")[:9] or 0)
+
+
+def stream_trades(coin, date, hour, t_first, cutoff):
+    """Keep coin trades with t_first <= time < cutoff, without trader fields."""
+    url = BASE + f"trades_{date[:4]}_{date[4:6]}.tar/content"
+    start, size = find_tar_member(url, f"{date}/{hour}.gz")
+    p = curl(url, (start, start + size - 1))
+    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    buf = b""
+    out = []
+    twap = 0
+    prev = 0
+    done = False
+    while not done:
+        chunk = p.stdout.read(CHUNK)
+        if not chunk:
+            break  # the member ended inside the window
+        buf += gz.decompress(chunk)
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            r = json.loads(line)
+            t = time_ns(r["time"])
+            if t < prev:
+                sys.exit("trades are not sorted by time; window cut would be wrong")
+            prev = t
+            if t >= cutoff:
+                done = True
+                break
+            if r["coin"] != coin or t < t_first:
+                continue
+            kept = {k: r[k] for k in TRADE_KEYS}
+            kept["side_info"] = [{k: s[k] for k in SIDE_INFO_KEYS} for s in r["side_info"]]
+            twap += any(s["twap_id"] is not None for s in r["side_info"])
+            out.append(json.dumps(kept, separators=(",", ":")).encode())
+    p.kill()
+    p.wait()
+    return out, twap, (start, size)
+
+
 def write_gz(path, data):
     # mtime=0 and no filename make the bytes deterministic.
     with open(path, "wb") as fh:
@@ -221,6 +281,7 @@ def main():
         sys.exit("no open statuses in window")
     max_open_oid = max(opens)
     diffs, stats, (d_off, d_size) = stream_diffs(a.coin, a.date, a.hour, max_open_oid)
+    trades, twap, (t_off, t_size) = stream_trades(a.coin, a.date, a.hour, t_first, cutoff)
 
     seen_new = set()
     preexisting = set()
@@ -235,8 +296,10 @@ def main():
     stem = f"{a.coin.lower()}_{a.date}_{a.hour:02d}"
     diff_path = a.out / f"{stem}_book_diffs.jsonl.gz"
     stat_path = a.out / f"{stem}_order_statuses.bin.gz"
+    trade_path = a.out / f"{stem}_trades.jsonl.gz"
     diff_sha = write_gz(diff_path, b"\n".join(diffs) + b"\n")
     stat_sha = write_gz(stat_path, b"".join(statuses))
+    trade_sha = write_gz(trade_path, b"".join(t + b"\n" for t in trades))
 
     manifest = {
         "source": {"doi": "10.5281/zenodo.18184441", "record": 18184441, "license": "CC-BY-4.0"},
@@ -265,6 +328,17 @@ def main():
             "record_bytes": RECORD.size,
             "dropped_status_ids": sorted(REJECTED),
             "source_member": f"{a.date}/{a.coin.lower()}_{a.hour:02d}.data.gz",
+        },
+        "trades": {
+            "file": trade_path.name,
+            "sha256": trade_sha,
+            "records": len(trades),
+            "records_with_twap_id": twap,
+            "removed_fields": ["hash", "trade_dir_override", "side_info.user",
+                               "side_info.start_pos", "side_info.cloid"],
+            "source_member": f"{a.date}/{a.hour}.gz",
+            "source_tar_offset": t_off,
+            "source_member_bytes": t_size,
         },
     }
     (a.out / f"{stem}_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

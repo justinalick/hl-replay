@@ -40,5 +40,21 @@
       17
     ],
     "source_member": "20251201/btc_00.data.gz"
+  },
+  "trades": {
+    "file": "btc_20251201_00_trades.jsonl.gz",
+    "sha256": "d0c826bcafa029e821b26d9ae23edcf245e2e91ceb5e3f9a976f0aaa40edee0e",
+    "records": 3253,
+    "records_with_twap_id": 175,
+    "removed_fields": [
+      "hash",
+      "trade_dir_override",
+      "side_info.user",
+      "side_info.start_pos",
+      "side_info.cloid"
+    ],
+    "source_member": "20251201/0.gz",
+    "source_tar_offset": 331796992,
+    "source_member_bytes": 41102773
   }
 }

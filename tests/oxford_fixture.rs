@@ -21,6 +21,12 @@ fn load() -> (Vec<oxford::RawDiff>, Vec<oxford::StatusRecord>) {
     )
 }
 
+fn load_trades() -> Vec<oxford::Trade> {
+    let scale = Scale::for_coin("BTC").unwrap();
+    let text = oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_trades.jsonl.gz")).unwrap();
+    oxford::parse_trades(&text, "BTC", scale).unwrap()
+}
+
 #[test]
 fn fixture_counts_match_manifest() {
     let manifest: serde_json::Value = serde_json::from_slice(
@@ -35,6 +41,15 @@ fn fixture_counts_match_manifest() {
     assert_eq!(
         statuses.len() as u64,
         manifest["order_statuses"]["records"].as_u64().unwrap()
+    );
+    let trades = load_trades();
+    assert_eq!(
+        trades.len() as u64,
+        manifest["trades"]["records"].as_u64().unwrap()
+    );
+    assert_eq!(
+        trades.iter().filter(|t| t.taker_twap).count() as u64,
+        manifest["trades"]["records_with_twap_id"].as_u64().unwrap()
     );
 }
 
