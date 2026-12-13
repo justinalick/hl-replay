@@ -20,8 +20,33 @@ pub struct Fixture {
 }
 
 pub fn load() -> Fixture {
+    load_dir(Path::new(DIR))
+}
+
+/// The committed fixture, or the BTC extract in the directory named by the
+/// `HL_REPLAY_DATA` environment variable (the three files that
+/// `scripts/extract_oxford_fixture.py` writes). For the tests that hold on
+/// any data, not the ones that pin the fixture's numbers.
+pub fn load_env() -> Fixture {
+    match std::env::var_os("HL_REPLAY_DATA") {
+        Some(dir) => load_dir(Path::new(&dir)),
+        None => load(),
+    }
+}
+
+fn load_dir(dir: &Path) -> Fixture {
     let scale = Scale::for_coin("BTC").unwrap();
-    let read = |name: &str| oxford::read_gz(&Path::new(DIR).join(name)).unwrap();
+    // The one file in `dir` whose name ends like the fixture's.
+    let read = |name: &str| {
+        let suffix = name.trim_start_matches("btc_20251201_00");
+        let mut hits = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.to_str().is_some_and(|p| p.ends_with(suffix)));
+        let path = hits.next().unwrap_or_else(|| panic!("no *{suffix}"));
+        assert!(hits.next().is_none(), "more than one *{suffix}");
+        oxford::read_gz(&path).unwrap()
+    };
     Fixture {
         scale,
         diffs: parse_diffs(&read(DIFFS), "BTC", scale).unwrap(),

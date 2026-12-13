@@ -1,4 +1,6 @@
-//! Throughput benchmarks on the committed fixture (criterion).
+//! Throughput of each stage (criterion), on the committed fixture or on the
+//! extract in the directory named by `HL_REPLAY_DATA` (see
+//! `docs/benchmarks.md`).
 
 // criterion's macros generate undocumented items.
 #![allow(missing_docs)]
@@ -7,6 +9,7 @@ use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use hl_replay::oxford::{self, diff::parse_diffs};
+use hl_replay::reconcile;
 use hl_replay::replay::{Replay, ReplayConfig};
 
 #[allow(missing_docs, dead_code)]
@@ -15,7 +18,12 @@ mod common;
 fn benches(c: &mut Criterion) {
     let f = common::load();
     let n_events = f.joined.events.len() as u64;
-    let mut g = c.benchmark_group("fixture");
+    let name = if std::env::var_os("HL_REPLAY_DATA").is_some() {
+        "extract"
+    } else {
+        "fixture"
+    };
+    let mut g = c.benchmark_group(name);
     g.sample_size(30);
 
     g.throughput(Throughput::Elements(f.statuses.len() as u64));
@@ -42,6 +50,12 @@ fn benches(c: &mut Criterion) {
                 black_box(&f.trades),
                 f.scale,
             )
+        });
+    });
+
+    g.bench_function("reconcile", |b| {
+        b.iter(|| {
+            reconcile::replay_oxford(black_box(&f.joined), black_box(&f.statuses), f.scale).unwrap()
         });
     });
 
