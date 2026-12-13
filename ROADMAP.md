@@ -185,6 +185,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B14 | Agent-based stress harness for HIP-3 parameters | Margin and OI cap sizing before deployment | M3, B5 | 3 |
 | B15 | Executable specification of the matching rules, checked against the engine | Links the engine to a reviewable spec | M2 | 2 |
 | B16 | Cancel-first study across days and coins with significance tests | Turns a one-hour point estimate into a result with an interval | M3 | 1 |
+| B17 | Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
 
 ## Non-goals for v0.1
 
