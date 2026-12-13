@@ -54,13 +54,103 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [ ] Publish to crates.io and PyPI (needs maintainer accounts; see RELEASING.md)
 - [ ] Writeup published on justinalick.com
 
+## Milestones (v0.2, draft)
+
+Status: draft for maintainer approval. Nothing below is started. Under rule 3, each milestone that comes from the backlog (M6 is B1, M7 is B2, M8 is B16) also needs the maintainer's approval in its own issue before work starts.
+
+**Entry condition.** v0.2 starts only when M4 is closed. Under rule 1, M4 is still the current milestone: the crates.io/PyPI publish and the writeup are open. The maintainer either finishes them or moves the publish item to v0.2's non-goals in a commit. The writeup stays required; it is the part of v0.1 a hiring manager actually reads.
+
+**Goal.** Close the gap between the pitch and the evidence. The README says "latency in blocks", but Oxford data has no block numbers, so v0.1 uses an inferred batch (DESIGN.md D3), and its headline study number rests on one hour of one coin. v0.2 adds block-level ground truth, a second independent correctness check, and a study result with confidence intervals. It adds no new kind of feature.
+
+**Budget.** Four weekends: M5 0.5 (to be revised when the audit reports), M6 1.5, M7 0.5, M8 1, M9 0.5.
+
+### M5. Audit fixes (placeholder)
+
+Filled in when the independent pre-v0.1 audit reports. Until then the criteria are:
+
+- [ ] Every audit finding has an issue, rated blocker, major or minor
+- [ ] Every blocker and major finding is fixed with a regression test that fails before the fix, or closed with a written reason in its issue
+- [ ] Minor findings are tagged `found-work`; none is fixed unless it blocks a criterion here
+- [ ] If a fix changes replay output, the golden digest is updated in the same commit with the reason, and the cancel-first and benchmark numbers in the README are rerun before the commit merges
+- [ ] Specific findings listed here once the audit reports: _none yet_
+
+### M6. Node ingest and block ground truth (B1)
+
+The claim this milestone tests, not assumes: that node output resolves what D3 left open. Oxford `ts` is treated as block time, so a `ts` group may already be one block; what D3 could not settle is the sort unit inside a block (up to nine ALO/cancel cycles per `ts`, DESIGN.md S7). Node diffs written `--batch-by-block` give one line per block and may not mark consensus batches either. The criteria are written so the milestone is done whichever way that lands.
+
+- [ ] Data source recorded in DESIGN.md: a non-validator node run for a bounded window (hyperliquid-dex/node README lists 16 vCPUs, 128 GB RAM, 500 GB SSD, and about 100 GB of output per day), with its cost, the dates recorded, and the redistribution status of a committed slice. Self-recorded data only; no vendor feeds
+- [ ] Parser for `node_raw_book_diffs` and `node_order_statuses` in `--batch-by-block` form, mapping into the existing event type with `block: Some(n)`; side spelling per D8
+- [ ] `insertBefore` (priority ALO, 2026 data) honored in the book, with a property test. DESIGN.md section 9 is updated, since it lists this as a v0.1 non-goal
+- [ ] Level 3 reconciliation (DESIGN.md section 6) on real data: seed from a node L4 snapshot (`compute-l4-snapshots`), replay to the next periodic snapshot, and require full equality of oid set, sizes and queue order at every level. Any mismatch fails the run
+- [ ] Node fixture under `tests/fixtures/node/`, under 5 MB, with provenance, extraction script and SHA-256; if redistribution is not clearly allowed, the test is local-only and CI runs on a synthetic fixture in the same format
+- [ ] Every parser (Oxford and node) has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
+- [ ] D3 answered with data and recorded in DESIGN.md: is `block_time` unique per `block_number`, and do in-block category cycles persist when blocks are known? If the sort unit still cannot be observed, D3 stays open and names the source that could settle it (`replica_cmds`); building on it is out of scope
+- [ ] The latency API takes blocks on node data and batches on Oxford data, and the README says which unit each source uses
+- [ ] Benchmark table rerun on the node fixture, same harness, reported next to the Oxford numbers
+
+### M7. Cross-validation against oxarchive (B2)
+
+Weaker evidence than M6's snapshot equality: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
+
+- [ ] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
+- [ ] On the Oxford fixture and the node fixture, oid set and per-level total size are compared at every `ts` group (Oxford) and every block (node)
+- [ ] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
+- [ ] No vendor data is fetched, stored or committed
+
+### M8. Cancel-first study at scale (B16)
+
+- [ ] Analysis plan committed before any new hour is run: hypotheses, sample, test statistic, horizons, correction for multiple tests, and what counts as a null result. Changes after that are listed in the report as deviations
+- [ ] Sample: BTC, ETH and SOL (the Oxford coins), at least 10 days of December 2025, every hour of each chosen day; days chosen by a fixed seed, written in the plan
+- [ ] Every hour passes reconciliation and `sim::validate_queue_model` with zero mismatches. A failing hour blocks the milestone until it is explained; it is never dropped silently
+- [ ] Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of avoided fills (joint arm) minus that of actual maker fills, with a 95% cluster-bootstrap interval and Holm-adjusted p-values across coins and horizons
+- [ ] Robustness arm: the same estimate with the `ts` group instead of the inferred batch as the sort unit, so the result does not hang on D3
+- [ ] `docs/cancel-first.md` replaces the one-hour headline with the pooled and per-coin results, intervals included; the README headline quotes an interval, not a point estimate
+- [ ] One command reproduces the study from Zenodo, with the list of hours and expected SHA-256 of each extract
+
+### M9. Ship v0.2
+
+- [ ] README updated within the five-minute budget: node ingest, the D3 answer, the reconciliation levels each source passes, the study headline with its interval
+- [ ] `CHANGELOG.md` entry for 0.2.0
+- [ ] Tag v0.2.0 with wheels building on Linux, macOS and Windows
+- [ ] Short addendum to the writeup on justinalick.com with the multi-day result
+
+### Rules for v0.2
+
+Rules 1 to 4 and 6 above apply unchanged; rule 7 replaces rule 5 for v0.2. In addition:
+
+7. **Kill rule.** If M6 has not passed level 3 reconciliation on a node fixture by the end of v0.2 week 2, cut M7 entirely and ship M8 on Oxford data. If no node data has been recorded by the end of week 1, move to M8 and return to M6 only if time remains; this is the one allowed exception to rule 1. Never add scope to recover time.
+8. **Null results ship.** If the study finds no significant effect, that is the headline. The analysis plan is not revised to find one.
+9. **Node data needs snapshot equality.** On node data, "passed reconciliation" in rule 6 means level 3 (full L4 snapshot equality), not only invariants. Node recordings stay out of the repo unless their redistribution status is clear.
+
+### Non-goals for v0.2
+
+- Everything in the v0.1 non-goals
+- Live streaming from a node (B11); v0.2 reads recorded files only
+- One-run multi-coin replay (B5); the study runs each coin separately
+- Reconstructing the in-block sort unit from `replica_cmds`; M6 may name it as the source, not build on it
+- Priority-fee modeling beyond replaying recorded `insertBefore` anchors
+
+### Cut from v0.2, and why
+
+| ID | Why it is not in v0.2 |
+|---|---|
+| B3 | cargo-fuzz needs nightly, which the stable-toolchain rule forbids. Replaced by the stable proptest criterion in M6 |
+| B4 | Shared CI runners are too noisy for per-commit regression gates; the README benchmark table, rerun per release, is enough |
+| B5 | The study runs coins separately; one-run multi-coin adds API without a reader |
+| B6, B7, B9 | Research or demo features. Each needs the evidence v0.2 builds first |
+| B8 | Needs submit-to-ack gaps from orders we place; the project never places orders |
+| B10, B11 | Speed and live use; neither changes what a reader can verify |
+| B12, B13 | Presentation. The README is the product for this audience |
+| B14 | Depends on B5; far outside the simulation-layer focus |
+| B15 | The strongest candidate left out: an executable spec would show rigor, but it costs two weekends. First candidate for v0.3 |
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.
 
 | ID | Feature | Why it matters | Depends on | Effort |
 |---|---|---|---|---|
-| B1 | Hyperliquid node output ingest (`node_raw_book_diffs`, `node_order_statuses`) | Lets users replay data they record themselves | M1 | 1 |
+| B1 | Hyperliquid node output ingest (`node_raw_book_diffs`, `node_order_statuses`) | Real block numbers and L4 snapshots for level 3 reconciliation; lets users replay data they record themselves | M1 | 1.5 |
 | B2 | Cross-validation against oxarchive's reconstructor | Independent correctness evidence | M2 | 0.5 |
 | B3 | Parser fuzzing with cargo-fuzz | Malformed input must never panic | M1 | 0.5 |
 | B4 | Benchmark regression tracking in CI | Catches performance regressions per commit | M2 | 0.5 |
@@ -75,6 +165,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B13 | Documentation site (mdBook) | Onboarding beyond the README | M4 | 1 |
 | B14 | Agent-based stress harness for HIP-3 parameters | Margin and OI cap sizing before deployment | M3, B5 | 3 |
 | B15 | Executable specification of the matching rules, checked against the engine | Links the engine to a reviewable spec | M2 | 2 |
+| B16 | Cancel-first study across days and coins with significance tests | Turns a one-hour point estimate into a result with an interval | M3 | 1 |
 
 ## Non-goals for v0.1
 
