@@ -56,7 +56,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. M7 and M8 wait: the maintainer judged a rented node too expensive (2026-12-13), so M9 runs first, on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -64,7 +64,7 @@ Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 
 
 **Order.** Audit report, then fixes shipped as 0.1.2 with the writeup corrected (M5), then the replay viewer on the corrected semantics (M6), then the rest.
 
-**Budget.** Five weekends: M5 0.5 (to be revised when the audit reports), M6 1, M7 1.5, M8 0.5, M9 1, M10 0.5.
+**Budget.** Five weekends: M5 0.5 (to be revised when the audit reports), M6 1, M7 0.5, M8 0.5, M9 1, M10 0.5.
 
 ### M5. Audit fixes
 
@@ -91,26 +91,24 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 - [x] Hosted on justinalick.com through the site's normal PR and deploy path (justinalick.com/projects/hl-replay/viewer/, copied from 46e4a95)
 
 
-### M7. Node ingest and block ground truth (B1)
+### M7. Block ground truth from public node fills (B1, scoped down)
 
-0.1.2 settled the unit on Oxford data: one block time is one block, and about 99% of blocks are one sorted run (DESIGN.md S7, D3). What node data adds is block numbers to check that against, L4 snapshots for exact reconciliation, and data from the current fee regime (priority ALO).
+0.1.2 settled the unit on Oxford data: one block time is one block, and about 99% of blocks are one sorted run (DESIGN.md S7, D3). Block numbers can check the first half of that. The maintainer judged a rented node too expensive (2026-12-13), so M7 uses Hyperliquid's public requester-pays bucket `s3://hl-mainnet-node-data`, whose `node_fills_by_block` carries `block_number` and `block_time` for every block with a fill. That bucket has no book diffs, order statuses or L4 snapshots, so level 3 reconciliation, the node diff and status parser and `insertBefore` leave v0.2 (see the cut table).
 
-- [ ] Data source recorded in DESIGN.md: a non-validator node run for a bounded window (hyperliquid-dex/node README lists 16 vCPUs, 128 GB RAM, 500 GB SSD, and about 100 GB of output per day), with its cost, the dates recorded, and the redistribution status of a committed slice. Self-recorded data only; no vendor feeds
-- [ ] Parser for `node_raw_book_diffs` and `node_order_statuses` in `--batch-by-block` form, mapping into the existing event type with `block: Some(n)`; side spelling per D8
-- [ ] `insertBefore` (priority ALO, 2026 data) honored in the book, with a property test. DESIGN.md section 9 is updated, since it lists this as a v0.1 non-goal
-- [ ] Level 3 reconciliation (DESIGN.md section 6) on real data: seed from a node L4 snapshot (`compute-l4-snapshots`), replay to the next periodic snapshot, and require full equality of oid set, sizes and queue order at every level. Any mismatch fails the run
-- [ ] Node fixture under `tests/fixtures/node/`, under 5 MB, with provenance, extraction script and SHA-256; if redistribution is not clearly allowed, the test is local-only and CI runs on a synthetic fixture in the same format
-- [ ] Every parser (Oxford and node) has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
-- [ ] D3 checked with block numbers and recorded in DESIGN.md: is `block_time` unique per `block_number`, and is the share of blocks with more than one sorted run close to Oxford's 1%? If not, D3 is reopened with the evidence
-- [ ] The latency API counts node blocks by `block_number`, and the README says how that relates to Oxford block times
-- [ ] Benchmark table rerun on the node fixture, same harness, reported next to the Oxford numbers
+- [ ] Data source recorded in DESIGN.md: bucket, object keys, sizes, cost and fetch date for 2025-12-01 hours 0 and 1 (the 0.1.2 study hours). Raw node files are never committed, since their redistribution terms are not stated
+- [ ] `scripts/check_node_blocks.py` run on both hours, and its answer recorded in DESIGN.md S7 and D3: is `block_time` unique per `block_number`, and does every BTC, ETH and SOL Oxford trade join to exactly one node block with the same time? If an Oxford block time spans two blocks, D3 is reopened with the evidence
+- [ ] DESIGN.md says what node fills cannot settle: the ~1% of blocks with more than one sorted run need the actions in order (`replica_cmds`), which stays out of v0.2
+- [ ] Every Oxford parser has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
+- [ ] README states how Oxford block times relate to block numbers, and so what "latency in blocks" means
+
+No node fills parser in the library: fills alone cannot rebuild a book, so it would serve no simulation feature.
 
 ### M8. Cross-validation against oxarchive (B2)
 
-Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
+Weaker evidence than snapshot equality would be: oxarchive keeps no time priority and uses `f64` prices (DESIGN.md section 1), so only oid sets and per-level sizes can be compared. It is the first thing cut under the kill rule.
 
 - [ ] Adapter lives in a separate workspace crate or example, so the library takes no HTTP-client dependency; oxarchive's MIT license is noted where it is used
-- [ ] On the Oxford fixture and the node fixture, oid set and per-level total size are compared at every block, Oxford and node
+- [ ] On the Oxford fixture, oid set and per-level total size are compared at every block
 - [ ] Every difference is zero or explained in `docs/cross-validation.md`; an unexplained difference blocks the milestone
 - [ ] No vendor data is fetched, stored or committed
 
@@ -128,7 +126,7 @@ Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority an
 
 ### M10. Ship v0.2
 
-- [ ] README updated within the five-minute budget: node ingest, the D3 answer, the reconciliation levels each source passes, the study headline with its interval
+- [ ] README updated within the five-minute budget: the D3 answer from node fills, the reconciliation levels each source passes, the study headline with its interval
 - [ ] `CHANGELOG.md` entry for 0.2.0
 - [ ] Tag v0.2.0 with wheels building on Linux, macOS and Windows
 - [ ] Short addendum to the writeup on justinalick.com with the multi-day result
@@ -137,7 +135,7 @@ Weaker evidence than M7's snapshot equality: oxarchive keeps no time priority an
 
 Rules 1 to 4 and 6 above apply unchanged; rule 7 replaces rule 5 for v0.2. In addition:
 
-7. **Kill rule.** If M6 runs past one weekend, ship the clip as it plays and stop adding views. If M7 has not passed level 3 reconciliation on a node fixture by the end of v0.2 week 3, cut M8 entirely and ship M9 on Oxford data. If no node data has been recorded by the end of week 2, move to M9 and return to M7 only if time remains; this is the one allowed exception to rule 1. Never add scope to recover time.
+7. **Kill rule.** If M6 runs past one weekend, ship the clip as it plays and stop adding views. If M8 is open at the end of v0.2 week 3, cut it entirely and ship M9. M9 may run while M7 is open; this is the one allowed exception to rule 1. Never add scope to recover time.
 8. **Null results ship.** If the study finds no significant effect, that is the headline. The analysis plan is not revised to find one.
 9. **Node data needs snapshot equality.** On node data, "passed reconciliation" in rule 6 means level 3 (full L4 snapshot equality), not only invariants. Node recordings stay out of the repo unless their redistribution status is clear.
 
@@ -154,6 +152,7 @@ Rules 1 to 4 and 6 above apply unchanged; rule 7 replaces rule 5 for v0.2. In ad
 
 | ID | Why it is not in v0.2 |
 |---|---|
+| B1 (rest) | Node diff and status parser, `insertBefore`, level 3 snapshot reconciliation and a node fixture all need a node recording, which costs more than the maintainer will spend (2026-12-13). Revisit if a free source of node diffs and L4 snapshots appears |
 | B3 | cargo-fuzz needs nightly, which the stable-toolchain rule forbids. Replaced by the stable proptest criterion in M7 |
 | B4 | Shared CI runners are too noisy for per-commit regression gates; the README benchmark table, rerun per release, is enough |
 | B5 | The study runs coins separately; one-run multi-coin adds API without a reader |
