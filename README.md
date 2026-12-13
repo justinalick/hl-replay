@@ -71,6 +71,7 @@ Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. E
 - **Fault injection:** `examples/inject_errors.rs` corrupts one record per trial and counts what gets past the join, the reconciliation and the queue model. Of 23 kinds of error, 20 are caught in every trial. DESIGN.md section 6 has the table and says why the other three can pass (14 of 400, 2 of 312 and 27 of 51 trials).
 - **Queue model against history:** a twin of every traded order must match its fills by the end of every block (fixture in CI: 3,246 trades; the two hours: 141,688; 0 mismatches). Orders that were resized or skipped by the matching engine are left out: 1,417 in the two hours.
 - **Fill times:** every fill is dated by its trade. A second record confirms that time for 98% of the fills in the first hour and 95% in the second; the rest are TWAP slices that leave the order resting, and the run reports their count.
+- **Second reconstructor:** oxarchive's L4 reconstructor (separate code, `f64`), fed the same Oxford diffs, matches the book's oid sets, order sizes and level totals at all 1,776 fixture blocks. Both read the same input, so this is a second opinion, not ground truth ([docs/cross-validation.md](docs/cross-validation.md)).
 - **Property tests** of the book against a simple reference model (proptest).
 - **Golden digest** of the replay's output after every block, the same on Linux and macOS.
 - **Allocation test:** a counting allocator shows the replay allocates nothing.
@@ -151,9 +152,9 @@ cargo run --release --example cancel_first -- \
 
 ## Limitations
 
-- **Oxford data only.** Hyperliquid node output, which has block heights and snapshots, is designed for but not built (ROADMAP.md M7).
+- **Oxford data only.** The replay reads no node output. Hyperliquid's public node fills were used only to check the block unit (below); node book diffs and snapshots are not public, so exact snapshot reconciliation is not done.
 - **BTC only.** Each coin needs its size decimals; BTC is the only one verified against data.
-- **Blocks come from block times.** The data has no block heights, so a block is every event with one block time. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
+- **Blocks come from block times.** Oxford has no block heights, so a block is every event with one block time. Hyperliquid's node fills confirm that each such time is exactly one chain block (265,294 trades over two hours, DESIGN.md S8). The replay sees only blocks that touch the coin, about 1 in 1.2 chain blocks for BTC, so a latency of `k` blocks is at least `k` chain blocks. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
 - **No market impact.** Simulated orders do not change what historical traders did.
 - **Orders the data never touches are invisible.** An order resting untouched through the whole window cannot be seen, so a simulated order may have more queue ahead than the replay shows. Longer windows shrink this.
 - **Reconciliation has known blind spots**, listed in DESIGN.md section 6: for example the size of a reduce-only order until a cancel or a fill pins it.
