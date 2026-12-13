@@ -101,8 +101,8 @@ pub enum JoinIssue {
         /// Message.
         msg: String,
     },
-    /// A fill whose trade time differs from the time of the order's own
-    /// `filled` status for the same remaining size.
+    /// The fill that empties an order, with a trade time that differs from
+    /// the time of the order's `filled` status.
     FillTimeMismatch {
         /// Diff index.
         seq: u64,
@@ -147,7 +147,6 @@ struct StatusIndex<'a> {
     entry: HashMap<u64, &'a StatusRecord>,
     terminal: HashMap<u64, &'a StatusRecord>,
     first: HashMap<u64, &'a StatusRecord>,
-    partial: HashMap<(u64, u32), u64>,
 }
 
 impl<'a> StatusIndex<'a> {
@@ -156,7 +155,6 @@ impl<'a> StatusIndex<'a> {
             entry: HashMap::new(),
             terminal: HashMap::new(),
             first: HashMap::new(),
-            partial: HashMap::new(),
         };
         for r in statuses {
             ix.first.entry(r.oid).or_insert(r);
@@ -166,9 +164,6 @@ impl<'a> StatusIndex<'a> {
                 }
                 status_id::OPEN => {
                     ix.entry.entry(r.oid).or_insert(r);
-                }
-                status_id::FILLED if !r.is_terminal() => {
-                    ix.partial.entry((r.oid, r.sz)).or_insert(r.ts);
                 }
                 _ => {}
             }
@@ -309,17 +304,16 @@ impl Joiner<'_> {
             return None;
         }
         self.next_trade += 1;
-        // The order's own `filled` status, when it has one for this remaining
-        // size, must agree with the trade.
-        let status_ts = if new.0 == 0 {
-            self.ix
-                .terminal
-                .get(&d.oid)
-                .filter(|r| r.status_id == status_id::FILLED)
-                .map(|r| r.ts)
-        } else {
-            partial_ts(&self.ix.partial, d.oid, new, self.scale)
-        };
+        // A resting order has a `filled` status only for the fill that
+        // empties it, and that status must agree with the trade. A fill
+        // that leaves size has none: a `filled` status with size left is
+        // the aggressor's own, for what it took on arrival.
+        let status_ts = self
+            .ix
+            .terminal
+            .get(&d.oid)
+            .filter(|r| new.0 == 0 && r.status_id == status_id::FILLED)
+            .map(|r| r.ts);
         if let Some(status_ts) = status_ts.filter(|&s| s != t.ts_ns) {
             self.out.issues.push(JoinIssue::FillTimeMismatch {
                 seq,
@@ -491,24 +485,6 @@ fn is_fill_of(t: &Trade, d: &RawDiff, orig: Sz, new: Sz) -> bool {
         && orig.0.checked_sub(new.0) == Some(t.sz.0)
 }
 
-fn partial_ts(partial: &HashMap<(u64, u32), u64>, oid: u64, new: Sz, scale: Scale) -> Option<u64> {
-    // Partial-fill statuses are rare; scan the few candidate encodings of `new`.
-    (0..8u32).find_map(|dec| {
-        let sd = scale.sz_decimals;
-        let mantissa = if dec >= sd {
-            new.0.checked_mul(10u64.pow(dec - sd))?
-        } else {
-            let div = 10u64.pow(sd - dec);
-            if new.0 % div != 0 {
-                return None;
-            }
-            new.0 / div
-        };
-        let m = u32::try_from(mantissa).ok().filter(|m| *m <= 0x1FFF_FFFF)?;
-        partial.get(&(oid, (dec << 29) | m)).copied()
-    })
-}
-
 fn seed_for(
     d: &RawDiff,
     terminal: Option<&StatusRecord>,
@@ -548,7 +524,7 @@ fn seed_for(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testkit::{Case, PX, SZ};
+    use super::super::testkit::{Case, PX, SZ, enc_sz};
     use super::*;
     use Class::{Cancel, Lead, Maker, Taker};
 
@@ -584,6 +560,36 @@ mod tests {
         }
         assert_eq!((book.len(), book.order_capacity()), (1, 2), "never grew");
         assert_eq!(book.level_capacity(), 3, "never grew");
+    }
+
+    /// A resting order has a `filled` status only for the fill that
+    /// empties it. A fill that leaves size is dated by its trade alone and
+    /// is not held against that later status. (A `filled` status with size
+    /// left exists, but it is the aggressor's: on two full hours, all 6,344
+    /// of them belong to the order that took a trade at that time.)
+    #[test]
+    fn only_the_fill_that_empties_an_order_is_checked_against_its_status() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.taker(20, 2, 2, 2);
+        c.fill(20, 1, 2, 2);
+        c.taker(30, 2, 3, 3);
+        c.fill(30, 1, 3, 3);
+        c.remove(30, 1, 1, status_id::FILLED);
+        c.status_mut(1, status_id::FILLED).sz = enc_sz(0);
+        let j = c.join();
+        assert!(j.issues.is_empty(), "{:?}", j.issues);
+        let times: Vec<u64> = j.events.iter().map(|e| e.ts_ns).collect();
+        assert_eq!(times, [10, 20, 30, 30]);
+        // The status disagrees with the trade that empties the order.
+        c.status_mut(1, status_id::FILLED).ts = 31;
+        let issue = JoinIssue::FillTimeMismatch {
+            seq: 2,
+            oid: 1,
+            trade_ts: 30,
+            status_ts: 31,
+        };
+        assert_eq!(c.join().issues, [issue]);
     }
 
     #[test]
