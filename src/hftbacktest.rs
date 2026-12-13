@@ -393,4 +393,60 @@ mod tests {
         ];
         assert_eq!(converted(&events), want);
     }
+    #[test]
+    fn read_npy_says_why_it_rejects_a_file() {
+        let event = HbtEvent {
+            ev: flags::EXCH_EVENT | flags::BUY_EVENT | flags::ADD_ORDER_EVENT,
+            exch_ts: 2,
+            local_ts: 3,
+            px: 4.5,
+            qty: 0.25,
+            order_id: 6,
+            ival: 0,
+            fval: 0.0,
+        };
+        let mut good = Vec::new();
+        write_npy(&mut good, &[event]).unwrap();
+        assert_eq!(read_npy(&good), Ok(vec![event]));
+        let start = good.len() - RECORD_LEN;
+
+        // Shorter than the fixed ten bytes, with or without the magic.
+        for short in [&good[..0], &good[..7], &good[..9]] {
+            assert_eq!(read_npy(short).unwrap_err(), "not a version 1.0 .npy file");
+        }
+        let mut version_2 = good.clone();
+        version_2[6] = 2;
+        assert_eq!(
+            read_npy(&version_2).unwrap_err(),
+            "not a version 1.0 .npy file"
+        );
+        // The header is cut off, at its start and one byte before its end.
+        for cut in [10, start - 1] {
+            assert_eq!(read_npy(&good[..cut]).unwrap_err(), "bad header");
+        }
+        // Another record type: the first field is no longer called `ev`.
+        let mut other = good.clone();
+        let at = other.windows(4).position(|w| w == b"'ev'").unwrap();
+        other[at + 1] = b'x';
+        assert!(
+            read_npy(&other)
+                .unwrap_err()
+                .starts_with("unexpected descr")
+        );
+        // One byte of padding less, so the data starts at an odd offset.
+        let mut shifted = good.clone();
+        shifted.remove(start - 2);
+        let header_len = u16::try_from(start - 11).unwrap();
+        shifted[8..10].copy_from_slice(&header_len.to_le_bytes());
+        assert_eq!(
+            read_npy(&shifted).unwrap_err(),
+            format!("data starts at {}, not 64-byte aligned", start - 1)
+        );
+        // A header alone is an empty file, and a cut record is an error.
+        assert_eq!(read_npy(&good[..start]), Ok(Vec::new()));
+        assert_eq!(
+            read_npy(&good[..good.len() - 1]).unwrap_err(),
+            "data is not a whole number of records"
+        );
+    }
 }
