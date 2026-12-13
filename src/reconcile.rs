@@ -1288,6 +1288,112 @@ mod tests {
         assert_eq!(check(&c), Ok(0));
     }
 
+    /// An `open` status with no add is not a gap when the order is a
+    /// trigger order, which joins the book when it activates, or when its
+    /// id is outside the range of the adds: its add is before or after the
+    /// data.
+    #[test]
+    fn an_open_of_a_trigger_order_or_outside_the_adds_needs_no_add() {
+        let mut c = valid();
+        c.status(20, 4, OPEN, 35).is_trigger = true;
+        c.status(50, 4, OPEN, 75);
+        reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+    }
+
+    /// A position TP/SL carries size 0 in its statuses: it closes whatever
+    /// the position is when it triggers. Only that case is exempt from the
+    /// size checks, as a resting order and as a taker.
+    #[test]
+    fn only_a_position_tpsl_of_size_zero_skips_the_size_checks() {
+        const REST: &str = "add size equals status size minus taker trades";
+        const TAKE: &str = "a taker's trades add up to the size its statuses report";
+        let tpsl = |c: &mut Case, oid: u64, sz: u64| {
+            let r = c.status_mut(oid, OPEN);
+            (r.is_position_tpsl, r.sz) = (true, enc_sz(sz));
+        };
+        // Order 30 rests 5 with a status size of 0.
+        let mut c = valid();
+        tpsl(&mut c, 30, 0);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.adds_position_sized, 1);
+        // With a size in its status it is checked like any other order,
+        // and an order that is not a position TP/SL has no exemption.
+        assert_eq!(failing(|c| tpsl(c, 30, SZ - 1)), REST);
+        assert_eq!(failing(|c| c.status_mut(30, OPEN).sz = enc_sz(0)), REST);
+        // Order 50 takes 7 with a status size of 0.
+        let mut c = valid();
+        tpsl(&mut c, 50, 0);
+        reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(failing(|c| tpsl(c, 50, 8)), TAKE);
+        assert_eq!(failing(|c| c.status_mut(50, OPEN).sz = enc_sz(0)), TAKE);
+    }
+
+    /// A block whose classes drop is replayed as several batches. The
+    /// report counts each such block once, the last block included.
+    #[test]
+    fn a_block_whose_classes_drop_is_counted() {
+        let count = |c: &Case| {
+            let (_, r) = reconcile(c).unwrap_or_else(|v| panic!("{v}"));
+            (r.blocks, r.blocks_with_several_batches)
+        };
+        // Block 10 opens with one user's cancel, then another's post-only
+        // orders. No other block of the valid stream drops.
+        let mut c = valid();
+        assert_eq!(count(&c), (5, 1));
+        // Block 60, the last: a cancel, then another user's post-only order.
+        c.remove(60, 2, 70, CANCELED);
+        c.add_at(60, 5, 80, BID, ALO, (PX - 30, SZ));
+        assert_eq!(count(&c), (6, 2));
+    }
+
+    /// An order from before the data whose trades are before the data too.
+    /// Its size is a guess, and its removal as filled cannot be checked
+    /// against a trade. Both are counted, not failed.
+    #[test]
+    fn a_seed_filled_before_the_data_is_counted_as_unverified() {
+        let mut c = valid();
+        let r = c.status_mut(5, CANCELED);
+        (r.status_id, r.sz) = (FILLED, enc_sz(0));
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!((r.seeds_size_uncertain, r.removes_fill_unverified), (1, 1));
+        assert_eq!(r.removes, (3, 2));
+    }
+
+    /// A size cut on an order with no status in the window: whether the
+    /// order is reduce-only cannot be checked, so the cut is counted.
+    #[test]
+    fn a_size_cut_on_an_order_without_a_status_is_counted() {
+        let mut c = valid();
+        c.seed(6, ASK, PX + 30, SZ);
+        c.cut(6, SZ - 2);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!((r.seeds, r.resizes, r.resizes_unverified), (2, 1, 1));
+    }
+
+    /// The message names the check, the event, the order and the queue the
+    /// event touches. A structure failure found after the last event names
+    /// no event.
+    #[test]
+    fn a_violation_says_where_it_happened() {
+        let mut c = valid();
+        // The fill of order 20 starts from a size the order does not have.
+        let i = c.diff_at(20, |k| matches!(k, DiffKind::Update { .. }));
+        let (orig, new) = (Sz(SZ - 1), Sz(SZ - 3));
+        c.diffs[i].kind = DiffKind::Update { orig, new };
+        let err = reconcile(&c).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "reconciliation failed: book operation at event 6, oid 20\n  \
+             oid 20: fill 4 -> 2 but tracked size is 5\n  \
+             level: Bid px 1000: 2 orders [(10, Sz(0)), (20, Sz(5))]"
+        );
+
+        let mut book = Book::default();
+        book.corrupt_for_test();
+        assert_eq!(check_group(&book, 7).unwrap_err().seq, Some(7));
+        assert_eq!(check_group(&book, u64::MAX).unwrap_err().seq, None);
+    }
+
     /// The trade file and the statuses must agree on what each order took,
     /// so a trade missing from the diffs and the trade file alike fails.
     #[test]
