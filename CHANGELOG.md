@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cancel-first study: unfilled IOC takers.** `study::cancels_before_takers_with_iocs` and `study::unfilled_iocs` add an arm, `Report::joint_ioc`: the joint arm plus the fills that IOC orders which traded nothing would have had against the twins. `Span` gains `joint_ioc`, `share_ioc` and `gap_ioc_bps` (a breaking change for code that builds a `Span` by hand). Every other arm is unchanged. On the 2025-12-01 00:00 hour the arm adds 206 BTC to the joint arm's 1,296.
+- **M9 tooling.** `examples/study_sums` writes an hour's per-minute sums as JSON; `scripts/mirror_oxford.py` copies the chosen days' Oxford members over many connections; `scripts/m9_coverage_sim.py` checks interval coverage (`docs/m9-coverage.json`).
 - **Licensing of the Oxford data.** The crates.io package and the PyPI sdist no longer ship `tests/fixtures/oxford/` (0.1.1 and 0.1.2 carried it, with its CC BY 4.0 notice, under a package license of MIT OR Apache-2.0). The README now says the data is CC BY 4.0, not MIT or Apache, and that the fixture's numeric user ids are not anonymous. The viewer links the license and lists the changes made to the data.
 
 ## 0.1.2 (2026-12-13)
@@ -55,7 +57,7 @@ Python:
 
 ## 0.1.1 (2026-12-13)
 
-First release on crates.io and PyPI. Superseded by 0.1.2 the same day; see above.
+First release on crates.io and PyPI. Superseded by 0.1.2 the same day and yanked from both registries; see above.
 
 ## 0.1.0 (2026-12-13)
 

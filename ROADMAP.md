@@ -51,7 +51,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] README: five-minute overview, architecture diagram, benchmark table, cancel-first headline number, reproduction instructions on the Oxford dataset
 - [x] `cargo doc` builds with no warnings; public API documented
 - [x] Tag v0.1.0 (GitHub release; wheels build on Linux, macOS and Windows)
-- [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13)
+- [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13; yanked the same day in favor of 0.1.2)
 - [x] Writeup published on justinalick.com (2026-12-13, with the 0.1.2 numbers: justinalick.com/writing/hl-replay/)
 
 ## Milestones (v0.2)
