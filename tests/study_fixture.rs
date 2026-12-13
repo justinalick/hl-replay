@@ -22,7 +22,7 @@ fn study_is_deterministic_and_bounded() {
     assert_eq!(r, run());
     println!("{r:#?}");
     assert_eq!(r.anomalies, 0);
-    assert_eq!(r.batches, 2727);
+    assert_eq!((r.blocks, r.batches), (1776, 1782));
     assert!(r.cancels_with_takers <= r.cancels);
     // A cancel that moves to a random point among the takers is exposed to
     // a subset of what it sees when it moves after all of them.

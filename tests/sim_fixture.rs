@@ -4,7 +4,9 @@ use std::num::NonZeroU64;
 
 use hl_replay::oxford::Joined;
 use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, SimConfig, Simulator, Status, Tif, validate_queue_model};
+use hl_replay::sim::{
+    CancelTiming, OrderId, SimConfig, Simulator, Status, Tif, validate_queue_model,
+};
 use hl_replay::{Side, Sz};
 
 #[allow(missing_docs, dead_code)]
@@ -23,10 +25,10 @@ fn queue_model_reproduces_every_historical_fill() {
     assert!(v.mismatches.is_empty(), "{}", v.mismatches.join("\n"));
     assert_eq!((v.mismatch_count, v.anomalies), (0, 0));
     assert_eq!((v.orders, v.trades, v.excluded), (2241, 3246, 36));
-    assert_eq!(v.ts_groups, 1776);
+    assert_eq!(v.blocks, 1776);
 }
 
-/// Quote both sides at the touch every 50 batches, cancel after 20 batches.
+/// Quote both sides at the touch every 50 blocks, cancel after 20 blocks.
 fn quote(joined: &Joined, timing: CancelTiming) -> (u64, u64, u64) {
     let replay = Replay::new(
         joined.seeded_book().unwrap(),
@@ -82,4 +84,51 @@ fn quoting_at_the_touch_is_deterministic_and_cancel_order_matters() {
     println!("orders, fully filled, lots filled: before takers {before:?}, after {after:?}");
     assert!(before.2 > 0);
     assert!(after.2 >= before.2, "a later cancel can only add fills");
+}
+
+/// Audit finding 1: v0.1.1 counted latency in batches, and a block of this
+/// fixture often held several, so an order delayed by one step could act
+/// inside the block it had just seen. Latency counts blocks: an order
+/// submitted after a block is pending until the next block time, and every
+/// fill it gets is later than the block it reacted to.
+#[test]
+fn an_order_never_acts_in_the_block_it_reacted_to() {
+    let j = joined();
+    let replay = Replay::new(j.seeded_book().unwrap(), &j.events, ReplayConfig::default());
+    let mut s = Simulator::new(replay, SimConfig::default());
+    assert_eq!(SimConfig::default().latency.get(), 1);
+    // Per order: the time of the block it was submitted after.
+    let mut seen_ts: Vec<u64> = Vec::new();
+    let mut last: Option<OrderId> = None;
+    while let Some(b) = s.step() {
+        let b = b.unwrap();
+        if let Some(id) = last {
+            let o = s.order(id);
+            assert_eq!(o.live_block, b.index);
+            assert_ne!(o.status, Status::Pending, "live in the next block");
+            assert!(b.ts_ns > seen_ts[id.0 as usize]);
+        }
+        // Join the best bid after every block, and pull the quote placed
+        // five blocks ago.
+        let bid = s.book().best_bid().unwrap();
+        let id = s.submit(Side::Bid, bid, Sz(100), Tif::Alo);
+        assert_eq!(s.order(id).status, Status::Pending);
+        assert_eq!(s.order(id).live_block, b.index + 1);
+        seen_ts.push(b.ts_ns);
+        if let Some(old) = id.0.checked_sub(5) {
+            s.cancel(OrderId(old));
+        }
+        last = Some(id);
+    }
+    assert_eq!(seen_ts.len(), 1776);
+    assert!(!s.fills().is_empty(), "the quotes trade");
+    for f in s.fills() {
+        assert!(f.block >= s.order(f.id).live_block);
+        assert!(
+            f.ts_ns > seen_ts[f.id.0 as usize],
+            "order {:?} filled at the time of the block it reacted to",
+            f.id
+        );
+    }
+    assert_eq!(s.anomalies(), 0);
 }

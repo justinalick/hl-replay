@@ -3,8 +3,8 @@
 //! Oxford data has no snapshots, so a replay is checked at two levels, both
 //! fatal:
 //!
-//! 1. Book invariants after every `ts` group: list and level structure, no
-//!    order of size zero left resting, best bid below best ask.
+//! 1. Book invariants after every block: list and level structure, no order
+//!    of size zero left resting, best bid below best ask.
 //! 2. Cross-stream consistency per event: every add matches its `open` or
 //!    `triggered` status (side, price, size), every remove has a terminal
 //!    status, every fill is the next trade of the trade file (order, price,
@@ -65,8 +65,13 @@ impl std::error::Error for Violation {}
 pub struct Report {
     /// Events applied.
     pub events: usize,
-    /// `ts` groups checked.
-    pub ts_groups: usize,
+    /// Blocks checked: groups of events with one block time.
+    pub blocks: usize,
+    /// Of those, blocks whose events are not one sorted run, so the replay
+    /// splits them into several batches (see [`crate::replay::Batch`]).
+    pub blocks_with_several_batches: usize,
+    /// User cancels that are the first half of a modify.
+    pub modifies: usize,
     /// Seed orders inserted before the first event.
     pub seeds: usize,
     /// Seeds whose size is only an upper bound.
@@ -93,8 +98,8 @@ pub struct Report {
 ///
 /// # Errors
 ///
-/// Returns the first [`Violation`]: a book error, a broken invariant at a `ts` group
-/// boundary, or an event that disagrees with its order status.
+/// Returns the first [`Violation`]: a book error, a broken invariant at a block
+/// boundary, or an event that disagrees with its order status or its trade.
 pub fn replay_oxford(
     joined: &Joined,
     statuses: &[StatusRecord],
@@ -125,6 +130,7 @@ pub fn replay_oxford(
     let mut book = Book::with_capacity(joined.seeds.len() + 4096, 1024);
     let mut report = Report {
         seeds: joined.seeds.len(),
+        modifies: joined.modifies,
         ..Report::default()
     };
     for s in &joined.seeds {
@@ -142,12 +148,19 @@ pub fn replay_oxford(
     let skipped = match_time_cancels(&joined.events);
     let mut added = HashSet::new();
     let mut group_ts = None;
+    // Class of the previous event, and whether the class has dropped inside
+    // the current block.
+    let (mut prev_class, mut split) = (Class::ORDER[0], false);
     for e in &joined.events {
         if group_ts.is_some_and(|t| t != e.ts_ns) {
             check_group(&book, e.seq)?;
-            report.ts_groups += 1;
+            report.blocks += 1;
+            report.blocks_with_several_batches += usize::from(split);
+            (prev_class, split) = (Class::ORDER[0], false);
         }
         group_ts = Some(e.ts_ns);
+        split |= e.class < prev_class;
+        prev_class = e.class;
         cross_check(e, &entry, &any, scale, &mut report)?;
         check_price_priority(&book, e, &skipped)?;
         book.apply(e).map_err(|err| Violation {
@@ -163,7 +176,8 @@ pub fn replay_oxford(
     }
     if group_ts.is_some() {
         check_group(&book, u64::MAX)?;
-        report.ts_groups += 1;
+        report.blocks += 1;
+        report.blocks_with_several_batches += usize::from(split);
     }
 
     check_alo_coverage(joined, statuses, &added)?;
@@ -291,7 +305,7 @@ fn cross_check(
         }
         EventKind::Remove { reason } => match reason {
             RemoveReason::Fill => report.removes.0 += 1,
-            RemoveReason::Cancel(_) => report.removes.1 += 1,
+            RemoveReason::Cancel | RemoveReason::SystemCancel(_) => report.removes.1 += 1,
             RemoveReason::Unknown => {
                 return Err(fail("remove has a status", "reason unknown".into()));
             }
@@ -335,20 +349,19 @@ fn match_time_cancels(events: &[Event]) -> HashMap<u64, u64> {
     events
         .iter()
         .filter(|e| {
-            e.class == Class::Taker
-                && matches!(
-                    e.kind,
-                    EventKind::Remove {
-                        reason: RemoveReason::Cancel(_)
-                    }
-                )
+            matches!(
+                e.kind,
+                EventKind::Remove {
+                    reason: RemoveReason::SystemCancel(_)
+                }
+            )
         })
         .map(|e| (e.oid, e.ts_ns))
         .collect()
 }
 
 /// A fill never trades through a better-priced resting order, except one
-/// the matching engine skips and cancels in the same `ts`.
+/// the matching engine skips and cancels in the same block.
 fn check_price_priority(
     book: &Book,
     e: &Event,
@@ -420,7 +433,7 @@ fn check_group(book: &Book, next_seq: u64) -> Result<(), Violation> {
     if let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) {
         if b >= a {
             return Err(Violation {
-                check: "book not crossed at end of ts group",
+                check: "book not crossed at the end of a block",
                 seq,
                 oid: None,
                 detail: format!("best bid {} >= best ask {}", b.0, a.0),

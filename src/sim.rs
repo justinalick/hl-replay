@@ -8,11 +8,19 @@
 //! fills print through its price. Cancels of orders ahead move it up but
 //! never fill it.
 //!
-//! Latency is counted in batches, the replay's time unit (DESIGN.md D3):
-//! an action submitted after batch `t` with latency `k` takes effect in
-//! batch `t + k`. Inside that batch it is placed by Hyperliquid's sort
-//! (DESIGN.md S2): ALO orders after the batch's historical ALO adds, then
-//! cancels, then GTC and IOC orders ahead of the batch's historical takers.
+//! Latency is counted in blocks, the replay's time unit (DESIGN.md D3): an
+//! action submitted after block `t` with latency `k` takes effect in block
+//! `t + k`, so it never acts inside the block it reacted to. The data only
+//! has the blocks that touch the coin, so `k` of them is at least `k` blocks
+//! of the chain.
+//!
+//! Inside its block the action is placed by Hyperliquid's sort (DESIGN.md
+//! S2): ALO orders after the batch's historical ALO adds, then cancels, then
+//! GTC and IOC orders ahead of the batch's historical takers. Almost every
+//! block is one batch. In a block with several, the action joins the last
+//! one, the conservative choice: the data cannot say which batch it would
+//! have been in, so it is never placed ahead of an event it could have been
+//! behind.
 
 use std::num::NonZeroU64;
 
@@ -21,7 +29,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
-use crate::replay::{Batch, Observer, Replay, ReplayError};
+use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
 /// How long a trade seen behind a queue may wait for match-time cancels of
 /// the orders ahead to explain it (see [`Queue::on_event`]).
@@ -196,23 +204,24 @@ pub enum Tif {
     Ioc,
 }
 
-/// When a hypothetical cancel runs inside its batch.
+/// When a hypothetical cancel runs inside its block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CancelTiming {
     /// Hyperliquid's rule (DESIGN.md S2): cancels run before the batch's
     /// GTC and IOC orders.
     #[default]
     BeforeTakers,
-    /// Counterfactual: the cancel runs after every taker in its batch.
+    /// Counterfactual: the cancel runs after every taker of its block.
     AfterTakers,
 }
 
 /// Simulator settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimConfig {
-    /// Batches between submitting an action and its taking effect.
+    /// Blocks between submitting an action and its taking effect. At least
+    /// 1: an action cannot land in the block it was submitted after.
     pub latency: NonZeroU64,
-    /// Where cancels run inside their batch.
+    /// Where cancels run inside their block.
     pub cancel_timing: CancelTiming,
 }
 
@@ -232,7 +241,7 @@ pub struct OrderId(pub u32);
 /// Lifecycle of a hypothetical order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// Submitted, not yet reached its batch.
+    /// Submitted, not yet reached its block.
     Pending,
     /// Resting on the book.
     Resting,
@@ -257,8 +266,8 @@ pub struct SimOrder {
     pub sz: Sz,
     /// Time in force.
     pub tif: Tif,
-    /// Batch in which the order reaches the book.
-    pub live_batch: u64,
+    /// Block in which the order reaches the book ([`Block::index`]).
+    pub live_block: u64,
     /// Status.
     pub status: Status,
     /// Filled size so far.
@@ -281,9 +290,9 @@ pub enum Liquidity {
 pub struct SimFill {
     /// Order.
     pub id: OrderId,
-    /// Batch index.
-    pub batch: u64,
-    /// Batch time.
+    /// Block index ([`Block::index`]).
+    pub block: u64,
+    /// Block time.
     pub ts_ns: u64,
     /// Price.
     pub px: Px,
@@ -316,7 +325,7 @@ struct State {
     resting: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
     fills: Vec<SimFill>,
-    batch: u64,
+    block: u64,
 }
 
 /// A replay with hypothetical orders.
@@ -327,7 +336,7 @@ pub struct Simulator<'a> {
 }
 
 impl<'a> Simulator<'a> {
-    /// Wrap a replay that has not started yet, or that is between batches.
+    /// Wrap a replay that has not started yet, or that is between blocks.
     pub fn new(replay: Replay<'a>, cfg: SimConfig) -> Self {
         Self {
             replay,
@@ -343,31 +352,31 @@ impl<'a> Simulator<'a> {
         &self.replay
     }
 
-    /// The historical book after the last batch.
+    /// The historical book after the last block.
     pub fn book(&self) -> &Book {
         self.replay.book()
     }
 
-    /// Batch in which an action submitted now takes effect.
-    pub fn effective_batch(&self) -> u64 {
-        // Submitted after batch t = done - 1, effective at t + k.
-        self.replay.batches_done() + self.st.cfg.latency.get() - 1
+    /// Block in which an action submitted now takes effect.
+    pub fn effective_block(&self) -> u64 {
+        // Submitted after block t = done - 1, effective at t + k.
+        self.replay.blocks_done() + self.st.cfg.latency.get() - 1
     }
 
-    /// Submit an order. It reaches the book in [`Self::effective_batch`].
+    /// Submit an order. It reaches the book in [`Self::effective_block`].
     ///
     /// # Panics
     ///
     /// Panics on the 2^32nd order of one simulator.
     pub fn submit(&mut self, side: Side, px: Px, sz: Sz, tif: Tif) -> OrderId {
-        let due = self.effective_batch();
+        let due = self.effective_block();
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side,
             px,
             sz,
             tif,
-            live_batch: due,
+            live_block: due,
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -377,10 +386,10 @@ impl<'a> Simulator<'a> {
         id
     }
 
-    /// Request a cancel. It takes effect in [`Self::effective_batch`], at
+    /// Request a cancel. It takes effect in [`Self::effective_block`], at
     /// the point set by [`SimConfig::cancel_timing`].
     pub fn cancel(&mut self, id: OrderId) {
-        let due = self.effective_batch();
+        let due = self.effective_block();
         self.st.pending.push((due, Action::Cancel(id)));
     }
 
@@ -409,8 +418,8 @@ impl<'a> Simulator<'a> {
         self.st.queues.iter().flatten().map(Queue::anomalies).sum()
     }
 
-    /// Run the next batch with the hypothetical orders.
-    pub fn step(&mut self) -> Option<Result<Batch, ReplayError>> {
+    /// Run the next block with the hypothetical orders.
+    pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         self.replay.step_observed(&mut self.st)
     }
 }
@@ -419,7 +428,7 @@ impl State {
     fn due(&self, b: &Batch, pred: impl Fn(&Self, Action) -> bool) -> Vec<Action> {
         self.pending
             .iter()
-            .filter(|&&(due, a)| due <= b.index && pred(self, a))
+            .filter(|&&(due, a)| due <= b.block && pred(self, a))
             .map(|&(_, a)| a)
             .collect()
     }
@@ -477,7 +486,7 @@ impl State {
             left -= f;
             self.fills.push(SimFill {
                 id,
-                batch: b.index,
+                block: b.block,
                 ts_ns: b.ts_ns,
                 px,
                 sz: Sz(f),
@@ -517,8 +526,9 @@ impl State {
 
 impl Observer for State {
     fn on_phase(&mut self, book: &Book, b: &Batch, phase: Class) {
-        self.batch = b.index;
-        if self.pending.is_empty() {
+        self.block = b.block;
+        // Hypothetical actions join the last batch of their block.
+        if self.pending.is_empty() || !b.last {
             return;
         }
         let is = |tif_alo: bool| {
@@ -528,7 +538,7 @@ impl Observer for State {
             }
         };
         match phase {
-            Class::Maker => {}
+            Class::Lead | Class::Maker => {}
             Class::Cancel => {
                 let alos = self.due(b, is(true));
                 for &a in &alos {
@@ -569,7 +579,7 @@ impl Observer for State {
             order.filled.0 += filled;
             self.fills.push(SimFill {
                 id,
-                batch: self.batch,
+                block: self.block,
                 ts_ns: e.ts_ns,
                 px: order.px,
                 sz: Sz(filled),
@@ -585,7 +595,8 @@ impl Observer for State {
     }
 
     fn on_batch_end(&mut self, _book: &Book, b: &Batch) {
-        if self.cfg.cancel_timing == CancelTiming::AfterTakers && !self.pending.is_empty() {
+        let after_takers = self.cfg.cancel_timing == CancelTiming::AfterTakers;
+        if after_takers && b.last && !self.pending.is_empty() {
             self.run_cancels(b);
         }
     }
@@ -598,12 +609,12 @@ pub struct Validation {
     pub orders: u64,
     /// Their trades.
     pub trades: u64,
-    /// `ts` groups checked.
-    pub ts_groups: u64,
+    /// Blocks checked.
+    pub blocks: u64,
     /// Orders left out: resized or removed by a match-time cancel, which a
     /// hypothetical order in their place would not be.
     pub excluded: u64,
-    /// Twins whose fills differ from history at the end of a `ts` (first
+    /// Twins whose fills differ from history at the end of a block (first
     /// few, readable).
     pub mismatches: Vec<String>,
     /// Number of such differences.
@@ -618,14 +629,13 @@ fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
     let special: FxHashSet<u64> = events
         .iter()
         .filter(|e| {
-            matches!(e.kind, EventKind::Resize { .. })
-                || (e.class == Class::Taker
-                    && matches!(
-                        e.kind,
-                        EventKind::Remove {
-                            reason: RemoveReason::Cancel(_)
-                        }
-                    ))
+            matches!(
+                e.kind,
+                EventKind::Resize { .. }
+                    | EventKind::Remove {
+                        reason: RemoveReason::SystemCancel(_)
+                    }
+            )
         })
         .map(|e| e.oid)
         .collect();
@@ -640,7 +650,7 @@ fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
 /// Ground truth for the queue model. A virtual twin takes the exact queue
 /// position and size of every historical order that traded. Under FIFO the
 /// twin must have filled exactly as much as the historical order by the end
-/// of every `ts`, and never because of another order's trades.
+/// of every block, and never because of another order's trades.
 ///
 /// # Errors
 ///
@@ -679,7 +689,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         ..Validation::default()
     };
     let check = |twins: &mut FxHashMap<u64, Twin>, v: &mut Validation, seq: u64| {
-        v.ts_groups += 1;
+        v.blocks += 1;
         for (oid, t) in twins.iter() {
             if t.q.owed() > Sz(0) {
                 continue; // settles within OWED_WINDOW_NS
@@ -688,7 +698,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
                 v.mismatch_count += 1;
                 if v.mismatches.len() < 5 {
                     v.mismatches.push(format!(
-                        "ts group ending before event {seq}: twin of {oid} filled {}, history {}",
+                        "block ending before event {seq}: twin of {oid} filled {}, history {}",
                         t.got, t.want
                     ));
                 }
@@ -708,7 +718,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         }
         for (&oid, t) in &mut twins {
             // A filled twin may still collect size owed to it later in the
-            // same ts; a canceled one stops at its cancel.
+            // same block; a canceled one stops at its cancel.
             if !t.removed || t.filled_out {
                 t.got += t.q.on_event(&book, e);
             }
@@ -798,24 +808,24 @@ mod tests {
         )
     }
 
-    fn step(s: &mut Simulator<'_>) -> Batch {
+    fn step(s: &mut Simulator<'_>) -> Block {
         s.step().unwrap().unwrap()
     }
 
     #[test]
     fn queue_ahead_is_consumed_before_we_fill() {
         let mut e = Ev(Vec::new());
-        e.add(10, 1, BID, 100, 2); // batch 0: A rests
-        e.add(20, 2, BID, 100, 1); // batch 1: B rests; we join after B
-        e.add(30, 3, BID, 100, 5); // batch 2: C joins behind us
-        e.fill(40, 1, BID, 100, 2, 1); // batch 3: A partially filled
-        e.gone(50, 2, BID, 100, RemoveReason::Cancel(1)); // batch 4: B cancels
-        e.gone(60, 1, BID, 100, RemoveReason::Fill); // batch 5: A filled
-        e.fill(60, 3, BID, 100, 5, 1); // same batch: C hit for 4, we take 3
+        e.add(10, 1, BID, 100, 2); // block 0: A rests
+        e.add(20, 2, BID, 100, 1); // block 1: B rests; we join after B
+        e.add(30, 3, BID, 100, 5); // block 2: C joins behind us
+        e.fill(40, 1, BID, 100, 2, 1); // block 3: A partially filled
+        e.gone(50, 2, BID, 100, RemoveReason::Cancel); // block 4: B cancels
+        e.gone(60, 1, BID, 100, RemoveReason::Fill); // block 5: A filled
+        e.fill(60, 3, BID, 100, 5, 1); // same block: C hit for 4, we take 3
         let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
         step(&mut s);
         let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
-        assert_eq!(s.order(id).live_batch, 1);
+        assert_eq!(s.order(id).live_block, 1);
         step(&mut s);
         let pos = |s: &Simulator<'_>| s.queue_position(id).unwrap().ahead.0;
         assert_eq!(pos(&s), 3);
@@ -832,7 +842,7 @@ mod tests {
             s.fills(),
             &[SimFill {
                 id,
-                batch: 5,
+                block: 5,
                 ts_ns: 60,
                 px: Px(100),
                 sz: Sz(3),
@@ -864,23 +874,93 @@ mod tests {
     fn latency_delays_the_order() {
         let mut e = Ev(Vec::new());
         e.add(10, 1, ASK, 100, 5);
-        e.fill(20, 1, ASK, 100, 5, 4); // batch 1: trade at 100
-        e.fill(30, 1, ASK, 100, 4, 3); // batch 2: trade at 100
+        e.fill(20, 1, ASK, 100, 5, 4); // block 1: trade at 100
+        e.fill(30, 1, ASK, 100, 4, 3); // block 2: trade at 100
         let mut s = sim(&e.0, 2, CancelTiming::BeforeTakers);
         step(&mut s);
         let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
-        assert_eq!(s.order(id).live_batch, 2);
+        assert_eq!(s.order(id).live_block, 2);
         step(&mut s);
         assert_eq!(s.order(id).status, Status::Pending);
         step(&mut s);
-        assert_eq!(s.order(id).filled, Sz(1), "only batch 2's trade");
+        assert_eq!(s.order(id).filled, Sz(1), "only block 2's trade");
+    }
+
+    /// Audit finding 1: v0.1.1 counted latency in batches, and a block can
+    /// hold several, so a delayed order could land inside the block it was
+    /// waiting out. Latency counts blocks.
+    #[test]
+    fn latency_counts_blocks_not_batches() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 5); // block 0
+        e.fill(20, 1, ASK, 100, 5, 4); // block 1, first batch: trade at 100
+        e.add(20, 2, BID, 50, 1); // class drops: second batch of block 1
+        e.fill(20, 1, ASK, 100, 4, 3); // block 1, second batch: trade at 100
+        e.fill(30, 1, ASK, 100, 3, 2); // block 2: trade at 100
+        let mut s = sim(&e.0, 2, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+        assert_eq!(s.order(id).live_block, 2);
+        let b = step(&mut s);
+        assert_eq!((b.ts_ns, b.batches), (20, 2));
+        assert_eq!(
+            s.order(id).status,
+            Status::Pending,
+            "two batches at one time are one block of latency"
+        );
+        step(&mut s);
+        assert_eq!(s.order(id).filled, Sz(1), "only block 2's trade");
+        assert_eq!(s.fills()[0].ts_ns, 30);
+    }
+
+    /// An action joins the last batch of its block, so it is never placed
+    /// ahead of an event it could have been behind.
+    #[test]
+    fn actions_join_the_last_batch_of_their_block() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 5); // block 0
+        e.fill(20, 1, ASK, 100, 5, 4); // block 1, first batch
+        e.add(20, 2, BID, 50, 1); // block 1, second batch
+        e.fill(20, 1, ASK, 100, 4, 3);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(id).live_block, 1);
+        let got: Vec<_> = s.fills().iter().map(|f| (f.block, f.sz.0)).collect();
+        assert_eq!(got, [(1, 1)], "live for the second batch's trade only");
+    }
+
+    /// A cancel joins the last batch too: the takers of an earlier batch in
+    /// its block still reach the order.
+    #[test]
+    fn a_cancel_in_a_split_block_runs_in_the_last_batch() {
+        let run = |timing| {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, ASK, 100, 5); // block 0
+            e.add(20, 2, BID, 50, 1); // block 1: we rest at 99
+            e.fill(30, 1, ASK, 100, 5, 4); // block 2, first batch
+            e.add(30, 3, BID, 50, 1); // block 2, second batch
+            e.fill(30, 1, ASK, 100, 4, 3);
+            let mut s = sim(&e.0, 1, timing);
+            step(&mut s);
+            let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+            step(&mut s);
+            s.cancel(id);
+            step(&mut s);
+            *s.order(id)
+        };
+        let o = run(CancelTiming::BeforeTakers);
+        assert_eq!((o.status, o.filled), (Status::Canceled, Sz(1)));
+        let o = run(CancelTiming::AfterTakers);
+        assert_eq!((o.status, o.filled), (Status::Canceled, Sz(2)));
     }
 
     fn cancel_race(timing: CancelTiming) -> SimOrder {
         let mut e = Ev(Vec::new());
         e.add(10, 1, BID, 99, 5);
-        e.add(20, 2, ASK, 200, 1); // batch 1: we rest at 100
-        e.gone(30, 1, BID, 99, RemoveReason::Fill); // batch 2: takers sweep through 100
+        e.add(20, 2, ASK, 200, 1); // block 1: we rest at 100
+        e.gone(30, 1, BID, 99, RemoveReason::Fill); // block 2: takers sweep through 100
         let mut s = sim(&e.0, 1, timing);
         step(&mut s);
         let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
@@ -909,7 +989,7 @@ mod tests {
         step(&mut s);
         let ioc = s.submit(BID, Px(101), Sz(5), Tif::Ioc);
         let gtc = s.submit(BID, Px(100), Sz(3), Tif::Gtc);
-        s.cancel(gtc); // same batch: the cancel sorts before the GTC
+        s.cancel(gtc); // same block: the cancel sorts before the GTC
         step(&mut s);
         let o = s.order(ioc);
         assert_eq!((o.status, o.filled), (Status::Expired, Sz(4)));

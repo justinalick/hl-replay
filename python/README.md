@@ -8,11 +8,12 @@ import hl_replay
 r = hl_replay.OxfordReplay(
     "btc_20251201_00_book_diffs.jsonl.gz",
     "btc_20251201_00_order_statuses.bin.gz",
+    "btc_20251201_00_trades.jsonl.gz",
     coin="BTC",
 )
 events = r.events()             # one row per book event: add, fill, resize, remove
-top = r.top_of_book(depth=5)    # one row per batch, top five levels after it
-for chunk in r.batches(depth=1, chunk_batches=10_000):
+top = r.top_of_book(depth=5)    # one row per block, top five levels after it
+for chunk in r.blocks(depth=1, chunk_blocks=10_000):
     ...                          # stream long windows in chunks
 ```
 

@@ -3,9 +3,14 @@
 
 use std::path::Path;
 
-use hl_replay::oxford::{self, status::status_id};
+use std::collections::HashMap;
+
+use hl_replay::oxford::{
+    self,
+    status::{status_id, tif_id},
+};
 use hl_replay::reconcile::replay_oxford;
-use hl_replay::{EventKind, Side, Sz};
+use hl_replay::{Class, EventKind, RemoveReason, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -149,6 +154,150 @@ fn a_fill_stamped_one_block_early_fails() {
         (err.check, err.oid),
         ("no zero-size order rests at a block boundary", Some(oid))
     );
+}
+
+/// Audit finding 1: v0.1.1 gave every user cancel the cancel class. A
+/// modify is one action that cancels an order and places its replacement,
+/// and Hyperliquid sorts it by the new order, so v0.1.1 saw a cancel
+/// followed by a maker and cut the block there. Most of its 2,727 "batches"
+/// came from that.
+///
+/// Counted here from the statuses, not from the join's classes: 896
+/// cancels asked for by the order's owner are directly followed in their
+/// block by a post-only add, and in 889 of them the add is by the same user
+/// on the same side. Those cancels run in the maker phase. The other 7 are
+/// not modifies.
+#[test]
+fn modifies_carry_the_class_of_the_order_they_place() {
+    let f = common::load();
+    let j = f.reconciled();
+    let mut entry = HashMap::new();
+    let mut terminal = HashMap::new();
+    for r in &f.statuses {
+        match r.status_id {
+            status_id::TRIGGERED => {
+                entry.insert(r.oid, r);
+            }
+            status_id::OPEN => {
+                entry.entry(r.oid).or_insert(r);
+            }
+            _ => {}
+        }
+        if r.is_terminal() {
+            terminal.entry(r.oid).or_insert(r);
+        }
+    }
+    // The status that removed the order, for a cancel its owner asked for.
+    let owner_cancel = |e: &hl_replay::Event| {
+        let r = terminal.get(&e.oid)?;
+        let by_owner = [status_id::CANCELED, status_id::SCHEDULED_CANCEL].contains(&r.status_id);
+        (matches!(e.kind, EventKind::Remove { .. }) && by_owner).then_some(r.status_id)
+    };
+
+    let (mut pairs, mut same_user_and_side) = (0, 0);
+    for w in j.events.windows(2) {
+        let (cancel, add) = (&w[0], &w[1]);
+        let post_only = matches!(add.kind, EventKind::Add { .. })
+            && entry.get(&add.oid).is_some_and(|r| r.tif_id == tif_id::ALO);
+        let Some(status) = owner_cancel(cancel).filter(|_| post_only) else {
+            continue;
+        };
+        if cancel.ts_ns != add.ts_ns {
+            continue;
+        }
+        pairs += 1;
+        let same =
+            terminal[&cancel.oid].user_id == entry[&add.oid].user_id && cancel.side == add.side;
+        same_user_and_side += u32::from(same);
+        let want = match (status, same) {
+            (status_id::SCHEDULED_CANCEL, _) => Class::Lead,
+            (_, true) => Class::Maker,
+            (_, false) => Class::Cancel,
+        };
+        assert_eq!(cancel.class, want, "cancel at event {}", cancel.seq);
+        assert_eq!(add.class, Class::Maker, "add at event {}", add.seq);
+    }
+    assert_eq!((pairs, same_user_and_side), (896, 889));
+
+    // Every user cancel outside the cancel phase is a modify: the 889
+    // above, 41 whose new order is a GTC add, and 3 whose new order trades
+    // on arrival.
+    let mut by_class = [0usize; 4];
+    for e in &j.events {
+        if owner_cancel(e) == Some(status_id::CANCELED) {
+            let reason = RemoveReason::Cancel;
+            assert_eq!(e.kind, EventKind::Remove { reason });
+            by_class[e.class as usize] += 1;
+        }
+    }
+    println!("user cancels by class (lead, maker, cancel, taker): {by_class:?}");
+    assert_eq!(by_class[Class::Lead as usize], 0);
+    assert_eq!(by_class[Class::Maker as usize], 889);
+    assert_eq!(by_class[Class::Taker as usize], 44);
+    assert_eq!(j.modifies, 889 + 44);
+}
+
+/// Every event's class follows from the documented rules, checked on the
+/// whole fixture against the statuses and trades.
+#[test]
+fn classes_follow_the_documented_rules() {
+    let f = common::load();
+    let j = f.reconciled();
+    let mut entry = HashMap::new();
+    for r in &f.statuses {
+        match r.status_id {
+            status_id::TRIGGERED => {
+                entry.insert(r.oid, r);
+            }
+            status_id::OPEN => {
+                entry.entry(r.oid).or_insert(r);
+            }
+            _ => {}
+        }
+    }
+    let mut fills = 0;
+    let mut emptied = HashMap::new();
+    let mut counts = [0usize; 4];
+    for (i, e) in j.events.iter().enumerate() {
+        counts[e.class as usize] += 1;
+        let prev = (i > 0 && j.events[i - 1].ts_ns == e.ts_ns).then(|| j.events[i - 1].class);
+        match e.kind {
+            EventKind::Add { .. } => {
+                let r = entry[&e.oid];
+                let post_only = r.tif_id == tif_id::ALO && !r.is_trigger;
+                let want = if post_only {
+                    Class::Maker
+                } else {
+                    Class::Taker
+                };
+                assert_eq!(e.class, want, "add at event {}", e.seq);
+            }
+            EventKind::Fill { after, .. } => {
+                let twap = j.trades[fills].taker_twap;
+                fills += 1;
+                let want = if twap { Class::Lead } else { Class::Taker };
+                assert_eq!(e.class, want, "fill at event {}", e.seq);
+                if after == Sz(0) {
+                    emptied.insert(e.oid, e.class);
+                }
+            }
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            } => {
+                assert_eq!(Some(e.class), emptied.remove(&e.oid), "event {}", e.seq);
+            }
+            EventKind::Remove {
+                reason: RemoveReason::Cancel,
+            } => {} // user and scheduled cancels: see the modify test
+            EventKind::Resize { .. } | EventKind::Remove { .. } => {
+                // A side effect runs with its cause.
+                assert_eq!(e.class, prev.unwrap_or(Class::Lead), "event {}", e.seq);
+            }
+        }
+    }
+    println!("events by class (lead, maker, cancel, taker): {counts:?}");
+    assert_eq!(counts.iter().sum::<usize>(), j.events.len());
+    assert!(counts.iter().all(|&n| n > 0), "every class occurs");
 }
 
 #[test]

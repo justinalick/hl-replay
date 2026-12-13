@@ -6,13 +6,15 @@
 //!    book diffs and JSON trades) and join the three streams into
 //!    timestamped [`Event`]s, with a seed of the orders resting before the
 //!    data starts.
-//! 2. [`reconcile`]: replay with book invariants and cross-stream checks at
-//!    every `ts` group. Everything downstream refuses unverified data.
-//! 3. [`replay`]: deterministic batch replay. A batch runs Hyperliquid's
-//!    in-block sort: ALO placements, then cancels, then GTC and IOC orders.
+//! 2. [`reconcile`]: replay with book invariants at every block and
+//!    cross-stream checks on every event. Everything downstream refuses
+//!    unverified data.
+//! 3. [`replay`]: deterministic replay, one block at a time. Inside a block
+//!    the events follow Hyperliquid's sort: ALO placements, then cancels,
+//!    then GTC and IOC orders, with a modify sorted by the order it places.
 //!    The hot path ([`Book::apply`]) does not allocate.
 //! 4. [`sim`]: hypothetical orders with exact queue position and latency in
-//!    batches, validated against every historical trade.
+//!    blocks, validated against every historical trade.
 //! 5. [`study`] and [`hftbacktest`]: the cancels-before-takers study, and
 //!    export to hftbacktest's L3 feed format.
 //!
@@ -50,8 +52,8 @@
 //! let mut sim = Simulator::new(replay, cfg);
 //! let bid = sim.book().best_bid().unwrap();
 //! let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC at the touch
-//! while let Some(batch) = sim.step() {
-//!     batch?;
+//! while let Some(block) = sim.step() {
+//!     block?;
 //!     if sim.order(id).filled.0 > 0 {
 //!         break;
 //!     }

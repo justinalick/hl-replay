@@ -11,7 +11,7 @@ Example::
         coin="BTC",
     )
     events = r.events()            # one row per book event
-    top = r.top_of_book(depth=5)   # one row per batch, top five levels
+    top = r.top_of_book(depth=5)   # one row per block, top five levels
 """
 
 from __future__ import annotations
@@ -56,21 +56,26 @@ class OxfordReplay:
 
         Columns: ``ts_ns``, ``seq``, ``oid``, ``side``, ``px``, ``kind``
         (add, fill, resize, remove), ``size_before``, ``size_after``,
-        ``remove_reason`` (fill, cancel), and ``class`` (maker, cancel,
-        taker: the action's place in Hyperliquid's in-batch sort).
+        ``remove_reason`` (fill, cancel, system_cancel), and ``class`` (lead,
+        maker, cancel, taker: where the event runs inside its block; lead
+        events are the exchange's own, such as TWAP slices, and a modify
+        carries the class of the order it places).
         """
         return pl.DataFrame(self._session.events())
 
-    def batches(self, depth: int = 1, chunk_batches: int = 10_000) -> Iterator[pl.DataFrame]:
-        """Replay batch by batch, yielding frames of up to ``chunk_batches`` rows.
+    def blocks(self, depth: int = 1, chunk_blocks: int = 10_000) -> Iterator[pl.DataFrame]:
+        """Replay block by block, yielding frames of up to ``chunk_blocks`` rows.
 
-        One row per batch: ``batch``, ``ts_ns``, event counts per phase,
-        ``resting`` orders, and ``bid_px_i``, ``bid_sz_i``, ``ask_px_i``,
-        ``ask_sz_i`` for the top ``depth`` levels after the batch.
+        One row per block that touches the coin: ``block`` (a running
+        count, not a block height), ``ts_ns``, ``batches`` (sorted runs
+        inside the block, almost always 1), event counts per class
+        (``n_lead``, ``n_maker``, ``n_cancel``, ``n_taker``), ``resting``
+        orders, and ``bid_px_i``, ``bid_sz_i``, ``ask_px_i``, ``ask_sz_i``
+        for the top ``depth`` levels after the block.
         """
-        for cols in self._session.replay(depth, chunk_batches):
+        for cols in self._session.replay(depth, chunk_blocks):
             yield pl.DataFrame(cols)
 
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
-        """All batches from :meth:`batches` in one frame."""
-        return pl.concat(list(self.batches(depth)))
+        """All blocks from :meth:`blocks` in one frame."""
+        return pl.concat(list(self.blocks(depth)))

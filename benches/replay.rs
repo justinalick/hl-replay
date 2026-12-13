@@ -45,7 +45,7 @@ fn benches(c: &mut Criterion) {
         });
     });
 
-    // The hot path: seeded book in, every batch applied. Book cloning is
+    // The hot path: seeded book in, every block applied. Book cloning is
     // setup and is excluded from the timing.
     let seeded = f.joined.seeded_book().unwrap();
     g.bench_function("replay_apply", |b| {
