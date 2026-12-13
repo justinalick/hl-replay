@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: approved by the maintainer on 2026-12-13. M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. Hypothetical orders (rest of section 7) are M3. Measured results: [docs/benchmarks.md](docs/benchmarks.md).
+Status: approved by the maintainer on 2026-12-13. M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. M3 implements hypothetical orders (rest of section 7), the hftbacktest export and the cancel-first study ([docs/cancel-first.md](docs/cancel-first.md)). Measured results: [docs/benchmarks.md](docs/benchmarks.md).
 
 Every claim about Hyperliquid or the data is tagged with its source:
 

@@ -13,6 +13,7 @@ pub mod oxford;
 pub mod reconcile;
 pub mod replay;
 pub mod sim;
+pub mod study;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};
