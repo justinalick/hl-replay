@@ -101,7 +101,7 @@ pub fn replay_oxford(
         }
     }
 
-    let mut book = Book::with_capacity(joined.seeds.len() + 4096);
+    let mut book = Book::with_capacity(joined.seeds.len() + 4096, 1024);
     let mut report = Report {
         seeds: joined.seeds.len(),
         ..Report::default()

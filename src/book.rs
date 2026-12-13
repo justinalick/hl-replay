@@ -4,10 +4,12 @@
 //! is an intrusive doubly linked list through the slab, so append, cancel and
 //! `insert_before` are O(1) once the order is found by oid.
 
-use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use rustc_hash::FxHashMap;
+
 use crate::event::{Event, EventKind, Side};
+use crate::levels::SortedLevels;
 use crate::num::{Px, Sz};
 
 const NIL: u32 = u32::MAX;
@@ -111,13 +113,13 @@ impl fmt::Display for BookError {
 impl std::error::Error for BookError {}
 
 /// One coin's L4 book.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Book {
     nodes: Vec<Node>,
     free: Vec<u32>,
-    index: HashMap<u64, u32>,
-    bids: BTreeMap<Px, Level>,
-    asks: BTreeMap<Px, Level>,
+    index: FxHashMap<u64, u32>,
+    bids: SortedLevels<Level>,
+    asks: SortedLevels<Level>,
 }
 
 /// One order in a snapshot: `(oid, size)`.
@@ -163,24 +165,31 @@ impl Snapshot {
 }
 
 impl Book {
-    /// Empty book with room for `orders` resting orders before reallocating.
-    pub fn with_capacity(orders: usize) -> Self {
+    /// Empty book with room for `orders` live orders and `levels` live
+    /// price levels per side before any reallocation.
+    pub fn with_capacity(orders: usize, levels: usize) -> Self {
         Self {
             nodes: Vec::with_capacity(orders),
             free: Vec::with_capacity(orders),
-            index: HashMap::with_capacity(orders),
-            ..Self::default()
+            // Twice the order count, so tombstones from removals are cleared
+            // by in-place rehashing instead of a reallocation.
+            index: FxHashMap::with_capacity_and_hasher(
+                orders.saturating_mul(2),
+                rustc_hash::FxBuildHasher,
+            ),
+            bids: SortedLevels::with_capacity(Side::Bid, levels),
+            asks: SortedLevels::with_capacity(Side::Ask, levels),
         }
     }
 
-    fn levels(&mut self, side: Side) -> &mut BTreeMap<Px, Level> {
+    fn levels(&mut self, side: Side) -> &mut SortedLevels<Level> {
         match side {
             Side::Bid => &mut self.bids,
             Side::Ask => &mut self.asks,
         }
     }
 
-    fn levels_ref(&self, side: Side) -> &BTreeMap<Px, Level> {
+    fn levels_ref(&self, side: Side) -> &SortedLevels<Level> {
         match side {
             Side::Bid => &self.bids,
             Side::Ask => &self.asks,
@@ -271,7 +280,7 @@ impl Book {
             s
         };
         self.index.insert(oid, slot);
-        let level = *self.levels(side).entry(px).or_insert(Level {
+        let level = *self.levels(side).get_or_insert_with(px, || Level {
             head: NIL,
             tail: NIL,
             total: 0,
@@ -296,7 +305,7 @@ impl Book {
         }
         level.total += sz.0;
         level.count += 1;
-        self.levels(side).insert(px, level);
+        *self.levels(side).get_mut(px).expect("level just inserted") = level;
         Ok(())
     }
 
@@ -315,7 +324,7 @@ impl Book {
         self.nodes[slot].sz = after;
         let level = self
             .levels(n.side)
-            .get_mut(&n.px)
+            .get_mut(n.px)
             .expect("level of a live order exists");
         level.total -= before.0 - after.0;
         Ok(())
@@ -332,7 +341,7 @@ impl Book {
             self.nodes[n.next as usize].prev = n.prev;
         }
         let levels = self.levels(n.side);
-        let level = levels.get_mut(&n.px).expect("level of a live order exists");
+        let level = levels.get_mut(n.px).expect("level of a live order exists");
         if level.head == slot {
             level.head = n.next;
         }
@@ -342,7 +351,7 @@ impl Book {
         level.total -= n.sz.0;
         level.count -= 1;
         if level.count == 0 {
-            levels.remove(&n.px);
+            levels.remove(n.px);
         }
         self.free.push(slot);
         Ok(n.sz)
@@ -350,12 +359,12 @@ impl Book {
 
     /// Best bid price.
     pub fn best_bid(&self) -> Option<Px> {
-        self.bids.keys().next_back().copied()
+        self.bids.best()
     }
 
     /// Best ask price.
     pub fn best_ask(&self) -> Option<Px> {
-        self.asks.keys().next().copied()
+        self.asks.best()
     }
 
     /// Number of resting orders.
@@ -380,13 +389,13 @@ impl Book {
 
     /// Aggregate of one level.
     pub fn level(&self, side: Side, px: Px) -> Option<Level> {
-        self.levels_ref(side).get(&px).copied()
+        self.levels_ref(side).get(px).copied()
     }
 
     /// Orders at one level in queue order.
     pub fn level_orders(&self, side: Side, px: Px) -> Vec<SnapOrder> {
         let mut out = Vec::new();
-        if let Some(l) = self.levels_ref(side).get(&px) {
+        if let Some(l) = self.levels_ref(side).get(px) {
             let mut s = l.head;
             while s != NIL {
                 let n = &self.nodes[s as usize];
@@ -413,14 +422,13 @@ impl Book {
         Snapshot {
             bids: self
                 .bids
-                .keys()
-                .rev()
-                .map(|&px| (px, self.level_orders(Side::Bid, px)))
+                .iter_best_first()
+                .map(|(px, _)| (px, self.level_orders(Side::Bid, px)))
                 .collect(),
             asks: self
                 .asks
-                .keys()
-                .map(|&px| (px, self.level_orders(Side::Ask, px)))
+                .iter_best_first()
+                .map(|(px, _)| (px, self.level_orders(Side::Ask, px)))
                 .collect(),
         }
     }
@@ -430,7 +438,7 @@ impl Book {
     pub fn check_structure(&self) -> Result<(), String> {
         let mut seen = 0usize;
         for side in [Side::Bid, Side::Ask] {
-            for (&px, l) in self.levels_ref(side) {
+            for (px, l) in self.levels_ref(side).iter_best_first() {
                 let (mut total, mut count, mut prev, mut s) = (0u64, 0u32, NIL, l.head);
                 while s != NIL {
                     let n = &self.nodes[s as usize];
@@ -466,6 +474,12 @@ impl Book {
                 self.index.len()
             ))
         }
+    }
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self::with_capacity(0, 0)
     }
 }
 

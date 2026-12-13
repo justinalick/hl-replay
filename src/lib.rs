@@ -6,6 +6,7 @@
 
 pub mod book;
 pub mod event;
+pub mod levels;
 pub mod num;
 pub mod oxford;
 pub mod reconcile;
