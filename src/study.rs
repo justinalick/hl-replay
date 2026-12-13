@@ -51,6 +51,7 @@
 //! by minute, and [`Report::jackknife`] puts intervals on them.
 
 use rustc_hash::FxHashSet;
+use serde::Serialize;
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
@@ -61,7 +62,7 @@ use crate::replay::{Batch, Block, Observer, Replay, ReplayConfig, ReplayError};
 use crate::sim::Queue;
 
 /// Markouts at one horizon.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Markout {
     /// Fills with a mid at this horizon (later fills run past the data).
     pub fills: u64,
@@ -112,7 +113,7 @@ fn side_balanced_bps(by_side: &[Vec<Markout>; 2], h: usize) -> Option<f64> {
 }
 
 /// Sums of one arm over a span of time, by side.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SpanArm {
     /// Filled size, coin units.
     pub size: f64,
@@ -150,7 +151,7 @@ impl SpanArm {
 /// adds and the fills that happened. [`Report::minutes`] holds one per
 /// minute, [`Report::spans`] sums them over longer spans, and
 /// [`Report::jackknife`] puts intervals on those.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Span {
     /// Joint arm ([`Report::after_all_joint`]).
     pub joint: SpanArm,
