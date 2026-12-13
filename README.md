@@ -21,9 +21,9 @@ Version 0.1.2 answers an audit of 0.1.1 that found seven problems ([issues 6 to 
 
 ## See it
 
-[![The replay viewer: a depth ladder of Hyperliquid's BTC book with a taker sweeping eleven ask levels, and the trade tape](docs/img/viewer.png)](viewer/)
+[![The replay viewer: a depth ladder of Hyperliquid's BTC book with a taker sweeping eleven ask levels, and the trade tape](docs/img/viewer.png)](https://justinalick.com/projects/hl-replay/viewer/)
 
-`viewer/` plays one minute of the fixture in the browser, block by block: the depth ladder, adds and cancels at each level, a trade tape, and the levels a taker sweeps. It is static files with a precomputed clip (`cargo run --example viewer_clip`); a test decodes the clip and checks every level against the engine after every block. Run it locally with `python3 -m http.server -d viewer` and open <http://localhost:8000>.
+[Open the viewer](https://justinalick.com/projects/hl-replay/viewer/). `viewer/` plays one minute of the fixture in the browser, block by block: the depth ladder, adds and cancels at each level, a trade tape, and the levels a taker sweeps. It is static files with a precomputed clip (`cargo run --example viewer_clip`); a test decodes the clip and checks every level against the engine after every block. Run it locally with `python3 -m http.server -d viewer` and open <http://localhost:8000>.
 
 ## Architecture in five minutes
 
