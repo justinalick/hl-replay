@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn perp_prices_have_six_decimals_less_the_size_decimals() {
+        // BTC alone cannot tell 6 - 5 from 6 / 5.
+        for (sz_decimals, px_decimals) in [(0, 6), (2, 4), (5, 1), (6, 0)] {
+            let expected = Scale {
+                px_decimals,
+                sz_decimals,
+            };
+            assert_eq!(Scale::perp(sz_decimals), expected);
+        }
+        assert_eq!(Scale::for_coin("BTC"), Some(Scale::perp(5)));
+        assert_eq!(Scale::for_coin("ETH"), None);
+    }
+
+    #[test]
     fn errors_say_what_is_wrong_and_quote_the_input() {
         let s = Scale::perp(5);
         let message = |text: &str| s.parse_sz(text).unwrap_err().to_string();
