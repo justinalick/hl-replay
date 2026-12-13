@@ -82,10 +82,77 @@ impl Arm {
     /// directions, so this removes it to first order. `None` unless both
     /// sides have a fill at the horizon.
     pub fn side_balanced_bps(&self, h: usize) -> Option<f64> {
-        Some(f64::midpoint(
-            self.by_side[0][h].bps()?,
-            self.by_side[1][h].bps()?,
-        ))
+        side_balanced_bps(&self.by_side, h)
+    }
+}
+
+fn side_balanced_bps(by_side: &[Vec<Markout>; 2], h: usize) -> Option<f64> {
+    Some(f64::midpoint(by_side[0][h].bps()?, by_side[1][h].bps()?))
+}
+
+/// Sums of one arm over a span of time, by side.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpanArm {
+    /// Filled size, coin units.
+    pub size: f64,
+    /// Markouts of bid fills and ask fills, one per horizon.
+    pub by_side: [Vec<Markout>; 2],
+}
+
+impl SpanArm {
+    fn new(horizons: usize) -> Self {
+        let none = vec![Markout::default(); horizons];
+        Self {
+            size: 0.0,
+            by_side: [none.clone(), none],
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.size += other.size;
+        for (mine, theirs) in self.by_side.iter_mut().zip(&other.by_side) {
+            for (m, t) in mine.iter_mut().zip(theirs) {
+                m.fills += t.fills;
+                m.notional += t.notional;
+                m.pnl += t.pnl;
+            }
+        }
+    }
+
+    /// Same definition as [`Arm::side_balanced_bps`].
+    pub fn side_balanced_bps(&self, h: usize) -> Option<f64> {
+        side_balanced_bps(&self.by_side, h)
+    }
+}
+
+/// A span of the data, by the time of the fill: the fills the joint arm
+/// adds and the fills that happened. [`Report::minutes`] holds one per
+/// minute and [`Report::spans`] sums them over longer spans.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Span {
+    /// Joint arm ([`Report::after_all_joint`]).
+    pub joint: SpanArm,
+    /// Fills that happened ([`Report::baseline`]).
+    pub baseline: SpanArm,
+}
+
+impl Span {
+    fn new(horizons: usize) -> Self {
+        Self {
+            joint: SpanArm::new(horizons),
+            baseline: SpanArm::new(horizons),
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.joint.add(&other.joint);
+        self.baseline.add(&other.baseline);
+    }
+
+    /// Size of the joint arm as a share of the size that traded. `None`
+    /// if nothing traded.
+    pub fn share(&self) -> Option<f64> {
+        (self.baseline.size > 0.0).then(|| self.joint.size / self.baseline.size)
     }
 }
 
@@ -118,10 +185,39 @@ pub struct Report {
     pub anomalies: u64,
     /// Mid price after the first and the last block, quote currency.
     pub mid_first_last: (f64, f64),
+    /// The joint arm and the baseline by minute, counted from the first
+    /// event. The last minute is cut short by the end of the data.
+    pub minutes: Vec<Span>,
+}
+
+impl Report {
+    /// [`Self::minutes`] summed over spans of `minutes` minutes each. The
+    /// last span is shorter if the data does not fill it. Zero counts as
+    /// one.
+    pub fn spans(&self, minutes: usize) -> Vec<Span> {
+        self.minutes
+            .chunks(minutes.max(1))
+            .map(|chunk| {
+                let mut sum = Span::new(self.horizons_ns.len());
+                for m in chunk {
+                    sum.add(m);
+                }
+                sum
+            })
+            .collect()
+    }
 }
 
 /// Default horizons: end of block, 1 s, 10 s, 60 s.
 pub const DEFAULT_HORIZONS_NS: [u64; 4] = [0, 1_000_000_000, 10_000_000_000, 60_000_000_000];
+
+const MINUTE_NS: u64 = 60_000_000_000;
+
+/// Arm bits of a [`Fill`], in the order of the arms in the report.
+const AFTER_ALL: u8 = 1;
+const RANDOM: u8 = 2;
+const BASELINE: u8 = 4;
+const JOINT: u8 = 8;
 
 #[derive(Clone, Copy, Debug)]
 struct Fill {
@@ -130,8 +226,8 @@ struct Fill {
     lots: u64,
     ts_ns: u64,
     block: u64,
-    /// Bit 0: after-all arm, bit 1: random arm, bit 2: baseline, bit 3:
-    /// joint after-all arm.
+    /// The arms this fill belongs to: [`AFTER_ALL`], [`RANDOM`],
+    /// [`BASELINE`], [`JOINT`].
     arms: u8,
     /// Order key, to count orders per arm.
     key: u64,
@@ -207,7 +303,7 @@ impl State {
                 lots: got,
                 ts_ns: e.ts_ns,
                 block,
-                arms: 8,
+                arms: JOINT,
                 key: t.key,
             });
         }
@@ -228,14 +324,14 @@ impl Observer for State {
         for (i, t) in self.twins.iter_mut().enumerate() {
             let lots = t.q.on_event(book, e);
             if lots > 0 {
-                let random = if self.pos < t.cutoff { 2 } else { 0 };
+                let random = if self.pos < t.cutoff { RANDOM } else { 0 };
                 self.fills.push(Fill {
                     side: t.q.side(),
                     px: t.q.px(),
                     lots,
                     ts_ns: e.ts_ns,
                     block: b.block,
-                    arms: 1 | random,
+                    arms: AFTER_ALL | random,
                     key: t.key,
                 });
                 claims.push((i, lots));
@@ -251,7 +347,7 @@ impl Observer for State {
                 lots: before.0 - after.0,
                 ts_ns: e.ts_ns,
                 block: b.block,
-                arms: 4,
+                arms: BASELINE,
                 key: e.oid,
             }),
             EventKind::Remove {
@@ -335,10 +431,39 @@ pub fn cancels_before_takers(
         a.markouts = vec![Markout::default(); horizons_ns.len()];
         a.by_side = [a.markouts.clone(), a.markouts.clone()];
     }
+    let minute_of = |ts_ns: u64| usize::try_from((ts_ns - r.window_ns.0) / MINUTE_NS).ok();
+    let minutes = events
+        .last()
+        .and_then(|e| minute_of(e.ts_ns))
+        .map_or(0, |m| m + 1);
+    r.minutes = vec![Span::new(horizons_ns.len()); minutes];
+    // Profit of one fill against the mid at each horizon, where there is one.
+    let mut marks: Vec<Option<f64>> = vec![None; horizons_ns.len()];
     for f in &st.fills {
         #[allow(clippy::cast_precision_loss)]
         let (size, px) = (f.lots as f64 / sz_div, f.px.0 as f64);
         let notional = size * px / px_div;
+        let side_ix = usize::from(f.side == Side::Ask);
+        for (mark, &h) in marks.iter_mut().zip(horizons_ns) {
+            let at = if h == 0 {
+                usize::try_from(f.block).ok().and_then(|i| st.mids.get(i))
+            } else {
+                let i = st.mids.partition_point(|&(t, _)| t < f.ts_ns + h);
+                st.mids.get(i)
+            };
+            *mark = at.and_then(|&(_, mid)| mid).map(|mid| {
+                let edge = match f.side {
+                    Side::Bid => mid - px,
+                    Side::Ask => px - mid,
+                };
+                size * edge / px_div
+            });
+        }
+        let add = |m: &mut Markout, pnl: f64| {
+            m.fills += 1;
+            m.notional += notional;
+            m.pnl += pnl;
+        };
         for (i, a) in arms.iter_mut().enumerate() {
             if f.arms & (1 << i) == 0 {
                 continue;
@@ -349,25 +474,23 @@ pub fn cancels_before_takers(
             if seen[i].insert(f.key) {
                 a.orders += 1;
             }
-            let side_ix = usize::from(f.side == Side::Ask);
-            for (k, &h) in horizons_ns.iter().enumerate() {
-                let at = if h == 0 {
-                    usize::try_from(f.block).ok().and_then(|i| st.mids.get(i))
-                } else {
-                    let i = st.mids.partition_point(|&(t, _)| t < f.ts_ns + h);
-                    st.mids.get(i)
-                };
-                let Some(&(_, Some(mid))) = at else {
-                    continue;
-                };
-                let edge = match f.side {
-                    Side::Bid => mid - px,
-                    Side::Ask => px - mid,
-                };
-                for m in [&mut a.markouts[k], &mut a.by_side[side_ix][k]] {
-                    m.fills += 1;
-                    m.notional += notional;
-                    m.pnl += size * edge / px_div;
+            for (k, pnl) in marks.iter().enumerate() {
+                if let Some(pnl) = *pnl {
+                    add(&mut a.markouts[k], pnl);
+                    add(&mut a.by_side[side_ix][k], pnl);
+                }
+            }
+        }
+        let minute = minute_of(f.ts_ns).and_then(|m| r.minutes.get_mut(m));
+        let Some(minute) = minute else { continue };
+        for (bit, arm) in [(JOINT, &mut minute.joint), (BASELINE, &mut minute.baseline)] {
+            if f.arms & bit == 0 {
+                continue;
+            }
+            arm.size += size;
+            for (k, pnl) in marks.iter().enumerate() {
+                if let Some(pnl) = *pnl {
+                    add(&mut arm.by_side[side_ix][k], pnl);
                 }
             }
         }
@@ -883,5 +1006,210 @@ mod tests {
         assert_eq!(r.anomalies, 1);
         assert_eq!((r.cancels, r.cancels_with_takers), (1, 1));
         assert_eq!(r.after_all.fills, 0);
+    }
+
+    /// Minutes count from the first event, here at 30 s. The mid after each
+    /// block that moves it:
+    ///
+    /// | time | what happens | best bid | best ask | mid |
+    /// |---|---|---|---|---|
+    /// | 30 s | bid 100.0, asks 100.8, 101.0 and 102.0 rest | 100.0 | 100.8 | 100.4 |
+    /// | 85 s | a sell takes 0.4 of the bid at 100.0 | 100.0 | 100.8 | 100.4 |
+    /// | 95 s | the ask at 100.8 cancels, a buy takes all of 101.0 | 100.0 | 102.0 | 101.0 |
+    /// | 105 s | an ask rests at 101.5 | 100.0 | 101.5 | 100.75 |
+    /// | 150 s | a sell takes 0.2 of the bid at 100.0 | 100.0 | 101.5 | 100.75 |
+    #[test]
+    fn fills_are_summed_in_the_minute_they_happen() {
+        let mut events = vec![
+            add(0, 30 * S, 1, Side::Bid, 1000, 100_000),
+            add(0, 30 * S, 2, Side::Ask, 1010, 100_000),
+            add(0, 30 * S, 3, Side::Ask, 1008, 50_000),
+            add(0, 30 * S, 4, Side::Ask, 1020, 100_000),
+        ];
+        // The replay refuses a step of more than 10 s between blocks, so a
+        // bid far from the market rests every 10 s in between.
+        let quiet = |events: &mut Vec<Event>, from: u64, to: u64| {
+            for t in (from..=to).step_by(10) {
+                events.push(add(0, t * S, 100 + t, Side::Bid, 900, 100_000));
+            }
+        };
+        quiet(&mut events, 40, 80);
+        events.push(trade(0, 85 * S, 1, Side::Bid, 1000, 100_000, 60_000));
+        events.push(cancel(0, 95 * S, 3, Side::Ask, 1008));
+        events.push(trade(0, 95 * S, 2, Side::Ask, 1010, 100_000, 0));
+        let filled = EventKind::Remove {
+            reason: RemoveReason::Fill,
+        };
+        events.push(ev(0, 95 * S, 2, Side::Ask, 1010, filled, Class::Taker));
+        events.push(add(0, 105 * S, 5, Side::Ask, 1015, 100_000));
+        quiet(&mut events, 115, 145);
+        events.push(trade(0, 150 * S, 1, Side::Bid, 1000, 60_000, 40_000));
+        for (seq, e) in (0..).zip(&mut events) {
+            e.seq = seq;
+        }
+        let r = study(&events, &[0, 10 * S]);
+        assert_eq!(r.window_ns, (30 * S, 150 * S));
+        let m = |fills, notional, pnl| Markout {
+            fills,
+            notional,
+            pnl,
+        };
+        let none = || vec![Markout::default(); 2];
+        let empty = || SpanArm {
+            size: 0.0,
+            by_side: [none(), none()],
+        };
+        let want = [
+            // 85 s is 55 s after the first event. The bid's 0.4 coins at
+            // 100.0 earn 0.4 * (100.4 - 100.0) at the end of the block and
+            // 0.4 * (101.0 - 100.0) at the first block 10 s later (95 s).
+            Span {
+                joint: empty(),
+                baseline: SpanArm {
+                    size: 0.4,
+                    by_side: [vec![m(1, 40.0, 0.16), m(1, 40.0, 0.4)], none()],
+                },
+            },
+            // 95 s, 65 s after the first event. The ask at 101.0 sells 1
+            // coin: 0 against the mid of 101.0, then 101.0 - 100.75 at the
+            // block of 105 s. Without priority the canceled ask sells its
+            // 0.5 coins at 100.8 first: 0.5 * (100.8 - 101.0), then
+            // 0.5 * (100.8 - 100.75).
+            Span {
+                joint: SpanArm {
+                    size: 0.5,
+                    by_side: [none(), vec![m(1, 50.4, -0.1), m(1, 50.4, 0.025)]],
+                },
+                baseline: SpanArm {
+                    size: 1.0,
+                    by_side: [none(), vec![m(1, 101.0, 0.0), m(1, 101.0, 0.25)]],
+                },
+            },
+            // 150 s, the first instant of the third minute. The bid sells
+            // 0.2 more: 0.2 * (100.75 - 100.0). The data ends before 10 s
+            // pass.
+            Span {
+                joint: empty(),
+                baseline: SpanArm {
+                    size: 0.2,
+                    by_side: [vec![m(1, 20.0, 0.15), m(0, 0.0, 0.0)], none()],
+                },
+            },
+        ];
+        assert_eq!(r.minutes.len(), 3);
+        let same = |got: &SpanArm, want: &SpanArm| {
+            close(got.size, want.size)
+                && got
+                    .by_side
+                    .iter()
+                    .flatten()
+                    .zip(want.by_side.iter().flatten())
+                    .all(|(g, w)| {
+                        g.fills == w.fills && close(g.notional, w.notional) && close(g.pnl, w.pnl)
+                    })
+        };
+        for (i, (got, want)) in r.minutes.iter().zip(&want).enumerate() {
+            assert!(same(&got.joint, &want.joint), "minute {i}: {got:?}");
+            assert!(same(&got.baseline, &want.baseline), "minute {i}: {got:?}");
+        }
+        // The joint arm sold 0.5 of the 1.6 coins that traded.
+        let all = &r.spans(3)[0];
+        assert!(close(all.share().unwrap(), 0.5 / 1.6));
+        assert_eq!(all.joint.side_balanced_bps(0), None, "no bid fill");
+    }
+
+    /// (notional, profit) of the fills on one side, per horizon.
+    type Marks<'a> = &'a [(f64, f64)];
+
+    fn span_arm(size: f64, bids: Marks, asks: Marks) -> SpanArm {
+        let markouts = |fills: Marks| -> Vec<Markout> {
+            fills
+                .iter()
+                .map(|&(notional, pnl)| Markout {
+                    fills: u64::from(notional > 0.0),
+                    notional,
+                    pnl,
+                })
+                .collect()
+        };
+        SpanArm {
+            size,
+            by_side: [markouts(bids), markouts(asks)],
+        }
+    }
+
+    /// A report whose joint arm and baseline are the sums of `minutes`.
+    fn report_of(horizons: usize, minutes: Vec<Span>) -> Report {
+        let mut total = Span::new(horizons);
+        for m in &minutes {
+            total.add(m);
+        }
+        let arm = |a: SpanArm| Arm {
+            size: a.size,
+            by_side: a.by_side,
+            ..Arm::default()
+        };
+        Report {
+            horizons_ns: vec![0; horizons],
+            after_all_joint: arm(total.joint),
+            baseline: arm(total.baseline),
+            minutes,
+            ..Report::default()
+        }
+    }
+
+    /// One horizon, 100 of notional on every side: `(joint size, traded
+    /// size)` and the profits of the joint arm's bids and asks and of the
+    /// baseline's bids and asks.
+    fn minute(sizes: (f64, f64), pnl: [f64; 4]) -> Span {
+        let [jb, ja, bb, ba] = pnl.map(|p| [(100.0, p)]);
+        Span {
+            joint: span_arm(sizes.0, &jb, &ja),
+            baseline: span_arm(sizes.1, &bb, &ba),
+        }
+    }
+
+    #[test]
+    fn spans_sum_whole_minutes() {
+        let r = report_of(
+            1,
+            vec![
+                minute((1.0, 10.0), [1.0, 2.0, 3.0, 4.0]),
+                minute((2.0, 20.0), [10.0, 20.0, 30.0, 40.0]),
+                minute((4.0, 40.0), [100.0, 200.0, 300.0, 400.0]),
+                minute((8.0, 80.0), [1000.0, 2000.0, 3000.0, 4000.0]),
+                minute((16.0, 160.0), [5.0, 6.0, 7.0, 8.0]),
+            ],
+        );
+        // Two fills and 200 of notional on every side of a two-minute span.
+        let two = |sizes: (f64, f64), pnl: [f64; 4]| {
+            let side = |p| {
+                vec![Markout {
+                    fills: 2,
+                    notional: 200.0,
+                    pnl: p,
+                }]
+            };
+            Span {
+                joint: SpanArm {
+                    size: sizes.0,
+                    by_side: [side(pnl[0]), side(pnl[1])],
+                },
+                baseline: SpanArm {
+                    size: sizes.1,
+                    by_side: [side(pnl[2]), side(pnl[3])],
+                },
+            }
+        };
+        let want = [
+            two((3.0, 30.0), [11.0, 22.0, 33.0, 44.0]),
+            two((12.0, 120.0), [1100.0, 2200.0, 3300.0, 4400.0]),
+            r.minutes[4].clone(),
+        ];
+        assert_eq!(r.spans(2), want);
+        assert_eq!(r.spans(1), r.minutes);
+        assert_eq!(r.spans(0), r.minutes, "zero counts as one");
+        assert_eq!(r.spans(5).len(), 1);
+        assert_eq!(r.spans(6), r.spans(5), "a span longer than the data");
     }
 }
