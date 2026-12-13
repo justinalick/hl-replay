@@ -3,8 +3,8 @@
 //! Oxford data has no snapshots, so a replay is checked at two levels, both
 //! fatal:
 //!
-//! 1. Book invariants after every `ts` group: list and level structure, best
-//!    bid below best ask.
+//! 1. Book invariants after every `ts` group: list and level structure, no
+//!    order of size zero left resting, best bid below best ask.
 //! 2. Cross-stream consistency per event: every add matches its `open` or
 //!    `triggered` status (side, price, size), every remove has a terminal
 //!    status, every fill is the next trade of the trade file (order, price,
@@ -393,6 +393,30 @@ fn check_group(book: &Book, next_seq: u64) -> Result<(), Violation> {
         detail,
         context: String::new(),
     })?;
+    // A fill to zero and the removal of the filled order are two diffs of
+    // one block, so no empty order may be left when the block ends.
+    if book.zero_size_orders() > 0 {
+        let stale: Vec<_> = [Side::Bid, Side::Ask]
+            .into_iter()
+            .flat_map(|side| {
+                book.levels_best_first(side)
+                    .flat_map(move |(px, _)| book.level_orders(side, px))
+            })
+            .filter(|&(_, sz)| sz.0 == 0)
+            .map(|(oid, _)| oid)
+            .take(8)
+            .collect();
+        return Err(Violation {
+            check: "no zero-size order rests at a block boundary",
+            seq,
+            oid: stale.first().copied(),
+            detail: format!(
+                "orders resting with size zero at the end of the block: {}",
+                book.zero_size_orders()
+            ),
+            context: format!("oids {stale:?}"),
+        });
+    }
     if let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) {
         if b >= a {
             return Err(Violation {

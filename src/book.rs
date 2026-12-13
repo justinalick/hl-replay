@@ -120,6 +120,8 @@ pub struct Book {
     index: FxHashMap<u64, u32>,
     bids: SortedLevels<Level>,
     asks: SortedLevels<Level>,
+    /// Resting orders whose size is zero (filled, not yet removed).
+    zero_sized: usize,
 }
 
 /// One order in a snapshot: `(oid, size)`.
@@ -179,6 +181,7 @@ impl Book {
             ),
             bids: SortedLevels::with_capacity(Side::Bid, levels),
             asks: SortedLevels::with_capacity(Side::Ask, levels),
+            zero_sized: 0,
         }
     }
 
@@ -318,6 +321,7 @@ impl Book {
         level.total += sz.0;
         level.count += 1;
         *self.levels(side).get_mut(px).expect("level just inserted") = level;
+        self.zero_sized += usize::from(sz.0 == 0);
         Ok(())
     }
 
@@ -340,6 +344,7 @@ impl Book {
             });
         }
         self.nodes[slot].sz = after;
+        self.zero_sized += usize::from(after.0 == 0 && before.0 > 0);
         let level = self
             .levels(n.side)
             .get_mut(n.px)
@@ -375,18 +380,37 @@ impl Book {
         if level.count == 0 {
             levels.remove(n.px);
         }
+        self.zero_sized -= usize::from(n.sz.0 == 0);
         self.free.push(slot);
         Ok(n.sz)
     }
 
-    /// Best bid price.
+    /// Best bid price: the highest price with size resting.
+    ///
+    /// The data lists a fill to zero and the removal of the filled order as
+    /// two events, so inside a block a level can hold only orders of size
+    /// zero. Such a level has nothing to trade against and is skipped.
     pub fn best_bid(&self) -> Option<Px> {
-        self.bids.best()
+        Self::best(&self.bids)
     }
 
-    /// Best ask price.
+    /// Best ask price: the lowest price with size resting (see
+    /// [`Self::best_bid`]).
     pub fn best_ask(&self) -> Option<Px> {
-        self.asks.best()
+        Self::best(&self.asks)
+    }
+
+    fn best(levels: &SortedLevels<Level>) -> Option<Px> {
+        levels
+            .iter_best_first()
+            .find(|(_, l)| l.total > 0)
+            .map(|(px, _)| px)
+    }
+
+    /// Number of resting orders of size zero: orders a fill has emptied
+    /// whose removal has not been applied yet. Zero between blocks.
+    pub fn zero_size_orders(&self) -> usize {
+        self.zero_sized
     }
 
     /// Number of resting orders.
@@ -422,7 +446,9 @@ impl Book {
         self.levels_ref(side).get(px).copied()
     }
 
-    /// Levels of one side, best first, as `(price, aggregate)`.
+    /// Levels of one side, best first, as `(price, aggregate)`. Inside a
+    /// block this can include a level whose total is zero (see
+    /// [`Self::best_bid`]).
     pub fn levels_best_first(&self, side: Side) -> impl Iterator<Item = (Px, Level)> + '_ {
         self.levels_ref(side)
             .iter_best_first()
@@ -471,13 +497,14 @@ impl Book {
     }
 
     /// Check structural invariants: list links, level totals and counts, the
-    /// oid index, and no empty level. Returns the first problem found.
+    /// oid index, the count of zero-size orders, and no level without
+    /// orders. Returns the first problem found.
     ///
     /// # Errors
     ///
     /// Returns a description of the first broken invariant.
     pub fn check_structure(&self) -> Result<(), String> {
-        let mut seen = 0usize;
+        let (mut seen, mut zero_sized) = (0usize, 0usize);
         for side in [Side::Bid, Side::Ask] {
             for (px, l) in self.levels_ref(side).iter_best_first() {
                 let (mut total, mut count, mut prev, mut s) = (0u64, 0u32, NIL, l.head);
@@ -495,6 +522,7 @@ impl Book {
                     }
                     total += n.sz.0;
                     count += 1;
+                    zero_sized += usize::from(n.sz.0 == 0);
                     prev = s;
                     s = n.next;
                 }
@@ -507,14 +535,19 @@ impl Book {
                 seen += count as usize;
             }
         }
-        if seen == self.index.len() {
-            Ok(())
-        } else {
-            Err(format!(
+        if seen != self.index.len() {
+            return Err(format!(
                 "index has {} oids, levels hold {seen}",
                 self.index.len()
-            ))
+            ));
         }
+        if zero_sized != self.zero_sized {
+            return Err(format!(
+                "{zero_sized} orders have size zero, the book counts {}",
+                self.zero_sized
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -550,6 +583,31 @@ mod tests {
         b.remove(4).unwrap();
         b.remove(3).unwrap();
         assert!(b.is_empty() && b.best_bid().is_none());
+        b.check_structure().unwrap();
+    }
+
+    #[test]
+    fn best_prices_skip_levels_emptied_by_fills() {
+        let mut b = Book::default();
+        b.add(1, Side::Bid, Px(100), Sz(5), None).unwrap();
+        b.add(2, Side::Bid, Px(99), Sz(3), None).unwrap();
+        b.add(3, Side::Ask, Px(101), Sz(2), None).unwrap();
+        assert_eq!((b.best_bid(), b.best_ask()), (Some(Px(100)), Some(Px(101))));
+        // A sell fills order 1 to zero. Its removal is a separate event.
+        b.fill(1, Sz(5), Sz(0)).unwrap();
+        assert_eq!(b.zero_size_orders(), 1);
+        assert_eq!(b.best_bid(), Some(Px(99)), "the emptied level is not a bid");
+        assert_eq!(b.levels_best_first(Side::Bid).next().unwrap().0, Px(100));
+        b.check_structure().unwrap();
+        b.fill(3, Sz(2), Sz(0)).unwrap();
+        assert_eq!((b.zero_size_orders(), b.best_ask()), (2, None));
+        b.remove(1).unwrap();
+        b.remove(3).unwrap();
+        assert_eq!(b.zero_size_orders(), 0);
+        assert_eq!((b.best_bid(), b.best_ask()), (Some(Px(99)), None));
+        // An order added with size zero counts too.
+        b.add(4, Side::Ask, Px(101), Sz(0), None).unwrap();
+        assert_eq!((b.zero_size_orders(), b.best_ask()), (1, None));
         b.check_structure().unwrap();
     }
 
