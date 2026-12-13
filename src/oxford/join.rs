@@ -8,14 +8,20 @@
 //! - `update`: a partial `filled` status with the same remaining size, else
 //!   the previous event's `ts` (partial fills mostly have no status record).
 //!
+//! Each event also gets its in-batch [`Class`]: ALO adds are makers, user
+//! and scheduled cancels are cancels, and everything else (GTC adds, trigger
+//! activations, fills, fill removals, system cancels) belongs to the taker
+//! phase that caused it.
+//!
 //! Orders touched before their `new` were resting before the data starts.
 //! They become seed orders, ordered by (creation time, oid).
 
 use std::collections::{HashMap, HashSet};
 
 use super::diff::{DiffKind, RawDiff};
-use super::status::{StatusRecord, status_id};
-use crate::event::{Event, EventKind, RemoveReason, Side};
+use super::status::{StatusRecord, status_id, tif_id};
+use crate::book::{Book, BookError};
+use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
 
 /// An order resting before the first event.
@@ -122,6 +128,29 @@ impl<'a> StatusIndex<'a> {
     }
 }
 
+impl Joined {
+    /// A book holding the seed orders, with capacity for every order and
+    /// price level in the input so the replay never reallocates.
+    pub fn seeded_book(&self) -> Result<Book, BookError> {
+        let mut levels: HashSet<(bool, Px)> = HashSet::new();
+        let mut orders = self.seeds.len();
+        for s in &self.seeds {
+            levels.insert((s.side == Side::Bid, s.px));
+        }
+        for e in &self.events {
+            if matches!(e.kind, EventKind::Add { .. }) {
+                orders += 1;
+                levels.insert((e.side == Side::Bid, e.px));
+            }
+        }
+        let mut book = Book::with_capacity(orders, levels.len());
+        for s in &self.seeds {
+            book.add(s.oid, s.side, s.px, s.sz, None)?;
+        }
+        Ok(book)
+    }
+}
+
 /// Join diffs to statuses. Both slices must be for one coin.
 pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joined {
     let StatusIndex {
@@ -209,7 +238,9 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
             (None, None) => 0,
         };
         prev_ts = Some(ts);
+        let class = class_of(kind, entry.get(&d.oid).copied());
         out.events.push(Event {
+            class,
             ts_ns: ts,
             block: None,
             seq,
@@ -223,6 +254,20 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
     out.seeds
         .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
     out
+}
+
+/// In-batch class of a joined event (see the module docs).
+fn class_of(kind: EventKind, entry: Option<&StatusRecord>) -> Class {
+    match kind {
+        EventKind::Add { .. } => match entry {
+            Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
+            _ => Class::Taker,
+        },
+        EventKind::Remove {
+            reason: RemoveReason::Cancel(status_id::CANCELED | status_id::SCHEDULED_CANCEL),
+        } => Class::Cancel,
+        EventKind::Fill { .. } | EventKind::Remove { .. } => Class::Taker,
+    }
 }
 
 fn partial_ts(partial: &HashMap<(u64, u32), u64>, oid: u64, new: Sz, scale: Scale) -> Option<u64> {

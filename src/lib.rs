@@ -10,7 +10,8 @@ pub mod levels;
 pub mod num;
 pub mod oxford;
 pub mod reconcile;
+pub mod replay;
 
 pub use book::{Book, BookError, Snapshot};
-pub use event::{Event, EventKind, RemoveReason, Side};
+pub use event::{Class, Event, EventKind, RemoveReason, Side};
 pub use num::{Px, Scale, Sz};
