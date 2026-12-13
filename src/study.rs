@@ -385,6 +385,9 @@ mod tests {
     use super::*;
     use crate::num::Sz;
 
+    /// One second in ns.
+    const S: u64 = 1_000_000_000;
+
     fn ev(
         seq: u64,
         ts: u64,
@@ -549,7 +552,6 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn markouts_match_a_hand_computed_stream() {
-        const S: u64 = 1_000_000_000;
         let scale = Scale::perp(5);
         let fill = |seq, ts, oid, side, px, before, after| {
             let k = EventKind::Fill {
@@ -593,6 +595,8 @@ mod tests {
             cancels_before_takers(Book::default(), &events, scale, &DEFAULT_HORIZONS_NS).unwrap();
         assert_eq!((r.blocks, r.batches, r.anomalies), (5, 5, 0));
         assert_eq!((r.cancels, r.cancels_with_takers), (1, 1));
+        assert_eq!(r.horizons_ns, DEFAULT_HORIZONS_NS);
+        assert_eq!(r.window_ns, (0, 12 * S));
         assert!(close(r.mid_first_last.0, 100.4) && close(r.mid_first_last.1, 101.25));
 
         // Fills that happened. A: bid, 0.4 at 100.0 (notional 40), block 1.
@@ -719,5 +723,165 @@ mod tests {
             seen[usize::try_from(draw).unwrap()] = true;
         }
         assert_eq!(seen, [true; 4], "every draw from 0 to 3 occurs");
+    }
+
+    /// A user cancel of the resting order `oid`.
+    fn cancel(seq: u64, ts: u64, oid: u64, side: Side, px: i64) -> Event {
+        let k = EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        };
+        ev(seq, ts, oid, side, px, k, Class::Cancel)
+    }
+
+    /// A taker trades `before - after` lots against the resting order `oid`.
+    fn trade(seq: u64, ts: u64, oid: u64, side: Side, px: i64, before: u64, after: u64) -> Event {
+        let k = EventKind::Fill {
+            before: Sz(before),
+            after: Sz(after),
+        };
+        ev(seq, ts, oid, side, px, k, Class::Taker)
+    }
+
+    fn study(events: &[Event], horizons_ns: &[u64]) -> Report {
+        cancels_before_takers(Book::default(), events, Scale::perp(5), horizons_ns).unwrap()
+    }
+
+    /// The random arm draws from the finalizer of splitmix64. That
+    /// generator is a counter that steps by 0x9e3779b97f4a7c15, put through
+    /// `mix`; its first three outputs for seed 0 are published with it.
+    #[test]
+    fn mix_gives_the_published_splitmix64_outputs() {
+        const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+        let out: Vec<u64> = (1..=3).map(|i| mix(STEP.wrapping_mul(i))).collect();
+        let want = [
+            0xe220_a839_7b1d_cdaf,
+            0x6e78_9e6a_a1b9_65f4,
+            0x06c4_5d18_8009_454f,
+        ];
+        assert_eq!(out, want);
+        assert_eq!((mix(0), mix(1)), (0, 0x5692_161d_100b_05e5));
+    }
+
+    /// Two canceled orders that one taker would have traded through. Each
+    /// alone would fill its whole 0.5 coins. Together they share the 0.6
+    /// coins that traded, the better price first.
+    #[test]
+    fn twins_share_a_trade_best_price_first() {
+        // The canceled orders rest at `pxs` (the older one first), the
+        // taker trades 0.6 coins with an order at `traded`.
+        let run = |side: Side, pxs: [i64; 2], traded: i64, far: (Side, i64)| {
+            let events = [
+                add(0, 0, 1, side, pxs[0], 50_000),
+                add(1, 0, 2, side, pxs[1], 50_000),
+                add(2, 0, 3, side, traded, 100_000),
+                add(3, 0, 4, far.0, far.1, 100_000),
+                cancel(4, 10, 1, side, pxs[0]),
+                cancel(5, 10, 2, side, pxs[1]),
+                trade(6, 10, 3, side, traded, 100_000, 40_000),
+            ];
+            let r = study(&events, &[0]);
+            assert_eq!((r.cancels, r.cancels_with_takers, r.anomalies), (2, 2, 0));
+            for a in [&r.after_all, &r.after_all_joint] {
+                assert_eq!((a.orders, a.fills), (2, 2));
+            }
+            assert!(close(r.after_all.size, 1.0), "{}", r.after_all.size);
+            let joint = r.after_all_joint;
+            assert!(close(joint.size, 0.6), "{}", joint.size);
+            joint.notional
+        };
+        let ask = (Side::Ask, 1010);
+        // Both bids at 100.0: 0.6 coins at 100.0.
+        let same_px = run(Side::Bid, [1000, 1000], 990, ask);
+        assert!(close(same_px, 60.0), "{same_px}");
+        // The older bid at 99.5, the newer at 100.0: the bid at 100.0 sells
+        // its 0.5 coins first and the one at 99.5 gets the last 0.1.
+        let bids = run(Side::Bid, [995, 1000], 990, ask);
+        assert!(close(bids, 0.5 * 100.0 + 0.1 * 99.5), "{bids}");
+        // Asks at 100.5 and 100.0, a buy that pays 101.0: the ask at 100.0
+        // is first.
+        let asks = run(Side::Ask, [1005, 1000], 1010, (Side::Bid, 990));
+        assert!(close(asks, 0.5 * 100.0 + 0.1 * 100.5), "{asks}");
+    }
+
+    /// The cancel half of a modify runs with the order that replaces it,
+    /// and a scheduled cancel is run by the exchange at the head of the
+    /// block. Neither is a cancel that the rule put ahead of the takers.
+    #[test]
+    fn only_a_cancel_in_the_cancel_phase_gets_a_twin() {
+        let run = |class: Class| {
+            let mut gone = cancel(3, 10, 1, Side::Bid, 1000);
+            gone.class = class;
+            let events = [
+                add(0, 0, 1, Side::Bid, 1000, 100_000),
+                add(1, 0, 2, Side::Bid, 990, 100_000),
+                add(2, 0, 3, Side::Ask, 1010, 100_000),
+                gone,
+                trade(4, 10, 2, Side::Bid, 990, 100_000, 50_000),
+            ];
+            let r = study(&events, &[0]);
+            (r.cancels, r.cancels_with_takers, r.after_all.fills)
+        };
+        assert_eq!(run(Class::Cancel), (1, 1, 1), "a user cancel");
+        assert_eq!(run(Class::Lead), (0, 0, 0), "a scheduled cancel");
+        assert_eq!(run(Class::Maker), (0, 0, 0), "modify to a post-only order");
+        assert_eq!(run(Class::Taker), (0, 0, 0), "modify to a GTC or IOC order");
+    }
+
+    /// An order that a trade emptied has nothing left for a taker.
+    #[test]
+    fn a_cancel_of_an_emptied_order_is_not_counted() {
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Bid, 990, 100_000),
+            add(2, 0, 3, Side::Ask, 1010, 100_000),
+            trade(3, 10, 1, Side::Bid, 1000, 100_000, 0),
+            cancel(4, 20, 1, Side::Bid, 1000),
+            trade(5, 20, 2, Side::Bid, 990, 100_000, 50_000),
+        ];
+        let r = study(&events, &[0]);
+        assert_eq!((r.cancels, r.cancels_with_takers), (0, 0));
+        assert_eq!((r.after_all.fills, r.baseline.fills), (0, 2));
+    }
+
+    /// A cancel with no taker in its batch had nothing to run ahead of, and
+    /// a twin does not outlive its batch.
+    #[test]
+    fn a_twin_lives_in_a_batch_with_takers_and_no_longer() {
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Bid, 1000, 100_000),
+            add(2, 0, 3, Side::Bid, 990, 100_000),
+            add(3, 0, 4, Side::Ask, 1010, 100_000),
+            // Alone in its batch.
+            cancel(4, 10, 1, Side::Bid, 1000),
+            // With a sell of 0.2 coins at 99.0 in its batch, then a sell of
+            // 0.3 coins in the next block.
+            cancel(5, 20, 2, Side::Bid, 1000),
+            trade(6, 20, 3, Side::Bid, 990, 100_000, 80_000),
+            trade(7, 30, 3, Side::Bid, 990, 80_000, 50_000),
+        ];
+        let r = study(&events, &[0]);
+        assert_eq!((r.cancels, r.cancels_with_takers), (2, 1));
+        assert_eq!((r.after_all.orders, r.after_all.fills), (1, 1));
+        assert!(close(r.after_all.size, 0.2), "{}", r.after_all.size);
+    }
+
+    /// A trade on an order behind the canceled one, while an order ahead of
+    /// it keeps its size and no match-time cancel clears it, cannot happen
+    /// under price-time priority.
+    #[test]
+    fn a_trade_behind_a_twin_with_size_still_ahead_is_an_anomaly() {
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000), // first in the queue
+            add(1, 0, 2, Side::Bid, 1000, 100_000), // canceled
+            add(2, 0, 3, Side::Bid, 1000, 100_000), // last in the queue
+            add(3, 0, 4, Side::Ask, 1010, 100_000),
+            cancel(4, 10, 2, Side::Bid, 1000),
+            trade(5, 10, 3, Side::Bid, 1000, 100_000, 50_000),
+        ];
+        let r = study(&events, &[0]);
+        assert_eq!(r.anomalies, 1);
+        assert_eq!((r.cancels, r.cancels_with_takers), (1, 1));
+        assert_eq!(r.after_all.fills, 0);
     }
 }
