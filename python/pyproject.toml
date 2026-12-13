@@ -8,6 +8,10 @@ version = "0.1.1"
 description = "Execution simulator for Hyperliquid's L4 order book: replay the Oxford L4 dataset into Polars"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+# Copies of the two files at the repository root. A wheel can only carry
+# license files from below this directory, and in the sdist the root's own
+# files already sit beside this one. The release workflow compares them.
+license-files = ["licenses/LICENSE-MIT", "licenses/LICENSE-APACHE"]
 requires-python = ">=3.9"
 dependencies = ["polars>=1"]
 classifiers = [
