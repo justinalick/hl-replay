@@ -1,30 +1,17 @@
 //! M3 simulator checks on the committed fixture.
 
 use std::num::NonZeroU64;
-use std::path::Path;
 
-use hl_replay::oxford::{self, Joined, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
+use hl_replay::oxford::Joined;
 use hl_replay::replay::{Replay, ReplayConfig};
 use hl_replay::sim::{CancelTiming, SimConfig, Simulator, Status, Tif, validate_queue_model};
-use hl_replay::{Scale, Side, Sz};
+use hl_replay::{Side, Sz};
 
-const DIR: &str = "tests/fixtures/oxford";
+#[allow(missing_docs, dead_code)]
+mod common;
 
 fn joined() -> Joined {
-    let scale = Scale::for_coin("BTC").unwrap();
-    let diffs =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_book_diffs.jsonl.gz")).unwrap();
-    let stats =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_order_statuses.bin.gz")).unwrap();
-    let statuses = oxford::parse_statuses(&stats).unwrap();
-    let joined = oxford::join(
-        &parse_diffs(&diffs, "BTC", scale).unwrap(),
-        &statuses,
-        scale,
-    );
-    replay_oxford(&joined, &statuses, scale).unwrap_or_else(|v| panic!("{v}"));
-    joined
+    common::load().reconciled()
 }
 
 /// Ground truth for the queue model (see `validate_queue_model`).
@@ -36,7 +23,7 @@ fn queue_model_reproduces_every_historical_fill() {
     assert!(v.mismatches.is_empty(), "{}", v.mismatches.join("\n"));
     assert_eq!((v.mismatch_count, v.anomalies), (0, 0));
     assert_eq!((v.orders, v.trades, v.excluded), (2241, 3246, 36));
-    assert_eq!(v.ts_groups, 1766);
+    assert_eq!(v.ts_groups, 1776);
 }
 
 /// Quote both sides at the touch every 50 batches, cancel after 20 batches.

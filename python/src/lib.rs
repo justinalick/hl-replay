@@ -31,13 +31,20 @@ struct Session {
 
 /// Load an Oxford L4 window and reconcile it. Raises on any inconsistency.
 #[pyfunction]
-fn load_oxford(diffs: PathBuf, statuses: PathBuf, coin: &str) -> PyResult<Session> {
+fn load_oxford(
+    diffs: PathBuf,
+    statuses: PathBuf,
+    trades: PathBuf,
+    coin: &str,
+) -> PyResult<Session> {
     let scale = Scale::for_coin(coin)
         .ok_or_else(|| PyValueError::new_err(format!("unknown coin {coin}")))?;
     let statuses =
         oxford::parse_statuses(&oxford::read_gz(&statuses).map_err(err)?).map_err(err)?;
     let diffs = parse_diffs(&oxford::read_gz(&diffs).map_err(err)?, coin, scale).map_err(err)?;
-    let joined = oxford::join(&diffs, &statuses, scale);
+    let trades =
+        oxford::parse_trades(&oxford::read_gz(&trades).map_err(err)?, coin, scale).map_err(err)?;
+    let joined = oxford::join(&diffs, &statuses, &trades, scale);
     let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
     Ok(Session {
         joined: Arc::new(joined),
@@ -47,6 +54,8 @@ fn load_oxford(diffs: PathBuf, statuses: PathBuf, coin: &str) -> PyResult<Sessio
             ("events", r.events),
             ("ts_groups", r.ts_groups),
             ("seeds", r.seeds),
+            ("fills", r.fills),
+            ("resizes", r.resizes),
             ("removes_fill", r.removes.0),
             ("removes_cancel", r.removes.1),
             ("resting_at_end", r.resting_at_end),

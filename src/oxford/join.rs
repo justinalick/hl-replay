@@ -1,16 +1,19 @@
-//! Join book diffs to order statuses and build the seed (DESIGN.md section 5).
+//! Join book diffs to order statuses and trades, and build the seed
+//! (DESIGN.md section 5).
 //!
-//! Diffs carry no time and no removal reason; statuses carry both. Each diff
-//! takes the `ts` of its matching status:
+//! Diffs carry no time and no removal reason. Statuses carry both for
+//! orders, and trades carry the time of every fill. Each diff takes its `ts`
+//! from the matching record:
 //!
 //! - `new`: the `triggered` status for trigger orders, else the `open` status.
 //! - `remove`: the first terminal status (reason Fill or Cancel).
-//! - `update`: a partial `filled` status with the same remaining size, else
-//!   the previous event's `ts` (partial fills mostly have no status record).
-//!   An update is a trade ([`EventKind::Fill`]) unless a live order rests at
-//!   a better price on the same side, in which case it cannot have traded
-//!   and becomes [`EventKind::Resize`] (reduce-only orders clipped to the
-//!   position, for example).
+//! - `update`: the next trade in the trade file, when that trade names this
+//!   order, price and size. The update is then a trade ([`EventKind::Fill`])
+//!   and takes the trade's block time. Fills and trades are in the same
+//!   order, so a single cursor walks the trade file. An update that the next
+//!   trade does not match is a size cut that is not a trade
+//!   ([`EventKind::Resize`], a reduce-only order clipped to the position,
+//!   for example) and takes the previous event's `ts`.
 //!
 //! Each event also gets its in-batch [`Class`]: ALO adds are makers, user
 //! and scheduled cancels are cancels, and everything else (GTC adds, trigger
@@ -24,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::diff::{DiffKind, RawDiff};
 use super::status::{StatusRecord, status_id, tif_id};
+use super::trade::Trade;
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
@@ -81,6 +85,28 @@ pub enum JoinIssue {
         /// Message.
         msg: String,
     },
+    /// A fill whose trade time differs from the time of the order's own
+    /// `filled` status for the same remaining size.
+    FillTimeMismatch {
+        /// Diff index.
+        seq: u64,
+        /// Order id.
+        oid: u64,
+        /// Block time of the trade.
+        trade_ts: u64,
+        /// Time of the `filled` status.
+        status_ts: u64,
+    },
+    /// The diffs ended with trades left over: the first trade that no
+    /// `update` diff matched, in trade-file order.
+    TradeWithoutFill {
+        /// Index of the trade in the trade slice.
+        index: usize,
+        /// Oid of the resting order the trade names.
+        oid: u64,
+        /// Trades from `index` to the end of the slice.
+        left: usize,
+    },
 }
 
 /// Output of [`join`].
@@ -90,6 +116,9 @@ pub struct Joined {
     pub seeds: Vec<SeedOrder>,
     /// Timestamped book events, in diff-stream order.
     pub events: Vec<Event>,
+    /// The trades behind the fills: the k-th [`EventKind::Fill`] in `events`
+    /// is `trades[k]`.
+    pub trades: Vec<Trade>,
     /// Problems found while joining.
     pub issues: Vec<JoinIssue>,
 }
@@ -159,49 +188,71 @@ impl Joined {
     }
 }
 
-/// Join diffs to statuses. Both slices must be for one coin.
-pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joined {
-    let StatusIndex {
-        entry,
-        terminal,
-        first,
-        partial,
-    } = StatusIndex::new(statuses);
-    let mut out = Joined::default();
-    let mut seen_new: HashSet<u64> = HashSet::new();
-    let mut seeded: HashSet<u64> = HashSet::new();
-    let mut prev_ts: Option<u64> = None;
-
+/// Join diffs to statuses and trades. All three slices must be for one coin
+/// and cover the same time window.
+pub fn join(
+    diffs: &[RawDiff],
+    statuses: &[StatusRecord],
+    trades: &[Trade],
+    scale: Scale,
+) -> Joined {
+    let mut j = Joiner {
+        ix: StatusIndex::new(statuses),
+        trades,
+        scale,
+        next_trade: 0,
+        seen_new: HashSet::new(),
+        seeded: HashSet::new(),
+        prev_ts: None,
+        out: Joined::default(),
+    };
     for (i, d) in diffs.iter().enumerate() {
         let seq = i as u64;
-        let (ts, kind) = match d.kind {
+        let (ts, kind) = j.date(seq, d);
+        j.seed(d);
+        j.push(seq, d, ts, kind);
+    }
+    j.finish()
+}
+
+/// Working state of one [`join`] call.
+struct Joiner<'a> {
+    ix: StatusIndex<'a>,
+    trades: &'a [Trade],
+    scale: Scale,
+    /// Index of the first trade no fill has claimed yet.
+    next_trade: usize,
+    seen_new: HashSet<u64>,
+    seeded: HashSet<u64>,
+    prev_ts: Option<u64>,
+    out: Joined,
+}
+
+impl Joiner<'_> {
+    /// The joined time of one diff, if a record gives one, and its kind.
+    fn date(&mut self, seq: u64, d: &RawDiff) -> (Option<u64>, EventKind) {
+        match d.kind {
             DiffKind::New { sz } => {
-                seen_new.insert(d.oid);
-                let ts = entry.get(&d.oid).map(|r| r.ts);
+                self.seen_new.insert(d.oid);
+                let ts = self.ix.entry.get(&d.oid).map(|r| r.ts);
                 if ts.is_none() {
-                    out.issues
+                    self.out
+                        .issues
                         .push(JoinIssue::NewWithoutStatus { seq, oid: d.oid });
                 }
-                (
-                    ts,
-                    EventKind::Add {
-                        sz,
-                        insert_before: None,
-                    },
-                )
+                let insert_before = None;
+                (ts, EventKind::Add { sz, insert_before })
             }
             DiffKind::Update { orig, new } => {
-                let ts = partial_ts(&partial, d.oid, new, scale);
-                (
-                    ts,
-                    EventKind::Fill {
-                        before: orig,
-                        after: new,
-                    },
-                )
+                let (before, after) = (orig, new);
+                if let Some(ts) = self.fill_time(seq, d, orig, new) {
+                    (Some(ts), EventKind::Fill { before, after })
+                } else {
+                    (None, EventKind::Resize { before, after })
+                }
             }
             DiffKind::Remove => {
-                if let Some(r) = terminal.get(&d.oid) {
+                if let Some(r) = self.ix.terminal.get(&d.oid) {
                     let reason = if r.status_id == status_id::FILLED {
                         RemoveReason::Fill
                     } else {
@@ -209,31 +260,66 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
                     };
                     (Some(r.ts), EventKind::Remove { reason })
                 } else {
-                    out.issues
+                    self.out
+                        .issues
                         .push(JoinIssue::RemoveWithoutStatus { seq, oid: d.oid });
-                    (
-                        None,
-                        EventKind::Remove {
-                            reason: RemoveReason::Unknown,
-                        },
-                    )
+                    let reason = RemoveReason::Unknown;
+                    (None, EventKind::Remove { reason })
                 }
             }
-        };
-
-        if !seen_new.contains(&d.oid) && seeded.insert(d.oid) {
-            out.seeds.push(seed_for(
-                d,
-                terminal.get(&d.oid).copied(),
-                first.get(&d.oid).copied(),
-                scale,
-                &mut out.issues,
-            ));
         }
+    }
 
-        let ts = match (ts, prev_ts) {
+    /// If the next unclaimed trade is the trade behind this `update` diff,
+    /// claim it and return its block time.
+    fn fill_time(&mut self, seq: u64, d: &RawDiff, orig: Sz, new: Sz) -> Option<u64> {
+        let t = self.trades.get(self.next_trade)?;
+        if !is_fill_of(t, d, orig, new) {
+            return None;
+        }
+        self.next_trade += 1;
+        // The order's own `filled` status, when it has one for this remaining
+        // size, must agree with the trade.
+        let status_ts = if new.0 == 0 {
+            self.ix
+                .terminal
+                .get(&d.oid)
+                .filter(|r| r.status_id == status_id::FILLED)
+                .map(|r| r.ts)
+        } else {
+            partial_ts(&self.ix.partial, d.oid, new, self.scale)
+        };
+        if let Some(status_ts) = status_ts.filter(|&s| s != t.ts_ns) {
+            self.out.issues.push(JoinIssue::FillTimeMismatch {
+                seq,
+                oid: d.oid,
+                trade_ts: t.ts_ns,
+                status_ts,
+            });
+        }
+        Some(t.ts_ns)
+    }
+
+    /// Record `d`'s order as a seed if the data touches it before its `new`.
+    fn seed(&mut self, d: &RawDiff) {
+        if !self.seen_new.contains(&d.oid) && self.seeded.insert(d.oid) {
+            let seed = seed_for(
+                d,
+                self.ix.terminal.get(&d.oid).copied(),
+                self.ix.first.get(&d.oid).copied(),
+                self.scale,
+                &mut self.out.issues,
+            );
+            self.out.seeds.push(seed);
+        }
+    }
+
+    /// Append the event for `d`. A diff with no time of its own takes the
+    /// previous event's.
+    fn push(&mut self, seq: u64, d: &RawDiff, ts: Option<u64>, kind: EventKind) {
+        let ts = match (ts, self.prev_ts) {
             (Some(t), Some(p)) if t < p => {
-                out.issues.push(JoinIssue::TimeReversal {
+                self.out.issues.push(JoinIssue::TimeReversal {
                     seq,
                     oid: d.oid,
                     prev_ts: p,
@@ -245,10 +331,9 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
             (None, Some(p)) => p,
             (None, None) => 0,
         };
-        prev_ts = Some(ts);
-        let class = class_of(kind, entry.get(&d.oid).copied());
-        out.events.push(Event {
-            class,
+        self.prev_ts = Some(ts);
+        self.out.events.push(Event {
+            class: class_of(kind, self.ix.entry.get(&d.oid).copied()),
             ts_ns: ts,
             block: None,
             seq,
@@ -259,56 +344,29 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
         });
     }
 
-    out.seeds
-        .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
-    mark_resizes(&mut out);
-    out
+    fn finish(mut self) -> Joined {
+        if let Some(t) = self.trades.get(self.next_trade) {
+            self.out.issues.push(JoinIssue::TradeWithoutFill {
+                index: self.next_trade,
+                oid: t.maker_oid,
+                left: self.trades.len() - self.next_trade,
+            });
+        }
+        self.out.trades = self.trades[..self.next_trade].to_vec();
+        self.out
+            .seeds
+            .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
+        self.out
+    }
 }
 
-/// Turn size cuts that cannot be trades into [`EventKind::Resize`].
-///
-/// A resting order trades only when no live order rests at a better price
-/// on its side. Orders removed in the same `ts` by a taker-phase cancel
-/// (reduce-only, self-trade, margin) do not count as live: the matching
-/// engine skips them, but the diff stream lists their removal after the
-/// fills. A book error stops the pass; reconciliation reports it.
-fn mark_resizes(out: &mut Joined) {
-    let skipped: HashMap<u64, u64> = out
-        .events
-        .iter()
-        .filter(|e| {
-            e.class == Class::Taker
-                && matches!(
-                    e.kind,
-                    EventKind::Remove {
-                        reason: RemoveReason::Cancel(_)
-                    }
-                )
-        })
-        .map(|e| (e.oid, e.ts_ns))
-        .collect();
-    let Ok(mut book) = out.seeded_book() else {
-        return;
-    };
-    for e in &mut out.events {
-        if let EventKind::Fill { before, after } = e.kind {
-            let blocked = book
-                .levels_best_first(e.side)
-                .take_while(|&(px, _)| px != e.px)
-                .filter(|(_, l)| l.total > 0)
-                .any(|(px, _)| {
-                    book.level_orders(e.side, px)
-                        .iter()
-                        .any(|&(o, s)| s.0 > 0 && skipped.get(&o) != Some(&e.ts_ns))
-                });
-            if blocked {
-                e.kind = EventKind::Resize { before, after };
-            }
-        }
-        if book.apply(e).is_err() {
-            return;
-        }
-    }
+/// True when `t` is the trade behind the `update` diff `d`: same resting
+/// order, side and price, and the trade's size is the size the diff removes.
+fn is_fill_of(t: &Trade, d: &RawDiff, orig: Sz, new: Sz) -> bool {
+    t.maker_oid == d.oid
+        && t.maker_side == d.side
+        && t.px == d.px
+        && orig.0.checked_sub(new.0) == Some(t.sz.0)
 }
 
 /// In-batch class of a joined event (see the module docs).

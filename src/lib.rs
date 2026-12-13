@@ -2,9 +2,10 @@
 //!
 //! The pipeline, one module per stage:
 //!
-//! 1. [`oxford`]: parse the Oxford L4 dataset (54-byte order statuses and
-//!    JSON book diffs) and join the two streams into timestamped [`Event`]s,
-//!    with a seed of the orders resting before the data starts.
+//! 1. [`oxford`]: parse the Oxford L4 dataset (54-byte order statuses, JSON
+//!    book diffs and JSON trades) and join the three streams into
+//!    timestamped [`Event`]s, with a seed of the orders resting before the
+//!    data starts.
 //! 2. [`reconcile`]: replay with book invariants and cross-stream checks at
 //!    every `ts` group. Everything downstream refuses unverified data.
 //! 3. [`replay`]: deterministic batch replay. A batch runs Hyperliquid's
@@ -36,7 +37,12 @@
 //!     "BTC",
 //!     scale,
 //! )?;
-//! let joined = oxford::join(&diffs, &statuses, scale);
+//! let trades = oxford::parse_trades(
+//!     &oxford::read_gz(&dir.join("btc_20251201_00_trades.jsonl.gz"))?,
+//!     "BTC",
+//!     scale,
+//! )?;
+//! let joined = oxford::join(&diffs, &statuses, &trades, scale);
 //! replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
 //!
 //! let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());

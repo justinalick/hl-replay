@@ -23,6 +23,11 @@ fn benches(c: &mut Criterion) {
         b.iter(|| oxford::parse_statuses(black_box(&f.status_bytes)).unwrap());
     });
 
+    g.throughput(Throughput::Elements(f.trades.len() as u64));
+    g.bench_function("parse_trades", |b| {
+        b.iter(|| oxford::parse_trades(black_box(&f.trades_text), "BTC", f.scale).unwrap());
+    });
+
     g.throughput(Throughput::Elements(n_events));
     g.bench_function("parse_diffs", |b| {
         b.iter(|| parse_diffs(black_box(&f.diffs_text), "BTC", f.scale).unwrap());
@@ -30,7 +35,14 @@ fn benches(c: &mut Criterion) {
 
     let diffs = parse_diffs(&f.diffs_text, "BTC", f.scale).unwrap();
     g.bench_function("join", |b| {
-        b.iter(|| oxford::join(black_box(&diffs), black_box(&f.statuses), f.scale));
+        b.iter(|| {
+            oxford::join(
+                black_box(&diffs),
+                black_box(&f.statuses),
+                black_box(&f.trades),
+                f.scale,
+            )
+        });
     });
 
     // The hot path: seeded book in, every batch applied. Book cloning is
