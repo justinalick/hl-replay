@@ -24,7 +24,7 @@ import polars as pl
 from ._hl_replay import load_oxford
 
 __all__ = ["OxfordReplay"]
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 
 class OxfordReplay:

@@ -1,0 +1,58 @@
+# Changelog
+
+## 0.1.2 (2026-12-13)
+
+This release answers an audit of 0.1.1 that found seven problems (issues #6 to #12): two blockers and four majors are fixed, and the minor one is fixed in part, with the rest left open on its issue.
+
+**It breaks the 0.1.1 API, in a patch release, on purpose.** 0.1.1 stamped part of the fills with the previous block's time and stepped by a unit that does not exist on the exchange. Keeping its signatures would have kept those errors, so the trade file is now a required input and the replay steps by block. Do not use 0.1.1.
+
+### Withdrawn from 0.1.1
+
+- **The study headline** ("the rule screens out fills about 1.2 bps worse than average", "roughly $14 k per hour"). It came from one hour, had no interval, and called takers before cancels "without the rule". On two hours, with intervals, what holds is the volume share: 13.40% [11.5%, 15.3%] and 13.75% [9.6%, 17.9%] of the traded size. The markout gap is negative in both hours but its interval excludes zero only in the second (#9, `docs/cancel-first.md`).
+- **The benchmark numbers**, which were measured on the three-minute fixture only. On a full hour the audit measured 0.1.1 at 7.6 M updates/s, against 20.9 M on the fixture (#11).
+- **"Latency in batches".** The batch of 0.1.1 split blocks wherever a post-only order followed a cancel. Those pairs are modifies, which the exchange sorts as one action (#6).
+
+### Fixed
+
+- **Replay unit (#6, blocker).** The unit of time and of latency is the block: every event with one block time. A modify (a cancel directly followed by the same user's new order) takes the class of the order it places. Events the exchange runs itself (scheduled cancels, TWAP slices) form a `Lead` class at the head of the block. 99% of blocks are then one run in Hyperliquid's sort order; the rest are cut into batches.
+- **Fill times (#7, blocker).** Every fill is dated by its trade in Oxford's trade file. 0.1.1 gave a fill that had no status of its own the time of the event before it, which stamped 5% and 7% of the fills of two hours with the previous block's time. `best_bid` and `best_ask` no longer return a level that fills have emptied.
+- **Reconciliation (#8, major).** 28 named checks (`reconcile::CHECKS`) tie the three streams to each other, each with a unit test that feeds it a failing input. Fault injection (`examples/inject_errors.rs`) catches 20 of 23 kinds of error in every trial; 0.1.1 caught 4 of the 15 kinds it could be given. Size owed by a matching-engine skip settles inside its block.
+- **Cancel-first study (#9, major).** Rerun on two hours with the corrected replay. Each figure has a 95% interval from a jackknife over five-minute spans, and its range with any one minute left out. The counterfactual is called takers before cancels. The caveats state that taker orders that found nothing to trade with are not modeled.
+- **hftbacktest export (#10, major).** A sweep's fills are written before the depth changes they cause, which is the order hftbacktest needs. A test runs the export inside hftbacktest 0.9.4. The simulator also fills a resting hypothetical order when a taker order comes to rest through its price.
+- **Benchmarks (#11, major).** The seeded book is sized for the most orders that rest at once, where 0.1.1 sized it for every order the input adds, and a copy of a book keeps its reserved room. The benches and the allocation test run on any extract (`HL_REPLAY_DATA`), and `docs/benchmarks.md` reports a full hour next to the fixture.
+- **Release safety (#12, minor).** The release workflow checks that the tag and every version string agree, builds on five platforms, and installs and tests each wheel and the sdist before anything is uploaded. Wheels carry both license files.
+
+### Changed (breaking)
+
+Rust:
+
+- `oxford::join(diffs, statuses, trades, scale)` takes the trades (`oxford::parse_trades`, `oxford::Trade`).
+- `Replay::step` and `Simulator::step` return a `replay::Block`; `Replay::run` calls back once per block. `batches_done` is `blocks_done`, `effective_batch` is `effective_block`, `Digest::write_batch` is `Digest::write_block`. `replay::Batch` is now a sorted run inside a block (`Block::iter_batches`, `next_batch`, `next_block`).
+- `SimConfig::latency` counts blocks.
+- `Class` gains `Lead`. `RemoveReason::Cancel(u8)` is split into `Cancel` (by the user) and `SystemCancel(u8)` (by the exchange, with its status id).
+- `study::Markout::bps` and `study::Arm::side_balanced_bps` return `Option<f64>`: `None` where a side has no fills.
+- `sim::OWED_WINDOW_NS` is gone.
+- `reconcile::Report` counts blocks (`blocks`, `blocks_with_several_batches`) and has new counts (`modifies`, `fills`, `fills_time_confirmed`, `fills_size_confirmed`, `resizes` and others); `ts_groups` is gone.
+- The golden digest of the fixture replay changed from `0xd272e83b306c16c3` to `0x88c799c25215d96f`, because the events and their order changed.
+
+Python:
+
+- `OxfordReplay(diffs, statuses, trades, coin="BTC")` takes the trade file.
+- `blocks(depth, chunk_blocks)` replaces `batches(depth, chunk_batches)`. Its frames have one row per block, with `block`, `batches` and the counts `n_lead`, `n_maker`, `n_cancel`, `n_taker`. `top_of_book` has one row per block.
+- In `events()`, `class` can be `lead` and `remove_reason` can be `system_cancel`.
+
+### Added
+
+- `study::Report::minutes`, `Report::spans` and `Report::jackknife`, with the types `Span`, `SpanArm`, `Estimate`, `MarkoutEstimates` and `Jackknife`.
+- `reconcile::CHECKS`, the names of the 28 checks.
+- `examples/inject_errors.rs`.
+- `scripts/check_version.sh`.
+- The fixture's trade file, `btc_20251201_00_trades.jsonl.gz`, with every field that identifies a trader removed.
+
+## 0.1.1 (2026-12-13)
+
+First release on crates.io and PyPI. Superseded by 0.1.2 the same day; see above.
+
+## 0.1.0 (2026-12-13)
+
+Tagged on GitHub, never published to a registry.
