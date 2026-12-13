@@ -1,13 +1,13 @@
 [package]
 name = "hl-replay"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Execution simulator for Hyperliquid's L4 order book: in-batch ordering, exact queue position, simulated fills"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hl-replay"
 readme = "README.md"
-keywords = ["hyperliquid", "orderbook", "backtesting", "market-microstructure", "simulation"]
+keywords = ["hyperliquid", "orderbook", "backtesting", "microstructure", "simulation"]
 categories = ["simulation", "finance"]
 exclude = ["/python", "/data", "/scripts", "/.github", "/target"]
 
