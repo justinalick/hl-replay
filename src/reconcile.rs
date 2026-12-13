@@ -51,6 +51,9 @@
 //! order on the book is the trade file's alone ([`Report::fills`] minus
 //! [`Report::fills_time_confirmed`] counts those).
 //!
+//! `examples/inject_errors.rs` measures these limits: it corrupts one input
+//! record per trial and reports which check, if any, notices.
+//!
 //! Level 3 (snapshot equality) is [`crate::Snapshot::diff`], used wherever a
 //! snapshot exists.
 
