@@ -15,6 +15,8 @@ pub mod status_id {
     pub const FILLED: u8 = 5;
     /// Trigger order activated.
     pub const TRIGGERED: u8 = 9;
+    /// Canceled by a scheduled (time-based) cancel.
+    pub const SCHEDULED_CANCEL: u8 = 10;
     /// Statuses that never touch the book (rejections).
     pub const REJECTED: [u8; 6] = [0, 3, 6, 8, 15, 17];
 }

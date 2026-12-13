@@ -47,6 +47,19 @@ pub enum EventKind {
     },
 }
 
+/// Hyperliquid's in-batch category for the action behind an event
+/// (DESIGN.md S2): actions that send no GTC or IOC order run first, then
+/// cancels, then actions that send a GTC or IOC order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Class {
+    /// Category 1: ALO (post-only) placements.
+    Maker = 1,
+    /// Category 2: user cancels.
+    Cancel = 2,
+    /// Category 3: GTC and IOC orders and the fills and removals they cause.
+    Taker = 3,
+}
+
 /// One change to one coin's book.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -64,4 +77,6 @@ pub struct Event {
     pub px: Px,
     /// Change.
     pub kind: EventKind,
+    /// In-batch category of the action behind the event.
+    pub class: Class,
 }

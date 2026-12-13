@@ -392,6 +392,13 @@ impl Book {
         self.levels_ref(side).get(px).copied()
     }
 
+    /// Levels of one side, best first, as `(price, aggregate)`.
+    pub fn levels_best_first(&self, side: Side) -> impl Iterator<Item = (Px, Level)> + '_ {
+        self.levels_ref(side)
+            .iter_best_first()
+            .map(|(px, l)| (px, *l))
+    }
+
     /// Orders at one level in queue order.
     pub fn level_orders(&self, side: Side, px: Px) -> Vec<SnapOrder> {
         let mut out = Vec::new();
