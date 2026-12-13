@@ -630,15 +630,22 @@ mod tests {
 
     #[test]
     fn block_heights_may_repeat_or_step_by_one() {
-        let at = |seq: u64, height: u64| {
+        let at = |seq: u64, ts: u64, height: u64| {
             let kind = EventKind::Add {
                 sz: Sz(1),
                 insert_before: None,
             };
-            ev(seq, 10 * (seq + 1), Some(height), Class::Maker, kind)
+            ev(seq, ts, Some(height), Class::Maker, kind)
         };
-        // Heights 5, 5 and 6 are in order. 8 skips one, and 7 goes back.
-        let events = [at(0, 5), at(1, 5), at(2, 6), at(3, 8), at(4, 7)];
+        // Heights 5, 5 and 6 are in order, and a time may repeat from one
+        // height to the next. 8 skips a height, and 7 goes back.
+        let events = [
+            at(0, 10, 5),
+            at(1, 20, 5),
+            at(2, 20, 6),
+            at(3, 30, 8),
+            at(4, 40, 7),
+        ];
         let cfg = ReplayConfig {
             fail_on_gap: false,
             ..ReplayConfig::default()
