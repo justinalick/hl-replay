@@ -6,6 +6,13 @@ rust-version = "1.85"
 description = "Execution simulator for Hyperliquid's L4 order book: block-batch matching, queue position, latency in blocks"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hl-replay"
+readme = "README.md"
+keywords = ["hyperliquid", "orderbook", "backtesting", "market-microstructure", "simulation"]
+categories = ["simulation", "finance"]
+exclude = ["/python", "/data", "/scripts", "/.github", "/target"]
+
+[workspace]
+members = [".", "python"]
 
 [dependencies]
 flate2 = "1"

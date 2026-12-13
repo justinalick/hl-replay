@@ -47,7 +47,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ### M4. Ship v0.1 (week 4)
 
-- [ ] Minimal Python bindings (PyO3/maturin): replay iterator into Polars DataFrames
+- [x] Minimal Python bindings (PyO3/maturin): replay iterator into Polars DataFrames
 - [ ] README: five-minute overview, architecture diagram, benchmark table, cancel-first headline number, reproduction instructions on the Oxford dataset
 - [x] `cargo doc` builds with no warnings; public API documented
 - [ ] Tag v0.1.0; publish to crates.io and PyPI

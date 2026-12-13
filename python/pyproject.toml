@@ -1,0 +1,24 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hl-replay"
+version = "0.1.0"
+description = "Execution simulator for Hyperliquid's L4 order book: replay the Oxford L4 dataset into Polars"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.9"
+dependencies = ["polars>=1"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+
+[project.urls]
+Repository = "https://github.com/justinalick/hl-replay"
+
+[tool.maturin]
+module-name = "hl_replay._hl_replay"
+python-packages = ["hl_replay"]
