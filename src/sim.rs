@@ -926,6 +926,49 @@ mod tests {
         assert_eq!(bid_rests_against_our_ask(true, 101, 5), (Sz(0), vec![]));
     }
 
+    /// Show one historical event to a queue, then apply it to the book.
+    fn feed(q: &mut Queue, book: &mut Book, e: &Event) -> u64 {
+        let filled = q.on_event(book, e);
+        book.apply(e).unwrap();
+        filled
+    }
+
+    /// Size that traded behind our order stays owed until every order ahead
+    /// of it is gone. With two orders ahead, the engine's cancel of the
+    /// first settles nothing; its cancel of the second does.
+    #[test]
+    fn owed_size_waits_for_every_order_ahead() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2); // A
+        e.add(10, 2, BID, 100, 4); // B; our order of 3 joins behind B
+        e.add(10, 3, BID, 100, 5); // C, behind us
+        e.fill(20, 3, BID, 100, 5, 3); // C trades 2 past A, B and us
+        e.gone(20, 1, BID, 100, RemoveReason::SystemCancel(12));
+        e.gone(20, 2, BID, 100, RemoveReason::SystemCancel(12));
+        let mut book = Book::default();
+        book.apply(&e.0[0]).unwrap();
+        book.apply(&e.0[1]).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(3));
+        let state = |q: &Queue| (q.ahead(), q.owed(), q.remaining());
+        assert_eq!(state(&q), (Sz(6), Sz(0), Sz(3)));
+        assert_eq!(feed(&mut q, &mut book, &e.0[2]), 0);
+        assert_eq!(feed(&mut q, &mut book, &e.0[3]), 0);
+        assert_eq!(state(&q), (Sz(6), Sz(2), Sz(3)), "C's trade is owed");
+        assert_eq!(feed(&mut q, &mut book, &e.0[4]), 0, "B is still ahead");
+        assert_eq!(state(&q), (Sz(4), Sz(2), Sz(3)));
+        // Had the block ended here, the trade would be an anomaly.
+        let mut early = q.clone();
+        early.end_block();
+        assert_eq!(
+            (early.owed(), early.remaining(), early.anomalies()),
+            (Sz(0), Sz(3), 1)
+        );
+        assert_eq!(feed(&mut q, &mut book, &e.0[5]), 2, "nothing is ahead now");
+        assert_eq!(state(&q), (Sz(0), Sz(0), Sz(1)));
+        q.end_block();
+        assert_eq!(q.anomalies(), 0);
+    }
+
     /// The order ahead of ours (A) is skipped by the matching engine, which
     /// trades with the order behind us (C) and cancels A afterwards, in the
     /// same block. `engine_cancels_a` says whether the data shows that
@@ -992,7 +1035,10 @@ mod tests {
         let v = validate_queue_model(&Book::default(), &stream(false)).unwrap();
         println!("{v:?}");
         assert_eq!((v.orders, v.trades, v.blocks, v.excluded), (2, 2, 5, 0));
-        assert!(v.anomalies > 0 && v.mismatch_count > 0, "{v:?}");
+        // B then trades with A still ahead, a second break: three trades
+        // behind a twin end their block unexplained (two for B's twin, one
+        // for C's), and the two twins end three blocks short of history.
+        assert_eq!((v.anomalies, v.mismatch_count), (3, 3), "{v:?}");
         let has = |v: &Validation, m: &str| v.mismatches.iter().any(|x| x.contains(m));
         assert!(has(&v, "twin of 3 filled 0, history 2"), "{v:?}");
         // With A canceled by the engine, B's twin collects C's trade, which
@@ -1000,7 +1046,30 @@ mod tests {
         let v = validate_queue_model(&Book::default(), &stream(true)).unwrap();
         println!("{v:?}");
         assert_eq!(v.excluded, 1, "A is not a plain FIFO order");
+        assert_eq!((v.anomalies, v.mismatch_count), (1, 4), "{v:?}");
         assert!(has(&v, "twin of 2 filled 2, history 0"), "{v:?}");
+    }
+
+    /// A twin's anomalies still count once its order is gone, and the
+    /// report keeps the first five differences while it counts them all.
+    #[test]
+    fn the_queue_model_check_counts_a_removed_twin_and_caps_its_messages() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2); // A
+        e.add(20, 2, BID, 100, 3); // B
+        e.add(30, 3, BID, 100, 5); // C
+        e.fill(40, 3, BID, 100, 5, 3); // C trades ahead of A and B
+        e.fill(50, 2, BID, 100, 3, 1); // B trades ahead of A
+        e.add(60, 4, ASK, 200, 1); // a block with nothing for the twins
+        e.gone(70, 3, BID, 100, RemoveReason::Cancel); // C leaves
+        let v = validate_queue_model(&Book::default(), &e.0).unwrap();
+        println!("{v:?}");
+        assert_eq!((v.orders, v.trades, v.blocks, v.excluded), (2, 2, 7, 0));
+        // The same three anomalies as without the cancel: C's twin brings
+        // its one when it is dropped, B's twin its two at the end.
+        assert_eq!(v.anomalies, 3, "{v:?}");
+        // C's twin is short in four block ends, B's in three.
+        assert_eq!((v.mismatch_count, v.mismatches.len()), (7, 5), "{v:?}");
     }
 
     /// A stream in strict time priority passes, with partial fills, a
@@ -1168,5 +1237,44 @@ mod tests {
         let taker: Vec<_> = s.fills().iter().map(|f| (f.id, f.px.0, f.sz.0)).collect();
         assert_eq!(taker, [(ioc, 100, 2), (ioc, 101, 2), (gtc, 100, 2)]);
         assert_eq!(s.queue_position(gtc).unwrap().remaining, Sz(1));
+    }
+
+    /// An ask that takes walks the bids from the best one down to its limit
+    /// price, and each level takes its size off what the order has left.
+    #[test]
+    fn an_ask_taker_walks_the_bids_down_to_its_limit() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2);
+        e.add(10, 2, BID, 99, 3);
+        e.add(10, 3, BID, 95, 2);
+        e.add(20, 4, ASK, 200, 1);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let ioc = s.submit(ASK, Px(99), Sz(7), Tif::Ioc);
+        let gtc = s.submit(ASK, Px(99), Sz(7), Tif::Gtc);
+        step(&mut s);
+        let o = s.order(ioc);
+        assert_eq!((o.status, o.filled), (Status::Expired, Sz(5)));
+        let o = s.order(gtc);
+        assert_eq!((o.status, o.filled), (Status::Resting, Sz(5)));
+        let taker: Vec<_> = s
+            .fills()
+            .iter()
+            .map(|f| (f.id, f.px.0, f.sz.0, f.liquidity))
+            .collect();
+        let t = Liquidity::Taker;
+        assert_eq!(
+            taker,
+            [
+                (ioc, 100, 2, t),
+                (ioc, 99, 3, t),
+                (gtc, 100, 2, t),
+                (gtc, 99, 3, t)
+            ]
+        );
+        // The bid at 95 is below the limit: the rest of the GTC order waits
+        // at 99 with nothing ahead of it.
+        let pos = s.queue_position(gtc).unwrap();
+        assert_eq!((pos.ahead, pos.remaining), (Sz(0), Sz(2)));
     }
 }
