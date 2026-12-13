@@ -29,7 +29,8 @@ Transformations applied (CC BY 4.0 requires indicating changes):
   records inside the time window are kept, and records whose status never
   touches the book (rejections) are dropped. Kept records are the original
   54-byte records, byte for byte.
-* Trades: only records for the chosen coin inside the time window are kept.
+* Trades: only records for the chosen coin from the start of the hour's
+  trade file to the end of the time window are kept.
   Every field that identifies a trader is removed: `user` (an Ethereum
   address), `start_pos` and `cloid` from both `side_info` entries, and the
   transaction `hash`. `trade_dir_override` is removed as unused. The kept
@@ -360,7 +361,11 @@ def time_ns(iso):
 
 
 def stream_trades(coin, date, hour, t_first, cutoff):
-    """Keep coin trades with t_first <= time < cutoff, without trader fields.
+    """Keep the member's coin trades before the cutoff, without trader fields.
+
+    Trades before `t_first` are kept: an hour can open with a block that has
+    a fill but no status (a TWAP slice taking part of a resting order), and
+    its diff is in the hour's diff file.
 
     Also returns the resting oids of the coin's trades in the LOOKAHEAD_NS
     after the cutoff, which tell a fill past the window from one inside it.
@@ -411,7 +416,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
                 if r["coin"] == coin:
                     late.add(maker_oid(r))
                 continue
-            if r["coin"] != coin or t < t_first:
+            if r["coin"] != coin:
                 continue
             kept = {k: r[k] for k in TRADE_KEYS}
             kept["side_info"] = [{k: s[k] for k in SIDE_INFO_KEYS} for s in r["side_info"]]
