@@ -326,6 +326,11 @@ impl<'a> Replay<'a> {
         self.events
     }
 
+    /// Index of the next event to apply: the first event of the next block.
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
     /// Apply the next block. `None` at the end of input.
     pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         self.step_observed(&mut ())
