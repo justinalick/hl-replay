@@ -125,11 +125,12 @@ fn print(r: &Report) {
             .iter()
             .enumerate()
             .map(|(h, m)| {
+                let bps = |x: Option<f64>| x.map_or("n/a".to_string(), |x| format!("{x:+.2}"));
                 format!(
-                    "{:.0} ({:+.2} / {:+.2})",
+                    "{:.0} ({} / {})",
                     m.pnl,
-                    m.bps(),
-                    a.side_balanced_bps(h)
+                    bps(m.bps()),
+                    bps(a.side_balanced_bps(h))
                 )
             })
             .collect();

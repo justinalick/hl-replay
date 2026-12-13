@@ -51,13 +51,11 @@ pub struct Markout {
 }
 
 impl Markout {
-    /// Profit in basis points of notional.
-    pub fn bps(&self) -> f64 {
-        if self.notional > 0.0 {
-            self.pnl / self.notional * 1e4
-        } else {
-            0.0
-        }
+    /// Profit in basis points of notional. `None` when no fill has a mid at
+    /// this horizon: there is nothing to average, and zero would read as a
+    /// measured value.
+    pub fn bps(&self) -> Option<f64> {
+        (self.notional > 0.0).then(|| self.pnl / self.notional * 1e4)
     }
 }
 
@@ -81,9 +79,13 @@ pub struct Arm {
 impl Arm {
     /// Markout at horizon `h` in bps, averaged over the bid and ask sides
     /// with equal weight. Price drift moves the two sides in opposite
-    /// directions, so this removes it to first order.
-    pub fn side_balanced_bps(&self, h: usize) -> f64 {
-        f64::midpoint(self.by_side[0][h].bps(), self.by_side[1][h].bps())
+    /// directions, so this removes it to first order. `None` unless both
+    /// sides have a fill at the horizon.
+    pub fn side_balanced_bps(&self, h: usize) -> Option<f64> {
+        Some(f64::midpoint(
+            self.by_side[0][h].bps()?,
+            self.by_side[1][h].bps()?,
+        ))
     }
 }
 
@@ -447,5 +449,230 @@ mod tests {
         assert!(r.after_all.markouts[0].pnl.abs() < 1e-12);
         assert!((r.baseline.markouts[0].pnl - 0.5).abs() < 1e-12);
         assert!((r.after_all_joint.size - r.after_all.size).abs() < 1e-12);
+    }
+
+    fn close(got: f64, want: f64) -> bool {
+        (got - want).abs() < 1e-9
+    }
+
+    #[test]
+    fn bps_is_profit_per_notional_in_basis_points() {
+        let m = |notional, pnl| Markout {
+            fills: 1,
+            notional,
+            pnl,
+        };
+        // 30 earned on 200,000 traded is 1.5 parts in 10,000.
+        assert!(close(m(200_000.0, 30.0).bps().unwrap(), 1.5));
+        assert!(close(m(50_000.0, -10.0).bps().unwrap(), -2.0));
+        assert_eq!(Markout::default().bps(), None, "no fills, no average");
+    }
+
+    #[test]
+    fn side_balanced_bps_weights_the_two_sides_equally() {
+        let m = |notional, pnl| Markout {
+            fills: 1,
+            notional,
+            pnl,
+        };
+        // Bids: +3 bps on 1,000,000. Asks: -1 bps on 100,000.
+        let (bid, ask) = (m(1_000_000.0, 300.0), m(100_000.0, -10.0));
+        let both = m(1_100_000.0, 290.0);
+        let arm = Arm {
+            markouts: vec![both, bid],
+            by_side: [vec![bid, bid], vec![ask, Markout::default()]],
+            ..Arm::default()
+        };
+        // Pooled, the larger bid side dominates: 290 / 1,100,000.
+        assert!(close(arm.markouts[0].bps().unwrap(), 2.636_363_636_363_636));
+        // Balanced: (3 - 1) / 2.
+        assert!(close(arm.side_balanced_bps(0).unwrap(), 1.0));
+        assert_eq!(arm.side_balanced_bps(1), None, "no ask fills at horizon 1");
+    }
+
+    /// Every markout of a five-block stream, worked by hand. Prices have
+    /// one decimal and sizes five, so `Px(1000)` is 100.0 and `Sz(100_000)`
+    /// is one coin. The mid after each block:
+    ///
+    /// | block | time | what happens | best bid | best ask | mid |
+    /// |---|---|---|---|---|---|
+    /// | 0 | 0 s | bid 100.0, asks 100.8, 101.0 and 102.0 rest | 100.0 | 100.8 | 100.4 |
+    /// | 1 | 1 s | a sell takes 0.4 of the bid at 100.0 | 100.0 | 100.8 | 100.4 |
+    /// | 2 | 2 s | the ask at 100.8 cancels, a buy takes all of 101.0 | 100.0 | 102.0 | 101.0 |
+    /// | 3 | 3 s | a bid rests at 101.0 | 101.0 | 102.0 | 101.5 |
+    /// | 4 | 12 s | an ask rests at 101.5 | 101.0 | 101.5 | 101.25 |
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn markouts_match_a_hand_computed_stream() {
+        const S: u64 = 1_000_000_000;
+        let scale = Scale::perp(5);
+        let fill = |seq, ts, oid, side, px, before, after| {
+            let k = EventKind::Fill {
+                before: Sz(before),
+                after: Sz(after),
+            };
+            ev(seq, ts, oid, side, px, k, Class::Taker)
+        };
+        let gone = |seq, ts, oid, side, px, reason, class| {
+            ev(seq, ts, oid, side, px, EventKind::Remove { reason }, class)
+        };
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Ask, 1010, 100_000),
+            add(2, 0, 4, Side::Ask, 1020, 100_000),
+            add(3, 0, 7, Side::Ask, 1008, 50_000),
+            fill(4, S, 1, Side::Bid, 1000, 100_000, 60_000),
+            gone(
+                5,
+                2 * S,
+                7,
+                Side::Ask,
+                1008,
+                RemoveReason::Cancel,
+                Class::Cancel,
+            ),
+            fill(6, 2 * S, 2, Side::Ask, 1010, 100_000, 0),
+            gone(
+                7,
+                2 * S,
+                2,
+                Side::Ask,
+                1010,
+                RemoveReason::Fill,
+                Class::Taker,
+            ),
+            add(8, 3 * S, 5, Side::Bid, 1010, 100_000),
+            add(9, 12 * S, 6, Side::Ask, 1015, 100_000),
+        ];
+        let r =
+            cancels_before_takers(Book::default(), &events, scale, &DEFAULT_HORIZONS_NS).unwrap();
+        assert_eq!((r.blocks, r.batches, r.anomalies), (5, 5, 0));
+        assert_eq!((r.cancels, r.cancels_with_takers), (1, 1));
+        assert!(close(r.mid_first_last.0, 100.4) && close(r.mid_first_last.1, 101.25));
+
+        // Fills that happened. A: bid, 0.4 at 100.0 (notional 40), block 1.
+        // B: ask, 1.0 at 101.0 (notional 101), block 2.
+        let b = &r.baseline;
+        assert_eq!((b.orders, b.fills), (2, 2));
+        assert!(close(b.size, 1.4) && close(b.notional, 141.0));
+        // (fills with a mid, notional, profit) per horizon.
+        let got = |m: &[Markout]| -> Vec<(u64, f64, f64)> {
+            m.iter().map(|m| (m.fills, m.notional, m.pnl)).collect()
+        };
+        let same = |got: &[(u64, f64, f64)], want: &[(u64, f64, f64)]| {
+            got.len() == want.len()
+                && got
+                    .iter()
+                    .zip(want)
+                    .all(|(g, w)| g.0 == w.0 && close(g.1, w.1) && close(g.2, w.2))
+        };
+        // A, a bid, earns mid - 100.0 per coin on 0.4 coins:
+        //   block end (mid 100.4): 0.4 * 0.4 = 0.16
+        //   1 s later, first block at or after 2 s (mid 101.0): 0.4 * 1.0 = 0.4
+        //   10 s later, first block at or after 11 s (mid 101.25): 0.4 * 1.25 = 0.5
+        //   60 s later: past the data, not counted.
+        let bids = [
+            (1, 40.0, 0.16),
+            (1, 40.0, 0.4),
+            (1, 40.0, 0.5),
+            (0, 0.0, 0.0),
+        ];
+        // B, an ask, earns 101.0 - mid per coin on 1 coin:
+        //   block end (mid 101.0): 0
+        //   1 s later, first block at or after 3 s (mid 101.5): -0.5
+        //   10 s later, the block at exactly 12 s (mid 101.25): -0.25
+        let asks = [
+            (1, 101.0, 0.0),
+            (1, 101.0, -0.5),
+            (1, 101.0, -0.25),
+            (0, 0.0, 0.0),
+        ];
+        let all = [
+            (2, 141.0, 0.16),
+            (2, 141.0, -0.1),
+            (2, 141.0, 0.25),
+            (0, 0.0, 0.0),
+        ];
+        assert!(same(&got(&b.by_side[0]), &bids), "{:?}", b.by_side[0]);
+        assert!(same(&got(&b.by_side[1]), &asks), "{:?}", b.by_side[1]);
+        assert!(same(&got(&b.markouts), &all), "{:?}", b.markouts);
+        // At 1 s: pooled -0.1 / 141 = -7.09 bps. By side: +0.4 / 40 = +100
+        // bps and -0.5 / 101 = -49.50 bps, so balanced +25.25 bps.
+        assert!(close(b.markouts[1].bps().unwrap(), -0.1 / 141.0 * 1e4));
+        let balanced = f64::midpoint(100.0, -0.5 / 101.0 * 1e4);
+        assert!(close(b.side_balanced_bps(1).unwrap(), balanced));
+        assert!((balanced - 25.2475).abs() < 1e-4);
+        assert_eq!(b.markouts[3].bps(), None);
+        assert_eq!(b.side_balanced_bps(3), None);
+
+        // The canceled ask: 0.5 at 100.8 (notional 50.4). Without priority
+        // the buy that pays 101.0 in its block takes it first. It earns
+        // 100.8 - mid per coin on 0.5 coins:
+        //   block end (mid 101.0): 0.5 * -0.2 = -0.1
+        //   1 s later (mid 101.5): 0.5 * -0.7 = -0.35
+        //   10 s later (mid 101.25): 0.5 * -0.45 = -0.225
+        let twin = [
+            (1, 50.4, -0.1),
+            (1, 50.4, -0.35),
+            (1, 50.4, -0.225),
+            (0, 0.0, 0.0),
+        ];
+        for a in [&r.after_all, &r.after_all_joint] {
+            assert_eq!((a.orders, a.fills), (1, 1));
+            assert!(close(a.size, 0.5) && close(a.notional, 50.4));
+            assert!(same(&got(&a.markouts), &twin), "{:?}", a.markouts);
+            assert!(same(&got(&a.by_side[1]), &twin));
+            assert!(same(&got(&a.by_side[0]), &[(0, 0.0, 0.0); 4]));
+            assert!(close(a.markouts[1].bps().unwrap(), -0.35 / 50.4 * 1e4));
+            assert_eq!(a.side_balanced_bps(1), None, "no bid fills");
+        }
+    }
+
+    /// The random arm keeps the twin on the book for a drawn number of the
+    /// batch's taker events, from none of them to all of them.
+    #[test]
+    fn the_random_arm_cancels_after_a_drawn_number_of_takers() {
+        let scale = Scale::perp(5);
+        // Three sells of 0.1 coin each walk through the bid at 99.0. The
+        // canceled bid rests at 100.0, so each sell trades through it.
+        let run = |oid: u64| {
+            let sell = |seq, before: u64| {
+                let k = EventKind::Fill {
+                    before: Sz(before),
+                    after: Sz(before - 10_000),
+                };
+                ev(seq, 10, 1, Side::Bid, 990, k, Class::Taker)
+            };
+            let events = [
+                add(0, 0, 1, Side::Bid, 990, 100_000),
+                add(1, 0, oid, Side::Bid, 1000, 100_000),
+                add(2, 0, 2, Side::Ask, 1010, 100_000),
+                ev(
+                    3,
+                    10,
+                    oid,
+                    Side::Bid,
+                    1000,
+                    EventKind::Remove {
+                        reason: RemoveReason::Cancel,
+                    },
+                    Class::Cancel,
+                ),
+                sell(4, 100_000),
+                sell(5, 90_000),
+                sell(6, 80_000),
+            ];
+            let r = cancels_before_takers(Book::default(), &events, scale, &[0]).unwrap();
+            assert_eq!(r.after_all.fills, 3, "after all takers: every sell");
+            r.random.fills
+        };
+        // The draw is `mix(oid) % 4`: the takers the cancel runs after.
+        let mut seen = [false; 4];
+        for oid in 100..200 {
+            let draw = mix(oid) % 4;
+            assert_eq!(run(oid), draw, "oid {oid}");
+            seen[usize::try_from(draw).unwrap()] = true;
+        }
+        assert_eq!(seen, [true; 4], "every draw from 0 to 3 occurs");
     }
 }
