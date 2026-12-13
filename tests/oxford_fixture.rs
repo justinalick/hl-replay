@@ -63,6 +63,7 @@ fn fixture_reconciles() {
             adds_partially_filled_on_arrival: 1,
             adds_clipped: 0,
             adds_position_sized: 0,
+            adds_market_trigger_slipped: 0,
             removes: (1933, 83_079),
             removes_fill_unverified: 0,
             opens_not_rested: 2,

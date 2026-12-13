@@ -23,6 +23,14 @@ pub mod status_id {
     pub const REJECTED: [u8; 6] = [0, 3, 6, 8, 15, 17];
 }
 
+/// `orderTypeId` values (Oxford `order_types.csv`).
+pub mod order_type_id {
+    /// Stop-loss market order.
+    pub const STOP_MARKET: u8 = 2;
+    /// Take-profit market order.
+    pub const TP_MARKET: u8 = 3;
+}
+
 /// `tifId` values (Oxford `tifs.csv`).
 pub mod tif_id {
     /// Add liquidity only (post-only).
