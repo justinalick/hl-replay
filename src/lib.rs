@@ -4,9 +4,11 @@
 //! join, an order-ID keyed book with FIFO levels, and reconciliation checks.
 //! See DESIGN.md and ROADMAP.md.
 
+pub mod book;
 pub mod event;
 pub mod num;
 pub mod oxford;
 
+pub use book::{Book, BookError, Snapshot};
 pub use event::{Event, EventKind, RemoveReason, Side};
 pub use num::{Px, Scale, Sz};
