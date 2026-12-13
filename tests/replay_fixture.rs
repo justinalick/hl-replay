@@ -1,34 +1,27 @@
 //! M2 replay on the committed fixture: batch structure, determinism, gaps.
 
-use std::path::Path;
-
-use hl_replay::oxford::{self, Joined, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
+use hl_replay::Class;
+use hl_replay::oxford::Joined;
 use hl_replay::replay::{Digest, Replay, ReplayConfig};
-use hl_replay::{Class, Scale};
 
-const DIR: &str = "tests/fixtures/oxford";
+#[allow(missing_docs, dead_code)]
+mod common;
 
 /// Golden digest of the fixture replay (batch bounds, best prices, top five
 /// levels per side after every batch). It must match on every platform and
 /// every run; a change here is a behavior change and needs a reason.
-const GOLDEN: u64 = 0xd272_e83b_306c_16c3;
+///
+/// History:
+/// - `0xd272_e83b_306c_16c3` (0.1.0, 0.1.1): fills took the time of the diff
+///   before them.
+/// - `0xa3f3_d7cb_016d_6b21`: fills take the block time of their trade. 218
+///   fills move one block later, and the fixture has 1,776 timestamp groups
+///   instead of 1,766 and 2,727 batches instead of 2,699.
+const GOLDEN: u64 = 0xa3f3_d7cb_016d_6b21;
 
+/// Never measure or snapshot an unverified replay.
 fn joined() -> Joined {
-    let scale = Scale::for_coin("BTC").unwrap();
-    let diffs =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_book_diffs.jsonl.gz")).unwrap();
-    let stats =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_order_statuses.bin.gz")).unwrap();
-    let statuses = oxford::parse_statuses(&stats).unwrap();
-    let joined = oxford::join(
-        &parse_diffs(&diffs, "BTC", scale).unwrap(),
-        &statuses,
-        scale,
-    );
-    // Never measure or snapshot an unverified replay.
-    replay_oxford(&joined, &statuses, scale).unwrap_or_else(|v| panic!("{v}"));
-    joined
+    common::load().reconciled()
 }
 
 fn run(joined: &Joined) -> (u64, Digest, hl_replay::Snapshot) {
@@ -86,7 +79,7 @@ fn batches_are_in_documented_phase_order() {
     })
     .unwrap();
     println!("{batches} batches, {multi_per_ts} share a ts with the previous batch");
-    assert!(batches > 1766, "at least one batch per ts group");
+    assert!(batches > 1776, "at least one batch per ts group");
 }
 
 #[test]

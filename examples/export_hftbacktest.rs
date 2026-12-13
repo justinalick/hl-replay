@@ -4,6 +4,7 @@
 //! cargo run --release --example export_hftbacktest -- \
 //!     tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz \
 //!     tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz \
+//!     tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz \
 //!     BTC btc_l3.npy
 //! ```
 //!
@@ -21,13 +22,14 @@ use hl_replay::reconcile::replay_oxford;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [diffs, statuses, coin, out] = args.as_slice() else {
+    let [diffs, statuses, trades, coin, out] = args.as_slice() else {
         eprintln!(
-            "usage: export_hftbacktest <book_diffs.jsonl.gz> <order_statuses.bin.gz> <COIN> <out.npy>"
+            "usage: export_hftbacktest <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <out.npy>"
         );
         return ExitCode::FAILURE;
     };
-    match run(Path::new(diffs), Path::new(statuses), coin, Path::new(out)) {
+    let files = [diffs, statuses, trades].map(Path::new);
+    match run(files, coin, Path::new(out)) {
         Ok(n) => {
             println!("wrote {n} events to {out}");
             ExitCode::SUCCESS
@@ -40,16 +42,17 @@ fn main() -> ExitCode {
 }
 
 fn run(
-    diffs: &Path,
-    statuses: &Path,
+    [diffs, statuses, trades]: [&Path; 3],
     coin: &str,
     out: &Path,
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let scale = Scale::for_coin(coin).ok_or_else(|| format!("unknown coin {coin}"))?;
     let statuses = oxford::parse_statuses(&oxford::read_gz(statuses)?)?;
+    let trades = oxford::parse_trades(&oxford::read_gz(trades)?, coin, scale)?;
     let joined = oxford::join(
         &parse_diffs(&oxford::read_gz(diffs)?, coin, scale)?,
         &statuses,
+        &trades,
         scale,
     );
     replay_oxford(&joined, &statuses, scale)?;

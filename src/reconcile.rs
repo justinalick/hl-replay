@@ -3,12 +3,16 @@
 //! Oxford data has no snapshots, so a replay is checked at two levels, both
 //! fatal:
 //!
-//! 1. Book invariants after every `ts` group: list and level structure, no
-//!    zero-size resting order, best bid below best ask.
+//! 1. Book invariants after every `ts` group: list and level structure, best
+//!    bid below best ask.
 //! 2. Cross-stream consistency per event: every add matches its `open` or
 //!    `triggered` status (side, price, size), every remove has a terminal
-//!    status, joined time never goes backwards, every in-range ALO open
-//!    produces an add, and no order outlives its terminal status.
+//!    status, every fill is the next trade of the trade file (order, price,
+//!    size) and carries that trade's time, no trade is left over, a size cut
+//!    that is not a trade belongs to a reduce-only order, no fill trades
+//!    through a better-priced resting order, joined time never goes
+//!    backwards, every in-range ALO open produces an add, and no order
+//!    outlives its terminal status.
 //!
 //! Level 3 (snapshot equality) is [`crate::Snapshot::diff`], used wherever a
 //! snapshot exists.
@@ -17,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::book::Book;
-use crate::event::{Event, EventKind, RemoveReason, Side};
+use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::Scale;
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, status_id, tif_id};
@@ -73,6 +77,14 @@ pub struct Report {
     pub adds_position_sized: usize,
     /// Removes by reason: (fill, cancel).
     pub removes: (usize, usize),
+    /// Fills, each matched to its trade.
+    pub fills: usize,
+    /// Size cuts that are not trades (reduce-only orders clipped to the
+    /// position).
+    pub resizes: usize,
+    /// Of those, cuts on orders with no status in the window, so the
+    /// reduce-only flag could not be checked.
+    pub resizes_unverified: usize,
     /// Orders resting at the end.
     pub resting_at_end: usize,
 }
@@ -92,8 +104,10 @@ pub fn replay_oxford(
         return Err(join_violation(issue));
     }
     let mut entry: HashMap<u64, &StatusRecord> = HashMap::new();
+    let mut any: HashMap<u64, &StatusRecord> = HashMap::new();
     let mut terminal_ts: HashMap<u64, u64> = HashMap::new();
     for r in statuses {
+        any.entry(r.oid).or_insert(r);
         match r.status_id {
             status_id::TRIGGERED => {
                 entry.insert(r.oid, r);
@@ -125,6 +139,7 @@ pub fn replay_oxford(
             })?;
     }
 
+    let skipped = match_time_cancels(&joined.events);
     let mut added = HashSet::new();
     let mut group_ts = None;
     for e in &joined.events {
@@ -133,7 +148,8 @@ pub fn replay_oxford(
             report.ts_groups += 1;
         }
         group_ts = Some(e.ts_ns);
-        cross_check(e, &entry, scale, &mut report)?;
+        cross_check(e, &entry, &any, scale, &mut report)?;
+        check_price_priority(&book, e, &skipped)?;
         book.apply(e).map_err(|err| Violation {
             check: "book operation",
             seq: Some(e.seq),
@@ -185,6 +201,25 @@ fn join_violation(issue: &JoinIssue) -> Violation {
             format!("ts {ts} after previous {prev_ts}"),
         ),
         JoinIssue::Number { oid, msg } => ("number fits scale", None, Some(*oid), msg.clone()),
+        JoinIssue::FillTimeMismatch {
+            seq,
+            oid,
+            trade_ts,
+            status_ts,
+        } => (
+            "fill time equals its filled status time",
+            Some(*seq),
+            Some(*oid),
+            format!("trade at ts {trade_ts}, filled status at ts {status_ts}"),
+        ),
+        JoinIssue::TradeWithoutFill { index, oid, left } => (
+            "every trade has a fill",
+            None,
+            Some(*oid),
+            format!(
+                "trade {index} matches no update diff in stream order ({left} trades left over)"
+            ),
+        ),
     };
     Violation {
         check,
@@ -198,6 +233,7 @@ fn join_violation(issue: &JoinIssue) -> Violation {
 fn cross_check(
     e: &Event,
     entry: &HashMap<u64, &StatusRecord>,
+    any: &HashMap<u64, &StatusRecord>,
     scale: Scale,
     report: &mut Report,
 ) -> Result<(), Violation> {
@@ -267,6 +303,82 @@ fn cross_check(
                     format!("{} -> {}", before.0, after.0),
                 ));
             }
+            if matches!(e.kind, EventKind::Fill { .. }) {
+                report.fills += 1;
+                return Ok(());
+            }
+            // The join found no trade for this size cut. Only a reduce-only
+            // order shrinks without trading (clipped to the position).
+            report.resizes += 1;
+            match any.get(&e.oid) {
+                Some(r) if r.reduce_only => {}
+                Some(_) => {
+                    return Err(fail(
+                        "size cut without a trade is on a reduce-only order",
+                        format!(
+                            "{} -> {} matches no trade and the order is not reduce-only",
+                            before.0, after.0
+                        ),
+                    ));
+                }
+                None => report.resizes_unverified += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Orders the matching engine skipped and canceled (margin, self-trade,
+/// reduce-only), with the `ts` of that cancel. The diff stream lists the
+/// cancel after the fills that passed the order by.
+fn match_time_cancels(events: &[Event]) -> HashMap<u64, u64> {
+    events
+        .iter()
+        .filter(|e| {
+            e.class == Class::Taker
+                && matches!(
+                    e.kind,
+                    EventKind::Remove {
+                        reason: RemoveReason::Cancel(_)
+                    }
+                )
+        })
+        .map(|e| (e.oid, e.ts_ns))
+        .collect()
+}
+
+/// A fill never trades through a better-priced resting order, except one
+/// the matching engine skips and cancels in the same `ts`.
+fn check_price_priority(
+    book: &Book,
+    e: &Event,
+    skipped: &HashMap<u64, u64>,
+) -> Result<(), Violation> {
+    if !matches!(e.kind, EventKind::Fill { .. }) {
+        return Ok(());
+    }
+    for (px, level) in book.levels_best_first(e.side) {
+        if px == e.px {
+            break;
+        }
+        if level.total == 0 {
+            continue;
+        }
+        let ahead = book
+            .level_orders(e.side, px)
+            .into_iter()
+            .find(|&(o, s)| s.0 > 0 && skipped.get(&o) != Some(&e.ts_ns));
+        if let Some((oid, sz)) = ahead {
+            return Err(Violation {
+                check: "fill respects price priority",
+                seq: Some(e.seq),
+                oid: Some(e.oid),
+                detail: format!(
+                    "trade at px {} while oid {oid} rests at the better px {} with size {}",
+                    e.px.0, px.0, sz.0
+                ),
+                context: level_context(book, e),
+            });
         }
     }
     Ok(())

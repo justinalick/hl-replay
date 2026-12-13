@@ -7,6 +7,7 @@ Example::
     r = hl_replay.OxfordReplay(
         "btc_20251201_00_book_diffs.jsonl.gz",
         "btc_20251201_00_order_statuses.bin.gz",
+        "btc_20251201_00_trades.jsonl.gz",
         coin="BTC",
     )
     events = r.events()            # one row per book event
@@ -29,18 +30,21 @@ __version__ = "0.1.1"
 class OxfordReplay:
     """One coin's Oxford L4 window, reconciled on load.
 
-    Loading fails with ``RuntimeError`` if the data does not reconcile
-    (book invariants and cross-stream checks at every ``ts`` group), so
-    every frame this class returns comes from a verified replay.
+    The three files are the dataset's book diffs, order statuses and
+    trades for the same time window. Loading fails with ``RuntimeError``
+    if they do not reconcile (book invariants at every block, every event
+    against its order status, every fill against its trade), so every
+    frame this class returns comes from a verified replay.
     """
 
     def __init__(
         self,
         diffs: str | PathLike[str],
         statuses: str | PathLike[str],
+        trades: str | PathLike[str],
         coin: str = "BTC",
     ) -> None:
-        self._session = load_oxford(diffs, statuses, coin)
+        self._session = load_oxford(diffs, statuses, trades, coin)
 
     @property
     def report(self) -> dict[str, int]:

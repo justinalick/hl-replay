@@ -13,13 +13,16 @@ def replay():
     return hl_replay.OxfordReplay(
         FIX / "btc_20251201_00_book_diffs.jsonl.gz",
         FIX / "btc_20251201_00_order_statuses.bin.gz",
+        FIX / "btc_20251201_00_trades.jsonl.gz",
         coin="BTC",
     )
 
 
 def test_report(replay):
     assert replay.report["events"] == 173_367
-    assert replay.report["ts_groups"] == 1_766
+    assert replay.report["ts_groups"] == 1_776
+    assert replay.report["fills"] == 3_253
+    assert replay.report["resizes"] == 9
 
 
 def test_events(replay):
@@ -34,9 +37,9 @@ def test_events(replay):
 
 def test_batches(replay):
     chunks = list(replay.batches(depth=2, chunk_batches=1_000))
-    assert [c.height for c in chunks] == [1_000, 1_000, 699]
+    assert [c.height for c in chunks] == [1_000, 1_000, 727]
     top = pl.concat(chunks)
-    assert top["batch"].to_list() == list(range(2_699))
+    assert top["batch"].to_list() == list(range(2_727))
     assert (top["bid_px_0"] < top["ask_px_0"]).all()
     assert (top["bid_px_1"] < top["bid_px_0"]).all()
     assert top.equals(replay.top_of_book(depth=2))
@@ -47,5 +50,6 @@ def test_bad_coin():
         hl_replay.OxfordReplay(
             FIX / "btc_20251201_00_book_diffs.jsonl.gz",
             FIX / "btc_20251201_00_order_statuses.bin.gz",
+            FIX / "btc_20251201_00_trades.jsonl.gz",
             coin="DOGE",
         )

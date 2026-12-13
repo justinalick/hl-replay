@@ -1,35 +1,17 @@
 //! hftbacktest export on the committed fixture: the `.npy` round-trips and
 //! replaying it as an L3 feed rebuilds the same book.
 
-use std::path::Path;
-
+use hl_replay::EventKind;
 use hl_replay::hftbacktest::{self, flags};
-use hl_replay::oxford::{self, Joined, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::{EventKind, Scale};
 use rustc_hash::FxHashMap;
 
-const DIR: &str = "tests/fixtures/oxford";
-
-fn joined(scale: Scale) -> Joined {
-    let diffs =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_book_diffs.jsonl.gz")).unwrap();
-    let stats =
-        oxford::read_gz(&Path::new(DIR).join("btc_20251201_00_order_statuses.bin.gz")).unwrap();
-    let statuses = oxford::parse_statuses(&stats).unwrap();
-    let joined = oxford::join(
-        &parse_diffs(&diffs, "BTC", scale).unwrap(),
-        &statuses,
-        scale,
-    );
-    replay_oxford(&joined, &statuses, scale).unwrap_or_else(|v| panic!("{v}"));
-    joined
-}
+#[allow(missing_docs, dead_code)]
+mod common;
 
 #[test]
 fn npy_round_trips_and_rebuilds_the_book() {
-    let scale = Scale::for_coin("BTC").unwrap();
-    let j = joined(scale);
+    let f = common::load();
+    let (scale, j) = (f.scale, f.reconciled());
     let start = j.seeded_book().unwrap();
     let events = hftbacktest::convert(&start, &j.events, scale, 0);
 
