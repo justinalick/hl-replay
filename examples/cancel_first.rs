@@ -96,11 +96,13 @@ fn run(
     for m in &v.mismatches {
         println!("  {m}");
     }
-    Ok(study::cancels_before_takers(
+    let iocs = study::unfilled_iocs(&statuses, scale)?;
+    Ok(study::cancels_before_takers_with_iocs(
         joined.seeded_book()?,
         &joined.events,
         scale,
         &DEFAULT_HORIZONS_NS,
+        &iocs,
     )?)
 }
 
@@ -116,6 +118,10 @@ fn print(r: &Report) {
         r.cancels,
         r.cancels_with_takers,
         100.0 * r.cancels_with_takers as f64 / r.cancels.max(1) as f64
+    );
+    println!(
+        "unfilled IOC takers: {}, in batches with twins: {}",
+        r.unfilled_iocs, r.unfilled_iocs_with_twins
     );
     println!("queue-model anomalies: {}", r.anomalies);
     println!();
@@ -164,6 +170,7 @@ fn print(r: &Report) {
     row("cancel after all takers", &r.after_all);
     row("cancel at random taker position", &r.random);
     row("all cancels after all takers, joint", &r.after_all_joint);
+    row("joint plus unfilled IOC takers", &r.joint_ioc);
     row("fills that happened (baseline)", &r.baseline);
     print_intervals(r, &hz);
     print_span_lengths(r, &hz);

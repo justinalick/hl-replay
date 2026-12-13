@@ -1,6 +1,9 @@
 //! M3 cancels-before-takers study on the committed fixture.
 
-use hl_replay::study::{Arm, DEFAULT_HORIZONS_NS, Report, Span, cancels_before_takers};
+use hl_replay::study::{
+    Arm, DEFAULT_HORIZONS_NS, Report, Span, cancels_before_takers, cancels_before_takers_with_iocs,
+    unfilled_iocs,
+};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -75,9 +78,17 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
     let r = run();
     assert_eq!(r.minutes.len(), 3);
     let all = r.spans(3);
-    let [Span { joint, baseline }] = all.as_slice() else {
+    let [
+        Span {
+            joint,
+            baseline,
+            joint_ioc,
+        },
+    ] = all.as_slice()
+    else {
         panic!("one span of three minutes: {all:?}");
     };
+    assert_eq!(joint_ioc, joint, "no IOCs given");
     for (sum, arm) in [(joint, &r.after_all_joint), (baseline, &r.baseline)] {
         assert!(close(sum.size, arm.size, 1e-9));
         for (sums, arms) in sum.by_side.iter().zip(&arm.by_side) {
@@ -117,4 +128,35 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
     assert!(j.markouts.iter().all(Option::is_some));
     let whole = r.jackknife(3);
     assert!(whole.spans == 1 && whole.share.is_none(), "one span");
+}
+
+/// The arm with unfilled IOC takers. It keeps every other arm as it was,
+/// and adds 6.3 BTC to the joint arm's 20.4 from 82 of the 2,134 unfilled
+/// IOCs: the others crossed no twin.
+#[test]
+fn unfilled_iocs_add_to_the_joint_arm_only() {
+    let f = common::load();
+    let (scale, j) = (f.scale, f.reconciled());
+    let iocs = unfilled_iocs(&f.statuses, scale).unwrap();
+    assert_eq!(iocs.len(), 2134);
+    let r = cancels_before_takers_with_iocs(
+        j.seeded_book().unwrap(),
+        &j.events,
+        scale,
+        &DEFAULT_HORIZONS_NS,
+        &iocs,
+    )
+    .unwrap();
+    let plain = run();
+    assert_eq!(r.after_all, plain.after_all);
+    assert_eq!(r.random, plain.random);
+    assert_eq!(r.after_all_joint, plain.after_all_joint);
+    assert_eq!(r.baseline, plain.baseline);
+    assert_eq!((r.unfilled_iocs, r.unfilled_iocs_with_twins), (2134, 82));
+    let a = &r.joint_ioc;
+    assert_eq!((a.orders, a.fills), (199, 538));
+    assert!(close(a.size, 26.723_8, 1e-4), "{a:#?}");
+    assert!(a.size <= r.after_all_joint.size + r.after_all.size);
+    let total: f64 = r.minutes.iter().map(|m| m.joint_ioc.size).sum();
+    assert!(close(total, a.size, 1e-9));
 }
