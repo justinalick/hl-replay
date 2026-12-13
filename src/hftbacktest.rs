@@ -11,11 +11,21 @@
 //! - orders resting at the start: `ADD_ORDER_EVENT` in queue order, stamped
 //!   with the first event's time;
 //! - `Add`: `ADD_ORDER_EVENT`;
-//! - `Fill`: `FILL_EVENT` with the traded size, then `MODIFY_ORDER_EVENT`
+//! - `Fill`: `FILL_EVENT` with the traded size, and `MODIFY_ORDER_EVENT`
 //!   with the size left, or `CANCEL_ORDER_EVENT` when nothing is left (the
 //!   later `remove` diff is then dropped). hftbacktest's L3 exchange model
-//!   uses `FILL_EVENT` to fill backtest orders queued behind the filled
-//!   order but does not change depth on it, hence the second event;
+//!   does not change its depth on a `FILL_EVENT`, hence the second event.
+//!   It uses the `FILL_EVENT` to fill backtest orders: those ahead of the
+//!   filled order in its queue, and those at better prices than the fill,
+//!   up to the best price its depth shows at that moment. Its source notes
+//!   that a fill has to come before the cancel that may move the best
+//!   price (`backtest/models/queue.rs`). So a run of fills on one side of
+//!   the book inside one block, which is one aggressing order sweeping the
+//!   book or several arriving back to back, is written as all its
+//!   `FILL_EVENT`s first and then the depth changes they cause, in the
+//!   same order. Versions up to 0.1.1 wrote the depth change right after
+//!   each fill, so hftbacktest passed over a backtest order at the first
+//!   level of a sweep through two levels;
 //! - `Resize`: `MODIFY_ORDER_EVENT` (a smaller size keeps queue priority in
 //!   hftbacktest, as on Hyperliquid);
 //! - `Remove`: `CANCEL_ORDER_EVENT`.
@@ -119,18 +129,33 @@ pub fn convert(
             }
         }
     }
+    // Orders the feed has already deleted because a fill or a resize left
+    // them empty: their `remove` writes nothing.
     let mut deleted: FxHashSet<u64> = FxHashSet::default();
+    // The depth changes of the current run of fills, and the run's block
+    // and side.
+    let mut depth: Vec<HbtEvent> = Vec::new();
+    let mut run: Option<(u64, Side)> = None;
     for e in events {
         let mk = |code, sz| ev(code, e.side, e.ts_ns, e.px, sz, e.oid);
+        let emptied = matches!(e.kind, EventKind::Remove { .. }) && deleted.contains(&e.oid);
+        let continues = matches!(e.kind, EventKind::Fill { .. }) && run == Some((e.ts_ns, e.side));
+        // The remove of an order a fill emptied writes nothing, so it does
+        // not end a run either.
+        if !continues && !emptied {
+            out.append(&mut depth);
+            run = None;
+        }
         match e.kind {
             EventKind::Add { sz, .. } => out.push(mk(flags::ADD_ORDER_EVENT, sz)),
             EventKind::Fill { before, after } => {
+                run = Some((e.ts_ns, e.side));
                 out.push(mk(flags::FILL_EVENT, Sz(before.0.saturating_sub(after.0))));
                 if after.0 == 0 {
-                    out.push(mk(flags::CANCEL_ORDER_EVENT, Sz(0)));
+                    depth.push(mk(flags::CANCEL_ORDER_EVENT, Sz(0)));
                     deleted.insert(e.oid);
                 } else {
-                    out.push(mk(flags::MODIFY_ORDER_EVENT, after));
+                    depth.push(mk(flags::MODIFY_ORDER_EVENT, after));
                 }
             }
             EventKind::Resize { after, .. } => {
@@ -148,6 +173,7 @@ pub fn convert(
             }
         }
     }
+    out.append(&mut depth);
     out
 }
 
@@ -244,4 +270,123 @@ pub fn read_npy(bytes: &[u8]) -> Result<Vec<HbtEvent>, String> {
             fval: f64::from_le_bytes(word(r, 7)),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Class, RemoveReason};
+
+    const BID: Side = Side::Bid;
+    const ASK: Side = Side::Ask;
+
+    fn ev(ts: u64, oid: u64, side: Side, px: i64, kind: EventKind) -> Event {
+        Event {
+            ts_ns: ts,
+            block: None,
+            seq: 0,
+            oid,
+            side,
+            px: Px(px),
+            kind,
+            class: Class::Taker,
+        }
+    }
+
+    fn add(oid: u64, side: Side, px: i64) -> Event {
+        let kind = EventKind::Add {
+            sz: Sz(100_000),
+            insert_before: None,
+        };
+        ev(0, oid, side, px, kind)
+    }
+
+    fn fill(ts: u64, oid: u64, side: Side, px: i64, before: u64, after: u64) -> Event {
+        let kind = EventKind::Fill {
+            before: Sz(before),
+            after: Sz(after),
+        };
+        ev(ts, oid, side, px, kind)
+    }
+
+    fn filled(ts: u64, oid: u64, side: Side, px: i64) -> Event {
+        let kind = EventKind::Remove {
+            reason: RemoveReason::Fill,
+        };
+        ev(ts, oid, side, px, kind)
+    }
+
+    /// Event code, order id and size of every converted event. Sizes have
+    /// five decimals, so `Sz(100_000)` is 1.0.
+    fn converted(events: &[Event]) -> Vec<(u64, u64, f64)> {
+        convert(&Book::default(), events, Scale::perp(5), 0)
+            .iter()
+            .map(|e| (e.ev & 0xff, e.order_id, e.qty))
+            .collect()
+    }
+
+    /// Audit finding 5: v0.1.1 wrote each depth change right after its
+    /// fill. The first order's delete then moved hftbacktest's best bid to
+    /// 99.9 before the fill there, so hftbacktest never saw that the sell
+    /// had traded through 100.0.
+    #[test]
+    fn a_sweep_writes_its_fills_before_the_depth_changes() {
+        // One sell takes all of the bid at 100.0 and 0.6 of the bid at 99.9.
+        let events = [
+            add(1, BID, 1000),
+            add(2, BID, 999),
+            fill(10, 1, BID, 1000, 100_000, 0),
+            fill(10, 2, BID, 999, 100_000, 40_000),
+            filled(10, 1, BID, 1000),
+        ];
+        let want = [
+            (flags::ADD_ORDER_EVENT, 1, 1.0),
+            (flags::ADD_ORDER_EVENT, 2, 1.0),
+            (flags::FILL_EVENT, 1, 1.0),
+            (flags::FILL_EVENT, 2, 0.6),
+            // The emptied order is deleted once, here; its remove adds nothing.
+            (flags::CANCEL_ORDER_EVENT, 1, 0.0),
+            (flags::MODIFY_ORDER_EVENT, 2, 0.4),
+        ];
+        assert_eq!(converted(&events), want);
+    }
+
+    /// Fills are held back only inside one run: a change of side, another
+    /// event or the end of the block writes the depth changes out first.
+    #[test]
+    fn a_run_of_fills_ends_with_its_side_its_block_or_another_event() {
+        let events = [
+            add(1, BID, 1000),
+            add(2, BID, 999),
+            add(3, ASK, 1010),
+            add(4, ASK, 1011),
+            // Block at t=10: a sell, then a buy.
+            fill(10, 1, BID, 1000, 100_000, 0),
+            fill(10, 3, ASK, 1010, 100_000, 50_000),
+            // Block at t=20: a buy.
+            fill(20, 3, ASK, 1010, 50_000, 0),
+            // Block at t=30: a buy, an order placed, another buy.
+            fill(30, 4, ASK, 1011, 100_000, 70_000),
+            ev(30, 5, BID, 998, add(5, BID, 998).kind),
+            fill(30, 4, ASK, 1011, 70_000, 0),
+        ];
+        let want = [
+            (flags::ADD_ORDER_EVENT, 1, 1.0),
+            (flags::ADD_ORDER_EVENT, 2, 1.0),
+            (flags::ADD_ORDER_EVENT, 3, 1.0),
+            (flags::ADD_ORDER_EVENT, 4, 1.0),
+            (flags::FILL_EVENT, 1, 1.0),
+            (flags::CANCEL_ORDER_EVENT, 1, 0.0),
+            (flags::FILL_EVENT, 3, 0.5),
+            (flags::MODIFY_ORDER_EVENT, 3, 0.5),
+            (flags::FILL_EVENT, 3, 0.5),
+            (flags::CANCEL_ORDER_EVENT, 3, 0.0),
+            (flags::FILL_EVENT, 4, 0.3),
+            (flags::MODIFY_ORDER_EVENT, 4, 0.7),
+            (flags::ADD_ORDER_EVENT, 5, 1.0),
+            (flags::FILL_EVENT, 4, 0.7),
+            (flags::CANCEL_ORDER_EVENT, 4, 0.0),
+        ];
+        assert_eq!(converted(&events), want);
+    }
 }
