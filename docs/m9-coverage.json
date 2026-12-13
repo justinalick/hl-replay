@@ -1,0 +1,190 @@
+{
+ "chosen_method": "wild_t",
+ "horizons": {
+  "1 s": {
+   "bootstrap_draws": 999,
+   "chosen_method": "wild_t",
+   "designs": {
+    "day_share_0.0": {
+     "coverage": {
+      "jackknife": 0.9477,
+      "percentile": 0.89775,
+      "wild_t": 0.94475
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 0.2369047341747872,
+      "percentile": 0.19258493855556458,
+      "wild_t": 0.23501873439961818
+     },
+     "sd_of_day_effect_bps": 0.0,
+     "true_d_from_simulated_days": -1.29417524636402
+    },
+    "day_share_0.3": {
+     "coverage": {
+      "jackknife": 0.9473,
+      "percentile": 0.8974,
+      "wild_t": 0.945
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 0.7502808575993103,
+      "percentile": 0.6104069996854702,
+      "wild_t": 0.7425482688791782
+     },
+     "sd_of_day_effect_bps": 0.5135673586471748,
+     "true_d_from_simulated_days": -1.294338539841433
+    },
+    "day_share_0.6": {
+     "coverage": {
+      "jackknife": 0.94955,
+      "percentile": 0.8993,
+      "wild_t": 0.94735
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 1.343986824610696,
+      "percentile": 1.0932271157953575,
+      "wild_t": 1.3356476655120983
+     },
+     "sd_of_day_effect_bps": 0.9607965505440917,
+     "true_d_from_simulated_days": -1.2944386084925796
+    }
+   },
+   "horizon_index": 1,
+   "minutes_in_population": 120,
+   "reps": 20000,
+   "sd_of_hourly_d_bps": 0.7844870984864041,
+   "true_d_bps": -1.2940707794647301,
+   "worst_case_coverage": {
+    "jackknife": 0.9473,
+    "percentile": 0.8974,
+    "wild_t": 0.94475
+   }
+  },
+  "10 s": {
+   "bootstrap_draws": 999,
+   "chosen_method": "wild_t",
+   "designs": {
+    "day_share_0.0": {
+     "coverage": {
+      "jackknife": 0.9483,
+      "percentile": 0.89645,
+      "wild_t": 0.94705
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 0.25387333272723955,
+      "percentile": 0.2067247441996939,
+      "wild_t": 0.25225227728806954
+     },
+     "sd_of_day_effect_bps": 0.0,
+     "true_d_from_simulated_days": -1.1601483711574585
+    },
+    "day_share_0.3": {
+     "coverage": {
+      "jackknife": 0.9469,
+      "percentile": 0.89765,
+      "wild_t": 0.9462
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 0.8159610046685064,
+      "percentile": 0.664735336794867,
+      "wild_t": 0.8078659426083818
+     },
+     "sd_of_day_effect_bps": 0.5600412627320404,
+     "true_d_from_simulated_days": -1.160312139909787
+    },
+    "day_share_0.6": {
+     "coverage": {
+      "jackknife": 0.94915,
+      "percentile": 0.89925,
+      "wild_t": 0.9473
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 1.4653894535688003,
+      "percentile": 1.1909142534010448,
+      "wild_t": 1.453479712814275
+     },
+     "sd_of_day_effect_bps": 1.047741263799772,
+     "true_d_from_simulated_days": -1.1606069222672244
+    }
+   },
+   "horizon_index": 2,
+   "minutes_in_population": 120,
+   "reps": 20000,
+   "sd_of_hourly_d_bps": 0.8554771595894086,
+   "true_d_bps": -1.16014800726961,
+   "worst_case_coverage": {
+    "jackknife": 0.9469,
+    "percentile": 0.89645,
+    "wild_t": 0.9462
+   }
+  },
+  "60 s": {
+   "bootstrap_draws": 999,
+   "chosen_method": "wild_t",
+   "designs": {
+    "day_share_0.0": {
+     "coverage": {
+      "jackknife": 0.9487,
+      "percentile": 0.89765,
+      "wild_t": 0.9477
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 0.3093395564237784,
+      "percentile": 0.2514609893510007,
+      "wild_t": 0.30639559356932655
+     },
+     "sd_of_day_effect_bps": 0.0,
+     "true_d_from_simulated_days": -1.290970735233986
+    },
+    "day_share_0.3": {
+     "coverage": {
+      "jackknife": 0.9485,
+      "percentile": 0.89965,
+      "wild_t": 0.9455
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 1.051641139572303,
+      "percentile": 0.8565736706121984,
+      "wild_t": 1.0461025665970707
+     },
+     "sd_of_day_effect_bps": 0.7278606344221783,
+     "true_d_from_simulated_days": -1.2914739332639933
+    },
+    "day_share_0.6": {
+     "coverage": {
+      "jackknife": 0.9503,
+      "percentile": 0.89975,
+      "wild_t": 0.9483
+     },
+     "failed_reps": 0,
+     "median_width_bps": {
+      "jackknife": 1.9023227982380368,
+      "percentile": 1.5460411943303713,
+      "wild_t": 1.8865971965487933
+     },
+     "sd_of_day_effect_bps": 1.361702559663855,
+     "true_d_from_simulated_days": -1.2916788532915084
+    }
+   },
+   "horizon_index": 3,
+   "minutes_in_population": 120,
+   "reps": 20000,
+   "sd_of_hourly_d_bps": 1.1118254842060706,
+   "true_d_bps": -1.2912331290113592,
+   "worst_case_coverage": {
+    "jackknife": 0.9485,
+    "percentile": 0.89765,
+    "wild_t": 0.9455
+   }
+  }
+ },
+ "inputs": "per-minute sums of BTC 2025-12-01 00:00 and 01:00 UTC (examples/study_sums)",
+ "plan": "docs/m9-analysis-plan.md section 6"
+}
