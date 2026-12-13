@@ -9,7 +9,7 @@ use hl_replay::oxford::{
     self,
     status::{status_id, tif_id},
 };
-use hl_replay::reconcile::replay_oxford;
+use hl_replay::reconcile::{Report, replay_oxford};
 use hl_replay::{Class, EventKind, RemoveReason, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
@@ -50,6 +50,30 @@ fn fixture_reconciles() {
         (3253, 9, 0)
     );
     assert_eq!(report.fills, f.trades.len());
+    // Every count of the report, so that none of them can drift unseen.
+    assert_eq!(
+        report,
+        Report {
+            events: 173_367,
+            blocks: 1776,
+            blocks_with_several_batches: 6,
+            modifies: 933,
+            seeds: 1982,
+            seeds_size_uncertain: 0,
+            adds_partially_filled_on_arrival: 1,
+            adds_clipped: 0,
+            adds_position_sized: 0,
+            removes: (1933, 83_079),
+            removes_fill_unverified: 0,
+            opens_not_rested: 2,
+            fills: 3253,
+            fills_time_confirmed: 3193,
+            fills_size_confirmed: 2504,
+            resizes: 9,
+            resizes_unverified: 0,
+            resting_at_end: 2063,
+        }
+    );
     // Every fill not taken by a TWAP slice happens at the first status of
     // its taker. A TWAP slice has no status: 115 of its 175 fills empty the
     // resting order, whose `filled` status dates them, and the trade file
