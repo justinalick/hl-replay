@@ -1096,12 +1096,19 @@ mod tests {
         assert_eq!(failing(|c| trigger(c, 0, PX - 10)), STATUS);
         assert_eq!(failing(|c| trigger(c, 5, PX - 10)), STATUS);
         // An ask goes the other way: down to 10% below.
-        let mut c = valid();
-        c.activate(60, 5, 80, ASK);
-        c.diffs.last_mut().unwrap().px = Px(PX + 100);
-        let r = c.status_mut(80, status_id::TRIGGERED);
-        (r.order_type_id, r.limit_px) = (order_type_id::STOP_MARKET, enc_px(PX + 111));
-        reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        let ask = |c: &mut Case, rests_at: i64| {
+            c.activate(60, 5, 80, ASK);
+            c.diffs.last_mut().unwrap().px = Px(rests_at);
+            let r = c.status_mut(80, status_id::TRIGGERED);
+            (r.order_type_id, r.limit_px) = (order_type_id::STOP_MARKET, enc_px(1300));
+        };
+        for rests_at in [1170, 1300] {
+            let mut c = valid();
+            ask(&mut c, rests_at);
+            reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        }
+        assert_eq!(failing(|c| ask(c, 1169)), STATUS);
+        assert_eq!(failing(|c| ask(c, 1301)), STATUS);
     }
 
     #[test]
