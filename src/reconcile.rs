@@ -69,6 +69,8 @@ pub struct Report {
     pub seeds_size_uncertain: usize,
     /// Adds whose size is below the status size (partially filled on arrival).
     pub adds_partially_filled_on_arrival: usize,
+    /// Triggered position TP/SL adds whose status size is 0 (whole position).
+    pub adds_position_sized: usize,
     /// Removes by reason: (fill, cancel).
     pub removes: (usize, usize),
     /// Orders resting at the end.
@@ -225,11 +227,18 @@ fn cross_check(
             let st_sz = scale
                 .oxford_sz(r.sz)
                 .map_err(|err| fail("add matches status", err.to_string()))?;
-            if r.tif_id == tif_id::ALO && sz != st_sz {
+            // A reduce-only order can rest clipped to the position.
+            if r.tif_id == tif_id::ALO && !r.reduce_only && sz != st_sz {
                 return Err(fail(
                     "ALO add size equals status size",
                     format!("add {} vs status {}", sz.0, st_sz.0),
                 ));
+            }
+            // A position TP/SL with size 0 closes the whole position: its
+            // size is only known when it triggers.
+            if r.is_position_tpsl && st_sz.0 == 0 {
+                report.adds_position_sized += 1;
+                return Ok(());
             }
             if sz > st_sz {
                 return Err(fail(
