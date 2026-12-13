@@ -1,14 +1,11 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! hl-replay: an execution simulator for Hyperliquid's L4 order book.
+//!
+//! M1 scope: a format-agnostic event type, the Oxford L4 parsers and stream
+//! join, an order-ID keyed book with FIFO levels, and reconciliation checks.
+//! See DESIGN.md and ROADMAP.md.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod event;
+pub mod num;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use event::{Event, EventKind, RemoveReason, Side};
+pub use num::{Px, Scale, Sz};
