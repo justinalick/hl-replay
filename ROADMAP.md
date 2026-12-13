@@ -52,11 +52,11 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] `cargo doc` builds with no warnings; public API documented
 - [x] Tag v0.1.0 (GitHub release; wheels build on Linux, macOS and Windows)
 - [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13)
-- [ ] Writeup published on justinalick.com
+- [x] Writeup published on justinalick.com (2026-12-13, with the 0.1.2 numbers: justinalick.com/writing/hl-replay/)
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M5 is done except the writeup. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -76,7 +76,7 @@ An audit of 0.1.1 reported seven findings, filed as issues 6 to 12 (label `audit
 - [x] If a fix changes replay output, the golden digest is updated in the same commit with the reason, and the cancel-first and benchmark numbers in the README are rerun before the commit merges
 - [x] Findings: F1 batch unit split blocks at modifies (blocker, #6); F2 fills stamped with the previous block's time (blocker, #7); F3 checks passed dropped trades and mis-sized orders (major, #8); F4 study did not replicate and mislabeled its counterfactual (major, #9); F5 simulator and hftbacktest export disagreed on fill times (major, #10); F6 hour-scale replay slower than the fixture figure (major, #11); F7 release and packaging hygiene (minor, #12, open as `found-work`)
 - [x] Fixes released as 0.1.2 on crates.io and PyPI, with README numbers matching the corrected code
-- [ ] Writeup corrected to the post-audit numbers and semantics, then published on justinalick.com (held until then)
+- [x] Writeup corrected to the post-audit numbers and semantics, then published on justinalick.com (held until then)
 
 ### M6. Browser replay viewer, precomputed clip (B12)
 
@@ -88,7 +88,7 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 - [x] Shows the depth ladder by price level, with adds, cancels and fills marked differently, a trade tape, and taker sweeps visible as they cross levels; play, pause, scrub and speed controls
 - [x] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
 - [x] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
-- [ ] Hosted on justinalick.com through the site's normal PR and deploy path
+- [x] Hosted on justinalick.com through the site's normal PR and deploy path (justinalick.com/projects/hl-replay/viewer/, copied from 46e4a95)
 
 
 ### M7. Node ingest and block ground truth (B1)
