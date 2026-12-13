@@ -69,6 +69,7 @@ Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. E
 - **Golden digest** of the replay's output after every block, the same on Linux and macOS.
 - **Allocation test:** a counting allocator shows the replay allocates nothing.
 - **hftbacktest:** the export runs inside the hftbacktest crate in a test. hftbacktest rebuilds the same resting orders from it, and test orders sent to both simulators fill at the same block time except where the two fill rules differ; the test checks each difference against the data.
+- **Mutation testing:** `cargo-mutants` makes 1,161 versions of the library with one change each, and 1,049 of them build. The tests fail on 1,039 of those and never finish on one, where the change makes a loop endless. The other 9 pass, and none of them can change a result (DESIGN.md section 6 lists them).
 
 ## Quick start
 
