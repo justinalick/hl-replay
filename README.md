@@ -8,10 +8,7 @@ Week 1 of 4. Not usable yet.
 
 ## Roadmap
 
-1. **Ingest and book.** Ingest Oxford L4 data and Hyperliquid node output into an order-ID-keyed book with exact time priority. Property tests reconcile every book state against snapshots.
-2. **Deterministic replay.** Replay with Hyperliquid block-batch matching (cancels and post-only orders first), with criterion benchmarks reporting p50 and p99 latency per update.
-3. **Fill simulation.** A hypothetical-order fill simulator with latency in blocks, export to hftbacktest, and a study of what the cancel-first rule is worth to makers.
-4. **Results.** README benchmark tables, the study's headline number, an architecture overview, and a writeup.
+Five milestones to v0.1 (M0 to M4): design and fixtures, ingest and book, deterministic replay and matching, fill simulation, and ship. See [ROADMAP.md](ROADMAP.md) for acceptance criteria and the locked backlog.
 
 ## Data
 
