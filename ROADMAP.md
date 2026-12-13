@@ -86,8 +86,8 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 - [x] Frames step by block (one Oxford block time), the unit 0.1.2 settled; each block's phase counts (post-only, cancels, takers) are shown
 - [x] Every frame's book comes from a reconciled replay, and a test checks that the clip's book at each frame equals the engine's book (`tests/viewer_clip.rs`)
 - [x] Shows the depth ladder by price level, with adds, cancels and fills marked differently, a trade tape, and taker sweeps visible as they cross levels; play, pause, scrub and speed controls
-- [ ] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
-- [ ] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
+- [x] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
+- [x] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
 - [ ] Hosted on justinalick.com through the site's normal PR and deploy path
 
 
