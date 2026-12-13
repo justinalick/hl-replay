@@ -161,11 +161,18 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
     assert!(close(total, a.size, 1e-9));
     // The span helpers read the IOC arm, not the joint arm.
     let all = &r.spans(3)[0];
-    assert!(close(all.share_ioc().unwrap(), a.size / r.baseline.size, 1e-12));
+    assert!(close(
+        all.share_ioc().unwrap(),
+        a.size / r.baseline.size,
+        1e-12
+    ));
     assert!(all.share_ioc().unwrap() > all.share().unwrap());
     for h in 0..4 {
         let want = a.side_balanced_bps(h).unwrap() - r.baseline.side_balanced_bps(h).unwrap();
-        assert!(close(all.gap_ioc_bps(h).unwrap(), want, 1e-9), "horizon {h}");
+        assert!(
+            close(all.gap_ioc_bps(h).unwrap(), want, 1e-9),
+            "horizon {h}"
+        );
     }
     let mut empty = all.clone();
     empty.baseline.size = 0.0;
