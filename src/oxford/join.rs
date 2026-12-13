@@ -62,7 +62,8 @@ pub struct SeedOrder {
     /// True when the size is an upper bound (order removed by a fill with no
     /// earlier partial-fill diff, so only `origSz` is known).
     pub sz_uncertain: bool,
-    /// Creation time in ns (`ts - timestampDiff`), if a status exists.
+    /// Creation time in ns (`ts - timestampDiff`), if a status exists. Only
+    /// the millisecond is meaningful: `timestampDiff` is whole milliseconds.
     pub created_ns: Option<u64>,
 }
 
@@ -469,9 +470,13 @@ impl Joiner<'_> {
         }
         self.out.trades = self.trades[..self.next_trade].to_vec();
         self.classify();
+        // Creation time is known to the millisecond only: `timestampDiff`
+        // is whole milliseconds, so the nanoseconds of `ts - timestampDiff`
+        // are those of whichever status the order has in the data. Within a
+        // millisecond the oid, handed out in sequence, gives the order.
         self.out
             .seeds
-            .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
+            .sort_by_key(|s| (s.created_ns.unwrap_or(0) / 1_000_000, s.oid));
         self.out
     }
 }
@@ -630,6 +635,35 @@ mod tests {
             .map(|s| (s.oid, s.sz, s.sz_uncertain))
             .collect();
         assert_eq!(seeds, [(1, Sz(SZ - 2), false), (2, Sz(SZ), true)]);
+    }
+
+    /// Two orders from before the data, placed in the same millisecond.
+    /// Their only statuses come at different sub-millisecond times, so
+    /// `ts - timestampDiff` puts the later oid first by a fraction of a
+    /// millisecond; the oid decides. (BTC, 2025-12-02 05:00 UTC: oids
+    /// 255261403078 and 255261403568, both 04:59:50.523.)
+    #[test]
+    fn seeds_from_one_millisecond_queue_in_oid_order() {
+        let mut c = Case::default();
+        c.seed(1, BID, PX, SZ);
+        c.seed(2, BID, PX, SZ);
+        c.remove(1_764_651_605_071_944_368, 1, 1, status_id::CANCELED);
+        c.status_mut(1, status_id::CANCELED).timestamp_diff_ms = 14_548;
+        c.remove(1_764_651_613_331_013_418, 2, 2, status_id::CANCELED);
+        c.status_mut(2, status_id::CANCELED).timestamp_diff_ms = 22_808;
+        let j = c.join();
+        let created: Vec<_> = j.seeds.iter().map(|s| (s.oid, s.created_ns)).collect();
+        assert_eq!(
+            created,
+            [
+                (1, Some(1_764_651_590_523_944_368)),
+                (2, Some(1_764_651_590_523_013_418))
+            ]
+        );
+        // A millisecond apart, time decides over the oid.
+        c.status_mut(2, status_id::CANCELED).timestamp_diff_ms = 22_809;
+        let order: Vec<_> = c.join().seeds.iter().map(|s| s.oid).collect();
+        assert_eq!(order, [2, 1]);
     }
 
     #[test]

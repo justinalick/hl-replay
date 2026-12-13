@@ -237,7 +237,7 @@ On the fixture the join dates all 170,105 `new` and `remove` diffs from statuses
 Seed method (two passes):
 
 1. Pre-scan the replay horizon, collecting every oid touched before its `new`, with side, px, size at first event, and creation time.
-2. Before the first event, insert those orders into their levels ordered by (creation time, oid). Oids are increasing in creation time (D5), so oid breaks millisecond ties.
+2. Before the first event, insert those orders into their levels ordered by (creation millisecond, oid). Oids are increasing in creation time (D5), so oid breaks millisecond ties. `timestampDiff` is whole milliseconds, so `ts - timestampDiff` carries the sub-millisecond part of whichever status the order has in the data, which says nothing about when it was placed. Up to 0.1.2 the sort used those nanoseconds, so two orders from one millisecond could seed in the wrong order. The fixture and the two hours of 2025-12-01 have no such pair at a level where it matters, and their results do not change; 11 of the first 38 hours of the M9 sample failed the time-priority check on it.
 
 Orders that rest through the whole horizon untouched are invisible to all three streams. They cannot affect fills of other orders at their level before they are touched, but they do affect the queue position of a hypothetical order placed behind them. The replay reports their count as unknown and the README must state the residual. On the full month the residual is expected to be small; on the three-minute fixture it is large. This is the honest limit of a dataset without snapshots.
 
