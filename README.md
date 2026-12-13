@@ -169,7 +169,7 @@ Building needs Rust 1.85 or later. Running the tests needs Rust 1.91.1 or later,
 
 ## Data
 
-Fixtures come only from the Oxford dataset, cut by [scripts/extract_oxford_fixture.py](scripts/extract_oxford_fixture.py) (byte-reproducible). The fixture holds no wallet addresses: the diffs and trades are stripped of them, and the order statuses carry the dataset's numeric user ids, which the join compares to recognize a modify. No vendor data is used or redistributed.
+Fixtures come only from the Oxford dataset, cut by [scripts/extract_oxford_fixture.py](scripts/extract_oxford_fixture.py) (byte-reproducible). The diffs and trades in the fixture are stripped of wallet addresses, but the order statuses keep the dataset's numeric user ids (the join compares them to recognize a modify), and the dataset's own `users.csv` maps those ids back to addresses. The fixture is not anonymized. No vendor data is used or redistributed.
 
 J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange," SSRN 6465720 (2026). Data: [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
@@ -181,6 +181,8 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
 
 at your option.
+
+This license covers the code. The Oxford data in this repository, `tests/fixtures/oxford/` and `viewer/clip.json`, is not under MIT or Apache-2.0: it is a modified extract of the Oxford L4 dataset, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md) for the credit and the changes made. Releases after 0.1.2 leave the fixture out of the crates.io package and the PyPI sdist.
 
 ### Contribution
 
