@@ -562,6 +562,8 @@ mod tests {
             (1, 20, 3, 4, 1)
         );
         assert!(r.step().is_none());
+        // The replay hands back the slice it was given, whole.
+        assert_eq!(r.events(), &v[..]);
     }
 
     #[test]
