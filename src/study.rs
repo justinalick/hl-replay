@@ -127,7 +127,8 @@ impl SpanArm {
 
 /// A span of the data, by the time of the fill: the fills the joint arm
 /// adds and the fills that happened. [`Report::minutes`] holds one per
-/// minute and [`Report::spans`] sums them over longer spans.
+/// minute, [`Report::spans`] sums them over longer spans, and
+/// [`Report::jackknife`] puts intervals on those.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
     /// Joint arm ([`Report::after_all_joint`]).
@@ -154,6 +155,52 @@ impl Span {
     pub fn share(&self) -> Option<f64> {
         (self.baseline.size > 0.0).then(|| self.joint.size / self.baseline.size)
     }
+
+    /// Side-balanced markout of the joint arm minus that of the fills that
+    /// happened, at horizon `h`, in bps. `None` unless both have a fill on
+    /// both sides at the horizon.
+    pub fn gap_bps(&self, h: usize) -> Option<f64> {
+        Some(self.joint.side_balanced_bps(h)? - self.baseline.side_balanced_bps(h)?)
+    }
+}
+
+/// A statistic with a 95% interval from [`Report::jackknife`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Estimate {
+    /// The statistic on all of the data.
+    pub value: f64,
+    /// Lower end of the 95% interval.
+    pub lo: f64,
+    /// Upper end of the 95% interval.
+    pub hi: f64,
+    /// The lowest and the highest value with one span left out: how far a
+    /// single span moves the statistic.
+    pub leave_one_out: (f64, f64),
+}
+
+/// Side-balanced markouts at one horizon, in bps, with their intervals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkoutEstimates {
+    /// Joint arm: the fills that cancels before takers avoided.
+    pub joint: Estimate,
+    /// Fills that happened.
+    pub baseline: Estimate,
+    /// Joint arm minus baseline.
+    pub gap: Estimate,
+}
+
+/// Result of [`Report::jackknife`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Jackknife {
+    /// Spans the data was cut into.
+    pub spans: usize,
+    /// Size of the joint arm as a share of the size that traded. `None`
+    /// with fewer than two spans, or if nothing traded outside one span.
+    pub share: Option<Estimate>,
+    /// One entry per horizon. `None` with fewer than two spans, or if a
+    /// side of an arm has no fill at the horizon outside one span: there
+    /// is too little to put an interval on.
+    pub markouts: Vec<Option<MarkoutEstimates>>,
 }
 
 /// Study output.
@@ -206,7 +253,112 @@ impl Report {
             })
             .collect()
     }
+
+    /// Intervals for the joint arm against the fills that happened, from a
+    /// delete-one jackknife over spans of time.
+    ///
+    /// Fills close in time share the same price path, so they are not
+    /// independent draws. The data is cut into `n` spans of `span_minutes`
+    /// minutes ([`Self::spans`]) and every statistic is computed `n` more
+    /// times, each time with one span left out. The spread of those values
+    /// gives the standard error, `se^2 = (n - 1) / n * sum((v_i - mean)^2)`,
+    /// and the 95% interval is the value on all of the data plus and minus
+    /// `se` times the 97.5% point of Student's t with `n - 1` degrees of
+    /// freedom, which widens the interval when the spans are few.
+    ///
+    /// A span must be long against the longest horizon: a fill's markout
+    /// reaches into the next span by its horizon, and that overlap is
+    /// ignored. No interval can account for what the data does not hold.
+    /// When one span carries most of a statistic, the interval understates
+    /// the doubt, and [`Estimate::leave_one_out`] shows it.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn jackknife(&self, span_minutes: usize) -> Jackknife {
+        let h = self.horizons_ns.len();
+        let spans = self.spans(span_minutes);
+        let n = spans.len();
+        let mut out = Jackknife {
+            spans: n,
+            share: None,
+            markouts: vec![None; h],
+        };
+        if n < 2 {
+            return out;
+        }
+        // The sum of all spans, then of all but one. Summing again, where a
+        // subtraction would be shorter, leaves an exact zero where the span
+        // left out held every fill of a side.
+        let sum = |skip: Option<usize>| {
+            let mut total = Span::new(h);
+            for (i, s) in spans.iter().enumerate() {
+                if Some(i) != skip {
+                    total.add(s);
+                }
+            }
+            total
+        };
+        let all = sum(None);
+        let left_out: Vec<Span> = (0..n).map(|i| sum(Some(i))).collect();
+        let estimate = |stat: &dyn Fn(&Span) -> Option<f64>| {
+            let value = stat(&all)?;
+            let values = left_out.iter().map(stat).collect::<Option<Vec<f64>>>()?;
+            let mean = values.iter().sum::<f64>() / n as f64;
+            let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
+            let se = ((n - 1) as f64 / n as f64 * squares).sqrt();
+            let half = t975(n - 1) * se;
+            Some(Estimate {
+                value,
+                lo: value - half,
+                hi: value + half,
+                leave_one_out: (
+                    values.iter().copied().fold(f64::INFINITY, f64::min),
+                    values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                ),
+            })
+        };
+        out.share = estimate(&Span::share);
+        for (k, m) in out.markouts.iter_mut().enumerate() {
+            *m = (|| {
+                Some(MarkoutEstimates {
+                    joint: estimate(&|s| s.joint.side_balanced_bps(k))?,
+                    baseline: estimate(&|s| s.baseline.side_balanced_bps(k))?,
+                    gap: estimate(&|s| s.gap_bps(k))?,
+                })
+            })();
+        }
+        out
+    }
 }
+
+/// The 97.5% point of Student's t distribution with `df` degrees of
+/// freedom, `df` at least 1: the table up to 30, then the Cornish-Fisher
+/// expansion around the normal point, within 2e-6 of the exact value.
+#[allow(clippy::cast_precision_loss)]
+fn t975(df: usize) -> f64 {
+    const TABLE: [f64; 30] = [
+        12.706_205, 4.302_653, 3.182_446, 2.776_445, 2.570_582, 2.446_912, 2.364_624, 2.306_004,
+        2.262_157, 2.228_139, 2.200_985, 2.178_813, 2.160_369, 2.144_787, 2.131_450, 2.119_905,
+        2.109_816, 2.100_922, 2.093_024, 2.085_963, 2.079_614, 2.073_873, 2.068_658, 2.063_899,
+        2.059_539, 2.055_529, 2.051_831, 2.048_407, 2.045_230, 2.042_272,
+    ];
+    if let Some(&t) = TABLE.get(df.wrapping_sub(1)) {
+        return t;
+    }
+    let (v, g) = (df as f64, CORNISH_FISHER);
+    NORMAL_975 + g[0] / v + g[1] / v.powi(2) + g[2] / v.powi(3)
+}
+
+/// The 97.5% point of the normal distribution.
+const NORMAL_975: f64 = 1.959_963_984_540_054;
+
+/// The first three coefficients of the Cornish-Fisher expansion of
+/// Student's t at `z = NORMAL_975`: `(z^3 + z) / 4`,
+/// `(5 z^5 + 16 z^3 + 3 z) / 96` and
+/// `(3 z^7 + 19 z^5 + 17 z^3 - 15 z) / 384`.
+const CORNISH_FISHER: [f64; 3] = [
+    2.372_271_230_298_562,
+    2.822_498_615_739_611,
+    2.555_849_679_507_722,
+];
 
 /// Default horizons: end of block, 1 s, 10 s, 60 s.
 pub const DEFAULT_HORIZONS_NS: [u64; 4] = [0, 1_000_000_000, 10_000_000_000, 60_000_000_000];
@@ -1112,10 +1264,12 @@ mod tests {
             assert!(same(&got.joint, &want.joint), "minute {i}: {got:?}");
             assert!(same(&got.baseline, &want.baseline), "minute {i}: {got:?}");
         }
-        // The joint arm sold 0.5 of the 1.6 coins that traded.
-        let all = &r.spans(3)[0];
-        assert!(close(all.share().unwrap(), 0.5 / 1.6));
-        assert_eq!(all.joint.side_balanced_bps(0), None, "no bid fill");
+        // The joint arm sold 0.5 of the 1.6 coins that traded. It has no
+        // bid fill, so it has no side-balanced markout.
+        let j = r.jackknife(1);
+        assert_eq!(j.spans, 3);
+        assert!(close(j.share.unwrap().value, 0.5 / 1.6));
+        assert_eq!(j.markouts, [None, None]);
     }
 
     /// (notional, profit) of the fills on one side, per horizon.
@@ -1211,5 +1365,209 @@ mod tests {
         assert_eq!(r.spans(0), r.minutes, "zero counts as one");
         assert_eq!(r.spans(5).len(), 1);
         assert_eq!(r.spans(6), r.spans(5), "a span longer than the data");
+    }
+
+    /// 97.5% point of Student's t with two degrees of freedom.
+    const T2: f64 = 4.302_653;
+
+    fn is(e: Estimate, value: f64, se: f64, t: f64, leave_one_out: (f64, f64)) -> bool {
+        close(e.value, value)
+            && close(e.lo, value - t * se)
+            && close(e.hi, value + t * se)
+            && close(e.leave_one_out.0, leave_one_out.0)
+            && close(e.leave_one_out.1, leave_one_out.1)
+    }
+
+    /// Three spans, worked by hand. With equal weights in every span each
+    /// statistic is the mean of its three per-span values, and the
+    /// jackknife's standard error is the usual one of a mean: the square
+    /// root of the sample variance over three.
+    #[test]
+    fn the_jackknife_matches_a_hand_computed_example() {
+        let r = report_of(
+            1,
+            vec![
+                minute((1.0, 10.0), [1.0, 1.0, 4.0, 0.0]),
+                minute((2.0, 10.0), [2.0, 0.0, 0.0, 2.0]),
+                minute((6.0, 10.0), [3.0, 5.0, 2.0, 0.0]),
+            ],
+        );
+        let j = r.jackknife(1);
+        assert_eq!(j.spans, 3);
+        // Shares 0.1, 0.2 and 0.6: 9 of 30 coins. Without the first span
+        // 8 of 20, without the second 7 of 20, without the third 3 of 20.
+        // Variance (0.2^2 + 0.1^2 + 0.3^2) / 2 = 0.07.
+        let se = (0.07_f64 / 3.0).sqrt();
+        let share = j.share.unwrap();
+        assert!(is(share, 0.3, se, T2, (0.15, 0.4)), "{share:?}");
+        let m = j.markouts[0].unwrap();
+        // Joint arm: each side has 100 of notional per span, so a span's
+        // markout is (bid profit + ask profit) / 2 in percent: 100, 100
+        // and 400 bps. Mean 200, variance (100^2 + 100^2 + 200^2) / 2.
+        let se = (30_000.0_f64 / 3.0).sqrt();
+        assert!(is(m.joint, 200.0, se, T2, (100.0, 250.0)), "{m:?}");
+        // Fills that happened: 200, 100 and 100 bps. Mean 133.33, variance
+        // (66.67^2 + 33.33^2 + 33.33^2) / 2 = 3,333.33.
+        let se = (10_000.0_f64 / 9.0).sqrt();
+        assert!(is(m.baseline, 400.0 / 3.0, se, T2, (100.0, 150.0)), "{m:?}");
+        // Gap: -100, 0 and 300 bps. Mean 66.67, variance 43,333.33.
+        let se = (130_000.0_f64 / 9.0).sqrt();
+        assert!(is(m.gap, 200.0 / 3.0, se, T2, (-50.0, 150.0)), "{m:?}");
+    }
+
+    /// The statistics are ratios of sums, so a span counts by its weight.
+    /// Two spans: the value with one left out is the other span alone.
+    #[test]
+    fn the_jackknife_weighs_spans_by_their_sums() {
+        let r = report_of(
+            1,
+            vec![
+                minute((1.0, 10.0), [1.0, 1.0, 4.0, 4.0]),
+                minute((6.0, 20.0), [3.0, 5.0, 1.0, 2.0]),
+            ],
+        );
+        let j = r.jackknife(1);
+        // One degree of freedom: t is 12.706205. With two values the
+        // standard error is half their distance.
+        let t1 = 12.706_205;
+        let share = j.share.unwrap();
+        assert!(is(share, 7.0 / 30.0, 0.1, t1, (0.1, 0.3)), "{share:?}");
+        // In bps: joint 100 and 400 (250 together), baseline 400 and 150
+        // (275 together), gap -300 and +250.
+        let m = j.markouts[0].unwrap();
+        assert!(is(m.joint, 250.0, 150.0, t1, (100.0, 400.0)), "{m:?}");
+        assert!(is(m.baseline, 275.0, 125.0, t1, (150.0, 400.0)), "{m:?}");
+        assert!(is(m.gap, -25.0, 275.0, t1, (-300.0, 250.0)), "{m:?}");
+    }
+
+    #[test]
+    fn spans_that_are_all_alike_give_an_interval_of_no_width() {
+        let r = report_of(1, vec![minute((3.0, 12.0), [1.0, 3.0, 2.0, -1.0]); 6]);
+        let j = r.jackknife(2);
+        assert_eq!(j.spans, 3);
+        let flat = |e: Estimate, value: f64| is(e, value, 0.0, T2, (value, value));
+        assert!(flat(j.share.unwrap(), 0.25), "{:?}", j.share);
+        // Joint: bids 100 bps, asks 300 bps. Baseline: bids 200, asks -100.
+        let m = j.markouts[0].unwrap();
+        assert!(flat(m.joint, 200.0) && flat(m.baseline, 50.0) && flat(m.gap, 150.0));
+    }
+
+    /// Each horizon gets its own interval.
+    #[test]
+    fn the_jackknife_keeps_horizons_apart() {
+        // The second horizon has every profit of the first with its sign
+        // turned.
+        let span = |sizes: (f64, f64), pnl: [f64; 4]| {
+            let [jb, ja, bb, ba] = pnl.map(|p| [(100.0, p), (100.0, -p)]);
+            Span {
+                joint: span_arm(sizes.0, &jb, &ja),
+                baseline: span_arm(sizes.1, &bb, &ba),
+            }
+        };
+        let r = report_of(
+            2,
+            vec![
+                span((1.0, 10.0), [1.0, 1.0, 4.0, 0.0]),
+                span((2.0, 10.0), [2.0, 0.0, 0.0, 2.0]),
+                span((6.0, 10.0), [3.0, 5.0, 2.0, 0.0]),
+            ],
+        );
+        let j = r.jackknife(1);
+        let (first, second) = (j.markouts[0].unwrap(), j.markouts[1].unwrap());
+        let mirrored = |a: Estimate, b: Estimate| {
+            close(a.value, -b.value)
+                && close(a.lo, -b.hi)
+                && close(a.hi, -b.lo)
+                && close(a.leave_one_out.0, -b.leave_one_out.1)
+                && close(a.leave_one_out.1, -b.leave_one_out.0)
+        };
+        assert!(close(first.joint.value, 200.0) && close(first.gap.value, 200.0 / 3.0));
+        assert!(mirrored(first.joint, second.joint), "{second:?}");
+        assert!(mirrored(first.baseline, second.baseline), "{second:?}");
+        assert!(mirrored(first.gap, second.gap), "{second:?}");
+    }
+
+    #[test]
+    fn no_interval_without_two_spans() {
+        let r = report_of(
+            1,
+            (0..5)
+                .map(|i| minute((f64::from(i), 10.0), [1.0, 2.0, 3.0, 4.0]))
+                .collect(),
+        );
+        // Five minutes in spans of two: three spans, the last one short.
+        let j = r.jackknife(2);
+        assert!(j.spans == 3 && j.share.is_some() && j.markouts[0].is_some());
+        let j = r.jackknife(5);
+        assert!(j.spans == 1 && j.share.is_none() && j.markouts == [None]);
+        assert_eq!(r.jackknife(0), r.jackknife(1), "zero counts as one");
+        assert_eq!(r.jackknife(1).spans, 5);
+        let empty = Report::default().jackknife(1);
+        assert!(empty.spans == 0 && empty.share.is_none() && empty.markouts.is_empty());
+    }
+
+    /// A statistic needs its data outside every single span.
+    #[test]
+    fn a_statistic_that_one_span_carries_alone_has_no_interval() {
+        let spans = || {
+            vec![
+                minute((1.0, 10.0), [1.0, 1.0, 1.0, 1.0]),
+                minute((2.0, 10.0), [2.0, 1.0, 1.0, 1.0]),
+                minute((3.0, 10.0), [3.0, 1.0, 1.0, 1.0]),
+            ]
+        };
+        let j = report_of(1, spans()).jackknife(1);
+        assert!(j.share.is_some() && j.markouts[0].is_some(), "{j:?}");
+        // Only the first span has a bid fill in the joint arm: without it
+        // the joint arm has no side-balanced markout, and so no gap.
+        let mut one_sided = spans();
+        for m in &mut one_sided[1..] {
+            m.joint.by_side[0] = vec![Markout::default()];
+        }
+        let j = report_of(1, one_sided).jackknife(1);
+        assert!(j.share.is_some() && j.markouts[0].is_none(), "{j:?}");
+        // Only the first span traded: without it there is no share.
+        let mut quiet = spans();
+        for m in &mut quiet[1..] {
+            m.baseline.size = 0.0;
+        }
+        let j = report_of(1, quiet).jackknife(1);
+        assert!(j.share.is_none() && j.markouts[0].is_some(), "{j:?}");
+    }
+
+    /// Against the published table of Student's t, two-sided 95%.
+    #[test]
+    fn t975_matches_the_published_table() {
+        let table = [
+            (1, 12.706),
+            (2, 4.303),
+            (5, 2.571),
+            (11, 2.201),
+            (29, 2.045),
+            (30, 2.042),
+            (40, 2.021),
+            (60, 2.000),
+            (120, 1.980),
+        ];
+        for (df, want) in table {
+            assert!((t975(df) - want).abs() < 5e-4, "{df}: {}", t975(df));
+        }
+        // The stored coefficients are the expansion's, at the normal point.
+        let z = NORMAL_975;
+        let want = [
+            (z.powi(3) + z) / 4.0,
+            (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / 96.0,
+            (3.0 * z.powi(7) + 19.0 * z.powi(5) + 17.0 * z.powi(3) - 15.0 * z) / 384.0,
+        ];
+        for (got, want) in CORNISH_FISHER.iter().zip(want) {
+            assert!((got - want).abs() < 1e-12, "{got} {want}");
+        }
+        // Past the table the expansion takes over without a step, and it
+        // falls toward the normal point, 1.959964.
+        assert!((t975(31) - 2.039_513).abs() < 2e-6, "{}", t975(31));
+        assert!((t975(59) - 2.000_995).abs() < 2e-6, "{}", t975(59));
+        assert!((t975(1000) - 1.962_339).abs() < 2e-6, "{}", t975(1000));
+        assert!((t975(100_000_000) - 1.959_964).abs() < 2e-6);
+        assert!((1..200).all(|df| t975(df) > t975(df + 1)));
     }
 }
