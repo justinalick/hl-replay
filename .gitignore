@@ -29,3 +29,10 @@ rustc-ice-*.txt
 *.gz
 .env
 !tests/fixtures/**
+
+# Python
+__pycache__/
+.pytest_cache/
+*.so
+*.pyd
+.venv/

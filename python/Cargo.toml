@@ -1,0 +1,17 @@
+[package]
+name = "hl-replay-py"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Python bindings for hl-replay"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/justinalick/hl-replay"
+publish = false
+
+[lib]
+name = "_hl_replay"
+crate-type = ["cdylib"]
+
+[dependencies]
+hl-replay = { path = "..", version = "0.1.0" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
