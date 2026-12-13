@@ -1179,6 +1179,12 @@ mod tests {
         c.status_mut(80, OPEN).limit_px = PX_MANTISSA;
         let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
         assert_eq!(r.adds_px_unrepresentable, 1);
+        // A price written with no decimals (99 is 99.0) is compared.
+        let wrong = |c: &mut Case| {
+            c.add_at(60, 5, 80, ASK, ALO, (PX + 30, SZ));
+            c.status_mut(80, OPEN).limit_px = 99;
+        };
+        assert_eq!(failing(wrong), "add matches status");
     }
 
     #[test]
