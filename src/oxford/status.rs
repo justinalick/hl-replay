@@ -155,11 +155,73 @@ mod tests {
     }
 
     #[test]
+    fn every_field_has_its_own_bytes() {
+        // Byte i holds i + 1, so each field reads back the bytes at its offset.
+        let mut b = [0u8; RECORD_LEN];
+        for (byte, value) in b.iter_mut().zip(1u8..) {
+            *byte = value;
+        }
+        let want = StatusRecord {
+            ts: u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8]),
+            user_id: u32::from_le_bytes([9, 10, 11, 12]),
+            is_builder: true,
+            status_id: 14,
+            is_ask: true,
+            limit_px: u32::from_le_bytes([16, 17, 18, 19]),
+            sz: u32::from_le_bytes([20, 21, 22, 23]),
+            oid: u64::from_le_bytes([24, 25, 26, 27, 28, 29, 30, 31]),
+            timestamp_diff_ms: u32::from_le_bytes([32, 33, 34, 35]),
+            trigger_condition: i32::from_le_bytes([36, 37, 38, 39]),
+            triggered: true,
+            is_trigger: true,
+            has_children: true,
+            is_position_tpsl: true,
+            reduce_only: true,
+            order_type_id: 45,
+            tif_id: 46,
+            trigger_px: u32::from_le_bytes([47, 48, 49, 50]),
+            orig_sz: u32::from_le_bytes([51, 52, 53, 54]),
+        };
+        assert_eq!(StatusRecord::decode(&b), want);
+    }
+
+    #[test]
+    fn each_flag_reads_one_byte() {
+        let flags = |r: &StatusRecord| {
+            [
+                r.is_builder,
+                r.is_ask,
+                r.triggered,
+                r.is_trigger,
+                r.has_children,
+                r.is_position_tpsl,
+                r.reduce_only,
+            ]
+        };
+        let zero = [0u8; RECORD_LEN];
+        assert_eq!(flags(&StatusRecord::decode(&zero)), [false; 7]);
+        for (flag, offset) in [12, 14, 39, 40, 41, 42, 43].into_iter().enumerate() {
+            let mut b = zero;
+            b[offset] = 1;
+            let mut want = [false; 7];
+            want[flag] = true;
+            assert_eq!(flags(&StatusRecord::decode(&b)), want, "byte {offset}");
+        }
+    }
+
+    #[test]
     fn rejects_bad_length_and_order() {
         assert!(parse_statuses(&[0u8; 55]).is_err());
+        let err = parse_statuses(&[0u8; 2 * RECORD_LEN + 1]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "record 2: trailing 1 bytes; length is not a multiple of 54"
+        );
+
         let mut two = [0u8; 2 * RECORD_LEN];
         two[0..8].copy_from_slice(&5u64.to_le_bytes());
         two[RECORD_LEN..RECORD_LEN + 8].copy_from_slice(&4u64.to_le_bytes());
-        assert!(parse_statuses(&two).is_err());
+        let err = parse_statuses(&two).unwrap_err();
+        assert_eq!(err.to_string(), "record 1: ts 4 is before previous 5");
     }
 }
