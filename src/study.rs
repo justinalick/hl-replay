@@ -22,7 +22,7 @@
 //!   the batch's taker events (a deterministic hash of the oid), a proxy
 //!   for arrival order. Also one cancel at a time.
 //! - **joint**: every cancel in a batch moves at once and each trade is
-//!   shared among the twins in price-time priority. Its totals are what
+//!   shared among the twins in price-time priority. Its totals bound what
 //!   makers as a group were spared and cannot exceed the traded size. The
 //!   headline numbers are this arm's.
 //!
@@ -199,7 +199,7 @@ pub struct Estimate {
 /// Side-balanced markouts at one horizon, in bps, with their intervals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkoutEstimates {
-    /// Joint arm: the fills that cancels before takers avoided.
+    /// Joint arm: the fills that takers before cancels would add.
     pub joint: Estimate,
     /// Fills that happened.
     pub baseline: Estimate,

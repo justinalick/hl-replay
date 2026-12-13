@@ -144,7 +144,7 @@ The share falls through this hour, from 17% to 7%, as trading thins. That drift 
 
 ## Reading the arms
 
-The two single-cancel arms count effects that overlap: two canceled orders at one level both claim the same sweep. Their sizes do not add up across makers. They describe what the rule is worth to one maker with everyone else held fixed. Fewer than 1 in 100 of the cancels that shared a batch with takers would have been filled at all (17,719 and 5,960 orders).
+The two single-cancel arms count effects that overlap: two canceled orders at one level both claim the same sweep. Their sizes do not add up across makers. They describe the exposure of one maker with everyone else held fixed. Fewer than 1 in 100 of the cancels that shared a batch with takers would have been filled at all (17,719 and 5,960 orders).
 
 ## Results, committed fixture (180 s, runs in CI)
 
