@@ -1,0 +1,123 @@
+//! Price index for one side of the book (DESIGN.md section 8).
+//!
+//! A `Vec` of levels sorted so the best price is at the end. Most activity is
+//! near the touch, so inserting or removing a level moves only the few levels
+//! better than it, and lookups are a binary search. Unlike `BTreeMap`, it
+//! never allocates once its capacity covers the number of live levels, which
+//! keeps the replay hot path allocation-free (verified in `tests/alloc.rs`).
+
+use crate::event::Side;
+use crate::num::Px;
+
+/// Sorted levels for one side. `V` is the per-level payload.
+#[derive(Clone, Debug)]
+pub struct SortedLevels<V> {
+    side: Side,
+    // (key, value) with key ascending; key = px for bids, -px for asks, so the
+    // best level is always last.
+    v: Vec<(i64, V)>,
+}
+
+impl<V> SortedLevels<V> {
+    /// Empty index for `side` with room for `cap` levels.
+    pub fn with_capacity(side: Side, cap: usize) -> Self {
+        Self {
+            side,
+            v: Vec::with_capacity(cap),
+        }
+    }
+
+    fn key(&self, px: Px) -> i64 {
+        match self.side {
+            Side::Bid => px.0,
+            Side::Ask => -px.0,
+        }
+    }
+
+    fn px(&self, key: i64) -> Px {
+        match self.side {
+            Side::Bid => Px(key),
+            Side::Ask => Px(-key),
+        }
+    }
+
+    fn find(&self, px: Px) -> Result<usize, usize> {
+        let k = self.key(px);
+        // Search from the best end first: most lookups are near the touch.
+        let n = self.v.len();
+        if n > 0 && self.v[n - 1].0 == k {
+            return Ok(n - 1);
+        }
+        self.v.binary_search_by_key(&k, |e| e.0)
+    }
+
+    /// Level at `px`.
+    pub fn get(&self, px: Px) -> Option<&V> {
+        self.find(px).ok().map(|i| &self.v[i].1)
+    }
+
+    /// Mutable level at `px`.
+    pub fn get_mut(&mut self, px: Px) -> Option<&mut V> {
+        self.find(px).ok().map(|i| &mut self.v[i].1)
+    }
+
+    /// Level at `px`, inserting `make()` if absent.
+    pub fn get_or_insert_with(&mut self, px: Px, make: impl FnOnce() -> V) -> &mut V {
+        let i = match self.find(px) {
+            Ok(i) => i,
+            Err(i) => {
+                let k = self.key(px);
+                self.v.insert(i, (k, make()));
+                i
+            }
+        };
+        &mut self.v[i].1
+    }
+
+    /// Remove the level at `px`.
+    pub fn remove(&mut self, px: Px) -> Option<V> {
+        self.find(px).ok().map(|i| self.v.remove(i).1)
+    }
+
+    /// Best price.
+    pub fn best(&self) -> Option<Px> {
+        self.v.last().map(|e| self.px(e.0))
+    }
+
+    /// Levels best first.
+    pub fn iter_best_first(&self) -> impl Iterator<Item = (Px, &V)> {
+        self.v.iter().rev().map(|e| (self.px(e.0), &e.1))
+    }
+
+    /// Number of levels.
+    pub fn len(&self) -> usize {
+        self.v.len()
+    }
+
+    /// True when empty.
+    pub fn is_empty(&self) -> bool {
+        self.v.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn best_is_highest_bid_and_lowest_ask() {
+        let mut b = SortedLevels::with_capacity(Side::Bid, 4);
+        let mut a = SortedLevels::with_capacity(Side::Ask, 4);
+        for p in [100, 98, 99] {
+            *b.get_or_insert_with(Px(p), || 0) += 1;
+            *a.get_or_insert_with(Px(p + 5), || 0) += 1;
+        }
+        assert_eq!(b.best(), Some(Px(100)));
+        assert_eq!(a.best(), Some(Px(103)));
+        let order: Vec<i64> = a.iter_best_first().map(|(p, _)| p.0).collect();
+        assert_eq!(order, vec![103, 104, 105]);
+        assert_eq!(b.remove(Px(100)), Some(1));
+        assert_eq!(b.best(), Some(Px(99)));
+        assert!(b.get(Px(100)).is_none());
+    }
+}
