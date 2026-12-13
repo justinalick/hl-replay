@@ -65,6 +65,21 @@ pub fn next_batch(events: &[Event], start: usize, index: u64) -> Option<Batch> {
     })
 }
 
+/// Hooks into a replay, for code that reacts to the book between events
+/// (the simulator and the cancel-first study). All methods default to doing
+/// nothing.
+pub trait Observer {
+    /// A phase of `batch` is about to start; `book` is the state before its
+    /// first event. Called for every phase of every batch, even empty ones.
+    fn on_phase(&mut self, _book: &Book, _batch: &Batch, _phase: Class) {}
+    /// `event` is about to be applied to `book`.
+    fn on_event(&mut self, _book: &Book, _event: &Event) {}
+    /// `batch` is fully applied.
+    fn on_batch_end(&mut self, _book: &Book, _batch: &Batch) {}
+}
+
+impl Observer for () {}
+
 /// A discontinuity in the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -216,8 +231,28 @@ impl<'a> Replay<'a> {
         self.book
     }
 
+    /// Number of batches applied so far (the index of the next batch).
+    pub fn batches_done(&self) -> u64 {
+        self.next_index
+    }
+
+    /// The events being replayed.
+    pub fn events(&self) -> &'a [Event] {
+        self.events
+    }
+
     /// Apply the next batch. `None` at the end of input.
     pub fn step(&mut self) -> Option<Result<Batch, ReplayError>> {
+        self.step_observed(&mut ())
+    }
+
+    /// Apply the next batch, reporting each phase start and each event to
+    /// `obs` before it is applied. Every batch reports all three phases, in
+    /// order, even when a phase is empty.
+    pub fn step_observed<O: Observer + ?Sized>(
+        &mut self,
+        obs: &mut O,
+    ) -> Option<Result<Batch, ReplayError>> {
         let b = next_batch(self.events, self.pos, self.next_index)?;
         let seq = self.events[b.start].seq;
         if let Some(gap) = self.gap(seq, b.ts_ns, b.block) {
@@ -226,11 +261,20 @@ impl<'a> Replay<'a> {
             }
             self.gaps.push(gap);
         }
-        for e in &self.events[b.start..b.end] {
-            if let Err(err) = self.book.apply(e) {
-                return Some(Err(ReplayError::Book { seq: e.seq, err }));
+        for (phase, lo, hi) in [
+            (Class::Maker, b.start, b.maker_end),
+            (Class::Cancel, b.maker_end, b.cancel_end),
+            (Class::Taker, b.cancel_end, b.end),
+        ] {
+            obs.on_phase(&self.book, &b, phase);
+            for e in &self.events[lo..hi] {
+                obs.on_event(&self.book, e);
+                if let Err(err) = self.book.apply(e) {
+                    return Some(Err(ReplayError::Book { seq: e.seq, err }));
+                }
             }
         }
+        obs.on_batch_end(&self.book, &b);
         self.prev = Some((b.ts_ns, b.block));
         self.pos = b.end;
         self.next_index += 1;
@@ -435,5 +479,39 @@ mod tests {
         let mut r = Replay::new(Book::default(), &jump, ReplayConfig::default());
         let err = r.run(|_, _| {}).unwrap_err();
         assert!(err.to_string().contains("jumped 11000 ms"), "{err}");
+    }
+
+    #[derive(Default)]
+    struct Trace(Vec<(char, u64)>);
+
+    impl Observer for Trace {
+        fn on_phase(&mut self, _: &Book, b: &Batch, phase: Class) {
+            self.0.push((['m', 'c', 't'][phase as usize - 1], b.index));
+        }
+        fn on_event(&mut self, book: &Book, e: &Event) {
+            // The book has not seen the event yet.
+            assert_eq!(
+                book.contains(e.oid),
+                !matches!(e.kind, EventKind::Add { .. })
+            );
+            self.0.push(('e', e.seq));
+        }
+        fn on_batch_end(&mut self, _: &Book, b: &Batch) {
+            self.0.push(('$', b.index));
+        }
+    }
+
+    #[test]
+    fn observer_sees_every_phase_in_order() {
+        let v = [add(0, 10, Class::Maker), add(1, 10, Class::Taker)];
+        let mut r = Replay::new(Book::default(), &v, ReplayConfig::default());
+        let mut t = Trace::default();
+        while let Some(b) = r.step_observed(&mut t) {
+            b.unwrap();
+        }
+        assert_eq!(
+            t.0,
+            [('m', 0), ('e', 0), ('c', 0), ('t', 0), ('e', 1), ('$', 0)]
+        );
     }
 }
