@@ -154,6 +154,11 @@ pub fn convert(
 /// The `.npy` header for `n` records, laid out as hftbacktest writes it:
 /// version 1.0, padded so the data starts on a 64-byte boundary (its
 /// reader rejects anything else).
+///
+/// # Panics
+///
+/// Does not panic in practice: any `usize` shape gives a header under 256 bytes,
+/// far below the 64 KiB a version 1.0 header allows.
 pub fn npy_header(n: usize) -> Vec<u8> {
     let mut dict = format!("{{'descr': {DESCR}, 'fortran_order': False, 'shape': ({n}, )}}");
     let unpadded = 10 + dict.len() + 1;
@@ -170,6 +175,10 @@ pub fn npy_header(n: usize) -> Vec<u8> {
 }
 
 /// Write events as an hftbacktest-readable `.npy` file.
+///
+/// # Errors
+///
+/// Returns any error from the writer.
 pub fn write_npy<W: Write>(w: &mut W, events: &[HbtEvent]) -> io::Result<()> {
     w.write_all(&npy_header(events.len()))?;
     let mut rec = [0u8; RECORD_LEN];
@@ -196,6 +205,11 @@ pub fn write_npy<W: Write>(w: &mut W, events: &[HbtEvent]) -> io::Result<()> {
 
 /// Read a `.npy` file written by [`write_npy`] (or by hftbacktest with the
 /// same record type). Checks the magic, version, `descr`, and alignment.
+///
+/// # Errors
+///
+/// Returns a description of the problem if the bytes are not a version 1.0 `.npy` with
+/// this record layout, a 64-byte-aligned data start and a whole number of records.
 pub fn read_npy(bytes: &[u8]) -> Result<Vec<HbtEvent>, String> {
     if bytes.len() < 10 || &bytes[..8] != b"\x93NUMPY\x01\x00" {
         return Err("not a version 1.0 .npy file".into());

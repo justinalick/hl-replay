@@ -197,6 +197,12 @@ impl Book {
     }
 
     /// Apply one event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BookError`] if the event does not fit the book: an add of a resting oid,
+    /// a fill or remove of an unknown oid, a side or price that differs from the resting
+    /// order, or a fill whose `before` differs from the tracked size.
     pub fn apply(&mut self, e: &Event) -> Result<(), BookError> {
         match e.kind {
             EventKind::Add { sz, insert_before } => {
@@ -235,6 +241,12 @@ impl Book {
     }
 
     /// Rest an order at the back of its level, or directly in front of `insert_before`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BookError::DuplicateOid`] if `oid` already rests,
+    /// [`BookError::BadAnchor`] if `insert_before` is not resting at the same side and
+    /// price, and [`BookError::Capacity`] if the slab is full.
     pub fn add(
         &mut self,
         oid: u64,
@@ -310,6 +322,12 @@ impl Book {
     }
 
     /// Partial fill: size goes from `before` (must equal the tracked size) to `after`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BookError::UnknownOid`] if `oid` does not rest, and
+    /// [`BookError::BadFill`] if `before` differs from the tracked size or `after` is
+    /// larger than `before`.
     pub fn fill(&mut self, oid: u64, before: Sz, after: Sz) -> Result<(), BookError> {
         let slot = *self.index.get(&oid).ok_or(BookError::UnknownOid(oid))? as usize;
         let n = self.nodes[slot];
@@ -331,6 +349,10 @@ impl Book {
     }
 
     /// Remove an order; returns its last size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BookError::UnknownOid`] if `oid` does not rest.
     pub fn remove(&mut self, oid: u64) -> Result<Sz, BookError> {
         let slot = self.index.remove(&oid).ok_or(BookError::UnknownOid(oid))?;
         let n = self.nodes[slot as usize];
@@ -450,6 +472,10 @@ impl Book {
 
     /// Check structural invariants: list links, level totals and counts, the
     /// oid index, and no empty level. Returns the first problem found.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of the first broken invariant.
     pub fn check_structure(&self) -> Result<(), String> {
         let mut seen = 0usize;
         for side in [Side::Bid, Side::Ask] {
