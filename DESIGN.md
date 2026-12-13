@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: approved by the maintainer on 2026-12-13, then revised the same day for 0.1.2 after an independent audit (ROADMAP.md M5): Oxford's trade file is a third input (2.4 and section 5), reconciliation checks each stream against the other two (section 6), and the block is the replay's unit of time (section 7, D3). M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. M3 implements hypothetical orders (rest of section 7), the hftbacktest export and the cancel-first study ([docs/cancel-first.md](docs/cancel-first.md)). Measured results: [docs/benchmarks.md](docs/benchmarks.md).
+Status: approved by the maintainer on 2026-12-13, then revised the same day for 0.1.2 after an audit (ROADMAP.md M5): Oxford's trade file is a third input (2.4 and section 5), reconciliation checks each stream against the other two (section 6), and the block is the replay's unit of time (section 7, D3). M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. M3 implements hypothetical orders (rest of section 7), the hftbacktest export and the cancel-first study ([docs/cancel-first.md](docs/cancel-first.md)). Measured results: [docs/benchmarks.md](docs/benchmarks.md).
 
 Every claim about Hyperliquid or the data is tagged with its source:
 
@@ -320,12 +320,12 @@ The 0.1.1 column is the audit's run of the same errors against that version (iss
 
 Goal: allocation-free steady state, then measure. Correctness gates every number (section 6).
 
-- **Order lookup (implemented).** `oid -> slot` in an `FxHashMap` (`rustc-hash`, deterministic), pre-sized to twice the order count from the pre-scan so removals never force a reallocation. Oids are near-monotone, so a direct-mapped ring indexed by `oid - base` is a candidate if the hash map shows up in profiles.
+- **Order lookup (implemented).** `oid -> slot` in an `FxHashMap` (`rustc-hash`, deterministic), pre-sized to twice the most orders that rest at once, which a pre-scan counts, so removals never force a reallocation. Versions up to 0.1.1 sized it for every order the input adds, and on a full hour the index outgrew the processor's cache ([docs/benchmarks.md](docs/benchmarks.md)). Oids are near-monotone, so a direct-mapped ring indexed by `oid - base` is a candidate if the hash map shows up in profiles.
 - **Order slab.** `Vec<OrderNode>` with a free list; `u32` indices for `prev`, `next`, level. Pre-sized; freed slots are reused, so the slab never reallocates in steady state.
 - **Price index (implemented in M2).** A `Vec` of levels per side, sorted with the best price last (`src/levels.rs`). Near-touch inserts and removals move only the few better levels; lookups check the best level, then binary search. It replaced `BTreeMap`, which allocates a node for new levels and so ruled out an allocation-free hot path. A tick ladder remains an option if profiles show the binary search.
 - **Parsing.** Fixed-offset decoding for the binary format. For JSON, avoid building a `Value`; parse the six known keys directly.
 - **Allocation check.** A test installs a counting `GlobalAlloc` and asserts zero allocations while replaying the fixture after warm-up. "Allocation-free" is a test result, not an assertion in prose.
-- **Benchmarks.** `criterion` for throughput (events per second for parse, apply, and parse + apply, on the fixture). `criterion` reports distributions of batch means, not per-event tail latency, so p50/p99 per update come from a separate harness that times each apply and records into an HDR histogram. Both are reported with CPU model, `rustc` version and flags.
+- **Benchmarks (implemented).** `criterion` for throughput per stage (parse, join, reconcile, replay), on the fixture and on a full hour. `criterion` reports distributions of batch means, not per-event tail latency, so p50/p99 per update come from a separate harness that times each apply and sorts the samples (`benches/latency.rs`). Both are reported with CPU model and `rustc` version.
 - **No `unsafe`** unless a benchmark shows a gain worth the review cost, per project rules.
 
 ## 9. Non-goals for v0.1
@@ -334,7 +334,7 @@ Matching ROADMAP.md:
 
 - Live trading or order submission to Hyperliquid.
 - Any vendor data redistributed in the repo.
-- Wallet-level attribution or labeling of participants. (The fixture already strips addresses.)
+- Wallet-level attribution or labeling of participants. (The fixture holds no addresses. Its order statuses keep the dataset's numeric user ids, which the join compares for equality to recognize a modify and never stores.)
 - Platforms other than Linux and macOS.
 
 Also out of scope until approved from the backlog: node output ingest (B1), HIP-3 and multi-coin replay in one run (B5), margin and liquidation modeling, trigger order activation logic beyond replaying the recorded `triggered` events, and ALO priority (`insertBefore`) semantics, which postdate the Oxford data.
