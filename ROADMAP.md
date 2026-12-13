@@ -39,9 +39,9 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ### M3. Simulation (week 3)
 
-- [ ] Hypothetical order API: submit, cancel, query queue position
-- [ ] Latency modeled in blocks (submit at block t, live at block t + k)
-- [ ] Fill simulation for hypothetical orders using exact queue position
+- [x] Hypothetical order API: submit, cancel, query queue position
+- [x] Latency modeled in blocks (submit at block t, live at block t + k); Oxford has no block numbers, so the unit is the batch (DESIGN.md D3)
+- [x] Fill simulation for hypothetical orders using exact queue position
 - [ ] hftbacktest-compatible export
 - [ ] Cancel-first impact study: what HL's cancel priority is worth to a resting maker, with method and caveats in `docs/cancel-first.md`
 

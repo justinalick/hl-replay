@@ -11,6 +11,7 @@ pub mod num;
 pub mod oxford;
 pub mod reconcile;
 pub mod replay;
+pub mod sim;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};
