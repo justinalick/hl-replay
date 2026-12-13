@@ -1,0 +1,362 @@
+//! Replay with reconciliation (DESIGN.md section 6, decision D1).
+//!
+//! Oxford data has no snapshots, so a replay is checked at two levels, both
+//! fatal:
+//!
+//! 1. Book invariants after every `ts` group: list and level structure, no
+//!    zero-size resting order, best bid below best ask.
+//! 2. Cross-stream consistency per event: every add matches its `open` or
+//!    `triggered` status (side, price, size), every remove has a terminal
+//!    status, joined time never goes backwards, every in-range ALO open
+//!    produces an add, and no order outlives its terminal status.
+//!
+//! Level 3 (snapshot equality) is [`crate::Snapshot::diff`], used wherever a
+//! snapshot exists.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use crate::book::Book;
+use crate::event::{Event, EventKind, RemoveReason, Side};
+use crate::num::Scale;
+use crate::oxford::join::{JoinIssue, Joined};
+use crate::oxford::status::{StatusRecord, status_id, tif_id};
+
+/// A failed check, with enough context to debug it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Violation {
+    /// Which check failed.
+    pub check: &'static str,
+    /// Event index in the source stream, if the failure is tied to one.
+    pub seq: Option<u64>,
+    /// Order id, if any.
+    pub oid: Option<u64>,
+    /// What was expected and what was found.
+    pub detail: String,
+    /// The level around the failure, queue order, if relevant.
+    pub context: String,
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "reconciliation failed: {}", self.check)?;
+        if let Some(s) = self.seq {
+            write!(f, " at event {s}")?;
+        }
+        if let Some(o) = self.oid {
+            write!(f, ", oid {o}")?;
+        }
+        write!(f, "\n  {}", self.detail)?;
+        if !self.context.is_empty() {
+            write!(f, "\n  level: {}", self.context)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Violation {}
+
+/// Counts from a passing replay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Events applied.
+    pub events: usize,
+    /// `ts` groups checked.
+    pub ts_groups: usize,
+    /// Seed orders inserted before the first event.
+    pub seeds: usize,
+    /// Seeds whose size is only an upper bound.
+    pub seeds_size_uncertain: usize,
+    /// Adds whose size is below the status size (partially filled on arrival).
+    pub adds_partially_filled_on_arrival: usize,
+    /// Removes by reason: (fill, cancel).
+    pub removes: (usize, usize),
+    /// Orders resting at the end.
+    pub resting_at_end: usize,
+}
+
+/// Replay joined Oxford events with full reconciliation.
+pub fn replay_oxford(
+    joined: &Joined,
+    statuses: &[StatusRecord],
+    scale: Scale,
+) -> Result<(Book, Report), Violation> {
+    if let Some(issue) = joined.issues.first() {
+        return Err(join_violation(issue));
+    }
+    let mut entry: HashMap<u64, &StatusRecord> = HashMap::new();
+    let mut terminal_ts: HashMap<u64, u64> = HashMap::new();
+    for r in statuses {
+        match r.status_id {
+            status_id::TRIGGERED => {
+                entry.insert(r.oid, r);
+            }
+            status_id::OPEN => {
+                entry.entry(r.oid).or_insert(r);
+            }
+            _ => {}
+        }
+        if r.is_terminal() {
+            terminal_ts.entry(r.oid).or_insert(r.ts);
+        }
+    }
+
+    let mut book = Book::with_capacity(joined.seeds.len() + 4096);
+    let mut report = Report {
+        seeds: joined.seeds.len(),
+        ..Report::default()
+    };
+    for s in &joined.seeds {
+        report.seeds_size_uncertain += usize::from(s.sz_uncertain);
+        book.add(s.oid, s.side, s.px, s.sz, None)
+            .map_err(|e| Violation {
+                check: "seed insert",
+                seq: None,
+                oid: Some(s.oid),
+                detail: e.to_string(),
+                context: String::new(),
+            })?;
+    }
+
+    let mut added = HashSet::new();
+    let mut group_ts = None;
+    for e in &joined.events {
+        if group_ts.is_some_and(|t| t != e.ts_ns) {
+            check_group(&book, e.seq)?;
+            report.ts_groups += 1;
+        }
+        group_ts = Some(e.ts_ns);
+        cross_check(e, &entry, scale, &mut report)?;
+        book.apply(e).map_err(|err| Violation {
+            check: "book operation",
+            seq: Some(e.seq),
+            oid: Some(e.oid),
+            detail: err.to_string(),
+            context: level_context(&book, e),
+        })?;
+        if matches!(e.kind, EventKind::Add { .. }) {
+            added.insert(e.oid);
+        }
+    }
+    if group_ts.is_some() {
+        check_group(&book, u64::MAX)?;
+        report.ts_groups += 1;
+    }
+
+    check_alo_coverage(joined, statuses, &added)?;
+    if let Some(last_ts) = group_ts {
+        check_no_stale_orders(&book, &joined.seeds, &joined.events, &terminal_ts, last_ts)?;
+    }
+    report.events = joined.events.len();
+    report.resting_at_end = book.len();
+    Ok((book, report))
+}
+
+fn join_violation(issue: &JoinIssue) -> Violation {
+    let (check, seq, oid, detail) = match issue {
+        JoinIssue::NewWithoutStatus { seq, oid } => (
+            "new has a status",
+            Some(*seq),
+            Some(*oid),
+            "no open or triggered status".to_owned(),
+        ),
+        JoinIssue::RemoveWithoutStatus { seq, oid } => (
+            "remove has a status",
+            Some(*seq),
+            Some(*oid),
+            "no terminal status".to_owned(),
+        ),
+        JoinIssue::TimeReversal {
+            seq,
+            oid,
+            prev_ts,
+            ts,
+        } => (
+            "joined time is monotone",
+            Some(*seq),
+            Some(*oid),
+            format!("ts {ts} after previous {prev_ts}"),
+        ),
+        JoinIssue::Number { oid, msg } => ("number fits scale", None, Some(*oid), msg.clone()),
+    };
+    Violation {
+        check,
+        seq,
+        oid,
+        detail,
+        context: String::new(),
+    }
+}
+
+fn cross_check(
+    e: &Event,
+    entry: &HashMap<u64, &StatusRecord>,
+    scale: Scale,
+    report: &mut Report,
+) -> Result<(), Violation> {
+    let fail = |check, detail: String| Violation {
+        check,
+        seq: Some(e.seq),
+        oid: Some(e.oid),
+        detail,
+        context: String::new(),
+    };
+    match e.kind {
+        EventKind::Add { sz, .. } => {
+            let r = entry
+                .get(&e.oid)
+                .ok_or_else(|| fail("add matches status", "no open or triggered status".into()))?;
+            let side = if r.is_ask { Side::Ask } else { Side::Bid };
+            if side != e.side {
+                return Err(fail(
+                    "add matches status",
+                    format!("side {:?}, status says {side:?}", e.side),
+                ));
+            }
+            let px = scale
+                .oxford_px(r.limit_px)
+                .map_err(|err| fail("add matches status", err.to_string()))?;
+            if px != e.px {
+                return Err(fail(
+                    "add matches status",
+                    format!("px {}, status says {}", e.px.0, px.0),
+                ));
+            }
+            let st_sz = scale
+                .oxford_sz(r.sz)
+                .map_err(|err| fail("add matches status", err.to_string()))?;
+            if r.tif_id == tif_id::ALO && sz != st_sz {
+                return Err(fail(
+                    "ALO add size equals status size",
+                    format!("add {} vs status {}", sz.0, st_sz.0),
+                ));
+            }
+            if sz > st_sz {
+                return Err(fail(
+                    "add size within status size",
+                    format!("add {} vs status {}", sz.0, st_sz.0),
+                ));
+            }
+            report.adds_partially_filled_on_arrival += usize::from(sz < st_sz);
+        }
+        EventKind::Remove { reason } => match reason {
+            RemoveReason::Fill => report.removes.0 += 1,
+            RemoveReason::Cancel(_) => report.removes.1 += 1,
+            RemoveReason::Unknown => {
+                return Err(fail("remove has a status", "reason unknown".into()));
+            }
+        },
+        EventKind::Fill { before, after } => {
+            if after >= before {
+                return Err(fail(
+                    "fill reduces size",
+                    format!("{} -> {}", before.0, after.0),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_group(book: &Book, next_seq: u64) -> Result<(), Violation> {
+    let seq = (next_seq != u64::MAX).then_some(next_seq);
+    book.check_structure().map_err(|detail| Violation {
+        check: "book structure",
+        seq,
+        oid: None,
+        detail,
+        context: String::new(),
+    })?;
+    if let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) {
+        if b >= a {
+            return Err(Violation {
+                check: "book not crossed at end of ts group",
+                seq,
+                oid: None,
+                detail: format!("best bid {} >= best ask {}", b.0, a.0),
+                context: format!(
+                    "bid {:?} | ask {:?}",
+                    book.level_orders(Side::Bid, b),
+                    book.level_orders(Side::Ask, a)
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_alo_coverage(
+    joined: &Joined,
+    statuses: &[StatusRecord],
+    added: &HashSet<u64>,
+) -> Result<(), Violation> {
+    let adds = joined
+        .events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Add { .. }))
+        .map(|e| e.oid);
+    let (Some(lo), Some(hi)) = (adds.clone().min(), adds.max()) else {
+        return Ok(());
+    };
+    for r in statuses {
+        if r.status_id == status_id::OPEN
+            && r.tif_id == tif_id::ALO
+            && !r.is_trigger
+            && (lo..=hi).contains(&r.oid)
+            && !added.contains(&r.oid)
+        {
+            return Err(Violation {
+                check: "every ALO open produces an add",
+                seq: None,
+                oid: Some(r.oid),
+                detail: format!("ALO open at ts {} has no new diff", r.ts),
+                context: String::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_no_stale_orders(
+    book: &Book,
+    seeds: &[crate::oxford::join::SeedOrder],
+    events: &[Event],
+    terminal_ts: &HashMap<u64, u64>,
+    last_ts: u64,
+) -> Result<(), Violation> {
+    let oids = seeds
+        .iter()
+        .map(|s| s.oid)
+        .chain(events.iter().map(|e| e.oid));
+    for oid in oids {
+        if book.contains(oid) {
+            if let Some(&t) = terminal_ts.get(&oid) {
+                if t <= last_ts {
+                    return Err(Violation {
+                        check: "no order outlives its terminal status",
+                        seq: None,
+                        oid: Some(oid),
+                        detail: format!(
+                            "terminal status at ts {t}, still resting at last ts {last_ts}"
+                        ),
+                        context: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn level_context(book: &Book, e: &Event) -> String {
+    let orders = book.level_orders(e.side, e.px);
+    let shown: Vec<_> = orders.iter().take(8).collect();
+    format!(
+        "{:?} px {}: {} orders {:?}{}",
+        e.side,
+        e.px.0,
+        orders.len(),
+        shown,
+        if orders.len() > 8 { " ..." } else { "" }
+    )
+}
