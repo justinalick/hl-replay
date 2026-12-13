@@ -136,4 +136,21 @@ mod tests {
         assert_eq!(b.best(), Some(Px(99)));
         assert!(b.get(Px(100)).is_none());
     }
+
+    #[test]
+    fn counts_its_levels() {
+        let mut asks = SortedLevels::with_capacity(Side::Ask, 2);
+        assert!(asks.is_empty());
+        assert_eq!((asks.len(), asks.best()), (0, None));
+        for p in [7, 7, 8] {
+            *asks.get_or_insert_with(Px(p), || 0) += 1;
+        }
+        assert!(!asks.is_empty());
+        assert_eq!(asks.len(), 2);
+        assert_eq!(asks.get(Px(7)), Some(&2));
+        assert_eq!(asks.remove(Px(7)), Some(2));
+        assert_eq!(asks.remove(Px(7)), None);
+        assert_eq!(asks.remove(Px(8)), Some(1));
+        assert!(asks.is_empty());
+    }
 }
