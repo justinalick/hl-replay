@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Licensing of the Oxford data.** The crates.io package and the PyPI sdist no longer ship `tests/fixtures/oxford/` (0.1.1 and 0.1.2 carried it, with its CC BY 4.0 notice, under a package license of MIT OR Apache-2.0). The README now says the data is CC BY 4.0, not MIT or Apache, and that the fixture's numeric user ids are not anonymous. The viewer links the license and lists the changes made to the data.
+
 ## 0.1.2 (2026-12-13)
 
 This release answers an audit of 0.1.1 that found seven problems (issues #6 to #12): two blockers and four majors are fixed, and the minor one is fixed in part, with the rest left open on its issue.
