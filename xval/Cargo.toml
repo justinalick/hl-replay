@@ -1,0 +1,27 @@
+[package]
+name = "hl-replay-xval"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Cross-check of hl-replay's book against oxarchive's L4 reconstructor on Oxford diffs (M8)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Kept out of the hl-replay workspace on purpose: oxarchive pulls an HTTP
+# client (reqwest, tokio, native-tls), and the library must not. This crate
+# builds with its own lock file and is not part of CI.
+[workspace]
+
+[dependencies]
+hl-replay = { path = ".." }
+# oxarchive is MIT licensed (Copyright (c) 2026 0xArchive). Only its public
+# offline reconstructor API is used; no code is copied and no 0xArchive
+# endpoint is called. Pinned: the comparison depends on this version's rules.
+oxarchive = { version = "=1.20.0", default-features = false }
+serde_json = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

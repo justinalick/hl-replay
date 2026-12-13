@@ -43,9 +43,14 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
+      # The steps below run even when an earlier step failed (not when the run
+      # is cancelled), so a formatting slip cannot hide a lint or test failure.
       - run: cargo clippy --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - run: cargo test
+        if: ${{ !cancelled() }}
       - run: cargo doc --no-deps
+        if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -62,5 +67,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo clippy -p hl-replay-py -- -D warnings
+      # A lint failure must not hide the binding tests either.
       - run: pip install ./python pytest
+        if: ${{ !cancelled() }}
       - run: pytest -q python/tests
+        if: ${{ !cancelled() }}
