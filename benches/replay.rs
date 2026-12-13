@@ -1,0 +1,53 @@
+//! Throughput benchmarks on the committed fixture (criterion).
+
+// criterion's macros generate undocumented items.
+#![allow(missing_docs)]
+
+use std::hint::black_box;
+
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use hl_replay::oxford::{self, diff::parse_diffs};
+use hl_replay::replay::{Replay, ReplayConfig};
+
+#[allow(missing_docs, dead_code)]
+mod common;
+
+fn benches(c: &mut Criterion) {
+    let f = common::load();
+    let n_events = f.joined.events.len() as u64;
+    let mut g = c.benchmark_group("fixture");
+    g.sample_size(30);
+
+    g.throughput(Throughput::Elements(f.statuses.len() as u64));
+    g.bench_function("parse_statuses", |b| {
+        b.iter(|| oxford::parse_statuses(black_box(&f.status_bytes)).unwrap());
+    });
+
+    g.throughput(Throughput::Elements(n_events));
+    g.bench_function("parse_diffs", |b| {
+        b.iter(|| parse_diffs(black_box(&f.diffs_text), "BTC", f.scale).unwrap());
+    });
+
+    let diffs = parse_diffs(&f.diffs_text, "BTC", f.scale).unwrap();
+    g.bench_function("join", |b| {
+        b.iter(|| oxford::join(black_box(&diffs), black_box(&f.statuses), f.scale));
+    });
+
+    // The hot path: seeded book in, every batch applied. Book cloning is
+    // setup and is excluded from the timing.
+    let seeded = f.joined.seeded_book().unwrap();
+    g.bench_function("replay_apply", |b| {
+        b.iter_batched(
+            || seeded.clone(),
+            |book| {
+                let mut r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
+                r.run(|_, _| {}).unwrap()
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    g.finish();
+}
+
+criterion_group!(group, benches);
+criterion_main!(group);

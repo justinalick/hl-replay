@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 dhat = "0.3"
 proptest = "1"
 
@@ -28,3 +29,14 @@ must_use_candidate = "allow"
 # Error and panic sections are written with the public API docs in M4.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+
+[[bench]]
+name = "replay"
+harness = false
+
+[[bench]]
+name = "latency"
+harness = false
+
+[profile.bench]
+debug = true

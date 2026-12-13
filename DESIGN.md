@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: approved by the maintainer on 2026-12-13 (M0 complete). M1 implements sections 2 to 6; sections 7 and 8 are not implemented yet.
+Status: approved by the maintainer on 2026-12-13. M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. Hypothetical orders (rest of section 7) are M3. Measured results: [docs/benchmarks.md](docs/benchmarks.md).
 
 Every claim about Hyperliquid or the data is tagged with its source:
 
@@ -253,9 +253,9 @@ Orders that rest through the whole horizon untouched are invisible to both strea
 
 Goal: allocation-free steady state, then measure. Correctness gates every number (section 6).
 
-- **Order lookup.** `oid -> slot` in a hash map with a fast non-cryptographic hasher (`rustc-hash` or `ahash`; chosen by benchmark), pre-sized from the pre-scan. Oids are near-monotone, so a direct-mapped ring indexed by `oid - base` is a candidate if the hash map shows up in profiles.
+- **Order lookup (implemented).** `oid -> slot` in an `FxHashMap` (`rustc-hash`, deterministic), pre-sized to twice the order count from the pre-scan so removals never force a reallocation. Oids are near-monotone, so a direct-mapped ring indexed by `oid - base` is a candidate if the hash map shows up in profiles.
 - **Order slab.** `Vec<OrderNode>` with a free list; `u32` indices for `prev`, `next`, level. Pre-sized; freed slots are reused, so the slab never reallocates in steady state.
-- **Price index.** Baseline: `BTreeMap<Px, LevelId>` per side. Candidate: a tick ladder (array of levels indexed by `px - anchor` over a window around the touch, with a fallback map for far levels). BTC moves many ticks per day, so the ladder needs re-anchoring; only adopted if the benchmark justifies it.
+- **Price index (implemented in M2).** A `Vec` of levels per side, sorted with the best price last (`src/levels.rs`). Near-touch inserts and removals move only the few better levels; lookups check the best level, then binary search. It replaced `BTreeMap`, which allocates a node for new levels and so ruled out an allocation-free hot path. A tick ladder remains an option if profiles show the binary search.
 - **Parsing.** Fixed-offset decoding for the binary format. For JSON, avoid building a `Value`; parse the six known keys directly.
 - **Allocation check.** A test installs a counting `GlobalAlloc` and asserts zero allocations while replaying the fixture after warm-up. "Allocation-free" is a test result, not an assertion in prose.
 - **Benchmarks.** `criterion` for throughput (events per second for parse, apply, and parse + apply, on the fixture). `criterion` reports distributions of batch means, not per-event tail latency, so p50/p99 per update come from a separate harness that times each apply and records into an HDR histogram. Both are reported with CPU model, `rustc` version and flags.
