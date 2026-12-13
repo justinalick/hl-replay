@@ -641,6 +641,7 @@ mod tests {
         b.check_structure().unwrap();
         b.remove(1).unwrap();
         b.remove(4).unwrap();
+        assert!(!b.is_empty());
         b.remove(3).unwrap();
         assert!(b.is_empty() && b.best_bid().is_none());
         b.check_structure().unwrap();
@@ -699,6 +700,16 @@ mod tests {
         b.nodes[slot].prev = NIL;
         assert!(broken(&b).contains("at oid 2"), "{}", broken(&b));
 
+        let mut b = healthy(); // an order sits in the queue of another price
+        let slot = b.index[&1] as usize;
+        b.nodes[slot].px = Px(99);
+        assert!(broken(&b).contains("at oid 1"), "{}", broken(&b));
+
+        let mut b = healthy(); // an order sits in a queue of the other side
+        let slot = b.index[&1] as usize;
+        b.nodes[slot].side = Side::Ask;
+        assert!(broken(&b).contains("at oid 1"), "{}", broken(&b));
+
         let mut b = healthy(); // the index points at another order's slot
         let slot = b.index[&1];
         b.index.insert(2, slot);
@@ -734,6 +745,37 @@ mod tests {
             b.add(2, Side::Ask, Px(11), Sz(1), Some(1)),
             Err(BookError::BadAnchor { .. })
         ));
+    }
+
+    /// An event names its order's side and price. One that disagrees with
+    /// the resting order is refused, whatever else it says.
+    #[test]
+    fn rejects_an_event_for_another_side_or_price() {
+        let mut b = Book::default();
+        b.add(1, Side::Ask, Px(10), Sz(5), None).unwrap();
+        let fill = |side, px| Event {
+            ts_ns: 0,
+            block: None,
+            seq: 0,
+            oid: 1,
+            side,
+            px,
+            kind: EventKind::Fill {
+                before: Sz(5),
+                after: Sz(4),
+            },
+            class: crate::event::Class::Taker,
+        };
+        for (side, px, field) in [(Side::Bid, Px(10), "side"), (Side::Ask, Px(11), "px")] {
+            let err = b.apply(&fill(side, px)).unwrap_err();
+            assert!(
+                matches!(err, BookError::Mismatch { oid: 1, field: f, .. } if f == field),
+                "{err}"
+            );
+        }
+        assert_eq!(b.size_of(1), Some(Sz(5)), "a refused event changes nothing");
+        b.apply(&fill(Side::Ask, Px(10))).unwrap();
+        assert_eq!(b.size_of(1), Some(Sz(4)));
     }
 
     #[test]
