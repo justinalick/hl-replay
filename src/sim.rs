@@ -899,7 +899,9 @@ mod tests {
         let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
         step(&mut s);
         let id = s.submit(ASK, Px(100), Sz(3), Tif::Alo);
-        while s.step().is_some() {}
+        while let Some(block) = s.step() {
+            block.unwrap(); // an error repeats on every later call: fail, do not spin
+        }
         assert_eq!(s.anomalies(), 0);
         (s.order(id).filled, s.fills().iter().map(|f| f.px).collect())
     }
