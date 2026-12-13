@@ -1,35 +1,53 @@
 //! Cancels-before-takers study (DESIGN.md D6, ROADMAP.md M3).
 //!
-//! Question: what is Hyperliquid's rule that cancels run before takers in
-//! the same batch worth to a resting maker?
+//! Hyperliquid runs the cancels of a block before its taker orders. The
+//! study measures the other extreme, **takers before cancels**: what would
+//! have traded, and at what markout, had each cancel run after the takers
+//! it ran ahead of. The order in which actions arrived is not in the data,
+//! so this bounds what the rule keeps from trading. It is not the outcome
+//! "without the rule".
 //!
-//! Method. For every historical user cancel of a resting order, a virtual
+//! Method. Take every user cancel of a resting order with takers behind it
+//! in its batch (a run of one block in which the classes do not go back,
+//! [`crate::replay::Batch`]; nearly every block is one batch). A virtual
 //! twin takes the order's exact queue position and size at the moment of
-//! the cancel. In the counterfactual the cancel loses its priority and runs
-//! among the batch's takers instead of before them, so the twin stays on the
-//! book for part of the taker phase and collects the fills the order would
-//! have received (same [`Queue`] model as the simulator). Two arms bound the
-//! unknown arrival order:
+//! the cancel and stays on the book for the taker phase of that batch,
+//! collecting the fills the order would have received (same [`Queue`]
+//! model as the simulator). Three arms:
 //!
-//! - **after all takers**: the cancel runs after every taker in its batch
-//!   (upper bound on exposure);
+//! - **after all takers**: the cancel runs after every taker in its batch.
+//!   Each cancel is moved alone and the others stay where they were, so
+//!   this is the exposure of one maker.
 //! - **random position**: the cancel runs at a uniformly drawn point among
-//!   the batch's taker events (a deterministic hash of the oid), a proxy for
-//!   arrival order.
+//!   the batch's taker events (a deterministic hash of the oid), a proxy
+//!   for arrival order. Also one cancel at a time.
+//! - **joint**: every cancel in a batch moves at once and each trade is
+//!   shared among the twins in price-time priority. Its totals are what
+//!   makers as a group were spared and cannot exceed the traded size. The
+//!   headline numbers are this arm's.
 //!
-//! Each arm evaluates one cancel at a time, holding the others fixed: the
-//! value of the rule to one maker. A third arm, **joint**, moves every
-//! cancel in a batch at once and shares each trade among the twins in
-//! price-time priority, so its totals are the value to makers as a group
-//! and cannot exceed the traded size.
+//! Each of those fills is marked to the mid at several horizons after it:
+//! the mid after the first block at or past the fill's time plus the
+//! horizon (for horizon 0, after the fill's own block). Maker profit per
+//! fill is `size * (mid - px)` for a bid and `size * (px - mid)` for an
+//! ask, before fees and rebates. The same markouts on the fills that did
+//! happen give a baseline.
 //!
-//! Each avoided fill is marked to the mid at several horizons after it.
-//! Maker profit per fill is `size * (mid - px)` for a bid and
-//! `size * (px - mid)` for an ask; the rule's value is minus the sum. The
-//! same markouts on the fills that did happen give a baseline.
+//! Not counted as cancels: the cancel half of a modify (it runs with the
+//! order that replaces it), scheduled cancels (the exchange runs them at
+//! the head of the block), cancels by the matching engine, and cancels of
+//! orders with nothing left.
 //!
-//! Held fixed in both arms: historical flow (no market impact), ALO adds
-//! before cancels, and every other cancel (each cancel is evaluated alone).
+//! Held fixed: the flow that happened, with no market impact and no
+//! reaction to the changed fills. The takers are the trades that printed,
+//! plus taker orders that came to rest through a twin's price. An IOC
+//! order that found nothing to trade with, perhaps because the quote had
+//! just been canceled, left no trade. The fills it would have had against
+//! a twin are missing, so the study understates what the rule keeps from
+//! trading.
+//!
+//! Uncertainty. [`Report::minutes`] splits the joint arm and the baseline
+//! by minute, and [`Report::jackknife`] puts intervals on them.
 
 use rustc_hash::FxHashSet;
 
