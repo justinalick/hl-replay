@@ -1,0 +1,283 @@
+# hl-replay design
+
+Status: draft for maintainer approval (M0). No library code exists yet. Nothing in this document is implemented.
+
+Every claim about Hyperliquid or the data is tagged with its source:
+
+- **[HL-OB]** Hyperliquid docs, "Order book": <https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/order-book> (read 2026-12-13). Also the Internet Archive capture of 2025-11-06: <https://web.archive.org/web/20251106212619/https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/order-book>.
+- **[HL-PRIO]** Hyperliquid docs, "Priority fees": <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees> (read 2026-12-13).
+- **[HL-L1]** Hyperliquid docs, "L1 data schemas": <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/nodes/l1-data-schemas> (read 2026-12-13).
+- **[HL-TICK]** Hyperliquid docs, "Tick and lot size": <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size>.
+- **[HL-NODE]** `hyperliquid-dex/node` README: <https://github.com/hyperliquid-dex/node>.
+- **[OBS]** `hyperliquid-dex/order_book_server` source at commit of 2026-07-15: <https://github.com/hyperliquid-dex/order_book_server>.
+- **[OX-README]**, **[OX-SCHEMA]**, **[OX-READER]** `README.md`, `SCHEMA.md` and `read_data.py` from Zenodo record 18184441 (doi:10.5281/zenodo.18184441, CC BY 4.0).
+- **[FIX]** Observed in the committed fixture `tests/fixtures/oxford/` (BTC, 2025-11-30T23:59:59.867Z to 2025-12-01T00:02:59.867Z). Three minutes of one coin on one day: an observation, not a law.
+
+Anything not tagged with a source is a design decision of this project, or it is listed under [Open questions](#open-questions).
+
+## 1. Prior art: oxarchive
+
+**What was reviewed.** The `oxarchive` crate, version 1.20.0 (published 2026-12-10), downloaded from crates.io, with focus on `src/l4_reconstructor.rs` (463 lines) and `src/resources/l4_orderbook.rs`. Repository: <https://github.com/0xArchiveIO/sdk-rust>.
+
+**License.** MIT (`Cargo.toml` `license = "MIT"`, `LICENSE` file "Copyright (c) 2026 0xArchive"). MIT would permit vendoring with the notice kept.
+
+**What it is.** The official Rust client SDK for 0xArchive, a commercial market-data vendor. The reconstructor exists to rebuild books from 0xArchive's own API payloads (`L4OrderBookResource` fetches checkpoints and paginated diffs from the vendor's endpoints).
+
+**What its reconstructor does.**
+
+- Loads a checkpoint of resting orders into a `HashMap<u64, L4Order>` plus per-side `HashMap<price_bits, HashSet<oid>>`.
+- Applies `new`, `update` and `remove` diffs by order ID. A `new` diff whose oid is in a caller-supplied "non-resting" set (IOC and similar orders that never rest) is skipped.
+- On a crossing `new` order it deletes every opposite-side order at every crossing price level outright, without size accounting, so the book is never left crossed.
+- Derives L2 levels and best bid/ask by scanning and sorting all orders on every call.
+
+**What it does not do.**
+
+| Capability | oxarchive 1.20.0 |
+|---|---|
+| Time priority within a level | No. A level is a `HashSet` of oids, which has no order. Queue position cannot be computed. |
+| Block-batch semantics (in-block sorting of cancels, ALO, GTC/IOC) | No. Diffs are applied one at a time; `block_number` is carried in `L4Diff` but never read. |
+| Exact arithmetic | No. Prices and sizes are `f64`; levels are keyed by `f64::to_bits`, so `0.1 + 0.2` style drift would split a level. |
+| Partial fills on crossing | No. Crossed levels are deleted whole, which is a repair heuristic, not matching. |
+| Latency model | No. |
+| Hypothetical (simulated) orders and fills | No. |
+| Reconciliation against a snapshot | No. The only check is `is_crossed()`. |
+| Oxford data format | No. It reads 0xArchive payloads only. |
+| Hot path performance | Not a goal: `best_bid()` is O(n log n) per call. |
+
+**Recommendation: write our own. Do not depend on it, do not vendor it.**
+
+1. It solves a different problem. Its value is "fetch vendor data and get a plausible L2 view". Ours is exact queue position and fill simulation, which needs ordered levels and exact sizes, the two things its data model lacks.
+2. Nothing in it survives contact with our requirements. The FIFO level, fixed-point prices and block batching would each replace the corresponding part. Vendoring 463 lines to rewrite all of them buys nothing, and wrapping it would add an HTTP client dependency to a replay library.
+3. Its input is 0xArchive data, which this project may not redistribute (project rule). Any test that exercises it end to end would need vendor data.
+
+No oxarchive code was copied into this repository. Backlog item B2 (cross-validation against oxarchive) is still possible after v0.1, but note point 3: it would need either vendor data or an adapter that feeds Oxford diffs into its public API.
+
+**Also reviewed: `hyperliquid-dex/order_book_server` [OBS].** It maintains an L4 book from node output and periodically compares it to node snapshots, exiting on mismatch. Its levels are ordered linked lists, and since 2026-07-14 it honors an `insertBefore` anchor on `new` diffs for priority ALO orders. The repository has no license file, so its code cannot be reused. It is read here only as a description of node semantics.
+
+## 2. Data formats
+
+### 2.1 Oxford dataset layout [OX-README]
+
+| Archive | Size (bytes) | Content |
+|---|---|---|
+| `btc_orders_202512.tar.xz` | 19,268,354,932 | BTC order statuses, accepted, Dec 2025, 744 hourly gzip members |
+| `btc_rejected_202512.tar.xz` | 46,038,646,232 | BTC rejected order statuses |
+| `eth_orders_202512.tar.xz`, `sol_orders_202512.tar.xz` | 12.1 GB, 6.3 GB | ETH, SOL accepted |
+| `eth_rejected_202512.tar.xz`, `sol_rejected_202512.tar.xz` | 24.1 GB, 8.5 GB | ETH, SOL rejected |
+| `book_diffs_202512.tar` | 49,555,435,520 | Raw book diffs, all three coins, uncompressed tar of 744 gzip members `<date>/ex<H>.gz` |
+| `trades_2025_{10,11,12}.tar`, `trades_2026_01.tar` | 3.8 to 10.0 GB each | Trades, all coins |
+| `mapdir.tar.xz` | 10 MB | Lookup CSVs (`statuses`, `order_types`, `tifs`, `users`) |
+
+Total 195 GB. The record contains **no order book snapshots** (checked against the Zenodo file list). That fact drives section 6.
+
+Tar members are not in hour order. In `book_diffs_202512.tar` the first members are `20251201/ex22.gz`, `ex4.gz`, `ex13.gz`, `ex8.gz`, `ex17.gz`, `ex0.gz` [FIX, from the extraction run]. The extraction script walks tar headers with range requests instead of assuming an order.
+
+### 2.2 Order statuses: 54-byte binary records [OX-SCHEMA], [OX-READER]
+
+Files: `<date>/<coin>_<HH>.data.gz` (accepted) and `<coin>_<HH>_rejected.data.gz`. Each gzip member decompresses to a packed array of little-endian 54-byte records with no header or delimiter.
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | `ts` | u64 | Event time, ns since Unix epoch. "Nanosecond precision, reflecting the L1 block timestamp" is stated for trades; for statuses see open question Q3. |
+| 8 | `userId` | u32 | Pseudonymous user index into `users.csv` (address per id). |
+| 12 | `isBuilder` | bool (u8) | A builder field was present on the order. |
+| 13 | `statusId` | u8 | Status, see table below. |
+| 14 | `isAsk` | bool (u8) | 1 = ask/sell, 0 = bid/buy. |
+| 15 | `limitPx` | u32 | Limit price, fixed-point encoded (below). |
+| 19 | `sz` | u32 | Size at this event, encoded. |
+| 23 | `oid` | u64 | Order ID, shared with the book diffs. |
+| 31 | `timestampDiff` | u32 | `ts` minus order creation time, milliseconds. |
+| 35 | `triggerCondition` | i32 | Trigger condition, signed encoding (below). |
+| 39 | `triggered` | bool | Trigger condition met. |
+| 40 | `isTrigger` | bool | Trigger (conditional) order. |
+| 41 | `hasChildren` | bool | Has child TP/SL orders. |
+| 42 | `isPositionTpsl` | bool | Position-level TP/SL. |
+| 43 | `reduceOnly` | bool | Reduce-only. |
+| 44 | `orderTypeId` | u8 | 0 Limit, 1 Market, 2 Stop Market, 3 Take Profit Market, 4 Take Profit Limit, 5 Stop Limit, 6 Vault Close. |
+| 45 | `tifId` | u8 | 0 Alo, 1 Gtc, 2 Ioc, 3 null (untriggered trigger orders), 4 FrontendMarket, 5 LiquidationMarket. |
+| 46 | `triggerPx` | u32 | Trigger price, encoded. |
+| 50 | `origSz` | u32 | Size at submission, encoded. |
+
+`statusId`: 0 badAloPxRejected, 1 open, 2 canceled, 3 perpMarginRejected, 4 iocCancelRejected, 5 filled, 6 minTradeNtlRejected, 7 reduceOnlyCanceled, 8 reduceOnlyRejected, 9 triggered, 10 scheduledCancel, 11 siblingFilledCanceled, 12 selfTradeCanceled, 13 marginCanceled, 14 vaultWithdrawalCanceled, 15 perpMaxPositionRejected, 16 liquidatedCanceled, 17 oracleRejected.
+
+**Fixed-point encoding.** `decimals = enc >> 29` (3 bits), `mantissa = enc & 0x1FFF_FFFF` (29 bits), value = `mantissa / 10^decimals`. The signed variant for `triggerCondition` uses bit 28 as sign and bits 0 to 27 as mantissa. The reference reader decodes into `float32`, which is lossy; hl-replay will decode to exact integers (section 4).
+
+**Observed semantics [FIX]:**
+
+- Records are sorted by `ts`. The first record of `btc_00` is at 2025-11-30T23:59:59.867Z, so hourly files are split by block time, not wall clock.
+- All 175,345 BTC records have price `decimals = 1`. Size decimals range from 0 to 5.
+- The "accepted" file is not only accepted orders: it contains `perpMarginRejected` (status 3) in bulk, 1,084,935 of the 2,821,818 records in the hour's first 20 minutes. Only `badAloPxRejected` appears to be split into the `_rejected` file (consistent with [OX-SCHEMA], "Rejected orders appear exactly once with status badAloPxRejected").
+- On `filled`, `sz` is 0 (remaining size, not fill size). On `canceled`, `sz == origSz` for 1,995 of 2,000 orders that were opened inside the window, so `sz` is the remaining size at the event.
+- Partial fills mostly do **not** produce a status record: of 3,262 `update` diffs, 1,329 had no `filled` record to pair with. The book diff `update` is the authoritative partial-fill event.
+- A triggered stop-limit order appears as `open` (untriggered, `tifId` 3) and then `triggered` (status 9). It enters the book at trigger time with its original, older oid. This is why `new` diffs are not strictly oid-monotone (3 cases in the fixture).
+
+### 2.3 Raw book diffs: JSON lines [OX-SCHEMA], [OX-READER]
+
+Files: `<date>/ex<H>.gz`, hour not zero-padded, all coins interleaved, one JSON object per line.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `user` | string | Order owner's address. **Stripped in our fixture.** |
+| `oid` | integer | Order ID (joins to statuses). |
+| `coin` | string | `"BTC"`, `"ETH"`, `"SOL"`. |
+| `side` | string | `"A"` ask, `"B"` bid. |
+| `px` | string | Decimal price of the order. |
+| `raw_book_diff` | string or object | One of the three forms below. |
+
+| `raw_book_diff` | Meaning |
+|---|---|
+| `{"new": {"sz": "<dec>"}}` | Order placed on the book with this size. |
+| `{"update": {"origSz": "<dec>", "newSz": "<dec>"}}` | Partial fill. `origSz` is the size **before this fill** (not the submission size), `newSz` the remaining size. |
+| `"remove"` | Order left the book (cancel or full fill). Carries no size and no reason. |
+
+What the diffs do **not** carry: no timestamp, no block number, no sequence number, no reason for `remove`, no order type or TIF. All of that has to come from joining to the status stream by `oid` (section 5).
+
+Observed [FIX]: 173,367 BTC diffs in three minutes (85,093 new, 85,012 remove, 3,262 update). Every `new` diff has a matching `open` (or `triggered`) status with the same price. 97.2% of `new` diffs (82,740) are ALO orders, 2.8% (2,350) GTC.
+
+### 2.4 Hyperliquid node output vs Oxford (design notes for backlog B1, not built)
+
+Node flags `--write-order-statuses` and `--write-raw-book-diffs` write to `~/hl/data/node_order_statuses/hourly/{date}/{hour}` and `~/hl/data/node_raw_book_diffs/hourly/{date}/{hour}` [HL-NODE].
+
+| Aspect | Oxford | Node output |
+|---|---|---|
+| Status encoding | 54-byte binary, fixed-point numbers, ids into lookup CSVs | JSON: `{time, user, status, order: {coin, side, limitPx, sz, oid, timestamp, triggerCondition, isTrigger, triggerPx, children, isPositionTpsl, reduceOnly, orderType, origSz, tif, cloid}}` [HL-L1] |
+| Status time | `ts` in ns | `time` as an ISO string with ms precision; `order.timestamp` creation time in ms [HL-L1] |
+| User | integer `userId` | full address |
+| `cloid`, `children` | absent | present [HL-L1] |
+| `isBuilder` | present | not in the documented order object [HL-L1] |
+| Book diff fields | `user, oid, coin, side, px, raw_book_diff` | same names [HL-L1]; the docs example spells side `"Bid"`/`"Ask"` while [OBS] deserializes `"A"`/`"B"`. Open question Q8. |
+| Block metadata | none | with `--batch-by-block` or `--stream-with-block-info`: `{local_time, block_time, block_number, events}` per line [HL-NODE] |
+| ALO queue placement | not present (Dec 2025) | `new` may carry `insertBefore: <oid>` placing the order ahead of a resting order at the level, for priority ALO orders [HL-PRIO], [OBS] (added to [OBS] 2026-07-14) |
+| Snapshots | none | node can compute a full L4 snapshot from an ABCI state; orders sorted in time order within each level [HL-L1] |
+| Rejections | separate `_rejected` files | same stream |
+
+Consequences for the design: the event type must allow an optional block number, an optional `insert_before`, and a user key of either kind. Node data is strictly better for reconciliation because it has block numbers and snapshots.
+
+## 3. Data model
+
+**Numbers.** Prices and sizes are exact integers, never floats.
+
+- `Px(i64)`: price in units of `10^-px_decimals`. For perps, prices have at most `6 - szDecimals` decimals [HL-TICK]. BTC `szDecimals` is 5, so BTC prices have at most 1 decimal, which matches every record in [FIX].
+- `Sz(u64)`: size in units of `10^-szDecimals` (lots) [HL-TICK].
+- Per-coin scales come from a small static table for the Oxford coins (BTC, ETH, SOL), validated at parse time: any input with more decimals than the scale allows is an ingest error, not a rounding.
+
+**Book.** One `Book` per coin.
+
+- `orders`: map from `oid` to a slot index in an order slab. A slot holds `oid, side, px, sz, level handle, prev, next, created_ts, flags (seeded, hypothetical)`.
+- Levels per side, each an intrusive doubly linked FIFO list through the slab (`head`, `tail`, `total_sz`, `count`). Append is O(1) at the tail; cancel is O(1) by unlinking via the oid lookup; `insert_before` (node data, post-2026) is O(1) given the anchor's slot.
+- Side index: ordered map from `Px` to level, best price first. Section 8 covers the concrete structure.
+- Time priority is the order in which `new` events are applied, which is the order of the diff stream. That is exact for Oxford data only if the diff stream is in execution order; see Q4.
+
+**Queue position** of an order is the sum of `sz` of the orders ahead of it in its level. Computed by walking from the head; an order-statistic structure is only added if the M3 benchmarks show the walk matters.
+
+## 4. Ingest
+
+A single format-agnostic event type that both parsers map into. Shape (illustrative, not committed code):
+
+```text
+Event {
+    ts_ns:   u64            // block time when known, else inherited (section 5)
+    block:   Option<u64>    // node data only; Oxford has none
+    seq:     u64            // position in the source stream, for determinism and error messages
+    coin:    CoinId
+    oid:     u64
+    side:    Side           // Bid | Ask
+    px:      Px
+    kind:    Add { sz, insert_before: Option<u64> }
+           | Fill { before: Sz, after: Sz }       // diff "update"
+           | Remove { reason: RemoveReason }      // Cancel | Fill | Other(statusId) | Unknown
+           | Status { status, tif, order_type, orig_sz, sz, flags }   // statuses with no book effect
+}
+```
+
+- The Oxford parser reads the 54-byte records with a fixed-offset decoder (no `unsafe`, no `transmute`: `u64::from_le_bytes` on slices) and the JSON diffs with a minimal hand-rolled scanner or `serde_json` with borrowed strings; choice decided by the M1 benchmark.
+- Parsing of decimal strings into `Px`/`Sz` is exact and rejects excess precision.
+- Parsers produce events into a caller-provided buffer; no per-event allocation.
+- `user` is not part of the event. The Oxford `userId` is kept in `Status` flags only if a later milestone needs it (self-trade analysis is not in scope).
+
+## 5. Joining the two Oxford streams, and seeding
+
+**Why join.** The diffs define the book but carry no time and no reason for removal. The statuses carry time, order type, TIF and removal reason but do not carry partial fills reliably (2.2). A replay needs both: time to group events into blocks, reasons to tell a fill from a cancel (needed by the fill simulator in M3).
+
+**Join rule.** Walk the diff stream in order. Each diff takes the `ts` of its matching status:
+
+- `new` takes the `ts` of the `open` status, or `triggered` for trigger orders.
+- `remove` takes the `ts` and reason of the terminal status for that oid (`filled` means Fill; any cancel status means Cancel).
+- `update` takes the `ts` of a `filled` status if one exists; otherwise it inherits the `ts` of the previous diff in the stream (a partial fill happens in the same block as the aggressor that caused it).
+
+On the fixture, a naive version of this join assigns a status timestamp to 172,038 of 173,367 diffs (the rest are partial-fill updates), and the resulting timestamp sequence goes backwards 144 times [FIX]. Those 144 reversals are unexplained (Q4) and must be explained before M2 relies on timestamps for block grouping.
+
+**Seeding.** The Oxford data starts mid-stream. In the fixture, 1,982 orders are removed or updated without a preceding `new` [FIX]. Their side and price are known from the diff; their size is known from the update's `origSz` or the status `sz`; their creation time is `ts - timestampDiff` (ms precision) [OX-SCHEMA]. Of those 1,982 orders, 1,981 have a status record inside the window, with ages at first event from 0.2 s to 80 hours (median 108 s).
+
+Seed method (two passes):
+
+1. Pre-scan the replay horizon, collecting every oid touched before its `new`, with side, px, size at first event, and creation time.
+2. Before the first event, insert those orders into their levels ordered by (creation time, oid). Oids are increasing in creation time (Q5), so oid breaks millisecond ties.
+
+Orders that rest through the whole horizon untouched are invisible to both streams. They cannot affect fills of other orders at their level before they are touched, but they do affect the queue position of a hypothetical order placed behind them. The replay reports their count as unknown and the README must state the residual. On the full month the residual is expected to be small; on the three-minute fixture it is large. This is the honest limit of a dataset without snapshots.
+
+## 6. Reconciliation
+
+**The gap.** The project rule is "every book state must reconcile with a snapshot or the run fails". The Oxford record contains no snapshots (2.1). As written, the rule cannot be met on Oxford data, and the M1 acceptance criterion "rebuilt book reconciles with every snapshot in the fixture" is vacuous because the fixture has none. The maintainer needs to choose (Q1). Proposed replacement, in three levels, all fatal on failure:
+
+1. **Book invariants, checked after every block group.** No negative size. Every level's `total_sz` and `count` equal the sums over its orders. Best bid < best ask once all events of the block group are applied. No empty level remains in the index. Every `remove` and `update` references a live order (seeded or added). Every `update.origSz` equals the order's tracked size.
+2. **Cross-stream consistency, checked per event.** Every `new` has a matching `open` or `triggered` with equal side, price and size (`sz == origSz` for a fresh order). Every resting order that gets a terminal status gets exactly one `remove`. Every `open` of a GTC or ALO non-trigger order that is not fully filled on arrival produces a `new`. Status `sz` after a partial fill equals the tracked size. Counts are reported per run.
+3. **Snapshot comparison, when a snapshot exists.** Full equality of the L4 book (oid set, sizes, and order within each level) against a node L4 snapshot [HL-L1]. Available for node data (B1) and for any snapshot source the maintainer approves for Oxford (Q2).
+
+**What counts as a failure.** Any violation of levels 1 to 3, with the event `seq`, oid, field, expected and actual value, and the surrounding level printed. There is no tolerance: sizes are integers. A seeded order that is never touched is not a failure; it is reported. Benchmarks are only reported from runs that pass levels 1 and 2 (and 3 where available).
+
+## 7. Hyperliquid matching semantics to model
+
+| # | Claim | Source | Status |
+|---|---|---|---|
+| S1 | Orders match in price-time priority. Prices are multiples of the tick, sizes of the lot. | [HL-OB] | Documented |
+| S2 | Within a block, actions are sorted: (1) actions that send no GTC or IOC order to any book, (2) cancels, (3) actions that send at least one GTC or IOC. Within a category, proposer order. Modifies are categorized by the new order they place. | [HL-OB], same text in the 2025-11-06 capture | Documented, in force in Dec 2025 |
+| S3 | Category (1) includes ALO-only order actions, so post-only placements execute **before** cancels in the same batch, and both execute before takers. The roadmap phrase "cancel and post-only priority" is right that both precede takers, but the documented order between them is ALO first, then cancels. | Reading of S2 | Inference from documented text; Q6 |
+| S4 | The sort applies "within each consensus batch (there are usually 1-2 consensus batches of actions in a block)". The 2025-11-06 capture says "within a block" without mentioning batches. | [HL-OB] current vs capture | Unclear which unit applied in Dec 2025 (Q3) |
+| S5 | An ALO order that would cross is rejected (`badAloPxRejected`) rather than matched. | [OX-SCHEMA] status table; tif table | Documented |
+| S6 | IOC and ALO priority fees exist now. Prioritized IOC orders are sorted within ~70 ms buckets; prioritized ALO orders can jump ahead of orders placed less than 400 ms earlier at the same level, which node diffs express via `insertBefore`. All cancels still precede all immediately executable orders. | [HL-PRIO], [OBS] | Documented for 2026; Oxford Dec 2025 diffs have no `insertBefore` field, so plain FIFO is assumed for Oxford data (Q7) |
+| S7 | In the fixture's status stream, there are 1,770 distinct `ts` values in 180 s, median gap 87 ms. Of those `ts` groups, 1,204 are consistent with the order (ALO opens, then cancels, then GTC/IOC opens); 566 show a cancel before an ALO open (871 times) or a GTC/IOC open before a cancel (55 times). | [FIX] | Not yet explained. Candidates: modify actions emit a cancel and an open inside one category; more than one consensus batch per block; one `ts` covering more than one block. Q3 |
+| S8 | Margin is checked at placement and again for the resting side at each match. | [HL-OB] | Documented; out of scope for v0.1 (no margin model) |
+
+**What the replay does with this.**
+
+- Historical events are applied in stream order. The replay does not re-sort history; it trusts that the diff stream is already in execution order (Q4). The sort rules matter for **hypothetical** orders.
+- A hypothetical order submitted at block `t` with latency `k` becomes eligible at block `t + k`. Inside its block it is placed according to S2: an ALO lands after the block's category (1) historical events by default (proposer order unknown; configurable to front or back to bound the effect), a cancel lands in category (2), and an IOC or GTC in category (3).
+- Hypothetical orders do not change historical flow (no market impact). A resting hypothetical order fills when historical fills at its level consume the queue ahead of it (fills, not cancels, consume queue; this is why the join in section 5 needs removal reasons), or when historical trades print through its price.
+- The cancel-first study (M3) compares fills and adverse selection of hypothetical makers under S2 against a counterfactual where cancels and takers share proposer order.
+
+## 8. Hot path plan
+
+Goal: allocation-free steady state, then measure. Correctness gates every number (section 6).
+
+- **Order lookup.** `oid -> slot` in a hash map with a fast non-cryptographic hasher (`rustc-hash` or `ahash`; chosen by benchmark), pre-sized from the pre-scan. Oids are near-monotone, so a direct-mapped ring indexed by `oid - base` is a candidate if the hash map shows up in profiles.
+- **Order slab.** `Vec<OrderNode>` with a free list; `u32` indices for `prev`, `next`, level. Pre-sized; freed slots are reused, so the slab never reallocates in steady state.
+- **Price index.** Baseline: `BTreeMap<Px, LevelId>` per side. Candidate: a tick ladder (array of levels indexed by `px - anchor` over a window around the touch, with a fallback map for far levels). BTC moves many ticks per day, so the ladder needs re-anchoring; only adopted if the benchmark justifies it.
+- **Parsing.** Fixed-offset decoding for the binary format. For JSON, avoid building a `Value`; parse the six known keys directly.
+- **Allocation check.** A test installs a counting `GlobalAlloc` and asserts zero allocations while replaying the fixture after warm-up. "Allocation-free" is a test result, not an assertion in prose.
+- **Benchmarks.** `criterion` for throughput (events per second for parse, apply, and parse + apply, on the fixture). `criterion` reports distributions of batch means, not per-event tail latency, so p50/p99 per update come from a separate harness that times each apply and records into an HDR histogram. Both are reported with CPU model, `rustc` version and flags.
+- **No `unsafe`** unless a benchmark shows a gain worth the review cost, per project rules.
+
+## 9. Non-goals for v0.1
+
+Matching ROADMAP.md:
+
+- Live trading or order submission to Hyperliquid.
+- Any vendor data redistributed in the repo.
+- Wallet-level attribution or labeling of participants. (The fixture already strips addresses.)
+- Platforms other than Linux and macOS.
+
+Also out of scope until approved from the backlog: node output ingest (B1), HIP-3 and multi-coin replay in one run (B5), margin and liquidation modeling, trigger order activation logic beyond replaying the recorded `triggered` events, and ALO priority (`insertBefore`) semantics, which postdate the Oxford data.
+
+## Open questions
+
+Each needs an answer from the maintainer, from data, or from Hyperliquid before the work that depends on it.
+
+- **Q1 (blocks M1 sign-off).** The Oxford dataset has no snapshots, so "reconcile with every snapshot in the fixture" cannot be satisfied. Accept the three-level reconciliation in section 6 (invariants plus cross-stream checks on Oxford, snapshot equality on node data) as the M1 criterion?
+- **Q2.** Is there any public, redistributable snapshot source covering Dec 2025 (for example Hyperliquid's own archive bucket) whose license allows using it in tests? Not verified; no such source is assumed.
+- **Q3.** What is the unit of the in-block sort in Dec 2025: block or consensus batch? And is the status `ts` exactly one value per block? The fixture's 566 "out of order" `ts` groups (S7) cannot be interpreted until this is known. Node data with `block_number` would settle the second part.
+- **Q4.** Is the Oxford diff stream in exact execution order? Time priority within a level is only as good as that order. The 144 timestamp reversals in the naive join (section 5) need an explanation first.
+- **Q5.** Are oids assigned in strictly increasing execution order (except trigger orders that keep their oid)? The fixture is consistent with this (3 exceptions, all triggered orders), but it is three minutes.
+- **Q6.** Confirm the reading in S3 (ALO-only actions before cancels) and decide what the cancel-first study measures. If ALO placement precedes cancels, "cancel-first" is really "makers-first": both requote halves run before takers.
+- **Q7.** When did ALO and IOC priority fees go live on mainnet? The only date found is the `insertBefore` commit in [OBS] (2026-07-14). If anything resembling it was live in Dec 2025, plain FIFO is wrong for Oxford data.
+- **Q8.** Node raw book diffs: is `side` `"A"`/`"B"` (as [OBS] parses) or `"Bid"`/`"Ask"` (as the [HL-L1] example shows)? Matters only for B1.
