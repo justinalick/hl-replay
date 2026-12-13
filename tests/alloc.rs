@@ -23,10 +23,10 @@ fn replay_hot_path_does_not_allocate() {
     );
     let mut d = Digest::default();
     let before = dhat::HeapStats::get().total_blocks;
-    let batches = r.run(|book, b| d.write_batch(book, b, 5));
+    let blocks = r.run(|book, b| d.write_block(book, &joined.events, b, 5));
     let after = dhat::HeapStats::get().total_blocks;
-    let batches = batches.unwrap();
-    assert!(batches > 0);
+    let blocks = blocks.unwrap();
+    assert!(blocks > 0);
     assert_eq!(
         after - before,
         0,

@@ -16,8 +16,13 @@ pub enum Side {
 pub enum RemoveReason {
     /// Fully filled.
     Fill,
-    /// Canceled by the user or by the exchange; carries the source status id.
-    Cancel(u8),
+    /// Canceled at its owner's request: a cancel, the cancel half of a
+    /// modify, or a scheduled cancel.
+    Cancel,
+    /// Canceled by the exchange while matching or settling (margin,
+    /// self-trade, reduce-only, a filled sibling, liquidation and the
+    /// like); carries the source status id.
+    SystemCancel(u8),
     /// No status available (formats without one).
     Unknown,
 }
@@ -55,17 +60,35 @@ pub enum EventKind {
     },
 }
 
-/// Hyperliquid's in-batch category for the action behind an event
-/// (DESIGN.md S2): actions that send no GTC or IOC order run first, then
-/// cancels, then actions that send a GTC or IOC order.
+/// Where the action behind an event runs inside its batch (DESIGN.md S2
+/// and section 7).
+///
+/// Hyperliquid sorts the actions of a batch into three categories: actions
+/// that send no GTC or IOC order, then cancels, then actions that send a
+/// GTC or IOC order. A modify is sorted by the order it places. What the
+/// exchange runs on its own is not a user action: in the data, scheduled
+/// cancels and TWAP slices come before every sorted action of their block.
+/// A side effect of an action (the removal of an order it filled, an order
+/// the matching engine cancels or clips while running it) carries the
+/// action's class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    /// Category 1: ALO (post-only) placements.
+    /// Run by the exchange at the head of a block: scheduled cancels and
+    /// TWAP slice executions.
+    Lead = 0,
+    /// Category 1: post-only (ALO) placements, and both halves of a modify
+    /// that places one.
     Maker = 1,
     /// Category 2: user cancels.
     Cancel = 2,
-    /// Category 3: GTC and IOC orders and the fills and removals they cause.
+    /// Category 3: GTC and IOC orders, both halves of a modify that places
+    /// one, and the fills they cause.
     Taker = 3,
+}
+
+impl Class {
+    /// The four classes in the order they run inside a batch.
+    pub const ORDER: [Self; 4] = [Self::Lead, Self::Maker, Self::Cancel, Self::Taker];
 }
 
 /// One change to one coin's book.
@@ -85,6 +108,6 @@ pub struct Event {
     pub px: Px,
     /// Change.
     pub kind: EventKind,
-    /// In-batch category of the action behind the event.
+    /// Where the action behind the event runs inside its batch.
     pub class: Class,
 }

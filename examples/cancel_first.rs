@@ -60,13 +60,19 @@ fn run(
     );
     let (_, rep) = replay_oxford(&joined, &statuses, scale)?;
     println!(
-        "reconciled: {} events, {} seeds, {} ts groups, {} fills matched to trades, {} resizes",
-        rep.events, rep.seeds, rep.ts_groups, rep.fills, rep.resizes
+        "reconciled: {} events, {} seeds, {} blocks ({} with several batches), {} fills matched to trades, {} resizes, {} modifies",
+        rep.events,
+        rep.seeds,
+        rep.blocks,
+        rep.blocks_with_several_batches,
+        rep.fills,
+        rep.resizes,
+        rep.modifies
     );
     let v = validate_queue_model(&joined.seeded_book()?, &joined.events)?;
     println!(
-        "queue model vs history: {} orders, {} trades, {} ts groups, {} excluded, {} mismatches, {} anomalies",
-        v.orders, v.trades, v.ts_groups, v.excluded, v.mismatch_count, v.anomalies
+        "queue model vs history: {} orders, {} trades, {} blocks, {} excluded, {} mismatches, {} anomalies",
+        v.orders, v.trades, v.blocks, v.excluded, v.mismatch_count, v.anomalies
     );
     for m in &v.mismatches {
         println!("  {m}");
@@ -83,8 +89,8 @@ fn run(
 fn print(r: &Report) {
     let secs = (r.window_ns.1 - r.window_ns.0) as f64 / 1e9;
     println!(
-        "window {secs:.0} s, {} batches, mid {:.1} -> {:.1}",
-        r.batches, r.mid_first_last.0, r.mid_first_last.1
+        "window {secs:.0} s, {} blocks, {} batches, mid {:.1} -> {:.1}",
+        r.blocks, r.batches, r.mid_first_last.0, r.mid_first_last.1
     );
     println!(
         "user cancels of live orders: {}, in batches with takers: {} ({:.1}%)",
@@ -99,7 +105,7 @@ fn print(r: &Report) {
         .iter()
         .map(|&h| {
             if h == 0 {
-                "batch end".into()
+                "block end".into()
             } else {
                 format!("{} s", h / 1_000_000_000)
             }

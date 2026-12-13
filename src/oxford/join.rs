@@ -15,10 +15,26 @@
 //!   ([`EventKind::Resize`], a reduce-only order clipped to the position,
 //!   for example) and takes the previous event's `ts`.
 //!
-//! Each event also gets its in-batch [`Class`]: ALO adds are makers, user
-//! and scheduled cancels are cancels, and everything else (GTC adds, trigger
-//! activations, fills, fill removals, system cancels) belongs to the taker
-//! phase that caused it.
+//! Each event also gets the [`Class`] that says where its action runs
+//! inside a batch:
+//!
+//! - An add is a maker if its order is post-only (ALO), else a taker (GTC
+//!   orders and trigger activations).
+//! - A fill is a lead event if the aggressor of its trade is a TWAP slice,
+//!   else a taker.
+//! - A scheduled cancel is a lead event. Any other cancel its owner asked
+//!   for is a cancel.
+//! - A modify is one action that cancels an order and places its
+//!   replacement, and Hyperliquid sorts it by the new order. The data shows
+//!   it as a user cancel directly followed, in the same block, by the new
+//!   order of the same user on the same side: either its add, or, when the
+//!   new order trades on arrival, its first fill. Such a cancel takes the
+//!   class of that event.
+//! - A side effect has no category of its own. The removal of a filled
+//!   order has the class of the fill that emptied it. A cancel by the
+//!   matching engine (margin, self-trade, reduce-only and the like) or a
+//!   resize has the class of the event before it in the block, or is a
+//!   lead event when it opens the block.
 //!
 //! Orders touched before their `new` were resting before the data starts.
 //! They become seed orders, ordered by (creation time, oid).
@@ -119,6 +135,9 @@ pub struct Joined {
     /// The trades behind the fills: the k-th [`EventKind::Fill`] in `events`
     /// is `trades[k]`.
     pub trades: Vec<Trade>,
+    /// User cancels that are the first half of a modify and carry the class
+    /// of the order the modify placed.
+    pub modifies: usize,
     /// Problems found while joining.
     pub issues: Vec<JoinIssue>,
 }
@@ -253,10 +272,10 @@ impl Joiner<'_> {
             }
             DiffKind::Remove => {
                 if let Some(r) = self.ix.terminal.get(&d.oid) {
-                    let reason = if r.status_id == status_id::FILLED {
-                        RemoveReason::Fill
-                    } else {
-                        RemoveReason::Cancel(r.status_id)
+                    let reason = match r.status_id {
+                        status_id::FILLED => RemoveReason::Fill,
+                        status_id::CANCELED | status_id::SCHEDULED_CANCEL => RemoveReason::Cancel,
+                        other => RemoveReason::SystemCancel(other),
                     };
                     (Some(r.ts), EventKind::Remove { reason })
                 } else {
@@ -315,7 +334,7 @@ impl Joiner<'_> {
     }
 
     /// Append the event for `d`. A diff with no time of its own takes the
-    /// previous event's.
+    /// previous event's. The class is set in [`Self::classify`].
     fn push(&mut self, seq: u64, d: &RawDiff, ts: Option<u64>, kind: EventKind) {
         let ts = match (ts, self.prev_ts) {
             (Some(t), Some(p)) if t < p => {
@@ -333,7 +352,7 @@ impl Joiner<'_> {
         };
         self.prev_ts = Some(ts);
         self.out.events.push(Event {
-            class: class_of(kind, self.ix.entry.get(&d.oid).copied()),
+            class: Class::Taker,
             ts_ns: ts,
             block: None,
             seq,
@@ -342,6 +361,96 @@ impl Joiner<'_> {
             px: d.px,
             kind,
         });
+    }
+
+    /// Set the class of every event (see the module docs), in three passes:
+    /// events with a category of their own, then modifies, then side
+    /// effects.
+    fn classify(&mut self) {
+        let ix = &self.ix;
+        let events = &mut self.out.events;
+        // Pass 1. `None` marks a side effect. `taker_user[i]` is the user
+        // whose order took fill `i`.
+        let mut own: Vec<Option<Class>> = Vec::with_capacity(events.len());
+        let mut taker_user: HashMap<usize, u32> = HashMap::new();
+        let mut fills = 0;
+        for (i, e) in events.iter().enumerate() {
+            own.push(match e.kind {
+                EventKind::Add { .. } => Some(match ix.entry.get(&e.oid) {
+                    Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
+                    _ => Class::Taker,
+                }),
+                EventKind::Fill { .. } => {
+                    let t = &self.out.trades[fills];
+                    fills += 1;
+                    if let Some(r) = ix.first.get(&t.taker_oid) {
+                        taker_user.insert(i, r.user_id);
+                    }
+                    Some(if t.taker_twap {
+                        Class::Lead
+                    } else {
+                        Class::Taker
+                    })
+                }
+                EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                } => Some(match ix.terminal.get(&e.oid) {
+                    Some(r) if r.status_id == status_id::SCHEDULED_CANCEL => Class::Lead,
+                    _ => Class::Cancel,
+                }),
+                EventKind::Resize { .. } | EventKind::Remove { .. } => None,
+            });
+        }
+        // Pass 2. The cancel half of a modify takes the class of the new
+        // order: its add, or its first fill when it trades on arrival.
+        for i in 1..events.len() {
+            let (cancel, next) = (events[i - 1], events[i]);
+            if own[i - 1] != Some(Class::Cancel) || cancel.ts_ns != next.ts_ns {
+                continue;
+            }
+            let owner = ix.terminal.get(&cancel.oid).map(|r| r.user_id);
+            let new_order_user = match next.kind {
+                // A trigger order that activates is not a replacement.
+                EventKind::Add { .. } if next.side == cancel.side => ix
+                    .entry
+                    .get(&next.oid)
+                    .filter(|r| !r.is_trigger)
+                    .map(|r| r.user_id),
+                // The new order takes the other side's resting orders.
+                EventKind::Fill { .. } if next.side != cancel.side => taker_user.get(&i).copied(),
+                _ => None,
+            };
+            if owner.is_some() && owner == new_order_user {
+                own[i - 1] = own[i];
+                self.out.modifies += 1;
+            }
+        }
+        // Pass 3. Side effects take the class of what caused them.
+        let mut emptied_by: HashMap<u64, Class> = HashMap::new();
+        let mut prev: Option<(u64, Class)> = None;
+        for (e, own) in events.iter_mut().zip(own) {
+            let inherited = match prev {
+                Some((ts, class)) if ts == e.ts_ns => class,
+                _ => Class::Lead,
+            };
+            e.class = match (own, e.kind) {
+                (Some(class), EventKind::Fill { after, .. }) => {
+                    if after.0 == 0 {
+                        emptied_by.insert(e.oid, class);
+                    }
+                    class
+                }
+                (Some(class), _) => class,
+                (
+                    None,
+                    EventKind::Remove {
+                        reason: RemoveReason::Fill,
+                    },
+                ) => emptied_by.remove(&e.oid).unwrap_or(inherited),
+                (None, _) => inherited,
+            };
+            prev = Some((e.ts_ns, e.class));
+        }
     }
 
     fn finish(mut self) -> Joined {
@@ -353,6 +462,7 @@ impl Joiner<'_> {
             });
         }
         self.out.trades = self.trades[..self.next_trade].to_vec();
+        self.classify();
         self.out
             .seeds
             .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
@@ -367,22 +477,6 @@ fn is_fill_of(t: &Trade, d: &RawDiff, orig: Sz, new: Sz) -> bool {
         && t.maker_side == d.side
         && t.px == d.px
         && orig.0.checked_sub(new.0) == Some(t.sz.0)
-}
-
-/// In-batch class of a joined event (see the module docs).
-fn class_of(kind: EventKind, entry: Option<&StatusRecord>) -> Class {
-    match kind {
-        EventKind::Add { .. } => match entry {
-            Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
-            _ => Class::Taker,
-        },
-        EventKind::Remove {
-            reason: RemoveReason::Cancel(status_id::CANCELED | status_id::SCHEDULED_CANCEL),
-        } => Class::Cancel,
-        EventKind::Fill { .. } | EventKind::Resize { .. } | EventKind::Remove { .. } => {
-            Class::Taker
-        }
-    }
 }
 
 fn partial_ts(partial: &HashMap<(u64, u32), u64>, oid: u64, new: Sz, scale: Scale) -> Option<u64> {
@@ -437,5 +531,223 @@ fn seed_for(
         sz,
         sz_uncertain,
         created_ns,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BID: Side = Side::Bid;
+    const ASK: Side = Side::Ask;
+    const REDUCE_ONLY_CANCELED: u8 = 7;
+    const SELF_TRADE_CANCELED: u8 = 12;
+
+    /// A diff stream with its statuses and trades, built one action at a time.
+    #[derive(Default)]
+    struct Case {
+        diffs: Vec<RawDiff>,
+        statuses: Vec<StatusRecord>,
+        trades: Vec<Trade>,
+    }
+
+    impl Case {
+        fn status(&mut self, ts: u64, user_id: u32, status_id: u8, oid: u64, tif_id: u8) {
+            self.statuses.push(StatusRecord {
+                ts,
+                user_id,
+                is_builder: false,
+                status_id,
+                is_ask: false,
+                limit_px: 0,
+                sz: 0,
+                oid,
+                timestamp_diff_ms: 0,
+                trigger_condition: 0,
+                triggered: false,
+                is_trigger: false,
+                has_children: false,
+                is_position_tpsl: false,
+                reduce_only: false,
+                order_type_id: 0,
+                tif_id,
+                trigger_px: 0,
+                orig_sz: 0,
+            });
+        }
+
+        fn diff(&mut self, oid: u64, side: Side, kind: DiffKind) {
+            let px = Px(100);
+            self.diffs.push(RawDiff {
+                oid,
+                side,
+                px,
+                kind,
+            });
+        }
+
+        /// `user` places order `oid`, which rests.
+        fn add(&mut self, ts: u64, user: u32, oid: u64, side: Side, tif: u8) {
+            self.status(ts, user, status_id::OPEN, oid, tif);
+            self.diff(oid, side, DiffKind::New { sz: Sz(5) });
+        }
+
+        /// `user`'s trigger order `oid` activates and rests.
+        fn activate(&mut self, ts: u64, user: u32, oid: u64, side: Side) {
+            self.status(ts, user, status_id::TRIGGERED, oid, tif_id::ALO);
+            self.statuses.last_mut().unwrap().is_trigger = true;
+            self.diff(oid, side, DiffKind::New { sz: Sz(5) });
+        }
+
+        /// Order `oid` of `user` leaves the book with terminal status `status`.
+        fn remove(&mut self, ts: u64, user: u32, oid: u64, side: Side, status: u8) {
+            self.status(ts, user, status, oid, tif_id::ALO);
+            self.diff(oid, side, DiffKind::Remove);
+        }
+
+        /// The order `taker_oid` of `taker_user` trades 1 against the
+        /// resting order `oid`, cutting it from `before`.
+        fn fill(&mut self, ts: u64, oid: u64, side: Side, before: u64, taker: (u32, u64, bool)) {
+            let (taker_user, taker_oid, taker_twap) = taker;
+            self.status(ts, taker_user, status_id::FILLED, taker_oid, tif_id::IOC);
+            self.trades.push(Trade {
+                ts_ns: ts,
+                px: Px(100),
+                sz: Sz(1),
+                maker_side: side,
+                maker_oid: oid,
+                taker_oid,
+                taker_twap,
+            });
+            let (orig, new) = (Sz(before), Sz(before - 1));
+            self.diff(oid, side, DiffKind::Update { orig, new });
+        }
+
+        /// A size cut that is not a trade.
+        fn resize(&mut self, oid: u64, side: Side) {
+            let (orig, new) = (Sz(5), Sz(4));
+            self.diff(oid, side, DiffKind::Update { orig, new });
+        }
+
+        fn join(&self) -> Joined {
+            let scale = Scale::for_coin("BTC").unwrap();
+            let j = join(&self.diffs, &self.statuses, &self.trades, scale);
+            assert!(j.issues.is_empty(), "{:?}", j.issues);
+            assert!(j.seeds.is_empty(), "every order is placed in the data");
+            j
+        }
+
+        /// Classes of the events at block time `ts`.
+        fn classes(&self, ts: u64) -> Vec<Class> {
+            let events = self.join().events;
+            let block = events.iter().filter(|e| e.ts_ns == ts);
+            block.map(|e| e.class).collect()
+        }
+    }
+
+    use Class::{Cancel, Lead, Maker, Taker};
+
+    #[test]
+    fn an_add_is_a_maker_only_if_it_is_post_only() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.add(10, 1, 2, BID, tif_id::GTC);
+        c.activate(10, 1, 3, BID);
+        assert_eq!(c.classes(10), [Maker, Taker, Taker]);
+    }
+
+    #[test]
+    fn exchange_run_events_lead_the_block() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.add(10, 2, 2, ASK, tif_id::ALO);
+        // A scheduled cancel, then a TWAP slice that fills order 2 down to
+        // zero, then an ordinary post-only order.
+        c.remove(20, 1, 1, BID, status_id::SCHEDULED_CANCEL);
+        c.fill(20, 2, ASK, 1, (9, 90, true));
+        c.remove(20, 2, 2, ASK, status_id::FILLED);
+        c.add(20, 3, 3, BID, tif_id::ALO);
+        assert_eq!(c.classes(20), [Lead, Lead, Lead, Maker]);
+        assert_eq!(c.join().modifies, 0);
+    }
+
+    #[test]
+    fn a_modify_takes_the_class_of_the_order_it_places() {
+        let mut c = Case::default();
+        for oid in 1..=3 {
+            c.add(10, 1, oid, BID, tif_id::ALO);
+        }
+        c.add(10, 2, 4, ASK, tif_id::ALO);
+        // Into a post-only order.
+        c.remove(20, 1, 1, BID, status_id::CANCELED);
+        c.add(20, 1, 11, BID, tif_id::ALO);
+        // Into a GTC order that rests.
+        c.remove(30, 1, 2, BID, status_id::CANCELED);
+        c.add(30, 1, 12, BID, tif_id::GTC);
+        // Into a buy order that trades on arrival against the ask.
+        c.remove(40, 1, 3, BID, status_id::CANCELED);
+        c.fill(40, 4, ASK, 5, (1, 13, false));
+        assert_eq!(c.classes(20), [Maker, Maker]);
+        assert_eq!(c.classes(30), [Taker, Taker]);
+        assert_eq!(c.classes(40), [Taker, Taker]);
+        assert_eq!(c.join().modifies, 3);
+    }
+
+    #[test]
+    fn a_cancel_next_to_an_unrelated_order_is_a_cancel() {
+        let mut c = Case::default();
+        for oid in 1..=5 {
+            c.add(10, 1, oid, BID, tif_id::ALO);
+        }
+        c.add(10, 2, 6, BID, tif_id::ALO);
+        // Another user's order.
+        c.remove(20, 1, 1, BID, status_id::CANCELED);
+        c.add(20, 2, 11, BID, tif_id::ALO);
+        // The same user's order on the other side.
+        c.remove(30, 1, 2, BID, status_id::CANCELED);
+        c.add(30, 1, 12, ASK, tif_id::ALO);
+        // The same user's sell order trading against a bid: the new order
+        // is on the other side of the canceled one.
+        c.remove(40, 1, 3, BID, status_id::CANCELED);
+        c.fill(40, 6, BID, 5, (1, 13, false));
+        // The same user's trigger order activating.
+        c.remove(50, 1, 4, BID, status_id::CANCELED);
+        c.activate(50, 1, 14, BID);
+        // The same user's order in the next block.
+        c.remove(60, 1, 5, BID, status_id::CANCELED);
+        c.add(70, 1, 15, BID, tif_id::ALO);
+        assert_eq!(c.classes(20), [Cancel, Maker]);
+        assert_eq!(c.classes(30), [Cancel, Maker]);
+        assert_eq!(c.classes(40), [Cancel, Taker]);
+        assert_eq!(c.classes(50), [Cancel, Taker]);
+        assert_eq!(c.classes(60), [Cancel]);
+        assert_eq!(c.join().modifies, 0);
+    }
+
+    #[test]
+    fn a_side_effect_runs_with_its_cause() {
+        let mut c = Case::default();
+        for oid in 1..=6 {
+            c.add(10, 1, oid, BID, tif_id::ALO);
+        }
+        // A post-only order whose placement clips order 1 and cancels order 2.
+        c.add(20, 2, 11, ASK, tif_id::ALO);
+        c.resize(1, BID);
+        c.remove(20, 1, 2, BID, REDUCE_ONLY_CANCELED);
+        // A cancel, with an engine cancel behind it.
+        c.remove(20, 1, 3, BID, status_id::CANCELED);
+        c.remove(20, 1, 4, BID, SELF_TRADE_CANCELED);
+        // A taker that fills order 5 to zero and trades with order 6 before
+        // order 5 leaves the book.
+        c.fill(20, 5, BID, 1, (3, 30, false));
+        c.fill(20, 6, BID, 5, (3, 30, false));
+        c.remove(20, 1, 5, BID, status_id::FILLED);
+        assert_eq!(
+            c.classes(20),
+            [Maker, Maker, Maker, Cancel, Cancel, Taker, Taker, Taker]
+        );
+        // An engine cancel that opens its block has no cause in the data.
+        c.remove(30, 1, 6, BID, SELF_TRADE_CANCELED);
+        assert_eq!(c.classes(30), [Lead]);
     }
 }

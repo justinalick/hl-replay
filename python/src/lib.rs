@@ -1,12 +1,12 @@
 //! Python bindings for hl-replay: load and reconcile Oxford L4 data, then
-//! read events and per-batch book state as columns for Polars.
+//! read events and per-block book state as columns for Polars.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use hl_replay::oxford::{self, Joined, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::next_batch;
+use hl_replay::replay::next_block;
 use hl_replay::{Book, Class, EventKind, RemoveReason, Scale, Side};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -52,7 +52,9 @@ fn load_oxford(
         sz_div: divisor(scale.sz_decimals),
         report: vec![
             ("events", r.events),
-            ("ts_groups", r.ts_groups),
+            ("blocks", r.blocks),
+            ("blocks_with_several_batches", r.blocks_with_several_batches),
+            ("modifies", r.modifies),
             ("seeds", r.seeds),
             ("fills", r.fills),
             ("resizes", r.resizes),
@@ -119,7 +121,8 @@ impl Session {
                     None,
                     Some(match reason {
                         RemoveReason::Fill => "fill",
-                        RemoveReason::Cancel(_) => "cancel",
+                        RemoveReason::Cancel => "cancel",
+                        RemoveReason::SystemCancel(_) => "system_cancel",
                         RemoveReason::Unknown => "unknown",
                     }),
                 ),
@@ -129,6 +132,7 @@ impl Session {
             after.push(a);
             reason.push(r);
             class.push(match e.class {
+                Class::Lead => "lead",
                 Class::Maker => "maker",
                 Class::Cancel => "cancel",
                 Class::Taker => "taker",
@@ -148,8 +152,8 @@ impl Session {
         Ok(d)
     }
 
-    /// Iterate the batch replay; each item is up to `chunk` batches of
-    /// per-batch rows with the top `depth` levels after the batch.
+    /// Iterate the replay block by block; each item is up to `chunk` rows,
+    /// one per block, with the top `depth` levels after the block.
     #[pyo3(signature = (depth = 1, chunk = 10_000))]
     fn replay(&self, depth: usize, chunk: usize) -> PyResult<ReplayIter> {
         if chunk == 0 {
@@ -197,28 +201,26 @@ impl ReplayIter {
                 cols.push((format!("{side}_sz_{i}"), Vec::new()));
             }
         }
-        let (mut batch, mut ts, mut n_maker, mut n_cancel, mut n_taker, mut resting) = (
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        while batch.len() < self.chunk {
-            let Some(b) = next_batch(events, self.pos, self.index) else {
+        let (mut block, mut ts, mut batches, mut resting) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut n_class: [Vec<usize>; 4] = Default::default();
+        while block.len() < self.chunk {
+            let Some(b) = next_block(events, self.pos, self.index) else {
                 break;
             };
+            let mut counts = [0usize; 4];
             for e in &events[b.start..b.end] {
+                counts[e.class as usize] += 1;
                 self.book
                     .apply(e)
-                    .map_err(|e| err(format!("event {}: {e}", b.start)))?;
+                    .map_err(|err_| err(format!("event {}: {err_}", e.seq)))?;
             }
-            batch.push(b.index);
+            block.push(b.index);
             ts.push(b.ts_ns);
-            n_maker.push(b.maker_end - b.start);
-            n_cancel.push(b.cancel_end - b.maker_end);
-            n_taker.push(b.end - b.cancel_end);
+            batches.push(b.batches);
+            for (col, n) in n_class.iter_mut().zip(counts) {
+                col.push(n);
+            }
             resting.push(self.book.len());
             let mut c = 0;
             for side in [Side::Bid, Side::Ask] {
@@ -238,15 +240,19 @@ impl ReplayIter {
             self.pos = b.end;
             self.index += 1;
         }
-        if batch.is_empty() {
+        if block.is_empty() {
             return Ok(None);
         }
         let d = PyDict::new(py);
-        d.set_item("batch", batch)?;
+        d.set_item("block", block)?;
         d.set_item("ts_ns", ts)?;
-        d.set_item("n_maker", n_maker)?;
-        d.set_item("n_cancel", n_cancel)?;
-        d.set_item("n_taker", n_taker)?;
+        d.set_item("batches", batches)?;
+        for (name, col) in ["n_lead", "n_maker", "n_cancel", "n_taker"]
+            .into_iter()
+            .zip(n_class)
+        {
+            d.set_item(name, col)?;
+        }
         d.set_item("resting", resting)?;
         for (k, v) in cols {
             d.set_item(k, v)?;

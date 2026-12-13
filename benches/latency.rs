@@ -54,7 +54,7 @@ fn main() {
     samples.sort_unstable();
     overhead.sort_unstable();
 
-    // Untimed throughput: the batch driver over the whole fixture.
+    // Untimed throughput: the replay driver over the whole fixture.
     let mut best = f64::MAX;
     for _ in 0..PASSES {
         let book = seeded.clone();
@@ -93,7 +93,7 @@ fn main() {
         n / timed / 1e6
     );
     println!(
-        "throughput, batch driver, best of {PASSES}: {:.1} M updates/s ({:.2} ms per pass)",
+        "throughput, replay driver, best of {PASSES}: {:.1} M updates/s ({:.2} ms per pass)",
         n / best / 1e6,
         best * 1e3
     );

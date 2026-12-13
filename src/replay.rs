@@ -1,67 +1,149 @@
-//! Deterministic replay driver with batch processing and gap detection
-//! (DESIGN.md section 7, decision D3; ROADMAP.md M2).
+//! Deterministic replay driver: blocks, batches and gap detection
+//! (DESIGN.md section 7, decision D3).
 //!
-//! Events are applied in stream order, one batch at a time. A batch is a
-//! maximal run of events with the same `ts` whose [`Class`] never decreases,
-//! so each batch is (makers, then cancels, then takers), which is
-//! Hyperliquid's documented in-batch order. The phase boundaries are exposed
-//! so the simulator (M3) can place hypothetical orders in the right phase.
+//! The unit of time is the **block**: every event of the coin that carries
+//! one block time. Nothing outside the chain acts between two events of a
+//! block, so a replay stops only between blocks, and latency is counted in
+//! blocks.
 //!
-//! The driver allocates nothing per event or per batch. A gap (time going
+//! Inside a block Hyperliquid sorts the actions of each consensus batch
+//! (see [`Class`]) and the data lists events in execution order. A **batch**
+//! here is a maximal run of a block's events whose class never decreases:
+//! lead events, then makers, then cancels, then takers. Almost every block
+//! is one batch. A block with more holds either several consensus batches
+//! or an action the join does not recognize; the data cannot say which
+//! (DESIGN.md D3). The phase boundaries are exposed so the simulator can
+//! place hypothetical orders in the right phase.
+//!
+//! The driver allocates nothing per event or per block. A gap (time going
 //! backwards, a time jump beyond the configured limit, or missing or
 //! reversed block heights) is either a hard error or recorded, never skipped
 //! silently.
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, Side};
 
-/// One batch of events, as index ranges into the event slice.
+/// One block of events, as an index range into the event slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Batch {
-    /// Zero-based batch number.
+pub struct Block {
+    /// Zero-based count of the blocks that touch this coin. A block with no
+    /// event for the coin is not in the data, so this is not a block height.
     pub index: u64,
-    /// Block time of every event in the batch.
+    /// Block time of every event in the block.
     pub ts_ns: u64,
     /// Block height, if the source has one.
-    pub block: Option<u64>,
+    pub height: Option<u64>,
     /// First event.
     pub start: usize,
-    /// End of the maker phase (first non-maker event).
+    /// One past the last event.
+    pub end: usize,
+    /// Number of batches (see [`Batch`]): 1 for almost every block.
+    pub batches: u32,
+}
+
+impl Block {
+    /// The block's batches, in order.
+    pub fn iter_batches<'e>(&self, events: &'e [Event]) -> impl Iterator<Item = Batch> + 'e {
+        let (block, end) = (self.index, self.end);
+        let mut at = self.start;
+        (0u32..).map_while(move |nth| {
+            let b = next_batch(&events[..end], at, block, nth)?;
+            at = b.end;
+            Some(b)
+        })
+    }
+}
+
+/// One batch of a block, as index ranges into the event slice: a run of
+/// events in Hyperliquid's sorted order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    /// Index of the block the batch belongs to ([`Block::index`]).
+    pub block: u64,
+    /// Position of the batch inside its block, from 0.
+    pub nth: u32,
+    /// Block time of every event in the batch.
+    pub ts_ns: u64,
+    /// First event.
+    pub start: usize,
+    /// End of the lead events (first event of a sorted action).
+    pub lead_end: usize,
+    /// End of the maker phase (first cancel or taker event).
     pub maker_end: usize,
     /// End of the cancel phase (first taker event).
     pub cancel_end: usize,
     /// One past the last event.
     pub end: usize,
+    /// True for the last batch of its block.
+    pub last: bool,
 }
 
-/// Split point of the next batch starting at `start`, without applying it.
-pub fn next_batch(events: &[Event], start: usize, index: u64) -> Option<Batch> {
+impl Batch {
+    /// Event range of one phase.
+    pub fn phase(&self, class: Class) -> Range<usize> {
+        match class {
+            Class::Lead => self.start..self.lead_end,
+            Class::Maker => self.lead_end..self.maker_end,
+            Class::Cancel => self.maker_end..self.cancel_end,
+            Class::Taker => self.cancel_end..self.end,
+        }
+    }
+}
+
+/// Extent of the block starting at `start`, without applying it.
+pub fn next_block(events: &[Event], start: usize, index: u64) -> Option<Block> {
     let first = events.get(start)?;
-    let (mut end, mut maker_end, mut cancel_end) = (start, None, None);
-    let mut prev = Class::Maker;
+    let (mut end, mut batches, mut prev) = (start, 1, Class::Lead);
     for e in &events[start..] {
-        if e.ts_ns != first.ts_ns || e.block != first.block || e.class < prev {
+        if e.ts_ns != first.ts_ns || e.block != first.block {
             break;
         }
-        if e.class > Class::Maker && maker_end.is_none() {
-            maker_end = Some(end);
-        }
-        if e.class > Class::Cancel && cancel_end.is_none() {
-            cancel_end = Some(end);
-        }
+        batches += u32::from(e.class < prev);
         prev = e.class;
         end += 1;
     }
-    Some(Batch {
+    Some(Block {
         index,
         ts_ns: first.ts_ns,
-        block: first.block,
+        height: first.block,
         start,
-        maker_end: maker_end.unwrap_or(end),
-        cancel_end: cancel_end.unwrap_or(end),
         end,
+        batches,
+    })
+}
+
+/// Split point of the batch starting at `start`, without applying it. The
+/// batch ends where the block does or where the class drops. `block` and
+/// `nth` are copied into the result.
+pub fn next_batch(events: &[Event], start: usize, block: u64, nth: u32) -> Option<Batch> {
+    let first = events.get(start)?;
+    let same_block = |e: &Event| e.ts_ns == first.ts_ns && e.block == first.block;
+    let mut counts = [0usize; 4];
+    let mut prev = Class::Lead;
+    for e in &events[start..] {
+        if !same_block(e) || e.class < prev {
+            break;
+        }
+        counts[e.class as usize] += 1;
+        prev = e.class;
+    }
+    let lead_end = start + counts[Class::Lead as usize];
+    let maker_end = lead_end + counts[Class::Maker as usize];
+    let cancel_end = maker_end + counts[Class::Cancel as usize];
+    let end = cancel_end + counts[Class::Taker as usize];
+    Some(Batch {
+        block,
+        nth,
+        ts_ns: first.ts_ns,
+        start,
+        lead_end,
+        maker_end,
+        cancel_end,
+        end,
+        last: !events.get(end).is_some_and(same_block),
     })
 }
 
@@ -70,12 +152,15 @@ pub fn next_batch(events: &[Event], start: usize, index: u64) -> Option<Batch> {
 /// nothing.
 pub trait Observer {
     /// A phase of `batch` is about to start; `book` is the state before its
-    /// first event. Called for every phase of every batch, even empty ones.
+    /// first event. Called for every phase of every batch, in
+    /// [`Class::ORDER`], even when the phase is empty.
     fn on_phase(&mut self, _book: &Book, _batch: &Batch, _phase: Class) {}
     /// `event` is about to be applied to `book`.
     fn on_event(&mut self, _book: &Book, _event: &Event) {}
     /// `batch` is fully applied.
     fn on_batch_end(&mut self, _book: &Book, _batch: &Batch) {}
+    /// `block` is fully applied.
+    fn on_block_end(&mut self, _book: &Book, _block: &Block) {}
 }
 
 impl Observer for () {}
@@ -83,27 +168,27 @@ impl Observer for () {}
 /// A discontinuity in the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// Time went backwards between batches.
+    /// Time went backwards between blocks.
     TimeReversal {
-        /// First event of the later batch.
+        /// First event of the later block.
         seq: u64,
-        /// Previous batch time.
+        /// Previous block time.
         prev_ts: u64,
-        /// This batch time.
+        /// This block time.
         ts: u64,
     },
     /// Time jumped forward by more than `ReplayConfig::max_time_gap_ns`.
     TimeJump {
-        /// First event of the later batch.
+        /// First event of the later block.
         seq: u64,
-        /// Previous batch time.
+        /// Previous block time.
         prev_ts: u64,
-        /// This batch time.
+        /// This block time.
         ts: u64,
     },
     /// Block heights skipped.
     MissingBlocks {
-        /// First event of the later batch.
+        /// First event of the later block.
         seq: u64,
         /// Previous height.
         prev: u64,
@@ -112,7 +197,7 @@ pub enum Gap {
     },
     /// Block height went backwards.
     BlockReversal {
-        /// First event of the later batch.
+        /// First event of the later block.
         seq: u64,
         /// Previous height.
         prev: u64,
@@ -175,7 +260,7 @@ impl std::error::Error for ReplayError {}
 /// Replay settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayConfig {
-    /// Largest allowed forward time step between batches.
+    /// Largest allowed forward time step between blocks.
     pub max_time_gap_ns: u64,
     /// Fail on the first gap (default) instead of recording it.
     pub fail_on_gap: bool,
@@ -216,7 +301,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// The book after the last applied batch.
+    /// The book after the last applied block.
     pub fn book(&self) -> &Book {
         &self.book
     }
@@ -231,8 +316,8 @@ impl<'a> Replay<'a> {
         self.book
     }
 
-    /// Number of batches applied so far (the index of the next batch).
-    pub fn batches_done(&self) -> u64 {
+    /// Number of blocks applied so far (the index of the next block).
+    pub fn blocks_done(&self) -> u64 {
         self.next_index
     }
 
@@ -241,56 +326,68 @@ impl<'a> Replay<'a> {
         self.events
     }
 
-    /// Apply the next batch. `None` at the end of input.
-    pub fn step(&mut self) -> Option<Result<Batch, ReplayError>> {
+    /// Apply the next block. `None` at the end of input.
+    pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         self.step_observed(&mut ())
     }
 
-    /// Apply the next batch, reporting each phase start and each event to
-    /// `obs` before it is applied. Every batch reports all three phases, in
-    /// order, even when a phase is empty.
+    /// Apply the next block, reporting each batch, each phase start and each
+    /// event to `obs` before it is applied.
     pub fn step_observed<O: Observer + ?Sized>(
         &mut self,
         obs: &mut O,
-    ) -> Option<Result<Batch, ReplayError>> {
-        let b = next_batch(self.events, self.pos, self.next_index)?;
-        let seq = self.events[b.start].seq;
-        if let Some(gap) = self.gap(seq, b.ts_ns, b.block) {
+    ) -> Option<Result<Block, ReplayError>> {
+        let first = *self.events.get(self.pos)?;
+        if let Some(gap) = self.gap(first.seq, first.ts_ns, first.block) {
             if self.cfg.fail_on_gap {
                 return Some(Err(ReplayError::Gap(gap)));
             }
             self.gaps.push(gap);
         }
-        for (phase, lo, hi) in [
-            (Class::Maker, b.start, b.maker_end),
-            (Class::Cancel, b.maker_end, b.cancel_end),
-            (Class::Taker, b.cancel_end, b.end),
-        ] {
-            obs.on_phase(&self.book, &b, phase);
-            for e in &self.events[lo..hi] {
-                obs.on_event(&self.book, e);
-                if let Err(err) = self.book.apply(e) {
-                    return Some(Err(ReplayError::Book { seq: e.seq, err }));
+        let (mut at, mut nth) = (self.pos, 0);
+        while let Some(b) = next_batch(self.events, at, self.next_index, nth) {
+            if b.ts_ns != first.ts_ns || self.events[b.start].block != first.block {
+                break; // the next block
+            }
+            for phase in Class::ORDER {
+                obs.on_phase(&self.book, &b, phase);
+                for e in &self.events[b.phase(phase)] {
+                    obs.on_event(&self.book, e);
+                    if let Err(err) = self.book.apply(e) {
+                        return Some(Err(ReplayError::Book { seq: e.seq, err }));
+                    }
                 }
             }
+            obs.on_batch_end(&self.book, &b);
+            at = b.end;
+            nth += 1;
         }
-        obs.on_batch_end(&self.book, &b);
-        self.prev = Some((b.ts_ns, b.block));
-        self.pos = b.end;
+        let block = Block {
+            index: self.next_index,
+            ts_ns: first.ts_ns,
+            height: first.block,
+            start: self.pos,
+            end: at,
+            batches: nth,
+        };
+        obs.on_block_end(&self.book, &block);
+        self.prev = Some((block.ts_ns, block.height));
+        self.pos = at;
         self.next_index += 1;
-        Some(Ok(b))
+        Some(Ok(block))
     }
 
-    /// Apply all batches, calling `on_batch` after each one.
+    /// Apply all blocks, calling `on_block` after each one. Returns the
+    /// number of blocks applied.
     ///
     /// # Errors
     ///
     /// Returns the first [`ReplayError`]: a gap when `fail_on_gap` is set, or an event
     /// the book rejects.
-    pub fn run(&mut self, mut on_batch: impl FnMut(&Book, &Batch)) -> Result<u64, ReplayError> {
+    pub fn run(&mut self, mut on_block: impl FnMut(&Book, &Block)) -> Result<u64, ReplayError> {
         while let Some(b) = self.step() {
             let b = b?;
-            on_batch(&self.book, &b);
+            on_block(&self.book, &b);
         }
         Ok(self.next_index)
     }
@@ -334,20 +431,25 @@ impl Digest {
         }
     }
 
-    /// Mix a batch and the book state after it: batch bounds, best prices,
-    /// and size and count of the top `depth` levels per side.
-    pub fn write_batch(&mut self, book: &Book, b: &Batch, depth: usize) {
+    /// Mix a block and the book state after it: the block's bounds, the
+    /// phase bounds of each of its batches, and size and count of the top
+    /// `depth` levels per side. `events` is the slice being replayed.
+    pub fn write_block(&mut self, book: &Book, events: &[Event], block: &Block, depth: usize) {
         for v in [
-            b.index,
-            b.ts_ns,
-            b.block.unwrap_or(u64::MAX),
-            b.start as u64,
-            b.maker_end as u64,
-            b.cancel_end as u64,
-            b.end as u64,
+            block.index,
+            block.ts_ns,
+            block.height.unwrap_or(u64::MAX),
+            block.start as u64,
+            block.end as u64,
+            u64::from(block.batches),
             book.len() as u64,
         ] {
             self.write(v);
+        }
+        for b in block.iter_batches(events) {
+            for v in [b.lead_end, b.maker_end, b.cancel_end, b.end] {
+                self.write(v as u64);
+            }
         }
         for side in [Side::Bid, Side::Ask] {
             for (px, l) in book.levels_best_first(side).take(depth) {
@@ -392,38 +494,74 @@ mod tests {
         )
     }
 
+    fn fill(seq: u64, ts: u64, class: Class) -> Event {
+        let kind = EventKind::Fill {
+            before: Sz(1),
+            after: Sz(0),
+        };
+        ev(seq, ts, None, class, kind)
+    }
+
     #[test]
-    fn batches_split_on_class_drop_and_time() {
-        let mut v = vec![
-            add(0, 10, Class::Maker),
+    fn blocks_split_on_time_and_batches_on_class_drop() {
+        let cancel = EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        };
+        let v = [
+            fill(0, 10, Class::Lead),
             add(1, 10, Class::Maker),
-            add(2, 10, Class::Taker),
-            add(3, 10, Class::Maker), // class drops: new batch, same ts
-            add(4, 20, Class::Maker), // new ts
+            add(2, 10, Class::Maker),
+            ev(3, 10, None, Class::Cancel, cancel),
+            add(4, 10, Class::Taker),
+            add(5, 10, Class::Maker), // class drops: second batch, same block
+            add(6, 20, Class::Taker), // new time: new block
         ];
-        v.insert(
-            3,
-            ev(
-                9,
-                10,
-                None,
-                Class::Taker,
-                EventKind::Remove {
-                    reason: RemoveReason::Fill,
-                },
-            ),
-        );
-        v[3].oid = 0;
-        let b0 = next_batch(&v, 0, 0).unwrap();
+        let b0 = next_block(&v, 0, 0).unwrap();
+        assert_eq!((b0.start, b0.end, b0.ts_ns, b0.batches), (0, 6, 10, 2));
+        let batches: Vec<_> = b0.iter_batches(&v).collect();
+        assert_eq!(batches.len(), 2);
+        let b = batches[0];
+        assert_eq!((b.block, b.nth, b.ts_ns), (0, 0, 10));
         assert_eq!(
-            (b0.start, b0.maker_end, b0.cancel_end, b0.end),
-            (0, 2, 2, 4)
+            (b.start, b.lead_end, b.maker_end, b.cancel_end, b.end),
+            (0, 1, 3, 4, 5)
         );
-        let b1 = next_batch(&v, b0.end, 1).unwrap();
-        assert_eq!((b1.start, b1.end, b1.ts_ns), (4, 5, 10));
-        let b2 = next_batch(&v, b1.end, 2).unwrap();
-        assert_eq!((b2.start, b2.end, b2.ts_ns), (5, 6, 20));
-        assert!(next_batch(&v, b2.end, 3).is_none());
+        assert_eq!(b.phase(Class::Maker), 1..3);
+        assert!(!b.last);
+        let b = batches[1];
+        assert_eq!((b.block, b.nth, b.last), (0, 1, true));
+        assert_eq!(
+            (b.start, b.lead_end, b.maker_end, b.cancel_end, b.end),
+            (5, 5, 6, 6, 6)
+        );
+        let b1 = next_block(&v, b0.end, 1).unwrap();
+        assert_eq!((b1.start, b1.end, b1.ts_ns, b1.batches), (6, 7, 20, 1));
+        assert!(next_block(&v, b1.end, 2).is_none());
+    }
+
+    #[test]
+    fn a_step_is_a_whole_block() {
+        // Three events at one time with a class drop between them: one
+        // step, however many batches.
+        let v = [
+            add(0, 10, Class::Taker),
+            add(1, 10, Class::Maker),
+            add(2, 10, Class::Maker),
+            add(3, 20, Class::Maker),
+        ];
+        let mut r = Replay::new(Book::default(), &v, ReplayConfig::default());
+        let b = r.step().unwrap().unwrap();
+        assert_eq!(
+            (b.index, b.ts_ns, b.start, b.end, b.batches),
+            (0, 10, 0, 3, 2)
+        );
+        assert_eq!((r.book().len(), r.blocks_done()), (3, 1));
+        let b = r.step().unwrap().unwrap();
+        assert_eq!(
+            (b.index, b.ts_ns, b.start, b.end, b.batches),
+            (1, 20, 3, 4, 1)
+        );
+        assert!(r.step().is_none());
     }
 
     #[test]
@@ -491,7 +629,8 @@ mod tests {
 
     impl Observer for Trace {
         fn on_phase(&mut self, _: &Book, b: &Batch, phase: Class) {
-            self.0.push((['m', 'c', 't'][phase as usize - 1], b.index));
+            self.0
+                .push((['l', 'm', 'c', 't'][phase as usize], u64::from(b.nth)));
         }
         fn on_event(&mut self, book: &Book, e: &Event) {
             // The book has not seen the event yet.
@@ -502,21 +641,31 @@ mod tests {
             self.0.push(('e', e.seq));
         }
         fn on_batch_end(&mut self, _: &Book, b: &Batch) {
-            self.0.push(('$', b.index));
+            self.0.push(('$', u64::from(b.nth)));
+        }
+        fn on_block_end(&mut self, _: &Book, b: &Block) {
+            self.0.push(('#', b.index));
         }
     }
 
     #[test]
     fn observer_sees_every_phase_in_order() {
-        let v = [add(0, 10, Class::Maker), add(1, 10, Class::Taker)];
+        let v = [
+            add(0, 10, Class::Maker),
+            add(1, 10, Class::Taker),
+            add(2, 10, Class::Maker),
+        ];
         let mut r = Replay::new(Book::default(), &v, ReplayConfig::default());
         let mut t = Trace::default();
         while let Some(b) = r.step_observed(&mut t) {
             b.unwrap();
         }
-        assert_eq!(
-            t.0,
-            [('m', 0), ('e', 0), ('c', 0), ('t', 0), ('e', 1), ('$', 0)]
-        );
+        let batch0 = [('l', 0), ('m', 0), ('e', 0), ('c', 0), ('t', 0), ('e', 1)];
+        let batch1 = [('l', 1), ('m', 1), ('e', 2), ('c', 1), ('t', 1)];
+        let mut want = batch0.to_vec();
+        want.push(('$', 0));
+        want.extend(batch1);
+        want.extend([('$', 1), ('#', 0)]);
+        assert_eq!(t.0, want);
     }
 }

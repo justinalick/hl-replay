@@ -36,7 +36,7 @@ use rustc_hash::FxHashSet;
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale};
-use crate::replay::{Batch, Observer, Replay, ReplayConfig, ReplayError};
+use crate::replay::{Batch, Block, Observer, Replay, ReplayConfig, ReplayError};
 use crate::sim::Queue;
 
 /// Markouts at one horizon.
@@ -90,11 +90,13 @@ impl Arm {
 /// Study output.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
-    /// Horizons in ns; 0 means the end of the fill's batch.
+    /// Horizons in ns; 0 means the end of the fill's block.
     pub horizons_ns: Vec<u64>,
     /// First and last event time.
     pub window_ns: (u64, u64),
-    /// Batches replayed.
+    /// Blocks replayed.
+    pub blocks: u64,
+    /// Batches in those blocks (see [`crate::replay::Batch`]).
     pub batches: u64,
     /// User cancels of orders with size left.
     pub cancels: u64,
@@ -112,11 +114,11 @@ pub struct Report {
     /// Trades behind a twin that the queue model could not explain. Zero
     /// under strict FIFO.
     pub anomalies: u64,
-    /// Mid price after the first and the last batch, quote currency.
+    /// Mid price after the first and the last block, quote currency.
     pub mid_first_last: (f64, f64),
 }
 
-/// Default horizons: end of batch, 1 s, 10 s, 60 s.
+/// Default horizons: end of block, 1 s, 10 s, 60 s.
 pub const DEFAULT_HORIZONS_NS: [u64; 4] = [0, 1_000_000_000, 10_000_000_000, 60_000_000_000];
 
 #[derive(Clone, Copy, Debug)]
@@ -125,7 +127,7 @@ struct Fill {
     px: Px,
     lots: u64,
     ts_ns: u64,
-    batch: u64,
+    block: u64,
     /// Bit 0: after-all arm, bit 1: random arm, bit 2: baseline, bit 3:
     /// joint after-all arm.
     arms: u8,
@@ -146,6 +148,7 @@ struct State {
     twins: Vec<Twin>,
     fills: Vec<Fill>,
     mids: Vec<(u64, Option<f64>)>,
+    batches: u64,
     cancels: u64,
     cancels_with_takers: u64,
     anomalies: u64,
@@ -160,12 +163,10 @@ fn mix(mut x: u64) -> u64 {
 
 #[allow(clippy::cast_precision_loss)]
 fn mid(book: &Book) -> Option<f64> {
-    let best = |side| {
-        book.levels_best_first(side)
-            .find(|(_, l)| l.total > 0)
-            .map(|(px, _)| px.0 as f64)
-    };
-    Some(f64::midpoint(best(Side::Bid)?, best(Side::Ask)?))
+    Some(f64::midpoint(
+        book.best_bid()?.0 as f64,
+        book.best_ask()?.0 as f64,
+    ))
 }
 
 impl State {
@@ -173,7 +174,7 @@ impl State {
     /// trade is shared among them in price-time priority (better price
     /// first, then lower oid, which is queue order for orders added in the
     /// data) instead of each twin claiming all of it.
-    fn allocate_jointly(&mut self, e: &Event, batch: u64, claims: &mut [(usize, u64)]) {
+    fn allocate_jointly(&mut self, e: &Event, block: u64, claims: &mut [(usize, u64)]) {
         let mut pool = match e.kind {
             EventKind::Fill { before, after } => before.0 - after.0,
             // Owed size released by a match-time cancel: not shared.
@@ -200,7 +201,7 @@ impl State {
                 px: t.q.px(),
                 lots: got,
                 ts_ns: e.ts_ns,
-                batch,
+                block,
                 arms: 8,
                 key: t.key,
             });
@@ -210,7 +211,7 @@ impl State {
 
 impl Observer for State {
     fn on_phase(&mut self, _book: &Book, b: &Batch, phase: Class) {
-        if phase == Class::Maker {
+        if phase == Class::ORDER[0] {
             self.batch = Some(*b);
             self.pos = b.start;
         }
@@ -228,7 +229,7 @@ impl Observer for State {
                     px: t.q.px(),
                     lots,
                     ts_ns: e.ts_ns,
-                    batch: b.index,
+                    block: b.block,
                     arms: 1 | random,
                     key: t.key,
                 });
@@ -236,7 +237,7 @@ impl Observer for State {
             }
         }
         if !claims.is_empty() {
-            self.allocate_jointly(e, b.index, &mut claims);
+            self.allocate_jointly(e, b.block, &mut claims);
         }
         match e.kind {
             EventKind::Fill { before, after } => self.fills.push(Fill {
@@ -244,12 +245,12 @@ impl Observer for State {
                 px: e.px,
                 lots: before.0 - after.0,
                 ts_ns: e.ts_ns,
-                batch: b.index,
+                block: b.block,
                 arms: 4,
                 key: e.oid,
             }),
             EventKind::Remove {
-                reason: RemoveReason::Cancel(_),
+                reason: RemoveReason::Cancel,
             } if e.class == Class::Cancel => {
                 if let Some(sz) = book.size_of(e.oid).filter(|s| s.0 > 0) {
                     self.cancels += 1;
@@ -272,9 +273,13 @@ impl Observer for State {
         self.pos += 1;
     }
 
-    fn on_batch_end(&mut self, book: &Book, b: &Batch) {
+    fn on_batch_end(&mut self, _book: &Book, _b: &Batch) {
         self.anomalies += self.twins.iter().map(|t| t.q.anomalies()).sum::<u64>();
         self.twins.clear();
+        self.batches += 1;
+    }
+
+    fn on_block_end(&mut self, book: &Book, b: &Block) {
         self.mids.push((b.ts_ns, mid(book)));
     }
 }
@@ -302,7 +307,8 @@ pub fn cancels_before_takers(
             events.first().map_or(0, |e| e.ts_ns),
             events.last().map_or(0, |e| e.ts_ns),
         ),
-        batches: replay.batches_done(),
+        blocks: replay.blocks_done(),
+        batches: st.batches,
         cancels: st.cancels,
         cancels_with_takers: st.cancels_with_takers,
         anomalies: st.anomalies,
@@ -338,7 +344,7 @@ pub fn cancels_before_takers(
             let side_ix = usize::from(f.side == Side::Ask);
             for (k, &h) in horizons_ns.iter().enumerate() {
                 let at = if h == 0 {
-                    usize::try_from(f.batch).ok().and_then(|i| st.mids.get(i))
+                    usize::try_from(f.block).ok().and_then(|i| st.mids.get(i))
                 } else {
                     let i = st.mids.partition_point(|&(t, _)| t < f.ts_ns + h);
                     st.mids.get(i)
@@ -422,7 +428,7 @@ mod tests {
                 Side::Bid,
                 1000,
                 EventKind::Remove {
-                    reason: RemoveReason::Cancel(2),
+                    reason: RemoveReason::Cancel,
                 },
                 Class::Cancel,
             ),
