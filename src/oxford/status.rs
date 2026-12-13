@@ -11,6 +11,8 @@ pub mod status_id {
     pub const OPEN: u8 = 1;
     /// Canceled by the trader.
     pub const CANCELED: u8 = 2;
+    /// IOC order: the unfilled part was canceled.
+    pub const IOC_CANCEL_REJECTED: u8 = 4;
     /// Filled (fully or partially).
     pub const FILLED: u8 = 5;
     /// Trigger order activated.

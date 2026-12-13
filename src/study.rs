@@ -42,9 +42,10 @@
 //! reaction to the changed fills. The takers are the trades that printed,
 //! plus taker orders that came to rest through a twin's price. An IOC
 //! order that found nothing to trade with, perhaps because the quote had
-//! just been canceled, left no trade. The fills it would have had against
-//! a twin are missing, so the study understates what the rule keeps from
-//! trading.
+//! just been canceled, left no trade. [`cancels_before_takers`] leaves
+//! those out and so understates what the rule keeps from trading;
+//! [`cancels_before_takers_with_iocs`] adds them (see [`UnfilledIoc`]) in
+//! one more arm, [`Report::joint_ioc`].
 //!
 //! Uncertainty. [`Report::minutes`] splits the joint arm and the baseline
 //! by minute, and [`Report::jackknife`] puts intervals on them.
@@ -53,7 +54,9 @@ use rustc_hash::FxHashSet;
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
-use crate::num::{Px, Scale};
+use crate::num::{NumError, Px, Scale, Sz};
+use crate::oxford::StatusRecord;
+use crate::oxford::status::{status_id, tif_id};
 use crate::replay::{Batch, Block, Observer, Replay, ReplayConfig, ReplayError};
 use crate::sim::Queue;
 
@@ -153,6 +156,8 @@ pub struct Span {
     pub joint: SpanArm,
     /// Fills that happened ([`Report::baseline`]).
     pub baseline: SpanArm,
+    /// Joint arm plus unfilled IOC takers ([`Report::joint_ioc`]).
+    pub joint_ioc: SpanArm,
 }
 
 impl Span {
@@ -160,12 +165,14 @@ impl Span {
         Self {
             joint: SpanArm::new(horizons),
             baseline: SpanArm::new(horizons),
+            joint_ioc: SpanArm::new(horizons),
         }
     }
 
     fn add(&mut self, other: &Self) {
         self.joint.add(&other.joint);
         self.baseline.add(&other.baseline);
+        self.joint_ioc.add(&other.joint_ioc);
     }
 
     /// Size of the joint arm as a share of the size that traded. `None`
@@ -179,6 +186,16 @@ impl Span {
     /// both sides at the horizon.
     pub fn gap_bps(&self, h: usize) -> Option<f64> {
         Some(self.joint.side_balanced_bps(h)? - self.baseline.side_balanced_bps(h)?)
+    }
+
+    /// [`Self::share`] for the joint arm plus unfilled IOC takers.
+    pub fn share_ioc(&self) -> Option<f64> {
+        (self.baseline.size > 0.0).then(|| self.joint_ioc.size / self.baseline.size)
+    }
+
+    /// [`Self::gap_bps`] for the joint arm plus unfilled IOC takers.
+    pub fn gap_ioc_bps(&self, h: usize) -> Option<f64> {
+        Some(self.joint_ioc.side_balanced_bps(h)? - self.baseline.side_balanced_bps(h)?)
     }
 }
 
@@ -245,12 +262,21 @@ pub struct Report {
     /// Counterfactual for all makers at once: every cancel after every
     /// taker in its batch, trades shared among the twins by priority.
     pub after_all_joint: Arm,
+    /// [`Self::after_all_joint`] plus the fills that unfilled IOC takers
+    /// would have had against the twins ([`UnfilledIoc`]). Equal to it when
+    /// no IOCs are given.
+    pub joint_ioc: Arm,
+    /// Unfilled IOC takers given to the study.
+    pub unfilled_iocs: u64,
+    /// Of those, the ones in a batch that had twins: the only ones that
+    /// can add a fill.
+    pub unfilled_iocs_with_twins: u64,
     /// Trades behind a twin that the queue model could not explain. Zero
     /// under strict FIFO.
     pub anomalies: u64,
     /// Mid price after the first and the last block, quote currency.
     pub mid_first_last: (f64, f64),
-    /// The joint arm and the baseline by minute, counted from the first
+    /// The joint arms and the baseline by minute, counted from the first
     /// event. The last minute is cut short by the end of the data.
     pub minutes: Vec<Span>,
 }
@@ -388,6 +414,7 @@ const AFTER_ALL: u8 = 1;
 const RANDOM: u8 = 2;
 const BASELINE: u8 = 4;
 const JOINT: u8 = 8;
+const JOINT_IOC: u8 = 16;
 
 #[derive(Clone, Copy, Debug)]
 struct Fill {
@@ -397,7 +424,7 @@ struct Fill {
     ts_ns: u64,
     block: u64,
     /// The arms this fill belongs to: [`AFTER_ALL`], [`RANDOM`],
-    /// [`BASELINE`], [`JOINT`].
+    /// [`BASELINE`], [`JOINT`], [`JOINT_IOC`].
     arms: u8,
     /// Order key, to count orders per arm.
     key: u64,
@@ -407,6 +434,10 @@ struct Twin {
     q: Queue,
     cutoff: usize,
     key: u64,
+    /// Size of the order when it was canceled, in lots.
+    lots: u64,
+    /// Lots the joint arm has given it so far in the batch.
+    joint: u64,
 }
 
 #[derive(Default)]
@@ -420,6 +451,10 @@ struct State {
     cancels: u64,
     cancels_with_takers: u64,
     anomalies: u64,
+    iocs: Vec<UnfilledIoc>,
+    /// First IOC not yet reached.
+    next_ioc: usize,
+    iocs_with_twins: u64,
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -438,6 +473,70 @@ fn mid(book: &Book) -> Option<f64> {
 }
 
 impl State {
+    /// Whether an unfilled IOC was sent in the block at `ts_ns`.
+    fn ioc_at(&self, ts_ns: u64) -> bool {
+        let rest = &self.iocs[self.next_ioc..];
+        let i = rest.partition_point(|x| x.ts_ns < ts_ns);
+        rest.get(i).is_some_and(|x| x.ts_ns == ts_ns)
+    }
+
+    /// Run the unfilled IOCs of this batch's block against its twins,
+    /// after every taker that printed: each IOC fills the twins it
+    /// crosses, best price first and then queue order, up to what the
+    /// joint arm has left them. The IOCs of a block go with its first
+    /// batch that ends, and only once.
+    fn fill_iocs(&mut self, b: &Batch) {
+        while self
+            .iocs
+            .get(self.next_ioc)
+            .is_some_and(|x| x.ts_ns < b.ts_ns)
+        {
+            self.next_ioc += 1;
+        }
+        while let Some(&ioc) = self.iocs.get(self.next_ioc).filter(|x| x.ts_ns == b.ts_ns) {
+            self.next_ioc += 1;
+            let crossed = |t: &Twin| match ioc.side {
+                Side::Bid => t.q.side() == Side::Ask && t.q.px() <= ioc.px,
+                Side::Ask => t.q.side() == Side::Bid && t.q.px() >= ioc.px,
+            };
+            let mut order: Vec<usize> = (0..self.twins.len())
+                .filter(|&i| crossed(&self.twins[i]))
+                .collect();
+            if order.is_empty() {
+                continue;
+            }
+            self.iocs_with_twins += 1;
+            let twins = &self.twins;
+            order.sort_by_key(|&i| {
+                let px = twins[i].q.px().0;
+                let better = if ioc.side == Side::Bid { px } else { -px };
+                (better, twins[i].key)
+            });
+            let mut pool = ioc.sz.0;
+            for i in order {
+                let t = &mut self.twins[i];
+                let got = (t.lots - t.joint).min(pool);
+                if got == 0 {
+                    continue;
+                }
+                pool -= got;
+                t.joint += got;
+                self.fills.push(Fill {
+                    side: t.q.side(),
+                    px: t.q.px(),
+                    lots: got,
+                    ts_ns: ioc.ts_ns,
+                    block: b.block,
+                    arms: JOINT_IOC,
+                    key: t.key,
+                });
+                if pool == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Joint counterfactual: every twin in the batch stays at once, so a
     /// trade is shared among them in price-time priority (better price
     /// first, then lower oid, which is queue order for orders added in the
@@ -466,14 +565,15 @@ impl State {
                 break;
             }
             pool -= got;
-            let t = &self.twins[i];
+            let t = &mut self.twins[i];
+            t.joint += got;
             self.fills.push(Fill {
                 side: t.q.side(),
                 px: t.q.px(),
                 lots: got,
                 ts_ns: e.ts_ns,
                 block,
-                arms: JOINT,
+                arms: JOINT | JOINT_IOC,
                 key: t.key,
             });
         }
@@ -528,6 +628,8 @@ impl Observer for State {
                     let takers = b.end - b.cancel_end;
                     if takers > 0 {
                         self.cancels_with_takers += 1;
+                    }
+                    if takers > 0 || self.ioc_at(b.ts_ns) {
                         let (_, q) = Queue::in_place_of(book, e.oid, sz).expect("order rests");
                         let draw =
                             usize::try_from(mix(e.oid) % (takers as u64 + 1)).expect("fits usize");
@@ -535,6 +637,8 @@ impl Observer for State {
                             q,
                             cutoff: b.cancel_end + draw,
                             key: e.oid,
+                            lots: sz.0,
+                            joint: 0,
                         });
                     }
                 }
@@ -544,7 +648,8 @@ impl Observer for State {
         self.pos += 1;
     }
 
-    fn on_batch_end(&mut self, _book: &Book, _b: &Batch) {
+    fn on_batch_end(&mut self, _book: &Book, b: &Batch) {
+        self.fill_iocs(b);
         for t in &mut self.twins {
             t.q.end_block();
             self.anomalies += t.q.anomalies();
@@ -556,6 +661,54 @@ impl Observer for State {
     fn on_block_end(&mut self, book: &Book, b: &Block) {
         self.mids.push((b.ts_ns, mid(book)));
     }
+}
+
+/// An IOC order that traded nothing: the taker flow that left no trade.
+///
+/// Under takers before cancels it runs after the cancels it ran behind,
+/// at its own block, and fills against twins whose price it crosses, best
+/// price first, up to its size. Nothing ahead of a twin can take that size
+/// first: a resting order the IOC crossed would have traded with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnfilledIoc {
+    /// Block time.
+    pub ts_ns: u64,
+    /// Side of the taker: [`Side::Bid`] buys and fills twins on the ask.
+    pub side: Side,
+    /// Limit price.
+    pub px: Px,
+    /// Size, all of it unfilled.
+    pub sz: Sz,
+}
+
+/// The IOC orders in `statuses` that ended unfilled: status
+/// `iocCancelRejected` with time in force IOC and the size it was sent
+/// with. Sorted by time, as the statuses are.
+///
+/// # Errors
+///
+/// Returns [`NumError`] for a price or size the scale cannot hold.
+pub fn unfilled_iocs(
+    statuses: &[StatusRecord],
+    scale: Scale,
+) -> Result<Vec<UnfilledIoc>, NumError> {
+    statuses
+        .iter()
+        .filter(|r| {
+            r.status_id == status_id::IOC_CANCEL_REJECTED
+                && r.tif_id == tif_id::IOC
+                && r.sz == r.orig_sz
+        })
+        .map(|r| {
+            Ok(UnfilledIoc {
+                ts_ns: r.ts,
+                side: if r.is_ask { Side::Ask } else { Side::Bid },
+                px: scale.oxford_px(r.limit_px)?,
+                sz: scale.oxford_sz(r.sz)?,
+            })
+        })
+        .filter(|x| x.as_ref().map_or(true, |x| x.sz.0 > 0))
+        .collect()
 }
 
 /// Run the study over a reconciled replay.
@@ -570,8 +723,28 @@ pub fn cancels_before_takers(
     scale: Scale,
     horizons_ns: &[u64],
 ) -> Result<Report, ReplayError> {
+    cancels_before_takers_with_iocs(book, events, scale, horizons_ns, &[])
+}
+
+/// [`cancels_before_takers`], plus the arm [`Report::joint_ioc`]: the
+/// joint arm with `iocs` added to the taker flow. `iocs` must be sorted by
+/// time ([`unfilled_iocs`] gives them so).
+///
+/// # Errors
+///
+/// As [`cancels_before_takers`].
+pub fn cancels_before_takers_with_iocs(
+    book: Book,
+    events: &[Event],
+    scale: Scale,
+    horizons_ns: &[u64],
+    iocs: &[UnfilledIoc],
+) -> Result<Report, ReplayError> {
     let mut replay = Replay::new(book, events, ReplayConfig::default());
-    let mut st = State::default();
+    let mut st = State {
+        iocs: iocs.to_vec(),
+        ..State::default()
+    };
     while let Some(b) = replay.step_observed(&mut st) {
         b?;
     }
@@ -585,6 +758,8 @@ pub fn cancels_before_takers(
         batches: st.batches,
         cancels: st.cancels,
         cancels_with_takers: st.cancels_with_takers,
+        unfilled_iocs: iocs.len() as u64,
+        unfilled_iocs_with_twins: st.iocs_with_twins,
         anomalies: st.anomalies,
         ..Report::default()
     };
@@ -595,8 +770,8 @@ pub fn cancels_before_takers(
         mids.clone().next_back().unwrap_or(0.0) / px_div,
     );
     let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
-    let mut arms: [Arm; 4] = Default::default();
-    let mut seen: [FxHashSet<u64>; 4] = Default::default();
+    let mut arms: [Arm; 5] = Default::default();
+    let mut seen: [FxHashSet<u64>; 5] = Default::default();
     for a in &mut arms {
         a.markouts = vec![Markout::default(); horizons_ns.len()];
         a.by_side = [a.markouts.clone(), a.markouts.clone()];
@@ -614,21 +789,7 @@ pub fn cancels_before_takers(
         let (size, px) = (f.lots as f64 / sz_div, f.px.0 as f64);
         let notional = size * px / px_div;
         let side_ix = usize::from(f.side == Side::Ask);
-        for (mark, &h) in marks.iter_mut().zip(horizons_ns) {
-            let at = if h == 0 {
-                usize::try_from(f.block).ok().and_then(|i| st.mids.get(i))
-            } else {
-                let i = st.mids.partition_point(|&(t, _)| t < f.ts_ns + h);
-                st.mids.get(i)
-            };
-            *mark = at.and_then(|&(_, mid)| mid).map(|mid| {
-                let edge = match f.side {
-                    Side::Bid => mid - px,
-                    Side::Ask => px - mid,
-                };
-                size * edge / px_div
-            });
-        }
+        mark(f, &st.mids, horizons_ns, (size, px, px_div), &mut marks);
         let add = |m: &mut Markout, pnl: f64| {
             m.fills += 1;
             m.notional += notional;
@@ -653,7 +814,11 @@ pub fn cancels_before_takers(
         }
         let minute = minute_of(f.ts_ns).and_then(|m| r.minutes.get_mut(m));
         let Some(minute) = minute else { continue };
-        for (bit, arm) in [(JOINT, &mut minute.joint), (BASELINE, &mut minute.baseline)] {
+        for (bit, arm) in [
+            (JOINT, &mut minute.joint),
+            (BASELINE, &mut minute.baseline),
+            (JOINT_IOC, &mut minute.joint_ioc),
+        ] {
             if f.arms & bit == 0 {
                 continue;
             }
@@ -665,12 +830,41 @@ pub fn cancels_before_takers(
             }
         }
     }
-    let [after_all, random, baseline, joint] = arms;
+    let [after_all, random, baseline, joint, joint_ioc] = arms;
     r.after_all = after_all;
     r.random = random;
     r.baseline = baseline;
     r.after_all_joint = joint;
+    r.joint_ioc = joint_ioc;
     Ok(r)
+}
+
+/// Profit of fill `f` against the mid at each horizon, where there is one:
+/// the mid after its own block for horizon 0, else after the first block
+/// at or past the fill's time plus the horizon. `size` is in coin units,
+/// `px` in price units, and `px_div` turns price units into quote currency.
+fn mark(
+    f: &Fill,
+    mids: &[(u64, Option<f64>)],
+    horizons_ns: &[u64],
+    (size, px, px_div): (f64, f64, f64),
+    out: &mut [Option<f64>],
+) {
+    for (mark, &h) in out.iter_mut().zip(horizons_ns) {
+        let at = if h == 0 {
+            usize::try_from(f.block).ok().and_then(|i| mids.get(i))
+        } else {
+            let i = mids.partition_point(|&(t, _)| t < f.ts_ns + h);
+            mids.get(i)
+        };
+        *mark = at.and_then(|&(_, mid)| mid).map(|mid| {
+            let edge = match f.side {
+                Side::Bid => mid - px,
+                Side::Ask => px - mid,
+            };
+            size * edge / px_div
+        });
+    }
 }
 
 #[cfg(test)]
@@ -752,6 +946,142 @@ mod tests {
 
     fn close(got: f64, want: f64) -> bool {
         (got - want).abs() < 1e-9
+    }
+
+    fn ioc(ts_ns: u64, side: Side, px: i64, sz: u64) -> UnfilledIoc {
+        UnfilledIoc {
+            ts_ns,
+            side,
+            px: Px(px),
+            sz: Sz(sz),
+        }
+    }
+
+    /// Two bids canceled at t=10 with no taker in their block: 1.0 at
+    /// 100.0 (oid 1) and 1.0 at 99.0 (oid 2). An ask rests at 101.0.
+    fn two_bids_canceled() -> Vec<Event> {
+        vec![
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Bid, 990, 100_000),
+            add(2, 0, 3, Side::Ask, 1010, 100_000),
+            cancel(3, 10, 1, Side::Bid, 1000),
+            cancel(4, 10, 2, Side::Bid, 990),
+        ]
+    }
+
+    fn run_iocs(events: &[Event], iocs: &[UnfilledIoc]) -> Report {
+        let scale = Scale::perp(5);
+        cancels_before_takers_with_iocs(Book::default(), events, scale, &[0], iocs).unwrap()
+    }
+
+    #[test]
+    fn an_unfilled_ioc_fills_the_twins_it_crosses_best_price_first() {
+        // A sell IOC of 1.5 down to 99.0 takes all of the bid at 100.0,
+        // then 0.5 of the bid at 99.0.
+        let r = run_iocs(&two_bids_canceled(), &[ioc(10, Side::Ask, 990, 150_000)]);
+        assert_eq!((r.cancels, r.cancels_with_takers), (2, 0));
+        assert_eq!((r.unfilled_iocs, r.unfilled_iocs_with_twins), (1, 1));
+        assert_eq!(r.after_all_joint.fills, 0, "no taker printed");
+        assert_eq!((r.joint_ioc.orders, r.joint_ioc.fills), (2, 2));
+        assert!(close(r.joint_ioc.size, 1.5));
+        assert!(close(r.joint_ioc.notional, 100.0 + 0.5 * 99.0));
+        assert!(close(r.minutes[0].joint_ioc.size, 1.5));
+        assert!(close(r.minutes[0].share_ioc().unwrap_or(-1.0), -1.0) || r.baseline.size == 0.0);
+    }
+
+    #[test]
+    fn an_unfilled_ioc_takes_only_what_it_crosses_and_only_its_size() {
+        // Limit 99.5 crosses the bid at 100.0 only; 0.25 of it.
+        let r = run_iocs(&two_bids_canceled(), &[ioc(10, Side::Ask, 995, 25_000)]);
+        assert_eq!(r.joint_ioc.fills, 1);
+        assert!(close(r.joint_ioc.size, 0.25));
+        // Limit 100.5 crosses nothing; a buy IOC never meets bid twins.
+        for i in [
+            ioc(10, Side::Ask, 1005, 100_000),
+            ioc(10, Side::Bid, 1010, 100_000),
+        ] {
+            let r = run_iocs(&two_bids_canceled(), &[i]);
+            assert_eq!(
+                (r.joint_ioc.fills, r.unfilled_iocs_with_twins),
+                (0, 0),
+                "{i:?}"
+            );
+        }
+        // An IOC in another block meets no twin.
+        let r = run_iocs(&two_bids_canceled(), &[ioc(5, Side::Ask, 990, 100_000)]);
+        assert_eq!((r.joint_ioc.fills, r.unfilled_iocs_with_twins), (0, 0));
+    }
+
+    #[test]
+    fn unfilled_iocs_share_a_twin_with_the_takers_that_printed() {
+        // The bid at 100.0 is canceled, then a sell of 0.7 prints against
+        // the bid at 99.0 (oid 2), which stays. The joint arm gives the
+        // twin 0.7; two IOCs of 0.2 each then get 0.2 and 0.1.
+        let fill = EventKind::Fill {
+            before: Sz(100_000),
+            after: Sz(30_000),
+        };
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Bid, 990, 100_000),
+            add(2, 0, 3, Side::Ask, 1010, 100_000),
+            cancel(3, 10, 1, Side::Bid, 1000),
+            ev(4, 10, 2, Side::Bid, 990, fill, Class::Taker),
+        ];
+        let iocs = [
+            ioc(10, Side::Ask, 1000, 20_000),
+            ioc(10, Side::Ask, 1000, 20_000),
+        ];
+        let r = run_iocs(&events, &iocs);
+        assert!(close(r.after_all_joint.size, 0.7));
+        assert_eq!(r.joint_ioc.fills, 3);
+        assert!(close(r.joint_ioc.size, 1.0));
+        assert_eq!(r.unfilled_iocs_with_twins, 2);
+    }
+
+    #[test]
+    fn without_iocs_the_ioc_arm_is_the_joint_arm() {
+        let fixture = |events: &[Event]| run_iocs(events, &[]);
+        let sweep = EventKind::Fill {
+            before: Sz(100_000),
+            after: Sz(0),
+        };
+        let mut events = two_bids_canceled();
+        events.push(ev(5, 10, 3, Side::Ask, 1010, sweep, Class::Taker));
+        for e in [two_bids_canceled(), events] {
+            let r = fixture(&e);
+            assert_eq!(r.joint_ioc, r.after_all_joint);
+            for m in &r.minutes {
+                assert_eq!(m.joint_ioc, m.joint);
+            }
+            let plain = cancels_before_takers(Book::default(), &e, Scale::perp(5), &[0]).unwrap();
+            assert_eq!(plain, r);
+        }
+    }
+
+    #[test]
+    fn unfilled_iocs_come_from_ioc_cancels_with_nothing_filled() {
+        use crate::oxford::testkit::{Case, SCALE, enc_px, enc_sz};
+        let mut c = Case::default();
+        let mut push = |oid: u64, status: u8, tif: u8, sz: u64, orig: u64| {
+            let r = c.status(7, 1, status, oid);
+            r.tif_id = tif;
+            r.is_ask = oid % 2 == 1;
+            r.limit_px = enc_px(1000 + i64::try_from(oid).unwrap());
+            r.sz = enc_sz(sz);
+            r.orig_sz = enc_sz(orig);
+        };
+        push(1, status_id::IOC_CANCEL_REJECTED, tif_id::IOC, 5, 5); // kept, sell
+        push(2, status_id::IOC_CANCEL_REJECTED, tif_id::IOC, 4, 4); // kept, buy
+        push(3, status_id::IOC_CANCEL_REJECTED, tif_id::IOC, 2, 5); // part filled
+        push(4, status_id::IOC_CANCEL_REJECTED, tif_id::GTC, 5, 5); // not IOC
+        push(5, status_id::CANCELED, tif_id::IOC, 5, 5); // other status
+        push(6, status_id::IOC_CANCEL_REJECTED, tif_id::IOC, 0, 0); // nothing
+        let got = unfilled_iocs(&c.statuses, SCALE).unwrap();
+        assert_eq!(
+            got,
+            vec![ioc(7, Side::Ask, 1001, 5), ioc(7, Side::Bid, 1002, 4)]
+        );
     }
 
     /// A buy that is not post-only arrives after two asks at 100.0 were
@@ -1239,6 +1569,7 @@ mod tests {
                     size: 0.4,
                     by_side: [vec![m(1, 40.0, 0.16), m(1, 40.0, 0.4)], none()],
                 },
+                ..Span::default()
             },
             // 95 s, 65 s after the first event. The ask at 101.0 sells 1
             // coin: 0 against the mid of 101.0, then 101.0 - 100.75 at the
@@ -1254,6 +1585,7 @@ mod tests {
                     size: 1.0,
                     by_side: [none(), vec![m(1, 101.0, 0.0), m(1, 101.0, 0.25)]],
                 },
+                ..Span::default()
             },
             // 150 s, the first instant of the third minute. The bid sells
             // 0.2 more: 0.2 * (100.75 - 100.0). The data ends before 10 s
@@ -1264,6 +1596,7 @@ mod tests {
                     size: 0.2,
                     by_side: [vec![m(1, 20.0, 0.15), m(0, 0.0, 0.0)], none()],
                 },
+                ..Span::default()
             },
         ];
         assert_eq!(r.minutes.len(), 3);
@@ -1281,6 +1614,7 @@ mod tests {
         for (i, (got, want)) in r.minutes.iter().zip(&want).enumerate() {
             assert!(same(&got.joint, &want.joint), "minute {i}: {got:?}");
             assert!(same(&got.baseline, &want.baseline), "minute {i}: {got:?}");
+            assert!(same(&got.joint_ioc, &want.joint), "minute {i}: {got:?}");
         }
         // The joint arm sold 0.5 of the 1.6 coins that traded. It has no
         // bid fill, so it has no side-balanced markout.
@@ -1338,6 +1672,7 @@ mod tests {
         Span {
             joint: span_arm(sizes.0, &jb, &ja),
             baseline: span_arm(sizes.1, &bb, &ba),
+            joint_ioc: SpanArm::new(1),
         }
     }
 
@@ -1371,6 +1706,7 @@ mod tests {
                     size: sizes.1,
                     by_side: [side(pnl[2]), side(pnl[3])],
                 },
+                joint_ioc: SpanArm::new(1),
             }
         };
         let want = [
@@ -1480,6 +1816,7 @@ mod tests {
             Span {
                 joint: span_arm(sizes.0, &jb, &ja),
                 baseline: span_arm(sizes.1, &bb, &ba),
+                ..Span::default()
             }
         };
         let r = report_of(
