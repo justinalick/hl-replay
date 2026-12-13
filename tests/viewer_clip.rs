@@ -174,3 +174,30 @@ fn committed_clip_is_reproducible() {
         "viewer/clip.json is stale; regenerate it"
     );
 }
+
+/// `len` and `is_empty` count the events of the recorded blocks.
+#[test]
+fn len_counts_the_events_in_the_window() {
+    let joined = joined();
+    let t0 = joined.events[0].ts_ns;
+    let (from, to) = (t0 + WINDOW.0 * 1_000_000_000, t0 + WINDOW.1 * 1_000_000_000);
+    let in_window = joined
+        .events
+        .iter()
+        .filter(|e| (from..to).contains(&e.ts_ns))
+        .count();
+    assert!(in_window > 1, "the window holds {in_window} events");
+    let clip = record(&joined);
+    assert_eq!(clip.len(), in_window);
+    assert!(!clip.is_empty());
+
+    // A window that ends where it starts records nothing.
+    let mut r = Replay::new(
+        joined.seeded_book().unwrap(),
+        &joined.events,
+        ReplayConfig::default(),
+    );
+    let none = Clip::record(&mut r, common::load().scale, "BTC", "test", from, from).unwrap();
+    assert_eq!(none.len(), 0);
+    assert!(none.is_empty());
+}
