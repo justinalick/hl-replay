@@ -1,56 +1,121 @@
 name: Release
 
-# Runs when a v* tag is pushed. Builds the Python wheels and sdist and
-# publishes them to PyPI with trusted publishing (no token stored in the
-# repository). The Rust crate is published separately with `cargo publish`.
+# Builds the Python wheels and the sdist, installs each of them and runs the
+# Python tests on it. On a version tag it then publishes them to PyPI with
+# trusted publishing (no token stored in the repository). The Rust crate is
+# published separately with `cargo publish` (RELEASING.md).
+#
+# A pull request that touches the bindings, the manifests or this file runs
+# everything except the upload, so the release path is tested before a tag
+# exists.
 
 on:
   push:
-    tags: ["v*"]
+    # A version tag and nothing else: v0.1.2, not v0.1.2-rc1 or vtest.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    # Everything that ends up in a wheel or decides how one is built.
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/check_version.sh"
+      - "python/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE-*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    name: versions agree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Every manifest states the same version
+        if: github.event_name != 'push'
+        run: scripts/check_version.sh
+      - name: The tag is that version
+        if: github.event_name == 'push'
+        run: scripts/check_version.sh "$GITHUB_REF_NAME"
+      - name: The tagged commit is on main
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor HEAD origin/main
+      - name: The license files in python/ are the repository's
+        run: |
+          cmp LICENSE-MIT python/licenses/LICENSE-MIT
+          cmp LICENSE-APACHE python/licenses/LICENSE-APACHE
+
   wheels:
-    name: wheel (${{ matrix.target }})
+    name: wheel (${{ matrix.os }}, ${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
+          # Each wheel is built on a runner of its own architecture, so the
+          # step after the build can install and run it.
           - { os: ubuntu-latest, target: x86_64 }
-          - { os: ubuntu-latest, target: aarch64 }
+          - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
-          - { os: macos-latest, target: x86_64 }
+          - { os: macos-15-intel, target: x86_64 }
           - { os: windows-latest, target: x64 }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --manifest-path python/Cargo.toml
           manylinux: auto
+      - name: The wheel carries both license files
+        shell: bash
+        run: |
+          python -m zipfile -l dist/*.whl > wheel-files.txt
+          grep -q "licenses/LICENSE-MIT" wheel-files.txt
+          grep -q "licenses/LICENSE-APACHE" wheel-files.txt
+      - name: Install the wheel and run the Python tests on it
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl pytest
+          python -m pytest -q python/tests
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
           path: dist
 
   sdist:
+    name: sdist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out dist --manifest-path python/Cargo.toml
+      - name: Build from the sdist, install it and run the Python tests on it
+        run: |
+          python -m pip install dist/*.tar.gz pytest
+          python -m pytest -q python/tests
       - uses: actions/upload-artifact@v4
         with:
           name: sdist
           path: dist
 
   publish:
-    needs: [wheels, sdist]
+    name: publish to PyPI
+    # Only for a tag, and only after the version check and every test passed.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, wheels, sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
