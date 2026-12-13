@@ -76,7 +76,7 @@ Filled in when the independent pre-v0.1 audit reports. Until then the criteria a
 - [ ] If a fix changes replay output, the golden digest is updated in the same commit with the reason, and the cancel-first and benchmark numbers in the README are rerun before the commit merges
 - [ ] Specific findings listed here once the audit reports: _none yet_
 - [ ] Fixes released as 0.1.2 on crates.io and PyPI, with README numbers matching the corrected code
-- [ ] Writeup corrected to the post-audit numbers and semantics, then published on justinalick.com (justinalickdotcom PR #68 is held until then)
+- [ ] Writeup corrected to the post-audit numbers and semantics, then published on justinalick.com (held until then)
 
 ### M6. Browser replay viewer, precomputed clip (B12)
 
