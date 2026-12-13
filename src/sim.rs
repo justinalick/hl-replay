@@ -16,12 +16,16 @@
 
 use std::num::NonZeroU64;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::book::Book;
+use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
 use crate::replay::{Batch, Observer, Replay, ReplayError};
+
+/// How long a trade seen behind a queue may wait for match-time cancels of
+/// the orders ahead to explain it (see [`Queue::on_event`]).
+pub const OWED_WINDOW_NS: u64 = 2_000_000_000;
 
 /// The historical queue in front of one virtual resting order.
 #[derive(Clone, Debug)]
@@ -92,6 +96,12 @@ impl Queue {
         Sz(self.ahead)
     }
 
+    /// Size traded behind this order that waits for match-time cancels of
+    /// the orders ahead (see [`Self::on_event`]).
+    pub fn owed(&self) -> Sz {
+        Sz(self.owed)
+    }
+
     /// Trades seen behind this order while size was still ahead of it and
     /// not explained by match-time cancels in the same `ts`. Zero under
     /// strict FIFO; a nonzero count means the data broke the model.
@@ -105,11 +115,12 @@ impl Queue {
     /// A trade on an order behind this one while size is still ahead is
     /// held as owed. Hyperliquid's matching skips resting orders that fail
     /// a check at match time (margin, self-trade, reduce-only) and cancels
-    /// them, but the diff stream lists those cancels after the fills. If
-    /// such cancels clear the queue ahead within the same `ts`, the owed
-    /// size fills this order; otherwise it counts as an anomaly.
+    /// them, but the data lists those cancels after the fills, sometimes
+    /// stamped with the next block. If such cancels clear the queue ahead
+    /// within [`OWED_WINDOW_NS`], the owed size fills this order; otherwise
+    /// it counts as an anomaly.
     pub fn on_event(&mut self, book: &Book, e: &Event) -> u64 {
-        if self.owed > 0 && e.ts_ns != self.owed_ts {
+        if self.owed > 0 && e.ts_ns > self.owed_ts.saturating_add(OWED_WINDOW_NS) {
             self.anomalies += 1;
             self.owed = 0;
         }
@@ -145,8 +156,10 @@ impl Queue {
                 return 0;
             }
             if self.ahead > 0 {
+                if self.owed == 0 {
+                    self.owed_ts = e.ts_ns;
+                }
                 self.owed += traded;
-                self.owed_ts = e.ts_ns;
                 return 0;
             }
             return self.take(traded);
@@ -165,6 +178,9 @@ impl Queue {
     fn take(&mut self, traded: u64) -> u64 {
         let f = traded.min(self.remaining);
         self.remaining -= f;
+        if self.remaining == 0 {
+            self.owed = 0; // nothing left to claim
+        }
         f
     }
 }
@@ -566,6 +582,150 @@ impl Observer for State {
             self.run_cancels(b);
         }
     }
+}
+
+/// Result of [`validate_queue_model`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Validation {
+    /// Historical orders that traded and got a twin.
+    pub orders: u64,
+    /// Their trades.
+    pub trades: u64,
+    /// `ts` groups checked.
+    pub ts_groups: u64,
+    /// Orders left out: resized or removed by a match-time cancel, which a
+    /// hypothetical order in their place would not be.
+    pub excluded: u64,
+    /// Twins whose fills differ from history at the end of a `ts` (first
+    /// few, readable).
+    pub mismatches: Vec<String>,
+    /// Number of such differences.
+    pub mismatch_count: u64,
+    /// Queue anomalies over all twins.
+    pub anomalies: u64,
+}
+
+/// Orders resized or removed by a match-time cancel (not plain FIFO
+/// orders), and the other orders that traded.
+fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
+    let special: FxHashSet<u64> = events
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EventKind::Resize { .. })
+                || (e.class == Class::Taker
+                    && matches!(
+                        e.kind,
+                        EventKind::Remove {
+                            reason: RemoveReason::Cancel(_)
+                        }
+                    ))
+        })
+        .map(|e| e.oid)
+        .collect();
+    let traded = events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Fill { .. }) && !special.contains(&e.oid))
+        .map(|e| e.oid)
+        .collect();
+    (special, traded)
+}
+
+/// Ground truth for the queue model. A virtual twin takes the exact queue
+/// position and size of every historical order that traded. Under FIFO the
+/// twin must have filled exactly as much as the historical order by the end
+/// of every `ts`, and never because of another order's trades.
+pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation, BookError> {
+    struct Twin {
+        q: Queue,
+        got: u64,
+        want: u64,
+        removed: bool,
+        filled_out: bool,
+    }
+    let (special, traded) = twin_candidates(events);
+    let twin = |q| Twin {
+        q,
+        got: 0,
+        want: 0,
+        removed: false,
+        filled_out: false,
+    };
+    let mut book = start.clone();
+    let mut twins: FxHashMap<u64, Twin> = FxHashMap::default();
+    for side in [Side::Bid, Side::Ask] {
+        for (px, _) in start.levels_best_first(side) {
+            for (oid, sz) in start.level_orders(side, px) {
+                if traded.contains(&oid) {
+                    let (_, q) = Queue::in_place_of(start, oid, sz).expect("resting");
+                    twins.insert(oid, twin(q));
+                }
+            }
+        }
+    }
+    let mut v = Validation {
+        orders: traded.len() as u64,
+        excluded: special.len() as u64,
+        ..Validation::default()
+    };
+    let check = |twins: &mut FxHashMap<u64, Twin>, v: &mut Validation, seq: u64| {
+        v.ts_groups += 1;
+        for (oid, t) in twins.iter() {
+            if t.q.owed() > Sz(0) {
+                continue; // settles within OWED_WINDOW_NS
+            }
+            if t.got != t.want {
+                v.mismatch_count += 1;
+                if v.mismatches.len() < 5 {
+                    v.mismatches.push(format!(
+                        "ts group ending before event {seq}: twin of {oid} filled {}, history {}",
+                        t.got, t.want
+                    ));
+                }
+            }
+        }
+        twins.retain(|_, t| {
+            let done = t.removed && t.q.owed() == Sz(0);
+            if done {
+                v.anomalies += t.q.anomalies();
+            }
+            !done
+        });
+    };
+    for (i, e) in events.iter().enumerate() {
+        if i > 0 && e.ts_ns != events[i - 1].ts_ns {
+            check(&mut twins, &mut v, e.seq);
+        }
+        for (&oid, t) in &mut twins {
+            // A filled twin may still collect size owed to it later in the
+            // same ts; a canceled one stops at its cancel.
+            if !t.removed || t.filled_out {
+                t.got += t.q.on_event(&book, e);
+            }
+            if e.oid == oid {
+                if let EventKind::Fill { before, after } = e.kind {
+                    t.want += before.0 - after.0;
+                    v.trades += 1;
+                }
+            }
+        }
+        book.apply(e)?;
+        match e.kind {
+            EventKind::Add { sz, .. } if traded.contains(&e.oid) => {
+                let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
+                twins.insert(e.oid, twin(q));
+            }
+            EventKind::Remove { reason } => {
+                if let Some(t) = twins.get_mut(&e.oid) {
+                    t.removed = true;
+                    t.filled_out = reason == RemoveReason::Fill;
+                }
+            }
+            _ => {}
+        }
+    }
+    check(&mut twins, &mut v, u64::MAX);
+    v.anomalies += twins.values().map(|t| t.q.anomalies()).sum::<u64>();
+    Ok(v)
 }
 
 #[cfg(test)]

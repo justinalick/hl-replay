@@ -6,9 +6,8 @@ use std::path::Path;
 use hl_replay::oxford::{self, Joined, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, Queue, SimConfig, Simulator, Status, Tif};
-use hl_replay::{Class, EventKind, RemoveReason, Scale, Side, Sz};
-use rustc_hash::{FxHashMap, FxHashSet};
+use hl_replay::sim::{CancelTiming, SimConfig, Simulator, Status, Tif, validate_queue_model};
+use hl_replay::{Scale, Side, Sz};
 
 const DIR: &str = "tests/fixtures/oxford";
 
@@ -28,114 +27,16 @@ fn joined() -> Joined {
     joined
 }
 
-/// Ground truth for the queue model: put a virtual order in the exact queue
-/// position of every historical order that ever traded, with the same size.
-/// Under FIFO the virtual twin must fill as much as the historical order by
-/// the end of every `ts`, and never because of another order's trades.
+/// Ground truth for the queue model (see `validate_queue_model`).
 #[test]
 fn queue_model_reproduces_every_historical_fill() {
-    struct Twin {
-        q: Queue,
-        got: u64,
-        want: u64,
-        removed: bool,
-        filled_out: bool,
-    }
     let j = joined();
-    // Orders that were resized (reduce-only clips) or skipped by the matching
-    // engine (taker-phase cancels: reduce-only, self-trade, margin) are not
-    // plain FIFO orders; a hypothetical order in their place behaves
-    // differently by design, so they get no twin.
-    let special: FxHashSet<u64> = j
-        .events
-        .iter()
-        .filter(|e| {
-            matches!(e.kind, EventKind::Resize { .. })
-                || (e.class == Class::Taker
-                    && matches!(
-                        e.kind,
-                        EventKind::Remove {
-                            reason: RemoveReason::Cancel(_)
-                        }
-                    ))
-        })
-        .map(|e| e.oid)
-        .collect();
-    let traded: FxHashSet<u64> = j
-        .events
-        .iter()
-        .filter(|e| matches!(e.kind, EventKind::Fill { .. }) && !special.contains(&e.oid))
-        .map(|e| e.oid)
-        .collect();
-    let mut book = j.seeded_book().unwrap();
-    let mut twins: FxHashMap<u64, Twin> = FxHashMap::default();
-    let twin = |q| Twin {
-        q,
-        got: 0,
-        want: 0,
-        removed: false,
-        filled_out: false,
-    };
-    for s in &j.seeds {
-        if traded.contains(&s.oid) {
-            let (_, q) = Queue::in_place_of(&book, s.oid, s.sz).unwrap();
-            twins.insert(s.oid, twin(q));
-        }
-    }
-    let (mut fills, mut groups, mut wrong) = (0u64, 0u64, Vec::new());
-    let mut check = |twins: &mut FxHashMap<u64, Twin>, seq: u64| {
-        groups += 1;
-        for (oid, t) in twins.iter() {
-            if t.got != t.want && wrong.len() < 5 {
-                wrong.push(format!(
-                    "ts group ending before event {seq}: twin of {oid} filled {}, history {}",
-                    t.got, t.want
-                ));
-            }
-            assert_eq!(t.q.anomalies(), 0, "oid {oid}");
-        }
-        twins.retain(|_, t| !t.removed);
-    };
-    for (i, e) in j.events.iter().enumerate() {
-        if i > 0 && e.ts_ns != j.events[i - 1].ts_ns {
-            check(&mut twins, e.seq);
-        }
-        for (&oid, t) in &mut twins {
-            // A filled twin may still collect size owed to it later in the
-            // same ts; a canceled one stops at its cancel.
-            if !t.removed || t.filled_out {
-                t.got += t.q.on_event(&book, e);
-            }
-            if e.oid == oid {
-                if let EventKind::Fill { before, after } = e.kind {
-                    t.want += before.0 - after.0;
-                    fills += 1;
-                }
-            }
-        }
-        book.apply(e).unwrap();
-        match e.kind {
-            EventKind::Add { sz, .. } if traded.contains(&e.oid) => {
-                let (_, q) = Queue::in_place_of(&book, e.oid, sz).unwrap();
-                twins.insert(e.oid, twin(q));
-            }
-            EventKind::Remove { reason } => {
-                if let Some(t) = twins.get_mut(&e.oid) {
-                    t.removed = true;
-                    t.filled_out = reason == RemoveReason::Fill;
-                }
-            }
-            _ => {}
-        }
-    }
-    check(&mut twins, u64::MAX);
-    println!(
-        "{} traded orders, {fills} trades reproduced over {groups} ts groups; {} special orders excluded",
-        traded.len(),
-        special.len()
-    );
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(fills > 3000);
+    let v = validate_queue_model(&j.seeded_book().unwrap(), &j.events).unwrap();
+    println!("{v:?}");
+    assert!(v.mismatches.is_empty(), "{}", v.mismatches.join("\n"));
+    assert_eq!((v.mismatch_count, v.anomalies), (0, 0));
+    assert_eq!((v.orders, v.trades, v.excluded), (2241, 3246, 36));
+    assert_eq!(v.ts_groups, 1766);
 }
 
 /// Quote both sides at the touch every 50 batches, cancel after 20 batches.
