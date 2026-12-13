@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Cut a small, reproducible BTC fixture from the Oxford Hyperliquid L4 dataset.
+
+Source: Albers, Cucuringu, Howison, Shestopaloff, "An Open Book: Level 4 Order
+Book Data from the Hyperliquid Exchange", Zenodo record 18184441,
+doi:10.5281/zenodo.18184441, CC BY 4.0.
+
+The archives are tens of GB, so nothing is downloaded whole:
+
+* Raw book diffs (`book_diffs_202512.tar`, an uncompressed tar of gzip
+  members) are located by walking tar headers with HTTP range requests, then
+  only the target member's byte range is streamed and gunzipped in memory.
+* Order statuses (`btc_orders_202512.tar.xz`) are streamed through an xz
+  decompressor and a tar header parser until the target member is reached, and
+  the stream is closed as soon as the time window is covered.
+
+Only the output files are written to disk (a few MB). Requires Python 3.9+
+and curl (curl handles proxies and TLS). No third-party packages.
+
+Transformations applied (CC BY 4.0 requires indicating changes):
+
+* Book diffs: only records for the chosen coin are kept, and the `user`
+  field (an Ethereum address) is removed. All other fields keep their original
+  string or integer values and key order.
+* Order statuses: only the chosen coin's accepted-orders file is read, only
+  records inside the time window are kept, and records whose status never
+  touches the book (rejections) are dropped. Kept records are the original
+  54-byte records, byte for byte.
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import lzma
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+from pathlib import Path
+
+RECORD = struct.Struct("<QIBBBIIQIiBBBBBBBII")  # SCHEMA.md section 1
+assert RECORD.size == 54
+BASE = "https://zenodo.org/api/records/18184441/files/"
+DIFFS_TAR = BASE + "book_diffs_202512.tar/content"
+# statusId values that never change the visible book (SCHEMA.md, statuses.csv).
+REJECTED = {0, 3, 6, 8, 15, 17}
+MAX_DISK_WRITE = 2 * 1024**3
+CHUNK = 1 << 16
+
+
+def curl(url, byte_range=None):
+    cmd = ["curl", "-sSfL", "--retry", "3"]
+    if byte_range:
+        cmd += ["-r", f"{byte_range[0]}-{byte_range[1]}"]
+    return subprocess.Popen(cmd + [url], stdout=subprocess.PIPE)
+
+
+def read_range(url, start, end):
+    p = curl(url, (start, end))
+    data = p.stdout.read()
+    p.wait()
+    if len(data) != end - start + 1:
+        sys.exit(f"short range read at {start}: got {len(data)} bytes")
+    return data
+
+
+def tar_header(h):
+    name = h[:100].rstrip(b"\0").decode()
+    size = int(h[124:136].rstrip(b"\0 ") or b"0", 8)
+    return name, size
+
+
+def find_tar_member(url, member, max_hops=800):
+    """Walk an uncompressed remote tar with 512-byte range reads."""
+    off = 0
+    for _ in range(max_hops):
+        name, size = tar_header(read_range(url, off, off + 511))
+        if not name:
+            break
+        if name == member:
+            return off + 512, size
+        off += 512 + (size + 511) // 512 * 512
+    sys.exit(f"member {member} not found in {url}")
+
+
+def stream_statuses(coin, date, hour, seconds):
+    """Return (window records, first ts, cutoff ts, open-oid -> ts)."""
+    url = BASE + f"{coin.lower()}_orders_202512.tar.xz/content"
+    member = f"{date}/{coin.lower()}_{hour:02d}.data.gz"
+    p = curl(url)
+    xz = lzma.LZMADecompressor()
+    tarbuf = b""
+    gz = None
+    remaining = 0
+    rec = b""
+    kept, opens = [], {}
+    t_first = cutoff = None
+    prev_ts = 0
+    done = False
+    while not done:
+        chunk = p.stdout.read(CHUNK)
+        if not chunk:
+            sys.exit("status stream ended before the window was covered")
+        tarbuf += xz.decompress(chunk)
+        while not done:
+            if gz is None:
+                if len(tarbuf) < 512:
+                    break
+                name, size = tar_header(tarbuf[:512])
+                tarbuf = tarbuf[512:]
+                if name == member:
+                    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    remaining = size
+                else:
+                    skip = (size + 511) // 512 * 512
+                    # Skip a whole member without keeping it in memory.
+                    while len(tarbuf) < skip:
+                        skip -= len(tarbuf)
+                        tarbuf = b""
+                        more = p.stdout.read(CHUNK)
+                        if not more:
+                            sys.exit(f"member {member} not found")
+                        tarbuf = xz.decompress(more)
+                    tarbuf = tarbuf[skip:]
+                    continue
+            take = tarbuf[:remaining]
+            tarbuf = tarbuf[len(take):]
+            remaining -= len(take)
+            rec += gz.decompress(take)
+            n = len(rec) // RECORD.size
+            for i in range(n):
+                raw = rec[i * RECORD.size:(i + 1) * RECORD.size]
+                f = RECORD.unpack(raw)
+                ts, status, oid = f[0], f[3], f[7]
+                if ts < prev_ts:
+                    sys.exit("order statuses are not sorted by ts; window cut would be wrong")
+                prev_ts = ts
+                if t_first is None:
+                    t_first = ts
+                    cutoff = ts + int(seconds * 1e9)
+                if ts >= cutoff:
+                    done = True
+                    break
+                if status == 1:
+                    opens[oid] = ts
+                if status not in REJECTED:
+                    kept.append(raw)
+            rec = rec[n * RECORD.size:]
+            if remaining == 0 and not done:
+                sys.exit("member ended before the window was covered")
+            if not take:
+                break
+    p.kill()
+    p.wait()
+    return kept, t_first, cutoff, opens
+
+
+def stream_diffs(coin, date, hour, max_open_oid):
+    """Keep coin diffs up to the first `new` whose oid is past the window."""
+    start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
+    p = curl(DIFFS_TAR, (start, start + size - 1))
+    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    buf = b""
+    out = []
+    stats = {"new": 0, "remove": 0, "update": 0, "non_monotone_new_oids": 0}
+    last_new = 0
+    done = False
+    while not done:
+        chunk = p.stdout.read(CHUNK)
+        if not chunk:
+            sys.exit("diff stream ended before the window was covered")
+        buf += gz.decompress(chunk)
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            r = json.loads(line)
+            if r["coin"] != coin:
+                continue
+            d = r["raw_book_diff"]
+            kind = d if isinstance(d, str) else next(iter(d))
+            if kind == "new":
+                if r["oid"] > max_open_oid:
+                    done = True
+                    break
+                if r["oid"] <= last_new:
+                    stats["non_monotone_new_oids"] += 1
+                last_new = max(last_new, r["oid"])
+            stats[kind] += 1
+            del r["user"]
+            out.append(json.dumps(r, separators=(",", ":")).encode())
+    p.kill()
+    p.wait()
+    return out, stats, (start, size)
+
+
+def write_gz(path, data):
+    # mtime=0 and no filename make the bytes deterministic.
+    with open(path, "wb") as fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0, compresslevel=9) as g:
+            g.write(data)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--coin", default="BTC")
+    ap.add_argument("--date", default="20251201")
+    ap.add_argument("--hour", type=int, default=0)
+    ap.add_argument("--seconds", type=float, default=120.0)
+    ap.add_argument("--out", type=Path, default=Path("tests/fixtures/oxford"))
+    a = ap.parse_args()
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(a.out).free
+    if free < MAX_DISK_WRITE:
+        sys.exit(f"only {free} bytes free; refusing to run")
+
+    statuses, t_first, cutoff, opens = stream_statuses(a.coin, a.date, a.hour, a.seconds)
+    if not opens:
+        sys.exit("no open statuses in window")
+    max_open_oid = max(opens)
+    diffs, stats, (d_off, d_size) = stream_diffs(a.coin, a.date, a.hour, max_open_oid)
+
+    seen_new = set()
+    preexisting = set()
+    for line in diffs:
+        r = json.loads(line)
+        d = r["raw_book_diff"]
+        if isinstance(d, dict) and "new" in d:
+            seen_new.add(r["oid"])
+        elif r["oid"] not in seen_new:
+            preexisting.add(r["oid"])
+
+    stem = f"{a.coin.lower()}_{a.date}_{a.hour:02d}"
+    diff_path = a.out / f"{stem}_book_diffs.jsonl.gz"
+    stat_path = a.out / f"{stem}_order_statuses.bin.gz"
+    diff_sha = write_gz(diff_path, b"\n".join(diffs) + b"\n")
+    stat_sha = write_gz(stat_path, b"".join(statuses))
+
+    manifest = {
+        "source": {"doi": "10.5281/zenodo.18184441", "record": 18184441, "license": "CC-BY-4.0"},
+        "coin": a.coin,
+        "date": a.date,
+        "hour": a.hour,
+        "window_seconds": a.seconds,
+        "status_ts_first_ns": t_first,
+        "status_ts_cutoff_ns": cutoff,
+        "max_open_oid_in_window": max_open_oid,
+        "book_diffs": {
+            "file": diff_path.name,
+            "sha256": diff_sha,
+            "records": len(diffs),
+            "by_kind": {k: stats[k] for k in ("new", "remove", "update")},
+            "non_monotone_new_oids": stats["non_monotone_new_oids"],
+            "oids_touched_before_new": len(preexisting),
+            "source_member": f"{a.date}/ex{a.hour}.gz",
+            "source_tar_offset": d_off,
+            "source_member_bytes": d_size,
+        },
+        "order_statuses": {
+            "file": stat_path.name,
+            "sha256": stat_sha,
+            "records": len(statuses),
+            "record_bytes": RECORD.size,
+            "dropped_status_ids": sorted(REJECTED),
+            "source_member": f"{a.date}/{a.coin.lower()}_{a.hour:02d}.data.gz",
+        },
+    }
+    (a.out / f"{stem}_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    main()

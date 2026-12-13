@@ -17,7 +17,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 - [ ] Prior art review of oxarchive recorded in DESIGN.md, with a reuse decision consistent with its license
 - [ ] Oxford L4 formats (order statuses, raw book diffs) documented field by field in DESIGN.md
-- [ ] Fixture slice under `tests/fixtures/oxford/`, under 5 MB, with ATTRIBUTION.md and a reproducible extraction script in `scripts/`
+- [x] Fixture slice under `tests/fixtures/oxford/`, under 5 MB, with ATTRIBUTION.md and a reproducible extraction script in `scripts/`
 - [ ] DESIGN.md covers data model, ingest, reconciliation, matching semantics (each claim cited or marked open), hot path plan and non-goals
 - [ ] Maintainer approves DESIGN.md
 
