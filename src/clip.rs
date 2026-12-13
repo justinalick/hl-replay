@@ -136,7 +136,7 @@ impl Clip {
     ) -> Result<Self, ReplayError> {
         let events = replay.events();
         // Skip to the first block at or after `from_ns`.
-        while let Some(e) = events.get(next_pos(replay)) {
+        while let Some(e) = events.get(replay.position()) {
             if e.ts_ns >= from_ns {
                 break;
             }
@@ -156,7 +156,7 @@ impl Clip {
             bids: levels(book, Side::Bid, px_base),
             asks: levels(book, Side::Ask, px_base),
         };
-        while let Some(e) = events.get(next_pos(replay)) {
+        while let Some(e) = events.get(replay.position()) {
             if e.ts_ns >= to_ns {
                 break;
             }
@@ -204,11 +204,6 @@ impl Clip {
     pub fn to_json(&self) -> serde_json::Result<String> {
         serde_json::to_string(self)
     }
-}
-
-/// Index of the next event the replay will apply.
-fn next_pos(replay: &Replay<'_>) -> usize {
-    replay.position()
 }
 
 /// Levels of one side, best first, prices relative to `px_base`.
