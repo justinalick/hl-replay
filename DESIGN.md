@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: approved by the maintainer on 2026-12-13 (M0 complete). Nothing in this document is implemented yet. No library code exists yet. Nothing in this document is implemented.
+Status: approved by the maintainer on 2026-12-13 (M0 complete). M1 implements sections 2 to 6; sections 7 and 8 are not implemented yet.
 
 Every claim about Hyperliquid or the data is tagged with its source:
 

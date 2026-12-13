@@ -25,8 +25,8 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 - [x] Format-agnostic event type; Oxford parser maps into it
 - [x] Order-ID keyed book with FIFO time priority per price level
-- [ ] Book seeded by the two-pass seed from the order streams (Oxford has no snapshots; DESIGN.md section 5, D1), then advanced by diffs
-- [ ] Property tests: rebuilt book passes the book invariants and cross-stream checks (DESIGN.md section 6, levels 1 and 2) on every event in the fixture, plus snapshot equality on synthetic snapshots; any mismatch fails the test with a readable diff
+- [x] Book seeded by the two-pass seed from the order streams (Oxford has no snapshots; DESIGN.md section 5, D1), then advanced by diffs
+- [x] Property tests: rebuilt book passes the book invariants and cross-stream checks (DESIGN.md section 6, levels 1 and 2) on every event in the fixture, plus snapshot equality on synthetic snapshots; any mismatch fails the test with a readable diff
 - [ ] `cargo clippy -- -D warnings` and `cargo test` pass in CI (GitHub Actions)
 
 ### M2. Deterministic replay and matching (week 2)

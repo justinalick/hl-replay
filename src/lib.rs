@@ -8,6 +8,7 @@ pub mod book;
 pub mod event;
 pub mod num;
 pub mod oxford;
+pub mod reconcile;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Event, EventKind, RemoveReason, Side};
