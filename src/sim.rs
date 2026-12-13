@@ -31,10 +31,6 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
 use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
-/// How long a trade seen behind a queue may wait for match-time cancels of
-/// the orders ahead to explain it (see [`Queue::on_event`]).
-pub const OWED_WINDOW_NS: u64 = 2_000_000_000;
-
 /// The historical queue in front of one virtual resting order.
 #[derive(Clone, Debug)]
 pub struct Queue {
@@ -44,7 +40,6 @@ pub struct Queue {
     ahead: u64,
     ahead_oids: FxHashSet<u64>,
     owed: u64,
-    owed_ts: u64,
     anomalies: u64,
 }
 
@@ -74,7 +69,6 @@ impl Queue {
             ahead: 0,
             ahead_oids: FxHashSet::default(),
             owed: 0,
-            owed_ts: 0,
             anomalies: 0,
         };
         for (oid, s) in ahead {
@@ -110,11 +104,20 @@ impl Queue {
         Sz(self.owed)
     }
 
-    /// Trades seen behind this order while size was still ahead of it and
-    /// not explained by match-time cancels in the same `ts`. Zero under
+    /// Blocks that ended with a trade behind this order still unexplained:
+    /// size was ahead of it and no match-time cancel cleared it. Zero under
     /// strict FIFO; a nonzero count means the data broke the model.
     pub fn anomalies(&self) -> u64 {
         self.anomalies
+    }
+
+    /// Close the block. Size still owed (see [`Self::on_event`]) has no
+    /// explanation in the data: it is dropped and counted as an anomaly.
+    pub fn end_block(&mut self) {
+        if self.owed > 0 {
+            self.anomalies += 1;
+            self.owed = 0;
+        }
     }
 
     /// Account for one historical event, seen before it is applied to
@@ -123,15 +126,11 @@ impl Queue {
     /// A trade on an order behind this one while size is still ahead is
     /// held as owed. Hyperliquid's matching skips resting orders that fail
     /// a check at match time (margin, self-trade, reduce-only) and cancels
-    /// them, but the data lists those cancels after the fills, sometimes
-    /// stamped with the next block. If such cancels clear the queue ahead
-    /// within [`OWED_WINDOW_NS`], the owed size fills this order; otherwise
-    /// it counts as an anomaly.
+    /// them, and the data lists those cancels after the fills, in the same
+    /// block. When they clear the queue ahead, the owed size fills this
+    /// order. What is still owed when the block ends is an anomaly
+    /// ([`Self::end_block`]).
     pub fn on_event(&mut self, book: &Book, e: &Event) -> u64 {
-        if self.owed > 0 && e.ts_ns > self.owed_ts.saturating_add(OWED_WINDOW_NS) {
-            self.anomalies += 1;
-            self.owed = 0;
-        }
         if e.side != self.side || self.remaining == 0 {
             return 0;
         }
@@ -164,9 +163,6 @@ impl Queue {
                 return 0;
             }
             if self.ahead > 0 {
-                if self.owed == 0 {
-                    self.owed_ts = e.ts_ns;
-                }
                 self.owed += traded;
                 return 0;
             }
@@ -600,6 +596,12 @@ impl Observer for State {
             self.run_cancels(b);
         }
     }
+
+    fn on_block_end(&mut self, _book: &Book, _block: &Block) {
+        for q in self.queues.iter_mut().flatten() {
+            q.end_block();
+        }
+    }
 }
 
 /// Result of [`validate_queue_model`].
@@ -690,10 +692,8 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
     };
     let check = |twins: &mut FxHashMap<u64, Twin>, v: &mut Validation, seq: u64| {
         v.blocks += 1;
-        for (oid, t) in twins.iter() {
-            if t.q.owed() > Sz(0) {
-                continue; // settles within OWED_WINDOW_NS
-            }
+        for (oid, t) in twins.iter_mut() {
+            t.q.end_block();
             if t.got != t.want {
                 v.mismatch_count += 1;
                 if v.mismatches.len() < 5 {
@@ -705,11 +705,10 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
             }
         }
         twins.retain(|_, t| {
-            let done = t.removed && t.q.owed() == Sz(0);
-            if done {
+            if t.removed {
                 v.anomalies += t.q.anomalies();
             }
-            !done
+            !t.removed
         });
     };
     for (i, e) in events.iter().enumerate() {
@@ -787,11 +786,12 @@ mod tests {
             };
             self.push(ts, oid, side, px, k, Class::Taker);
         }
+        /// A removal. A fill's removal and a cancel by the matching engine
+        /// are side effects of the takers; any other cancel is its owner's.
         fn gone(&mut self, ts: u64, oid: u64, side: Side, px: i64, reason: RemoveReason) {
-            let class = if reason == RemoveReason::Fill {
-                Class::Taker
-            } else {
-                Class::Cancel
+            let class = match reason {
+                RemoveReason::Fill | RemoveReason::SystemCancel(_) => Class::Taker,
+                RemoveReason::Cancel | RemoveReason::Unknown => Class::Cancel,
             };
             self.push(ts, oid, side, px, EventKind::Remove { reason }, class);
         }
@@ -850,6 +850,101 @@ mod tests {
             }]
         );
         assert_eq!(s.anomalies(), 0);
+    }
+
+    /// The order ahead of ours (A) is skipped by the matching engine, which
+    /// trades with the order behind us (C) and cancels A afterwards, in the
+    /// same block. `engine_cancels_a` says whether the data shows that
+    /// cancel. Returns what our order of 3 filled, the size still owed to
+    /// it and the anomalies, after the block.
+    fn skipped_ahead(engine_cancels_a: bool) -> (Sz, Sz, u64) {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2); // block 0: A rests
+        e.add(20, 2, ASK, 200, 1); // block 1: we join behind A
+        e.add(30, 3, BID, 100, 5); // block 2: C joins behind us
+        e.fill(40, 3, BID, 100, 5, 3); // block 3: C trades 2, A does not
+        if engine_cancels_a {
+            // 12 is Oxford's status id for a self-trade cancel.
+            e.gone(40, 1, BID, 100, RemoveReason::SystemCancel(12));
+        }
+        e.add(50, 4, ASK, 200, 1); // block 4
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+        step(&mut s);
+        step(&mut s);
+        assert_eq!(s.queue_position(id).unwrap().ahead, Sz(2));
+        let b = step(&mut s);
+        assert_eq!((b.ts_ns, b.batches), (40, 1));
+        let owed = s.st.queues[id.0 as usize].as_ref().unwrap().owed();
+        let out = (s.order(id).filled, owed, s.anomalies());
+        step(&mut s);
+        assert_eq!(s.order(id).filled, out.0, "nothing is settled later");
+        assert_eq!(s.anomalies(), out.2);
+        out
+    }
+
+    /// A trade behind us with size still ahead is ours once the engine
+    /// cancels the order it skipped, and only then.
+    #[test]
+    fn a_trade_behind_us_fills_us_when_the_engine_cancels_the_order_ahead() {
+        assert_eq!(skipped_ahead(true), (Sz(2), Sz(0), 0));
+    }
+
+    /// Without that cancel the trade breaks time priority. It is counted,
+    /// never filled, and not carried into the next block.
+    #[test]
+    fn a_trade_behind_us_with_no_reason_is_an_anomaly() {
+        assert_eq!(skipped_ahead(false), (Sz(0), Sz(0), 1));
+    }
+
+    /// The same two streams through the queue-model check.
+    #[test]
+    fn the_queue_model_check_fails_on_a_priority_break() {
+        let stream = |engine_cancels_a: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, BID, 100, 2); // A
+            e.add(20, 2, BID, 100, 3); // B, the twin under test
+            e.add(30, 3, BID, 100, 5); // C
+            e.fill(40, 3, BID, 100, 5, 3); // C trades ahead of A and B
+            if engine_cancels_a {
+                e.gone(40, 1, BID, 100, RemoveReason::SystemCancel(12));
+            }
+            e.fill(50, 2, BID, 100, 3, 1); // B trades 2
+            e.0
+        };
+        // C traded with A and B ahead of it. Nothing explains it: the twins
+        // of B and C are both left with owed size, and C's twin never fills.
+        let v = validate_queue_model(&Book::default(), &stream(false)).unwrap();
+        println!("{v:?}");
+        assert_eq!((v.orders, v.trades, v.blocks, v.excluded), (2, 2, 5, 0));
+        assert!(v.anomalies > 0 && v.mismatch_count > 0, "{v:?}");
+        let has = |v: &Validation, m: &str| v.mismatches.iter().any(|x| x.contains(m));
+        assert!(has(&v, "twin of 3 filled 0, history 2"), "{v:?}");
+        // With A canceled by the engine, B's twin collects C's trade, which
+        // history gave to C.
+        let v = validate_queue_model(&Book::default(), &stream(true)).unwrap();
+        println!("{v:?}");
+        assert_eq!(v.excluded, 1, "A is not a plain FIFO order");
+        assert!(has(&v, "twin of 2 filled 2, history 0"), "{v:?}");
+    }
+
+    /// A stream in strict time priority passes, with partial fills, a
+    /// cancel ahead and a fill that empties an order.
+    #[test]
+    fn the_queue_model_check_passes_on_fifo_fills() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2);
+        e.add(10, 2, BID, 100, 3);
+        e.add(10, 3, BID, 100, 5);
+        e.fill(20, 1, BID, 100, 2, 1);
+        e.gone(30, 1, BID, 100, RemoveReason::Cancel);
+        e.fill(40, 2, BID, 100, 3, 0);
+        e.gone(40, 2, BID, 100, RemoveReason::Fill);
+        e.fill(40, 3, BID, 100, 5, 4);
+        let v = validate_queue_model(&Book::default(), &e.0).unwrap();
+        assert_eq!((v.orders, v.trades, v.blocks, v.excluded), (3, 3, 4, 0));
+        assert_eq!((v.mismatch_count, v.anomalies), (0, 0), "{v:?}");
     }
 
     #[test]

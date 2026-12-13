@@ -274,7 +274,10 @@ impl Observer for State {
     }
 
     fn on_batch_end(&mut self, _book: &Book, _b: &Batch) {
-        self.anomalies += self.twins.iter().map(|t| t.q.anomalies()).sum::<u64>();
+        for t in &mut self.twins {
+            t.q.end_block();
+            self.anomalies += t.q.anomalies();
+        }
         self.twins.clear();
         self.batches += 1;
     }
