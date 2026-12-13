@@ -1,0 +1,535 @@
+//! Order-ID keyed L4 book with FIFO levels (DESIGN.md sections 3 and 8).
+//!
+//! Orders live in a slab (`Vec<Node>` plus a free list) and each price level
+//! is an intrusive doubly linked list through the slab, so append, cancel and
+//! `insert_before` are O(1) once the order is found by oid.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+use crate::event::{Event, EventKind, Side};
+use crate::num::{Px, Sz};
+
+const NIL: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    oid: u64,
+    side: Side,
+    px: Px,
+    sz: Sz,
+    prev: u32,
+    next: u32,
+}
+
+/// Aggregate state of one price level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    head: u32,
+    tail: u32,
+    /// Sum of order sizes.
+    pub total: u64,
+    /// Number of orders.
+    pub count: u32,
+}
+
+/// A rejected book operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BookError {
+    /// `add` for an oid already on the book.
+    DuplicateOid(u64),
+    /// Operation on an oid not on the book.
+    UnknownOid(u64),
+    /// `insert_before` anchor missing or at another level.
+    BadAnchor {
+        /// Order being added.
+        oid: u64,
+        /// Anchor oid.
+        anchor: u64,
+    },
+    /// Event side or price differs from the resting order.
+    Mismatch {
+        /// Order id.
+        oid: u64,
+        /// What differs.
+        field: &'static str,
+        /// Book value.
+        book: String,
+        /// Event value.
+        event: String,
+    },
+    /// Fill whose `before` differs from the tracked size, or that grows the order.
+    BadFill {
+        /// Order id.
+        oid: u64,
+        /// Tracked size.
+        tracked: Sz,
+        /// Event `before`.
+        before: Sz,
+        /// Event `after`.
+        after: Sz,
+    },
+    /// The slab is full (more than `u32::MAX - 1` live orders).
+    Capacity,
+}
+
+impl fmt::Display for BookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateOid(o) => write!(f, "add for oid {o}, which is already on the book"),
+            Self::UnknownOid(o) => write!(f, "oid {o} is not on the book"),
+            Self::BadAnchor { oid, anchor } => write!(
+                f,
+                "oid {oid}: insert_before anchor {anchor} not at the same level"
+            ),
+            Self::Mismatch {
+                oid,
+                field,
+                book,
+                event,
+            } => write!(
+                f,
+                "oid {oid}: {field} is {book} on the book but {event} in the event"
+            ),
+            Self::BadFill {
+                oid,
+                tracked,
+                before,
+                after,
+            } => {
+                write!(
+                    f,
+                    "oid {oid}: fill {} -> {} but tracked size is {}",
+                    before.0, after.0, tracked.0
+                )
+            }
+            Self::Capacity => write!(f, "order slab is full"),
+        }
+    }
+}
+
+impl std::error::Error for BookError {}
+
+/// One coin's L4 book.
+#[derive(Clone, Debug, Default)]
+pub struct Book {
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+    index: HashMap<u64, u32>,
+    bids: BTreeMap<Px, Level>,
+    asks: BTreeMap<Px, Level>,
+}
+
+/// One order in a snapshot: `(oid, size)`.
+pub type SnapOrder = (u64, Sz);
+
+/// Full L4 state: per side, levels best first, orders in queue order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Bid levels, highest price first.
+    pub bids: Vec<(Px, Vec<SnapOrder>)>,
+    /// Ask levels, lowest price first.
+    pub asks: Vec<(Px, Vec<SnapOrder>)>,
+}
+
+impl Snapshot {
+    /// First difference against `other`, as readable text, or `None` if equal.
+    pub fn diff(&self, other: &Self) -> Option<String> {
+        for (name, a, b) in [
+            ("bid", &self.bids, &other.bids),
+            ("ask", &self.asks, &other.asks),
+        ] {
+            for i in 0..a.len().max(b.len()) {
+                match (a.get(i), b.get(i)) {
+                    (Some(x), Some(y)) if x == y => {}
+                    (Some((px, xo)), Some((py, yo))) if px == py => {
+                        return Some(format!(
+                            "{name} level {} (px {}): rebuilt {xo:?}\n  expected {yo:?}",
+                            i, px.0
+                        ));
+                    }
+                    (x, y) => {
+                        return Some(format!(
+                            "{name} level {i}: rebuilt px {:?}, expected px {:?}",
+                            x.map(|l| l.0.0),
+                            y.map(|l| l.0.0)
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Book {
+    /// Empty book with room for `orders` resting orders before reallocating.
+    pub fn with_capacity(orders: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(orders),
+            free: Vec::with_capacity(orders),
+            index: HashMap::with_capacity(orders),
+            ..Self::default()
+        }
+    }
+
+    fn levels(&mut self, side: Side) -> &mut BTreeMap<Px, Level> {
+        match side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        }
+    }
+
+    fn levels_ref(&self, side: Side) -> &BTreeMap<Px, Level> {
+        match side {
+            Side::Bid => &self.bids,
+            Side::Ask => &self.asks,
+        }
+    }
+
+    /// Apply one event.
+    pub fn apply(&mut self, e: &Event) -> Result<(), BookError> {
+        match e.kind {
+            EventKind::Add { sz, insert_before } => {
+                self.add(e.oid, e.side, e.px, sz, insert_before)
+            }
+            EventKind::Fill { before, after } => {
+                self.check_identity(e)?;
+                self.fill(e.oid, before, after)
+            }
+            EventKind::Remove { .. } => {
+                self.check_identity(e)?;
+                self.remove(e.oid).map(|_| ())
+            }
+        }
+    }
+
+    fn check_identity(&self, e: &Event) -> Result<(), BookError> {
+        let n = &self.nodes[*self.index.get(&e.oid).ok_or(BookError::UnknownOid(e.oid))? as usize];
+        if n.side != e.side {
+            return Err(BookError::Mismatch {
+                oid: e.oid,
+                field: "side",
+                book: format!("{:?}", n.side),
+                event: format!("{:?}", e.side),
+            });
+        }
+        if n.px != e.px {
+            return Err(BookError::Mismatch {
+                oid: e.oid,
+                field: "px",
+                book: n.px.0.to_string(),
+                event: e.px.0.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Rest an order at the back of its level, or directly in front of `insert_before`.
+    pub fn add(
+        &mut self,
+        oid: u64,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        insert_before: Option<u64>,
+    ) -> Result<(), BookError> {
+        if self.index.contains_key(&oid) {
+            return Err(BookError::DuplicateOid(oid));
+        }
+        let anchor = match insert_before {
+            Some(a) => {
+                let slot = *self
+                    .index
+                    .get(&a)
+                    .ok_or(BookError::BadAnchor { oid, anchor: a })?;
+                let n = &self.nodes[slot as usize];
+                if n.side != side || n.px != px {
+                    return Err(BookError::BadAnchor { oid, anchor: a });
+                }
+                Some(slot)
+            }
+            None => None,
+        };
+        let node = Node {
+            oid,
+            side,
+            px,
+            sz,
+            prev: NIL,
+            next: NIL,
+        };
+        let slot = if let Some(s) = self.free.pop() {
+            self.nodes[s as usize] = node;
+            s
+        } else {
+            let s = u32::try_from(self.nodes.len())
+                .ok()
+                .filter(|&s| s != NIL)
+                .ok_or(BookError::Capacity)?;
+            self.nodes.push(node);
+            s
+        };
+        self.index.insert(oid, slot);
+        let level = *self.levels(side).entry(px).or_insert(Level {
+            head: NIL,
+            tail: NIL,
+            total: 0,
+            count: 0,
+        });
+        let (prev, next) = match anchor {
+            Some(a) => (self.nodes[a as usize].prev, a),
+            None => (level.tail, NIL),
+        };
+        self.nodes[slot as usize].prev = prev;
+        self.nodes[slot as usize].next = next;
+        let mut level = level;
+        if prev == NIL {
+            level.head = slot;
+        } else {
+            self.nodes[prev as usize].next = slot;
+        }
+        if next == NIL {
+            level.tail = slot;
+        } else {
+            self.nodes[next as usize].prev = slot;
+        }
+        level.total += sz.0;
+        level.count += 1;
+        self.levels(side).insert(px, level);
+        Ok(())
+    }
+
+    /// Partial fill: size goes from `before` (must equal the tracked size) to `after`.
+    pub fn fill(&mut self, oid: u64, before: Sz, after: Sz) -> Result<(), BookError> {
+        let slot = *self.index.get(&oid).ok_or(BookError::UnknownOid(oid))? as usize;
+        let n = self.nodes[slot];
+        if n.sz != before || after > before {
+            return Err(BookError::BadFill {
+                oid,
+                tracked: n.sz,
+                before,
+                after,
+            });
+        }
+        self.nodes[slot].sz = after;
+        let level = self
+            .levels(n.side)
+            .get_mut(&n.px)
+            .expect("level of a live order exists");
+        level.total -= before.0 - after.0;
+        Ok(())
+    }
+
+    /// Remove an order; returns its last size.
+    pub fn remove(&mut self, oid: u64) -> Result<Sz, BookError> {
+        let slot = self.index.remove(&oid).ok_or(BookError::UnknownOid(oid))?;
+        let n = self.nodes[slot as usize];
+        if n.prev != NIL {
+            self.nodes[n.prev as usize].next = n.next;
+        }
+        if n.next != NIL {
+            self.nodes[n.next as usize].prev = n.prev;
+        }
+        let levels = self.levels(n.side);
+        let level = levels.get_mut(&n.px).expect("level of a live order exists");
+        if level.head == slot {
+            level.head = n.next;
+        }
+        if level.tail == slot {
+            level.tail = n.prev;
+        }
+        level.total -= n.sz.0;
+        level.count -= 1;
+        if level.count == 0 {
+            levels.remove(&n.px);
+        }
+        self.free.push(slot);
+        Ok(n.sz)
+    }
+
+    /// Best bid price.
+    pub fn best_bid(&self) -> Option<Px> {
+        self.bids.keys().next_back().copied()
+    }
+
+    /// Best ask price.
+    pub fn best_ask(&self) -> Option<Px> {
+        self.asks.keys().next().copied()
+    }
+
+    /// Number of resting orders.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// True when no orders rest.
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// True when the oid rests on the book.
+    pub fn contains(&self, oid: u64) -> bool {
+        self.index.contains_key(&oid)
+    }
+
+    /// Size of a resting order.
+    pub fn size_of(&self, oid: u64) -> Option<Sz> {
+        self.index.get(&oid).map(|&s| self.nodes[s as usize].sz)
+    }
+
+    /// Aggregate of one level.
+    pub fn level(&self, side: Side, px: Px) -> Option<Level> {
+        self.levels_ref(side).get(&px).copied()
+    }
+
+    /// Orders at one level in queue order.
+    pub fn level_orders(&self, side: Side, px: Px) -> Vec<SnapOrder> {
+        let mut out = Vec::new();
+        if let Some(l) = self.levels_ref(side).get(&px) {
+            let mut s = l.head;
+            while s != NIL {
+                let n = &self.nodes[s as usize];
+                out.push((n.oid, n.sz));
+                s = n.next;
+            }
+        }
+        out
+    }
+
+    /// Total size resting ahead of `oid` in its level.
+    pub fn queue_ahead(&self, oid: u64) -> Option<Sz> {
+        let mut s = self.nodes[*self.index.get(&oid)? as usize].prev;
+        let mut ahead = 0;
+        while s != NIL {
+            ahead += self.nodes[s as usize].sz.0;
+            s = self.nodes[s as usize].prev;
+        }
+        Some(Sz(ahead))
+    }
+
+    /// Full L4 snapshot.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            bids: self
+                .bids
+                .keys()
+                .rev()
+                .map(|&px| (px, self.level_orders(Side::Bid, px)))
+                .collect(),
+            asks: self
+                .asks
+                .keys()
+                .map(|&px| (px, self.level_orders(Side::Ask, px)))
+                .collect(),
+        }
+    }
+
+    /// Check structural invariants: list links, level totals and counts, the
+    /// oid index, and no empty level. Returns the first problem found.
+    pub fn check_structure(&self) -> Result<(), String> {
+        let mut seen = 0usize;
+        for side in [Side::Bid, Side::Ask] {
+            for (&px, l) in self.levels_ref(side) {
+                let (mut total, mut count, mut prev, mut s) = (0u64, 0u32, NIL, l.head);
+                while s != NIL {
+                    let n = &self.nodes[s as usize];
+                    if n.prev != prev
+                        || n.side != side
+                        || n.px != px
+                        || self.index.get(&n.oid) != Some(&s)
+                    {
+                        return Err(format!(
+                            "{side:?} px {}: broken link or index at oid {}",
+                            px.0, n.oid
+                        ));
+                    }
+                    total += n.sz.0;
+                    count += 1;
+                    prev = s;
+                    s = n.next;
+                }
+                if prev != l.tail || total != l.total || count != l.count || count == 0 {
+                    return Err(format!(
+                        "{side:?} px {}: level says total {} count {}, orders sum to {total} over {count}",
+                        px.0, l.total, l.count
+                    ));
+                }
+                seen += count as usize;
+            }
+        }
+        if seen == self.index.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "index has {} oids, levels hold {seen}",
+                self.index.len()
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fifo_cancel_fill_and_queue() {
+        let mut b = Book::default();
+        let p = Px(100);
+        b.add(1, Side::Bid, p, Sz(5), None).unwrap();
+        b.add(2, Side::Bid, p, Sz(3), None).unwrap();
+        b.add(3, Side::Bid, p, Sz(2), None).unwrap();
+        assert_eq!(b.queue_ahead(3), Some(Sz(8)));
+        b.fill(1, Sz(5), Sz(1)).unwrap();
+        b.remove(2).unwrap();
+        assert_eq!(b.level_orders(Side::Bid, p), vec![(1, Sz(1)), (3, Sz(2))]);
+        assert_eq!(b.level(Side::Bid, p).unwrap().total, 3);
+        b.add(4, Side::Bid, p, Sz(7), Some(3)).unwrap();
+        assert_eq!(
+            b.level_orders(Side::Bid, p),
+            vec![(1, Sz(1)), (4, Sz(7)), (3, Sz(2))]
+        );
+        b.check_structure().unwrap();
+        b.remove(1).unwrap();
+        b.remove(4).unwrap();
+        b.remove(3).unwrap();
+        assert!(b.is_empty() && b.best_bid().is_none());
+        b.check_structure().unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_operations() {
+        let mut b = Book::default();
+        b.add(1, Side::Ask, Px(10), Sz(5), None).unwrap();
+        assert_eq!(
+            b.add(1, Side::Ask, Px(10), Sz(5), None),
+            Err(BookError::DuplicateOid(1))
+        );
+        assert_eq!(b.remove(9), Err(BookError::UnknownOid(9)));
+        assert!(matches!(
+            b.fill(1, Sz(4), Sz(1)),
+            Err(BookError::BadFill { .. })
+        ));
+        assert!(matches!(
+            b.fill(1, Sz(5), Sz(6)),
+            Err(BookError::BadFill { .. })
+        ));
+        assert!(matches!(
+            b.add(2, Side::Ask, Px(11), Sz(1), Some(1)),
+            Err(BookError::BadAnchor { .. })
+        ));
+    }
+
+    #[test]
+    fn snapshot_diff_is_readable() {
+        let mut b = Book::default();
+        b.add(1, Side::Bid, Px(99), Sz(5), None).unwrap();
+        b.add(2, Side::Ask, Px(101), Sz(5), None).unwrap();
+        let mut expected = b.snapshot();
+        assert_eq!(b.snapshot().diff(&expected), None);
+        expected.bids[0].1[0].1 = Sz(4);
+        let msg = b.snapshot().diff(&expected).unwrap();
+        assert!(msg.contains("bid level 0 (px 99)"), "{msg}");
+    }
+}
