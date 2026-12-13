@@ -135,6 +135,10 @@ impl<'a> StatusIndex<'a> {
 impl Joined {
     /// A book holding the seed orders, with capacity for every order and
     /// price level in the input so the replay never reallocates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BookError`] if two seeds share an oid.
     pub fn seeded_book(&self) -> Result<Book, BookError> {
         let mut levels: HashSet<(bool, Px)> = HashSet::new();
         let mut orders = self.seeds.len();

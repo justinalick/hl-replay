@@ -1,8 +1,61 @@
 //! hl-replay: an execution simulator for Hyperliquid's L4 order book.
 //!
-//! M1 scope: a format-agnostic event type, the Oxford L4 parsers and stream
-//! join, an order-ID keyed book with FIFO levels, and reconciliation checks.
-//! See DESIGN.md and ROADMAP.md.
+//! The pipeline, one module per stage:
+//!
+//! 1. [`oxford`]: parse the Oxford L4 dataset (54-byte order statuses and
+//!    JSON book diffs) and join the two streams into timestamped [`Event`]s,
+//!    with a seed of the orders resting before the data starts.
+//! 2. [`reconcile`]: replay with book invariants and cross-stream checks at
+//!    every `ts` group. Everything downstream refuses unverified data.
+//! 3. [`replay`]: deterministic batch replay. A batch runs Hyperliquid's
+//!    in-block sort: ALO placements, then cancels, then GTC and IOC orders.
+//!    The hot path ([`Book::apply`]) does not allocate.
+//! 4. [`sim`]: hypothetical orders with exact queue position and latency in
+//!    batches, validated against every historical trade.
+//! 5. [`study`] and [`hftbacktest`]: the cancels-before-takers study, and
+//!    export to hftbacktest's L3 feed format.
+//!
+//! ```
+//! use std::num::NonZeroU64;
+//! use std::path::Path;
+//!
+//! use hl_replay::oxford::{self, diff::parse_diffs};
+//! use hl_replay::reconcile::replay_oxford;
+//! use hl_replay::replay::{Replay, ReplayConfig};
+//! use hl_replay::sim::{SimConfig, Simulator, Tif};
+//! use hl_replay::{Scale, Side, Sz};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let dir = Path::new("tests/fixtures/oxford");
+//! let scale = Scale::for_coin("BTC").unwrap();
+//! let statuses = oxford::parse_statuses(&oxford::read_gz(
+//!     &dir.join("btc_20251201_00_order_statuses.bin.gz"),
+//! )?)?;
+//! let diffs = parse_diffs(
+//!     &oxford::read_gz(&dir.join("btc_20251201_00_book_diffs.jsonl.gz"))?,
+//!     "BTC",
+//!     scale,
+//! )?;
+//! let joined = oxford::join(&diffs, &statuses, scale);
+//! replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
+//!
+//! let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
+//! let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
+//! let mut sim = Simulator::new(replay, cfg);
+//! let bid = sim.book().best_bid().unwrap();
+//! let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC at the touch
+//! while let Some(batch) = sim.step() {
+//!     batch?;
+//!     if sim.order(id).filled.0 > 0 {
+//!         break;
+//!     }
+//! }
+//! println!("{:?}, queue: {:?}", sim.order(id), sim.queue_position(id));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
 pub mod book;
 pub mod event;

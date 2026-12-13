@@ -98,6 +98,11 @@ impl StatusRecord {
 }
 
 /// Decode a concatenation of records, checking the length and `ts` order.
+///
+/// # Errors
+///
+/// Returns [`IngestError`] if the length is not a multiple of the record size or `ts`
+/// goes backwards.
 pub fn parse_statuses(bytes: &[u8]) -> Result<Vec<StatusRecord>, IngestError> {
     if bytes.len() % RECORD_LEN != 0 {
         return Err(IngestError::Record {

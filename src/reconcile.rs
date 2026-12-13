@@ -78,6 +78,11 @@ pub struct Report {
 }
 
 /// Replay joined Oxford events with full reconciliation.
+///
+/// # Errors
+///
+/// Returns the first [`Violation`]: a book error, a broken invariant at a `ts` group
+/// boundary, or an event that disagrees with its order status.
 pub fn replay_oxford(
     joined: &Joined,
     statuses: &[StatusRecord],

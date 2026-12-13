@@ -355,6 +355,10 @@ impl<'a> Simulator<'a> {
     }
 
     /// Submit an order. It reaches the book in [`Self::effective_batch`].
+    ///
+    /// # Panics
+    ///
+    /// Panics on the 2^32nd order of one simulator.
     pub fn submit(&mut self, side: Side, px: Px, sz: Sz, tif: Tif) -> OrderId {
         let due = self.effective_batch();
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
@@ -634,6 +638,10 @@ fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
 /// position and size of every historical order that traded. Under FIFO the
 /// twin must have filled exactly as much as the historical order by the end
 /// of every `ts`, and never because of another order's trades.
+///
+/// # Errors
+///
+/// Returns [`BookError`] if an event does not apply; run reconciliation first.
 pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation, BookError> {
     struct Twin {
         q: Queue,

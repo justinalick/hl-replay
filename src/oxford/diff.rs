@@ -71,6 +71,11 @@ enum Obj<'a> {
 }
 
 /// Parse JSON lines, keeping only `coin`. Lines for other coins are skipped.
+///
+/// # Errors
+///
+/// Returns [`IngestError`] on a line that is not valid JSON in the Oxford schema, or a
+/// price or size that does not fit `scale`.
 pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>, IngestError> {
     let mut out = Vec::new();
     for (index, line) in text.split(|&b| b == b'\n').enumerate() {

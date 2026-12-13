@@ -280,6 +280,11 @@ impl Observer for State {
 }
 
 /// Run the study over a reconciled replay.
+///
+/// # Errors
+///
+/// Returns [`ReplayError`] on a gap or an event the book rejects; run reconciliation
+/// first.
 pub fn cancels_before_takers(
     book: Book,
     events: &[Event],

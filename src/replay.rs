@@ -282,6 +282,11 @@ impl<'a> Replay<'a> {
     }
 
     /// Apply all batches, calling `on_batch` after each one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ReplayError`]: a gap when `fail_on_gap` is set, or an event
+    /// the book rejects.
     pub fn run(&mut self, mut on_batch: impl FnMut(&Book, &Batch)) -> Result<u64, ReplayError> {
         while let Some(b) = self.step() {
             let b = b?;

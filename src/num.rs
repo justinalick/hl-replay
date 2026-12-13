@@ -45,6 +45,11 @@ impl Scale {
     }
 
     /// Parse a decimal price string exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NumError`] if `s` is not a plain decimal, has more decimals than the
+    /// scale allows, or overflows.
     pub fn parse_px(self, s: &str) -> Result<Px, NumError> {
         let v = parse_decimal(s, self.px_decimals)?;
         i64::try_from(v)
@@ -53,11 +58,21 @@ impl Scale {
     }
 
     /// Parse a decimal size string exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NumError`] if `s` is not a plain decimal, has more decimals than the
+    /// scale allows, or overflows.
     pub fn parse_sz(self, s: &str) -> Result<Sz, NumError> {
         parse_decimal(s, self.sz_decimals).map(Sz)
     }
 
     /// Convert an Oxford fixed-point `u32` price (DESIGN.md 2.2) exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NumError`] if the value has more decimals than the scale allows or
+    /// overflows.
     pub fn oxford_px(self, enc: u32) -> Result<Px, NumError> {
         let v = oxford_fixed(enc, self.px_decimals)?;
         i64::try_from(v)
@@ -66,6 +81,11 @@ impl Scale {
     }
 
     /// Convert an Oxford fixed-point `u32` size exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NumError`] if the value has more decimals than the scale allows or
+    /// overflows.
     pub fn oxford_sz(self, enc: u32) -> Result<Sz, NumError> {
         oxford_fixed(enc, self.sz_decimals).map(Sz)
     }
