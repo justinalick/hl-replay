@@ -71,6 +71,7 @@ Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. E
 - **Fault injection:** `examples/inject_errors.rs` corrupts one record per trial and counts what gets past the join, the reconciliation and the queue model. Of 23 kinds of error, 20 are caught in every trial. DESIGN.md section 6 has the table and says why the other three can pass (14 of 400, 2 of 312 and 27 of 51 trials).
 - **Queue model against history:** a twin of every traded order must match its fills by the end of every block (fixture in CI: 3,246 trades; the two hours: 141,688; 0 mismatches). Orders that were resized or skipped by the matching engine are left out: 1,417 in the two hours.
 - **Fill times:** every fill is dated by its trade. A second record confirms that time for 98% of the fills in the first hour and 95% in the second; the rest are TWAP slices that leave the order resting, and the run reports their count.
+- **Second reconstructor:** oxarchive's L4 reconstructor (separate code, `f64`), fed the same Oxford diffs, matches the book's oid sets, order sizes and level totals at all 1,776 fixture blocks. Both read the same input, so this is a second opinion, not ground truth ([docs/cross-validation.md](docs/cross-validation.md)).
 - **Property tests** of the book against a simple reference model (proptest).
 - **Golden digest** of the replay's output after every block, the same on Linux and macOS.
 - **Allocation test:** a counting allocator shows the replay allocates nothing.
