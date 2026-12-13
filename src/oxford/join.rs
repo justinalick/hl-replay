@@ -64,8 +64,12 @@ pub struct SeedOrder {
     pub sz_uncertain: bool,
     /// Creation time in ns (`ts - timestampDiff`), if a status exists. Only
     /// the millisecond is meaningful: `timestampDiff` is whole milliseconds.
-    /// Seeds queue by oid, not by this time.
+    /// Seeds queue by oid, not by this time, unless triggered.
     pub created_ns: Option<u64>,
+    /// A trigger order that triggered before the data. It joined its queue
+    /// when it triggered, not when its oid was handed out, and
+    /// `created_ns` is then that time.
+    pub triggered: bool,
 }
 
 /// A diff that could not be joined cleanly. Reconciliation reports these.
@@ -471,12 +475,31 @@ impl Joiner<'_> {
         }
         self.out.trades = self.trades[..self.next_trade].to_vec();
         self.classify();
-        // Oids are handed out in sequence (D5), so they give the order the
-        // seeds were placed in. Creation time would not: it is whole
-        // milliseconds, and a seed with no status in the data has none.
-        self.out.seeds.sort_by_key(|s| s.oid);
+        queue_seeds(&mut self.out.seeds);
         self.out
     }
+}
+
+/// Put seeds in the order they joined their queues. Oids are handed out in
+/// sequence (D5), so they give the order orders were placed in; creation
+/// time would not, being whole milliseconds, and missing for a seed with no
+/// status in the data. A triggered order joined when it triggered: it goes
+/// after every order placed before that millisecond. Each plain seed is
+/// dated by the latest creation time known up to its oid.
+fn queue_seeds(seeds: &mut [SeedOrder]) {
+    seeds.sort_by_key(|s| s.oid);
+    let mut placed = 0;
+    let mut key = HashMap::with_capacity(seeds.len());
+    for s in seeds.iter() {
+        let ms = s.created_ns.map_or(0, |ns| ns / 1_000_000);
+        if s.triggered {
+            key.insert(s.oid, (ms, true));
+        } else {
+            placed = placed.max(ms);
+            key.insert(s.oid, (placed, false));
+        }
+    }
+    seeds.sort_by_key(|s| (key[&s.oid], s.oid));
 }
 
 /// True when `t` is the trade behind the `update` diff `d`: same resting
@@ -522,6 +545,7 @@ fn seed_for(
         sz,
         sz_uncertain,
         created_ns,
+        triggered: first.is_some_and(|r| r.triggered),
     }
 }
 
@@ -673,6 +697,35 @@ mod tests {
             .collect();
         assert_eq!(seeds.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(seeds[2].1, None);
+    }
+
+    /// A trigger order resting from before the data joined its queue when
+    /// it triggered, which its oid does not show (BTC, 2025-12-26 02:00
+    /// UTC: a stop that triggered at 23:11 sat behind a GTC order placed at
+    /// 22:41 with a later oid).
+    #[test]
+    fn a_triggered_seed_queues_by_the_time_it_triggered() {
+        let mut c = Case::default();
+        for oid in 1..=3 {
+            c.seed(oid, BID, PX, SZ);
+        }
+        // Order 1 triggered at 3 s; order 2 was placed at 2 s, order 3 at 4 s.
+        for (oid, ts, diff_ms) in [
+            (1, 10_000_000_000, 7_000),
+            (2, 10_000_000_000, 8_000),
+            (3, 10_000_000_000, 6_000),
+        ] {
+            c.remove(ts, 1, oid, status_id::CANCELED);
+            c.status_mut(oid, status_id::CANCELED).timestamp_diff_ms = diff_ms;
+        }
+        c.status_mut(1, status_id::CANCELED).triggered = true;
+        let order: Vec<_> = c
+            .join()
+            .seeds
+            .iter()
+            .map(|s| (s.oid, s.triggered))
+            .collect();
+        assert_eq!(order, [(2, false), (1, true), (3, false)]);
     }
 
     #[test]

@@ -63,7 +63,7 @@ use std::fmt;
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
-use crate::num::Scale;
+use crate::num::{Px, Scale};
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, order_type_id, status_id, tif_id};
 use crate::oxford::trade::Trade;
@@ -158,9 +158,13 @@ pub struct Report {
     pub adds_clipped: usize,
     /// Triggered position TP/SL adds whose status size is 0 (whole position).
     pub adds_position_sized: usize,
-    /// Triggered stop or take-profit market orders that rest at a price
-    /// other than their status price, within the 10% slippage tolerance.
-    pub adds_market_trigger_slipped: usize,
+    /// Triggered orders that rest at a price other than the limit of their
+    /// trigger statuses: the price of their first status after the trigger,
+    /// or within the 10% slippage of a stop or take-profit market order.
+    pub adds_triggered_repriced: usize,
+    /// Adds whose status price is all ones (too large for the record), so
+    /// the price could not be compared.
+    pub adds_px_unrepresentable: usize,
     /// Removes by reason: (fill, cancel).
     pub removes: (usize, usize),
     /// Fill removes of seeded orders whose last trade is before the data,
@@ -202,6 +206,9 @@ struct Tables<'a> {
     terminal: HashMap<u64, &'a StatusRecord>,
     /// The last status of any kind.
     last: HashMap<u64, &'a StatusRecord>,
+    /// The first status of a trigger order after it triggered, which
+    /// carries the price it rests at.
+    after_trigger: HashMap<u64, &'a StatusRecord>,
     /// Size each order took as the aggressor of its trades.
     taken: HashMap<u64, u64>,
     /// Orders the matching engine skipped and canceled (margin, self-trade,
@@ -218,12 +225,16 @@ impl<'a> Tables<'a> {
             any: HashMap::new(),
             terminal: HashMap::new(),
             last: HashMap::new(),
+            after_trigger: HashMap::new(),
             taken: HashMap::new(),
             skipped: HashMap::new(),
         };
         for r in statuses {
             t.any.entry(r.oid).or_insert(r);
             t.last.insert(r.oid, r);
+            if r.triggered && !r.is_trigger {
+                t.after_trigger.entry(r.oid).or_insert(r);
+            }
             match r.status_id {
                 status_id::TRIGGERED => {
                     t.entry.insert(r.oid, r);
@@ -569,22 +580,15 @@ fn check_add(
         .oxford_px(r.limit_px)
         .map_err(|err| (STATUS, err.to_string()))?;
     if px != e.px {
-        // A stop or take-profit market order is sent at its trigger price
-        // with a slippage tolerance of 10% (HL docs, TP/SL orders): it can
-        // rest anywhere from its status price to 10% through it.
-        let market_trigger = r.is_trigger
-            && matches!(
-                r.order_type_id,
-                order_type_id::STOP_MARKET | order_type_id::TP_MARKET
-            );
-        let (lo, hi) = match side {
-            Side::Bid => (i128::from(px.0) * 10, i128::from(px.0) * 11),
-            Side::Ask => (i128::from(px.0) * 9, i128::from(px.0) * 10),
-        };
-        if !(market_trigger && (lo..=hi).contains(&(i128::from(e.px.0) * 10))) {
+        if r.limit_px & PX_MANTISSA == PX_MANTISSA {
+            // The price does not fit the 29 bits of the record (a stop sent
+            // with a limit of 900,000,001): nothing to compare.
+            report.adds_px_unrepresentable += 1;
+        } else if r.is_trigger && triggered_at(t, r, side, e.px)? {
+            report.adds_triggered_repriced += 1;
+        } else {
             return Err((STATUS, format!("px {}, status says {}", e.px.0, px.0)));
         }
-        report.adds_market_trigger_slipped += 1;
     }
     let status_sz = t
         .scale
@@ -612,6 +616,39 @@ fn check_add(
     }
     report.adds_partially_filled_on_arrival += usize::from(taken > 0);
     Ok(())
+}
+
+/// All ones in the 29-bit value of an Oxford price: the price did not fit.
+const PX_MANTISSA: u32 = (1 << 29) - 1;
+
+/// Whether a trigger order rests at `at` once triggered, when that is not
+/// the limit price of its trigger statuses. The first status after the
+/// trigger carries the price it rests at. Without one, a stop or
+/// take-profit market order is sent with a slippage tolerance of 10% from
+/// its trigger price (HL docs, TP/SL orders), rounded to a valid price: it
+/// rests from the trigger price to 10% through it, with half a percent and
+/// a tick of room for the rounding.
+fn triggered_at(t: &Tables, r: &StatusRecord, side: Side, at: Px) -> Result<bool, Failed> {
+    const STATUS: &str = "add matches status";
+    let px = |raw: u32| {
+        t.scale
+            .oxford_px(raw)
+            .map_err(|err| (STATUS, err.to_string()))
+    };
+    if let Some(a) = t.after_trigger.get(&r.oid) {
+        return Ok(px(a.limit_px)? == at);
+    }
+    if !matches!(
+        r.order_type_id,
+        order_type_id::STOP_MARKET | order_type_id::TP_MARKET
+    ) {
+        return Ok(false);
+    }
+    let (trigger, at) = (i128::from(px(r.trigger_px)?.0), i128::from(at.0));
+    Ok(match side {
+        Side::Bid => trigger <= at && at * 1000 <= trigger * 1105 + 1000,
+        Side::Ask => at <= trigger && at * 1000 >= trigger * 895 - 1000,
+    })
 }
 
 /// A remove against the size on the book and the status that ended the
@@ -1074,41 +1111,74 @@ mod tests {
     }
 
     /// A triggered stop or take-profit market order rests at up to 10%
-    /// through its status price (BTC, 2025-12-02 10:35 UTC: a stop at
-    /// 50,728.0 rested as a bid at 55,800.0). Any other order, or any price
-    /// further away, fails the check.
+    /// through its trigger price, whatever its limit (BTC, 2025-12-02 10:35
+    /// UTC: a stop at 50,728.0 rested as a bid at 55,800.0). Any other
+    /// order, or any price further away, fails the check.
     #[test]
     fn a_triggered_market_order_may_rest_within_its_slippage() {
         const STATUS: &str = "add matches status";
-        let trigger = |c: &mut Case, kind: u8, status_px: i64| {
-            c.activate(60, 5, 80, BID);
-            let r = c.status_mut(80, status_id::TRIGGERED);
-            (r.order_type_id, r.limit_px) = (kind, enc_px(status_px));
-        };
-        for kind in [order_type_id::STOP_MARKET, order_type_id::TP_MARKET] {
-            let mut c = valid();
-            trigger(&mut c, kind, PX * 10 / 11 + 1);
-            let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
-            assert_eq!(r.adds_market_trigger_slipped, 1);
-            assert_eq!(failing(|c| trigger(c, kind, PX * 10 / 11 - 1)), STATUS);
-            assert_eq!(failing(|c| trigger(c, kind, PX + 1)), STATUS);
-        }
-        assert_eq!(failing(|c| trigger(c, 0, PX - 10)), STATUS);
-        assert_eq!(failing(|c| trigger(c, 5, PX - 10)), STATUS);
-        // An ask goes the other way: down to 10% below.
-        let ask = |c: &mut Case, rests_at: i64| {
-            c.activate(60, 5, 80, ASK);
+        let trigger = |c: &mut Case, kind: u8, side: Side, rests_at: i64, trigger_px: i64| {
+            c.activate(60, 5, 80, side);
             c.diffs.last_mut().unwrap().px = Px(rests_at);
             let r = c.status_mut(80, status_id::TRIGGERED);
-            (r.order_type_id, r.limit_px) = (order_type_id::STOP_MARKET, enc_px(1300));
+            r.order_type_id = kind;
+            (r.limit_px, r.trigger_px) = (enc_px(rests_at - 500), enc_px(trigger_px));
         };
-        for rests_at in [1170, 1300] {
-            let mut c = valid();
-            ask(&mut c, rests_at);
-            reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        for kind in [order_type_id::STOP_MARKET, order_type_id::TP_MARKET] {
+            for (side, rests_at, ok, bad) in [
+                (BID, PX, [905, PX], [904, PX + 1]),
+                (ASK, 1170, [1170, 1308], [1169, 1309]),
+            ] {
+                for trigger_px in ok {
+                    let mut c = valid();
+                    trigger(&mut c, kind, side, rests_at, trigger_px);
+                    let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+                    assert_eq!(r.adds_triggered_repriced, 1);
+                }
+                for trigger_px in bad {
+                    assert_eq!(
+                        failing(|c| trigger(c, kind, side, rests_at, trigger_px)),
+                        STATUS
+                    );
+                }
+            }
         }
-        assert_eq!(failing(|c| ask(c, 1169)), STATUS);
-        assert_eq!(failing(|c| ask(c, 1301)), STATUS);
+        for kind in [0, 5] {
+            assert_eq!(failing(|c| trigger(c, kind, BID, PX, PX)), STATUS);
+        }
+    }
+
+    /// Once it triggers, an order's statuses carry the price it rests at:
+    /// that price decides, for any order type (BTC, 2025-12-30 09:00 UTC: a
+    /// stop with a limit of 90,000.0 rested at 90,001.0, and its cancel
+    /// says 90,001.0).
+    #[test]
+    fn a_triggered_order_rests_at_the_price_of_its_next_status() {
+        const STATUS: &str = "add matches status";
+        let trigger = |c: &mut Case, after: i64| {
+            c.activate(60, 5, 80, BID);
+            c.status_mut(80, status_id::TRIGGERED).limit_px = enc_px(PX + 5);
+            c.remove(70, 5, 80, status_id::CANCELED);
+            let r = c.status_mut(80, status_id::CANCELED);
+            (r.triggered, r.limit_px) = (true, enc_px(after));
+        };
+        let mut c = valid();
+        trigger(&mut c, PX);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.adds_triggered_repriced, 1);
+        assert_eq!(failing(|c| trigger(c, PX - 1)), STATUS);
+    }
+
+    /// A price too large for the 29 bits of a status record is stored as
+    /// all ones (BTC, 2025-12-12 10:00 UTC: a stop resting at 900,000,001.0).
+    /// It cannot be compared, and is counted.
+    #[test]
+    fn a_status_price_too_large_to_record_is_not_compared() {
+        let mut c = valid();
+        c.add_at(60, 5, 80, ASK, ALO, (PX + 30, SZ));
+        c.status_mut(80, OPEN).limit_px = PX_MANTISSA;
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.adds_px_unrepresentable, 1);
     }
 
     #[test]
