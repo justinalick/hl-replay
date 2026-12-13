@@ -176,6 +176,21 @@ mod tests {
     }
 
     #[test]
+    fn errors_say_what_is_wrong_and_quote_the_input() {
+        let s = Scale::perp(5);
+        let message = |text: &str| s.parse_sz(text).unwrap_err().to_string();
+        assert_eq!(message("-1"), "not a decimal: \"-1\"");
+        assert_eq!(
+            message("0.000001"),
+            "too many decimals for scale: \"0.000001\""
+        );
+        assert_eq!(
+            message("99999999999999999999"),
+            "value overflows: \"99999999999999999999\""
+        );
+    }
+
+    #[test]
     fn oxford_encoding_matches_schema_example() {
         // SCHEMA.md: 96,543.21 encodes as (2 << 29) | 9654321.
         let s = Scale {
