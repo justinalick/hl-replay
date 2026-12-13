@@ -17,4 +17,6 @@ for chunk in r.blocks(depth=1, chunk_blocks=10_000):
     ...                          # stream long windows in chunks
 ```
 
+Version 0.1.2 changed this API: `OxfordReplay` takes the trade file as a third input, and `blocks()` replaces `batches()`. The reasons are in the [changelog](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md).
+
 The simulator, the cancel-first study and the hftbacktest export are in the Rust crate. See the main README.

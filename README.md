@@ -2,28 +2,30 @@
 
 [![CI](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml)
 
-An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust with Python bindings. It replays the open Oxford L4 dataset with Hyperliquid's in-block ordering (post-only orders, then cancels, then takers), tracks exact queue position, and fills your hypothetical orders against real flow with latency counted in batches.
+An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust with Python bindings. It replays the open Oxford L4 dataset block by block with Hyperliquid's in-block ordering (post-only orders, then cancels, then takers), tracks exact queue position, and fills your hypothetical orders against real flow with latency counted in blocks.
 
 Rebuilding the book from L4 data is a solved problem. hl-replay is about what comes after: **would my order have filled, when, and what was the queue in front of it?**
 
 ## Results in one screen
 
-All numbers are on real data: Oxford L4, BTC, 2025-12-01 (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720, CC BY 4.0).
+All numbers are on real data: two hours of BTC from the Oxford L4 dataset, 2025-12-01 00:00 to 02:00 UTC (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720, CC BY 4.0). The first three minutes are committed as a fixture, and CI runs the same checks on it.
 
 | | |
 |---|---|
-| **Correct** | One hour (5.0 M book events) reconciles at every one of 37,373 timestamp groups. A virtual copy placed at the queue position of each of the 75,748 orders that traded fills **exactly** as the real order did: 100,971 trades, **0 mismatches**. |
+| **Correct** | Every fill in the replay is the next trade in Oxford's trade file, with the same order, price and size: **141,934 fills** in the two hours, no trade left over. 28 named checks tie the book diffs, the order statuses and the trades to each other after every one of 75,519 blocks. A virtual twin at the queue position of each of 106,740 orders that traded fills **exactly** as the real order did: **0 mismatches**. The checks are tested too: of 23 kinds of error injected into the fixture, 20 are caught every time, and the three that can get through are named. |
 | **Deterministic** | The same replay digest on Linux x86 and macOS ARM in CI, every run. |
-| **Fast** | **73 ns p50, 286 ns p99** per book update; **19 M updates/s** for the batch replay; **zero heap allocations** on the hot path (tested). |
-| **Useful** | Study: Hyperliquid runs cancels before takers in each batch. Without that rule, makers would have been filled on **1,293 BTC ($114.5 M, 13% of the hour's volume)** they were trying to cancel. Marked to the mid 1 s later those fills average **-0.07 bps**, against **+1.16 bps** for fills that happened. The rule screens out fills about 1.2 bps worse than average. One hour of one coin in a falling market, behavior held fixed: [method and caveats](docs/cancel-first.md). |
+| **Fast** | **78 ns p50, 327 ns p99** per book update over a full hour (5.0 M updates), **18.7 M updates/s** for the replay, **zero heap allocations** in it (tested on the fixture and both hours). From compressed files to a verified replay that hour takes 13 s: parsing, joining and checking are the slow part, not the book. |
+| **Useful** | Study: Hyperliquid runs a block's cancels before its takers. With **takers before cancels**, **13.40%** (95% interval 11.5% to 15.3%) and **13.75%** (9.6% to 17.9%) more size would have traded in the two hours, all of it against quotes that were being pulled. Those fills are close to break-even for the maker: marked to the mid 1 s later, **-0.07 bps** [-0.89, +0.74] and **-0.51 bps** [-0.95, -0.08]. They mark below the fills that did happen at every horizon in both hours, but the interval of that gap excludes zero only in the second hour, at 1 s and 10 s. Two hours of one coin, behavior held fixed, and takers that found nothing to hit are not modeled: [method, intervals and caveats](docs/cancel-first.md). |
+
+Version 0.1.2 answers an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): the two blockers and four majors are fixed, the minor one in part. It withdraws 0.1.1's study headline and its fixture-only benchmark numbers, and it changes the API: [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture in five minutes
 
 ```mermaid
 flowchart LR
-    A["Oxford L4 files<br/>order statuses (54-byte records)<br/>book diffs (JSON lines)"] --> B["ingest + join<br/>src/oxford"]
+    A["Oxford L4 files<br/>order statuses (54-byte records)<br/>book diffs (JSON lines)<br/>trades (JSON lines)"] --> B["ingest + join<br/>src/oxford"]
     B -->|"timestamped events + seed orders"| C["reconcile<br/>src/reconcile"]
-    C -->|"verified or the run fails"| D["batch replay<br/>src/replay"]
+    C -->|"verified or the run fails"| D["block replay<br/>src/replay"]
     D --> E["Book<br/>src/book"]
     D -->|"observer hooks per phase"| F["simulator<br/>src/sim"]
     D --> G["cancel-first study<br/>src/study"]
@@ -31,40 +33,46 @@ flowchart LR
     D --> I["Python / Polars<br/>python/"]
 ```
 
-1. **Join two streams.** Oxford's book diffs say what changed but carry no time and no reason; its order statuses carry both. Each diff takes the time and reason of its order's matching status (DESIGN.md section 5). Orders resting before the window are seeded from the first time the data touches them.
-2. **Reconcile before anything else.** The data has no snapshots, so correctness is checked as invariants (linked lists, level totals, uncrossed book at every timestamp group) plus cross-checks between the streams (every add matches its status's side, price and size). Benchmarks, the simulator, the study and the bindings all refuse unverified data.
-3. **Replay in batches.** Hyperliquid sorts each batch of actions: actions that place no GTC or IOC order (including post-only), then cancels, then GTC and IOC. A batch is a run of events whose sort category never decreases, so each batch has three phases. Oxford has no block numbers, so the batch is inferred from the data (DESIGN.md D3).
-4. **The book.** Prices and sizes are exact integers (no floats). Orders live in a slab with intrusive doubly linked FIFO levels, so add, fill, cancel and insert-before are O(1) after one hash lookup. Price levels are a sorted `Vec` with the best price at the end, so the touch is the cheap end. Everything is pre-sized, so the hot path never allocates.
-5. **Hypothetical orders.** A simulated order never changes historical flow. It records the historical orders ahead of it at its price; it fills when trades consume that queue and reach orders behind it, or when trades print through its price. Cancels ahead move it up but never fill it. Actions land `k` batches after submission, in the phase the sort puts them in. The model is validated against every historical trade (`sim::validate_queue_model`).
+1. **Join three streams.** Oxford's book diffs say what changed but carry no time and no reason. Its order statuses carry both, and its trade file dates every fill and names the two orders. Each diff takes the time and reason of its order's matching status, and each fill the time of its trade (DESIGN.md section 5). Orders resting before the window are seeded from the first time the data touches them.
+2. **Reconcile before anything else.** The data has no snapshots, so correctness is checked two ways: book invariants after every block (linked lists, level totals, no empty order or level, an uncrossed book), and each stream against the other two on every event (an add against its status, a fill against its trade and against the first order of the best level, what an order took against what its statuses report). That is 28 named checks, each with a unit test that feeds it a failing input (DESIGN.md section 6). The benches, the examples and the Python bindings run them first and stop on any violation.
+3. **Replay block by block.** The unit of time is the block: every event that carries one block time. Inside a block Hyperliquid sorts the actions: those that place no GTC or IOC order (post-only orders among them), then cancels, then GTC and IOC orders. A modify is sorted by the order it places. The data lists events in execution order, and 99% of blocks are one sorted run. The replay cuts the others into batches where the order starts again (DESIGN.md section 7 and D3).
+4. **The book.** Prices and sizes are exact integers (no floats). Orders live in a slab with intrusive doubly linked FIFO levels, so add, fill, cancel and insert-before are O(1) after one hash lookup. Price levels are a sorted `Vec` with the best price at the end, so the touch is the cheap end. The book is sized for the most orders and levels that rest at once, so the hot path never allocates.
+5. **Hypothetical orders.** A simulated order never changes historical flow. It records the historical orders ahead of it at its price. It fills when trades consume that queue and reach orders behind it, when trades print through its price, or when a taker order comes to rest through its price. Cancels ahead move it up but never fill it. Actions land `k` blocks after submission, in the phase the sort puts them in. The model is validated against every historical trade (`sim::validate_queue_model`).
 
 Full design, data formats and the decisions behind them: [DESIGN.md](DESIGN.md).
 
 ## Benchmarks
 
-Committed fixture: 173,367 BTC book updates over three minutes. Every bench reconciles the replay before timing it.
+Every bench reconciles its input before timing it. The hour is 2025-12-01 00:00 to 01:00 UTC.
 
-| Measure | Result |
-|---|---|
-| Per-update latency, p50 / p90 / p99 / p99.9 | 73 / 135 / 286 / 437 ns |
-| Batch replay throughput (hot path) | 19.2 M updates/s (9.1 ms per fixture, criterion median) |
-| Parse order statuses | 124 M records/s |
-| Parse book diffs (JSON) | 2.85 M diffs/s |
-| Heap allocations in the replay loop | 0 |
+| Measure | Fixture (173,367 updates) | Hour (5,008,093 updates) |
+|---|---:|---:|
+| Per-update latency, p50 / p90 / p99 / p99.9 | 66 / 87 / 187 / 325 ns | 78 / 120 / 327 / 827 ns |
+| Replay throughput (hot path) | 25.3 M updates/s | 18.7 M updates/s |
+| Heap allocations in the replay | 0 | 0 |
+| Compressed files to a verified replay | 0.26 s | 13.2 s |
+| Peak memory | 71 MB | 1,965 MB |
 
-Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. Latency includes a 22 ns timer pair. Treat these as indicative; ingest, not the book, is the bottleneck end to end. Details: [docs/benchmarks.md](docs/benchmarks.md). Reproduce: `cargo bench --bench latency` and `cargo bench --bench replay`.
+Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. Each figure is the median of 9 runs on the fixture and 7 on the hour, because the machine has slow spells in which everything is 30% worse. Latency includes a 22 ns timer pair. Treat the numbers as indicative. The spread, per-stage throughput and the comparison with 0.1.1: [docs/benchmarks.md](docs/benchmarks.md). Reproduce: `cargo bench --bench latency` and `cargo bench --bench replay`.
 
 ## How correctness is checked
 
-- **Reconciliation** at every timestamp group, on the fixture in CI and on a full hour locally.
-- **Queue model vs history:** a twin of every traded order must match its fills by the end of every timestamp group (fixture in CI: 3,246 trades; full hour: 100,971; both with 0 mismatches).
+- **Reconciliation:** 28 named checks after every block, on the fixture in CI and on both hours locally. Every check has a unit test with an input that fails it. What they pin:
+  - *Fills:* each is the next trade of the trade file (order, price, size) and takes the first order of the best level.
+  - *Adds:* an order rests with its status size minus what it took on arrival, exactly, for every order type but two. A reduce-only order may rest with less, because the exchange clips it to the position, so its size is pinned only by a later cancel or fill. A position TP/SL of size zero is not checked.
+  - *Cancels:* each removes exactly the size its status reports.
+  - *Queue order:* adds arrive in the order of their ids, so time priority inside a level is the exchange's.
+- **Fault injection:** `examples/inject_errors.rs` corrupts one record per trial and counts what gets past the join, the reconciliation and the queue model. Of 23 kinds of error, 20 are caught in every trial. DESIGN.md section 6 has the table and says why the other three can pass (14 of 400, 2 of 312 and 27 of 51 trials).
+- **Queue model against history:** a twin of every traded order must match its fills by the end of every block (fixture in CI: 3,246 trades; the two hours: 141,688; 0 mismatches). Orders that were resized or skipped by the matching engine are left out: 1,417 in the two hours.
+- **Fill times:** every fill is dated by its trade. A second record confirms that time for 98% of the fills in the first hour and 95% in the second; the rest are TWAP slices that leave the order resting, and the run reports their count.
 - **Property tests** of the book against a simple reference model (proptest).
-- **Golden digest** of the replay's output after every batch, the same on Linux and macOS.
-- **Allocation test:** a counting allocator proves the replay loop allocates nothing.
-- **Export round trip:** the hftbacktest file reads back exactly and rebuilds the same final book.
+- **Golden digest** of the replay's output after every block, the same on Linux and macOS.
+- **Allocation test:** a counting allocator shows the replay allocates nothing.
+- **hftbacktest:** the export runs inside the hftbacktest crate in a test. hftbacktest rebuilds the same resting orders from it, and test orders sent to both simulators fill at the same block time except where the two fill rules differ; the test checks each difference against the data.
 
 ## Quick start
 
-Rust, placing a simulated post-only bid at the touch on the committed fixture (adapted from the crate doctest in `src/lib.rs`):
+Rust, placing a simulated post-only bid at the touch on the committed fixture (the crate doctest in `src/lib.rs`):
 
 ```rust
 use std::num::NonZeroU64;
@@ -80,20 +88,27 @@ let dir = Path::new("tests/fixtures/oxford");
 let scale = Scale::for_coin("BTC").unwrap();
 let statuses = oxford::parse_statuses(&oxford::read_gz(&dir.join("btc_20251201_00_order_statuses.bin.gz"))?)?;
 let diffs = parse_diffs(&oxford::read_gz(&dir.join("btc_20251201_00_book_diffs.jsonl.gz"))?, "BTC", scale)?;
-let joined = oxford::join(&diffs, &statuses, scale);
+let trades = oxford::parse_trades(&oxford::read_gz(&dir.join("btc_20251201_00_trades.jsonl.gz"))?, "BTC", scale)?;
+let joined = oxford::join(&diffs, &statuses, &trades, scale);
 replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
 
 let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
-let mut sim = Simulator::new(replay, SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() });
+let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
+let mut sim = Simulator::new(replay, cfg);
 let bid = sim.book().best_bid().unwrap();
-let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC
-while let Some(batch) = sim.step() {
-    batch?;
-    println!("{:?} {:?}", sim.order(id).status, sim.queue_position(id));
+let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC, live two blocks later
+while let Some(block) = sim.step() {
+    block?;
+    if sim.order(id).filled.0 > 0 {
+        break;
+    }
 }
+println!("{:?}, queue: {:?}", sim.order(id), sim.queue_position(id));
 ```
 
-Python (`pip install ./python` from a clone):
+The Rust API does not force the `replay_oxford` call. Make it: everything in this repository does.
+
+Python (`pip install hl-replay`, or `pip install ./python` from a clone):
 
 ```python
 import hl_replay
@@ -101,9 +116,11 @@ import hl_replay
 r = hl_replay.OxfordReplay(
     "tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz",
     "tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz",
-)
+    "tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz",
+    coin="BTC",
+)                              # raises if the three files do not reconcile
 events = r.events()            # Polars: one row per book event
-top = r.top_of_book(depth=5)   # Polars: one row per batch, top five levels
+top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 ```
 
 Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 feed format:
@@ -111,34 +128,41 @@ Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 feed format
 ```text
 cargo run --release --example export_hftbacktest -- \
     tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz \
-    tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz BTC btc_l3.npy
+    tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz \
+    tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz BTC btc_l3.npy
 ```
 
-Reproduce the cancel-first study on the full hour (streams the hour's archive members from Zenodo and writes 88 MB; expected SHA-256 values are in [docs/cancel-first.md](docs/cancel-first.md)):
+Reproduce the study on a full hour. The script streams the hour's archive members from Zenodo and writes 89 MB; `--hour 1` gets the second hour, and the expected SHA-256 values are in [docs/cancel-first.md](docs/cancel-first.md):
 
 ```text
-python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_1h
+python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0
 cargo run --release --example cancel_first -- \
-    data/oxford_1h/btc_20251201_00_book_diffs.jsonl.gz \
-    data/oxford_1h/btc_20251201_00_order_statuses.bin.gz BTC
+    data/oxford_h0/btc_20251201_00_book_diffs.jsonl.gz \
+    data/oxford_h0/btc_20251201_00_order_statuses.bin.gz \
+    data/oxford_h0/btc_20251201_00_trades.jsonl.gz BTC
 ```
 
 ## Limitations
 
-- **Oxford data only** in v0.1. Hyperliquid node output (which has block numbers) is designed for but not built (ROADMAP.md backlog).
+- **Oxford data only.** Hyperliquid node output, which has block heights and snapshots, is designed for but not built (ROADMAP.md M7).
 - **BTC only.** Each coin needs its size decimals; BTC is the only one verified against data.
-- **Batches are inferred**, not read from blocks. Latency is in batches.
+- **Blocks come from block times.** The data has no block heights, so a block is every event with one block time. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
 - **No market impact.** Simulated orders do not change what historical traders did.
 - **Orders the data never touches are invisible.** An order resting untouched through the whole window cannot be seen, so a simulated order may have more queue ahead than the replay shows. Longer windows shrink this.
-- **Plain FIFO.** Correct for the December 2025 data; Hyperliquid added priority fees in 2026, which the event type supports (`insert_before`) but the Oxford data does not contain.
+- **Reconciliation has known blind spots**, listed in DESIGN.md section 6: for example the size of a reduce-only order until a cancel or a fill pins it.
+- **Plain FIFO.** Correct for the December 2025 data. Hyperliquid added priority fees in 2026, which the event type supports (`insert_before`) but the Oxford data does not contain.
+- **Nothing streams.** The three files are read whole, so memory grows with the input: an hour of BTC needs 2 GB.
+- **The study is two hours of one coin on one day.** The many-hour version is ROADMAP.md M9.
 
 ## Status
 
-v0.1. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). New features wait for v0.1 and an approved issue.
+Version 0.1.2. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
+
+Building needs Rust 1.85 or later. Running the tests needs Rust 1.91.1 or later, because the hftbacktest crate that one test runs the export through does.
 
 ## Data
 
-Fixtures come only from the Oxford dataset, cut by [scripts/extract_oxford_fixture.py](scripts/extract_oxford_fixture.py) (byte-reproducible, user addresses stripped). No vendor data is used or redistributed.
+Fixtures come only from the Oxford dataset, cut by [scripts/extract_oxford_fixture.py](scripts/extract_oxford_fixture.py) (byte-reproducible). The fixture holds no wallet addresses: the diffs and trades are stripped of them, and the order statuses carry the dataset's numeric user ids, which the join compares to recognize a modify. No vendor data is used or redistributed.
 
 J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange," SSRN 6465720 (2026). Data: [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
