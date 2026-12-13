@@ -7,6 +7,10 @@
 //! - `remove`: the first terminal status (reason Fill or Cancel).
 //! - `update`: a partial `filled` status with the same remaining size, else
 //!   the previous event's `ts` (partial fills mostly have no status record).
+//!   An update is a trade ([`EventKind::Fill`]) unless a live order rests at
+//!   a better price on the same side, in which case it cannot have traded
+//!   and becomes [`EventKind::Resize`] (reduce-only orders clipped to the
+//!   position, for example).
 //!
 //! Each event also gets its in-batch [`Class`]: ALO adds are makers, user
 //! and scheduled cancels are cancels, and everything else (GTC adds, trigger
@@ -253,7 +257,54 @@ pub fn join(diffs: &[RawDiff], statuses: &[StatusRecord], scale: Scale) -> Joine
 
     out.seeds
         .sort_by_key(|s| (s.created_ns.unwrap_or(0), s.oid));
+    mark_resizes(&mut out);
     out
+}
+
+/// Turn size cuts that cannot be trades into [`EventKind::Resize`].
+///
+/// A resting order trades only when no live order rests at a better price
+/// on its side. Orders removed in the same `ts` by a taker-phase cancel
+/// (reduce-only, self-trade, margin) do not count as live: the matching
+/// engine skips them, but the diff stream lists their removal after the
+/// fills. A book error stops the pass; reconciliation reports it.
+fn mark_resizes(out: &mut Joined) {
+    let skipped: HashMap<u64, u64> = out
+        .events
+        .iter()
+        .filter(|e| {
+            e.class == Class::Taker
+                && matches!(
+                    e.kind,
+                    EventKind::Remove {
+                        reason: RemoveReason::Cancel(_)
+                    }
+                )
+        })
+        .map(|e| (e.oid, e.ts_ns))
+        .collect();
+    let Ok(mut book) = out.seeded_book() else {
+        return;
+    };
+    for e in &mut out.events {
+        if let EventKind::Fill { before, after } = e.kind {
+            let blocked = book
+                .levels_best_first(e.side)
+                .take_while(|&(px, _)| px != e.px)
+                .filter(|(_, l)| l.total > 0)
+                .any(|(px, _)| {
+                    book.level_orders(e.side, px)
+                        .iter()
+                        .any(|&(o, s)| s.0 > 0 && skipped.get(&o) != Some(&e.ts_ns))
+                });
+            if blocked {
+                e.kind = EventKind::Resize { before, after };
+            }
+        }
+        if book.apply(e).is_err() {
+            return;
+        }
+    }
 }
 
 /// In-batch class of a joined event (see the module docs).
@@ -266,7 +317,9 @@ fn class_of(kind: EventKind, entry: Option<&StatusRecord>) -> Class {
         EventKind::Remove {
             reason: RemoveReason::Cancel(status_id::CANCELED | status_id::SCHEDULED_CANCEL),
         } => Class::Cancel,
-        EventKind::Fill { .. } | EventKind::Remove { .. } => Class::Taker,
+        EventKind::Fill { .. } | EventKind::Resize { .. } | EventKind::Remove { .. } => {
+            Class::Taker
+        }
     }
 }
 

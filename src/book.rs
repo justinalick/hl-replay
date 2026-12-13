@@ -202,7 +202,7 @@ impl Book {
             EventKind::Add { sz, insert_before } => {
                 self.add(e.oid, e.side, e.px, sz, insert_before)
             }
-            EventKind::Fill { before, after } => {
+            EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
                 self.check_identity(e)?;
                 self.fill(e.oid, before, after)
             }
@@ -380,6 +380,14 @@ impl Book {
     /// True when the oid rests on the book.
     pub fn contains(&self, oid: u64) -> bool {
         self.index.contains_key(&oid)
+    }
+
+    /// Side, price and size of a resting order.
+    pub fn order(&self, oid: u64) -> Option<(Side, Px, Sz)> {
+        self.index.get(&oid).map(|&s| {
+            let n = &self.nodes[s as usize];
+            (n.side, n.px, n.sz)
+        })
     }
 
     /// Size of a resting order.
