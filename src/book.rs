@@ -788,5 +788,17 @@ mod tests {
         expected.bids[0].1[0].1 = Sz(4);
         let msg = b.snapshot().diff(&expected).unwrap();
         assert!(msg.contains("bid level 0 (px 99)"), "{msg}");
+        // A level at another price, and a level that is missing.
+        let mut expected = b.snapshot();
+        expected.asks[0].0 = Px(102);
+        assert_eq!(
+            b.snapshot().diff(&expected).unwrap(),
+            "ask level 0: rebuilt px Some(101), expected px Some(102)"
+        );
+        expected.asks.clear();
+        assert_eq!(
+            b.snapshot().diff(&expected).unwrap(),
+            "ask level 0: rebuilt px Some(101), expected px None"
+        );
     }
 }

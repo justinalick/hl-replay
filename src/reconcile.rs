@@ -1286,6 +1286,10 @@ mod tests {
         c.status_mut(65, OPEN).sz = enc_sz(7);
         c.status_mut(65, FILLED).sz = enc_sz(0);
         assert_eq!(check(&c), Ok(0));
+        // The same when its `filled` status comes a block later: an order
+        // that took its whole size has no rest to account for.
+        c.status_mut(65, FILLED).ts = 30;
+        assert_eq!(check(&c), Ok(0));
     }
 
     /// An `open` status with no add is not a gap when the order is a
