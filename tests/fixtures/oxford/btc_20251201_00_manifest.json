@@ -1,0 +1,44 @@
+{
+  "source": {
+    "doi": "10.5281/zenodo.18184441",
+    "record": 18184441,
+    "license": "CC-BY-4.0"
+  },
+  "coin": "BTC",
+  "date": "20251201",
+  "hour": 0,
+  "window_seconds": 180.0,
+  "status_ts_first_ns": 1764547199867476878,
+  "status_ts_cutoff_ns": 1764547379867476878,
+  "max_open_oid_in_window": 253902005996,
+  "book_diffs": {
+    "file": "btc_20251201_00_book_diffs.jsonl.gz",
+    "sha256": "2cb3ddaa40e528e6f986a2ffa107b0ae0a434cd35cb99f0630d6f65081f15f4d",
+    "records": 173367,
+    "by_kind": {
+      "new": 85093,
+      "remove": 85012,
+      "update": 3262
+    },
+    "non_monotone_new_oids": 3,
+    "oids_touched_before_new": 1982,
+    "source_member": "20251201/ex0.gz",
+    "source_tar_offset": 463969792,
+    "source_member_bytes": 178711491
+  },
+  "order_statuses": {
+    "file": "btc_20251201_00_order_statuses.bin.gz",
+    "sha256": "f12fd668c425b945eb9063fd6de41a8a679d6446346cb5d49eb3905cce95c73a",
+    "records": 175345,
+    "record_bytes": 54,
+    "dropped_status_ids": [
+      0,
+      3,
+      6,
+      8,
+      15,
+      17
+    ],
+    "source_member": "20251201/btc_00.data.gz"
+  }
+}
