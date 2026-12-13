@@ -51,7 +51,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] README: five-minute overview, architecture diagram, benchmark table, cancel-first headline number, reproduction instructions on the Oxford dataset
 - [x] `cargo doc` builds with no warnings; public API documented
 - [x] Tag v0.1.0 (GitHub release; wheels build on Linux, macOS and Windows)
-- [ ] Publish to crates.io and PyPI (needs maintainer accounts; see RELEASING.md)
+- [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13)
 - [ ] Writeup published on justinalick.com
 
 ## Milestones (v0.2, draft)
