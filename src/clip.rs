@@ -269,3 +269,69 @@ impl Observer for Recorder {
 fn signed(v: u64) -> i64 {
     i64::try_from(v).expect("size fits i64")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::num::Sz;
+    use crate::replay::ReplayConfig;
+
+    const MS: u64 = 1_000_000;
+
+    /// A post-only bid of one lot, alone in the block at `ts`.
+    fn bid(seq: u64, ts: u64, px: i64) -> Event {
+        Event {
+            ts_ns: ts,
+            block: None,
+            seq,
+            oid: seq,
+            side: Side::Bid,
+            px: Px(px),
+            kind: EventKind::Add {
+                sz: Sz(1),
+                insert_before: None,
+            },
+            class: Class::Maker,
+        }
+    }
+
+    #[test]
+    fn a_clip_holds_the_blocks_of_its_window_and_stops_there() {
+        let events = [
+            bid(0, 10 * MS, 100),
+            bid(1, 20 * MS, 101),
+            bid(2, 30 * MS, 102),
+            bid(3, 40 * MS, 103),
+            bid(4, 50 * MS, 104),
+        ];
+        // The clip of a window, and where it leaves the replay.
+        let record = |from: u64, to: u64| {
+            let mut r = Replay::new(Book::default(), &events, ReplayConfig::default());
+            let clip = Clip::record(&mut r, Scale::perp(5), "BTC", "test", from, to).unwrap();
+            (clip, r.position())
+        };
+
+        // From the first block up to, and without, the block at 40 ms.
+        let (clip, next) = record(10 * MS, 40 * MS);
+        assert_eq!((clip.len(), next), (3, 3));
+        assert!(clip.init.bids.is_empty() && clip.init.asks.is_empty());
+        assert_eq!((clip.t0_ns, clip.px_base), (10 * MS, 0));
+        assert_eq!(clip.blocks.t_ms, [0, 10, 20]);
+        assert_eq!(clip.blocks.end, [1, 2, 3]);
+        assert_eq!(clip.ev.px, [100, 101, 102]);
+
+        // Blocks before the window are applied and show as the first levels.
+        let (clip, next) = record(25 * MS, 45 * MS);
+        assert_eq!((clip.len(), next), (2, 4));
+        assert_eq!(clip.init.bids, [[101, 1, 1], [100, 1, 1]]);
+        assert_eq!(clip.t0_ns, 30 * MS);
+        assert_eq!(clip.blocks.t_ms, [0, 10]);
+        assert_eq!(clip.ev.px, [102, 103]);
+
+        // A window after the last block applies everything and records nothing.
+        let (clip, next) = record(60 * MS, 70 * MS);
+        assert!(clip.is_empty());
+        assert_eq!((clip.len(), next, clip.t0_ns), (0, 5, 60 * MS));
+        assert_eq!(clip.init.bids.len(), 5);
+    }
+}
