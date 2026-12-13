@@ -562,8 +562,10 @@ mod tests {
             (1, 20, 3, 4, 1)
         );
         assert!(r.step().is_none());
-        // The replay hands back the slice it was given, whole.
+        // The replay hands back the slice it was given, whole, and then
+        // the book as the last block left it.
         assert_eq!(r.events(), &v[..]);
+        assert_eq!(r.into_book().len(), 4);
     }
 
     #[test]
