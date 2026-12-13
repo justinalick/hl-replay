@@ -19,7 +19,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] Oxford L4 formats (order statuses, raw book diffs) documented field by field in DESIGN.md
 - [x] Fixture slice under `tests/fixtures/oxford/`, under 5 MB, with ATTRIBUTION.md and a reproducible extraction script in `scripts/`
 - [x] DESIGN.md covers data model, ingest, reconciliation, matching semantics (each claim cited or marked open), hot path plan and non-goals
-- [ ] Maintainer approves DESIGN.md
+- [x] Maintainer approves DESIGN.md
 
 ### M1. Ingest and book (week 1, second half)
 

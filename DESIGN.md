@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: M0 draft with open questions decided, awaiting maintainer approval. No library code exists yet. Nothing in this document is implemented.
+Status: approved by the maintainer on 2026-12-13 (M0 complete). Nothing in this document is implemented yet. No library code exists yet. Nothing in this document is implemented.
 
 Every claim about Hyperliquid or the data is tagged with its source:
 
