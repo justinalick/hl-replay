@@ -534,7 +534,7 @@ mod tests {
     const SELF_TRADE_CANCELED: u8 = 12;
 
     /// Audit finding 6: up to 0.1.1 the book had room for every order the
-    /// input ever adds, here 51.
+    /// input ever adds, here 52.
     #[test]
     fn the_seeded_book_has_room_for_the_orders_that_rest_at_once() {
         let mut c = Case::default();
@@ -590,6 +590,46 @@ mod tests {
             status_ts: 31,
         };
         assert_eq!(c.join().issues, [issue]);
+    }
+
+    /// Trades left over when the diffs run out are reported from the first
+    /// one, with their number.
+    #[test]
+    fn trades_without_a_fill_are_counted() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.taker(20, 2, 2, 2);
+        c.fill(20, 1, 2, 2);
+        let trade = c.trades[0];
+        c.trades.extend([trade; 3]);
+        let issue = JoinIssue::TradeWithoutFill {
+            index: 1,
+            oid: 1,
+            left: 3,
+        };
+        assert_eq!(c.join().issues, [issue]);
+    }
+
+    /// An order from before the data that the data only removes. A
+    /// cancel's status reports the size that was left. A `filled` status
+    /// reports the original size only, an upper bound.
+    #[test]
+    fn a_seed_that_is_only_removed_takes_its_size_from_its_status() {
+        let mut c = Case::default();
+        c.seed(1, BID, PX, SZ);
+        c.remove(10, 1, 1, status_id::CANCELED);
+        c.status_mut(1, status_id::CANCELED).sz = enc_sz(SZ - 2);
+        c.seed(2, ASK, PX + 10, SZ);
+        c.remove(10, 2, 2, status_id::FILLED);
+        c.status_mut(2, status_id::FILLED).sz = enc_sz(0);
+        let j = c.join();
+        assert!(j.issues.is_empty(), "{:?}", j.issues);
+        let seeds: Vec<_> = j
+            .seeds
+            .iter()
+            .map(|s| (s.oid, s.sz, s.sz_uncertain))
+            .collect();
+        assert_eq!(seeds, [(1, Sz(SZ - 2), false), (2, Sz(SZ), true)]);
     }
 
     #[test]
