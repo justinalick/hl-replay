@@ -64,6 +64,7 @@ pub struct SeedOrder {
     pub sz_uncertain: bool,
     /// Creation time in ns (`ts - timestampDiff`), if a status exists. Only
     /// the millisecond is meaningful: `timestampDiff` is whole milliseconds.
+    /// Seeds queue by oid, not by this time.
     pub created_ns: Option<u64>,
 }
 
@@ -470,13 +471,10 @@ impl Joiner<'_> {
         }
         self.out.trades = self.trades[..self.next_trade].to_vec();
         self.classify();
-        // Creation time is known to the millisecond only: `timestampDiff`
-        // is whole milliseconds, so the nanoseconds of `ts - timestampDiff`
-        // are those of whichever status the order has in the data. Within a
-        // millisecond the oid, handed out in sequence, gives the order.
-        self.out
-            .seeds
-            .sort_by_key(|s| (s.created_ns.unwrap_or(0) / 1_000_000, s.oid));
+        // Oids are handed out in sequence (D5), so they give the order the
+        // seeds were placed in. Creation time would not: it is whole
+        // milliseconds, and a seed with no status in the data has none.
+        self.out.seeds.sort_by_key(|s| s.oid);
         self.out
     }
 }
@@ -637,13 +635,16 @@ mod tests {
         assert_eq!(seeds, [(1, Sz(SZ - 2), false), (2, Sz(SZ), true)]);
     }
 
-    /// Two orders from before the data, placed in the same millisecond.
-    /// Their only statuses come at different sub-millisecond times, so
+    /// Seeds queue in oid order. Two orders placed in the same millisecond
+    /// have statuses at different sub-millisecond times, so
     /// `ts - timestampDiff` puts the later oid first by a fraction of a
-    /// millisecond; the oid decides. (BTC, 2025-12-02 05:00 UTC: oids
-    /// 255261403078 and 255261403568, both 04:59:50.523.)
+    /// millisecond (BTC, 2025-12-02 05:00 UTC: oids 255261403078 and
+    /// 255261403568, both 04:59:50.523). A seed with no status in the data
+    /// has no creation time at all, and up to 0.1.2 went to the front of
+    /// its level (BTC, 2025-12-11 19:00 UTC: oid 265613241396 ahead of
+    /// 265361857698).
     #[test]
-    fn seeds_from_one_millisecond_queue_in_oid_order() {
+    fn seeds_queue_in_oid_order() {
         let mut c = Case::default();
         c.seed(1, BID, PX, SZ);
         c.seed(2, BID, PX, SZ);
@@ -660,10 +661,18 @@ mod tests {
                 (2, Some(1_764_651_590_523_013_418))
             ]
         );
-        // A millisecond apart, time decides over the oid.
-        c.status_mut(2, status_id::CANCELED).timestamp_diff_ms = 22_809;
-        let order: Vec<_> = c.join().seeds.iter().map(|s| s.oid).collect();
-        assert_eq!(order, [2, 1]);
+        // A later order with no status in the data: only its fill shows.
+        c.seed(3, BID, PX, SZ);
+        c.taker(1_764_651_600_000_000_000, 2, 4, 1);
+        c.fill(1_764_651_600_000_000_000, 3, 1, 4);
+        let seeds: Vec<_> = c
+            .join()
+            .seeds
+            .iter()
+            .map(|s| (s.oid, s.created_ns))
+            .collect();
+        assert_eq!(seeds.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(seeds[2].1, None);
     }
 
     #[test]
