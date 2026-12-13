@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(pos(&s), 2);
         step(&mut s);
         assert_eq!(pos(&s), 1, "a cancel ahead moves us up");
-        assert!(s.fills().is_empty());
+        assert_eq!(s.fills(), &[]);
         step(&mut s);
         assert_eq!(s.order(id).status, Status::Filled);
         assert_eq!(
