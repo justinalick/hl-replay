@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Pooled M9 analysis from per-hour sums (docs/m9-analysis-plan.md, sections 4 to 7).
+
+Input: a directory of `<coin>_<YYYYMMDD>_<HH>.json` files, one per coin-hour,
+written by `examples/study_sums`. Every number is a ratio of sums over fills,
+so it is computed from the per-minute sums alone.
+
+Inference uses the method the coverage check chose (docs/m9-coverage.json):
+a wild cluster bootstrap-t with Webb's six-point weights and the null imposed,
+on the delete-one-day pseudo-values of each statistic, with days as clusters.
+p-values for the 9 primary tests (3 coins x 1, 10, 60 s) are Holm-adjusted.
+
+    python3 scripts/m9_pooled.py <sums dir> --out docs/m9-results.json > docs/m9-results.md
+"""
+
+import argparse
+import json
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+
+COINS = ("BTC", "ETH", "SOL")
+HORIZONS = {0: "block end", 1: "1 s", 2: "10 s", 3: "60 s"}
+PRIMARY_H = (1, 2, 3)
+ARMS = ("joint_ioc", "joint", "baseline")
+WEBB = np.array([-np.sqrt(1.5), -1.0, -np.sqrt(0.5), np.sqrt(0.5), 1.0, np.sqrt(1.5)])
+NAME = re.compile(r"^(BTC|ETH|SOL)_(\d{8})_(\d{2})\.json$")
+
+# One minute's sums as a flat vector: for each arm, size, then for each side
+# and horizon (notional, pnl).
+NH = 4
+
+
+def idx(arm, side=None, h=None, field=None):
+    a = ARMS.index(arm) * (1 + 2 * NH * 2)
+    if side is None:
+        return a
+    return a + 1 + (side * NH + h) * 2 + (0 if field == "notional" else 1)
+
+
+WIDTH = len(ARMS) * (1 + 2 * NH * 2)
+
+
+def vec(minute):
+    v = np.zeros(WIDTH)
+    for arm in ARMS:
+        v[idx(arm)] = minute[arm]["size"]
+        for side in (0, 1):
+            for h in range(NH):
+                m = minute[arm]["by_side"][side][h]
+                v[idx(arm, side, h, "notional")] = m["notional"]
+                v[idx(arm, side, h, "pnl")] = m["pnl"]
+    return v
+
+
+def sb(t, arm, h):
+    """Side-balanced bps of an arm from summed vectors (any leading shape)."""
+    out = 0
+    for side in (0, 1):
+        n = t[..., idx(arm, side, h, "notional")]
+        p = t[..., idx(arm, side, h, "pnl")]
+        out = out + 0.5 * p / n * 1e4
+    return out
+
+
+def gap(arm, h):
+    return lambda t: sb(t, arm, h) - sb(t, "baseline", h)
+
+
+def share(arm):
+    return lambda t: t[..., idx(arm)] / t[..., idx("baseline")]
+
+
+def wild_t(days, stat, rng, b):
+    """Estimate, 95% interval, p-value for 0, se, leave-one-day range."""
+    n = len(days)
+    total = days.sum(0)
+    d = float(stat(total))
+    loo = stat(total - days)
+    pseudo = n * d - (n - 1) * loo
+    se = pseudo.std(ddof=1) / np.sqrt(n)
+    c = pseudo - pseudo.mean()
+    w = WEBB[rng.integers(0, 6, size=(b, n))]
+    x = w * c
+    tstar = np.abs(x.mean(1) / (x.std(1, ddof=1) / np.sqrt(n)))
+    q = float(np.nanpercentile(tstar, 95))
+    t_obs = abs(d / se) if se > 0 else np.inf
+    p = float((1 + np.sum(tstar >= t_obs)) / (b + 1))
+    return {
+        "value": d, "lo": d - q * se, "hi": d + q * se, "p": p, "se": float(se),
+        "mde_80": 2.8 * float(se),
+        "leave_one_day_out": [float(np.nanmin(loo)), float(np.nanmax(loo))],
+    }
+
+
+def holm(ps):
+    order = np.argsort(ps)
+    m = len(ps)
+    adj = np.empty(m)
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, (m - rank) * ps[i])
+        adj[i] = min(1.0, running)
+    return adj
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("sums", type=Path)
+    ap.add_argument("--boot", type=int, default=9999)
+    ap.add_argument("--seed", type=int, default=20251201)
+    ap.add_argument("--expect-days", type=int, default=10)
+    ap.add_argument("--out", type=Path)
+    a = ap.parse_args()
+    rng = np.random.default_rng(a.seed)
+
+    minutes = defaultdict(list)  # (coin, day) -> list of (hour, minute vectors)
+    hours_meta = {}
+    for f in sorted(a.sums.glob("*.json")):
+        m = NAME.match(f.name)
+        if not m:
+            continue
+        coin, day, hour = m.groups()
+        d = json.loads(f.read_text())
+        if d["queue_model"]["mismatches"] or d["study"]["anomalies"]:
+            sys.exit(f"{f.name}: mismatches or anomalies; the plan forbids using it")
+        vs = np.array([vec(x) for x in d["minutes"]])
+        minutes[(coin, day)].append((hour, vs))
+        hours_meta[(coin, day, hour)] = {
+            "blocks": d["reconciled"]["blocks"],
+            "blocks_with_several_batches": d["reconciled"]["blocks_with_several_batches"],
+            "queue_orders": d["queue_model"]["orders"],
+            "unfilled_iocs": d["study"]["unfilled_iocs"],
+            "unfilled_iocs_with_twins": d["study"]["unfilled_iocs_with_twins"],
+        }
+    days = sorted({day for _, day in minutes})
+    missing = [f"{c}_{day}_{h:02d}" for c in COINS for day in days for h in range(24)
+               if (c, day, f"{h:02d}") not in hours_meta]
+
+    def day_matrix(coins, drop=None):
+        """Day sums, shape (days, WIDTH). drop(hour vectors) -> kept rows."""
+        rows = []
+        for day in days:
+            t = np.zeros(WIDTH)
+            for c in coins:
+                for _, vs in minutes.get((c, day), []):
+                    t += (drop(vs) if drop else vs).sum(0)
+            rows.append(t)
+        return np.array(rows)
+
+    out = {"days": days, "hours": len(hours_meta), "missing_hours": missing,
+           "method": "wild cluster bootstrap-t, Webb weights, null imposed, days as clusters",
+           "bootstrap_draws": a.boot, "coins": {}, "pooled": {}}
+    groups = {c: (c,) for c in COINS}
+    groups["pooled"] = COINS
+    for g, coins in groups.items():
+        dm = day_matrix(coins)
+        r = {
+            "share_ioc": wild_t(dm, share("joint_ioc"), rng, a.boot),
+            "share_joint": wild_t(dm, share("joint"), rng, a.boot),
+            "size": {arm: float(dm[:, idx(arm)].sum()) for arm in ARMS},
+            "gap_ioc": {HORIZONS[h]: wild_t(dm, gap("joint_ioc", h), rng, a.boot) for h in range(NH)},
+            "gap_joint": {HORIZONS[h]: wild_t(dm, gap("joint", h), rng, a.boot) for h in range(NH)},
+            "bps": {arm: {HORIZONS[h]: float(sb(dm.sum(0), arm, h)) for h in range(NH)} for arm in ARMS},
+            "pnl_usd": {arm: {HORIZONS[h]: float(sum(dm[:, idx(arm, s, h, "pnl")].sum() for s in (0, 1)))
+                              for h in range(NH)} for arm in ARMS},
+        }
+        # Robustness (plan, section 7): drop each hour's top minute by
+        # absolute 1 s profit on the fills that happened.
+        top = lambda vs: np.delete(vs, np.argmax(np.abs(
+            vs[:, idx("baseline", 0, 1, "pnl")] + vs[:, idx("baseline", 1, 1, "pnl")])), axis=0)
+        dm_top = day_matrix(coins, top)
+        r["gap_ioc_without_top_minute_per_hour"] = {
+            HORIZONS[h]: wild_t(dm_top, gap("joint_ioc", h), rng, a.boot) for h in PRIMARY_H}
+        allv = np.concatenate([vs for c in coins for day in days for _, vs in minutes.get((c, day), [])])
+        p1 = np.abs(allv[:, idx("baseline", 0, 1, "pnl")] + allv[:, idx("baseline", 1, 1, "pnl")])
+        cut = np.quantile(p1, 0.99)
+        drop1 = lambda vs: vs[np.abs(vs[:, idx("baseline", 0, 1, "pnl")] + vs[:, idx("baseline", 1, 1, "pnl")]) < cut]
+        dm_1 = day_matrix(coins, drop1)
+        r["gap_ioc_without_top_1pct_minutes"] = {
+            HORIZONS[h]: wild_t(dm_1, gap("joint_ioc", h), rng, a.boot) for h in PRIMARY_H}
+        # Top-minute share of each hour's 1 s profit on the fills that happened.
+        shares = []
+        for c in coins:
+            for day in days:
+                for _, vs in minutes.get((c, day), []):
+                    p = vs[:, idx("baseline", 0, 1, "pnl")] + vs[:, idx("baseline", 1, 1, "pnl")]
+                    if p.sum() != 0:
+                        shares.append(float(p[np.argmax(np.abs(p))] / p.sum()))
+        r["top_minute_share"] = {"median": float(np.median(shares)), "p90": float(np.quantile(shares, 0.9)),
+                                 "max": float(np.max(shares)), "hours": len(shares)}
+        r["per_day"] = {day: {"share_ioc": float(share("joint_ioc")(dm[i])),
+                              "gap_ioc_1s": float(gap("joint_ioc", 1)(dm[i]))} for i, day in enumerate(days)}
+        (out["pooled"] if g == "pooled" else out["coins"].setdefault(g, {})).update(r)
+
+    # Holm over the 9 primary tests.
+    keys = [(c, HORIZONS[h]) for c in COINS for h in PRIMARY_H]
+    ps = np.array([out["coins"][c]["gap_ioc"][h]["p"] for c, h in keys])
+    for (c, h), adj in zip(keys, holm(ps)):
+        out["coins"][c]["gap_ioc"][h]["p_holm"] = float(adj)
+    out["any_primary_significant"] = bool(min(holm(ps)) < 0.05)
+    if len(days) != a.expect_days or missing:
+        print(f"warning: {len(days)} days, {len(missing)} hours missing", file=sys.stderr)
+    text = json.dumps(out, indent=1, sort_keys=True)
+    if a.out:
+        a.out.write_text(text + "\n")
+    report(out)
+
+
+def fmt(e, pct=False):
+    if pct:
+        return f"{100 * e['value']:.2f}% [{100 * e['lo']:.2f}%, {100 * e['hi']:.2f}%]"
+    return f"{e['value']:+.2f} [{e['lo']:+.2f}, {e['hi']:+.2f}]"
+
+
+def report(out):
+    print(f"Days: {', '.join(out['days'])}. Coin-hours: {out['hours']}. Missing: {len(out['missing_hours'])}.\n")
+    print("| | " + " | ".join([*COINS, "pooled"]) + " |")
+    print("|---|" + "---:|" * 4)
+    rows = [("Extra size, takers before cancels incl. unfilled IOCs", lambda r: fmt(r["share_ioc"], True)),
+            ("Same, without unfilled IOCs (0.1.2 arm)", lambda r: fmt(r["share_joint"], True))]
+    for h in PRIMARY_H:
+        rows.append((f"Markout gap at {HORIZONS[h]}, bps", lambda r, h=h: fmt(r["gap_ioc"][HORIZONS[h]])))
+    for name, f in rows:
+        cells = [f(out["coins"][c]) for c in COINS] + [f(out["pooled"])]
+        print(f"| {name} | " + " | ".join(cells) + " |")
+    print("\nHolm-adjusted p-values, primary tests:")
+    for c in COINS:
+        print(f"- {c}: " + ", ".join(f"{h} {out['coins'][c]['gap_ioc'][h]['p_holm']:.4f}"
+                                      for h in (HORIZONS[x] for x in PRIMARY_H)))
+
+
+if __name__ == "__main__":
+    np.seterr(all="ignore")
+    main()
