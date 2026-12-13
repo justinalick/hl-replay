@@ -3,10 +3,12 @@
 pub mod diff;
 pub mod join;
 pub mod status;
+pub mod trade;
 
 pub use diff::{DiffKind, RawDiff};
 pub use join::{Joined, join};
 pub use status::{StatusRecord, parse_statuses};
+pub use trade::{Trade, parse_trades};
 
 use std::fmt;
 use std::io::Read;
