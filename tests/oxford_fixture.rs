@@ -60,6 +60,7 @@ fn fixture_reconciles() {
             modifies: 933,
             seeds: 1982,
             seeds_size_uncertain: 0,
+            seeds_opened_in_first_block: 0,
             adds_partially_filled_on_arrival: 1,
             adds_clipped: 0,
             adds_position_sized: 0,
