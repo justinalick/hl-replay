@@ -624,6 +624,36 @@ mod tests {
         assert!(err.to_string().contains("jumped 11000 ms"), "{err}");
     }
 
+    #[test]
+    fn block_heights_may_repeat_or_step_by_one() {
+        let at = |seq: u64, height: u64| {
+            let kind = EventKind::Add {
+                sz: Sz(1),
+                insert_before: None,
+            };
+            ev(seq, 10 * (seq + 1), Some(height), Class::Maker, kind)
+        };
+        // Heights 5, 5 and 6 are in order. 8 skips one, and 7 goes back.
+        let events = [at(0, 5), at(1, 5), at(2, 6), at(3, 8), at(4, 7)];
+        let cfg = ReplayConfig {
+            fail_on_gap: false,
+            ..ReplayConfig::default()
+        };
+        let mut r = Replay::new(Book::default(), &events, cfg);
+        assert_eq!(r.run(|_, _| {}), Ok(5));
+        let skipped = Gap::MissingBlocks {
+            seq: 3,
+            prev: 6,
+            next: 8,
+        };
+        let reversed = Gap::BlockReversal {
+            seq: 4,
+            prev: 8,
+            next: 7,
+        };
+        assert_eq!(r.gaps(), &[skipped, reversed]);
+    }
+
     #[derive(Default)]
     struct Trace(Vec<(char, u64)>);
 
