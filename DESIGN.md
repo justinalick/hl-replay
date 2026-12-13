@@ -1,6 +1,6 @@
 # hl-replay design
 
-Status: approved by the maintainer on 2026-12-13. M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. M3 implements hypothetical orders (rest of section 7), the hftbacktest export and the cancel-first study ([docs/cancel-first.md](docs/cancel-first.md)). Measured results: [docs/benchmarks.md](docs/benchmarks.md).
+Status: approved by the maintainer on 2026-12-13, then revised the same day for 0.1.2 after an independent audit (ROADMAP.md M5): Oxford's trade file is a third input (2.4 and section 5), reconciliation checks each stream against the other two (section 6), and the block is the replay's unit of time (section 7, D3). M1 implements sections 2 to 6; M2 implements the batch replay of section 7 and the hot path of section 8. M3 implements hypothetical orders (rest of section 7), the hftbacktest export and the cancel-first study ([docs/cancel-first.md](docs/cancel-first.md)). Measured results: [docs/benchmarks.md](docs/benchmarks.md).
 
 Every claim about Hyperliquid or the data is tagged with its source:
 
@@ -110,7 +110,7 @@ Files: `<date>/<coin>_<HH>.data.gz` (accepted) and `<coin>_<HH>_rejected.data.gz
 - All 175,345 BTC records have price `decimals = 1`. Size decimals range from 0 to 5.
 - The "accepted" file is not only accepted orders: it contains `perpMarginRejected` (status 3) in bulk, 1,084,935 of the 2,821,818 records in the hour's first 20 minutes. Only `badAloPxRejected` appears to be split into the `_rejected` file (consistent with [OX-SCHEMA], "Rejected orders appear exactly once with status badAloPxRejected").
 - On `filled`, `sz` is 0 (remaining size, not fill size). On `canceled`, `sz == origSz` for 1,995 of 2,000 orders that were opened inside the window, so `sz` is the remaining size at the event.
-- Partial fills mostly do **not** produce a status record: of 3,262 `update` diffs, 1,329 had no `filled` record to pair with. The book diff `update` is the authoritative partial-fill event.
+- Partial fills mostly do **not** produce a status record: of 3,262 `update` diffs, 1,329 had no `filled` record to pair with. The book diff `update` is the authoritative partial-fill event, and the trade file dates it (2.4).
 - A triggered stop-limit order appears as `open` (untriggered, `tifId` 3) and then `triggered` (status 9). It enters the book at trigger time with its original, older oid. This is why `new` diffs are not strictly oid-monotone (3 cases in the fixture).
 
 ### 2.3 Raw book diffs: JSON lines [OX-SCHEMA], [OX-READER]
@@ -136,7 +136,24 @@ What the diffs do **not** carry: no timestamp, no block number, no sequence numb
 
 Observed [FIX]: 173,367 BTC diffs in three minutes (85,093 new, 85,012 remove, 3,262 update). Every `new` diff has a matching `open` (or `triggered`) status with the same price. 97.2% of `new` diffs (82,740) are ALO orders, 2.8% (2,350) GTC.
 
-### 2.4 Hyperliquid node output vs Oxford (design notes for backlog B1, not built)
+### 2.4 Trades: JSON lines [OX-SCHEMA]
+
+Files: members `<date>/<H>.gz` of `trades_YYYY_MM.tar`, hour not zero-padded, all coins interleaved, one JSON object per line, in time order.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `coin` | string | `"BTC"`, `"ETH"`, `"SOL"` and others. |
+| `side` | string | Side of the aggressor: `"B"` a buy that lifts a resting ask, `"A"` a sell that hits a resting bid. |
+| `time` | string | Block time, UTC, `YYYY-MM-DDTHH:MM:SS` with up to nine fractional digits and no zone suffix. |
+| `px`, `sz` | string | Decimal price (the resting order's price) and size. |
+| `side_info` | array of two objects | The buyer first, then the seller. Each has `user` (address), `start_pos`, `oid`, `twap_id` (null unless the order is a slice of a TWAP) and `cloid`. |
+| `hash`, `trade_dir_override` | string | Not used. |
+
+hl-replay reads `coin`, `side`, `time`, `px`, `sz` and, per counterparty, `oid` and `twap_id`. **Our fixture keeps only those fields**: addresses, positions, client order ids and hashes are removed.
+
+Observed [FIX]: 3,253 BTC trades in the window, in the same order as the `update` diffs they belong to (section 5). In 175 of them the aggressor is a TWAP slice, which has no order status. In the other 3,078 the trade's time is exactly the time of the status with which the aggressor arrives (`open`, or `triggered` for a trigger order): the aggressor of a trade is the order that has just arrived.
+
+### 2.5 Hyperliquid node output vs Oxford (design notes for backlog B1, not built)
 
 Node flags `--write-order-statuses` and `--write-raw-book-diffs` write to `~/hl/data/node_order_statuses/hourly/{date}/{hour}` and `~/hl/data/node_raw_book_diffs/hourly/{date}/{hour}` [HL-NODE].
 
@@ -174,42 +191,45 @@ Consequences for the design: the event type must allow an optional block number,
 
 ## 4. Ingest
 
-A single format-agnostic event type that both parsers map into. Shape (illustrative, not committed code):
+A single format-agnostic event type that every parser maps into (`src/event.rs`):
 
 ```text
 Event {
-    ts_ns:   u64            // block time when known, else inherited (section 5)
+    ts_ns:   u64            // block time (section 5)
     block:   Option<u64>    // node data only; Oxford has none
     seq:     u64            // position in the source stream, for determinism and error messages
-    coin:    CoinId
     oid:     u64
     side:    Side           // Bid | Ask
     px:      Px
     kind:    Add { sz, insert_before: Option<u64> }
-           | Fill { before: Sz, after: Sz }       // diff "update"
-           | Remove { reason: RemoveReason }      // Cancel | Fill | Other(statusId) | Unknown
-           | Status { status, tif, order_type, orig_sz, sz, flags }   // statuses with no book effect
+           | Fill { before: Sz, after: Sz }       // diff "update" that is a trade
+           | Resize { before: Sz, after: Sz }     // diff "update" that is not a trade
+           | Remove { reason: RemoveReason }      // Fill | Cancel | SystemCancel(statusId) | Unknown
+    class:   Class          // Lead | Maker | Cancel | Taker: where the action runs in its batch (section 7)
 }
 ```
 
 - The Oxford parser reads the 54-byte records with a fixed-offset decoder (no `unsafe`, no `transmute`: `u64::from_le_bytes` on slices) and the JSON diffs with a minimal hand-rolled scanner or `serde_json` with borrowed strings; choice decided by the M1 benchmark.
 - Parsing of decimal strings into `Px`/`Sz` is exact and rejects excess precision.
 - Parsers produce events into a caller-provided buffer; no per-event allocation.
-- `user` is not part of the event. The Oxford `userId` is kept in `Status` flags only if a later milestone needs it (self-trade analysis is not in scope).
+- `user` is not part of the event. The join reads the Oxford `userId` of a status for one purpose, to see that a cancel and the order placed right after it belong to the same user (a modify, section 7). It compares ids for equality and stores none.
 
-## 5. Joining the two Oxford streams, and seeding
+## 5. Joining the three Oxford streams, and seeding
 
-**Why join.** The diffs define the book but carry no time and no reason for removal. The statuses carry time, order type, TIF and removal reason but do not carry partial fills reliably (2.2). A replay needs both: time to group events into blocks, reasons to tell a fill from a cancel (needed by the fill simulator in M3).
+**Why join.** The diffs define the book but carry no time and no reason for a removal. The statuses carry time, order type, TIF and the reason an order ended, but most partial fills have no status (2.2). The trades carry the time of every fill and name both orders (2.4). A replay needs all three: time to group events into blocks, reasons to tell a fill from a cancel, and the aggressor of each trade to place it in its block's sort order (section 7).
 
-**Join rule.** Walk the diff stream in order. Each diff takes the `ts` of its matching status:
+**Join rule.** Walk the diff stream in order. Each diff takes its time from the record that matches it:
 
-- `new` takes the `ts` of the `open` status, or `triggered` for trigger orders.
-- `remove` takes the `ts` and reason of the **first** terminal status for that oid: a `filled` with `sz == 0` means Fill; any cancel status means Cancel. (A `filled` with `sz > 0` is a partial fill, not terminal.)
-- `update` takes the `ts` of a `filled` status if one exists; otherwise it inherits the `ts` of the previous diff in the stream (a partial fill happens in the same block as the aggressor that caused it).
+- `new` takes the `ts` of the `open` status, or of `triggered` for a trigger order.
+- `remove` takes the `ts` and the reason of the **first** terminal status of its order. A `filled` with `sz == 0` is a fill. `canceled` and `scheduledCancel` are cancels the owner asked for. Any other terminal status is a cancel by the exchange and keeps its status id. (A `filled` with `sz > 0` is a partial fill, not terminal.)
+- `update` is a trade when the next unclaimed trade of the trade file names its order, price and size. It then takes that trade's time. Trades and fills come in the same order, so one cursor walks the trade file, and a trade left over at the end is an error.
+- An `update` that the next trade does not match is a size cut that is not a trade (`Resize`): a reduce-only order clipped to its position. It takes the time of the event before it. It is applied to the book like a fill but never fills a hypothetical order.
 
-**Trades vs resizes.** Not every `update` is a trade. A resting order can only trade when no live order rests at a better price on its side, so an `update` that has such an order in front of it becomes a `Resize` event (applied to the book like a fill, but it never fills a hypothetical order). Orders that a taker-phase cancel (reduce-only 7, self-trade 12, margin 13) removes in the same `ts` do not count as live: the matching engine skipped them at match time, though the diff stream lists their removal after the fills. On the fixture this marks 9 of 3,262 updates as resizes, all on reduce-only or far-from-touch orders; the other 3,253 are trades [FIX].
+Versions 0.1.0 and 0.1.1 had no trade input. They gave an `update` the time of the diff before it unless the order had a `filled` status for it, which is one block early whenever the fill is the first event of its block: 218 of the fixture's 3,253 fills, and 5,001 of the 101,114 fills of the hour from 2025-12-01 00:00 UTC. They also told trades from resizes by price priority. The trade file now decides that, and price priority is a reconciliation check (section 6).
 
-On the fixture this join assigns a timestamp to all 170,105 `new` and `remove` diffs, every one of the 85,012 removes has a terminal status, and the joined timestamp sequence never goes backwards [FIX]. The 3,262 `update` diffs inherit timestamps. (An earlier draft reported 144 reversals; they came from a naive join that took the last terminal status and miscounted partial fills, not from the data.)
+On the fixture the join dates all 170,105 `new` and `remove` diffs from statuses and all 3,253 fills from trades. Every one of the 85,012 removes has a terminal status, 9 updates are resizes, and joined time never goes backwards [FIX].
+
+**Classes.** The join also gives each event the class of the action behind it (lead, maker, cancel or taker), from the TIF of the order, the aggressor of the trade, and the user of a cancel and of the order placed right after it. The rules are in section 7.
 
 **Seeding.** The Oxford data starts mid-stream. In the fixture, 1,982 orders are removed or updated without a preceding `new` [FIX]. Their side and price are known from the diff; their size is known from the update's `origSz` or the status `sz`; their creation time is `ts - timestampDiff` (ms precision) [OX-SCHEMA]. Of those 1,982 orders, 1,981 have a status record inside the window, with ages at first event from 0.2 s to 80 hours (median 108 s).
 
