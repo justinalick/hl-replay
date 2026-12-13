@@ -36,7 +36,8 @@
 //!    - Removes. Every remove has a terminal status. A cancel removes
 //!      exactly the size its status reports. An order removed as filled was
 //!      emptied by a trade.
-//!    - Coverage. No seeded order has an `open` status in the window, every
+//!    - Coverage. No seeded order has an `open` status in the window after
+//!      its first block, every
 //!      `open` status of an order that rests has an add, a limit order
 //!      placed before the window that ends inside it was on the book,
 //!      joined time never goes backwards, and no order outlives its
@@ -151,6 +152,9 @@ pub struct Report {
     pub seeds: usize,
     /// Seeds whose size is only an upper bound.
     pub seeds_size_uncertain: usize,
+    /// Seeds with an `open` status in the window's first block: their `new`
+    /// diff ended the previous file.
+    pub seeds_opened_in_first_block: usize,
     /// Adds of orders that traded as the aggressor before they rested.
     pub adds_partially_filled_on_arrival: usize,
     /// Reduce-only adds that rest with less than the status size minus the
@@ -312,6 +316,7 @@ pub fn replay_oxford(
         ..Report::default()
     };
     let mut seen = Seen::default();
+    let first_ts = statuses.iter().map(|r| r.ts).min();
     for s in &joined.seeds {
         let fail = |check, detail| Violation {
             check,
@@ -321,15 +326,23 @@ pub fn replay_oxford(
             context: String::new(),
         };
         // An order placed inside the window has a `new` diff before any
-        // other diff, so it is never a seed.
+        // other diff, so it is never a seed. The one exception is the
+        // window's first block: Oxford cuts its status and diff files at
+        // the same moment, but not always between the same two orders of
+        // that block, so an order's `open` can start the window while its
+        // `new` ended the previous diff file (ETH, 2025-12-12 22:00 UTC).
         if let Some(r) = t.entry.get(&s.oid) {
-            return Err(fail(
-                "seeded order has no open status in the window",
-                format!(
-                    "placed at ts {}, yet a diff touches it before any new diff",
-                    r.ts
-                ),
-            ));
+            if Some(r.ts) == first_ts {
+                report.seeds_opened_in_first_block += 1;
+            } else {
+                return Err(fail(
+                    "seeded order has no open status in the window",
+                    format!(
+                        "placed at ts {}, yet a diff touches it before any new diff",
+                        r.ts
+                    ),
+                ));
+            }
         }
         if s.sz_uncertain {
             report.seeds_size_uncertain += 1;
@@ -1187,6 +1200,25 @@ mod tests {
         assert_eq!(failing(wrong), "add matches status");
     }
 
+    /// An order whose `open` starts the window but whose `new` diff ended
+    /// the previous file is a seed (ETH, 2025-12-12 22:00 UTC, oid
+    /// 267525546827). Placed in any later block, it is a gap.
+    #[test]
+    fn a_seed_may_open_in_the_first_block_only() {
+        let seed_opened_at = |c: &mut Case, ts: u64| {
+            c.seed(7, BID, PX - 30, SZ);
+            c.status(ts, 6, OPEN, 7);
+            c.statuses.sort_by_key(|r| r.ts);
+            c.remove(60, 6, 7, CANCELED);
+        };
+        let mut c = valid();
+        seed_opened_at(&mut c, 10);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.seeds_opened_in_first_block, 1);
+        let check = failing(|c| seed_opened_at(c, 20));
+        assert_eq!(check, "seeded order has no open status in the window");
+    }
+
     #[test]
     fn the_valid_stream_reconciles() {
         let (book, r) = reconcile(&valid()).unwrap_or_else(|v| panic!("{v}"));
@@ -1218,10 +1250,13 @@ mod tests {
             failing(|c| c.status_mut(5, CANCELED).sz = (7 << 29) | 1),
             failing(|c| c.status_mut(10, FILLED).ts = 21),
             failing(|c| c.trades.push(c.trades[0])),
-            // Seeds.
+            // Seeds: order 30, opened in block 10, the window's first, may
+            // be a seed; opened in block 20, it may not.
             failing(|c| {
                 let i = new_of(c, 30);
                 c.diffs.remove(i);
+                c.status_mut(30, OPEN).ts = 20;
+                c.statuses.sort_by_key(|r| r.ts);
             }),
             // Adds.
             failing(|c| {
