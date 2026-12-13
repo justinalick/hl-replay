@@ -34,7 +34,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 - [x] Replay driver: same input produces byte-identical output across runs
 - [x] Per-block batch processing with cancel and post-only priority, implemented as documented in DESIGN.md
 - [x] Gap detection: missing blocks or out-of-order events are reported, never silently skipped
-- [ ] criterion benchmarks: p50 and p99 time per update, updates per second, on the fixture
+- [x] criterion benchmarks: p50 and p99 time per update, updates per second, on the fixture
 - [x] Hot path allocation-free in steady state (verified, not assumed)
 
 ### M3. Simulation (week 3)
