@@ -24,6 +24,11 @@ def test_report(replay):
     assert replay.report["blocks_with_several_batches"] == 6
     assert replay.report["modifies"] == 933
     assert replay.report["fills"] == 3_253
+    # 175 fills were taken by TWAP slices, which have no order status. 60 of
+    # them leave the resting order on the book, so only the trade file dates
+    # them.
+    assert replay.report["fills_time_confirmed"] == 3_253 - 60
+    assert replay.report["fills_size_confirmed"] == 2_504
     assert replay.report["resizes"] == 9
 
 

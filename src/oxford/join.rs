@@ -536,116 +536,14 @@ fn seed_for(
 
 #[cfg(test)]
 mod tests {
+    use super::super::testkit::Case;
     use super::*;
+    use Class::{Cancel, Lead, Maker, Taker};
 
     const BID: Side = Side::Bid;
     const ASK: Side = Side::Ask;
     const REDUCE_ONLY_CANCELED: u8 = 7;
     const SELF_TRADE_CANCELED: u8 = 12;
-
-    /// A diff stream with its statuses and trades, built one action at a time.
-    #[derive(Default)]
-    struct Case {
-        diffs: Vec<RawDiff>,
-        statuses: Vec<StatusRecord>,
-        trades: Vec<Trade>,
-    }
-
-    impl Case {
-        fn status(&mut self, ts: u64, user_id: u32, status_id: u8, oid: u64, tif_id: u8) {
-            self.statuses.push(StatusRecord {
-                ts,
-                user_id,
-                is_builder: false,
-                status_id,
-                is_ask: false,
-                limit_px: 0,
-                sz: 0,
-                oid,
-                timestamp_diff_ms: 0,
-                trigger_condition: 0,
-                triggered: false,
-                is_trigger: false,
-                has_children: false,
-                is_position_tpsl: false,
-                reduce_only: false,
-                order_type_id: 0,
-                tif_id,
-                trigger_px: 0,
-                orig_sz: 0,
-            });
-        }
-
-        fn diff(&mut self, oid: u64, side: Side, kind: DiffKind) {
-            let px = Px(100);
-            self.diffs.push(RawDiff {
-                oid,
-                side,
-                px,
-                kind,
-            });
-        }
-
-        /// `user` places order `oid`, which rests.
-        fn add(&mut self, ts: u64, user: u32, oid: u64, side: Side, tif: u8) {
-            self.status(ts, user, status_id::OPEN, oid, tif);
-            self.diff(oid, side, DiffKind::New { sz: Sz(5) });
-        }
-
-        /// `user`'s trigger order `oid` activates and rests.
-        fn activate(&mut self, ts: u64, user: u32, oid: u64, side: Side) {
-            self.status(ts, user, status_id::TRIGGERED, oid, tif_id::ALO);
-            self.statuses.last_mut().unwrap().is_trigger = true;
-            self.diff(oid, side, DiffKind::New { sz: Sz(5) });
-        }
-
-        /// Order `oid` of `user` leaves the book with terminal status `status`.
-        fn remove(&mut self, ts: u64, user: u32, oid: u64, side: Side, status: u8) {
-            self.status(ts, user, status, oid, tif_id::ALO);
-            self.diff(oid, side, DiffKind::Remove);
-        }
-
-        /// The order `taker_oid` of `taker_user` trades 1 against the
-        /// resting order `oid`, cutting it from `before`.
-        fn fill(&mut self, ts: u64, oid: u64, side: Side, before: u64, taker: (u32, u64, bool)) {
-            let (taker_user, taker_oid, taker_twap) = taker;
-            self.status(ts, taker_user, status_id::FILLED, taker_oid, tif_id::IOC);
-            self.trades.push(Trade {
-                ts_ns: ts,
-                px: Px(100),
-                sz: Sz(1),
-                maker_side: side,
-                maker_oid: oid,
-                taker_oid,
-                taker_twap,
-            });
-            let (orig, new) = (Sz(before), Sz(before - 1));
-            self.diff(oid, side, DiffKind::Update { orig, new });
-        }
-
-        /// A size cut that is not a trade.
-        fn resize(&mut self, oid: u64, side: Side) {
-            let (orig, new) = (Sz(5), Sz(4));
-            self.diff(oid, side, DiffKind::Update { orig, new });
-        }
-
-        fn join(&self) -> Joined {
-            let scale = Scale::for_coin("BTC").unwrap();
-            let j = join(&self.diffs, &self.statuses, &self.trades, scale);
-            assert!(j.issues.is_empty(), "{:?}", j.issues);
-            assert!(j.seeds.is_empty(), "every order is placed in the data");
-            j
-        }
-
-        /// Classes of the events at block time `ts`.
-        fn classes(&self, ts: u64) -> Vec<Class> {
-            let events = self.join().events;
-            let block = events.iter().filter(|e| e.ts_ns == ts);
-            block.map(|e| e.class).collect()
-        }
-    }
-
-    use Class::{Cancel, Lead, Maker, Taker};
 
     #[test]
     fn an_add_is_a_maker_only_if_it_is_post_only() {
@@ -663,9 +561,9 @@ mod tests {
         c.add(10, 2, 2, ASK, tif_id::ALO);
         // A scheduled cancel, then a TWAP slice that fills order 2 down to
         // zero, then an ordinary post-only order.
-        c.remove(20, 1, 1, BID, status_id::SCHEDULED_CANCEL);
-        c.fill(20, 2, ASK, 1, (9, 90, true));
-        c.remove(20, 2, 2, ASK, status_id::FILLED);
+        c.remove(20, 1, 1, status_id::SCHEDULED_CANCEL);
+        c.twap_fill(20, 2, 5, 90);
+        c.remove(20, 2, 2, status_id::FILLED);
         c.add(20, 3, 3, BID, tif_id::ALO);
         assert_eq!(c.classes(20), [Lead, Lead, Lead, Maker]);
         assert_eq!(c.join().modifies, 0);
@@ -679,14 +577,15 @@ mod tests {
         }
         c.add(10, 2, 4, ASK, tif_id::ALO);
         // Into a post-only order.
-        c.remove(20, 1, 1, BID, status_id::CANCELED);
+        c.remove(20, 1, 1, status_id::CANCELED);
         c.add(20, 1, 11, BID, tif_id::ALO);
         // Into a GTC order that rests.
-        c.remove(30, 1, 2, BID, status_id::CANCELED);
+        c.remove(30, 1, 2, status_id::CANCELED);
         c.add(30, 1, 12, BID, tif_id::GTC);
         // Into a buy order that trades on arrival against the ask.
-        c.remove(40, 1, 3, BID, status_id::CANCELED);
-        c.fill(40, 4, ASK, 5, (1, 13, false));
+        c.remove(40, 1, 3, status_id::CANCELED);
+        c.taker(40, 1, 13, 1);
+        c.fill(40, 4, 1, 13);
         assert_eq!(c.classes(20), [Maker, Maker]);
         assert_eq!(c.classes(30), [Taker, Taker]);
         assert_eq!(c.classes(40), [Taker, Taker]);
@@ -701,20 +600,21 @@ mod tests {
         }
         c.add(10, 2, 6, BID, tif_id::ALO);
         // Another user's order.
-        c.remove(20, 1, 1, BID, status_id::CANCELED);
+        c.remove(20, 1, 1, status_id::CANCELED);
         c.add(20, 2, 11, BID, tif_id::ALO);
         // The same user's order on the other side.
-        c.remove(30, 1, 2, BID, status_id::CANCELED);
+        c.remove(30, 1, 2, status_id::CANCELED);
         c.add(30, 1, 12, ASK, tif_id::ALO);
         // The same user's sell order trading against a bid: the new order
         // is on the other side of the canceled one.
-        c.remove(40, 1, 3, BID, status_id::CANCELED);
-        c.fill(40, 6, BID, 5, (1, 13, false));
+        c.remove(40, 1, 3, status_id::CANCELED);
+        c.taker(40, 1, 13, 1);
+        c.fill(40, 6, 1, 13);
         // The same user's trigger order activating.
-        c.remove(50, 1, 4, BID, status_id::CANCELED);
+        c.remove(50, 1, 4, status_id::CANCELED);
         c.activate(50, 1, 14, BID);
         // The same user's order in the next block.
-        c.remove(60, 1, 5, BID, status_id::CANCELED);
+        c.remove(60, 1, 5, status_id::CANCELED);
         c.add(70, 1, 15, BID, tif_id::ALO);
         assert_eq!(c.classes(20), [Cancel, Maker]);
         assert_eq!(c.classes(30), [Cancel, Maker]);
@@ -732,22 +632,22 @@ mod tests {
         }
         // A post-only order whose placement clips order 1 and cancels order 2.
         c.add(20, 2, 11, ASK, tif_id::ALO);
-        c.resize(1, BID);
-        c.remove(20, 1, 2, BID, REDUCE_ONLY_CANCELED);
+        c.cut(1, 4);
+        c.remove(20, 1, 2, REDUCE_ONLY_CANCELED);
         // A cancel, with an engine cancel behind it.
-        c.remove(20, 1, 3, BID, status_id::CANCELED);
-        c.remove(20, 1, 4, BID, SELF_TRADE_CANCELED);
+        c.remove(20, 1, 3, status_id::CANCELED);
+        c.remove(20, 1, 4, SELF_TRADE_CANCELED);
         // A taker that fills order 5 to zero and trades with order 6 before
         // order 5 leaves the book.
-        c.fill(20, 5, BID, 1, (3, 30, false));
-        c.fill(20, 6, BID, 5, (3, 30, false));
-        c.remove(20, 1, 5, BID, status_id::FILLED);
+        c.fill(20, 5, 5, 30);
+        c.fill(20, 6, 1, 30);
+        c.remove(20, 1, 5, status_id::FILLED);
         assert_eq!(
             c.classes(20),
             [Maker, Maker, Maker, Cancel, Cancel, Taker, Taker, Taker]
         );
         // An engine cancel that opens its block has no cause in the data.
-        c.remove(30, 1, 6, BID, SELF_TRADE_CANCELED);
+        c.remove(30, 1, 6, SELF_TRADE_CANCELED);
         assert_eq!(c.classes(30), [Lead]);
     }
 }

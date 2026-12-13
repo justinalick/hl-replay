@@ -3,6 +3,8 @@
 pub mod diff;
 pub mod join;
 pub mod status;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub mod trade;
 
 pub use diff::{DiffKind, RawDiff};

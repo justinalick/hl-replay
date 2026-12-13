@@ -69,6 +69,22 @@ fn run(
         rep.resizes,
         rep.modifies
     );
+    println!(
+        "  fills: {} with the time confirmed by a second record ({} by the trade file alone: TWAP slices that leave the order resting), {} with the size confirmed by the taker's statuses",
+        rep.fills_time_confirmed,
+        rep.fills - rep.fills_time_confirmed,
+        rep.fills_size_confirmed
+    );
+    println!(
+        "  adds: {} traded on arrival, {} reduce-only clipped, {} position-sized; removes: {} filled ({} of seeds with unknown size), {} canceled; {} GTC orders traded on arrival and never rested",
+        rep.adds_partially_filled_on_arrival,
+        rep.adds_clipped,
+        rep.adds_position_sized,
+        rep.removes.0,
+        rep.removes_fill_unverified,
+        rep.removes.1,
+        rep.opens_not_rested
+    );
     let v = validate_queue_model(&joined.seeded_book()?, &joined.events)?;
     println!(
         "queue model vs history: {} orders, {} trades, {} blocks, {} excluded, {} mismatches, {} anomalies",

@@ -57,6 +57,8 @@ fn load_oxford(
             ("modifies", r.modifies),
             ("seeds", r.seeds),
             ("fills", r.fills),
+            ("fills_time_confirmed", r.fills_time_confirmed),
+            ("fills_size_confirmed", r.fills_size_confirmed),
             ("resizes", r.resizes),
             ("removes_fill", r.removes.0),
             ("removes_cancel", r.removes.1),

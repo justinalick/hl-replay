@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hl_replay::oxford::{
     self,
@@ -50,6 +50,15 @@ fn fixture_reconciles() {
         (3253, 9, 0)
     );
     assert_eq!(report.fills, f.trades.len());
+    // Every fill not taken by a TWAP slice happens at the first status of
+    // its taker. A TWAP slice has no status: 115 of its 175 fills empty the
+    // resting order, whose `filled` status dates them, and the trade file
+    // alone dates the other 60. 2,504 fills have their size pinned by the
+    // taker's statuses (the others were taken by TWAP slices or reduce-only
+    // orders).
+    let twap = f.trades.iter().filter(|t| t.taker_twap).count();
+    assert_eq!((twap, report.fills_time_confirmed), (175, 3253 - 60));
+    assert_eq!(report.fills_size_confirmed, 2504);
     assert!(book.best_bid() < book.best_ask());
 }
 
@@ -347,6 +356,170 @@ fn corrupted_fixture_fails_readably() {
     let msg = err.to_string();
     assert!(msg.contains("reconciliation failed"), "{msg}");
     println!("{msg} (dropped oid {oid})");
+}
+
+/// The reconciled fixture with the indexes the injection tests need. Audit
+/// finding 3: each of those tests makes one input error that passed every
+/// check of v0.1.1 and names the check that now catches it.
+struct Sites {
+    f: common::Fixture,
+    ev: Vec<hl_replay::Event>,
+    trades: Vec<oxford::Trade>,
+    /// The trade behind each fill event, by event index.
+    trade_of: HashMap<usize, usize>,
+    /// Each order's events, by event index.
+    events_of: HashMap<u64, Vec<usize>>,
+    /// Orders resting before the data starts.
+    seeds: HashSet<u64>,
+}
+
+impl Sites {
+    fn new() -> Self {
+        let f = common::load();
+        let j = f.reconciled();
+        let mut trade_of = HashMap::new();
+        let mut events_of: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, e) in j.events.iter().enumerate() {
+            if matches!(e.kind, EventKind::Fill { .. }) {
+                trade_of.insert(i, trade_of.len());
+            }
+            events_of.entry(e.oid).or_default().push(i);
+        }
+        Self {
+            seeds: j.seeds.iter().map(|s| s.oid).collect(),
+            ev: j.events,
+            trades: j.trades,
+            trade_of,
+            events_of,
+            f,
+        }
+    }
+
+    /// The failed check and its oid for these diffs and trades.
+    fn check(&self, diffs: &[oxford::RawDiff], trades: &[oxford::Trade]) -> (&str, Option<u64>) {
+        let joined = oxford::join(diffs, &self.f.statuses, trades, self.f.scale);
+        let err = replay_oxford(&joined, &self.f.statuses, self.f.scale).unwrap_err();
+        println!("{err}");
+        (err.check, err.oid)
+    }
+
+    fn is_fill(&self, i: usize) -> bool {
+        matches!(self.ev[i].kind, EventKind::Fill { .. })
+    }
+}
+
+/// Two post-only orders placed at one price in one block, swapped: the
+/// later order would get the earlier order's place in the queue.
+#[test]
+fn swapped_adds_fail() {
+    let s = Sites::new();
+    let is_add = |e: &hl_replay::Event| matches!(e.kind, EventKind::Add { .. });
+    let i = (1..s.ev.len())
+        .find(|&i| {
+            let (a, b) = (&s.ev[i - 1], &s.ev[i]);
+            is_add(a)
+                && is_add(b)
+                && (a.ts_ns, a.side, a.px) == (b.ts_ns, b.side, b.px)
+                && [a, b].iter().all(|e| e.class == Class::Maker)
+        })
+        .unwrap();
+    let mut diffs = s.f.diffs.clone();
+    diffs.swap(i - 1, i);
+    assert_eq!(
+        s.check(&diffs, &s.f.trades),
+        ("adds arrive in oid order", Some(s.ev[i - 1].oid))
+    );
+}
+
+/// A trade that opens its block, dated with the block before it: the error
+/// of finding 2, made in the trade file. The resting order has no `filled`
+/// status to contradict it. The taker's status does.
+#[test]
+fn a_trade_dated_one_block_early_fails() {
+    let s = Sites::new();
+    let filled: HashSet<u64> =
+        s.f.statuses
+            .iter()
+            .filter(|r| r.status_id == status_id::FILLED)
+            .map(|r| r.oid)
+            .collect();
+    let i = (1..s.ev.len())
+        .find(|&i| {
+            s.is_fill(i)
+                && s.ev[i - 1].ts_ns != s.ev[i].ts_ns
+                && !filled.contains(&s.ev[i].oid)
+                && !s.trades[s.trade_of[&i]].taker_twap
+        })
+        .unwrap();
+    let mut trades = s.f.trades.clone();
+    trades[s.trade_of[&i]].ts_ns = s.ev[i - 1].ts_ns;
+    assert_eq!(
+        s.check(&s.f.diffs, &trades),
+        (
+            "a trade happens when its taker order arrives",
+            Some(s.ev[i].oid)
+        )
+    );
+}
+
+/// A trade missing from the diffs and the trade file alike. The resting
+/// order was on the book before the data starts and the trade is its first
+/// event, so nothing on the book side can tell. The taker's statuses say
+/// how much it took.
+#[test]
+fn a_trade_missing_from_both_files_fails() {
+    let s = Sites::new();
+    let pinned: HashSet<u64> =
+        s.f.statuses
+            .iter()
+            .filter(|r| r.status_id == status_id::OPEN && !r.reduce_only)
+            .map(|r| r.oid)
+            .collect();
+    let i = (0..s.ev.len())
+        .find(|&i| {
+            let of = &s.events_of[&s.ev[i].oid];
+            s.is_fill(i)
+                && s.seeds.contains(&s.ev[i].oid)
+                && of[0] == i
+                && of.len() > 1
+                && pinned.contains(&s.trades[s.trade_of[&i]].taker_oid)
+        })
+        .unwrap();
+    let (mut diffs, mut trades) = (s.f.diffs.clone(), s.f.trades.clone());
+    diffs.remove(i);
+    let taker = trades.remove(s.trade_of[&i]).taker_oid;
+    assert_eq!(
+        s.check(&diffs, &trades),
+        (
+            "a taker's trades add up to the size its statuses report",
+            Some(taker)
+        )
+    );
+}
+
+/// The cancel of an order from before the data, when that cancel is the
+/// only diff that touches the order: without it the order is never on the
+/// book, and only its status says it existed.
+#[test]
+fn a_missing_cancel_of_an_order_from_before_the_data_fails() {
+    let s = Sites::new();
+    let i = (0..s.ev.len())
+        .find(|&i| {
+            let reason = RemoveReason::Cancel;
+            s.ev[i].kind == EventKind::Remove { reason }
+                && s.seeds.contains(&s.ev[i].oid)
+                && s.events_of[&s.ev[i].oid].len() == 1
+        })
+        .unwrap();
+    let mut diffs = s.f.diffs.clone();
+    diffs.remove(i);
+    assert_eq!(
+        s.check(&diffs, &s.f.trades),
+        (
+            "an order that ends in the window was on the book",
+            Some(s.ev[i].oid)
+        )
+    );
 }
 
 /// The trade file is ground truth for fills: a trade missing from it, a

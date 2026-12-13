@@ -1,18 +1,55 @@
 //! Replay with reconciliation (DESIGN.md section 6, decision D1).
 //!
 //! Oxford data has no snapshots, so a replay is checked at two levels, both
-//! fatal:
+//! fatal. Each check has a name, reported in [`Violation::check`].
 //!
 //! 1. Book invariants after every block: list and level structure, no order
 //!    of size zero left resting, best bid below best ask.
-//! 2. Cross-stream consistency per event: every add matches its `open` or
-//!    `triggered` status (side, price, size), every remove has a terminal
-//!    status, every fill is the next trade of the trade file (order, price,
-//!    size) and carries that trade's time, no trade is left over, a size cut
-//!    that is not a trade belongs to a reduce-only order, no fill trades
-//!    through a better-priced resting order, joined time never goes
-//!    backwards, every in-range ALO open produces an add, and no order
-//!    outlives its terminal status.
+//! 2. Cross-stream consistency per event, against the order statuses and
+//!    the trade file:
+//!    - Adds. Every add has an `open` or `triggered` status with its side
+//!      and price. Its size is the status size minus what the order took as
+//!      the aggressor of its own trades, exactly. A reduce-only order may
+//!      rest with less (clipped to the position), and a position TP/SL
+//!      order of size zero is not checked. Adds arrive in the order of
+//!      their order ids, which the exchange hands out in sequence, so the
+//!      queue order of the book is the exchange's (trigger orders, which
+//!      join when they activate, are exempt).
+//!    - Fills. Every fill is the next trade of the trade file (order, price,
+//!      size) and carries its time, and no trade is left over. The time is
+//!      confirmed twice more: by the `filled` status of the resting order,
+//!      when it has one for that remaining size, and by the status with
+//!      which the order that took the trade arrives (`open`, or `triggered`
+//!      for a trigger order), which is in the trade's block (a TWAP slice
+//!      has no status). A fill takes the first live order of the best
+//!      level: nothing rests at a better price or ahead of it in its queue,
+//!      except orders the matching engine skips and cancels in the same
+//!      block.
+//!    - Takers. The trades an order took add up to the size its statuses
+//!      report: for an order that rests, the status size minus the add; for
+//!      one that never rests, the size it arrived with minus the size left
+//!      in its last status. A reduce-only order may take less. An order
+//!      with a `filled` status that never rested took a trade.
+//!    - Other size cuts. A cut that is not a trade is on a reduce-only
+//!      order.
+//!    - Removes. Every remove has a terminal status. A cancel removes
+//!      exactly the size its status reports. An order removed as filled was
+//!      emptied by a trade.
+//!    - Coverage. No seeded order has an `open` status in the window, every
+//!      `open` status of an order that rests has an add, a limit order
+//!      placed before the window that ends inside it was on the book,
+//!      joined time never goes backwards, and no order outlives its
+//!      terminal status.
+//!
+//! What this cannot see: an order that rests untouched through the whole
+//! window, the size of a seeded order before its first event, the last
+//! partial fill of an order that is still resting when the data ends, and
+//! the size of a reduce-only order until a cancel or a fill pins it. A
+//! trade missing from both the diffs and the trade file is caught by the
+//! taker's statuses unless the taker is a TWAP slice or a reduce-only
+//! order. The time of a trade taken by a TWAP slice that leaves the resting
+//! order on the book is the trade file's alone ([`Report::fills`] minus
+//! [`Report::fills_time_confirmed`] counts those).
 //!
 //! Level 3 (snapshot equality) is [`crate::Snapshot::diff`], used wherever a
 //! snapshot exists.
@@ -25,6 +62,40 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::Scale;
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, status_id, tif_id};
+use crate::oxford::trade::Trade;
+
+/// Every name a [`Violation::check`] can carry. Each has a test with an
+/// input that fails it.
+pub const CHECKS: [&str; 28] = [
+    "new has a status",
+    "remove has a status",
+    "joined time is monotone",
+    "number fits scale",
+    "fill time equals its filled status time",
+    "every trade has a fill",
+    "every fill has a trade",
+    "seeded order has no open status in the window",
+    "seed insert",
+    "add matches status",
+    "add size equals status size minus taker trades",
+    "add size within status size",
+    "adds arrive in oid order",
+    "fill reduces size",
+    "a trade happens when its taker order arrives",
+    "size cut without a trade is on a reduce-only order",
+    "fill respects price priority",
+    "fill respects time priority",
+    "a filled order is emptied by a trade",
+    "cancel removes the size its status reports",
+    "book operation",
+    "book structure",
+    "no zero-size order rests at a block boundary",
+    "book not crossed at the end of a block",
+    "every open that rests produces an add",
+    "a taker's trades add up to the size its statuses report",
+    "an order that ends in the window was on the book",
+    "no order outlives its terminal status",
+];
 
 /// A failed check, with enough context to debug it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,14 +147,33 @@ pub struct Report {
     pub seeds: usize,
     /// Seeds whose size is only an upper bound.
     pub seeds_size_uncertain: usize,
-    /// Adds whose size is below the status size (partially filled on arrival).
+    /// Adds of orders that traded as the aggressor before they rested.
     pub adds_partially_filled_on_arrival: usize,
+    /// Reduce-only adds that rest with less than the status size minus the
+    /// order's taker trades (clipped to the position).
+    pub adds_clipped: usize,
     /// Triggered position TP/SL adds whose status size is 0 (whole position).
     pub adds_position_sized: usize,
     /// Removes by reason: (fill, cancel).
     pub removes: (usize, usize),
+    /// Fill removes of seeded orders whose last trade is before the data,
+    /// so the size left could not be checked.
+    pub removes_fill_unverified: usize,
+    /// GTC orders with an `open` status that traded on arrival and whose
+    /// remainder never reached the book. No status says why.
+    pub opens_not_rested: usize,
     /// Fills, each matched to its trade.
     pub fills: usize,
+    /// Of those, fills whose time a second record confirms: the status
+    /// with which the order that took them arrives, or the resting order's
+    /// own `filled` status. The rest were taken by TWAP slices, which have
+    /// no status, and left the resting order on the book: only the trade
+    /// file dates them.
+    pub fills_time_confirmed: usize,
+    /// Of the fills, those whose taker's trades add up exactly to the size
+    /// its statuses report. The rest were taken by TWAP slices or by
+    /// reduce-only orders, which may take less than their size.
+    pub fills_size_confirmed: usize,
     /// Size cuts that are not trades (reduce-only orders clipped to the
     /// position).
     pub resizes: usize,
@@ -92,6 +182,103 @@ pub struct Report {
     pub resizes_unverified: usize,
     /// Orders resting at the end.
     pub resting_at_end: usize,
+}
+
+/// Status and trade lookups for one reconciliation run.
+struct Tables<'a> {
+    scale: Scale,
+    /// The `triggered` status of a trigger order, else the first `open`.
+    entry: HashMap<u64, &'a StatusRecord>,
+    /// The first status of any kind.
+    any: HashMap<u64, &'a StatusRecord>,
+    /// The first terminal status.
+    terminal: HashMap<u64, &'a StatusRecord>,
+    /// The last status of any kind.
+    last: HashMap<u64, &'a StatusRecord>,
+    /// Order and size left of every `filled` status that leaves size.
+    partial: HashSet<(u64, u64)>,
+    /// Size each order took as the aggressor of its trades.
+    taken: HashMap<u64, u64>,
+    /// Orders the matching engine skipped and canceled (margin, self-trade,
+    /// reduce-only), with the time of that cancel. The diff stream lists
+    /// the cancel after the fills that passed the order by.
+    skipped: HashMap<u64, u64>,
+}
+
+impl<'a> Tables<'a> {
+    fn new(joined: &Joined, statuses: &'a [StatusRecord], scale: Scale) -> Self {
+        let mut t = Self {
+            scale,
+            entry: HashMap::new(),
+            any: HashMap::new(),
+            terminal: HashMap::new(),
+            last: HashMap::new(),
+            partial: HashSet::new(),
+            taken: HashMap::new(),
+            skipped: HashMap::new(),
+        };
+        for r in statuses {
+            t.any.entry(r.oid).or_insert(r);
+            t.last.insert(r.oid, r);
+            match r.status_id {
+                status_id::TRIGGERED => {
+                    t.entry.insert(r.oid, r);
+                }
+                status_id::OPEN => {
+                    t.entry.entry(r.oid).or_insert(r);
+                }
+                _ => {}
+            }
+            if r.is_terminal() {
+                t.terminal.entry(r.oid).or_insert(r);
+            } else if r.status_id == status_id::FILLED {
+                // A partial fill. Sizes that do not fit the scale are the
+                // join's to report.
+                if let Ok(left) = scale.oxford_sz(r.sz) {
+                    t.partial.insert((r.oid, left.0));
+                }
+            }
+        }
+        for trade in &joined.trades {
+            *t.taken.entry(trade.taker_oid).or_default() += trade.sz.0;
+        }
+        for e in &joined.events {
+            if let EventKind::Remove {
+                reason: RemoveReason::SystemCancel(_),
+            } = e.kind
+            {
+                t.skipped.insert(e.oid, e.ts_ns);
+            }
+        }
+        t
+    }
+
+    /// Whether the order has a `filled` status for this size left. The join
+    /// has already compared the time of that status with the trade's.
+    fn has_filled_status(&self, oid: u64, left: u64) -> bool {
+        if left == 0 {
+            self.terminal
+                .get(&oid)
+                .is_some_and(|r| r.status_id == status_id::FILLED)
+        } else {
+            self.partial.contains(&(oid, left))
+        }
+    }
+}
+
+/// What the replay has seen so far.
+#[derive(Default)]
+struct Seen {
+    /// Orders with an add.
+    added: HashSet<u64>,
+    /// Orders whose last event is a trade that left them empty.
+    emptied: HashSet<u64>,
+    /// Seeds of unknown size (only a fill removes them) not yet removed.
+    uncertain: HashSet<u64>,
+    /// Fills so far: the next fill is this entry of the joined trades.
+    fills: usize,
+    /// Oid of the last add of an order that is not a trigger order.
+    last_add: u64,
 }
 
 /// Replay joined Oxford events with full reconciliation.
@@ -108,45 +295,41 @@ pub fn replay_oxford(
     if let Some(issue) = joined.issues.first() {
         return Err(join_violation(issue));
     }
-    let mut entry: HashMap<u64, &StatusRecord> = HashMap::new();
-    let mut any: HashMap<u64, &StatusRecord> = HashMap::new();
-    let mut terminal_ts: HashMap<u64, u64> = HashMap::new();
-    for r in statuses {
-        any.entry(r.oid).or_insert(r);
-        match r.status_id {
-            status_id::TRIGGERED => {
-                entry.insert(r.oid, r);
-            }
-            status_id::OPEN => {
-                entry.entry(r.oid).or_insert(r);
-            }
-            _ => {}
-        }
-        if r.is_terminal() {
-            terminal_ts.entry(r.oid).or_insert(r.ts);
-        }
-    }
-
+    let t = Tables::new(joined, statuses, scale);
     let mut book = Book::with_capacity(joined.seeds.len() + 4096, 1024);
     let mut report = Report {
         seeds: joined.seeds.len(),
         modifies: joined.modifies,
         ..Report::default()
     };
+    let mut seen = Seen::default();
     for s in &joined.seeds {
-        report.seeds_size_uncertain += usize::from(s.sz_uncertain);
+        let fail = |check, detail| Violation {
+            check,
+            seq: None,
+            oid: Some(s.oid),
+            detail,
+            context: String::new(),
+        };
+        // An order placed inside the window has a `new` diff before any
+        // other diff, so it is never a seed.
+        if let Some(r) = t.entry.get(&s.oid) {
+            return Err(fail(
+                "seeded order has no open status in the window",
+                format!(
+                    "placed at ts {}, yet a diff touches it before any new diff",
+                    r.ts
+                ),
+            ));
+        }
+        if s.sz_uncertain {
+            report.seeds_size_uncertain += 1;
+            seen.uncertain.insert(s.oid);
+        }
         book.add(s.oid, s.side, s.px, s.sz, None)
-            .map_err(|e| Violation {
-                check: "seed insert",
-                seq: None,
-                oid: Some(s.oid),
-                detail: e.to_string(),
-                context: String::new(),
-            })?;
+            .map_err(|e| fail("seed insert", e.to_string()))?;
     }
 
-    let skipped = match_time_cancels(&joined.events);
-    let mut added = HashSet::new();
     let mut group_ts = None;
     // Class of the previous event, and whether the class has dropped inside
     // the current block.
@@ -161,8 +344,8 @@ pub fn replay_oxford(
         group_ts = Some(e.ts_ns);
         split |= e.class < prev_class;
         prev_class = e.class;
-        cross_check(e, &entry, &any, scale, &mut report)?;
-        check_price_priority(&book, e, &skipped)?;
+        cross_check(&book, e, &joined.trades, &t, &mut seen, &mut report)?;
+        check_priority(&book, e, &t.skipped)?;
         book.apply(e).map_err(|err| Violation {
             check: "book operation",
             seq: Some(e.seq),
@@ -170,8 +353,14 @@ pub fn replay_oxford(
             detail: err.to_string(),
             context: level_context(&book, e),
         })?;
-        if matches!(e.kind, EventKind::Add { .. }) {
-            added.insert(e.oid);
+        match e.kind {
+            EventKind::Add { .. } => {
+                seen.added.insert(e.oid);
+            }
+            EventKind::Fill { after, .. } if after.0 == 0 => {
+                seen.emptied.insert(e.oid);
+            }
+            _ => {}
         }
     }
     if group_ts.is_some() {
@@ -180,9 +369,11 @@ pub fn replay_oxford(
         report.blocks_with_several_batches += usize::from(split);
     }
 
-    check_alo_coverage(joined, statuses, &added)?;
+    check_coverage(joined, statuses, &t, &seen.added, &mut report)?;
+    check_takers(joined, statuses, &t, &seen.added, &mut report)?;
+    check_ended_orders(joined, statuses, &t, &seen.added)?;
     if let Some(last_ts) = group_ts {
-        check_no_stale_orders(&book, &joined.seeds, &joined.events, &terminal_ts, last_ts)?;
+        check_no_stale_orders(&book, &joined.seeds, &joined.events, &t.terminal, last_ts)?;
     }
     report.events = joined.events.len();
     report.resting_at_end = book.len();
@@ -245,10 +436,11 @@ fn join_violation(issue: &JoinIssue) -> Violation {
 }
 
 fn cross_check(
+    book: &Book,
     e: &Event,
-    entry: &HashMap<u64, &StatusRecord>,
-    any: &HashMap<u64, &StatusRecord>,
-    scale: Scale,
+    trades: &[Trade],
+    t: &Tables,
+    seen: &mut Seen,
     report: &mut Report,
 ) -> Result<(), Violation> {
     let fail = |check, detail: String| Violation {
@@ -260,56 +452,11 @@ fn cross_check(
     };
     match e.kind {
         EventKind::Add { sz, .. } => {
-            let r = entry
-                .get(&e.oid)
-                .ok_or_else(|| fail("add matches status", "no open or triggered status".into()))?;
-            let side = if r.is_ask { Side::Ask } else { Side::Bid };
-            if side != e.side {
-                return Err(fail(
-                    "add matches status",
-                    format!("side {:?}, status says {side:?}", e.side),
-                ));
-            }
-            let px = scale
-                .oxford_px(r.limit_px)
-                .map_err(|err| fail("add matches status", err.to_string()))?;
-            if px != e.px {
-                return Err(fail(
-                    "add matches status",
-                    format!("px {}, status says {}", e.px.0, px.0),
-                ));
-            }
-            let st_sz = scale
-                .oxford_sz(r.sz)
-                .map_err(|err| fail("add matches status", err.to_string()))?;
-            // A reduce-only order can rest clipped to the position.
-            if r.tif_id == tif_id::ALO && !r.reduce_only && sz != st_sz {
-                return Err(fail(
-                    "ALO add size equals status size",
-                    format!("add {} vs status {}", sz.0, st_sz.0),
-                ));
-            }
-            // A position TP/SL with size 0 closes the whole position: its
-            // size is only known when it triggers.
-            if r.is_position_tpsl && st_sz.0 == 0 {
-                report.adds_position_sized += 1;
-                return Ok(());
-            }
-            if sz > st_sz {
-                return Err(fail(
-                    "add size within status size",
-                    format!("add {} vs status {}", sz.0, st_sz.0),
-                ));
-            }
-            report.adds_partially_filled_on_arrival += usize::from(sz < st_sz);
+            check_add(e, sz.0, t, seen, report).map_err(|(c, d)| fail(c, d))
         }
-        EventKind::Remove { reason } => match reason {
-            RemoveReason::Fill => report.removes.0 += 1,
-            RemoveReason::Cancel | RemoveReason::SystemCancel(_) => report.removes.1 += 1,
-            RemoveReason::Unknown => {
-                return Err(fail("remove has a status", "reason unknown".into()));
-            }
-        },
+        EventKind::Remove { reason } => {
+            check_remove(book, e, reason, t, seen, report).map_err(|(c, d)| fail(c, d))
+        }
         EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
             if after >= before {
                 return Err(fail(
@@ -319,12 +466,14 @@ fn cross_check(
             }
             if matches!(e.kind, EventKind::Fill { .. }) {
                 report.fills += 1;
-                return Ok(());
+                let trade = trades.get(seen.fills);
+                seen.fills += 1;
+                return check_fill_time(e, after.0, trade, t, report).map_err(|(c, d)| fail(c, d));
             }
             // The join found no trade for this size cut. Only a reduce-only
             // order shrinks without trading (clipped to the position).
             report.resizes += 1;
-            match any.get(&e.oid) {
+            match t.any.get(&e.oid) {
                 Some(r) if r.reduce_only => {}
                 Some(_) => {
                     return Err(fail(
@@ -337,39 +486,191 @@ fn cross_check(
                 }
                 None => report.resizes_unverified += 1,
             }
+            Ok(())
         }
     }
+}
+
+/// A failed check and its detail.
+type Failed = (&'static str, String);
+
+/// The time of a fill against the order that took it. The aggressor of a
+/// trade is the order that just arrived, so the status it arrives with
+/// (`open`, `triggered` for a trigger order, or its only status for an
+/// order that has neither) is in the trade's block. A TWAP slice has no
+/// status: the only second record of its trade's time is the resting
+/// order's `filled` status, when the trade leaves a size that has one.
+fn check_fill_time(
+    e: &Event,
+    left: u64,
+    trade: Option<&Trade>,
+    t: &Tables,
+    report: &mut Report,
+) -> Result<(), Failed> {
+    const CHECK: &str = "a trade happens when its taker order arrives";
+    let Some(trade) = trade else {
+        return Err((
+            "every fill has a trade",
+            "the joined trades end before this fill".to_owned(),
+        ));
+    };
+    if trade.taker_twap {
+        report.fills_time_confirmed += usize::from(t.has_filled_status(e.oid, left));
+        return Ok(());
+    }
+    let taker = trade.taker_oid;
+    match t.entry.get(&taker).or_else(|| t.any.get(&taker)) {
+        Some(r) if r.ts == e.ts_ns => {
+            report.fills_time_confirmed += 1;
+            Ok(())
+        }
+        Some(r) => Err((
+            CHECK,
+            format!(
+                "trade at ts {}, taker oid {taker} arrived at ts {}",
+                e.ts_ns, r.ts
+            ),
+        )),
+        None => Err((
+            CHECK,
+            format!("trade at ts {}, taker oid {taker} has no status", e.ts_ns),
+        )),
+    }
+}
+
+/// An add against the status that placed the order.
+fn check_add(
+    e: &Event,
+    sz: u64,
+    t: &Tables,
+    seen: &mut Seen,
+    report: &mut Report,
+) -> Result<(), Failed> {
+    const STATUS: &str = "add matches status";
+    let r = t
+        .entry
+        .get(&e.oid)
+        .ok_or((STATUS, "no open or triggered status".to_owned()))?;
+    // Order ids are handed out in sequence, and an order joins its queue
+    // when it is placed. A trigger order joins when it activates.
+    if !r.is_trigger {
+        if e.oid <= seen.last_add {
+            return Err((
+                "adds arrive in oid order",
+                format!("added after oid {}", seen.last_add),
+            ));
+        }
+        seen.last_add = e.oid;
+    }
+    let side = if r.is_ask { Side::Ask } else { Side::Bid };
+    if side != e.side {
+        return Err((STATUS, format!("side {:?}, status says {side:?}", e.side)));
+    }
+    let px = t
+        .scale
+        .oxford_px(r.limit_px)
+        .map_err(|err| (STATUS, err.to_string()))?;
+    if px != e.px {
+        return Err((STATUS, format!("px {}, status says {}", e.px.0, px.0)));
+    }
+    let status_sz = t
+        .scale
+        .oxford_sz(r.sz)
+        .map_err(|err| (STATUS, err.to_string()))?
+        .0;
+    // A position TP/SL with size 0 closes the whole position: its size is
+    // only known when it triggers.
+    if r.is_position_tpsl && status_sz == 0 {
+        report.adds_position_sized += 1;
+        return Ok(());
+    }
+    // What is left to rest once the order has traded as the aggressor.
+    let taken = t.taken.get(&e.oid).copied().unwrap_or(0);
+    let rest = status_sz.checked_sub(taken);
+    let detail = || format!("add {sz}, status {status_sz} minus {taken} taken on arrival");
+    if r.reduce_only {
+        // A reduce-only order can rest clipped to the position.
+        if rest.is_none_or(|rest| sz > rest) {
+            return Err(("add size within status size", detail()));
+        }
+        report.adds_clipped += usize::from(Some(sz) != rest);
+    } else if Some(sz) != rest {
+        return Err(("add size equals status size minus taker trades", detail()));
+    }
+    report.adds_partially_filled_on_arrival += usize::from(taken > 0);
     Ok(())
 }
 
-/// Orders the matching engine skipped and canceled (margin, self-trade,
-/// reduce-only), with the `ts` of that cancel. The diff stream lists the
-/// cancel after the fills that passed the order by.
-fn match_time_cancels(events: &[Event]) -> HashMap<u64, u64> {
-    events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.kind,
-                EventKind::Remove {
-                    reason: RemoveReason::SystemCancel(_)
-                }
-            )
-        })
-        .map(|e| (e.oid, e.ts_ns))
-        .collect()
-}
-
-/// A fill never trades through a better-priced resting order, except one
-/// the matching engine skips and cancels in the same block.
-fn check_price_priority(
+/// A remove against the size on the book and the status that ended the
+/// order.
+fn check_remove(
     book: &Book,
     e: &Event,
-    skipped: &HashMap<u64, u64>,
-) -> Result<(), Violation> {
+    reason: RemoveReason,
+    t: &Tables,
+    seen: &mut Seen,
+    report: &mut Report,
+) -> Result<(), Failed> {
+    const CHECK: &str = "cancel removes the size its status reports";
+    // An order that is not on the book fails as a book operation.
+    let left = book.size_of(e.oid).map(|s| s.0);
+    match reason {
+        RemoveReason::Unknown => Err(("remove has a status", "reason unknown".to_owned())),
+        RemoveReason::Fill => {
+            report.removes.0 += 1;
+            if seen.emptied.remove(&e.oid) || left.is_none() {
+                Ok(())
+            } else if seen.uncertain.remove(&e.oid) {
+                // Its trades are before the data starts.
+                report.removes_fill_unverified += 1;
+                Ok(())
+            } else {
+                Err((
+                    "a filled order is emptied by a trade",
+                    format!(
+                        "removed as filled with size {} left and no trade to zero before it",
+                        left.unwrap_or(0)
+                    ),
+                ))
+            }
+        }
+        RemoveReason::Cancel | RemoveReason::SystemCancel(_) => {
+            report.removes.1 += 1;
+            let (Some(left), Some(r)) = (left, t.terminal.get(&e.oid)) else {
+                return Ok(());
+            };
+            let status_sz = t
+                .scale
+                .oxford_sz(r.sz)
+                .map_err(|err| (CHECK, err.to_string()))?
+                .0;
+            if left == status_sz {
+                Ok(())
+            } else {
+                Err((
+                    CHECK,
+                    format!("{left} on the book, status says {status_sz}"),
+                ))
+            }
+        }
+    }
+}
+
+/// A fill takes the first live order of the best level. Nothing rests at a
+/// better price, and nothing is ahead of the filled order in its queue,
+/// except orders the matching engine skips and cancels in the same block.
+fn check_priority(book: &Book, e: &Event, skipped: &HashMap<u64, u64>) -> Result<(), Violation> {
     if !matches!(e.kind, EventKind::Fill { .. }) {
         return Ok(());
     }
+    let live = |&(o, s): &(u64, crate::num::Sz)| s.0 > 0 && skipped.get(&o) != Some(&e.ts_ns);
+    let fail = |check, detail| Violation {
+        check,
+        seq: Some(e.seq),
+        oid: Some(e.oid),
+        detail,
+        context: level_context(book, e),
+    };
     for (px, level) in book.levels_best_first(e.side) {
         if px == e.px {
             break;
@@ -377,22 +678,29 @@ fn check_price_priority(
         if level.total == 0 {
             continue;
         }
-        let ahead = book
-            .level_orders(e.side, px)
-            .into_iter()
-            .find(|&(o, s)| s.0 > 0 && skipped.get(&o) != Some(&e.ts_ns));
-        if let Some((oid, sz)) = ahead {
-            return Err(Violation {
-                check: "fill respects price priority",
-                seq: Some(e.seq),
-                oid: Some(e.oid),
-                detail: format!(
+        if let Some((oid, sz)) = book.level_orders(e.side, px).into_iter().find(live) {
+            return Err(fail(
+                "fill respects price priority",
+                format!(
                     "trade at px {} while oid {oid} rests at the better px {} with size {}",
                     e.px.0, px.0, sz.0
                 ),
-                context: level_context(book, e),
-            });
+            ));
         }
+    }
+    let queue = book.level_orders(e.side, e.px);
+    let ahead = queue
+        .iter()
+        .take_while(|&&(o, _)| o != e.oid)
+        .find(|o| live(o));
+    if let Some(&(oid, sz)) = ahead {
+        return Err(fail(
+            "fill respects time priority",
+            format!(
+                "trade on this order while oid {oid} is ahead of it in the queue with size {}",
+                sz.0
+            ),
+        ));
     }
     Ok(())
 }
@@ -448,10 +756,15 @@ fn check_group(book: &Book, next_seq: u64) -> Result<(), Violation> {
     Ok(())
 }
 
-fn check_alo_coverage(
+/// Every `open` status of an order that rests has an add. The window's
+/// first and last orders may have their add outside it, so only oids within
+/// the range of the adds are checked.
+fn check_coverage(
     joined: &Joined,
     statuses: &[StatusRecord],
+    t: &Tables,
     added: &HashSet<u64>,
+    report: &mut Report,
 ) -> Result<(), Violation> {
     let adds = joined
         .events
@@ -462,20 +775,162 @@ fn check_alo_coverage(
         return Ok(());
     };
     for r in statuses {
-        if r.status_id == status_id::OPEN
-            && r.tif_id == tif_id::ALO
-            && !r.is_trigger
-            && (lo..=hi).contains(&r.oid)
-            && !added.contains(&r.oid)
+        if r.status_id != status_id::OPEN
+            || r.is_trigger
+            || !(lo..=hi).contains(&r.oid)
+            || added.contains(&r.oid)
         {
-            return Err(Violation {
-                check: "every ALO open produces an add",
-                seq: None,
-                oid: Some(r.oid),
-                detail: format!("ALO open at ts {} has no new diff", r.ts),
-                context: String::new(),
-            });
+            continue;
         }
+        let fail = |detail| Violation {
+            check: "every open that rests produces an add",
+            seq: None,
+            oid: Some(r.oid),
+            detail,
+            context: String::new(),
+        };
+        match r.tif_id {
+            // A post-only order never trades on arrival: it always rests.
+            tif_id::ALO => return Err(fail(format!("ALO open at ts {} has no new diff", r.ts))),
+            tif_id::GTC => {
+                let taken = t.taken.get(&r.oid).copied().unwrap_or(0);
+                let ended_on_arrival = t.terminal.get(&r.oid).is_some_and(|x| x.ts == r.ts);
+                if taken == 0 && !ended_on_arrival {
+                    return Err(fail(format!(
+                        "GTC open at ts {} took nothing and has no new diff",
+                        r.ts
+                    )));
+                }
+                let status_sz = t.scale.oxford_sz(r.sz).map_or(0, |s| s.0);
+                report.opens_not_rested += usize::from(taken < status_sz && !ended_on_arrival);
+            }
+            // IOC and market orders never rest.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The trades each order took add up to the size its statuses report, and
+/// an order whose statuses say it filled without ever resting took a trade.
+fn check_takers(
+    joined: &Joined,
+    statuses: &[StatusRecord],
+    t: &Tables,
+    added: &HashSet<u64>,
+    report: &mut Report,
+) -> Result<(), Violation> {
+    const CHECK: &str = "a taker's trades add up to the size its statuses report";
+    let fail = |oid, detail| Violation {
+        check: CHECK,
+        seq: None,
+        oid: Some(oid),
+        detail,
+        context: String::new(),
+    };
+    // Whether each taker's size is pinned by its statuses.
+    let mut pinned: HashMap<u64, bool> = HashMap::new();
+    for trade in &joined.trades {
+        let oid = trade.taker_oid;
+        if let Some(&exact) = pinned.get(&oid) {
+            report.fills_size_confirmed += usize::from(exact);
+            continue;
+        }
+        let fail = |detail| fail(oid, detail);
+        let sz = |x: u32| t.scale.oxford_sz(x).map(|s| s.0);
+        let taken = t.taken.get(&oid).copied().unwrap_or(0);
+        let entry = t.entry.get(&oid);
+        let exact = if trade.taker_twap {
+            // A TWAP slice has no status.
+            false
+        } else if added.contains(&oid) {
+            // The add is the status size minus what the order took, which
+            // the add itself is checked against.
+            entry.is_some_and(|r| !r.reduce_only)
+        } else {
+            // The order never rests: it took what it arrived with, less
+            // what its last status says was left.
+            let Some(last) = t.last.get(&oid) else {
+                return Err(fail("the order has no status".to_owned()));
+            };
+            let arrived = entry.map_or(last.orig_sz, |r| r.sz);
+            let (Ok(arrived), Ok(left)) = (sz(arrived), sz(last.sz)) else {
+                return Err(fail("a status size does not fit the scale".to_owned()));
+            };
+            let want = arrived.checked_sub(left);
+            let reduce_only = entry.is_some_and(|r| r.reduce_only);
+            let ok = if entry.is_some_and(|r| r.is_position_tpsl) && arrived == 0 {
+                // A position TP/SL closes the whole position, whatever its
+                // size is when it triggers.
+                true
+            } else if reduce_only {
+                // Clipped to the position: it may take less.
+                want.is_some_and(|w| taken <= w)
+            } else {
+                want == Some(taken)
+            };
+            if !ok {
+                return Err(fail(format!(
+                    "took {taken} in the trade file, statuses say it arrived with {arrived} and {left} was left"
+                )));
+            }
+            !reduce_only
+        };
+        pinned.insert(oid, exact);
+        report.fills_size_confirmed += usize::from(exact);
+    }
+    // A `filled` status belongs to a resting order or to an order that took
+    // a trade. An order that never rested and has no trade lost its trades.
+    let seeded: HashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
+    for r in statuses {
+        if r.status_id == status_id::FILLED
+            && !t.taken.contains_key(&r.oid)
+            && !added.contains(&r.oid)
+            && !seeded.contains(&r.oid)
+        {
+            return Err(fail(
+                r.oid,
+                format!(
+                    "filled status at ts {}, yet the order never rested and took no trade",
+                    r.ts
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A limit order placed before the window that ends inside it was resting
+/// when the window started, so a diff must have touched it. Orders that
+/// never rest have such statuses with no diff: IOC and market orders, and
+/// trigger orders that never activated.
+fn check_ended_orders(
+    joined: &Joined,
+    statuses: &[StatusRecord],
+    t: &Tables,
+    added: &HashSet<u64>,
+) -> Result<(), Violation> {
+    let seeded: HashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
+    for r in statuses {
+        let rests = matches!(r.tif_id, tif_id::ALO | tif_id::GTC) && !r.is_trigger;
+        if !rests
+            || !r.is_terminal()
+            || t.entry.contains_key(&r.oid)
+            || seeded.contains(&r.oid)
+            || added.contains(&r.oid)
+        {
+            continue;
+        }
+        return Err(Violation {
+            check: "an order that ends in the window was on the book",
+            seq: None,
+            oid: Some(r.oid),
+            detail: format!(
+                "status {} at ts {}, placed before the window, and no diff touches the order",
+                r.status_id, r.ts
+            ),
+            context: String::new(),
+        });
     }
     Ok(())
 }
@@ -484,7 +939,7 @@ fn check_no_stale_orders(
     book: &Book,
     seeds: &[crate::oxford::join::SeedOrder],
     events: &[Event],
-    terminal_ts: &HashMap<u64, u64>,
+    terminal: &HashMap<u64, &StatusRecord>,
     last_ts: u64,
 ) -> Result<(), Violation> {
     let oids = seeds
@@ -493,7 +948,7 @@ fn check_no_stale_orders(
         .chain(events.iter().map(|e| e.oid));
     for oid in oids {
         if book.contains(oid) {
-            if let Some(&t) = terminal_ts.get(&oid) {
+            if let Some(t) = terminal.get(&oid).map(|r| r.ts) {
                 if t <= last_ts {
                     return Err(Violation {
                         check: "no order outlives its terminal status",
@@ -522,4 +977,383 @@ fn level_context(book: &Book, e: &Event) -> String {
         shown,
         if orders.len() > 8 { " ..." } else { "" }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::num::{Px, Sz};
+    use crate::oxford::testkit::{Case, PX, SCALE, SZ, enc_px, enc_sz};
+    use crate::oxford::{DiffKind, RawDiff};
+
+    const BID: Side = Side::Bid;
+    const ASK: Side = Side::Ask;
+    const ALO: u8 = tif_id::ALO;
+    const GTC: u8 = tif_id::GTC;
+    const OPEN: u8 = status_id::OPEN;
+    const CANCELED: u8 = status_id::CANCELED;
+    const FILLED: u8 = status_id::FILLED;
+    const SELF_TRADE_CANCELED: u8 = 12;
+
+    /// A small stream that reconciles. Prices are in tenths: `PX` is 100.0.
+    fn valid() -> Case {
+        let mut c = Case::default();
+        // Block 10. An order from before the data is canceled, then three
+        // bids and an ask rest.
+        c.seed(5, BID, PX - 20, SZ);
+        c.remove(10, 9, 5, CANCELED);
+        c.add(10, 1, 10, BID, ALO); // 100.0, first in its queue
+        c.add(10, 1, 20, BID, ALO); // 100.0, behind order 10
+        c.add_at(10, 1, 30, BID, ALO, (PX - 10, SZ)); // 99.0
+        c.add_at(10, 2, 40, ASK, ALO, (PX + 10, SZ)); // 101.0
+        // Block 20. Sell order 50 takes order 10 whole and 2 of order 20.
+        c.taker(20, 3, 50, 7);
+        c.fill(20, 10, 5, 50);
+        c.fill(20, 20, 2, 50);
+        c.remove(20, 1, 10, FILLED);
+        // Block 30. Order 20 is canceled with 3 left.
+        c.remove(30, 1, 20, CANCELED);
+        // Block 40. GTC buy order 60 for 8 takes the ask whole and rests 3.
+        c.fill(40, 40, 5, 60);
+        c.remove(40, 2, 40, FILLED);
+        c.add_at(40, 4, 60, BID, GTC, (PX + 10, 3));
+        c.status_mut(60, OPEN).sz = enc_sz(8);
+        // Block 50. A new ask, and order 30 is canceled.
+        c.add_at(50, 2, 70, ASK, ALO, (PX + 20, SZ));
+        c.remove(50, 1, 30, CANCELED);
+        c
+    }
+
+    fn reconcile(c: &Case) -> Result<(Book, Report), Violation> {
+        replay_oxford(&c.join(), &c.statuses, SCALE)
+    }
+
+    /// The check that `corrupt` trips on an otherwise valid stream.
+    fn failing(corrupt: impl FnOnce(&mut Case)) -> &'static str {
+        let mut c = valid();
+        corrupt(&mut c);
+        let err = reconcile(&c).expect_err("the corrupted stream must not reconcile");
+        println!("{err}\n");
+        err.check
+    }
+
+    fn new_of(c: &Case, oid: u64) -> usize {
+        c.diff_at(oid, |k| matches!(k, DiffKind::New { .. }))
+    }
+
+    fn remove_of(c: &Case, oid: u64) -> usize {
+        c.diff_at(oid, |k| matches!(k, DiffKind::Remove))
+    }
+
+    /// Insert a size cut of order 30 right after its add.
+    fn cut_30(c: &mut Case, to: u64) {
+        let i = new_of(c, 30);
+        let (orig, new) = (Sz(SZ), Sz(to));
+        let kind = DiffKind::Update { orig, new };
+        c.diffs.insert(i + 1, RawDiff { kind, ..c.diffs[i] });
+    }
+
+    /// Move order `oid` to price `px`, in its add and its `open` status.
+    fn reprice(c: &mut Case, oid: u64, px: i64) {
+        let i = new_of(c, oid);
+        c.diffs[i].px = Px(px);
+        c.status_mut(oid, OPEN).limit_px = enc_px(px);
+    }
+
+    #[test]
+    fn the_valid_stream_reconciles() {
+        let (book, r) = reconcile(&valid()).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!((r.events, r.blocks, r.seeds), (14, 5, 1));
+        assert_eq!((r.fills, r.resizes, r.removes), (3, 0, (2, 3)));
+        assert_eq!((r.fills_time_confirmed, r.fills_size_confirmed), (3, 3));
+        assert_eq!(r.adds_partially_filled_on_arrival, 1);
+        assert_eq!((r.adds_clipped, r.opens_not_rested), (0, 0));
+        assert_eq!(r.resting_at_end, 2);
+        assert_eq!(
+            (book.best_bid(), book.best_ask()),
+            (Some(Px(PX + 10)), Some(Px(PX + 20)))
+        );
+    }
+
+    /// One corrupted input per check, each failing with that check's name.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn every_check_has_an_input_that_fails_it() {
+        let mut tripped = vec![
+            // The join's own findings.
+            failing(|c| c.statuses.retain(|r| !(r.oid == 30 && r.status_id == OPEN))),
+            failing(|c| {
+                c.statuses
+                    .retain(|r| !(r.oid == 30 && r.status_id == CANCELED));
+            }),
+            failing(|c| c.status_mut(30, OPEN).ts = 5),
+            // A seed whose status size has more decimals than a lot.
+            failing(|c| c.status_mut(5, CANCELED).sz = (7 << 29) | 1),
+            failing(|c| c.status_mut(10, FILLED).ts = 21),
+            failing(|c| c.trades.push(c.trades[0])),
+            // Seeds.
+            failing(|c| {
+                let i = new_of(c, 30);
+                c.diffs.remove(i);
+            }),
+            // Adds.
+            failing(|c| {
+                let i = new_of(c, 30);
+                c.diffs[i].side = ASK;
+            }),
+            failing(|c| {
+                let i = new_of(c, 30);
+                c.diffs[i].kind = DiffKind::New { sz: Sz(2) };
+            }),
+            failing(|c| {
+                let i = new_of(c, 30);
+                c.diffs[i].kind = DiffKind::New { sz: Sz(SZ + 1) };
+                c.status_mut(30, OPEN).reduce_only = true;
+            }),
+            // Order 20 joins the queue ahead of order 10.
+            failing(|c| {
+                let i = new_of(c, 10);
+                c.diffs.swap(i, i + 1);
+            }),
+            // Size cuts.
+            failing(|c| cut_30(c, SZ + 1)),
+            failing(|c| cut_30(c, SZ - 1)),
+            // Fills. Order 30 moves to 100.5, a better bid than the one that
+            // trades. Then: the trades hit order 20 before order 10.
+            failing(|c| reprice(c, 30, PX + 5)),
+            failing(|c| {
+                let i = c.diff_at(10, |k| matches!(k, DiffKind::Update { .. }));
+                c.diffs.swap(i, i + 1);
+                c.trades.swap(0, 1);
+            }),
+            // The taker of the block 20 trades arrived a block earlier.
+            failing(|c| c.status_mut(50, OPEN).ts = 19),
+            // Removes. Order 20, canceled with 3 left, is reported filled,
+            // then reported canceled with another size.
+            failing(|c| {
+                let r = c.status_mut(20, CANCELED);
+                (r.status_id, r.sz) = (FILLED, enc_sz(0));
+            }),
+            failing(|c| c.status_mut(20, CANCELED).sz = enc_sz(SZ)),
+            // The book. A fill of order 20 that starts from a size the
+            // order does not have, order 10 never removed after its fill,
+            // and an ask at the best bid.
+            failing(|c| {
+                let i = c.diff_at(20, |k| matches!(k, DiffKind::Update { .. }));
+                let (orig, new) = (Sz(SZ - 1), Sz(SZ - 3));
+                c.diffs[i].kind = DiffKind::Update { orig, new };
+            }),
+            failing(|c| {
+                let i = remove_of(c, 10);
+                c.diffs.remove(i);
+            }),
+            failing(|c| reprice(c, 70, PX + 10)),
+            // Coverage. An order that was opened and never added, a taker
+            // whose statuses say it took 8 when its trades add up to 7, an
+            // order from before the data whose cancel has no diff, and an
+            // order that is canceled and never removed.
+            failing(|c| {
+                c.status(10, 1, OPEN, 35);
+            }),
+            failing(|c| c.status_mut(50, OPEN).sz = enc_sz(8)),
+            failing(|c| {
+                let i = remove_of(c, 5);
+                c.diffs.remove(i);
+            }),
+            failing(|c| {
+                let i = remove_of(c, 30);
+                c.diffs.remove(i);
+            }),
+        ];
+
+        // Three checks guard against inputs the join never produces.
+        let c = valid();
+        let mut j = c.join();
+        j.seeds.push(j.seeds[0]);
+        tripped.push(replay_oxford(&j, &c.statuses, SCALE).unwrap_err().check);
+        let mut j = c.join();
+        j.trades.pop();
+        tripped.push(replay_oxford(&j, &c.statuses, SCALE).unwrap_err().check);
+        let mut book = Book::default();
+        book.corrupt_for_test();
+        tripped.push(check_group(&book, 0).unwrap_err().check);
+
+        let mut want = CHECKS.to_vec();
+        want.sort_unstable();
+        tripped.sort_unstable();
+        assert_eq!(tripped, want);
+    }
+
+    #[test]
+    fn a_remove_without_a_reason_fails() {
+        let c = valid();
+        let mut j = c.join();
+        let e = j.events.last_mut().unwrap();
+        e.kind = EventKind::Remove {
+            reason: RemoveReason::Unknown,
+        };
+        let err = replay_oxford(&j, &c.statuses, SCALE).unwrap_err();
+        assert_eq!((err.check, err.oid), ("remove has a status", Some(30)));
+    }
+
+    /// A GTC order's add is its status size minus what it took, to the lot.
+    #[test]
+    fn the_rest_of_a_taker_order_is_checked_exactly() {
+        for (rests, ok) in [(3, true), (2, false), (4, false), (8, false)] {
+            let mut c = valid();
+            let i = new_of(&c, 60);
+            c.diffs[i].kind = DiffKind::New { sz: Sz(rests) };
+            let got = reconcile(&c).map(|_| ()).map_err(|v| v.check);
+            let want = "add size equals status size minus taker trades";
+            assert_eq!(got, if ok { Ok(()) } else { Err(want) }, "rests {rests}");
+        }
+    }
+
+    #[test]
+    fn a_reduce_only_order_may_rest_clipped() {
+        let mut c = valid();
+        let i = new_of(&c, 30);
+        c.diffs[i].kind = DiffKind::New { sz: Sz(SZ - 1) };
+        c.status_mut(30, OPEN).reduce_only = true;
+        c.status_mut(30, CANCELED).sz = enc_sz(SZ - 1);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.adds_clipped, 1);
+    }
+
+    /// The matching engine passes an order it is about to cancel, so a
+    /// trade behind it or at a worse price is not a priority violation, as
+    /// long as that cancel is in the same block.
+    #[test]
+    fn an_order_the_engine_skips_does_not_break_priority() {
+        let skipped_first = |c: &mut Case| {
+            let i = c.diff_at(10, |k| matches!(k, DiffKind::Update { .. }));
+            c.diffs.swap(i, i + 1);
+            c.trades.swap(0, 1);
+        };
+        // Order 10 is skipped and canceled in the block of the trades.
+        let mut c = valid();
+        c.diffs
+            .remove(c.diff_at(10, |k| matches!(k, DiffKind::Update { .. })));
+        c.trades.remove(0);
+        let r = c.status_mut(10, FILLED);
+        (r.status_id, r.sz) = (SELF_TRADE_CANCELED, enc_sz(SZ));
+        c.status_mut(50, OPEN).sz = enc_sz(2); // the taker trades 2, not 7
+        reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        // The same cancel one block later does not excuse the trade.
+        c.status_mut(10, SELF_TRADE_CANCELED).ts = 30;
+        let i = remove_of(&c, 10);
+        let d = c.diffs.remove(i);
+        let at = remove_of(&c, 20);
+        c.diffs.insert(at, d);
+        assert_eq!(
+            reconcile(&c).unwrap_err().check,
+            "fill respects time priority"
+        );
+        // Without any cancel, swapped trades fail too.
+        assert_eq!(failing(skipped_first), "fill respects time priority");
+    }
+
+    /// A GTC order with an `open` status and no add is fine when it traded
+    /// on arrival or ended on arrival, and a failure when it did neither.
+    #[test]
+    fn an_open_without_an_add_needs_a_reason() {
+        let check = |c: &Case| {
+            reconcile(c)
+                .map(|(_, r)| r.opens_not_rested)
+                .map_err(|v| v.check)
+        };
+        let gtc_open = |c: &mut Case, sz| {
+            let r = c.status(20, 4, OPEN, 65);
+            (r.tif_id, r.sz) = (GTC, enc_sz(sz));
+        };
+        // Took nothing, never rested, no terminal status.
+        let mut c = valid();
+        gtc_open(&mut c, 4);
+        assert_eq!(check(&c), Err("every open that rests produces an add"));
+        // Rejected or canceled on arrival.
+        let mut ended = valid();
+        gtc_open(&mut ended, 4);
+        ended.status(20, 4, SELF_TRADE_CANCELED, 65);
+        assert_eq!(check(&ended), Ok(0));
+        // Took part of its size; the rest never reached the book. The data
+        // has such orders and no status that explains them, so they are
+        // counted. Here order 65 takes the block 20 trades (7) in place of
+        // order 50, and its last status reports 2 left of 9.
+        let mut c = valid();
+        c.statuses.retain(|r| r.oid != 50);
+        for t in &mut c.trades[..2] {
+            t.taker_oid = 65;
+        }
+        gtc_open(&mut c, 9);
+        c.status(20, 4, FILLED, 65).sz = enc_sz(2);
+        assert_eq!(check(&c), Ok(1));
+        // Filled whole on arrival: nothing to rest.
+        c.status_mut(65, OPEN).sz = enc_sz(7);
+        c.status_mut(65, FILLED).sz = enc_sz(0);
+        assert_eq!(check(&c), Ok(0));
+    }
+
+    /// The trade file and the statuses must agree on what each order took,
+    /// so a trade missing from the diffs and the trade file alike fails.
+    #[test]
+    fn a_trade_dropped_from_both_files_fails_at_its_taker() {
+        const CHECK: &str = "a taker's trades add up to the size its statuses report";
+        // The second trade of taker 50 (2 against order 20), dropped with
+        // its diff. Order 20 is then canceled with 5 left, as its status
+        // would say had the trade never happened.
+        let mut c = valid();
+        let i = c.diff_at(20, |k| matches!(k, DiffKind::Update { .. }));
+        c.diffs.remove(i);
+        c.trades.remove(1);
+        c.status_mut(20, CANCELED).sz = enc_sz(SZ);
+        let err = reconcile(&c).unwrap_err();
+        assert_eq!((err.check, err.oid), (CHECK, Some(50)));
+        assert!(err.detail.contains("took 5"), "{err}");
+        // Both trades of taker 50 dropped: order 10 is canceled instead of
+        // filled. The taker's statuses still say it filled.
+        let mut c = valid();
+        for oid in [10, 20] {
+            let i = c.diff_at(oid, |k| matches!(k, DiffKind::Update { .. }));
+            c.diffs.remove(i);
+        }
+        c.trades.drain(..2);
+        let r = c.status_mut(10, FILLED);
+        (r.status_id, r.sz) = (CANCELED, enc_sz(SZ));
+        c.status_mut(20, CANCELED).sz = enc_sz(SZ);
+        let err = reconcile(&c).unwrap_err();
+        assert_eq!((err.check, err.oid), (CHECK, Some(50)));
+        assert!(err.detail.contains("took no trade"), "{err}");
+        // A reduce-only taker may take less than its size, never more.
+        let mut c = valid();
+        c.status_mut(50, OPEN).reduce_only = true;
+        c.status_mut(50, OPEN).sz = enc_sz(9);
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!((r.fills, r.fills_size_confirmed), (3, 1));
+        c.status_mut(50, OPEN).sz = enc_sz(6);
+        assert_eq!(reconcile(&c).unwrap_err().check, CHECK);
+    }
+
+    /// A TWAP slice has no status: its trades are not dated or sized by
+    /// the taker, and they pass. The one that empties order 10 is still
+    /// dated twice, by that order's `filled` status; the one that leaves
+    /// order 20 resting is dated by the trade file alone.
+    #[test]
+    fn a_twap_taker_is_not_checked_against_statuses() {
+        let mut c = valid();
+        c.statuses.retain(|r| r.oid != 50);
+        for t in &mut c.trades[..2] {
+            t.taker_twap = true;
+        }
+        let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));
+        assert_eq!(r.fills, 3);
+        assert_eq!((r.fills_time_confirmed, r.fills_size_confirmed), (2, 1));
+        // The same trades by an order with no status are a failure.
+        for t in &mut c.trades[..2] {
+            t.taker_twap = false;
+        }
+        assert_eq!(
+            reconcile(&c).unwrap_err().check,
+            "a trade happens when its taker order arrives"
+        );
+    }
 }
