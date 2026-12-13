@@ -152,9 +152,9 @@ cargo run --release --example cancel_first -- \
 
 ## Limitations
 
-- **Oxford data only.** Hyperliquid node output, which has block heights and snapshots, is designed for but not built (ROADMAP.md M7).
+- **Oxford data only.** The replay reads no node output. Hyperliquid's public node fills were used only to check the block unit (below); node book diffs and snapshots are not public, so exact snapshot reconciliation is not done.
 - **BTC only.** Each coin needs its size decimals; BTC is the only one verified against data.
-- **Blocks come from block times.** The data has no block heights, so a block is every event with one block time. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
+- **Blocks come from block times.** Oxford has no block heights, so a block is every event with one block time. Hyperliquid's node fills confirm that each such time is exactly one chain block (265,294 trades over two hours, DESIGN.md S8). The replay sees only blocks that touch the coin, about 1 in 1.2 chain blocks for BTC, so a latency of `k` blocks is at least `k` chain blocks. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
 - **No market impact.** Simulated orders do not change what historical traders did.
 - **Orders the data never touches are invisible.** An order resting untouched through the whole window cannot be seen, so a simulated order may have more queue ahead than the replay shows. Longer windows shrink this.
 - **Reconciliation has known blind spots**, listed in DESIGN.md section 6: for example the size of a reduce-only order until a cancel or a fill pins it.
