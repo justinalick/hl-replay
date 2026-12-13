@@ -66,6 +66,10 @@ USER = re.compile(rb'\{"user":"0x[0-9a-fA-F]*",')
 # gzip level of the extracts: 9 for the committed fixture, 1 with --fast.
 GZ_LEVEL = 9
 CHUNK = 1 << 16
+# The last kept order must open this close to the cutoff (see main).
+LATE_CUT_NS = 10 * 10**9
+# How far past the cutoff trades are read to see which orders trade next.
+LOOKAHEAD_NS = 30 * 10**9
 
 
 # Set by --mirror: a directory written by scripts/mirror_oxford.py. Members
@@ -228,8 +232,39 @@ def statuses_from(fh, seconds):
         rec = rec[n * RECORD.size:]
 
 
-def stream_diffs(coin, date, hour, max_open_oid):
-    """Keep coin diffs up to the first `new` whose oid is past the window."""
+def window_sets(statuses, trades, late_trades):
+    """What the window holds, for finding where the diffs leave it.
+
+    Returns the oids with an open or triggered status, the oids with a
+    terminal status, the number of trades each oid is on, and the oids on
+    trades just past the window.
+    """
+    entries, terminal, fills = set(), set(), {}
+    for raw in statuses:
+        f = RECORD.unpack(raw)
+        status, sz, oid = f[3], f[6], f[7]
+        if status in (1, 9):
+            entries.add(oid)
+        elif status != 5 or sz & ((1 << 29) - 1) == 0:  # a partial fill is not the end
+            terminal.add(oid)
+    for line in trades:
+        for s in json.loads(line)["side_info"]:
+            fills[s["oid"]] = fills.get(s["oid"], 0) + 1
+    return entries, terminal, fills, late_trades
+
+
+def stream_diffs(coin, date, hour, max_open_oid, window):
+    """Keep coin diffs up to the first one that happened past the window.
+
+    Diffs carry no time, and they are in execution order, so the window ends
+    at the first diff whose order has no matching status or trade inside it:
+    a `new` with no open or triggered status, a `remove` with no terminal
+    status, or an `update` past the order's trades in the window on an order
+    that trades just after it (an update can also be a reduce-only resize,
+    which has no trade). Every later diff is later still. Returns why the
+    stream stopped.
+    """
+    entries, terminal, fills, late = window
     if MIRROR:
         path = MIRROR / "book_diffs" / date / f"ex{hour}.gz"
         start, size, p = None, path.stat().st_size, Local(path)
@@ -243,6 +278,8 @@ def stream_diffs(coin, date, hour, max_open_oid):
     want = b'"coin":"' + coin.encode() + b'"'
     seen_new, preexisting = set(), set()
     last_new = 0
+    updates = {}
+    stop = None
     done = False
     while not done:
         chunk = p.stdout.read(CHUNK)
@@ -260,10 +297,19 @@ def stream_diffs(coin, date, hour, max_open_oid):
                 continue
             d = r["raw_book_diff"]
             kind = d if isinstance(d, str) else next(iter(d))
+            oid = r["oid"]
+            if kind == "new" and (oid > max_open_oid or oid not in entries):
+                stop = "new"
+            elif kind == "remove" and oid not in terminal:
+                stop = "remove"
+            elif kind == "update":
+                updates[oid] = updates.get(oid, 0) + 1
+                if updates[oid] > fills.get(oid, 0) and oid in late:
+                    stop = "update"
+            if stop:
+                done = True
+                break
             if kind == "new":
-                if r["oid"] > max_open_oid:
-                    done = True
-                    break
                 if r["oid"] <= last_new:
                     stats["non_monotone_new_oids"] += 1
                 last_new = max(last_new, r["oid"])
@@ -283,7 +329,8 @@ def stream_diffs(coin, date, hour, max_open_oid):
     p.kill()
     p.wait()
     stats["oids_touched_before_new"] = len(preexisting)
-    return out, stats, (start, size)
+    stats["last_new_oid"] = last_new
+    return out, stats, stop, (start, size)
 
 
 def time_ns(iso):
@@ -297,7 +344,11 @@ def time_ns(iso):
 
 
 def stream_trades(coin, date, hour, t_first, cutoff):
-    """Keep coin trades with t_first <= time < cutoff, without trader fields."""
+    """Keep coin trades with t_first <= time < cutoff, without trader fields.
+
+    Also returns the oids on the coin's trades in the LOOKAHEAD_NS after the
+    cutoff, which tell a fill past the window from one inside it.
+    """
     url = BASE + f"trades_{date[:4]}_{date[4:6]}.tar/content"
     if MIRROR:
         path = MIRROR / "trades" / date / f"{hour}.gz"
@@ -311,11 +362,12 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     twap = 0
     want = b'"coin":"' + coin.encode() + b'"'
     prev = 0
+    late = set()
     done = False
     while not done:
         chunk = p.stdout.read(CHUNK)
         if not chunk:
-            break  # the member ended inside the window
+            break  # the member ended inside the window or the lookahead
         buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
@@ -327,7 +379,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
                 if t < prev:
                     sys.exit("trades are not sorted by time; window cut would be wrong")
                 prev = t
-                if t >= cutoff:
+                if t >= cutoff + LOOKAHEAD_NS:
                     done = True
                     break
                 continue
@@ -336,9 +388,13 @@ def stream_trades(coin, date, hour, t_first, cutoff):
             if t < prev:
                 sys.exit("trades are not sorted by time; window cut would be wrong")
             prev = t
-            if t >= cutoff:
+            if t >= cutoff + LOOKAHEAD_NS:
                 done = True
                 break
+            if t >= cutoff:
+                if r["coin"] == coin:
+                    late.update(s["oid"] for s in r["side_info"])
+                continue
             if r["coin"] != coin or t < t_first:
                 continue
             kept = {k: r[k] for k in TRADE_KEYS}
@@ -347,7 +403,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
             out.append(json.dumps(kept, separators=(",", ":")).encode())
     p.kill()
     p.wait()
-    return out, twap, (start, size)
+    return out, twap, late, (start, size)
 
 
 def write_gz(path, data):
@@ -382,8 +438,16 @@ def main():
     if not opens:
         sys.exit("no open statuses in window")
     max_open_oid = max(opens)
-    diffs, stats, (d_off, d_size) = stream_diffs(a.coin, a.date, a.hour, max_open_oid)
-    trades, twap, (t_off, t_size) = stream_trades(a.coin, a.date, a.hour, t_first, cutoff)
+    trades, twap, late, (t_off, t_size) = stream_trades(a.coin, a.date, a.hour, t_first, cutoff)
+    window = window_sets(statuses, trades, late)
+    diffs, stats, stop, (d_off, d_size) = stream_diffs(a.coin, a.date, a.hour, max_open_oid, window)
+    # A diff with no status or trade in the window means the window ended
+    # there. If that happens long before the cutoff, data is missing
+    # instead, and the extract would be silently short: refuse it.
+    last_open = opens.get(stats["last_new_oid"], 0)
+    if cutoff - last_open > LATE_CUT_NS:
+        sys.exit(f"diffs stop at a {stop} {(cutoff - last_open) / 1e9:.1f} s before the cutoff; "
+                 f"last new oid {stats['last_new_oid']}")
 
     preexisting = range(stats["oids_touched_before_new"])  # counted while streaming
 
@@ -410,6 +474,7 @@ def main():
             "records": len(diffs),
             "by_kind": {k: stats[k] for k in ("new", "remove", "update")},
             "non_monotone_new_oids": stats["non_monotone_new_oids"],
+            "stopped_at": stop,
             "oids_touched_before_new": len(preexisting),
             "source_member": f"{a.date}/ex{a.hour}.gz",
             "source_tar_offset": d_off,
