@@ -30,6 +30,10 @@
 //!   hftbacktest, as on Hyperliquid);
 //! - `Remove`: `CANCEL_ORDER_EVENT`.
 //!
+//! `tests/hftbacktest_crate.rs` runs the export inside hftbacktest 0.9.4: it
+//! rebuilds the same book, and the test compares its fills of resting
+//! orders with [`crate::sim`]'s.
+//!
 //! Prices and sizes become `f64` here, at the boundary, and nowhere else.
 
 use std::io::{self, Write};
