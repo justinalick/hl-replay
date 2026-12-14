@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1dfa32b..754cacc 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -654,7 +654,7 @@ impl Observer for State {
+                 for &a in &alos {
+                     self.run_order_action(book, b, a);
+                 }
+-                if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
++                if self.cfg.cancel_timing == CancelTiming::AfterTakers {
+                     self.run_cancels(b);
+                 }
+             }
