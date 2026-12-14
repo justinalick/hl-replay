@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -53,6 +53,16 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
+
+  msrv:
+    # The library and the bindings build on `rust-version`. The tests need a
+    # newer compiler (README, Status), so this job only checks the libraries.
+    name: MSRV (Rust 1.85, libraries)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - run: cargo check --workspace --lib --locked
 
   python:
     name: python bindings (ubuntu-latest)
