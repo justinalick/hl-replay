@@ -513,16 +513,22 @@ impl<'a> Simulator<'a> {
 }
 
 impl State {
-    fn due(&self, b: &Batch, pred: impl Fn(&Self, Action) -> bool) -> Vec<Action> {
-        self.pending
-            .iter()
-            .filter(|&&(due, a)| due <= b.block && pred(self, a))
-            .map(|&(_, a)| a)
-            .collect()
-    }
-
-    fn drop_done(&mut self, done: &[Action]) {
-        self.pending.retain(|(_, a)| !done.contains(a));
+    /// Remove and return the pending actions due by batch `b` that match
+    /// `pred`, in submission order. Each submission is taken once: two equal
+    /// actions (the same order canceled twice) stay two actions.
+    fn take_due(&mut self, b: &Batch, pred: impl Fn(&Self, Action) -> bool) -> Vec<Action> {
+        let mut taken = Vec::new();
+        let mut i = 0;
+        while i < self.pending.len() {
+            let (due, a) = self.pending[i];
+            if due <= b.block && pred(self, a) {
+                taken.push(a);
+                self.pending.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        taken
     }
 
     /// Run a place or a modify of the phase being run.
@@ -617,13 +623,12 @@ impl State {
     }
 
     fn run_cancels(&mut self, b: &Batch) {
-        let cancels = self.due(b, |_, a| matches!(a, Action::Cancel(_)));
+        let cancels = self.take_due(b, |_, a| matches!(a, Action::Cancel(_)));
         for &a in &cancels {
             if let Action::Cancel(id) = a {
                 self.apply_cancel(id);
             }
         }
-        self.drop_done(&cancels);
     }
 }
 
@@ -645,21 +650,19 @@ impl Observer for State {
         match phase {
             Class::Lead | Class::Maker => {}
             Class::Cancel => {
-                let alos = self.due(b, is(true));
+                let alos = self.take_due(b, is(true));
                 for &a in &alos {
                     self.run_order_action(book, b, a);
                 }
-                self.drop_done(&alos);
                 if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
                     self.run_cancels(b);
                 }
             }
             Class::Taker => {
-                let takers = self.due(b, is(false));
+                let takers = self.take_due(b, is(false));
                 for &a in &takers {
                     self.run_order_action(book, b, a);
                 }
-                self.drop_done(&takers);
             }
         }
     }
@@ -1313,6 +1316,25 @@ mod tests {
         step(&mut s);
         assert_eq!(s.order(id).status, Status::Canceled);
         assert_eq!(s.queue_position(id), None);
+    }
+
+    #[test]
+    fn a_second_cancel_of_one_order_is_kept() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 200, 1);
+        e.add(20, 2, ASK, 200, 1);
+        e.add(30, 3, ASK, 200, 1);
+        let mut s = sim(&e.0, 2, CancelTiming::BeforeTakers);
+        // Both land in block 1, where the cancel runs before the GTC rests.
+        let id = s.submit(BID, Px(100), Sz(3), Tif::Gtc);
+        s.cancel(id);
+        step(&mut s);
+        s.cancel(id); // lands in block 2
+        step(&mut s);
+        assert_eq!(s.order(id).status, Status::Resting);
+        assert!(s.order(id).cancel_missed);
+        step(&mut s);
+        assert_eq!(s.order(id).status, Status::Canceled);
     }
 
     #[test]
