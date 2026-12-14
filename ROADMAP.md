@@ -56,7 +56,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5 and M6 are done. The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5, M6, M8 and M9 are done; M7 has one open item (parser proptests). The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -117,14 +117,14 @@ Done: `xval/` (its own workspace), 1,776 of 1,776 fixture blocks agree, and with
 ### M9. Cancel-first study at scale (B16)
 
 - [x] Analysis plan committed before any new hour is run: hypotheses, sample, test statistic, horizons, correction for multiple tests, and what counts as a null result. Changes after that are listed in the report as deviations ([docs/m9-analysis-plan.md](docs/m9-analysis-plan.md))
-- [ ] Sample: BTC, ETH and SOL (the Oxford coins), at least 10 days of December 2025, every hour of each chosen day; days chosen by a fixed seed, written in the plan
-- [ ] Every hour passes reconciliation and `sim::validate_queue_model` with zero mismatches. A failing hour blocks the milestone until it is explained; it is never dropped silently
-- [ ] Counterfactual named as in 0.1.2: "takers before cancels", an upper bound, never what the rule is "worth". Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of the extra fills under takers-before-cancels minus that of actual maker fills, with 95% intervals and Holm-adjusted p-values across coins and horizons
-- [ ] The interval method is checked for coverage by simulation at the sample's cluster count before it is used. With 12 spans the percentile bootstrap covered 90% where it claimed 95% and the jackknife with Student's t covered 94% (issue 9), so the plan picks the method by measured coverage
-- [ ] Concentration reported: the share of profit from the top minute (one minute carried 43% of an hour's 1 s profit in 0.1.2), with results shown with and without the top minutes
-- [ ] Zero-fill IOC takers either modeled or bounded (about 220 BTC unmodeled in the first 0.1.2 hour)
-- [ ] `docs/cancel-first.md` replaces the one-hour headline with the pooled and per-coin results, intervals included; the README headline quotes an interval, not a point estimate
-- [ ] One command reproduces the study from Zenodo, with the list of hours and expected SHA-256 of each extract
+- [x] Sample: BTC, ETH and SOL (the Oxford coins), at least 10 days of December 2025, every hour of each chosen day; days chosen by a fixed seed, written in the plan (Dec 2, 9, 11, 12, 14, 18, 21, 26, 30, 31: 720 coin-hours)
+- [x] Every hour passes reconciliation and `sim::validate_queue_model` with zero mismatches. A failing hour blocks the milestone until it is explained; it is never dropped silently (681 pass with 0 mismatches over 4.83 M orders; the other 39 are 13 hours where Oxford's own files are broken, each named with its fault in docs/m9-hours.tsv and the report)
+- [x] Counterfactual named as in 0.1.2: "takers before cancels", an upper bound, never what the rule is "worth". Inference with the hour as the unit and clustering by day: for each coin and horizon (1 s, 10 s, 60 s), the side-balanced markout of the extra fills under takers-before-cancels minus that of actual maker fills, with 95% intervals and Holm-adjusted p-values across coins and horizons
+- [x] The interval method is checked for coverage by simulation at the sample's cluster count before it is used. With 12 spans the percentile bootstrap covered 90% where it claimed 95% and the jackknife with Student's t covered 94% (issue 9), so the plan picks the method by measured coverage (wild cluster bootstrap-t, 94.5% or more, docs/m9-coverage.json)
+- [x] Concentration reported: the share of profit from the top minute (one minute carried 43% of an hour's 1 s profit in 0.1.2), with results shown with and without the top minutes
+- [x] Zero-fill IOC takers either modeled or bounded (about 220 BTC unmodeled in the first 0.1.2 hour): modeled, the primary arm
+- [x] `docs/cancel-first.md` replaces the one-hour headline with the pooled and per-coin results, intervals included; the README headline quotes an interval, not a point estimate
+- [x] One command reproduces the study from Zenodo, with the list of hours and expected SHA-256 of each extract (`scripts/m9_reproduce.sh`, `docs/m9-hours.tsv`)
 
 ### M10. Ship v0.2
 

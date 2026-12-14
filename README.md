@@ -8,14 +8,14 @@ Rebuilding the book from L4 data is a solved problem. hl-replay is about what co
 
 ## Results in one screen
 
-All numbers are on real data: two hours of BTC from the Oxford L4 dataset, 2025-12-01 00:00 to 02:00 UTC (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720, CC BY 4.0). The first three minutes are committed as a fixture, and CI runs the same checks on it.
+All numbers are on real data from the Oxford L4 dataset: the first three rows on two hours of BTC, 2025-12-01 00:00 to 02:00 UTC, the study on 681 coin-hours of BTC, ETH and SOL (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720, CC BY 4.0). The first three minutes are committed as a fixture, and CI runs the same checks on it.
 
 | | |
 |---|---|
 | **Correct** | Every fill in the replay is the next trade in Oxford's trade file, with the same order, price and size: **141,934 fills** in the two hours, no trade left over. 28 named checks tie the book diffs, the order statuses and the trades to each other after every one of 75,519 blocks. A virtual twin at the queue position of each of 106,740 orders that traded fills **exactly** as the real order did: **0 mismatches**. The checks are tested too: of 23 kinds of error injected into the fixture, 20 are caught every time, and the three that can get through are named. |
 | **Deterministic** | The same replay digest on Linux x86 and macOS ARM in CI, every run. |
 | **Fast** | **78 ns p50, 327 ns p99** per book update over a full hour (5.0 M updates), **18.7 M updates/s** for the replay, **zero heap allocations** in it (tested on the fixture and both hours). From compressed files to a verified replay that hour takes 13 s: parsing, joining and checking are the slow part, not the book. |
-| **Useful** | Study: Hyperliquid runs a block's cancels before its takers. With **takers before cancels**, **13.40%** (95% interval 11.5% to 15.3%) and **13.75%** (9.6% to 17.9%) more size would have traded in the two hours, all of it against quotes that were being pulled. Those fills are close to break-even for the maker: marked to the mid 1 s later, **-0.07 bps** [-0.89, +0.74] and **-0.51 bps** [-0.95, -0.08]. They mark below the fills that did happen at every horizon in both hours, but the interval of that gap excludes zero only in the second hour, at 1 s and 10 s. Two hours of one coin, behavior held fixed, and takers that found nothing to hit are not modeled: [method, intervals and caveats](docs/cancel-first.md). |
+| **Useful** | Study: Hyperliquid runs a block's cancels before its takers. With **takers before cancels**, makers would have filled **9.35% more** notional (95% interval 8.4% to 10.3%), all of it on quotes that were being pulled. Those extra fills mark worse than the maker fills that happened: **-0.38 bps** [-0.46, -0.31] at 1 s, negative and significant after Holm correction for BTC, ETH and SOL separately, and negative on all 30 coin-days. At 10 s and 60 s the gap stays negative but is significant only for SOL at 10 s. BTC, ETH and SOL over every hour of 10 hash-drawn days of December 2025 (681 coin-hours, plan committed before the run), a ceiling and not what the rule is worth, behavior held fixed: [method, intervals, concentration and caveats](docs/cancel-first.md). The two hours above, studied first, had overstated it at 13.4% and 13.75%. |
 
 Version 0.1.2 answers an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): the two blockers and four majors are fixed, the minor one in part. It withdraws 0.1.1's study headline and its fixture-only benchmark numbers, and it changes the API: [CHANGELOG.md](CHANGELOG.md).
 
@@ -140,7 +140,7 @@ cargo run --release --example export_hftbacktest -- \
     tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz BTC btc_l3.npy
 ```
 
-Reproduce the study on a full hour. The script streams the hour's archive members from Zenodo and writes 89 MB; `--hour 1` gets the second hour, and the expected SHA-256 values are in [docs/cancel-first.md](docs/cancel-first.md):
+Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results.json` and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour:
 
 ```text
 python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0
@@ -153,14 +153,14 @@ cargo run --release --example cancel_first -- \
 ## Limitations
 
 - **Oxford data only.** The replay reads no node output. Hyperliquid's public node fills were used only to check the block unit (below); node book diffs and snapshots are not public, so exact snapshot reconciliation is not done.
-- **BTC only.** Each coin needs its size decimals; BTC is the only one verified against data.
+- **BTC, ETH and SOL.** Each coin needs its size decimals; these three, the coins Oxford has full data for, are verified against data.
 - **Blocks come from block times.** Oxford has no block heights, so a block is every event with one block time. Hyperliquid's node fills confirm that each such time is exactly one chain block (265,294 trades over two hours, DESIGN.md S8). The replay sees only blocks that touch the coin, about 1 in 1.2 chain blocks for BTC, so a latency of `k` blocks is at least `k` chain blocks. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
 - **No market impact.** Simulated orders do not change what historical traders did.
 - **Orders the data never touches are invisible.** An order resting untouched through the whole window cannot be seen, so a simulated order may have more queue ahead than the replay shows. Longer windows shrink this.
 - **Reconciliation has known blind spots**, listed in DESIGN.md section 6: for example the size of a reduce-only order until a cancel or a fill pins it.
 - **Plain FIFO.** Correct for the December 2025 data. Hyperliquid added priority fees in 2026, which the event type supports (`insert_before`) but the Oxford data does not contain.
 - **Nothing streams.** The three files are read whole, so memory grows with the input: an hour of BTC needs 2 GB.
-- **The study is two hours of one coin on one day.** The many-hour version is ROADMAP.md M9.
+- **The study is one month, before priority fees.** December 2025, three coins. 39 of the 720 sampled coin-hours could not be replayed because Oxford's files are broken there (listed in docs/m9-hours.tsv).
 
 ## Status
 
