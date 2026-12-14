@@ -1,0 +1,199 @@
+//! Issue 30 sensitivity: the cancel-first study on one hour, first with
+//! Oxford's event classes, then with the classes of the node actions
+//! behind each event in the blocks that are not one sorted run (DESIGN.md
+//! S9). The new classes come from `scripts/m19_explain.py --labels`: one
+//! JSON line per block, `{"ts_ns": .., "classes": [..]}`, a class per
+//! event of the block in execution order, or `null` to keep Oxford's.
+//!
+//! ```text
+//! cargo run --release --example relabeled_study -- \
+//!     <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <labels.jsonl>
+//! ```
+//!
+//! The hour is reconciled first. Labels must cover blocks of the hour with
+//! the same number of events, or the run fails. Only the class changes:
+//! every event keeps its place, so the book after each block is the same.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use hl_replay::oxford::{self, diff::parse_diffs};
+use hl_replay::reconcile::replay_oxford;
+use hl_replay::replay::next_block;
+use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS, Report};
+use hl_replay::{Class, Event, Scale};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [diffs, statuses, trades, coin, labels] = args.as_slice() else {
+        eprintln!(
+            "usage: relabeled_study <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <labels.jsonl>"
+        );
+        return ExitCode::FAILURE;
+    };
+    match run(
+        [Path::new(diffs), Path::new(statuses), Path::new(trades)],
+        coin,
+        Path::new(labels),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn class(s: &str) -> Result<Class, String> {
+    match s {
+        "lead" => Ok(Class::Lead),
+        "maker" => Ok(Class::Maker),
+        "cancel" => Ok(Class::Cancel),
+        "taker" => Ok(Class::Taker),
+        _ => Err(format!("unknown class {s}")),
+    }
+}
+
+/// Block time -> new class per event (None keeps Oxford's).
+type Labels = HashMap<u64, Vec<Option<Class>>>;
+
+fn read_labels(path: &Path) -> Result<Labels, Box<dyn std::error::Error>> {
+    let mut out = HashMap::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        let ts = v["ts_ns"].as_u64().ok_or("label line without ts_ns")?;
+        let classes = v["classes"]
+            .as_array()
+            .ok_or("label line without classes")?
+            .iter()
+            .map(|c| c.as_str().map(class).transpose())
+            .collect::<Result<Vec<_>, _>>()?;
+        out.insert(ts, classes);
+    }
+    Ok(out)
+}
+
+/// Apply the labels; returns (blocks relabeled, events whose class changed).
+fn relabel(events: &mut [Event], labels: &Labels) -> Result<(usize, usize), String> {
+    let mut spans = Vec::new();
+    let (mut start, mut index) = (0, 0u64);
+    while let Some(b) = next_block(events, start, index) {
+        if let Some(l) = labels.get(&b.ts_ns) {
+            if l.len() != b.end - b.start {
+                return Err(format!(
+                    "block {}: {} labels for {} events",
+                    b.ts_ns,
+                    l.len(),
+                    b.end - b.start
+                ));
+            }
+            spans.push((b.start, b.ts_ns));
+        }
+        start = b.end;
+        index += 1;
+    }
+    if spans.len() != labels.len() {
+        return Err(format!(
+            "{} labeled blocks, {} found in the hour",
+            labels.len(),
+            spans.len()
+        ));
+    }
+    let mut changed = 0;
+    for (s, ts) in &spans {
+        for (e, c) in events[*s..].iter_mut().zip(&labels[ts]) {
+            if let Some(c) = *c {
+                changed += usize::from(e.class != c);
+                e.class = c;
+            }
+        }
+    }
+    Ok((spans.len(), changed))
+}
+
+fn run(
+    [diffs, statuses, trades]: [&Path; 3],
+    coin: &str,
+    labels: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scale = Scale::for_coin(coin).ok_or_else(|| format!("unknown coin {coin}"))?;
+    let statuses = oxford::parse_statuses(&oxford::read_gz(statuses)?)?;
+    let trades = oxford::parse_trades(&oxford::read_gz(trades)?, coin, scale)?;
+    let joined = oxford::join(
+        &parse_diffs(&oxford::read_gz(diffs)?, coin, scale)?,
+        &statuses,
+        &trades,
+        scale,
+    );
+    replay_oxford(&joined, &statuses, scale)?;
+    let iocs = study::unfilled_iocs(&statuses, scale)?;
+    let study = |events: &[Event]| {
+        study::cancels_before_takers_with_iocs(
+            joined.seeded_book()?,
+            events,
+            scale,
+            &DEFAULT_HORIZONS_NS,
+            &iocs,
+        )
+        .map_err(Box::<dyn std::error::Error>::from)
+    };
+    let before = study(&joined.events)?;
+    let mut events = joined.events.clone();
+    let (blocks, changed) = relabel(&mut events, &read_labels(labels)?)?;
+    let after = study(&events)?;
+    println!("relabeled blocks: {blocks}, events whose class changed: {changed}");
+    println!("| | Oxford classes | node-action classes |");
+    println!("|---|---:|---:|");
+    line("batches", &before, &after, |r| r.batches.to_string());
+    line("user cancels of live orders", &before, &after, |r| {
+        r.cancels.to_string()
+    });
+    line("of them in batches with takers", &before, &after, |r| {
+        r.cancels_with_takers.to_string()
+    });
+    line(
+        "added size share, joint plus unfilled IOCs",
+        &before,
+        &after,
+        |r| pct(r.joint_ioc.size / r.baseline.size),
+    );
+    line(
+        "added size share, joint (0.1.2 arm)",
+        &before,
+        &after,
+        |r| pct(r.after_all_joint.size / r.baseline.size),
+    );
+    for (h, hz) in DEFAULT_HORIZONS_NS.iter().enumerate() {
+        let name = if *hz == 0 {
+            "block end".to_string()
+        } else {
+            format!("{} s", hz / 1_000_000_000)
+        };
+        line(
+            &format!("gap at {name}, joint plus IOCs minus baseline (sb bps)"),
+            &before,
+            &after,
+            |r| gap(&r.joint_ioc, &r.baseline, h),
+        );
+    }
+    Ok(())
+}
+
+fn line(name: &str, a: &Report, b: &Report, f: impl Fn(&Report) -> String) {
+    println!("| {name} | {} | {} |", f(a), f(b));
+}
+
+fn pct(x: f64) -> String {
+    format!("{:.2}%", 100.0 * x)
+}
+
+fn gap(arm: &Arm, base: &Arm, h: usize) -> String {
+    match (arm.side_balanced_bps(h), base.side_balanced_bps(h)) {
+        (Some(a), Some(b)) => format!("{:+.2}", a - b),
+        _ => "n/a".into(),
+    }
+}

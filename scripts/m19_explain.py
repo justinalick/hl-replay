@@ -3,7 +3,7 @@
 the node's ordered actions (Hyperliquid's replica_cmds).
 
     python3 scripts/m19_explain.py --split BTC_00.jsonl BTC_01.jsonl \
-        --asset 0 --out m19.json REPLICA.lz4 [REPLICA.lz4 ...]
+        --asset 0 --out m19.json [--labels] REPLICA.lz4 [REPLICA.lz4 ...]
 
 `--split` files come from examples/split_blocks. The replica_cmds files
 are read in height order through `zstd -dc --format=lz4` (lz4 input),
@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 
 ORDER_OID = re.compile(rb'"(?:resting|filled)":\{(?:"totalSz":"[^"]*","avgPx":"[^"]*",)?"oid":(\d+),"cloid":"(0x[0-9a-fA-F]+)"')
 RANK = {"lead": 0, "maker": 1, "cancel": 2, "taker": 3}
+NAMES = {v: k for k, v in RANK.items()}
 
 
 def ts_ns(s):
@@ -177,7 +178,7 @@ def explain(split, idx):
     order_ok = all(b[0] >= a[0] for a, b in zip(seen, seen[1:]))
     return {"events": len(ev), "matched": matched, "drops": drops, "bundle_order_kept": order_ok,
             "one_run_by_action": one_run_by_action, "misclassified_events": misclassified,
-            "category_breaks": breaks}
+            "category_breaks": breaks, "classes": [None if c is None else NAMES[c] for c in cats]}
 
 
 def main():
@@ -185,9 +186,12 @@ def main():
     ap.add_argument("--split", nargs="+", required=True)
     ap.add_argument("--asset", type=int, default=0)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--labels", action="store_true",
+                    help="also write <split file>.labels.jsonl: each block's event classes by node action "
+                         "(examples/relabeled_study, issue 30)")
     ap.add_argument("replica", nargs="+")
     a = ap.parse_args()
-    targets, hours = {}, {}
+    targets, hours, source = {}, {}, {}
     for f in a.split:
         with open(f) as fh:
             for line in fh:
@@ -196,6 +200,7 @@ def main():
                     hours[f] = d["summary"]
                 else:
                     targets[d["ts_ns"]] = d
+                    source[d["ts_ns"]] = f
     last = max(targets)
     # Oxford times are in ns; match the replica's block time exactly, or to
     # the millisecond when it carries fewer digits.
@@ -246,10 +251,17 @@ def main():
             1 for r in found.values() for b in r["category_breaks"] if b["after"][0] > b["before"][0]),
         "category_breaks_in_one_bundle": sum(
             1 for r in found.values() for b in r["category_breaks"] if b["after"][0] == b["before"][0]),
-        "unexplained": {str(t): r for t, r in sorted(found.items()) if not r["one_run_by_action"]},
+        "unexplained": {str(t): {k: v for k, v in r.items() if k != "classes"}
+                        for t, r in sorted(found.items()) if not r["one_run_by_action"]},
     }
     with open(a.out, "w") as fh:
         json.dump(out, fh, indent=1, sort_keys=True)
+    if a.labels:
+        for f in a.split:
+            with open(f + ".labels.jsonl", "w") as fh:
+                for t in sorted(found):
+                    if source[t] == f:
+                        fh.write(json.dumps({"ts_ns": t, "classes": found[t]["classes"]}) + "\n")
     print(json.dumps({k: v for k, v in out.items() if k != "unexplained"}, indent=1))
     print("unexplained blocks:", len(out["unexplained"]), file=sys.stderr)
 
