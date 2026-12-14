@@ -29,6 +29,7 @@ rustc-ice-*.txt
 *.gz
 .env
 !tests/fixtures/**
+!study/m9/m9_sums.tar.gz
 
 # Python
 __pycache__/
