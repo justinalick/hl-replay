@@ -486,8 +486,12 @@ impl<'a> Simulator<'a> {
         &self.st.fills
     }
 
-    /// Queue position of a resting order.
+    /// Queue position of a resting order; `None` for an order that is not
+    /// resting (pending, filled, canceled, expired or rejected).
     pub fn queue_position(&self, id: OrderId) -> Option<QueuePosition> {
+        if self.st.orders.get(id.0 as usize)?.status != Status::Resting {
+            return None;
+        }
         let q = self.st.queues.get(id.0 as usize)?.as_ref()?;
         Some(QueuePosition {
             ahead: q.ahead(),
@@ -1289,6 +1293,26 @@ mod tests {
         s.cancel(id);
         step(&mut s);
         *s.order(id)
+    }
+
+    #[test]
+    fn only_a_resting_order_has_a_queue_position() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 5);
+        e.add(20, 2, BID, 100, 1);
+        e.add(30, 3, BID, 100, 1);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+        assert_eq!(s.queue_position(id), None); // pending
+        step(&mut s);
+        // Behind order 1 and behind order 2, the post-only add of its block.
+        let q = s.queue_position(id).unwrap();
+        assert_eq!((q.ahead, q.remaining), (Sz(6), Sz(3)));
+        s.cancel(id);
+        step(&mut s);
+        assert_eq!(s.order(id).status, Status::Canceled);
+        assert_eq!(s.queue_position(id), None);
     }
 
     #[test]
