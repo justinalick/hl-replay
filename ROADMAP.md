@@ -210,9 +210,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M16. Priority-rule counterfactuals (B26, B27)
 
-- [ ] Post-only-first arm: "takers before post-only placements", on the M9 sample with M9's inference
-- [ ] Block-length arm: every n consecutive blocks merged (n = 2, 4, 8), cancel-first and post-only-first rerun; cites Budish, Cramton and Shim (QJE 2015); called a sensitivity, not a forecast
-- [ ] `docs/cancel-first.md` gains both arms or a sibling report links them
+- [x] Post-only-first arm: "takers before post-only placements", on the M9 sample with M9's inference
+- [x] Block-length arm: every n consecutive blocks merged (n = 2, 4, 8), cancel-first and post-only-first rerun; cites Budish, Cramton and Shim (QJE 2015); called a sensitivity, not a forecast
+- [x] `docs/cancel-first.md` gains both arms or a sibling report links them
 
 ### M17. Maker fill toxicity by taker type (B28)
 

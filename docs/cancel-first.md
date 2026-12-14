@@ -4,6 +4,8 @@ Hyperliquid sorts the actions in each block. Actions that place no GTC or IOC or
 
 The comparison is **takers before cancels**: every cancel runs after the takers it ran ahead of. That is the opposite extreme, and it is the only counterfactual this data supports. The data does not record the order in which actions reached the chain, so "what would have happened without the rule" cannot be computed from it (DESIGN.md D6). In arrival order some of these cancels would still have run first. The figures below are therefore a ceiling on what the rule keeps from trading. They are not what the rule is worth.
 
+The other in-block rule, post-only placements before takers, and how both rules scale when blocks are merged, are in [priority-rules.md](priority-rules.md).
+
 The analysis was fixed in advance in [m9-analysis-plan.md](m9-analysis-plan.md), committed before any of these hours was run. Where this document departs from that plan, it says so under "Deviations from the plan".
 
 ## Headline
