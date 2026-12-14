@@ -1,0 +1,70 @@
+{
+ "bootstrap_draws": 999,
+ "horizons": {
+  "1 s": {
+   "designs": {
+    "day_share_0.0": {
+     "coverage": 0.9455,
+     "median_width_bps": 0.003756969711564029
+    },
+    "day_share_0.3": {
+     "coverage": 0.9438,
+     "median_width_bps": 0.01254275994299657
+    },
+    "day_share_0.6": {
+     "coverage": 0.94845,
+     "median_width_bps": 0.02284488081267322
+    }
+   },
+   "minutes": 118,
+   "sd_of_hourly_d_bps": 0.01343485758159265,
+   "true_d_bps": 0.07082428793543588,
+   "worst_case_coverage": 0.9438
+  },
+  "10 s": {
+   "designs": {
+    "day_share_0.0": {
+     "coverage": 0.9506,
+     "median_width_bps": 0.011967311782177914
+    },
+    "day_share_0.3": {
+     "coverage": 0.94815,
+     "median_width_bps": 0.040412639699605915
+    },
+    "day_share_0.6": {
+     "coverage": 0.9505,
+     "median_width_bps": 0.07307833424987537
+    }
+   },
+   "minutes": 118,
+   "sd_of_hourly_d_bps": 0.043001363822479766,
+   "true_d_bps": 0.2705915630044904,
+   "worst_case_coverage": 0.94815
+  },
+  "60 s": {
+   "designs": {
+    "day_share_0.0": {
+     "coverage": 0.95055,
+     "median_width_bps": 0.02156800694533323
+    },
+    "day_share_0.3": {
+     "coverage": 0.94715,
+     "median_width_bps": 0.07237163623571102
+    },
+    "day_share_0.6": {
+     "coverage": 0.94615,
+     "median_width_bps": 0.13160154789493134
+    }
+   },
+   "minutes": 118,
+   "sd_of_hourly_d_bps": 0.07752697022790715,
+   "true_d_bps": 0.3263648630826731,
+   "worst_case_coverage": 0.94615
+  }
+ },
+ "hours": [
+  "BTC_20251201_00.csv.gz",
+  "BTC_20251201_01.csv.gz"
+ ],
+ "reps": 20000
+}
