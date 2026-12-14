@@ -1,10 +1,10 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1dfa32b..ff438e0 100644
+index 1703f49..8b4c127 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -590,7 +590,7 @@ impl State {
-             }
-             let f = left.min(l.total);
+@@ -708,7 +708,7 @@ impl State {
+                 left.min(l.total)
+             };
              if f == 0 {
 -                continue; // a level emptied by fills, not yet removed
 +                break; // a level emptied by fills, not yet removed
