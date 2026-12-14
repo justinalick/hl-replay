@@ -78,9 +78,10 @@ def category(a):
 
 
 def index_block(block, asset, cloids):
-    """oid -> (bundle, action, what, S2 category) for the block's actions
-    on `asset`."""
-    out = {}
+    """Two maps for the block's actions on `asset`, oid -> (bundle, action,
+    what, S2 category): the action that placed each oid, and the action
+    that canceled it. One oid can be placed and canceled in one block."""
+    out = {"place": {}, "cancel": {}}
     bundles = block["abci_block"]["signed_action_bundles"]
     resps = block["resps"]["Full"]
     for bi, ((h, b), (rh, rs)) in enumerate(zip(bundles, resps)):
@@ -94,16 +95,16 @@ def index_block(block, asset, cloids):
                 for o, st in zip(a.get("orders", []), sts):
                     oid = status_oid(st)
                     if o.get("a") == asset and oid is not None:
-                        out.setdefault(oid, (bi, ai, "order/" + str(tif(o)), cat))
+                        out["place"].setdefault(oid, (bi, ai, "order/" + str(tif(o)), cat))
             elif t == "cancel":
                 for c in a.get("cancels", []):
                     if c.get("a") == asset:
-                        out.setdefault(c.get("o"), (bi, ai, "cancel", cat))
+                        out["cancel"].setdefault(c.get("o"), (bi, ai, "cancel", cat))
             elif t == "cancelByCloid":
                 for c in a.get("cancels", []):
                     oid = cloids.get(c.get("cloid"))
                     if c.get("asset") == asset and oid is not None:
-                        out.setdefault(oid, (bi, ai, "cancelByCloid", cat))
+                        out["cancel"].setdefault(oid, (bi, ai, "cancelByCloid", cat))
             elif t in ("modify", "batchModify"):
                 mods = a.get("modifies") if t == "batchModify" else [{"oid": a.get("oid"), "order": a.get("order")}]
                 for k, m in enumerate(mods or []):
@@ -112,11 +113,11 @@ def index_block(block, asset, cloids):
                     old = m.get("oid")
                     old = cloids.get(old) if isinstance(old, str) else old
                     if old is not None:
-                        out.setdefault(old, (bi, ai, t + "/old", cat))
+                        out["cancel"].setdefault(old, (bi, ai, t + "/old", cat))
                     if k < len(sts):
                         new = status_oid(sts[k])
                         if new is not None:
-                            out.setdefault(new, (bi, ai, t + "/new", cat))
+                            out["place"].setdefault(new, (bi, ai, t + "/new", cat))
     return out, len(bundles)
 
 
@@ -124,9 +125,14 @@ def explain(split, idx):
     """Position of each event, and each class drop with its verdict."""
     pos, prev, matched = [], None, 0
     for e in split["events"]:
-        key = e["taker_oid"] if e["kind"] == "fill" else e["oid"]
-        own = e["kind"] in ("add", "fill", "remove_cancel")
-        p = idx.get(key) if own else None
+        if e["kind"] == "fill":
+            p = idx["place"].get(e["taker_oid"])
+        elif e["kind"] == "add":
+            p = idx["place"].get(e["oid"])
+        elif e["kind"] == "remove_cancel":
+            p = idx["cancel"].get(e["oid"])
+        else:
+            p = None
         if p is not None:
             matched += 1
             prev = p
