@@ -221,9 +221,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M18. Market-impact mode (B22)
 
-- [ ] Opt-in mode: hypothetical takers deplete the book for later events in the block and after; hypothetical resting orders take fills ahead of historical orders behind them
-- [ ] Default mode unchanged and still matches the golden digest
-- [ ] Docs state the limit: first-order effect only; no reaction by other traders is modeled
+- [x] Opt-in mode: hypothetical takers deplete the book for later events in the block and after; hypothetical resting orders take fills ahead of historical orders behind them
+- [x] Default mode unchanged and still matches the golden digest
+- [x] Docs state the limit: first-order effect only; no reaction by other traders is modeled
 
 ### M19. In-block residual from node actions (B21)
 
