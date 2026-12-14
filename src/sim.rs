@@ -434,7 +434,8 @@ impl<'a> Simulator<'a> {
         self.st.queues.iter().flatten().map(Queue::anomalies).sum()
     }
 
-    /// Run the next block with the hypothetical orders.
+    /// Run the next block with the hypothetical orders. `None` at the end of
+    /// input and after the first error.
     pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         self.replay.step_observed(&mut self.st)
     }

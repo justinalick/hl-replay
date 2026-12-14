@@ -285,6 +285,7 @@ pub struct Replay<'a> {
     prev: Option<(u64, Option<u64>)>,
     cfg: ReplayConfig,
     gaps: Vec<Gap>,
+    failed: bool,
 }
 
 impl<'a> Replay<'a> {
@@ -298,6 +299,7 @@ impl<'a> Replay<'a> {
             prev: None,
             cfg,
             gaps: Vec::new(),
+            failed: false,
         }
     }
 
@@ -332,13 +334,29 @@ impl<'a> Replay<'a> {
     }
 
     /// Apply the next block. `None` at the end of input.
+    ///
+    /// An error ends the replay: the book may hold a half-applied block, so
+    /// every call after the first `Some(Err(_))` returns `None`.
     pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         self.step_observed(&mut ())
     }
 
     /// Apply the next block, reporting each batch, each phase start and each
-    /// event to `obs` before it is applied.
+    /// event to `obs` before it is applied. Ends after an error, as
+    /// [`step`](Self::step) does.
     pub fn step_observed<O: Observer + ?Sized>(
+        &mut self,
+        obs: &mut O,
+    ) -> Option<Result<Block, ReplayError>> {
+        if self.failed {
+            return None;
+        }
+        let out = self.apply_block(obs);
+        self.failed = matches!(out, Some(Err(_)));
+        out
+    }
+
+    fn apply_block<O: Observer + ?Sized>(
         &mut self,
         obs: &mut O,
     ) -> Option<Result<Block, ReplayError>> {
@@ -611,6 +629,10 @@ mod tests {
                 next: 8
             }))
         );
+        // An error ends the replay: a loop that ignores errors still stops.
+        assert!(r.step().is_none());
+        assert!(r.step().is_none());
+        assert_eq!(r.blocks_done(), 1);
 
         let back = [add(0, 20, Class::Maker), add(1, 10, Class::Maker)];
         let cfg = ReplayConfig {
@@ -635,6 +657,26 @@ mod tests {
         let mut r = Replay::new(Book::default(), &jump, ReplayConfig::default());
         let err = r.run(|_, _| {}).unwrap_err();
         assert!(err.to_string().contains("jumped 11000 ms"), "{err}");
+    }
+
+    #[test]
+    fn a_book_error_ends_the_replay() {
+        // A fill for an order that was never added, then a valid block that
+        // must not be reached.
+        let events = [fill(0, 10, Class::Maker), add(1, 20, Class::Maker)];
+        let mut r = Replay::new(Book::default(), &events, ReplayConfig::default());
+        assert!(matches!(
+            r.step(),
+            Some(Err(ReplayError::Book {
+                seq: 0,
+                err: BookError::UnknownOid(0)
+            }))
+        ));
+        assert!(r.step().is_none());
+        assert_eq!((r.blocks_done(), r.position()), (0, 0));
+        // `run` reports the same error.
+        let mut r = Replay::new(Book::default(), &events, ReplayConfig::default());
+        assert!(r.run(|_, _| {}).is_err());
     }
 
     #[test]
