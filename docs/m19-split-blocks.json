@@ -1,0 +1,26 @@
+{
+ "about": "M19 (ROADMAP.md): blocks of BTC 2025-12-01 00:00 and 01:00 UTC that are not one sorted run by Oxford class, checked against Hyperliquid's ordered node actions (replica_cmds). Counts only; no node file, address, oid, cloid or nonce. Produced by scripts/m19_explain.py at 6a9e02a; see DESIGN.md S9 and D3.",
+ "replica_cmds": {"objects": 11, "bytes": 23574764695, "first_block_time_utc": "2025-11-30T23:51:17", "last_block_time_utc": "2025-12-01T02:16:03", "transfer_cost_usd_approx": 2.12},
+ "hours": {
+  "00": {"blocks": 37577, "split_blocks": 422, "one_run_by_action": 415, "one_run_every_non_lead_event_own_match": 209, "unexplained": 7, "events": 88654, "matched_own_oid": 86788, "unmatched_lead": 68, "unmatched_inherited": 1795, "unmatched_no_position": 3, "misclassified": 561},
+  "01": {"blocks": 37942, "split_blocks": 177, "one_run_by_action": 177, "one_run_every_non_lead_event_own_match": 107, "unexplained": 0, "events": 31479, "matched_own_oid": 31172, "unmatched_lead": 5, "unmatched_inherited": 302, "unmatched_no_position": 0, "misclassified": 234}
+ },
+ "misclassified_by_kind": [
+  {"oxford_class": "cancel", "action_category": 1, "event": "remove_cancel", "action": "batchModify/old", "match": "own", "events": 391},
+  {"oxford_class": "maker", "action_category": 3, "event": "add", "action": "order/Alo", "match": "own", "events": 375},
+  {"oxford_class": "cancel", "action_category": 1, "event": "remove_cancel", "action": "order/Alo", "match": "inherited", "events": 12},
+  {"oxford_class": "taker", "action_category": 2, "event": "fill", "action": "cancel", "match": "inherited", "events": 4},
+  {"oxford_class": "cancel", "action_category": 3, "event": "remove_cancel", "action": "modify/old", "match": "own", "events": 3},
+  {"oxford_class": "taker", "action_category": 2, "event": "remove_fill", "action": "cancel", "match": "inherited", "events": 3},
+  {"oxford_class": "cancel", "action_category": 1, "event": "remove_cancel", "action": "modify/old", "match": "own", "events": 3},
+  {"oxford_class": "cancel", "action_category": 3, "event": "remove_cancel", "action": "batchModify/old", "match": "own", "events": 1},
+  {"oxford_class": "taker", "action_category": 2, "event": "remove_cancel", "action": "cancelByCloid", "match": "inherited", "events": 1},
+  {"oxford_class": "taker", "action_category": 2, "event": "add", "action": "cancelByCloid", "match": "inherited", "events": 1},
+  {"oxford_class": "taker", "action_category": 2, "event": "remove_cancel", "action": "cancelByCloid", "match": "own", "events": 1}
+ ],
+ "unexplained_breaks": [
+  {"blocks": 5, "where": "same bundle", "from": "cancelByCloid (category 2)", "to": "order/Alo (category 1)"},
+  {"blocks": 1, "where": "next bundle", "from": "cancelByCloid (category 2)", "to": "order/Alo (category 1)"},
+  {"blocks": 1, "where": "same bundle", "from": "batchModify/old (category 3)", "to": "cancel (category 2)"}
+ ]
+}

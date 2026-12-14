@@ -11,13 +11,17 @@ never unpacked to disk. Nothing from them is written out but counts, block
 times and action positions: no address, signature, nonce or cloid.
 
 Each event of a split block is matched by oid to the action behind it:
-the order (or modify) whose response names the oid for adds and taker
-fills, the cancel naming the oid, or the cancelByCloid whose cloid an
-earlier response tied to the oid. Side effects (removals by fills, engine
-cancels) and events with no match take the position of the event before
-them. A class drop is explained when the events on either side of it come
-from different bundles of the block, in bundle order: the sort of
-DESIGN.md S2 then runs once per bundle. Every other drop is listed.
+the order, modify or batchModify whose response names the oid, for adds
+and taker fills; the cancel naming the oid, the cancelByCloid whose cloid
+an earlier response tied to the oid, or the modify that replaced it, for
+cancels. Placements and cancels of one oid are kept in separate maps.
+Side effects (removals by fills, engine cancels) and events with no match
+take the position of the event before them. Each matched action gets its
+own category in DESIGN.md S2's sort (1 all post-only, 2 cancel, 3 sends a
+GTC, IOC or trigger order; a modify by the orders it places), and lead
+events get 0. A block is explained when those categories never go back
+within it; every place where they do is listed. Events whose Oxford class
+differs from their action's category are counted as misclassified.
 """
 
 import argparse
