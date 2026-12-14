@@ -173,6 +173,9 @@ pub struct Span {
     pub baseline: SpanArm,
     /// Joint arm plus unfilled IOC takers ([`Report::joint_ioc`]).
     pub joint_ioc: SpanArm,
+    /// Fills of orders placed post-only in the same batch
+    /// ([`Report::post_only`]).
+    pub post_only: SpanArm,
 }
 
 impl Span {
@@ -181,6 +184,7 @@ impl Span {
             joint: SpanArm::new(horizons),
             baseline: SpanArm::new(horizons),
             joint_ioc: SpanArm::new(horizons),
+            post_only: SpanArm::new(horizons),
         }
     }
 
@@ -188,6 +192,7 @@ impl Span {
         self.joint.add(&other.joint);
         self.baseline.add(&other.baseline);
         self.joint_ioc.add(&other.joint_ioc);
+        self.post_only.add(&other.post_only);
     }
 
     /// Size of the joint arm as a share of the size that traded. `None`
@@ -281,6 +286,11 @@ pub struct Report {
     /// would have had against the twins ([`UnfilledIoc`]). Equal to it when
     /// no IOCs are given.
     pub joint_ioc: Arm,
+    /// Fills that did happen to orders placed post-only in the same batch
+    /// (in the same window of [`priority_rules`]): what placing post-only
+    /// orders before takers handed them. Under takers before post-only
+    /// placements, none of these fills reaches those orders.
+    pub post_only: Arm,
     /// Unfilled IOC takers given to the study.
     pub unfilled_iocs: u64,
     /// Of those, the ones in a batch that had twins: the only ones that
@@ -430,6 +440,7 @@ const RANDOM: u8 = 2;
 const BASELINE: u8 = 4;
 const JOINT: u8 = 8;
 const JOINT_IOC: u8 = 16;
+const POST_ONLY: u8 = 32;
 
 #[derive(Clone, Copy, Debug)]
 struct Fill {
@@ -439,7 +450,7 @@ struct Fill {
     ts_ns: u64,
     block: u64,
     /// The arms this fill belongs to: [`AFTER_ALL`], [`RANDOM`],
-    /// [`BASELINE`], [`JOINT`], [`JOINT_IOC`].
+    /// [`BASELINE`], [`JOINT`], [`JOINT_IOC`], [`POST_ONLY`].
     arms: u8,
     /// Order key, to count orders per arm.
     key: u64,
@@ -470,6 +481,11 @@ struct State {
     /// First IOC not yet reached.
     next_ioc: usize,
     iocs_with_twins: u64,
+    /// Blocks per merged batch ([`priority_rules`]); 0 and 1 both mean the
+    /// data's own batches.
+    window: u64,
+    /// Orders placed by a post-only add in the current batch (or window).
+    post_only: FxHashSet<u64>,
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -632,9 +648,16 @@ impl Observer for State {
                 lots: before.0 - after.0,
                 ts_ns: e.ts_ns,
                 block: b.block,
-                arms: BASELINE,
+                arms: if self.post_only.contains(&e.oid) {
+                    BASELINE | POST_ONLY
+                } else {
+                    BASELINE
+                },
                 key: e.oid,
             }),
+            EventKind::Add { .. } if e.class == Class::Maker => {
+                self.post_only.insert(e.oid);
+            }
             EventKind::Remove {
                 reason: RemoveReason::Cancel,
             } if e.class == Class::Cancel => {
@@ -644,13 +667,21 @@ impl Observer for State {
                     if takers > 0 {
                         self.cancels_with_takers += 1;
                     }
-                    if takers > 0 || self.ioc_at(b.ts_ns) {
+                    // In a merged window, takers of later blocks can reach
+                    // the twin, so every counted cancel gets one.
+                    if takers > 0 || self.ioc_at(b.ts_ns) || self.window > 1 {
                         let (_, q) = Queue::in_place_of(book, e.oid, sz).expect("order rests");
                         let draw =
                             usize::try_from(mix(e.oid) % (takers as u64 + 1)).expect("fits usize");
                         self.twins.push(Twin {
                             q,
-                            cutoff: b.cancel_end + draw,
+                            // The random arm is defined for the data's own
+                            // batches only.
+                            cutoff: if self.window > 1 {
+                                0
+                            } else {
+                                b.cancel_end + draw
+                            },
                             key: e.oid,
                             lots: sz.0,
                             joint: 0,
@@ -665,11 +696,19 @@ impl Observer for State {
 
     fn on_batch_end(&mut self, _book: &Book, b: &Batch) {
         self.fill_iocs(b);
+        // A batch ends the counterfactual's batch, or with a window of n
+        // blocks, the last batch of every n-th block does.
+        let ends = self.window <= 1 || (b.last && (b.block + 1) % self.window == 0);
         for t in &mut self.twins {
             t.q.end_block();
-            self.anomalies += t.q.anomalies();
+            if ends {
+                self.anomalies += t.q.anomalies();
+            }
         }
-        self.twins.clear();
+        if ends {
+            self.twins.clear();
+            self.post_only.clear();
+        }
         self.batches += 1;
     }
 
@@ -755,9 +794,37 @@ pub fn cancels_before_takers_with_iocs(
     horizons_ns: &[u64],
     iocs: &[UnfilledIoc],
 ) -> Result<Report, ReplayError> {
+    priority_rules(book, events, scale, horizons_ns, iocs, 1)
+}
+
+/// [`cancels_before_takers_with_iocs`] with every `window` consecutive
+/// blocks treated as one batch (ROADMAP.md M16, block-length arm): a twin
+/// stays through the takers of the rest of its window, and
+/// [`Report::post_only`] counts fills of orders placed post-only earlier
+/// in the same window. Historical events keep their order; only what the
+/// counterfactual arms count changes. `window` 1 is the data's own
+/// batches, exactly as [`cancels_before_takers_with_iocs`].
+///
+/// This is a sensitivity, not a forecast of a longer block: in a merged
+/// batch, cancels and post-only orders of a later block would also run
+/// before the takers of an earlier one, which history cannot show, so both
+/// arms count less than a merged batch would give.
+///
+/// # Errors
+///
+/// As [`cancels_before_takers`].
+pub fn priority_rules(
+    book: Book,
+    events: &[Event],
+    scale: Scale,
+    horizons_ns: &[u64],
+    iocs: &[UnfilledIoc],
+    window: u64,
+) -> Result<Report, ReplayError> {
     let mut replay = Replay::new(book, events, ReplayConfig::default());
     let mut st = State {
         iocs: iocs.to_vec(),
+        window,
         ..State::default()
     };
     while let Some(b) = replay.step_observed(&mut st) {
@@ -785,8 +852,8 @@ pub fn cancels_before_takers_with_iocs(
         mids.clone().next_back().unwrap_or(0.0) / px_div,
     );
     let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
-    let mut arms: [Arm; 5] = Default::default();
-    let mut seen: [FxHashSet<u64>; 5] = Default::default();
+    let mut arms: [Arm; 6] = Default::default();
+    let mut seen: [FxHashSet<u64>; 6] = Default::default();
     for a in &mut arms {
         a.markouts = vec![Markout::default(); horizons_ns.len()];
         a.by_side = [a.markouts.clone(), a.markouts.clone()];
@@ -833,6 +900,7 @@ pub fn cancels_before_takers_with_iocs(
             (JOINT, &mut minute.joint),
             (BASELINE, &mut minute.baseline),
             (JOINT_IOC, &mut minute.joint_ioc),
+            (POST_ONLY, &mut minute.post_only),
         ] {
             if f.arms & bit == 0 {
                 continue;
@@ -845,12 +913,13 @@ pub fn cancels_before_takers_with_iocs(
             }
         }
     }
-    let [after_all, random, baseline, joint, joint_ioc] = arms;
+    let [after_all, random, baseline, joint, joint_ioc, post_only] = arms;
     r.after_all = after_all;
     r.random = random;
     r.baseline = baseline;
     r.after_all_joint = joint;
     r.joint_ioc = joint_ioc;
+    r.post_only = post_only;
     Ok(r)
 }
 
@@ -1692,6 +1761,7 @@ mod tests {
             joint: span_arm(sizes.0, &jb, &ja),
             baseline: span_arm(sizes.1, &bb, &ba),
             joint_ioc: SpanArm::new(1),
+            post_only: SpanArm::new(1),
         }
     }
 
@@ -1726,6 +1796,7 @@ mod tests {
                     by_side: [side(pnl[2]), side(pnl[3])],
                 },
                 joint_ioc: SpanArm::new(1),
+                post_only: SpanArm::new(1),
             }
         };
         let want = [

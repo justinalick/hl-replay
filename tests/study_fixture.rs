@@ -83,13 +83,18 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
             joint,
             baseline,
             joint_ioc,
+            post_only,
         },
     ] = all.as_slice()
     else {
         panic!("one span of three minutes: {all:?}");
     };
     assert_eq!(joint_ioc, joint, "no IOCs given");
-    for (sum, arm) in [(joint, &r.after_all_joint), (baseline, &r.baseline)] {
+    for (sum, arm) in [
+        (joint, &r.after_all_joint),
+        (baseline, &r.baseline),
+        (post_only, &r.post_only),
+    ] {
         assert!(close(sum.size, arm.size, 1e-9));
         for (sums, arms) in sum.by_side.iter().zip(&arm.by_side) {
             for (s, a) in sums.iter().zip(arms) {
@@ -177,4 +182,57 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
     let mut empty = all.clone();
     empty.baseline.size = 0.0;
     assert_eq!(empty.share_ioc(), None, "nothing traded");
+}
+
+/// M16: the post-only arm counts fills of orders placed post-only in the
+/// same batch, a subset of the fills that happened; merging blocks only
+/// widens both counterfactual arms, and a window of one block is the
+/// study itself.
+#[test]
+fn merged_blocks_widen_both_arms() {
+    use hl_replay::study::priority_rules;
+    let j = common::load().reconciled();
+    let scale = hl_replay::Scale::for_coin("BTC").unwrap();
+    let run = |n| {
+        priority_rules(
+            j.seeded_book().unwrap(),
+            &j.events,
+            scale,
+            &DEFAULT_HORIZONS_NS,
+            &[],
+            n,
+        )
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(one, run(0));
+    assert_eq!(
+        one.after_all_joint,
+        cancels_before_takers(
+            j.seeded_book().unwrap(),
+            &j.events,
+            scale,
+            &DEFAULT_HORIZONS_NS
+        )
+        .unwrap()
+        .after_all_joint
+    );
+    assert!(one.post_only.size > 0.0 && one.post_only.size < one.baseline.size);
+    println!(
+        "n 1: joint {:.4} post-only {:.4} ({} orders)",
+        one.after_all_joint.size, one.post_only.size, one.post_only.orders
+    );
+    let mut prev = one;
+    for n in [2, 4, 8] {
+        let r = run(n);
+        println!(
+            "n {n}: joint {:.4} post-only {:.4} of {:.4} traded, anomalies {}",
+            r.after_all_joint.size, r.post_only.size, r.baseline.size, r.anomalies
+        );
+        assert_eq!(r.baseline, prev.baseline, "history is untouched");
+        assert!(r.post_only.size >= prev.post_only.size);
+        assert!(r.after_all_joint.size + 1e-9 >= prev.after_all_joint.size);
+        assert_eq!(r.anomalies, 0);
+        prev = r;
+    }
 }
