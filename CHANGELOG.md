@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a failed replay now ends.** After `Replay::step` or `Simulator::step` returns an error, every later call returns `None`. Before, each call returned an error again, so a loop that ignored errors never ended (issue 12).
+- **CI.** Windows joins Ubuntu and macOS in the Rust job, which covers the Windows wheel's code on every push. A new job checks that both libraries build on Rust 1.85, the declared `rust-version`. CONTRIBUTING.md documents the gitleaks pre-commit hook.
+
 ## 0.2.0 (2026-12-14)
 
 Breaking: `study::Span`, `reconcile::Report` and `oxford::join::SeedOrder` gain fields, so code that builds one with a struct literal needs the new fields. Nothing is removed or renamed.
