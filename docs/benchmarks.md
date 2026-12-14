@@ -31,18 +31,18 @@ Each pass replays the same events, so they come from memory the processor has al
 
 ## Throughput by stage
 
-`cargo bench --bench replay` (criterion, 30 samples per stage, median shown):
+`cargo bench --bench replay` (criterion, 30 samples per stage, median shown), one run per input on 2026-12-14, on the machine described above, rustc 1.97.0:
 
 | Stage | Fixture | Hour |
 |---|---:|---:|
-| Parse order statuses (54-byte records) | 1.58 ms, 111 M records/s | 0.20 s, 25 M records/s |
-| Parse trades (JSON) | 1.58 ms, 2.1 M trades/s | 0.07 s, 1.4 M trades/s |
-| Parse book diffs (JSON via serde) | 73.6 ms, 2.4 M diffs/s | 2.27 s, 2.2 M diffs/s |
-| Join the three streams | 49.6 ms, 3.5 M events/s | 4.82 s, 1.0 M events/s |
-| Reconcile (every check) | 103 ms, 1.7 M events/s | 7.44 s, 0.67 M events/s |
-| Replay, block driver, seeded book (hot path) | 8.48 ms, 20.4 M updates/s | 321 ms, 15.6 M updates/s |
+| Parse order statuses (54-byte records) | 1.40 ms, 125 M records/s | 0.21 s, 24 M records/s |
+| Parse trades (JSON) | 1.34 ms, 2.4 M trades/s | 0.04 s, 2.4 M trades/s |
+| Parse book diffs (JSON) | 22.1 ms, 7.9 M diffs/s | 0.76 s, 6.6 M diffs/s |
+| Join the three streams | 7.34 ms, 23.6 M events/s | 1.02 s, 4.9 M events/s |
+| Reconcile (every check) | 57.4 ms, 3.0 M events/s | 3.84 s, 1.3 M events/s |
+| Replay, block driver, seeded book (hot path) | 6.73 ms, 25.8 M updates/s | 282 ms, 17.8 M updates/s |
 
-The fixture column is the median of three runs of the bench. They differ by as much as the machine does: the replay stage took 6.96, 8.48 and 9.03 ms. The hour column is one run, which takes 12 minutes.
+The bench repeats each stage on data it has already read, so its join is faster than the one-off join in the next section, which also pays for fresh memory. The ingest rows changed on 2026-12-14; see [The ingest speedup](#the-ingest-speedup-unreleased).
 
 ### Under the strategy runner (M12)
 
@@ -60,19 +60,43 @@ The latency bench times the same replay as whole passes and keeps the best pass 
 
 ## From compressed files to a verified replay
 
-Each run of the latency bench also times, once, everything that comes before the replay. Every row is the median over the runs (9 on the fixture, 7 on the hour), so the steps need not add up to the total.
+Each run of the latency bench also times, once, everything that comes before the replay. Every row is the median over the runs (5 on the fixture, 3 on the hour, on 2026-12-14, rustc 1.97.0), so the steps need not add up to the total.
 
 | Step | Fixture | Hour |
 |---|---:|---:|
-| Decompress the three files | 0.03 s | 0.81 s |
-| Parse statuses, trades and diffs | 0.07 s | 2.16 s |
-| Join | 0.06 s | 4.10 s |
-| Reconcile | 0.09 s | 6.26 s |
-| **Total** | **0.26 s** [0.22, 0.42] | **13.2 s** [12.5, 16.2] |
-| Events per second, end to end | 0.67 M | 0.38 M |
-| Peak resident memory | 71 MB | 1,965 MB |
+| Decompress the three files | 0.03 s | 0.82 s |
+| Parse statuses, trades and diffs | 0.03 s | 1.01 s |
+| Join | 0.02 s | 1.17 s |
+| Reconcile | 0.06 s | 3.93 s |
+| **Total** | **0.15 s** [0.13, 0.15] | **6.96 s** [6.69, 7.01] |
+| Events per second, end to end | 1.2 M | 0.72 M |
+| Peak resident memory | 65 MB | 1,830 MB |
 
 Nothing streams. The three files are read whole and the statuses are indexed by order, so memory grows with the input. By extrapolation from the hour, a full day of BTC would need tens of GB. That is not measured.
+
+## The ingest speedup (unreleased)
+
+Until 2026-12-14 an hour took 13.4 s from compressed files to verified events, and the replay 0.3 s of that. Three causes, all fixed:
+
+- The join and reconciliation built eight hash maps over the hour's 5.1 million statuses (an order's first status, its entry, its first terminal one, and so on), with Rust's default SipHash. Each event then cost two to four lookups, most of them cache misses. Now one map holds every view of an order's statuses (`oxford::index`), each event costs one lookup, and the maps use FxHash, as the book always has. The join also gives each event its class while it dates it, instead of looking each order up again afterwards.
+- Diff lines were parsed with serde's `untagged` enum, which buffers each `raw_book_diff` and fails one variant, building an error message, before it tries the next. Lines in the exact layout Oxford writes now go through a small reader; anything else still goes through serde. A test checks that the reader and serde agree on every fixture line and on lines built to fall back.
+- The structure check after every block stays as it was. A version that proved the same thing without a lookup per order was slower on the hour, because it scanned the whole oid index at every block.
+
+The outputs did not change: the events, seeds, trades, reconciliation report and final book are bit-identical to before on the fixture and on the hour.
+
+Old code (main at 9fe320c) and new, run back to back on the same machine on 2026-12-14. The latency bench is the median of 5 runs on the fixture and 3 on the hour, with [min, max]. Criterion is one run each.
+
+| | Before | After |
+|---|---:|---:|
+| Fixture, compressed files to verified events | 0.25 s [0.23, 0.28] | 0.15 s [0.13, 0.15] |
+| Hour, compressed files to verified events | 13.4 s [12.8, 14.0] | 6.96 s [6.69, 7.01] |
+| Hour, parse book diffs (criterion) | 1.85 s | 0.76 s |
+| Hour, join (criterion) | 3.95 s | 1.02 s |
+| Hour, reconcile (criterion) | 6.03 s | 3.84 s |
+| Hour, replay (criterion) | 284 ms | 282 ms |
+| Hour, peak resident memory | 1,965 MB | 1,830 MB |
+
+Of the 3.84 s that reconciliation still takes, about 1.3 s is the full structure check at each of the hour's 37,577 blocks and most of the rest is lookups among 2.6 million orders.
 
 ## What changed since 0.1.1
 
@@ -93,7 +117,7 @@ Same machine and same bench, with the book sized the old way and the new way. Th
 ## Reading the numbers
 
 - **Allocations:** the replay allocates nothing, on the fixture and on the hour (`tests/alloc.rs`, a counting allocator; it checks a copy of the seeded book as well as the seeded book).
-- **Where the time goes:** on the hour the replay itself takes 0.27 s and the steps before it take 13.2 s, about 50 times longer. Reconciliation is the largest step, then the join. Both look up each event's order among the hour's 5.1 million status records. A compact binary replay format is backlog item B10.
+- **Where the time goes:** on the hour the replay itself takes 0.28 s and the steps before it take about 7 s, 25 times longer. Reconciliation is the largest step. It looks up each event's order among the hour's 2.6 million orders and checks the whole book after every block. A compact binary replay format is backlog item B10.
 - **Hour against fixture:** the replay is about a quarter slower on the hour (18.7 against 25.3 M updates/s, best pass). The hour's book holds up to 8,157 orders on 3,966 price levels, the fixture's 2,670 on 1,121. That is the likely reason; it was not isolated.
 
 ## Reproduce

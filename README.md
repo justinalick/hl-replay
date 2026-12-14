@@ -57,10 +57,10 @@ Every bench reconciles its input before timing it. The hour is 2025-12-01 00:00 
 | Per-update latency, p50 / p90 / p99 / p99.9 | 66 / 87 / 187 / 325 ns | 78 / 120 / 327 / 827 ns |
 | Replay throughput (hot path) | 25.3 M updates/s | 18.7 M updates/s |
 | Heap allocations in the replay | 0 | 0 |
-| Compressed files to a verified replay | 0.26 s | 13.2 s |
-| Peak memory | 71 MB | 1,965 MB |
+| Compressed files to a verified replay | 0.15 s | 6.96 s |
+| Peak memory | 65 MB | 1,830 MB |
 
-Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. Each figure is the median of 9 runs on the fixture and 7 on the hour, because the machine has slow spells in which everything is 30% worse. Latency includes a 22 ns timer pair. Treat the numbers as indicative. The spread, per-stage throughput and the comparison with 0.1.1: [docs/benchmarks.md](docs/benchmarks.md). Reproduce: `cargo bench --bench latency` and `cargo bench --bench replay`.
+Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. Each latency and throughput figure is the median of 9 runs on the fixture and 7 on the hour; the last two rows are medians of 5 and 3 runs, taken after the ingest speedup of 2026-12-14 with rustc 1.97.0. Medians, because the machine has slow spells in which everything is 30% worse. Latency includes a 22 ns timer pair. Treat the numbers as indicative. The spread, per-stage throughput, the ingest speedup and the comparison with 0.1.1: [docs/benchmarks.md](docs/benchmarks.md). Reproduce: `cargo bench --bench latency` and `cargo bench --bench replay`.
 
 ## How correctness is checked
 
