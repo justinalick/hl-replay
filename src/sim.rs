@@ -269,6 +269,10 @@ pub enum Status {
     Expired,
     /// ALO that would have crossed.
     Rejected,
+    /// Replacement order of a modify that found the original no longer
+    /// resting (filled, canceled, expired or never placed). Hyperliquid
+    /// rejects such a modify, so the replacement never reaches the book.
+    NotModified,
 }
 
 /// A hypothetical order and its state.
@@ -290,6 +294,8 @@ pub struct SimOrder {
     pub filled: Sz,
     /// A cancel arrived when the order was not resting, so it did nothing.
     pub cancel_missed: bool,
+    /// For the replacement order of a modify, the order it replaces.
+    pub replaces: Option<OrderId>,
 }
 
 /// Maker or taker side of a fill.
@@ -327,10 +333,16 @@ pub struct QueuePosition {
     pub remaining: Sz,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Place(OrderId),
     Cancel(OrderId),
+    /// Cancel `old` and place `new` as one action, sorted by `new`'s time in
+    /// force (DESIGN.md S2).
+    Modify {
+        old: OrderId,
+        new: OrderId,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -396,10 +408,48 @@ impl<'a> Simulator<'a> {
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
+            replaces: None,
         });
         self.st.queues.push(None);
         self.st.pending.push((due, Action::Place(id)));
         id
+    }
+
+    /// Request a modify: cancel `id` and place a replacement of the same
+    /// side and time in force at `px` for `sz`, as one action. Returns the
+    /// replacement's id; [`SimOrder::replaces`] links it back.
+    ///
+    /// It takes effect in [`Self::effective_block`] and runs where a new
+    /// order of that time in force runs (DESIGN.md S2 sorts a modify by the
+    /// order it places), also under [`CancelTiming::AfterTakers`]. The
+    /// replacement joins the back of its level, like an observed modify,
+    /// which the data shows as a cancel and a new order (DESIGN.md section
+    /// 7): a modify keeps no queue priority, even at the same price. If `id`
+    /// is not resting when the modify runs, nothing changes and the
+    /// replacement ends as [`Status::NotModified`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` was not returned by this simulator, or on the 2^32nd
+    /// order.
+    pub fn modify(&mut self, id: OrderId, px: Px, sz: Sz) -> OrderId {
+        let old = self.st.orders[id.0 as usize];
+        let due = self.effective_block();
+        let new = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
+        self.st.orders.push(SimOrder {
+            side: old.side,
+            px,
+            sz,
+            tif: old.tif,
+            live_block: due,
+            status: Status::Pending,
+            filled: Sz(0),
+            cancel_missed: false,
+            replaces: Some(id),
+        });
+        self.st.queues.push(None);
+        self.st.pending.push((due, Action::Modify { old: id, new }));
+        new
     }
 
     /// Request a cancel. It takes effect in [`Self::effective_block`], at
@@ -412,6 +462,23 @@ impl<'a> Simulator<'a> {
     /// An order's state.
     pub fn order(&self, id: OrderId) -> &SimOrder {
         &self.st.orders[id.0 as usize]
+    }
+
+    /// Every order so far, indexed by [`OrderId`]: the next order gets
+    /// `OrderId(orders().len())`.
+    pub fn orders(&self) -> &[SimOrder] {
+        &self.st.orders
+    }
+
+    /// Orders that are resting or pending (submitted, not yet in their
+    /// block), resting first. Its length is the number of open orders, not
+    /// of all orders so far.
+    pub fn open_orders(&self) -> impl Iterator<Item = OrderId> + '_ {
+        let pending = self.st.pending.iter().filter_map(|&(_, a)| match a {
+            Action::Place(id) | Action::Modify { new: id, .. } => Some(id),
+            Action::Cancel(_) => None,
+        });
+        self.st.resting.iter().copied().chain(pending)
     }
 
     /// Every fill so far, in time order.
@@ -451,14 +518,29 @@ impl State {
     }
 
     fn drop_done(&mut self, done: &[Action]) {
-        self.pending.retain(|&(_, a)| {
-            !done.iter().any(|d| match (d, a) {
-                (Action::Place(x), Action::Place(y)) | (Action::Cancel(x), Action::Cancel(y)) => {
-                    *x == y
+        self.pending.retain(|(_, a)| !done.contains(a));
+    }
+
+    /// Run a place or a modify of the phase being run.
+    fn run_order_action(&mut self, book: &Book, b: &Batch, a: Action) {
+        let id = match a {
+            Action::Place(id) => id,
+            Action::Modify { old, new } => {
+                if self.orders[old.0 as usize].status != Status::Resting {
+                    self.orders[old.0 as usize].cancel_missed = true;
+                    self.orders[new.0 as usize].status = Status::NotModified;
+                    return;
                 }
-                _ => false,
-            })
-        });
+                self.apply_cancel(old);
+                new
+            }
+            Action::Cancel(_) => return,
+        };
+        if self.orders[id.0 as usize].tif == Tif::Alo {
+            self.place_alo(book, id);
+        } else {
+            self.place_taker(book, b, id);
+        }
     }
 
     fn rest(&mut self, book: &Book, id: OrderId, sz: Sz) {
@@ -550,7 +632,9 @@ impl Observer for State {
         }
         let is = |tif_alo: bool| {
             move |s: &Self, a: Action| match a {
-                Action::Place(id) => (s.orders[id.0 as usize].tif == Tif::Alo) == tif_alo,
+                Action::Place(id) | Action::Modify { new: id, .. } => {
+                    (s.orders[id.0 as usize].tif == Tif::Alo) == tif_alo
+                }
                 Action::Cancel(_) => false,
             }
         };
@@ -559,9 +643,7 @@ impl Observer for State {
             Class::Cancel => {
                 let alos = self.due(b, is(true));
                 for &a in &alos {
-                    if let Action::Place(id) = a {
-                        self.place_alo(book, id);
-                    }
+                    self.run_order_action(book, b, a);
                 }
                 self.drop_done(&alos);
                 if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
@@ -571,9 +653,7 @@ impl Observer for State {
             Class::Taker => {
                 let takers = self.due(b, is(false));
                 for &a in &takers {
-                    if let Action::Place(id) = a {
-                        self.place_taker(book, b, id);
-                    }
+                    self.run_order_action(book, b, a);
                 }
                 self.drop_done(&takers);
             }
@@ -901,7 +981,7 @@ mod tests {
         step(&mut s);
         let id = s.submit(ASK, Px(100), Sz(3), Tif::Alo);
         while let Some(block) = s.step() {
-            block.unwrap(); // an error repeats on every later call: fail, do not spin
+            block.unwrap();
         }
         assert_eq!(s.anomalies(), 0);
         (s.order(id).filled, s.fills().iter().map(|f| f.px).collect())
@@ -1279,5 +1359,82 @@ mod tests {
         // at 99 with nothing ahead of it.
         let pos = s.queue_position(gtc).unwrap();
         assert_eq!((pos.ahead, pos.remaining), (Sz(0), Sz(2)));
+    }
+
+    /// A modify and a cancel plus a new order, submitted after the same
+    /// block, leave the new order at the same queue place: the back of its
+    /// level, behind the post-only orders of its block. A modify keeps no
+    /// priority, even at the same price. Returns the queue ahead of the
+    /// new order after each block from the one it lands in, and the
+    /// statuses of the old and the new order.
+    fn requote(modify: bool, px: i64) -> (Vec<u64>, Status, Status) {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2); // block 0: A
+        e.add(20, 2, BID, 100, 4); // block 1: B, ahead of our first order
+        e.add(30, 3, BID, 100, 5); // block 2: C, ahead of the new order
+        e.add(40, 4, BID, 100, 1); // block 3: D, behind it
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let old = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.queue_position(old).unwrap().ahead, Sz(6));
+        let new = if modify {
+            s.modify(old, Px(px), Sz(3))
+        } else {
+            s.cancel(old);
+            s.submit(BID, Px(px), Sz(3), Tif::Alo)
+        };
+        let mut ahead = Vec::new();
+        while let Some(b) = s.step() {
+            b.unwrap();
+            ahead.push(s.queue_position(new).unwrap().ahead.0);
+        }
+        assert_eq!(s.order(new).replaces, modify.then_some(old));
+        (ahead, s.order(old).status, s.order(new).status)
+    }
+
+    #[test]
+    fn a_modify_queues_like_a_cancel_and_a_new_order() {
+        let (r, c) = (Status::Resting, Status::Canceled);
+        for px in [100, 99] {
+            assert_eq!(requote(true, px), requote(false, px), "price {px}");
+        }
+        assert_eq!(requote(true, 100), (vec![11, 11], c, r));
+        assert_eq!(requote(true, 99), (vec![0, 0], c, r));
+    }
+
+    /// A modify of an order that is no longer resting changes nothing: the
+    /// replacement is never placed. A GTC replacement that crosses takes.
+    #[test]
+    fn a_modify_needs_a_resting_order_and_keeps_the_time_in_force() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 101, 2); // block 0
+        e.add(20, 2, ASK, 105, 1); // block 1
+        e.add(30, 3, ASK, 105, 1); // block 2
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let ioc = s.submit(BID, Px(100), Sz(1), Tif::Ioc); // expires in block 1
+        let gtc = s.submit(BID, Px(100), Sz(3), Tif::Gtc); // rests in block 1
+        step(&mut s);
+        let late = s.modify(ioc, Px(101), Sz(1));
+        let up = s.modify(gtc, Px(101), Sz(3));
+        // Open: the resting GTC order, then both pending replacements.
+        assert_eq!(s.open_orders().collect::<Vec<_>>(), [gtc, late, up]);
+        step(&mut s);
+        assert_eq!(s.open_orders().collect::<Vec<_>>(), [up]);
+        assert_eq!(s.order(ioc).status, Status::Expired);
+        assert!(s.order(ioc).cancel_missed);
+        assert_eq!(s.order(late).status, Status::NotModified);
+        assert_eq!(s.order(gtc).status, Status::Canceled);
+        let o = *s.order(up);
+        assert_eq!(
+            (o.tif, o.status, o.filled),
+            (Tif::Gtc, Status::Resting, Sz(2))
+        );
+        let f = s.fills().last().unwrap();
+        assert_eq!(
+            (f.id, f.px, f.sz, f.liquidity),
+            (up, Px(101), Sz(2), Liquidity::Taker)
+        );
     }
 }
