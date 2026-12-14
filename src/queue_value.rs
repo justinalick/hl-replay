@@ -1,0 +1,256 @@
+//! What a place in the queue is worth (ROADMAP.md M14,
+//! `docs/queue-value-plan.md`).
+//!
+//! At fixed instants, every order resting at the best bid and the best ask
+//! gets a **twin**: a hypothetical order of one lot placed directly in
+//! front of it ([`Queue::in_place_of`]), plus one twin at the back of the
+//! level ([`Queue::join_back`]). A twin is held, never canceled, and fills
+//! only by the queue model of DESIGN.md section 7. The run records, for
+//! each twin, its place, when it filled, and the mid at each horizon, so
+//! fill probability and the value of holding each place can be summed
+//! afterwards.
+
+use crate::book::Book;
+use crate::event::{Event, Side};
+use crate::num::{Px, Sz};
+use crate::replay::{Block, Observer, Replay, ReplayConfig, ReplayError};
+use crate::sim::Queue;
+
+/// Settings of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Time the instants are counted from, in ns (the start of the hour).
+    pub start_ns: u64,
+    /// Time between instants.
+    pub every_ns: u64,
+    /// Last instant, counted from `start_ns`, inclusive.
+    pub last_ns: u64,
+    /// Horizons after each instant, ascending.
+    pub horizons_ns: Vec<u64>,
+}
+
+impl Config {
+    /// The plan's settings for an hour starting at `start_ns`: an instant
+    /// every 10 s from 0 to 3,520 s, horizons 1, 10 and 60 s.
+    pub fn plan(start_ns: u64) -> Self {
+        Self {
+            start_ns,
+            every_ns: 10_000_000_000,
+            last_ns: 3_520_000_000_000,
+            horizons_ns: vec![1_000_000_000, 10_000_000_000, 60_000_000_000],
+        }
+    }
+}
+
+/// One twin and what happened to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Twin {
+    /// Instant, counted from [`Config::start_ns`].
+    pub instant_ns: u64,
+    /// Side.
+    pub side: Side,
+    /// Price (the best price on its side at the instant).
+    pub px: Px,
+    /// Historical size in front of the twin at the instant.
+    pub ahead: Sz,
+    /// Size of the level at the instant.
+    pub total: Sz,
+    /// True for the twin at the back of the level.
+    pub back: bool,
+    /// Time of the fill, counted from [`Config::start_ns`]; `None` if it had
+    /// not filled when the last horizon closed.
+    pub fill_ns: Option<u64>,
+    /// Mid after the first block at or past the instant plus each horizon,
+    /// in price units; `None` with an empty side, or past the data.
+    pub mids: Vec<Option<f64>>,
+    /// Queue anomalies of the twin (zero under strict FIFO).
+    pub anomalies: u64,
+}
+
+impl Twin {
+    /// Place in the queue: size ahead over the level's size, 0 at the front.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn share(&self) -> f64 {
+        if self.total.0 == 0 {
+            return 0.0;
+        }
+        self.ahead.0 as f64 / self.total.0 as f64
+    }
+
+    /// Whether the twin filled by horizon `h` (an index into
+    /// [`Config::horizons_ns`]).
+    pub fn filled_by(&self, cfg: &Config, h: usize) -> bool {
+        self.fill_ns
+            .is_some_and(|f| f <= self.instant_ns + cfg.horizons_ns[h])
+    }
+
+    /// Value of holding the twin to horizon `h`, in bps against the mid:
+    /// zero unless it filled by then. `None` without a mid.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn value_bps(&self, cfg: &Config, h: usize) -> Option<f64> {
+        let mid = self.mids[h]?;
+        if !self.filled_by(cfg, h) {
+            return Some(0.0);
+        }
+        let px = self.px.0 as f64;
+        let edge = match self.side {
+            Side::Bid => mid - px,
+            Side::Ask => px - mid,
+        };
+        Some(1e4 * edge / px)
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn mid(book: &Book) -> Option<f64> {
+    Some(f64::midpoint(
+        book.best_bid()?.0 as f64,
+        book.best_ask()?.0 as f64,
+    ))
+}
+
+struct Live {
+    q: Queue,
+    out: usize,
+}
+
+struct State<'c> {
+    cfg: &'c Config,
+    twins: Vec<Twin>,
+    live: Vec<Live>,
+    /// Index of the first twin whose last mid is not yet recorded.
+    open: usize,
+    next_instant: u64,
+    block_ts: u64,
+}
+
+impl Observer for State<'_> {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        for l in &mut self.live {
+            if l.q.on_event(book, e) > 0 && self.twins[l.out].fill_ns.is_none() {
+                self.twins[l.out].fill_ns = Some(e.ts_ns.saturating_sub(self.cfg.start_ns));
+            }
+        }
+    }
+
+    fn on_block_end(&mut self, book: &Book, block: &Block) {
+        for l in &mut self.live {
+            l.q.end_block();
+        }
+        self.block_ts = block.ts_ns.saturating_sub(self.cfg.start_ns);
+        while self.next_instant <= self.cfg.last_ns && self.block_ts >= self.next_instant {
+            self.place(book, self.next_instant);
+            self.next_instant += self.cfg.every_ns;
+        }
+        // After placing: a block that comes more than a horizon after an
+        // instant is that horizon's block too.
+        self.mark(mid(book));
+    }
+}
+
+impl State<'_> {
+    /// Record the mid for every horizon this block closes, and stop
+    /// following twins whose last horizon has closed.
+    fn mark(&mut self, mid: Option<f64>) {
+        let hs = &self.cfg.horizons_ns;
+        for t in &mut self.twins[self.open..] {
+            for (h, &dt) in hs.iter().enumerate() {
+                if t.mids.len() == h && self.block_ts >= t.instant_ns + dt {
+                    t.mids.push(mid);
+                }
+            }
+        }
+        while self.open < self.twins.len() && self.twins[self.open].mids.len() == hs.len() {
+            self.open += 1;
+        }
+        let open = self.open;
+        for l in &self.live {
+            if l.out < open {
+                let t = &mut self.twins[l.out];
+                t.anomalies = l.q.anomalies();
+            }
+        }
+        self.live.retain(|l| l.out >= open);
+    }
+
+    fn place(&mut self, book: &Book, instant: u64) {
+        for side in [Side::Bid, Side::Ask] {
+            let best = match side {
+                Side::Bid => book.best_bid(),
+                Side::Ask => book.best_ask(),
+            };
+            let Some(px) = best else { continue };
+            let level = book.level_orders(side, px);
+            let total = Sz(level.iter().map(|o| o.1.0).sum());
+            let mut ahead = 0;
+            for &(oid, sz) in &level {
+                if sz.0 > 0 {
+                    let (_, q) = Queue::in_place_of(book, oid, Sz(1)).expect("resting");
+                    self.add(instant, side, px, Sz(ahead), total, false, q);
+                }
+                ahead += sz.0;
+            }
+            let q = Queue::join_back(book, side, px, Sz(1));
+            self.add(instant, side, px, total, total, true, q);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        instant: u64,
+        side: Side,
+        px: Px,
+        ahead: Sz,
+        total: Sz,
+        back: bool,
+        q: Queue,
+    ) {
+        self.live.push(Live {
+            q,
+            out: self.twins.len(),
+        });
+        self.twins.push(Twin {
+            instant_ns: instant,
+            side,
+            px,
+            ahead,
+            total,
+            back,
+            fill_ns: None,
+            mids: Vec::with_capacity(self.cfg.horizons_ns.len()),
+            anomalies: 0,
+        });
+    }
+}
+
+/// Run the twins over a replay of `events` from `book`.
+///
+/// Twins still open when the data ends keep the mids they have; a twin
+/// whose horizon was not reached has fewer mids than horizons.
+///
+/// # Errors
+///
+/// Returns the replay's first error (a gap, or an event the book rejects);
+/// reconcile the data first.
+pub fn run(book: Book, events: &[Event], cfg: &Config) -> Result<Vec<Twin>, ReplayError> {
+    let mut replay = Replay::new(book, events, ReplayConfig::default());
+    let mut st = State {
+        cfg,
+        twins: Vec::new(),
+        live: Vec::new(),
+        open: 0,
+        next_instant: 0,
+        block_ts: 0,
+    };
+    while let Some(b) = replay.step_observed(&mut st) {
+        b?;
+    }
+    for l in &st.live {
+        st.twins[l.out].anomalies = l.q.anomalies();
+    }
+    for t in &mut st.twins {
+        t.mids.resize(cfg.horizons_ns.len(), None);
+    }
+    Ok(st.twins)
+}

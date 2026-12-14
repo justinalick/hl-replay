@@ -16,7 +16,8 @@
 //! 4. [`sim`]: hypothetical orders with exact queue position and latency in
 //!    blocks, validated against every historical trade.
 //! 5. [`study`] and [`hftbacktest`]: the cancels-before-takers study, and
-//!    export to hftbacktest's L3 feed format.
+//!    export to hftbacktest's L3 feed format. [`queue_value`]: what a place
+//!    in the queue is worth.
 //!
 //! ```
 //! use std::num::NonZeroU64;
@@ -72,6 +73,7 @@ pub mod hftbacktest;
 pub mod levels;
 pub mod num;
 pub mod oxford;
+pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
 pub mod sim;
