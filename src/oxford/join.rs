@@ -39,9 +39,10 @@
 //! Orders touched before their `new` were resting before the data starts.
 //! They become seed orders, ordered by (creation time, oid).
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::diff::{DiffKind, RawDiff};
+use super::index::{OrderStatuses, StatusIndex};
 use super::status::{StatusRecord, status_id, tif_id};
 use super::trade::Trade;
 use crate::book::{Book, BookError};
@@ -148,39 +149,6 @@ pub struct Joined {
     pub issues: Vec<JoinIssue>,
 }
 
-/// Statuses indexed by oid for the join.
-struct StatusIndex<'a> {
-    entry: HashMap<u64, &'a StatusRecord>,
-    terminal: HashMap<u64, &'a StatusRecord>,
-    first: HashMap<u64, &'a StatusRecord>,
-}
-
-impl<'a> StatusIndex<'a> {
-    fn new(statuses: &'a [StatusRecord]) -> Self {
-        let mut ix = Self {
-            entry: HashMap::new(),
-            terminal: HashMap::new(),
-            first: HashMap::new(),
-        };
-        for r in statuses {
-            ix.first.entry(r.oid).or_insert(r);
-            match r.status_id {
-                status_id::TRIGGERED => {
-                    ix.entry.insert(r.oid, r);
-                }
-                status_id::OPEN => {
-                    ix.entry.entry(r.oid).or_insert(r);
-                }
-                _ => {}
-            }
-            if r.is_terminal() {
-                ix.terminal.entry(r.oid).or_insert(r);
-            }
-        }
-        ix
-    }
-}
-
 impl Joined {
     /// A book holding the seed orders, with room for the most orders that
     /// rest at once and for every price level in the input, so the replay
@@ -195,7 +163,7 @@ impl Joined {
     ///
     /// Returns [`BookError`] if two seeds share an oid.
     pub fn seeded_book(&self) -> Result<Book, BookError> {
-        let mut levels: HashSet<(bool, Px)> = HashSet::new();
+        let mut levels: FxHashSet<(bool, Px)> = FxHashSet::default();
         let mut live = self.seeds.len();
         let mut peak = live;
         for s in &self.seeds {
@@ -233,15 +201,19 @@ pub fn join(
         trades,
         scale,
         next_trade: 0,
-        seen_new: HashSet::new(),
-        seeded: HashSet::new(),
+        touched: FxHashSet::with_capacity_and_hasher(diffs.len() / 2, FxBuildHasher),
         prev_ts: None,
+        own: Vec::with_capacity(diffs.len()),
+        user: Vec::with_capacity(diffs.len()),
         out: Joined::default(),
     };
+    j.out.events.reserve(diffs.len());
     for (i, d) in diffs.iter().enumerate() {
         let seq = i as u64;
-        let (ts, kind) = j.date(seq, d);
-        j.seed(d);
+        // One lookup per diff: the order's statuses serve every step.
+        let st = j.ix.get(d.oid);
+        let (ts, kind) = j.date(seq, d, &st);
+        j.seed(d, &st);
         j.push(seq, d, ts, kind);
     }
     j.finish()
@@ -254,19 +226,32 @@ struct Joiner<'a> {
     scale: Scale,
     /// Index of the first trade no fill has claimed yet.
     next_trade: usize,
-    seen_new: HashSet<u64>,
-    seeded: HashSet<u64>,
+    /// Orders some diff has touched.
+    touched: FxHashSet<u64>,
     prev_ts: Option<u64>,
+    /// Per event, its own class, or `None` for a side effect (see
+    /// [`Self::classify`]).
+    own: Vec<Option<Class>>,
+    /// Per event, the user a modify is matched on: the owner of a canceled
+    /// order, the placer of an added order that is not a trigger order, or
+    /// the user whose order took a fill.
+    user: Vec<Option<u32>>,
     out: Joined,
 }
 
-impl Joiner<'_> {
+impl<'a> Joiner<'a> {
     /// The joined time of one diff, if a record gives one, and its kind.
-    fn date(&mut self, seq: u64, d: &RawDiff) -> (Option<u64>, EventKind) {
-        match d.kind {
+    /// Also records the event's own class and modify user.
+    fn date(&mut self, seq: u64, d: &RawDiff, st: &OrderStatuses<'a>) -> (Option<u64>, EventKind) {
+        let (mut own, mut user) = (None, None);
+        let dated = match d.kind {
             DiffKind::New { sz } => {
-                self.seen_new.insert(d.oid);
-                let ts = self.ix.entry.get(&d.oid).map(|r| r.ts);
+                own = Some(match st.entry {
+                    Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
+                    _ => Class::Taker,
+                });
+                user = st.entry.filter(|r| !r.is_trigger).map(|r| r.user_id);
+                let ts = st.entry.map(|r| r.ts);
                 if ts.is_none() {
                     self.out
                         .issues
@@ -277,19 +262,33 @@ impl Joiner<'_> {
             }
             DiffKind::Update { orig, new } => {
                 let (before, after) = (orig, new);
-                if let Some(ts) = self.fill_time(seq, d, orig, new) {
+                if let Some((ts, taker)) = self.fill_time(seq, d, st, orig, new) {
+                    own = Some(if taker.taker_twap {
+                        Class::Lead
+                    } else {
+                        Class::Taker
+                    });
+                    user = self.ix.first(taker.taker_oid).map(|r| r.user_id);
                     (Some(ts), EventKind::Fill { before, after })
                 } else {
                     (None, EventKind::Resize { before, after })
                 }
             }
             DiffKind::Remove => {
-                if let Some(r) = self.ix.terminal.get(&d.oid) {
+                if let Some(r) = st.terminal {
                     let reason = match r.status_id {
                         status_id::FILLED => RemoveReason::Fill,
-                        status_id::CANCELED | status_id::SCHEDULED_CANCEL => RemoveReason::Cancel,
+                        status_id::CANCELED => RemoveReason::Cancel,
+                        status_id::SCHEDULED_CANCEL => {
+                            own = Some(Class::Lead);
+                            RemoveReason::Cancel
+                        }
                         other => RemoveReason::SystemCancel(other),
                     };
+                    if r.status_id == status_id::CANCELED {
+                        own = Some(Class::Cancel);
+                        user = Some(r.user_id);
+                    }
                     (Some(r.ts), EventKind::Remove { reason })
                 } else {
                     self.out
@@ -299,12 +298,22 @@ impl Joiner<'_> {
                     (None, EventKind::Remove { reason })
                 }
             }
-        }
+        };
+        self.own.push(own);
+        self.user.push(user);
+        dated
     }
 
     /// If the next unclaimed trade is the trade behind this `update` diff,
-    /// claim it and return its block time.
-    fn fill_time(&mut self, seq: u64, d: &RawDiff, orig: Sz, new: Sz) -> Option<u64> {
+    /// claim it and return its block time and the trade.
+    fn fill_time(
+        &mut self,
+        seq: u64,
+        d: &RawDiff,
+        st: &OrderStatuses,
+        orig: Sz,
+        new: Sz,
+    ) -> Option<(u64, &'a Trade)> {
         let t = self.trades.get(self.next_trade)?;
         if !is_fill_of(t, d, orig, new) {
             return None;
@@ -314,10 +323,8 @@ impl Joiner<'_> {
         // empties it, and that status must agree with the trade. A fill
         // that leaves size has none: a `filled` status with size left is
         // the aggressor's own, for what it took on arrival.
-        let status_ts = self
-            .ix
+        let status_ts = st
             .terminal
-            .get(&d.oid)
             .filter(|r| new.0 == 0 && r.status_id == status_id::FILLED)
             .map(|r| r.ts);
         if let Some(status_ts) = status_ts.filter(|&s| s != t.ts_ns) {
@@ -328,19 +335,15 @@ impl Joiner<'_> {
                 status_ts,
             });
         }
-        Some(t.ts_ns)
+        Some((t.ts_ns, t))
     }
 
-    /// Record `d`'s order as a seed if the data touches it before its `new`.
-    fn seed(&mut self, d: &RawDiff) {
-        if !self.seen_new.contains(&d.oid) && self.seeded.insert(d.oid) {
-            let seed = seed_for(
-                d,
-                self.ix.terminal.get(&d.oid).copied(),
-                self.ix.first.get(&d.oid).copied(),
-                self.scale,
-                &mut self.out.issues,
-            );
+    /// Record `d`'s order as a seed if the data touches it before its `new`:
+    /// if `d` is the order's first diff and not a `new`.
+    fn seed(&mut self, d: &RawDiff, st: &OrderStatuses) {
+        let first_touch = self.touched.insert(d.oid);
+        if first_touch && !matches!(d.kind, DiffKind::New { .. }) {
+            let seed = seed_for(d, st.terminal, st.first, self.scale, &mut self.out.issues);
             self.out.seeds.push(seed);
         }
     }
@@ -379,40 +382,12 @@ impl Joiner<'_> {
     /// events with a category of their own, then modifies, then side
     /// effects.
     fn classify(&mut self) {
-        let ix = &self.ix;
         let events = &mut self.out.events;
-        // Pass 1. `None` marks a side effect. `taker_user[i]` is the user
-        // whose order took fill `i`.
-        let mut own: Vec<Option<Class>> = Vec::with_capacity(events.len());
-        let mut taker_user: HashMap<usize, u32> = HashMap::new();
-        let mut fills = 0;
-        for (i, e) in events.iter().enumerate() {
-            own.push(match e.kind {
-                EventKind::Add { .. } => Some(match ix.entry.get(&e.oid) {
-                    Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
-                    _ => Class::Taker,
-                }),
-                EventKind::Fill { .. } => {
-                    let t = &self.out.trades[fills];
-                    fills += 1;
-                    if let Some(r) = ix.first.get(&t.taker_oid) {
-                        taker_user.insert(i, r.user_id);
-                    }
-                    Some(if t.taker_twap {
-                        Class::Lead
-                    } else {
-                        Class::Taker
-                    })
-                }
-                EventKind::Remove {
-                    reason: RemoveReason::Cancel,
-                } => Some(match ix.terminal.get(&e.oid) {
-                    Some(r) if r.status_id == status_id::SCHEDULED_CANCEL => Class::Lead,
-                    _ => Class::Cancel,
-                }),
-                EventKind::Resize { .. } | EventKind::Remove { .. } => None,
-            });
-        }
+        // Pass 1 ran while joining: `own` and `user`.
+        let (mut own, user) = (
+            std::mem::take(&mut self.own),
+            std::mem::take(&mut self.user),
+        );
         // Pass 2. The cancel half of a modify takes the class of the new
         // order: its add, or its first fill when it trades on arrival.
         for i in 1..events.len() {
@@ -420,16 +395,13 @@ impl Joiner<'_> {
             if own[i - 1] != Some(Class::Cancel) || cancel.ts_ns != next.ts_ns {
                 continue;
             }
-            let owner = ix.terminal.get(&cancel.oid).map(|r| r.user_id);
+            let owner = user[i - 1];
             let new_order_user = match next.kind {
-                // A trigger order that activates is not a replacement.
-                EventKind::Add { .. } if next.side == cancel.side => ix
-                    .entry
-                    .get(&next.oid)
-                    .filter(|r| !r.is_trigger)
-                    .map(|r| r.user_id),
+                // A trigger order that activates is not a replacement
+                // (its `user` is `None`).
+                EventKind::Add { .. } if next.side == cancel.side => user[i],
                 // The new order takes the other side's resting orders.
-                EventKind::Fill { .. } if next.side != cancel.side => taker_user.get(&i).copied(),
+                EventKind::Fill { .. } if next.side != cancel.side => user[i],
                 _ => None,
             };
             if owner.is_some() && owner == new_order_user {
@@ -438,7 +410,7 @@ impl Joiner<'_> {
             }
         }
         // Pass 3. Side effects take the class of what caused them.
-        let mut emptied_by: HashMap<u64, Class> = HashMap::new();
+        let mut emptied_by: FxHashMap<u64, Class> = FxHashMap::default();
         let mut prev: Option<(u64, Class)> = None;
         for (e, own) in events.iter_mut().zip(own) {
             let inherited = match prev {
@@ -489,7 +461,7 @@ impl Joiner<'_> {
 fn queue_seeds(seeds: &mut [SeedOrder]) {
     seeds.sort_by_key(|s| s.oid);
     let mut placed = 0;
-    let mut key = HashMap::with_capacity(seeds.len());
+    let mut key = FxHashMap::with_capacity_and_hasher(seeds.len(), FxBuildHasher);
     for s in seeds.iter() {
         let ms = s.created_ns.map_or(0, |ns| ns / 1_000_000);
         if s.triggered {

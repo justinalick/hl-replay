@@ -59,12 +59,13 @@
 //! Level 3 (snapshot equality) is [`crate::Snapshot::diff`], used wherever a
 //! snapshot exists.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale};
+use crate::oxford::index::StatusIndex;
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, order_type_id, status_id, tif_id};
 use crate::oxford::trade::Trade;
@@ -202,56 +203,24 @@ pub struct Report {
 /// Status and trade lookups for one reconciliation run.
 struct Tables<'a> {
     scale: Scale,
-    /// The `triggered` status of a trigger order, else the first `open`.
-    entry: HashMap<u64, &'a StatusRecord>,
-    /// The first status of any kind.
-    any: HashMap<u64, &'a StatusRecord>,
-    /// The first terminal status.
-    terminal: HashMap<u64, &'a StatusRecord>,
-    /// The last status of any kind.
-    last: HashMap<u64, &'a StatusRecord>,
-    /// The first status of a trigger order after it triggered, which
-    /// carries the price it rests at.
-    after_trigger: HashMap<u64, &'a StatusRecord>,
+    /// Every order's statuses.
+    ix: StatusIndex<'a>,
     /// Size each order took as the aggressor of its trades.
-    taken: HashMap<u64, u64>,
+    taken: FxHashMap<u64, u64>,
     /// Orders the matching engine skipped and canceled (margin, self-trade,
     /// reduce-only), with the time of that cancel. The diff stream lists
     /// the cancel after the fills that passed the order by.
-    skipped: HashMap<u64, u64>,
+    skipped: FxHashMap<u64, u64>,
 }
 
 impl<'a> Tables<'a> {
     fn new(joined: &Joined, statuses: &'a [StatusRecord], scale: Scale) -> Self {
         let mut t = Self {
             scale,
-            entry: HashMap::new(),
-            any: HashMap::new(),
-            terminal: HashMap::new(),
-            last: HashMap::new(),
-            after_trigger: HashMap::new(),
-            taken: HashMap::new(),
-            skipped: HashMap::new(),
+            ix: StatusIndex::new(statuses),
+            taken: FxHashMap::default(),
+            skipped: FxHashMap::default(),
         };
-        for r in statuses {
-            t.any.entry(r.oid).or_insert(r);
-            t.last.insert(r.oid, r);
-            if r.triggered && !r.is_trigger {
-                t.after_trigger.entry(r.oid).or_insert(r);
-            }
-            match r.status_id {
-                status_id::TRIGGERED => {
-                    t.entry.insert(r.oid, r);
-                }
-                status_id::OPEN => {
-                    t.entry.entry(r.oid).or_insert(r);
-                }
-                _ => {}
-            }
-            if r.is_terminal() {
-                t.terminal.entry(r.oid).or_insert(r);
-            }
-        }
         for trade in &joined.trades {
             *t.taken.entry(trade.taker_oid).or_default() += trade.sz.0;
         }
@@ -273,8 +242,8 @@ impl<'a> Tables<'a> {
     fn has_filled_status(&self, oid: u64, left: u64) -> bool {
         left == 0
             && self
-                .terminal
-                .get(&oid)
+                .ix
+                .terminal(oid)
                 .is_some_and(|r| r.status_id == status_id::FILLED)
     }
 }
@@ -283,11 +252,11 @@ impl<'a> Tables<'a> {
 #[derive(Default)]
 struct Seen {
     /// Orders with an add.
-    added: HashSet<u64>,
+    added: FxHashSet<u64>,
     /// Orders whose last event is a trade that left them empty.
-    emptied: HashSet<u64>,
+    emptied: FxHashSet<u64>,
     /// Seeds of unknown size (only a fill removes them) not yet removed.
-    uncertain: HashSet<u64>,
+    uncertain: FxHashSet<u64>,
     /// Fills so far: the next fill is this entry of the joined trades.
     fills: usize,
     /// Oid of the last add of an order that is not a trigger order.
@@ -331,7 +300,7 @@ pub fn replay_oxford(
         // the same moment, but not always between the same two orders of
         // that block, so an order's `open` can start the window while its
         // `new` ended the previous diff file (ETH, 2025-12-12 22:00 UTC).
-        if let Some(r) = t.entry.get(&s.oid) {
+        if let Some(r) = t.ix.entry(s.oid) {
             if Some(r.ts) == first_ts {
                 report.seeds_opened_in_first_block += 1;
             } else {
@@ -395,7 +364,7 @@ pub fn replay_oxford(
     check_takers(joined, statuses, &t, &seen.added, &mut report)?;
     check_ended_orders(joined, statuses, &t, &seen.added)?;
     if let Some(last_ts) = group_ts {
-        check_no_stale_orders(&book, &joined.seeds, &joined.events, &t.terminal, last_ts)?;
+        check_no_stale_orders(&book, &joined.seeds, &joined.events, &t.ix, last_ts)?;
     }
     report.events = joined.events.len();
     report.resting_at_end = book.len();
@@ -495,7 +464,7 @@ fn cross_check(
             // The join found no trade for this size cut. Only a reduce-only
             // order shrinks without trading (clipped to the position).
             report.resizes += 1;
-            match t.any.get(&e.oid) {
+            match t.ix.first(e.oid) {
                 Some(r) if r.reduce_only => {}
                 Some(_) => {
                     return Err(fail(
@@ -541,7 +510,8 @@ fn check_fill_time(
         return Ok(());
     }
     let taker = trade.taker_oid;
-    match t.entry.get(&taker).or_else(|| t.any.get(&taker)) {
+    let v = t.ix.get(taker);
+    match v.entry.or(v.first) {
         Some(r) if r.ts == e.ts_ns => {
             report.fills_time_confirmed += 1;
             Ok(())
@@ -569,10 +539,9 @@ fn check_add(
     report: &mut Report,
 ) -> Result<(), Failed> {
     const STATUS: &str = "add matches status";
-    let r = t
-        .entry
-        .get(&e.oid)
-        .ok_or((STATUS, "no open or triggered status".to_owned()))?;
+    let r =
+        t.ix.entry(e.oid)
+            .ok_or((STATUS, "no open or triggered status".to_owned()))?;
     // Order ids are handed out in sequence, and an order joins its queue
     // when it is placed. A trigger order joins when it activates.
     if !r.is_trigger {
@@ -648,7 +617,7 @@ fn triggered_at(t: &Tables, r: &StatusRecord, side: Side, at: Px) -> Result<bool
             .oxford_px(raw)
             .map_err(|err| (STATUS, err.to_string()))
     };
-    if let Some(a) = t.after_trigger.get(&r.oid) {
+    if let Some(a) = t.ix.get(r.oid).after_trigger {
         return Ok(px(a.limit_px)? == at);
     }
     if !matches!(
@@ -699,7 +668,7 @@ fn check_remove(
         }
         RemoveReason::Cancel | RemoveReason::SystemCancel(_) => {
             report.removes.1 += 1;
-            let (Some(left), Some(r)) = (left, t.terminal.get(&e.oid)) else {
+            let (Some(left), Some(r)) = (left, t.ix.terminal(e.oid)) else {
                 return Ok(());
             };
             let status_sz = t
@@ -722,7 +691,7 @@ fn check_remove(
 /// A fill takes the first live order of the best level. Nothing rests at a
 /// better price, and nothing is ahead of the filled order in its queue,
 /// except orders the matching engine skips and cancels in the same block.
-fn check_priority(book: &Book, e: &Event, skipped: &HashMap<u64, u64>) -> Result<(), Violation> {
+fn check_priority(book: &Book, e: &Event, skipped: &FxHashMap<u64, u64>) -> Result<(), Violation> {
     if !matches!(e.kind, EventKind::Fill { .. }) {
         return Ok(());
     }
@@ -826,7 +795,7 @@ fn check_coverage(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &HashSet<u64>,
+    added: &FxHashSet<u64>,
     report: &mut Report,
 ) -> Result<(), Violation> {
     let adds = joined
@@ -857,7 +826,7 @@ fn check_coverage(
             tif_id::ALO => return Err(fail(format!("ALO open at ts {} has no new diff", r.ts))),
             tif_id::GTC => {
                 let taken = t.taken.get(&r.oid).copied().unwrap_or(0);
-                let ended_on_arrival = t.terminal.get(&r.oid).is_some_and(|x| x.ts == r.ts);
+                let ended_on_arrival = t.ix.terminal(r.oid).is_some_and(|x| x.ts == r.ts);
                 if taken == 0 && !ended_on_arrival {
                     return Err(fail(format!(
                         "GTC open at ts {} took nothing and has no new diff",
@@ -880,7 +849,7 @@ fn check_takers(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &HashSet<u64>,
+    added: &FxHashSet<u64>,
     report: &mut Report,
 ) -> Result<(), Violation> {
     const CHECK: &str = "a taker's trades add up to the size its statuses report";
@@ -892,7 +861,7 @@ fn check_takers(
         context: String::new(),
     };
     // Whether each taker's size is pinned by its statuses.
-    let mut pinned: HashMap<u64, bool> = HashMap::new();
+    let mut pinned: FxHashMap<u64, bool> = FxHashMap::default();
     for trade in &joined.trades {
         let oid = trade.taker_oid;
         if let Some(&exact) = pinned.get(&oid) {
@@ -902,7 +871,8 @@ fn check_takers(
         let fail = |detail| fail(oid, detail);
         let sz = |x: u32| t.scale.oxford_sz(x).map(|s| s.0);
         let taken = t.taken.get(&oid).copied().unwrap_or(0);
-        let entry = t.entry.get(&oid);
+        let statuses = t.ix.get(oid);
+        let entry = statuses.entry;
         let exact = if trade.taker_twap {
             // A TWAP slice has no status.
             false
@@ -913,7 +883,7 @@ fn check_takers(
         } else {
             // The order never rests: it took what it arrived with, less
             // what its last status says was left.
-            let Some(last) = t.last.get(&oid) else {
+            let Some(last) = statuses.last else {
                 return Err(fail("the order has no status".to_owned()));
             };
             let arrived = entry.map_or(last.orig_sz, |r| r.sz);
@@ -944,7 +914,7 @@ fn check_takers(
     }
     // A `filled` status belongs to a resting order or to an order that took
     // a trade. An order that never rested and has no trade lost its trades.
-    let seeded: HashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
+    let seeded: FxHashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
     for r in statuses {
         if r.status_id == status_id::FILLED
             && !t.taken.contains_key(&r.oid)
@@ -971,14 +941,14 @@ fn check_ended_orders(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &HashSet<u64>,
+    added: &FxHashSet<u64>,
 ) -> Result<(), Violation> {
-    let seeded: HashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
+    let seeded: FxHashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
     for r in statuses {
         let rests = matches!(r.tif_id, tif_id::ALO | tif_id::GTC) && !r.is_trigger;
         if !rests
             || !r.is_terminal()
-            || t.entry.contains_key(&r.oid)
+            || t.ix.entry(r.oid).is_some()
             || seeded.contains(&r.oid)
             || added.contains(&r.oid)
         {
@@ -1002,7 +972,7 @@ fn check_no_stale_orders(
     book: &Book,
     seeds: &[crate::oxford::join::SeedOrder],
     events: &[Event],
-    terminal: &HashMap<u64, &StatusRecord>,
+    statuses: &StatusIndex,
     last_ts: u64,
 ) -> Result<(), Violation> {
     let oids = seeds
@@ -1011,7 +981,7 @@ fn check_no_stale_orders(
         .chain(events.iter().map(|e| e.oid));
     for oid in oids {
         if book.contains(oid) {
-            if let Some(t) = terminal.get(&oid).map(|r| r.ts) {
+            if let Some(t) = statuses.terminal(oid).map(|r| r.ts) {
                 if t <= last_ts {
                     return Err(Violation {
                         check: "no order outlives its terminal status",

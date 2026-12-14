@@ -1,6 +1,7 @@
 //! Oxford L4 dataset ingest (doi:10.5281/zenodo.18184441), DESIGN.md section 2.
 
 pub mod diff;
+pub(crate) mod index;
 pub mod join;
 pub mod status;
 #[cfg(test)]
