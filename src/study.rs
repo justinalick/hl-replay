@@ -79,6 +79,20 @@ impl Markout {
     pub fn bps(&self) -> Option<f64> {
         (self.notional > 0.0).then(|| self.pnl / self.notional * 1e4)
     }
+
+    /// Profit after a maker fee `maker_rate` (a fraction of notional,
+    /// negative for a rebate, as in [`Fees`](crate::strategy::Fees)). Every
+    /// markout fill is a maker fill, so the fee is the rate times the
+    /// notional.
+    pub fn net_pnl(&self, maker_rate: f64) -> f64 {
+        self.pnl - self.notional * maker_rate
+    }
+
+    /// [`Self::net_pnl`] in basis points of notional; `None` as for
+    /// [`Self::bps`].
+    pub fn net_bps(&self, maker_rate: f64) -> Option<f64> {
+        (self.notional > 0.0).then(|| self.net_pnl(maker_rate) / self.notional * 1e4)
+    }
 }
 
 /// Fills of one arm.
@@ -1138,6 +1152,10 @@ mod tests {
         assert!(close(m(200_000.0, 30.0).bps().unwrap(), 1.5));
         assert!(close(m(50_000.0, -10.0).bps().unwrap(), -2.0));
         assert_eq!(Markout::default().bps(), None, "no fills, no average");
+        // A 1.5 bp maker fee takes 1.5 bp off; a 0.3 bp rebate adds 0.3.
+        assert!(close(m(200_000.0, 30.0).net_bps(0.000_15).unwrap(), 0.0));
+        assert!(close(m(200_000.0, 30.0).net_pnl(-0.000_03), 36.0));
+        assert_eq!(Markout::default().net_bps(0.000_15), None);
     }
 
     #[test]
