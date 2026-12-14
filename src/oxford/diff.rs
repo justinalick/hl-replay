@@ -48,12 +48,34 @@ struct Line<'a> {
     raw_book_diff: Body<'a>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum Body<'a> {
     Word(&'a str),
-    #[serde(borrow)]
     Obj(Obj<'a>),
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Body<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<'a>(std::marker::PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for V<'a> {
+            type Value = Body<'a>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("diff body")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                Ok(Body::Word(v))
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                m: M,
+            ) -> Result<Self::Value, M::Error> {
+                Obj::deserialize(serde::de::value::MapAccessDeserializer::new(m)).map(Body::Obj)
+            }
+        }
+        d.deserialize_any(V(std::marker::PhantomData))
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,7 +105,10 @@ pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>
             continue;
         }
         let err = |msg: String| IngestError::Record { index, msg };
-        let l: Line = serde_json::from_slice(line).map_err(|e| err(e.to_string()))?;
+        let l = match fast_line(line) {
+            Some(l) => l,
+            None => serde_json::from_slice(line).map_err(|e| err(e.to_string()))?,
+        };
         if l.coin != coin {
             continue;
         }
@@ -114,9 +139,153 @@ pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>
     Ok(out)
 }
 
+/// Read a line in the exact layout Oxford writes, keys in its order and no
+/// whitespace, much faster than serde. Returns `None` on anything else,
+/// including any string with an escape or a byte outside printable ASCII,
+/// and the caller then parses the line with serde: what a line means never
+/// depends on which of the two read it.
+fn fast_line(line: &[u8]) -> Option<Line<'_>> {
+    let mut r = Cursor { b: line, at: 0 };
+    r.tag(b"{\"oid\":")?;
+    let oid = r.uint()?;
+    r.tag(b",\"coin\":\"")?;
+    let coin = r.str()?;
+    r.tag(b",\"side\":\"")?;
+    let side = r.str()?;
+    r.tag(b",\"px\":\"")?;
+    let px = r.str()?;
+    r.tag(b",\"raw_book_diff\":")?;
+    let raw_book_diff = if r.tag(b"\"remove\"").is_some() {
+        Body::Word("remove")
+    } else if r.tag(b"{\"new\":{\"sz\":\"").is_some() {
+        let sz = r.str()?;
+        r.tag(b"}}")?;
+        Body::Obj(Obj::New { sz })
+    } else {
+        r.tag(b"{\"update\":{\"origSz\":\"")?;
+        let orig_sz = r.str()?;
+        r.tag(b",\"newSz\":\"")?;
+        let new_sz = r.str()?;
+        r.tag(b"}}")?;
+        Body::Obj(Obj::Update { orig_sz, new_sz })
+    };
+    r.tag(b"}")?;
+    (r.at == line.len()).then_some(Line {
+        oid,
+        coin,
+        side,
+        px,
+        raw_book_diff,
+    })
+}
+
+struct Cursor<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    /// Step over `t` if the input continues with it.
+    fn tag(&mut self, t: &[u8]) -> Option<()> {
+        self.b[self.at..].starts_with(t).then(|| self.at += t.len())
+    }
+
+    /// A JSON unsigned integer that fits a `u64`, with no leading zero.
+    fn uint(&mut self) -> Option<u64> {
+        let digits = self.b[self.at..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let d = &self.b[self.at..self.at + digits];
+        if d.is_empty() || (d.len() > 1 && d[0] == b'0') {
+            return None;
+        }
+        let mut v: u64 = 0;
+        for &c in d {
+            v = v.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+        }
+        self.at += digits;
+        Some(v)
+    }
+
+    /// The rest of a string whose opening quote is already read, and its
+    /// closing quote. Only printable ASCII other than a backslash.
+    fn str(&mut self) -> Option<&'a str> {
+        let rest = &self.b[self.at..];
+        let len = rest.iter().position(|&c| c == b'"')?;
+        let s = &rest[..len];
+        if !s.iter().all(|&c| (0x20..0x7f).contains(&c) && c != b'\\') {
+            return None;
+        }
+        self.at += len + 1;
+        std::str::from_utf8(s).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What serde reads from `line`, in the fast path's terms.
+    fn by_serde(line: &[u8]) -> Option<(u64, String, String, String, String)> {
+        serde_json::from_slice::<Line>(line).ok().map(|l| key(&l))
+    }
+
+    fn key(l: &Line) -> (u64, String, String, String, String) {
+        let body = match &l.raw_book_diff {
+            Body::Word(w) => format!("word {w}"),
+            Body::Obj(Obj::New { sz }) => format!("new {sz}"),
+            Body::Obj(Obj::Update { orig_sz, new_sz }) => format!("update {orig_sz} {new_sz}"),
+        };
+        (l.oid, l.coin.into(), l.side.into(), l.px.into(), body)
+    }
+
+    #[test]
+    fn fast_path_reads_what_serde_reads_or_declines() {
+        let lines: [&[u8]; 14] = [
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"90270.0","raw_book_diff":{"new":{"sz":"0.00031"}}}"#,
+            br#"{"oid":2,"coin":"ETH","side":"A","px":"2964.0","raw_book_diff":"remove"}"#,
+            br#"{"oid":18446744073709551615,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"update":{"origSz":"0.00031","newSz":"0.0001"}}}"#,
+            // Declined, and serde decides.
+            br#"{"oid":18446744073709551616,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}"#,
+            br#"{"oid":01,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}"#,
+            br#"{"oid":1, "coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}"#,
+            br#"{"coin":"BTC","oid":1,"side":"B","px":"1","raw_book_diff":"remove"}"#,
+            br#"{"oid":1,"coin":"B\u0054C","side":"B","px":"1","raw_book_diff":"remove"}"#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":"gone"}"#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"} "#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}}"#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1","x":1}}}"#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1"}}"#,
+            br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1"}},"x":2}"#,
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            let fast = fast_line(line).map(|l| key(&l));
+            assert_eq!(fast.is_some(), i < 3, "line {i}");
+            if let Some(f) = fast {
+                assert_eq!(Some(f), by_serde(line), "line {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_path_takes_every_fixture_line_and_agrees_with_serde() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz"
+        );
+        let Ok(text) = super::super::read_gz(std::path::Path::new(path)) else {
+            // The fixture is not in the published crate.
+            return;
+        };
+        let mut n = 0;
+        for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let fast = fast_line(line).expect("canonical layout");
+            assert_eq!(Some(key(&fast)), by_serde(line));
+            n += 1;
+        }
+        assert!(n > 100_000, "{n} lines");
+    }
 
     #[test]
     fn parses_all_three_kinds_and_filters_coin() {
