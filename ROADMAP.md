@@ -166,6 +166,85 @@ Rules 1 to 4 and 6 above apply unchanged; rule 7 replaces rule 5 for v0.2. In ad
 | B14 | Depends on B5; far outside the simulation-layer focus |
 | B15 | The strongest candidate left out: an executable spec would show rigor, but it costs two weekends. First candidate for v0.3 |
 
+## Milestones (v0.3)
+
+Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-14. Under rule 3, each milestone that comes from the backlog still needs the maintainer's approval in its own issue before work starts.
+
+**Goal.** Turn the verified replay into answers a market maker asks: what a queue place is worth, what a block of latency costs, what each in-block priority rule is worth, and which flow is toxic. Every study runs on the Oxford data alone (BTC, ETH and SOL, December 2025) and follows M9's rules: plan committed first, hour as the unit, days as clusters, intervals checked for coverage, Holm across tests, and every counterfactual called a bound.
+
+**Order.** Hygiene first, then the simulator API every study needs, then the spec that checks it, then the studies, then the riskiest work last, so the kill rule cuts from the end.
+
+**Budget.** 13 weekends: M11 0.5, M12 2, M13 1, M14 1, M15 1.5, M16 2.5, M17 1, M18 2, M19 1, M20 0.5.
+
+### M11. Hygiene
+
+- [ ] gitleaks runs as a pre-commit hook (config committed, setup in CONTRIBUTING or README) and in CI on every push and pull request
+- [ ] Issue 12 rows fixed or closed with a written reason: release tag guard, wheels installed and tested before upload, license files in wheels, crate size and license expression, fixture user ids, MSRV job, stale comments
+- [ ] Windows either in CI or its wheel dropped
+
+### M12. Simulator API: strategy runner, fees, modify (B23, B24, B25)
+
+- [ ] `Strategy` trait in Rust and a Python equivalent: called once per block with the book, the strategy's orders and fills; returns submits, cancels and modifies, which take effect at block t + k
+- [ ] Fee model: maker and taker rates as parameters (negative maker rate allowed); every PnL is reported gross and net
+- [ ] Modify for hypothetical orders, following the queue rule DESIGN.md section 7 applies to observed modifies, with a test that a modify and a cancel plus a new order end at the same queue place
+- [ ] A runner with a strategy that does nothing reproduces the golden digest; one that submits a single order reproduces the existing single-order fills byte for byte
+- [ ] Hot path stays allocation-free with a no-op strategy (dhat test); benchmark table rerun
+
+### M13. Light executable spec (B20)
+
+- [ ] A plain reference matcher (no performance work, readable in one sitting) in `tests/` or its own module, written from DESIGN.md section 7, not from the engine
+- [ ] Proptest over random block sequences (post-only, cancels, modifies, GTC and IOC, hypothetical orders): engine and reference agree on book, fills and queue positions after every block
+- [ ] Mutation check: at least three seeded engine bugs in priority or queue handling fail the proptest
+
+### M14. Queue-position value (B18)
+
+- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), queue position measure, horizons 1 s, 10 s, 60 s, how early cancels are handled (selection bias), what counts as a null
+- [ ] Fill probability and side-balanced markout by queue position at entry, per coin, with intervals
+- [ ] Report in `docs/queue-value.md`, citing Moallemi and Yuan (2016) for the theory; no novelty claim without a source
+
+### M15. Latency in blocks, measured then priced (B19, folds in B7)
+
+- [ ] Measured: distribution of blocks from a sweep to the next cancel or requote at the swept levels, per coin
+- [ ] Priced: one fixed quoter (inventory-skewed, parameters committed in the plan before any run) through the M12 runner at k = 0 to 5; fills, gross and net PnL and markout per extra block, with intervals
+- [ ] Reported as a bound (no market impact); `docs/latency.md`
+
+### M16. Priority-rule counterfactuals (B26, B27)
+
+- [ ] Post-only-first arm: "takers before post-only placements", on the M9 sample with M9's inference
+- [ ] Block-length arm: every n consecutive blocks merged (n = 2, 4, 8), cancel-first and post-only-first rerun; cites Budish, Cramton and Shim (QJE 2015); called a sensitivity, not a forecast
+- [ ] `docs/cancel-first.md` gains both arms or a sibling report links them
+
+### M17. Maker fill toxicity by taker type (B28)
+
+- [ ] Maker fill markout split by TWAP slice or not (`twap_id`), taker size bucket and levels crossed, per coin, with intervals and Holm across splits
+- [ ] No wallet-level labels; only fields the parser already reads
+
+### M18. Market-impact mode (B22)
+
+- [ ] Opt-in mode: hypothetical takers deplete the book for later events in the block and after; hypothetical resting orders take fills ahead of historical orders behind them
+- [ ] Default mode unchanged and still matches the golden digest
+- [ ] Docs state the limit: first-order effect only; no reaction by other traders is modeled
+
+### M19. In-block residual from node actions (B21)
+
+- [ ] Data source checked in primary docs before any pull; each pull from the requester-pays bucket needs the maintainer's typed OK, with the cost stated first
+- [ ] For the 0.1.2 study hours, every block with more than one sorted run is explained by the ordered actions, or listed as unexplained in DESIGN.md D3
+- [ ] Raw node files never committed
+
+### M20. Ship v0.3
+
+- [ ] README within the five-minute budget: the strategy runner in one example, the headline of each finished study with its interval
+- [ ] `CHANGELOG.md` entry; tag v0.3.0; crates.io and PyPI
+- [ ] Writeup addendum on justinalick.com
+
+### Rules for v0.3
+
+Rules 1 to 4, 6, 8 and 9 apply. In addition:
+
+10. **Kill rule.** Cut from the end: M19 first, then M18, then the block-length arm of M16, then M17. Never add scope to recover time. If M12 runs past three weekends, stop and ship what passes.
+11. **Studies follow M9.** No study number is published without a committed plan, a reconciled replay of every hour it uses, and intervals.
+12. **Data.** Oxford data only for studies; no vendor data. Work on markets after December 2025 or on HIP-3 is out of scope.
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.
