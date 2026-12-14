@@ -1,0 +1,84 @@
+//! M15 latency measures on the committed fixture.
+
+use std::num::NonZeroU64;
+
+use hl_replay::latency::{self, MAX_DELAY, Quoter};
+use hl_replay::replay::{Replay, ReplayConfig};
+use hl_replay::sim::{SimConfig, Simulator, Status};
+use hl_replay::strategy::{Fees, Runner};
+use hl_replay::{Scale, Side};
+
+#[allow(missing_docs, dead_code)]
+mod common;
+
+#[test]
+fn every_sweep_and_placebo_is_counted_once() {
+    let j = common::load().reconciled();
+    let d = latency::reaction_delays(j.seeded_book().unwrap(), &j.events).unwrap();
+    let sweeps: u64 = d.sweeps.iter().flatten().sum();
+    let placebo: u64 = d.placebo.iter().flatten().sum();
+    let ms: u64 = d.sweep_ms.iter().flatten().sum();
+    let reacted: u64 = d.sweeps.iter().map(|h| h[1..].iter().sum::<u64>()).sum();
+    println!("sweeps {sweeps}, reacted {reacted}, placebo {placebo}");
+    println!("sweep delays bid {:?}", &d.sweeps[0][..8]);
+    println!("placebo delays bid {:?}", &d.placebo[0][..8]);
+    assert!(sweeps > 50, "{sweeps}");
+    assert_eq!(ms, reacted, "every reaction has a time");
+    // Each block adds one wait per side: a sweep, a placebo, or neither
+    // (a fill that cleared no level).
+    assert!(sweeps + placebo <= 2 * 1776);
+    assert!(
+        d.sweeps
+            .iter()
+            .all(|h| h.len() == usize::try_from(MAX_DELAY).unwrap() + 1)
+    );
+}
+
+#[allow(clippy::many_single_char_names)]
+fn quoter_run(k: u64) -> (u64, f64, u64) {
+    let j = common::load().reconciled();
+    let scale = Scale::for_coin("BTC").unwrap();
+    let replay = Replay::new(j.seeded_book().unwrap(), &j.events, ReplayConfig::default());
+    let cfg = SimConfig {
+        latency: NonZeroU64::new(1 + k).unwrap(),
+        ..SimConfig::default()
+    };
+    let mut r = Runner::new(Simulator::new(replay, cfg), Quoter::new(scale));
+    r.run().unwrap();
+    let pnl = r.pnl(Fees::ZERO, scale).unwrap();
+    let sim = r.sim();
+    let q = r.strategy().size();
+    // Never more than one live order per side.
+    for side in [Side::Bid, Side::Ask] {
+        let live = sim
+            .orders()
+            .iter()
+            .filter(|o| o.side == side && o.status == Status::Resting)
+            .count();
+        assert!(live <= 1, "{live} resting on {side:?}");
+    }
+    assert_eq!(sim.anomalies(), 0);
+    let m = latency::markout_sums(
+        sim.fills(),
+        |id| sim.order(id).side,
+        &r.strategy().mids,
+        1_000_000_000,
+    );
+    println!(
+        "k {k}: q {q} lots, {} fills, gross {:.2}, markout sums {m:?}",
+        pnl.fills,
+        pnl.gross()
+    );
+    (pnl.fills, pnl.gross(), q)
+}
+
+#[test]
+fn the_quoter_trades_at_every_latency() {
+    let (f0, _, q) = quoter_run(0);
+    assert_eq!(q, 1107, "the lot count nearest to $1,000 at the first mid");
+    assert!(f0 > 0);
+    for k in 1..=5 {
+        let (f, _, _) = quoter_run(k);
+        assert!(f > 0, "k {k}");
+    }
+}

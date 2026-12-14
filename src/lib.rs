@@ -17,7 +17,8 @@
 //!    blocks, validated against every historical trade.
 //! 5. [`study`] and [`hftbacktest`]: the cancels-before-takers study, and
 //!    export to hftbacktest's L3 feed format. [`queue_value`]: what a place
-//!    in the queue is worth.
+//!    in the queue is worth. [`latency`]: how fast makers react, and what
+//!    each extra block of latency costs a fixed quoter.
 //!
 //! ```
 //! use std::num::NonZeroU64;
@@ -70,6 +71,7 @@ pub mod book;
 pub mod clip;
 pub mod event;
 pub mod hftbacktest;
+pub mod latency;
 pub mod levels;
 pub mod num;
 pub mod oxford;
