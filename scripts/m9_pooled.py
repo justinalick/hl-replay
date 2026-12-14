@@ -70,7 +70,17 @@ def gap(arm, h):
     return lambda t: sb(t, arm, h) - sb(t, "baseline", h)
 
 
-def share(arm):
+def notional(t, arm):
+    """Dollar notional of an arm's fills (both sides, at the block end)."""
+    return t[..., idx(arm, 0, 0, "notional")] + t[..., idx(arm, 1, 0, "notional")]
+
+
+def share(arm, pooled=False):
+    """Size the arm adds over the fills that happened. Across coins sizes
+    are in different units, so the pooled share weighs fills by notional
+    (plan, section 4)."""
+    if pooled:
+        return lambda t: notional(t, arm) / notional(t, "baseline")
     return lambda t: t[..., idx(arm)] / t[..., idx("baseline")]
 
 
@@ -158,10 +168,11 @@ def main():
     groups["pooled"] = COINS
     for g, coins in groups.items():
         dm = day_matrix(coins)
+        pooled = g == "pooled"
         r = {
-            "share_ioc": wild_t(dm, share("joint_ioc"), rng, a.boot),
-            "share_joint": wild_t(dm, share("joint"), rng, a.boot),
-            "size": {arm: float(dm[:, idx(arm)].sum()) for arm in ARMS},
+            "share_ioc": wild_t(dm, share("joint_ioc", pooled), rng, a.boot),
+            "share_joint": wild_t(dm, share("joint", pooled), rng, a.boot),
+            "notional_usd": {arm: float(notional(dm, arm).sum()) for arm in ARMS},
             "gap_ioc": {HORIZONS[h]: wild_t(dm, gap("joint_ioc", h), rng, a.boot) for h in range(NH)},
             "gap_joint": {HORIZONS[h]: wild_t(dm, gap("joint", h), rng, a.boot) for h in range(NH)},
             "bps": {arm: {HORIZONS[h]: float(sb(dm.sum(0), arm, h)) for h in range(NH)} for arm in ARMS},
@@ -192,7 +203,9 @@ def main():
                         shares.append(float(p[np.argmax(np.abs(p))] / p.sum()))
         r["top_minute_share"] = {"median": float(np.median(shares)), "p90": float(np.quantile(shares, 0.9)),
                                  "max": float(np.max(shares)), "hours": len(shares)}
-        r["per_day"] = {day: {"share_ioc": float(share("joint_ioc")(dm[i])),
+        if not pooled:
+            r["size"] = {arm: float(dm[:, idx(arm)].sum()) for arm in ARMS}
+        r["per_day"] = {day: {"share_ioc": float(share("joint_ioc", pooled)(dm[i])),
                               "gap_ioc_1s": float(gap("joint_ioc", 1)(dm[i]))} for i, day in enumerate(days)}
         (out["pooled"] if g == "pooled" else out["coins"].setdefault(g, {})).update(r)
 
