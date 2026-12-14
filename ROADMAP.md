@@ -227,9 +227,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M19. In-block residual from node actions (B21)
 
-- [ ] Data source checked in primary docs before any pull; each pull from the requester-pays bucket needs the maintainer's typed OK, with the cost stated first
-- [ ] For the 0.1.2 study hours, every block with more than one sorted run is explained by the ordered actions, or listed as unexplained in DESIGN.md D3
-- [ ] Raw node files never committed
+- [x] Data source checked in primary docs before any pull; each pull from the requester-pays bucket needs the maintainer's typed OK, with the cost stated first
+- [x] For the 0.1.2 study hours, every block with more than one sorted run is explained by the ordered actions, or listed as unexplained in DESIGN.md D3
+- [x] Raw node files never committed
 
 ### M20. Ship v0.3
 
@@ -279,6 +279,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B26 | Post-only-first counterfactual: "takers before post-only placements", the other half of the in-block sort, run on the M9 sample with M9's plan, inference and wording rules | The cancel-first study priced one priority rule; this prices the second with the same machinery, and reports it as a bound | M9 | 1 |
 | B27 | Block-length counterfactual: merge every n consecutive blocks (n = 2, 4, 8) and rerun the cancel-first and B26 arms, as a frequent-batch-auction sensitivity (Budish, Cramton and Shim, "The High-Frequency Trading Arms Race", QJE 2015) | Asks how maker outcomes change with batch length, a market-design question the engine can answer mechanically. Traders would behave differently under longer batches, so it is a sensitivity, not a forecast | M9, B26 | 1.5 |
 | B28 | Maker fill toxicity by taker type: markout of maker fills split by TWAP slice (`twap_id` in the trades), taker size bucket and sweep depth (levels crossed) | Shows which flow makers should fear, with no wallet labels; uses fields the parser already reads | M9 | 1 |
+| B29 | Label each event of a block by the node action behind it (the cancel half of a modify with the modify, post-only orders inside a GTC or IOC action with the takers) and measure how much the cancel-first and post-only numbers move | M19 found these labels behind 592 of 599 split blocks (DESIGN.md S9); the replay still cuts a batch there. Needs `replica_cmds` for every study hour, a requester-pays pull per batch of hours | M19 | 1.5 |
 
 Data limit for B18 to B28: Oxford's order statuses and diffs cover BTC, ETH and SOL in December 2025 only, before priority fees and ALO priority. Work on later markets or HIP-3 needs node or vendor data and is out of scope.
 
