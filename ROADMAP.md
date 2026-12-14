@@ -198,9 +198,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M14. Queue-position value (B18)
 
-- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), queue position measure, horizons 1 s, 10 s, 60 s, how early cancels are handled (selection bias), what counts as a null
-- [ ] Fill probability and side-balanced markout by queue position at entry, per coin, with intervals
-- [ ] Report in `docs/queue-value.md`, citing Moallemi and Yuan (2016) for the theory; no novelty claim without a source
+- [x] Analysis plan committed before any run (as M9): sample (the M9 hours), queue position measure, horizons 1 s, 10 s, 60 s, how early cancels are handled (selection bias), what counts as a null
+- [x] Fill probability and side-balanced markout by queue position at entry, per coin, with intervals
+- [x] Report in `docs/queue-value.md`, citing Moallemi and Yuan (2016) for the theory; no novelty claim without a source
 
 ### M15. Latency in blocks, measured then priced (B19, folds in B7)
 
