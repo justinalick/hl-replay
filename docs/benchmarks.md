@@ -44,6 +44,18 @@ Each pass replays the same events, so they come from memory the processor has al
 
 The fixture column is the median of three runs of the bench. They differ by as much as the machine does: the replay stage took 6.96, 8.48 and 9.03 ms. The hour column is one run, which takes 12 minutes.
 
+### Under the strategy runner (M12)
+
+`cargo bench --bench replay -- "replay_apply|runner"`, fixture only, median of three runs taken back to back on 2026-12-14 on a shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz, not the machine of the tables above), rustc 1.97.0. The three stages ran in the same session, so compare them with each other, not with the tables above.
+
+| Stage | Median [three runs] | Updates/s |
+|---|---:|---:|
+| Replay, block driver (as above) | 8.74 ms [7.77, 9.07] | 19.8 M |
+| Strategy runner, strategy that never acts | 8.94 ms [8.81, 9.51] | 19.4 M |
+| Strategy runner, quoting both sides at the touch every 50 blocks | 9.93 ms [9.38, 10.03] | 17.5 M |
+
+The runner with a strategy that never acts is within the machine's noise of the bare replay, and it allocates nothing (`tests/alloc.rs`). The hour column was not rerun.
+
 The latency bench times the same replay as whole passes and keeps the best pass of each run. The median over its runs is 25.3 M updates/s on the fixture [16.0, 26.8] and 18.7 M on the hour [13.0, 19.1].
 
 ## From compressed files to a verified replay

@@ -11,6 +11,9 @@ use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_mai
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile;
 use hl_replay::replay::{Replay, ReplayConfig};
+use hl_replay::sim::{OrderId, SimConfig, Simulator, Tif};
+use hl_replay::strategy::{Ctx, NoOp, Runner, Strategy};
+use hl_replay::{Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -72,7 +75,57 @@ fn benches(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+
+    // The same replay under the strategy runner (ROADMAP.md M12): with a
+    // strategy that never acts, and with one that quotes both sides at the
+    // touch every 50 blocks and pulls each quote 20 blocks later.
+    g.bench_function("runner_noop", |b| {
+        b.iter_batched(
+            || seeded.clone(),
+            |book| {
+                let r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
+                Runner::new(Simulator::new(r, SimConfig::default()), NoOp)
+                    .run()
+                    .unwrap()
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    g.bench_function("runner_quoter", |b| {
+        b.iter_batched(
+            || seeded.clone(),
+            |book| {
+                let r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
+                let sim = Simulator::new(r, SimConfig::default());
+                Runner::new(sim, Quoter::default()).run().unwrap()
+            },
+            BatchSize::LargeInput,
+        );
+    });
     g.finish();
+}
+
+#[derive(Default)]
+struct Quoter(Vec<(u64, OrderId)>);
+
+impl Strategy for Quoter {
+    fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
+        let index = ctx.block().unwrap().index;
+        if index % 50 == 0 {
+            if let (Some(bid), Some(ask)) = (ctx.book().best_bid(), ctx.book().best_ask()) {
+                self.0
+                    .push((index, ctx.submit(Side::Bid, bid, Sz(100), Tif::Alo)));
+                self.0
+                    .push((index, ctx.submit(Side::Ask, ask, Sz(100), Tif::Alo)));
+            }
+        }
+        for &(at, id) in &self.0 {
+            if index == at + 20 {
+                ctx.cancel(id);
+            }
+        }
+        self.0.retain(|&(at, _)| index < at + 20);
+    }
 }
 
 criterion_group!(group, benches);
