@@ -56,7 +56,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4 to M9 are done; M10 ships v0.2. The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4 to M10 are done: v0.2 shipped as 0.2.0 on 2026-12-14. The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -130,7 +130,7 @@ Done: `xval/` (its own workspace), 1,776 of 1,776 fixture blocks agree, and with
 
 - [x] README updated within the five-minute budget: the D3 answer from node fills, the reconciliation levels each source passes, the study headline with its interval
 - [x] `CHANGELOG.md` entry for 0.2.0
-- [ ] Tag v0.2.0 with wheels building on Linux, macOS and Windows
+- [x] Tag v0.2.0 with wheels building on Linux, macOS and Windows (2026-12-14; on PyPI with five wheels and the sdist, and on crates.io)
 - [x] Short addendum to the writeup on justinalick.com with the multi-day result (site PR 72, 2026-12-14)
 
 ### Rules for v0.2
