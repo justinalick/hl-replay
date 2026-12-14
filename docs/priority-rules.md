@@ -62,7 +62,7 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 
 - Both arms are bounds: post-only first is an upper bound on what fresh post-only orders lose without the rule; merged blocks give lower bounds for each n.
 - Before fees, with no market impact, three coins, one month, before Hyperliquid's priority fees.
-- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). How much this moves the arms at n = 1 is being checked on those two hours.
+- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). Relabeled by node action on those two hours, the cancel-first share moves from 15.53% to 15.84% and from 14.21% to 14.22%, with the same 1 s gap (DESIGN.md D3); the post-only arm was not rerun.
 
 ## Reproduce
 
