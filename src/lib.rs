@@ -81,6 +81,7 @@ pub mod replay;
 pub mod sim;
 pub mod strategy;
 pub mod study;
+pub mod toxicity;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};
