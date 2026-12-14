@@ -56,7 +56,7 @@ This file is the plan of record. Contributors, human or agent, work from it.
 
 ## Milestones (v0.2)
 
-Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4, M5, M6, M8 and M9 are done; M7 has one open item (parser proptests). The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
+Status: approved by the maintainer on 2026-12-13 (issues 2 to 5). M4 to M9 are done; M10 ships v0.2. The maintainer judged a rented node too expensive (2026-12-13), so M7 is scoped down to public node fills and M9 runs on Oxford data only. Under rule 3, each milestone that comes from the backlog (M6 is B12, M7 is B1, M8 is B2, M9 is B16) also needs the maintainer's approval in its own issue before work starts.
 
 **Entry condition.** v0.2 starts only when M4 is closed. The publish is done; the writeup is folded into M5, because it must carry the 0.1.2 numbers. M4's writeup box is checked when M5's is.
 
@@ -98,7 +98,7 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 - [x] Data source recorded in DESIGN.md: bucket, object keys, sizes, cost and fetch date for 2025-12-01 hours 0 and 1 (the 0.1.2 study hours). Raw node files are never committed, since their redistribution terms are not stated
 - [x] `scripts/check_node_blocks.py` run on both hours, and its answer recorded in DESIGN.md S7 and D3: is `block_time` unique per `block_number`, and does every BTC, ETH and SOL Oxford trade join to exactly one node block with the same time? If an Oxford block time spans two blocks, D3 is reopened with the evidence. Answer: yes to both, 265,294 trades on 42,440 blocks, 0 exceptions (DESIGN.md S8)
 - [x] DESIGN.md says what node fills cannot settle: the ~1% of blocks with more than one sorted run need the actions in order (`replica_cmds`), which stays out of v0.2
-- [ ] Every Oxford parser has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly)
+- [x] Every Oxford parser has a stable-toolchain proptest that feeds arbitrary bytes and arbitrary valid-JSON-with-wrong-types, and gets `Err`, never a panic (replaces B3; cargo-fuzz needs nightly) (`tests/oxford_parsers_prop.rs`: diffs, trades, statuses, gzip; it catches an unchecked overflow put back into the decimal parser)
 - [x] README states how Oxford block times relate to block numbers, and so what "latency in blocks" means
 
 No node fills parser in the library: fills alone cannot rebuild a book, so it would serve no simulation feature.
