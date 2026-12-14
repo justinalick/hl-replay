@@ -204,9 +204,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M15. Latency in blocks, measured then priced (B19, folds in B7)
 
-- [ ] Measured: distribution of blocks from a sweep to the next cancel or requote at the swept levels, per coin
-- [ ] Priced: one fixed quoter (inventory-skewed, parameters committed in the plan before any run) through the M12 runner at k = 0 to 5; fills, gross and net PnL and markout per extra block, with intervals
-- [ ] Reported as a bound (no market impact); `docs/latency.md`
+- [x] Measured: distribution of blocks from a sweep to the next cancel or requote at the swept levels, per coin
+- [x] Priced: one fixed quoter (inventory-skewed, parameters committed in the plan before any run) through the M12 runner at k = 0 to 5; fills, gross and net PnL and markout per extra block, with intervals
+- [x] Reported as a bound (no market impact); `docs/latency.md`
 
 ### M16. Priority-rule counterfactuals (B26, B27)
 
