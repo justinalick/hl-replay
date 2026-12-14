@@ -1,0 +1,386 @@
+//! Latency in blocks, measured then priced (ROADMAP.md M15,
+//! `docs/latency-plan.md`).
+//!
+//! [`reaction_delays`] measures how many blocks the book's makers take to
+//! act at the prices a sweep cleared, against a placebo of blocks with no
+//! fill. [`Quoter`] is the plan's fixed quoter, run through the M12
+//! [`Runner`](crate::strategy::Runner) at several latencies to price each
+//! extra block.
+
+use rustc_hash::FxHashMap;
+
+use crate::book::Book;
+use crate::event::{Class, Event, EventKind, RemoveReason, Side};
+use crate::num::{Px, Scale, Sz};
+use crate::replay::{Block, Observer, Replay, ReplayConfig, ReplayError};
+use crate::sim::{OrderId, SimFill, Status, Tif};
+use crate::strategy::{Ctx, Strategy};
+
+/// Delays at or above this count as "no reaction".
+pub const MAX_DELAY: u64 = 50;
+const BINS: usize = 51;
+
+/// Histogram of reaction delays in blocks: index `d` for a delay of `d`
+/// (1 to 50), index 0 for no reaction within 50 blocks or before the data
+/// ends.
+pub type DelayHistogram = [u64; BINS];
+
+/// Reaction delays of one replay, per side (`[bid, ask]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delays {
+    /// After sweeps.
+    pub sweeps: [DelayHistogram; 2],
+    /// After placebo blocks (no fill on the side).
+    pub placebo: [DelayHistogram; 2],
+    /// Delays after sweeps in ms, in 10 ms bins: index `i` covers
+    /// `[10 i, 10 i + 10)` ms, the last bin everything at or above 5 s.
+    /// Sweeps with no reaction are left out.
+    pub sweep_ms: [[u64; 501]; 2],
+}
+
+impl Default for Delays {
+    fn default() -> Self {
+        Self {
+            sweeps: [[0; BINS]; 2],
+            placebo: [[0; BINS]; 2],
+            sweep_ms: [[0; 501]; 2],
+        }
+    }
+}
+
+fn si(side: Side) -> usize {
+    match side {
+        Side::Bid => 0,
+        Side::Ask => 1,
+    }
+}
+
+struct Waiting {
+    side: Side,
+    sweep: bool,
+    block: u64,
+    ts_ns: u64,
+    prices: Vec<Px>,
+}
+
+#[derive(Default)]
+struct PxSeen {
+    existed: bool,
+    filled: bool,
+    canceled: bool,
+}
+
+#[derive(Default)]
+struct ReactState {
+    out: Delays,
+    waiting: Vec<Waiting>,
+    /// Per (side, price) touched in this block.
+    seen: FxHashMap<(usize, i64), PxSeen>,
+    fill_side: [bool; 2],
+    /// Reactions found in this block: index into `waiting`.
+    hit: Vec<usize>,
+}
+
+impl ReactState {
+    fn settle(&mut self, w: &Waiting, delay: Option<(u64, u64)>) {
+        let s = si(w.side);
+        let hist = if w.sweep {
+            &mut self.out.sweeps[s]
+        } else {
+            &mut self.out.placebo[s]
+        };
+        match delay {
+            Some((d, ns)) => {
+                hist[usize::try_from(d).expect("small")] += 1;
+                if w.sweep {
+                    let bin = usize::try_from(ns / 10_000_000)
+                        .unwrap_or(usize::MAX)
+                        .min(500);
+                    self.out.sweep_ms[s][bin] += 1;
+                }
+            }
+            None => hist[0] += 1,
+        }
+    }
+}
+
+impl Observer for ReactState {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        let key = (si(e.side), e.px.0);
+        let seen = self.seen.entry(key).or_insert_with(|| PxSeen {
+            existed: book.level(e.side, e.px).is_some(),
+            ..PxSeen::default()
+        });
+        match e.kind {
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            }
+            | EventKind::Fill { .. } => {
+                seen.filled = true;
+                self.fill_side[key.0] = true;
+            }
+            EventKind::Remove {
+                reason: RemoveReason::Cancel,
+            } => seen.canceled = true,
+            _ => {}
+        }
+        // An owner action at a waiting price is a reaction.
+        let owner = matches!(
+            e.kind,
+            EventKind::Remove {
+                reason: RemoveReason::Cancel
+            }
+        ) || matches!(e.kind, EventKind::Add { .. }) && e.class == Class::Maker;
+        if owner {
+            for (i, w) in self.waiting.iter().enumerate() {
+                if w.side == e.side && w.prices.contains(&e.px) && !self.hit.contains(&i) {
+                    self.hit.push(i);
+                }
+            }
+        }
+    }
+
+    fn on_block_end(&mut self, book: &Book, block: &Block) {
+        // Settle reactions in this block, then expire old waits.
+        let mut hit = std::mem::take(&mut self.hit);
+        hit.sort_unstable();
+        for &i in hit.iter().rev() {
+            let w = self.waiting.swap_remove(i);
+            self.settle(&w, Some((block.index - w.block, block.ts_ns - w.ts_ns)));
+        }
+        let mut i = 0;
+        while i < self.waiting.len() {
+            if block.index - self.waiting[i].block >= MAX_DELAY {
+                let w = self.waiting.swap_remove(i);
+                self.settle(&w, None);
+            } else {
+                i += 1;
+            }
+        }
+        // New sweeps and placebos.
+        for side in [Side::Bid, Side::Ask] {
+            let s = si(side);
+            let best = match side {
+                Side::Bid => book.best_bid(),
+                Side::Ask => book.best_ask(),
+            };
+            let mut swept: Vec<Px> = self
+                .seen
+                .iter()
+                .filter(|&(&(ks, px), v)| {
+                    ks == s
+                        && v.existed
+                        && v.filled
+                        && !v.canceled
+                        && book.level(side, Px(px)).is_none()
+                })
+                .map(|(&(_, px), _)| Px(px))
+                .collect();
+            let sweep = !swept.is_empty();
+            if !sweep && self.fill_side[s] {
+                continue;
+            }
+            swept.extend(best);
+            swept.sort_unstable();
+            swept.dedup();
+            self.waiting.push(Waiting {
+                side,
+                sweep,
+                block: block.index,
+                ts_ns: block.ts_ns,
+                prices: swept,
+            });
+        }
+        self.seen.clear();
+        self.fill_side = [false; 2];
+        self.hit = hit;
+        self.hit.clear();
+    }
+}
+
+/// Reaction delays after every sweep, and after every placebo block, of a
+/// replay of `events` from `book` (`docs/latency-plan.md`, part 1).
+///
+/// # Errors
+///
+/// Returns the replay's first error; reconcile the data first.
+pub fn reaction_delays(book: Book, events: &[Event]) -> Result<Delays, ReplayError> {
+    let mut replay = Replay::new(book, events, ReplayConfig::default());
+    let mut st = ReactState::default();
+    while let Some(b) = replay.step_observed(&mut st) {
+        b?;
+    }
+    for w in std::mem::take(&mut st.waiting) {
+        st.settle(&w, None);
+    }
+    Ok(st.out)
+}
+
+/// The plan's fixed quoter (`docs/latency-plan.md`, part 2): one post-only
+/// order of `q` lots per side, at the best price, backed off one level when
+/// long (bid) or short (ask) by at least `q`, and pulled at `3 q`.
+#[derive(Clone, Debug)]
+pub struct Quoter {
+    scale: Scale,
+    q: u64,
+    position: i64,
+    orders: [Option<OrderId>; 2],
+    canceling: [bool; 2],
+    /// Mid after every block: `(block time, mid in price units)`.
+    pub mids: Vec<(u64, Option<f64>)>,
+}
+
+impl Quoter {
+    /// Notional per side, in quote currency.
+    pub const NOTIONAL: f64 = 1_000.0;
+    /// Inventory, in units of the quote size, at which a side is pulled.
+    pub const LIMIT: i64 = 3;
+
+    /// A quoter for a coin with `scale`; the size is set on the first book.
+    pub fn new(scale: Scale) -> Self {
+        Self {
+            scale,
+            q: 0,
+            position: 0,
+            orders: [None; 2],
+            canceling: [false; 2],
+            mids: Vec::new(),
+        }
+    }
+
+    /// Quote size in lots (zero before the first book with a mid).
+    pub fn size(&self) -> u64 {
+        self.q
+    }
+
+    fn target(&self, book: &Book, side: Side) -> Option<Px> {
+        let q = i64::try_from(self.q).expect("small");
+        let inv = self.position / q; // toward zero
+        let inv = match side {
+            Side::Bid => inv,
+            Side::Ask => -inv,
+        };
+        if inv >= Self::LIMIT {
+            return None;
+        }
+        let mut levels = book.levels_best_first(side).filter(|(_, l)| l.total > 0);
+        let best = levels.next()?.0;
+        if inv >= 1 {
+            return Some(levels.next().map_or(best, |l| l.0));
+        }
+        Some(best)
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn set_size(&mut self, book: &Book) {
+        if self.q > 0 {
+            return;
+        }
+        let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) else {
+            return;
+        };
+        let mid = f64::midpoint(b.0 as f64, a.0 as f64)
+            / 10f64.powi(i32::try_from(self.scale.px_decimals).expect("few decimals"));
+        let lots = Self::NOTIONAL / mid
+            * 10f64.powi(i32::try_from(self.scale.sz_decimals).expect("few decimals"));
+        self.q = (lots.round() as u64).max(1);
+    }
+
+    fn act(&mut self, ctx: &mut Ctx<'_, '_>) {
+        for f in ctx.new_fills() {
+            let lots = i64::try_from(f.sz.0).expect("small");
+            match ctx.order(f.id).side {
+                Side::Bid => self.position += lots,
+                Side::Ask => self.position -= lots,
+            }
+        }
+        self.set_size(ctx.book());
+        if self.q == 0 {
+            return;
+        }
+        for side in [Side::Bid, Side::Ask] {
+            let s = si(side);
+            if let Some(id) = self.orders[s] {
+                match ctx.order(id).status {
+                    Status::Pending | Status::Resting => {}
+                    _ => {
+                        self.orders[s] = None;
+                        self.canceling[s] = false;
+                    }
+                }
+            }
+            let target = self.target(ctx.book(), side);
+            match (self.orders[s], target) {
+                (None, Some(px)) => {
+                    self.orders[s] = Some(ctx.submit(side, px, Sz(self.q), Tif::Alo));
+                }
+                (Some(id), None) => {
+                    if ctx.order(id).status == Status::Resting && !self.canceling[s] {
+                        ctx.cancel(id);
+                        self.canceling[s] = true;
+                    }
+                }
+                (Some(id), Some(px)) => {
+                    let o = *ctx.order(id);
+                    if o.status == Status::Resting && o.px != px && !self.canceling[s] {
+                        self.orders[s] = Some(ctx.modify(id, px, Sz(self.q)));
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn mid(book: &Book) -> Option<f64> {
+    Some(f64::midpoint(
+        book.best_bid()?.0 as f64,
+        book.best_ask()?.0 as f64,
+    ))
+}
+
+impl Strategy for Quoter {
+    fn on_start(&mut self, ctx: &mut Ctx<'_, '_>) {
+        self.act(ctx);
+    }
+
+    fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
+        let ts = ctx.block().map_or(0, |b| b.ts_ns);
+        self.mids.push((ts, mid(ctx.book())));
+        self.act(ctx);
+    }
+}
+
+/// Side-balanced markout sums of fills: for each side, `(notional, profit)`
+/// in price units times lots, against the mid after the first block at or
+/// past each fill's time plus `horizon_ns`. Fills with no such mid are left
+/// out. `side_of` gives each fill's side.
+#[allow(clippy::cast_precision_loss)]
+pub fn markout_sums(
+    fills: &[SimFill],
+    side_of: impl Fn(OrderId) -> Side,
+    mids: &[(u64, Option<f64>)],
+    horizon_ns: u64,
+) -> [(f64, f64); 2] {
+    let mut out = [(0.0, 0.0); 2];
+    for f in fills {
+        let at = mids.partition_point(|&(ts, _)| ts < f.ts_ns + horizon_ns);
+        let Some(&(_, Some(m))) = mids.get(at) else {
+            continue;
+        };
+        let (px, sz) = (f.px.0 as f64, f.sz.0 as f64);
+        let side = side_of(f.id);
+        let edge = match side {
+            Side::Bid => m - px,
+            Side::Ask => px - m,
+        };
+        out[si(side)].0 += px * sz;
+        out[si(side)].1 += edge * sz;
+    }
+    out
+}
