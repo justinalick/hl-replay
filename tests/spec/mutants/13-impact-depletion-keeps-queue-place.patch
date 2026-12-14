@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1703f49..3a92725 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -744,7 +744,7 @@ impl State {
+             *self.taken.entry(oid).or_default() += f;
+             for &r in &self.resting {
+                 if let Some(q) = self.queues[r.0 as usize].as_mut() {
+-                    q.deplete(oid, f);
++                    let _ = (q, oid);
+                 }
+             }
+             if got == want {

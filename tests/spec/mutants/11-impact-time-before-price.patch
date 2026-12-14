@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1703f49..1d630ad 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -827,7 +827,7 @@ impl State {
+                 Side::Bid => -o.px.0,
+                 Side::Ask => o.px.0,
+             };
+-            (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
++            (o.side == Side::Ask, self.rested_at[id.0 as usize], px)
+         });
+         for id in order {
+             let queue = self.queues[id.0 as usize]

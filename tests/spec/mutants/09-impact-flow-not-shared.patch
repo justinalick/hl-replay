@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1703f49..533c364 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -833,7 +833,7 @@ impl State {
+             let queue = self.queues[id.0 as usize]
+                 .as_mut()
+                 .expect("resting orders have a queue");
+-            let filled = queue.on_flow(e, traded, left, Some(&mut pool));
++            let filled = queue.on_flow(e, traded, left, None);
+             if filled > 0 {
+                 let slot = self.resting.iter().position(|&r| r == id).expect("resting");
+                 self.record_fill(slot, filled, e);

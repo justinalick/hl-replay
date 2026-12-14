@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1703f49..668f672 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -760,7 +760,7 @@ impl State {
+     /// what it cannot take is lost, not passed on.
+     fn effective_sizes(&mut self, book: &Book, e: &Event) -> (u64, u64) {
+         let t = self.taken.get(&e.oid).copied().unwrap_or(0);
+-        if t == 0 {
++        if t == 0 || t > 0 {
+             return event_sizes(book, e);
+         }
+         match e.kind {
