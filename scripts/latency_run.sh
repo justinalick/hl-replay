@@ -3,7 +3,7 @@
 # from the mirror written by scripts/mirror_oxford.py, in parallel, at low
 # priority.
 #
-#   scripts/queue_value_run.sh <mirror dir> <out dir> [jobs]
+#   scripts/latency_run.sh <mirror dir> <out dir> [jobs]
 #
 # For each coin-hour of docs/m9-hours.tsv with status ok: extract it, check
 # that the extract's SHA-256 values match the ones M9 recorded, reconcile it,
