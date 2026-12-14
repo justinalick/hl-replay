@@ -192,9 +192,9 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M13. Light executable spec (B20)
 
-- [ ] A plain reference matcher (no performance work, readable in one sitting) in `tests/` or its own module, written from DESIGN.md section 7, not from the engine
-- [ ] Proptest over random block sequences (post-only, cancels, modifies, GTC and IOC, hypothetical orders): engine and reference agree on book, fills and queue positions after every block
-- [ ] Mutation check: at least three seeded engine bugs in priority or queue handling fail the proptest
+- [x] A plain reference matcher (no performance work, readable in one sitting) in `tests/` or its own module, written from DESIGN.md section 7, not from the engine
+- [x] Proptest over random block sequences (post-only, cancels, modifies, GTC and IOC, hypothetical orders): engine and reference agree on book, fills and queue positions after every block
+- [x] Mutation check: at least three seeded engine bugs in priority or queue handling fail the proptest
 
 ### M14. Queue-position value (B18)
 
