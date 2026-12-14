@@ -54,8 +54,32 @@ def status_oid(st):
     return None
 
 
+def tif(o):
+    return (o or {}).get("t", {}).get("limit", {}).get("tif", "trigger")
+
+
+def category(a):
+    """Rank of an action in DESIGN.md S2's sort: 1 for an action that sends
+    no GTC or IOC order (post-only orders), 2 for cancels, 3 for an action
+    that sends at least one GTC or IOC order (or a trigger order). A
+    modify is sorted by the orders it places. Other actions: None."""
+    t = a.get("type")
+    if t in ("cancel", "cancelByCloid"):
+        return 2
+    if t == "order":
+        orders = a.get("orders", [])
+    elif t == "modify":
+        orders = [a.get("order")]
+    elif t == "batchModify":
+        orders = [m.get("order") for m in a.get("modifies", [])]
+    else:
+        return None
+    return 1 if orders and all(tif(o) == "Alo" for o in orders) else 3
+
+
 def index_block(block, asset, cloids):
-    """oid -> (bundle, action, what) for the block's actions on `asset`."""
+    """oid -> (bundle, action, what, S2 category) for the block's actions
+    on `asset`."""
     out = {}
     bundles = block["abci_block"]["signed_action_bundles"]
     resps = block["resps"]["Full"]
@@ -64,21 +88,22 @@ def index_block(block, asset, cloids):
         for ai, (sa, resp) in enumerate(zip(b["signed_actions"], rs)):
             a = sa["action"]
             t = a.get("type")
+            cat = category(a)
             sts = statuses(resp)
             if t == "order":
                 for o, st in zip(a.get("orders", []), sts):
                     oid = status_oid(st)
                     if o.get("a") == asset and oid is not None:
-                        out.setdefault(oid, (bi, ai, "order/" + str(o.get("t", {}).get("limit", {}).get("tif", "trigger"))))
+                        out.setdefault(oid, (bi, ai, "order/" + str(tif(o)), cat))
             elif t == "cancel":
                 for c in a.get("cancels", []):
                     if c.get("a") == asset:
-                        out.setdefault(c.get("o"), (bi, ai, "cancel"))
+                        out.setdefault(c.get("o"), (bi, ai, "cancel", cat))
             elif t == "cancelByCloid":
                 for c in a.get("cancels", []):
                     oid = cloids.get(c.get("cloid"))
                     if c.get("asset") == asset and oid is not None:
-                        out.setdefault(oid, (bi, ai, "cancelByCloid"))
+                        out.setdefault(oid, (bi, ai, "cancelByCloid", cat))
             elif t in ("modify", "batchModify"):
                 mods = a.get("modifies") if t == "batchModify" else [{"oid": a.get("oid"), "order": a.get("order")}]
                 for k, m in enumerate(mods or []):
@@ -87,11 +112,11 @@ def index_block(block, asset, cloids):
                     old = m.get("oid")
                     old = cloids.get(old) if isinstance(old, str) else old
                     if old is not None:
-                        out.setdefault(old, (bi, ai, t + "/old"))
+                        out.setdefault(old, (bi, ai, t + "/old", cat))
                     if k < len(sts):
                         new = status_oid(sts[k])
                         if new is not None:
-                            out.setdefault(new, (bi, ai, t + "/new"))
+                            out.setdefault(new, (bi, ai, t + "/new", cat))
     return out, len(bundles)
 
 
@@ -121,9 +146,28 @@ def explain(split, idx):
                 verdict = "bundles out of order"
             drops.append({"at": i, "verdict": verdict, "before": a, "after": b,
                           "classes": [ev[i - 1]["class"], ev[i]["class"]]})
+    # The sort with each action's own category (the join infers classes
+    # from the order book, and can miss what an action was).
+    cats = []
+    for e, p in zip(ev, pos):
+        cats.append(0 if e["class"] == "lead" else (p[3] if p else None))
+    known = [c for c in cats if c is not None]
+    one_run_by_action = all(b >= a for a, b in zip(known, known[1:]))
+    # Where the action categories themselves go back, and what is there.
+    breaks = []
+    last = None
+    for i, (c, p) in enumerate(zip(cats, pos)):
+        if c is None:
+            continue
+        if last is not None and c < last[0]:
+            breaks.append({"at": i, "categories": [last[0], c], "before": last[1], "after": p})
+        last = (c, p)
+    misclassified = sum(1 for e, c in zip(ev, cats) if c is not None and RANK[e["class"]] != c)
     seen = [p for p in pos if p is not None]
     order_ok = all(b[0] >= a[0] for a, b in zip(seen, seen[1:]))
-    return {"events": len(ev), "matched": matched, "drops": drops, "bundle_order_kept": order_ok}
+    return {"events": len(ev), "matched": matched, "drops": drops, "bundle_order_kept": order_ok,
+            "one_run_by_action": one_run_by_action, "misclassified_events": misclassified,
+            "category_breaks": breaks}
 
 
 def main():
@@ -184,8 +228,15 @@ def main():
         "blocks_fully_explained": explained,
         "drops_by_verdict": verdicts,
         "bundle_order_kept": sum(1 for r in found.values() if r["bundle_order_kept"]),
-        "unexplained": {str(t): r for t, r in sorted(found.items())
-                        if not (r["drops"] and all(d["verdict"] == "bundle boundary" for d in r["drops"]))},
+        "one_run_by_action": sum(1 for r in found.values() if r["one_run_by_action"]),
+        "misclassified_events": sum(r["misclassified_events"] for r in found.values()),
+        "matched_events": sum(r["matched"] for r in found.values()),
+        "events": sum(r["events"] for r in found.values()),
+        "category_breaks_at_bundle_boundary": sum(
+            1 for r in found.values() for b in r["category_breaks"] if b["after"][0] > b["before"][0]),
+        "category_breaks_in_one_bundle": sum(
+            1 for r in found.values() for b in r["category_breaks"] if b["after"][0] == b["before"][0]),
+        "unexplained": {str(t): r for t, r in sorted(found.items()) if not r["one_run_by_action"]},
     }
     with open(a.out, "w") as fh:
         json.dump(out, fh, indent=1, sort_keys=True)
