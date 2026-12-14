@@ -93,6 +93,7 @@ struct BlockSpec {
 struct Case {
     latency: u64,
     after_takers: bool,
+    impact: bool,
     before_first: Vec<HypOp>,
     blocks: Vec<BlockSpec>,
 }
@@ -138,15 +139,19 @@ fn case() -> impl Strategy<Value = Case> {
     (
         1u64..4,
         any::<bool>(),
+        any::<bool>(),
         prop::collection::vec(hyp_op(), 0..4),
         prop::collection::vec(block(), 1..40),
     )
-        .prop_map(|(latency, after_takers, before_first, blocks)| Case {
-            latency,
-            after_takers,
-            before_first,
-            blocks,
-        })
+        .prop_map(
+            |(latency, after_takers, impact, before_first, blocks)| Case {
+                latency,
+                after_takers,
+                impact,
+                before_first,
+                blocks,
+            },
+        )
 }
 
 const CLASSES: [Class; 4] = [Class::Lead, Class::Maker, Class::Cancel, Class::Taker];
@@ -344,12 +349,13 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
     let cfg = SimConfig {
         latency: NonZeroU64::new(case.latency).unwrap(),
         cancel_timing: timing,
+        impact: case.impact,
     };
     let mut sim = Simulator::new(
         Replay::new(Book::default(), &events, ReplayConfig::default()),
         cfg,
     );
-    let mut r = Reference::new(case.latency, timing);
+    let mut r = Reference::new(case.latency, timing, case.impact);
     for op in &case.before_first {
         hyp(&mut sim, &mut r, op);
     }
@@ -432,7 +438,10 @@ fn the_cases_reach_every_rule() {
             modified,
             not_modified,
             canceled,
-            cancel_missed
+            cancel_missed,
+            impact_takes,
+            shared_flow,
+            depleted_fills
         );
     }
     println!("{total:#?}");
@@ -452,6 +461,12 @@ fn the_cases_reach_every_rule() {
         ("modifies of a non-resting order", c.not_modified),
         ("cancels", c.canceled),
         ("missed cancels", c.cancel_missed),
+        ("impact: hypothetical takes", c.impact_takes),
+        (
+            "impact: historical fills of depleted orders",
+            c.depleted_fills,
+        ),
+        ("impact: flow shared between orders", c.shared_flow),
     ] {
         assert!(n >= 10, "{name}: only {n} in 512 cases");
     }

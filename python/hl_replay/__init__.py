@@ -122,16 +122,21 @@ class OxfordReplay:
         cancel_timing: str = "before_takers",
         maker_fee: float = 0.0,
         taker_fee: float = 0.0,
+        impact: bool = False,
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
         ``latency`` is in blocks (at least 1). ``cancel_timing`` is
         ``"before_takers"`` (Hyperliquid's rule) or ``"after_takers"`` (the
         counterfactual). Fees are fractions of notional, so ``0.00015`` is
-        1.5 bp; a negative maker fee is a rebate. Hypothetical orders never
-        change the historical book.
+        1.5 bp; a negative maker fee is a rebate. By default hypothetical
+        orders never change the historical book. ``impact=True`` turns on
+        market-impact mode (DESIGN.md section 7): hypothetical takers take
+        size from the orders they hit, and hypothetical resting orders take
+        each lot of historical flow once, in price-time priority. First
+        order only: nobody reacts to the hypothetical orders.
         """
-        raw = self._session.simulate(strategy, latency, cancel_timing, maker_fee, taker_fee)
+        raw = self._session.simulate(strategy, latency, cancel_timing, maker_fee, taker_fee, impact)
         return Simulation(raw)
 
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:

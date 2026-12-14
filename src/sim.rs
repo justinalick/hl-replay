@@ -1,8 +1,9 @@
 //! Hypothetical orders on top of a historical replay (DESIGN.md section 7,
 //! ROADMAP.md M3).
 //!
-//! The historical book is never changed by hypothetical orders (no market
-//! impact). A hypothetical order is tracked by a [`Queue`]: the historical
+//! By default the historical book is never changed by hypothetical orders
+//! (no market impact); [`SimConfig::impact`] turns on a first-order impact
+//! mode, described below. A hypothetical order is tracked by a [`Queue`]: the historical
 //! orders resting ahead of it at its price. It fills in three cases: when
 //! historical fills consume that queue and then reach orders behind it,
 //! when historical fills print through its price, and when an order that
@@ -25,6 +26,18 @@
 //! one, the conservative choice: the data cannot say which batch it would
 //! have been in, so it is never placed ahead of an event it could have been
 //! behind.
+//!
+//! **Impact mode** ([`SimConfig::impact`], DESIGN.md section 7). A
+//! hypothetical taker takes size from the historical orders it hits, in
+//! queue order, and every later event sees what is left: later
+//! hypothetical takers, post-only cross checks, queue places, and
+//! historical fills, which trade only what is left of their order (what
+//! they cannot take is lost, not passed deeper: the taker's limit is not in
+//! the data). Each lot of historical flow fills at most one hypothetical
+//! order, taken in price then time priority, so two hypothetical orders
+//! never fill on the same lot. First order only: no trader reacts, the
+//! size an order behind ours is spared is not carried forward, and the
+//! historical book the strategy reads is unchanged.
 
 use std::num::NonZeroU64;
 
@@ -141,6 +154,16 @@ impl Queue {
     /// with fills this order. History never shows that for a real resting
     /// order, only for a hypothetical one.
     pub fn on_event(&mut self, book: &Book, e: &Event) -> u64 {
+        let (traded, left) = event_sizes(book, e);
+        self.on_flow(e, traded, left, None)
+    }
+
+    /// [`Self::on_event`] with the sizes given: `traded` is the size the
+    /// event trades against its historical order, `left` the size that
+    /// order leaves its level with. With a `pool`, every fill and every
+    /// owed size is taken from it and capped by it, so that orders reading
+    /// the same flow in turn never share one lot (impact mode).
+    fn on_flow(&mut self, e: &Event, traded: u64, left: u64, mut pool: Option<&mut u64>) -> u64 {
         if self.remaining == 0 {
             return 0;
         }
@@ -150,23 +173,15 @@ impl Queue {
                 Side::Ask => e.px >= self.px,
             };
             return match e.kind {
-                EventKind::Add { sz, .. } if crosses && e.class == Class::Taker => self.take(sz.0),
+                EventKind::Add { sz, .. } if crosses && e.class == Class::Taker => {
+                    self.take_from(sz.0, &mut pool)
+                }
                 _ => 0,
             };
         }
-        // (size traded against the resting order, size it leaves the level with)
-        let (traded, left) = match e.kind {
-            EventKind::Add { .. } => return 0,
-            EventKind::Fill { before, after } => {
-                let d = before.0.saturating_sub(after.0);
-                (d, d)
-            }
-            EventKind::Resize { before, after } => (0, before.0.saturating_sub(after.0)),
-            EventKind::Remove { reason } => {
-                let s = book.size_of(e.oid).map_or(0, |s| s.0);
-                (if reason == RemoveReason::Fill { s } else { 0 }, s)
-            }
-        };
+        if matches!(e.kind, EventKind::Add { .. }) {
+            return 0;
+        }
         if e.px == self.px {
             if self.ahead_oids.contains(&e.oid) {
                 self.ahead = self.ahead.saturating_sub(left);
@@ -183,19 +198,46 @@ impl Queue {
                 return 0;
             }
             if self.ahead > 0 {
-                self.owed += traded;
+                self.owed += match pool {
+                    None => traded,
+                    Some(ref mut p) => {
+                        let r = traded
+                            .min(**p)
+                            .min(self.remaining.saturating_sub(self.owed));
+                        **p -= r;
+                        r
+                    }
+                };
                 return 0;
             }
-            return self.take(traded);
+            return self.take_from(traded, &mut pool);
         }
         let through = match self.side {
             Side::Bid => e.px < self.px,
             Side::Ask => e.px > self.px,
         };
         if through && traded > 0 {
-            self.take(traded)
+            self.take_from(traded, &mut pool)
         } else {
             0
+        }
+    }
+
+    /// Size `oid`, ahead of this order, lost to a hypothetical taker.
+    fn deplete(&mut self, oid: u64, sz: u64) {
+        if self.ahead_oids.contains(&oid) {
+            self.ahead = self.ahead.saturating_sub(sz);
+        }
+    }
+
+    fn take_from(&mut self, traded: u64, pool: &mut Option<&mut u64>) -> u64 {
+        match pool {
+            None => self.take(traded),
+            Some(p) => {
+                let f = self.take(traded.min(**p));
+                **p -= f;
+                f
+            }
         }
     }
 
@@ -206,6 +248,23 @@ impl Queue {
             self.owed = 0; // nothing left to claim
         }
         f
+    }
+}
+
+/// (size traded against the event's historical order, size the order
+/// leaves its level with), from the book before the event.
+fn event_sizes(book: &Book, e: &Event) -> (u64, u64) {
+    match e.kind {
+        EventKind::Add { .. } => (0, 0),
+        EventKind::Fill { before, after } => {
+            let d = before.0.saturating_sub(after.0);
+            (d, d)
+        }
+        EventKind::Resize { before, after } => (0, before.0.saturating_sub(after.0)),
+        EventKind::Remove { reason } => {
+            let s = book.size_of(e.oid).map_or(0, |s| s.0);
+            (if reason == RemoveReason::Fill { s } else { 0 }, s)
+        }
     }
 }
 
@@ -239,6 +298,12 @@ pub struct SimConfig {
     pub latency: NonZeroU64,
     /// Where cancels run inside their block.
     pub cancel_timing: CancelTiming,
+    /// Market-impact mode (opt-in, DESIGN.md section 7): hypothetical
+    /// takers take size from the historical orders they hit, for every
+    /// later event, and hypothetical resting orders take historical flow
+    /// in price-time priority, each lot once. Off by default, where the
+    /// historical book is never changed.
+    pub impact: bool,
 }
 
 impl Default for SimConfig {
@@ -246,6 +311,7 @@ impl Default for SimConfig {
         Self {
             latency: NonZeroU64::MIN,
             cancel_timing: CancelTiming::default(),
+            impact: false,
         }
     }
 }
@@ -354,6 +420,12 @@ struct State {
     pending: Vec<(u64, Action)>,
     fills: Vec<SimFill>,
     block: u64,
+    /// Impact mode: size of each historical order taken by hypothetical
+    /// takers and still shown by history.
+    taken: FxHashMap<u64, u64>,
+    /// Impact mode: when each order came to rest, for time priority.
+    rested_at: Vec<u64>,
+    next_rest: u64,
 }
 
 /// A replay with hypothetical orders.
@@ -411,6 +483,7 @@ impl<'a> Simulator<'a> {
             replaces: None,
         });
         self.st.queues.push(None);
+        self.st.rested_at.push(0);
         self.st.pending.push((due, Action::Place(id)));
         id
     }
@@ -448,6 +521,7 @@ impl<'a> Simulator<'a> {
             replaces: Some(id),
         });
         self.st.queues.push(None);
+        self.st.rested_at.push(0);
         self.st.pending.push((due, Action::Modify { old: id, new }));
         new
     }
@@ -556,15 +630,55 @@ impl State {
     fn rest(&mut self, book: &Book, id: OrderId, sz: Sz) {
         let o = &mut self.orders[id.0 as usize];
         o.status = Status::Resting;
-        self.queues[id.0 as usize] = Some(Queue::join_back(book, o.side, o.px, sz));
+        let q = if self.cfg.impact {
+            let ahead = book
+                .level_orders(o.side, o.px)
+                .into_iter()
+                .map(|(oid, s)| (oid, Sz(s.0 - self.taken.get(&oid).copied().unwrap_or(0))));
+            Queue::from_orders(o.side, o.px, sz, ahead)
+        } else {
+            Queue::join_back(book, o.side, o.px, sz)
+        };
+        self.queues[id.0 as usize] = Some(q);
+        self.rested_at[id.0 as usize] = self.next_rest;
+        self.next_rest += 1;
         self.resting.push(id);
+    }
+
+    /// Size of a historical order left after hypothetical takers (impact
+    /// mode).
+    fn effective(&self, oid: u64, sz: Sz) -> u64 {
+        sz.0 - self.taken.get(&oid).copied().unwrap_or(0)
+    }
+
+    /// Best price on `side` with size left after hypothetical takers.
+    fn effective_best(&self, book: &Book, side: Side) -> Option<Px> {
+        book.levels_best_first(side)
+            .find(|&(px, _)| {
+                book.level_orders(side, px)
+                    .into_iter()
+                    .any(|(oid, s)| self.effective(oid, s) > 0)
+            })
+            .map(|(px, _)| px)
     }
 
     fn place_alo(&mut self, book: &Book, id: OrderId) {
         let o = self.orders[id.0 as usize];
+        let opp = |side| match side {
+            Side::Bid => Side::Ask,
+            Side::Ask => Side::Bid,
+        };
+        let best = if self.cfg.impact {
+            self.effective_best(book, opp(o.side))
+        } else {
+            match o.side {
+                Side::Bid => book.best_ask(),
+                Side::Ask => book.best_bid(),
+            }
+        };
         let crosses = match o.side {
-            Side::Bid => book.best_ask().is_some_and(|a| o.px >= a),
-            Side::Ask => book.best_bid().is_some_and(|b| o.px <= b),
+            Side::Bid => best.is_some_and(|a| o.px >= a),
+            Side::Ask => best.is_some_and(|b| o.px <= b),
         };
         if crosses {
             self.orders[id.0 as usize].status = Status::Rejected;
@@ -588,7 +702,11 @@ impl State {
             if left == 0 || !crosses {
                 break;
             }
-            let f = left.min(l.total);
+            let f = if self.cfg.impact {
+                self.take_level(book, opp, px, left)
+            } else {
+                left.min(l.total)
+            };
             if f == 0 {
                 continue; // a level emptied by fills, not yet removed
             }
@@ -609,6 +727,117 @@ impl State {
             self.rest(book, id, Sz(left));
         } else {
             self.orders[id.0 as usize].status = Status::Expired;
+        }
+    }
+
+    /// Impact mode: take up to `want` from the level at `px` on `side`, in
+    /// queue order, from what hypothetical takers have left. Returns the
+    /// size taken.
+    fn take_level(&mut self, book: &Book, side: Side, px: Px, want: u64) -> u64 {
+        let mut got = 0;
+        for (oid, s) in book.level_orders(side, px) {
+            let f = (want - got).min(self.effective(oid, s));
+            if f == 0 {
+                continue;
+            }
+            got += f;
+            *self.taken.entry(oid).or_default() += f;
+            for &r in &self.resting {
+                if let Some(q) = self.queues[r.0 as usize].as_mut() {
+                    q.deplete(oid, f);
+                }
+            }
+            if got == want {
+                break;
+            }
+        }
+        got
+    }
+
+    /// Impact mode: (size traded, size left) of `e` in the world with the
+    /// hypothetical orders, and the event's change to what they have taken.
+    /// A historical fill or cut takes from what the order has left there;
+    /// what it cannot take is lost, not passed on.
+    fn effective_sizes(&mut self, book: &Book, e: &Event) -> (u64, u64) {
+        let t = self.taken.get(&e.oid).copied().unwrap_or(0);
+        if t == 0 {
+            return event_sizes(book, e);
+        }
+        match e.kind {
+            EventKind::Add { .. } => (0, 0),
+            EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
+                let eff_before = before.0 - t;
+                let eff_after = eff_before.saturating_sub(before.0 - after.0);
+                let t = after.0 - eff_after;
+                if t == 0 {
+                    self.taken.remove(&e.oid);
+                } else {
+                    self.taken.insert(e.oid, t);
+                }
+                let left = eff_before - eff_after;
+                let traded = if matches!(e.kind, EventKind::Fill { .. }) {
+                    left
+                } else {
+                    0
+                };
+                (traded, left)
+            }
+            EventKind::Remove { reason } => {
+                self.taken.remove(&e.oid);
+                let eff = book.size_of(e.oid).map_or(0, |s| s.0) - t;
+                (if reason == RemoveReason::Fill { eff } else { 0 }, eff)
+            }
+        }
+    }
+
+    fn record_fill(&mut self, slot: usize, filled: u64, e: &Event) -> bool {
+        let id = self.resting[slot];
+        let order = &mut self.orders[id.0 as usize];
+        order.filled.0 += filled;
+        self.fills.push(SimFill {
+            id,
+            block: self.block,
+            ts_ns: e.ts_ns,
+            px: order.px,
+            sz: Sz(filled),
+            liquidity: Liquidity::Maker,
+        });
+        let done = self.queues[id.0 as usize]
+            .as_ref()
+            .is_some_and(|q| q.remaining == 0);
+        if done {
+            order.status = Status::Filled;
+            self.resting.swap_remove(slot);
+        }
+        done
+    }
+
+    /// Impact mode: the event's flow goes to the resting orders in price
+    /// then time priority, each lot to one order.
+    fn on_event_impact(&mut self, book: &Book, e: &Event) {
+        let (traded, left) = self.effective_sizes(book, e);
+        let mut pool = match e.kind {
+            EventKind::Add { sz, .. } => sz.0,
+            _ => traded,
+        };
+        let mut order = self.resting.clone();
+        order.sort_by_key(|id| {
+            let o = &self.orders[id.0 as usize];
+            let px = match o.side {
+                Side::Bid => -o.px.0,
+                Side::Ask => o.px.0,
+            };
+            (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
+        });
+        for id in order {
+            let queue = self.queues[id.0 as usize]
+                .as_mut()
+                .expect("resting orders have a queue");
+            let filled = queue.on_flow(e, traded, left, Some(&mut pool));
+            if filled > 0 {
+                let slot = self.resting.iter().position(|&r| r == id).expect("resting");
+                self.record_fill(slot, filled, e);
+            }
         }
     }
 
@@ -668,6 +897,10 @@ impl Observer for State {
     }
 
     fn on_event(&mut self, book: &Book, e: &Event) {
+        if self.cfg.impact {
+            self.on_event_impact(book, e);
+            return;
+        }
         let mut slot = 0;
         while slot < self.resting.len() {
             let id = self.resting[slot];
@@ -675,24 +908,7 @@ impl Observer for State {
                 .as_mut()
                 .expect("resting orders have a queue");
             let filled = queue.on_event(book, e);
-            if filled == 0 {
-                slot += 1;
-                continue;
-            }
-            let order = &mut self.orders[id.0 as usize];
-            order.filled.0 += filled;
-            self.fills.push(SimFill {
-                id,
-                block: self.block,
-                ts_ns: e.ts_ns,
-                px: order.px,
-                sz: Sz(filled),
-                liquidity: Liquidity::Maker,
-            });
-            if queue.remaining == 0 {
-                order.status = Status::Filled;
-                self.resting.swap_remove(slot);
-            } else {
+            if filled == 0 || !self.record_fill(slot, filled, e) {
                 slot += 1;
             }
         }
@@ -920,6 +1136,7 @@ mod tests {
             SimConfig {
                 latency: NonZeroU64::new(latency).unwrap(),
                 cancel_timing: timing,
+                ..SimConfig::default()
             },
         )
     }
@@ -1370,6 +1587,102 @@ mod tests {
 
     /// An ask that takes walks the bids from the best one down to its limit
     /// price, and each level takes its size off what the order has left.
+    fn impact_sim(ev: &[Event]) -> Simulator<'_> {
+        let r = Replay::new(Book::default(), ev, ReplayConfig::default());
+        let cfg = SimConfig {
+            impact: true,
+            ..SimConfig::default()
+        };
+        Simulator::new(r, cfg)
+    }
+
+    #[test]
+    fn in_impact_mode_a_taker_takes_what_it_hits() {
+        // As takers_walk_the_book_and_cancels_can_miss, with impact: the
+        // GTC finds the 100 level already taken by the IOC.
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 2);
+        e.add(10, 2, ASK, 101, 2);
+        e.add(10, 3, ASK, 105, 2);
+        e.add(20, 4, BID, 50, 1);
+        e.add(30, 5, BID, 50, 1);
+        let mut s = impact_sim(&e.0);
+        step(&mut s);
+        let ioc = s.submit(BID, Px(101), Sz(5), Tif::Ioc);
+        let gtc = s.submit(BID, Px(100), Sz(3), Tif::Gtc);
+        step(&mut s);
+        assert_eq!(s.order(ioc).filled, Sz(4));
+        let o = s.order(gtc);
+        assert_eq!((o.status, o.filled), (Status::Resting, Sz(0)));
+        // A post-only bid at 101 crosses nothing now: 100 and 101 are gone.
+        let alo = s.submit(BID, Px(101), Sz(1), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(alo).status, Status::Resting);
+        // The historical book is unchanged.
+        assert_eq!(s.book().best_ask(), Some(Px(100)));
+    }
+
+    #[test]
+    fn in_impact_mode_history_trades_only_what_is_left() {
+        // Our post-only ask rests at 99 in front of the book. Our IOC buy
+        // takes 4 of the 5 at 101. A historical buyer then takes all 5:
+        // through our price, but only 1 was left to take.
+        let run = |impact: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, ASK, 101, 5);
+            e.add(10, 2, BID, 90, 1);
+            e.add(20, 3, BID, 90, 1);
+            e.gone(30, 1, ASK, 101, RemoveReason::Fill);
+            let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+            let mut s = Simulator::new(
+                r,
+                SimConfig {
+                    impact,
+                    ..SimConfig::default()
+                },
+            );
+            step(&mut s);
+            let ask = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+            let ioc = s.submit(BID, Px(101), Sz(4), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(ioc).filled, Sz(4));
+            step(&mut s);
+            s.order(ask).filled
+        };
+        assert_eq!(run(false), Sz(5));
+        assert_eq!(run(true), Sz(1));
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names)]
+    fn in_impact_mode_one_lot_fills_one_order() {
+        // Two of our bids at 100, the earlier one first; a historical sell
+        // of 3 through 100 fills both in default mode, in turn with impact.
+        let run = |impact: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, BID, 99, 5);
+            e.add(10, 2, ASK, 110, 1);
+            e.add(20, 3, ASK, 110, 1);
+            e.fill(30, 1, BID, 99, 5, 2);
+            let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+            let mut s = Simulator::new(
+                r,
+                SimConfig {
+                    impact,
+                    ..SimConfig::default()
+                },
+            );
+            step(&mut s);
+            let a = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            let b = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            step(&mut s);
+            step(&mut s);
+            (s.order(a).filled.0, s.order(b).filled.0)
+        };
+        assert_eq!(run(false), (2, 2));
+        assert_eq!(run(true), (2, 1));
+    }
+
     #[test]
     fn an_ask_taker_walks_the_bids_down_to_its_limit() {
         let mut e = Ev(Vec::new());

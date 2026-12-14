@@ -24,6 +24,7 @@ fn sim(j: &Joined, latency: u64, cancel_timing: CancelTiming) -> Simulator<'_> {
     let cfg = SimConfig {
         latency: NonZeroU64::new(latency).unwrap(),
         cancel_timing,
+        ..SimConfig::default()
     };
     Simulator::new(replay, cfg)
 }
