@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-14)
 
+Breaking: `study::Span`, `reconcile::Report` and `oxford::join::SeedOrder` gain fields, so code that builds one with a struct literal needs the new fields. Nothing is removed or renamed.
+
+- **Replay viewer.** `clip::Clip` and `examples/viewer_clip` record a replay as a compact clip for the browser viewer in `viewer/`; `Replay::position` gives the index of the next event. A test checks every level of the clip against the engine after every block.
+- **ETH and SOL.** `Scale::for_coin` knows ETH (4 size decimals) and SOL (2), checked on 227 hours of each.
+- **Block unit checked against node data.** Every BTC, ETH and SOL trade of the two 2025-12-01 hours joins to exactly one block of Hyperliquid's public node fills, with the same time (`scripts/check_node_blocks.py`, DESIGN.md S8). No node data is shipped.
+- **Cross-check against oxarchive.** `xval/`, a separate crate, replays the fixture through oxarchive's reconstructor and compares the books after every block: 1,776 of 1,776 agree (`docs/cross-validation.md`).
 - **Cancel-first study: unfilled IOC takers.** `study::cancels_before_takers_with_iocs` and `study::unfilled_iocs` add an arm, `Report::joint_ioc`: the joint arm plus the fills that IOC orders which traded nothing would have had against the twins. `Span` gains `joint_ioc`, `share_ioc` and `gap_ioc_bps` (a breaking change for code that builds a `Span` by hand). Every other arm is unchanged. On the 2025-12-01 00:00 hour the arm adds 206 BTC to the joint arm's 1,296.
 - **Fixed: queue order of seeded orders.** Orders resting before the data are queued by oid, which is the order they were placed in. 0.1.2 sorted them by `ts - timestampDiff` in nanoseconds, which is only good to the millisecond, and counted a seed with no status in the data as created at time 0, putting it at the front of its level. Either way the time-priority check could fail. The fixture's results and those of the 2025-12-01 00:00 and 01:00 hours are unchanged.
 - **Reconciliation: triggered orders.** A trigger order's add is checked against the price of its first status after the trigger, which is where it rests; without one, a stop or take-profit market order may rest up to 10% through its trigger price, Hyperliquid's slippage tolerance for them. A status price of all ones (too large for the record) is not compared. `Report` gains `adds_triggered_repriced` and `adds_px_unrepresentable`. A seed that had triggered before the data queues by the time it triggered.

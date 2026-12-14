@@ -128,10 +128,10 @@ Done: `xval/` (its own workspace), 1,776 of 1,776 fixture blocks agree, and with
 
 ### M10. Ship v0.2
 
-- [ ] README updated within the five-minute budget: the D3 answer from node fills, the reconciliation levels each source passes, the study headline with its interval
-- [ ] `CHANGELOG.md` entry for 0.2.0
+- [x] README updated within the five-minute budget: the D3 answer from node fills, the reconciliation levels each source passes, the study headline with its interval
+- [x] `CHANGELOG.md` entry for 0.2.0
 - [ ] Tag v0.2.0 with wheels building on Linux, macOS and Windows
-- [ ] Short addendum to the writeup on justinalick.com with the multi-day result
+- [x] Short addendum to the writeup on justinalick.com with the multi-day result (site PR 72, 2026-12-14)
 
 ### Rules for v0.2
 

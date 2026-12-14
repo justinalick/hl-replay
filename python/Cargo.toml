@@ -1,6 +1,6 @@
 [package]
 name = "hl-replay-py"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Python bindings for hl-replay"
@@ -13,5 +13,5 @@ name = "_hl_replay"
 crate-type = ["cdylib"]
 
 [dependencies]
-hl-replay = { path = "..", version = "0.1.2" }
+hl-replay = { path = "..", version = "0.2.0" }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }

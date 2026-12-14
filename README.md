@@ -17,7 +17,7 @@ All numbers are on real data from the Oxford L4 dataset: the first three rows on
 | **Fast** | **78 ns p50, 327 ns p99** per book update over a full hour (5.0 M updates), **18.7 M updates/s** for the replay, **zero heap allocations** in it (tested on the fixture and both hours). From compressed files to a verified replay that hour takes 13 s: parsing, joining and checking are the slow part, not the book. |
 | **Useful** | Study: Hyperliquid runs a block's cancels before its takers. With **takers before cancels**, makers would have filled **9.35% more** notional (95% interval 8.4% to 10.3%), all of it on quotes that were being pulled. Those extra fills mark worse than the maker fills that happened: **-0.38 bps** [-0.46, -0.31] at 1 s, negative and significant after Holm correction for BTC, ETH and SOL separately, and negative on all 30 coin-days. At 10 s and 60 s the gap stays negative but is significant only for SOL at 10 s. BTC, ETH and SOL over every hour of 10 hash-drawn days of December 2025 (681 coin-hours, plan committed before the run), a ceiling and not what the rule is worth, behavior held fixed: [method, intervals, concentration and caveats](docs/cancel-first.md). The two hours above, studied first, had overstated it at 13.4% and 13.75%. |
 
-Version 0.1.2 answers an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): the two blockers and four majors are fixed, the minor one in part. It withdraws 0.1.1's study headline and its fixture-only benchmark numbers, and it changes the API: [CHANGELOG.md](CHANGELOG.md).
+Version 0.2.0 adds the multi-day study, the viewer, the node-fill check of the block unit and the oxarchive cross-check, and fixes the queue order of seeded orders: [CHANGELOG.md](CHANGELOG.md). Version 0.1.2 answered an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): it fixed the two blockers and four majors, the minor one in part, and withdrew 0.1.1's study headline and its fixture-only benchmark numbers.
 
 ## See it
 
@@ -63,16 +63,17 @@ Machine: shared 4-vCPU cloud VM (Intel Xeon @ 2.30 GHz), Linux, rustc 1.100.1. E
 
 ## How correctness is checked
 
-- **Reconciliation:** 28 named checks after every block, on the fixture in CI and on both hours locally. Every check has a unit test with an input that fails it. What they pin:
+- **Reconciliation:** 28 named checks after every block, on the fixture in CI, on the two Dec 1 hours, and on all 681 hours of the study (24.4 M blocks, 1.03 B book events). Every check has a unit test with an input that fails it. What they pin:
   - *Fills:* each is the next trade of the trade file (order, price, size) and takes the first order of the best level.
   - *Adds:* an order rests with its status size minus what it took on arrival, exactly, for every order type but two. A reduce-only order may rest with less, because the exchange clips it to the position, so its size is pinned only by a later cancel or fill. A position TP/SL of size zero is not checked.
   - *Cancels:* each removes exactly the size its status reports.
   - *Queue order:* adds arrive in the order of their ids, so time priority inside a level is the exchange's.
 - **Fault injection:** `examples/inject_errors.rs` corrupts one record per trial and counts what gets past the join, the reconciliation and the queue model. Of 23 kinds of error, 20 are caught in every trial. DESIGN.md section 6 has the table and says why the other three can pass (14 of 400, 2 of 312 and 27 of 51 trials).
-- **Queue model against history:** a twin of every traded order must match its fills by the end of every block (fixture in CI: 3,246 trades; the two hours: 141,688; 0 mismatches). Orders that were resized or skipped by the matching engine are left out: 1,417 in the two hours.
+- **Queue model against history:** a twin of every traded order must match its fills by the end of every block (fixture in CI: 3,246 trades; the two hours: 141,688; the 681 study hours: 6.67 M trades of 4.83 M orders; 0 mismatches everywhere). Orders that were resized or skipped by the matching engine are left out: 1,417 in the two hours.
 - **Fill times:** every fill is dated by its trade. A second record confirms that time for 98% of the fills in the first hour and 95% in the second; the rest are TWAP slices that leave the order resting, and the run reports their count.
 - **Second reconstructor:** oxarchive's L4 reconstructor (separate code, `f64`), fed the same Oxford diffs, matches the book's oid sets, order sizes and level totals at all 1,776 fixture blocks. Both read the same input, so this is a second opinion, not ground truth ([docs/cross-validation.md](docs/cross-validation.md)).
-- **Property tests** of the book against a simple reference model (proptest).
+- **Property tests** of the book against a simple reference model, and of every Oxford parser: arbitrary bytes and wrongly typed records give an error, never a panic (proptest).
+- **What each source is checked to:** Oxford diffs, statuses and trades against each other, every block (the 28 checks). Hyperliquid's public node fills against Oxford's block times: every BTC, ETH and SOL trade of the two Dec 1 hours joins to exactly one chain block (DESIGN.md S8). oxarchive against hl-replay's book, on the fixture. No source with book snapshots is public, so no state is checked against a snapshot.
 - **Golden digest** of the replay's output after every block, the same on Linux and macOS.
 - **Allocation test:** a counting allocator shows the replay allocates nothing.
 - **hftbacktest:** the export runs inside the hftbacktest crate in a test. hftbacktest rebuilds the same resting orders from it, and test orders sent to both simulators fill at the same block time except where the two fill rules differ; the test checks each difference against the data.
@@ -164,7 +165,7 @@ cargo run --release --example cancel_first -- \
 
 ## Status
 
-Version 0.1.2. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
+Version 0.2.0. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 Building needs Rust 1.85 or later. Running the tests needs Rust 1.91.1 or later, because the hftbacktest crate that one test runs the export through does.
 
