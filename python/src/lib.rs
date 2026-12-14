@@ -1,13 +1,16 @@
 //! Python bindings for hl-replay: load and reconcile Oxford L4 data, then
 //! read events and per-block book state as columns for Polars.
 
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use hl_replay::oxford::{self, Joined, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::next_block;
-use hl_replay::{Book, Class, EventKind, RemoveReason, Scale, Side};
+use hl_replay::replay::{Replay, ReplayConfig, next_block};
+use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
+use hl_replay::{Book, Class, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -24,6 +27,7 @@ fn divisor(decimals: u32) -> f64 {
 #[pyclass(frozen)]
 struct Session {
     joined: Arc<Joined>,
+    scale: Scale,
     px_div: f64,
     sz_div: f64,
     report: Vec<(&'static str, usize)>,
@@ -48,6 +52,7 @@ fn load_oxford(
     let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
     Ok(Session {
         joined: Arc::new(joined),
+        scale,
         px_div: divisor(scale.px_decimals),
         sz_div: divisor(scale.sz_decimals),
         report: vec![
@@ -154,6 +159,64 @@ impl Session {
         Ok(d)
     }
 
+    /// Run a Python strategy over the replay with hypothetical orders.
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0))]
+    fn simulate<'py>(
+        &self,
+        py: Python<'py>,
+        strategy: Bound<'py, PyAny>,
+        latency: u64,
+        cancel_timing: &str,
+        maker_fee: f64,
+        taker_fee: f64,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let latency = NonZeroU64::new(latency)
+            .ok_or_else(|| PyValueError::new_err("latency must be at least 1 block"))?;
+        let cancel_timing = match cancel_timing {
+            "before_takers" => CancelTiming::BeforeTakers,
+            "after_takers" => CancelTiming::AfterTakers,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "cancel_timing must be before_takers or after_takers, not {other}"
+                )));
+            }
+        };
+        let replay = Replay::new(
+            self.joined.seeded_book().map_err(err)?,
+            &self.joined.events,
+            ReplayConfig::default(),
+        );
+        let sim = Simulator::new(
+            replay,
+            SimConfig {
+                latency,
+                cancel_timing,
+            },
+        );
+        let adapter = PyStrategy {
+            obj: strategy,
+            px_div: self.px_div,
+            sz_div: self.sz_div,
+            err: None,
+        };
+        let mut runner = Runner::new(sim, adapter);
+        while let Some(b) = runner.step() {
+            b.map_err(err)?;
+            if runner.strategy().err.is_some() {
+                break;
+            }
+        }
+        let fees = Fees {
+            maker: maker_fee,
+            taker: taker_fee,
+        };
+        let (sim, adapter) = runner.into_parts();
+        if let Some(e) = adapter.err {
+            return Err(e);
+        }
+        self.sim_result(py, &sim, fees)
+    }
+
     /// Iterate the replay block by block; each item is up to `chunk` rows,
     /// one per block, with the top `depth` levels after the block.
     #[pyo3(signature = (depth = 1, chunk = 10_000))]
@@ -171,6 +234,359 @@ impl Session {
             px_div: self.px_div,
             sz_div: self.sz_div,
         })
+    }
+}
+
+fn tif_name(t: Tif) -> &'static str {
+    match t {
+        Tif::Alo => "alo",
+        Tif::Gtc => "gtc",
+        Tif::Ioc => "ioc",
+    }
+}
+
+fn side_name(s: Side) -> &'static str {
+    match s {
+        Side::Bid => "bid",
+        Side::Ask => "ask",
+    }
+}
+
+fn status_name(s: Status) -> &'static str {
+    match s {
+        Status::Pending => "pending",
+        Status::Resting => "resting",
+        Status::Filled => "filled",
+        Status::Canceled => "canceled",
+        Status::Expired => "expired",
+        Status::Rejected => "rejected",
+        Status::NotModified => "not_modified",
+    }
+}
+
+/// A price or size in coin units, as an exact count of units of
+/// `1 / div`. Raises unless it is on that grid.
+fn units(v: f64, div: f64, what: &str) -> PyResult<u64> {
+    let x = v * div;
+    let r = x.round();
+    if !x.is_finite() || r <= 0.0 || (x - r).abs() > 1e-6 || r >= 9.0e15 {
+        return Err(PyValueError::new_err(format!(
+            "{what} {v} is not a positive multiple of {}",
+            1.0 / div
+        )));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(r as u64)
+}
+
+enum PyAction {
+    Submit(Side, Px, Sz, Tif),
+    Cancel(OrderId),
+    Modify(OrderId, Px, Sz),
+}
+
+/// What a Python strategy sees in one call, and the actions it takes.
+/// Actions run in the order they are taken, after the call returns; each
+/// takes effect `latency` blocks later.
+#[pyclass(unsendable)]
+struct Context {
+    /// Running count of the block just applied; None before the first block.
+    #[pyo3(get)]
+    block: Option<u64>,
+    /// Block time in ns; None before the first block.
+    #[pyo3(get)]
+    ts_ns: Option<u64>,
+    /// Best bid price, or None.
+    #[pyo3(get)]
+    best_bid: Option<f64>,
+    /// Best ask price, or None.
+    #[pyo3(get)]
+    best_ask: Option<f64>,
+    /// Size at the best bid.
+    #[pyo3(get)]
+    bid_size: Option<f64>,
+    /// Size at the best ask.
+    #[pyo3(get)]
+    ask_size: Option<f64>,
+    /// Fills since the last call: (order_id, px, sz, "maker" or "taker").
+    #[pyo3(get)]
+    fills: Vec<(u32, f64, f64, &'static str)>,
+    /// Resting orders: order_id to (side, px, remaining, size ahead).
+    #[pyo3(get)]
+    resting: std::collections::BTreeMap<u32, (&'static str, f64, f64, f64)>,
+    /// Open orders: order_id to "pending" (not yet in its block) or
+    /// "resting". Orders submitted in this call are not in it.
+    #[pyo3(get)]
+    open: std::collections::BTreeMap<u32, &'static str>,
+    px_div: f64,
+    sz_div: f64,
+    next_id: u32,
+    known: u32,
+    actions: Vec<PyAction>,
+}
+
+impl Context {
+    fn known(&self, id: u32) -> PyResult<OrderId> {
+        if id < self.known {
+            Ok(OrderId(id))
+        } else {
+            Err(PyValueError::new_err(format!(
+                "order {id} has not been submitted"
+            )))
+        }
+    }
+
+    fn new_id(&mut self) -> PyResult<u32> {
+        let id = self.next_id;
+        self.next_id = id
+            .checked_add(1)
+            .ok_or_else(|| PyValueError::new_err("too many orders"))?;
+        self.known = self.next_id;
+        Ok(id)
+    }
+}
+
+#[pymethods]
+impl Context {
+    /// Submit an order: side "bid" or "ask", price and size in coin units,
+    /// tif "alo", "gtc" or "ioc". Returns its order id.
+    #[pyo3(signature = (side, px, sz, tif = "alo"))]
+    fn submit(&mut self, side: &str, px: f64, sz: f64, tif: &str) -> PyResult<u32> {
+        let side = match side {
+            "bid" => Side::Bid,
+            "ask" => Side::Ask,
+            _ => return Err(PyValueError::new_err("side must be bid or ask")),
+        };
+        let tif = match tif {
+            "alo" => Tif::Alo,
+            "gtc" => Tif::Gtc,
+            "ioc" => Tif::Ioc,
+            _ => return Err(PyValueError::new_err("tif must be alo, gtc or ioc")),
+        };
+        let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
+        let sz = Sz(units(sz, self.sz_div, "size")?);
+        let id = self.new_id()?;
+        self.actions.push(PyAction::Submit(side, px, sz, tif));
+        Ok(id)
+    }
+
+    /// Cancel an order.
+    fn cancel(&mut self, order_id: u32) -> PyResult<()> {
+        let id = self.known(order_id)?;
+        self.actions.push(PyAction::Cancel(id));
+        Ok(())
+    }
+
+    /// Modify an order: cancel it and place a replacement of the same side
+    /// and tif at `px` for `sz`, which goes to the back of its level.
+    /// Returns the replacement's order id.
+    fn modify(&mut self, order_id: u32, px: f64, sz: f64) -> PyResult<u32> {
+        let old = self.known(order_id)?;
+        let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
+        let sz = Sz(units(sz, self.sz_div, "size")?);
+        let id = self.new_id()?;
+        self.actions.push(PyAction::Modify(old, px, sz));
+        Ok(id)
+    }
+}
+
+struct PyStrategy<'py> {
+    obj: Bound<'py, PyAny>,
+    px_div: f64,
+    sz_div: f64,
+    err: Option<PyErr>,
+}
+
+impl PyStrategy<'_> {
+    #[allow(clippy::cast_precision_loss)]
+    fn call(&mut self, ctx: &mut Ctx<'_, '_>, method: &str) -> PyResult<()> {
+        let py = self.obj.py();
+        if !self.obj.hasattr(method)? {
+            return Ok(());
+        }
+        let book = ctx.book();
+        let top = |side| book.levels_best_first(side).find(|(_, l)| l.total > 0);
+        let (bid, ask) = (top(Side::Bid), top(Side::Ask));
+        let px = |p: Px| p.0 as f64 / self.px_div;
+        let sz = |s: u64| s as f64 / self.sz_div;
+        let n = u32::try_from(ctx.sim().orders().len()).map_err(err)?;
+        let mut resting = std::collections::BTreeMap::new();
+        let mut open = std::collections::BTreeMap::new();
+        for id in ctx.sim().open_orders() {
+            let o = ctx.order(id);
+            open.insert(id.0, status_name(o.status));
+            if let (Status::Resting, Some(q)) = (o.status, ctx.queue_position(id)) {
+                resting.insert(
+                    id.0,
+                    (
+                        side_name(o.side),
+                        px(o.px),
+                        sz(q.remaining.0),
+                        sz(q.ahead.0),
+                    ),
+                );
+            }
+        }
+        let view = Context {
+            block: ctx.block().map(|b| b.index),
+            ts_ns: ctx.block().map(|b| b.ts_ns),
+            best_bid: bid.map(|(p, _)| px(p)),
+            best_ask: ask.map(|(p, _)| px(p)),
+            bid_size: bid.map(|(_, l)| sz(l.total)),
+            ask_size: ask.map(|(_, l)| sz(l.total)),
+            fills: ctx
+                .new_fills()
+                .iter()
+                .map(|f| {
+                    let l = match f.liquidity {
+                        Liquidity::Maker => "maker",
+                        Liquidity::Taker => "taker",
+                    };
+                    (f.id.0, px(f.px), sz(f.sz.0), l)
+                })
+                .collect(),
+            resting,
+            open,
+            px_div: self.px_div,
+            sz_div: self.sz_div,
+            next_id: n,
+            known: n,
+            actions: Vec::new(),
+        };
+        let view = Bound::new(py, view)?;
+        self.obj.call_method1(method, (&view,))?;
+        let actions = std::mem::take(&mut view.borrow_mut().actions);
+        for a in actions {
+            match a {
+                PyAction::Submit(side, p, s, tif) => {
+                    ctx.submit(side, p, s, tif);
+                }
+                PyAction::Cancel(id) => ctx.cancel(id),
+                PyAction::Modify(id, p, s) => {
+                    ctx.modify(id, p, s);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn guarded(&mut self, ctx: &mut Ctx<'_, '_>, method: &str) {
+        if self.err.is_some() {
+            return;
+        }
+        if let Err(e) = self.call(ctx, method) {
+            self.err = Some(e);
+        }
+    }
+}
+
+impl Strategy for PyStrategy<'_> {
+    fn on_start(&mut self, ctx: &mut Ctx<'_, '_>) {
+        self.guarded(ctx, "on_start");
+    }
+
+    fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
+        self.guarded(ctx, "on_block");
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+impl Session {
+    fn sim_result<'py>(
+        &self,
+        py: Python<'py>,
+        sim: &Simulator<'_>,
+        fees: Fees,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let px = |p: Px| p.0 as f64 / self.px_div;
+        let sz = |s: Sz| s.0 as f64 / self.sz_div;
+        let out = PyDict::new(py);
+
+        let f = PyDict::new(py);
+        let fills = sim.fills();
+        f.set_item("order_id", fills.iter().map(|x| x.id.0).collect::<Vec<_>>())?;
+        f.set_item("block", fills.iter().map(|x| x.block).collect::<Vec<_>>())?;
+        f.set_item("ts_ns", fills.iter().map(|x| x.ts_ns).collect::<Vec<_>>())?;
+        f.set_item(
+            "side",
+            fills
+                .iter()
+                .map(|x| side_name(sim.order(x.id).side))
+                .collect::<Vec<_>>(),
+        )?;
+        f.set_item("px", fills.iter().map(|x| px(x.px)).collect::<Vec<_>>())?;
+        f.set_item("sz", fills.iter().map(|x| sz(x.sz)).collect::<Vec<_>>())?;
+        f.set_item(
+            "liquidity",
+            fills
+                .iter()
+                .map(|x| match x.liquidity {
+                    Liquidity::Maker => "maker",
+                    Liquidity::Taker => "taker",
+                })
+                .collect::<Vec<_>>(),
+        )?;
+        out.set_item("fills", f)?;
+
+        let o = PyDict::new(py);
+        let orders = sim.orders();
+        o.set_item("order_id", (0..orders.len()).collect::<Vec<_>>())?;
+        o.set_item(
+            "side",
+            orders.iter().map(|x| side_name(x.side)).collect::<Vec<_>>(),
+        )?;
+        o.set_item("px", orders.iter().map(|x| px(x.px)).collect::<Vec<_>>())?;
+        o.set_item("sz", orders.iter().map(|x| sz(x.sz)).collect::<Vec<_>>())?;
+        o.set_item(
+            "tif",
+            orders.iter().map(|x| tif_name(x.tif)).collect::<Vec<_>>(),
+        )?;
+        o.set_item(
+            "live_block",
+            orders.iter().map(|x| x.live_block).collect::<Vec<_>>(),
+        )?;
+        o.set_item(
+            "status",
+            orders
+                .iter()
+                .map(|x| status_name(x.status))
+                .collect::<Vec<_>>(),
+        )?;
+        o.set_item(
+            "filled",
+            orders.iter().map(|x| sz(x.filled)).collect::<Vec<_>>(),
+        )?;
+        o.set_item(
+            "replaces",
+            orders
+                .iter()
+                .map(|x| x.replaces.map(|r| r.0))
+                .collect::<Vec<_>>(),
+        )?;
+        out.set_item("orders", o)?;
+
+        let p = Pnl::of_fills(fills, |id| sim.order(id).side, fees, self.scale);
+        let mark = strategy::mid(sim.book());
+        let marked = match (p.position, mark) {
+            (0, _) => Some(p),
+            (_, Some(m)) => Some(p.marked(m, self.scale)),
+            (_, None) => None,
+        };
+        let d = PyDict::new(py);
+        d.set_item("position", p.position as f64 / self.sz_div)?;
+        d.set_item("cash", p.cash)?;
+        d.set_item("mark", mark.map(px))?;
+        d.set_item("inventory", marked.map(|m| m.inventory))?;
+        d.set_item("gross", marked.map(|m| m.gross()))?;
+        d.set_item("fees", p.fees)?;
+        d.set_item("net", marked.map(|m| m.net()))?;
+        d.set_item("maker_notional", p.maker_notional)?;
+        d.set_item("taker_notional", p.taker_notional)?;
+        d.set_item("fills", p.fills)?;
+        out.set_item("pnl", d)?;
+        out.set_item("anomalies", sim.anomalies())?;
+        out.set_item("blocks", sim.replay().blocks_done())?;
+        Ok(out)
     }
 }
 
@@ -269,5 +685,6 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
+    m.add_class::<Context>()?;
     Ok(())
 }

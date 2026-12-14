@@ -21,10 +21,49 @@ from os import PathLike
 
 import polars as pl
 
-from ._hl_replay import load_oxford
+from ._hl_replay import Context, load_oxford
 
-__all__ = ["OxfordReplay"]
+__all__ = ["Context", "OxfordReplay", "Simulation", "Strategy"]
 __version__ = "0.2.0"
+
+
+class Strategy:
+    """Base class for a strategy run by :meth:`OxfordReplay.simulate`.
+
+    Override :meth:`on_block`, and :meth:`on_start` to act before the first
+    block. Both get a :class:`Context` with the book's top level, the fills
+    since the last call, the open orders (``open``, with their status) and
+    the resting ones (``resting``: side, price, size left and size ahead in
+    the queue), and act through its
+    ``submit``, ``cancel`` and ``modify`` methods. Every action takes effect
+    ``latency`` blocks later, so a strategy never acts inside the block it
+    reacted to.
+    """
+
+    def on_start(self, ctx: Context) -> None:
+        """Called once, before the first block, on the seeded book."""
+
+    def on_block(self, ctx: Context) -> None:
+        """Called after every block."""
+
+
+class Simulation:
+    """Result of :meth:`OxfordReplay.simulate`.
+
+    ``fills`` and ``orders`` are Polars frames; ``pnl`` holds ``position``
+    (coins), ``cash``, ``mark`` (the mid at the end), ``inventory``,
+    ``gross``, ``fees``, ``net``, ``maker_notional``, ``taker_notional`` and
+    ``fills``, in quote currency. ``gross``, ``net`` and ``inventory`` are
+    None when a position is open and the book has no mid. ``anomalies``
+    counts trades the queue model could not explain (0 under strict FIFO).
+    """
+
+    def __init__(self, raw: dict) -> None:
+        self.fills = pl.DataFrame(raw["fills"])
+        self.orders = pl.DataFrame(raw["orders"])
+        self.pnl: dict = dict(raw["pnl"])
+        self.anomalies: int = raw["anomalies"]
+        self.blocks: int = raw["blocks"]
 
 
 class OxfordReplay:
@@ -75,6 +114,25 @@ class OxfordReplay:
         """
         for cols in self._session.replay(depth, chunk_blocks):
             yield pl.DataFrame(cols)
+
+    def simulate(
+        self,
+        strategy: Strategy,
+        latency: int = 1,
+        cancel_timing: str = "before_takers",
+        maker_fee: float = 0.0,
+        taker_fee: float = 0.0,
+    ) -> Simulation:
+        """Run ``strategy`` over the replay with hypothetical orders.
+
+        ``latency`` is in blocks (at least 1). ``cancel_timing`` is
+        ``"before_takers"`` (Hyperliquid's rule) or ``"after_takers"`` (the
+        counterfactual). Fees are fractions of notional, so ``0.00015`` is
+        1.5 bp; a negative maker fee is a rebate. Hypothetical orders never
+        change the historical book.
+        """
+        raw = self._session.simulate(strategy, latency, cancel_timing, maker_fee, taker_fee)
+        return Simulation(raw)
 
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
         """All blocks from :meth:`blocks` in one frame."""

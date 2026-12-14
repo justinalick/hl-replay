@@ -74,3 +74,81 @@ def test_bad_coin():
             FIX / "btc_20251201_00_trades.jsonl.gz",
             coin="DOGE",
         )
+
+
+class OneBid(hl_replay.Strategy):
+    """A post-only bid of 0.001 BTC at the touch, before the first block."""
+
+    def __init__(self):
+        self.calls = 0
+        self.seen = []
+
+    def on_start(self, ctx):
+        assert ctx.block is None
+        self.id = ctx.submit("bid", ctx.best_bid, 0.001, "alo")
+
+    def on_block(self, ctx):
+        self.calls += 1
+        self.seen.extend(ctx.fills)
+
+
+def test_simulate_one_order(replay):
+    s = OneBid()
+    sim = replay.simulate(s, latency=2, maker_fee=0.00015)
+    assert s.calls == sim.blocks == 1_776
+    assert sim.anomalies == 0
+    assert sim.orders.height == 1
+    assert sim.fills.height == len(s.seen) > 0
+    assert sim.fills["liquidity"].to_list() == ["maker"] * sim.fills.height
+    filled = sim.fills["sz"].sum()
+    assert sim.orders["filled"][0] == pytest.approx(filled)
+    p = sim.pnl
+    assert p["position"] == pytest.approx(filled)
+    assert p["gross"] - p["net"] == pytest.approx(p["maker_notional"] * 0.00015)
+
+
+class Requote(hl_replay.Strategy):
+    """Join the best bid, then move the bid to each new best bid."""
+
+    def __init__(self):
+        self.id = None
+        self.filled = 0.0
+
+    def on_block(self, ctx):
+        for order_id, _, sz, _ in ctx.fills:
+            if order_id == self.id:
+                self.filled += sz
+        if self.id is None or self.filled >= 0.001 - 1e-12:
+            self.id, self.filled = ctx.submit("bid", ctx.best_bid, 0.001), 0.0
+        elif self.id in ctx.resting and ctx.resting[self.id][1] != ctx.best_bid:
+            self.id = ctx.modify(self.id, ctx.best_bid, 0.001)
+
+
+def test_simulate_modifies_and_validates(replay):
+    sim = replay.simulate(Requote())
+    o = sim.orders
+    mods = o.filter(pl.col("replaces").is_not_null())
+    assert mods.height > 10
+    # Every modify that ran and found its order resting canceled it; the
+    # others placed nothing. One may still be pending at the end.
+    old = o["status"].gather(mods["replaces"]).to_list()
+    ran = [(n, b) for n, b in zip(mods["status"].to_list(), old) if n != "pending"]
+    assert len(ran) >= mods.height - 1
+    for new_status, old_status in ran:
+        assert (old_status == "canceled") == (new_status != "not_modified")
+    assert set(o["status"]) <= {"filled", "canceled", "resting", "pending", "not_modified"}
+    assert sim.anomalies == 0
+
+    class Bad(hl_replay.Strategy):
+        def on_start(self, ctx):
+            ctx.submit("bid", ctx.best_bid + 0.05, 0.001)  # off the 0.1 grid
+
+    with pytest.raises(ValueError, match="not a positive multiple"):
+        replay.simulate(Bad())
+
+    class Boom(hl_replay.Strategy):
+        def on_block(self, ctx):
+            raise KeyError("strategy bug")
+
+    with pytest.raises(KeyError):
+        replay.simulate(Boom())
