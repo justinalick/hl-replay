@@ -94,11 +94,41 @@ fn export(joined: &Joined, scale: Scale, name: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+/// The exported file as hftbacktest reads it.
+#[cfg(not(windows))]
+fn source(path: &str) -> DataSource<hftbacktest::types::Event> {
+    DataSource::File(path.to_owned())
+}
+
+/// hftbacktest 0.9.4 cannot open a file on Windows: `read_npy_file` calls
+/// `sync_all` on a read-only handle, which Windows refuses with "Access is
+/// denied" (os error 5). There the test reads the same file with this
+/// crate's reader and hands hftbacktest its records.
+#[cfg(windows)]
+fn source(path: &str) -> DataSource<hftbacktest::types::Event> {
+    let bytes = std::fs::read(path).unwrap();
+    let events: Vec<_> = hl_replay::hftbacktest::read_npy(&bytes)
+        .unwrap()
+        .into_iter()
+        .map(|e| hftbacktest::types::Event {
+            ev: e.ev,
+            exch_ts: e.exch_ts,
+            local_ts: e.local_ts,
+            px: e.px,
+            qty: e.qty,
+            order_id: e.order_id,
+            ival: e.ival,
+            fval: e.fval,
+        })
+        .collect();
+    DataSource::Data(hftbacktest::backtest::data::Data::from_data(&events))
+}
+
 /// hftbacktest over the exported feed: its L3 queue model, the exchange
 /// model that fills whole orders, no latency and no fees.
 fn backtest(path: &str, units: Units) -> Backtest<HashMapMarketDepth> {
     let asset = L3AssetBuilder::new()
-        .data(vec![DataSource::File(path.to_owned())])
+        .data(vec![source(path)])
         .latency_model(ConstantLatency::new(0, 0))
         .asset_type(LinearAsset::new(1.0))
         .fee_model(TradingValueFeeModel::new(CommonFees::new(0.0, 0.0)))
