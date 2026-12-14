@@ -169,6 +169,8 @@ Version 0.2.0. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes 
 
 Building needs Rust 1.85 or later. Running the tests needs Rust 1.91.1 or later, because the hftbacktest crate that one test runs the export through does.
 
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Every commit is scanned for secrets by gitleaks, before the commit (pre-commit hook) and in CI.
+
 ## Data
 
 Fixtures come only from the Oxford dataset, cut by [scripts/extract_oxford_fixture.py](scripts/extract_oxford_fixture.py) (byte-reproducible). The diffs and trades in the fixture are stripped of wallet addresses, but the order statuses keep the dataset's numeric user ids (the join compares them to recognize a modify), and the dataset's own `users.csv` maps those ids back to addresses. The fixture is not anonymized. No vendor data is used or redistributed.
