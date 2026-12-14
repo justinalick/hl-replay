@@ -8,8 +8,17 @@
 //! The whole book is one `Vec` in arrival order: historical orders and the
 //! resting hypothetical orders side by side. A level's queue is that `Vec`
 //! filtered by side and price, so "ahead of" is "earlier in the `Vec`".
-//! Hypothetical orders never change historical flow, and never see each
-//! other.
+//! By default hypothetical orders never change historical flow, and never
+//! see each other.
+//!
+//! In impact mode (DESIGN.md section 7) every historical order also has a
+//! size in the world with the hypothetical orders, its effective size. A
+//! hypothetical taker takes from effective sizes, in queue order. A
+//! historical fill or cut takes its size off the effective size, as far as
+//! it goes; a fill's flow is what it took there. Each historical event's
+//! flow goes to the resting hypothetical orders in price, then time,
+//! priority, each lot to one of them; size owed to an order is set aside
+//! from the flow when it is owed.
 //!
 //! A block is run as an explicit list of steps. Its batches are the runs of
 //! events whose class never drops. The last batch takes the hypothetical
@@ -51,6 +60,9 @@ enum Entry {
 /// reach every rule.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Coverage {
+    pub impact_takes: u64,
+    pub shared_flow: u64,
+    pub depleted_fills: u64,
     pub split_blocks: u64,
     pub queue_fills: u64,
     pub through_fills: u64,
@@ -73,6 +85,7 @@ pub struct Reference {
     pub cov: Coverage,
     pub latency: u64,
     pub timing: CancelTiming,
+    pub impact: bool,
     pub orders: Vec<SimOrder>,
     pub fills: Vec<SimFill>,
     pub anomalies: u64,
@@ -81,6 +94,8 @@ pub struct Reference {
     /// Size traded behind each order while size was still ahead of it.
     owed: Vec<u64>,
     book: Vec<Entry>,
+    /// Impact mode: effective size of each historical order.
+    eff: std::collections::HashMap<u64, u64>,
     pending: Vec<(u64, Action)>,
     blocks_done: u64,
 }
@@ -100,12 +115,19 @@ fn other(side: Side) -> Side {
 }
 
 impl Reference {
-    pub fn new(latency: u64, timing: CancelTiming) -> Self {
+    pub fn new(latency: u64, timing: CancelTiming, impact: bool) -> Self {
         Self {
             latency,
             timing,
+            impact,
             ..Self::default()
         }
+    }
+
+    /// Size of a historical order as hypothetical orders see it: its
+    /// effective size in impact mode, else its size.
+    fn seen(&self, oid: u64, size: u64) -> u64 {
+        if self.impact { self.eff[&oid] } else { size }
     }
 
     // ----- submitting -----
@@ -199,7 +221,9 @@ impl Reference {
     fn best(&self, side: Side) -> Option<Px> {
         self.levels()
             .into_iter()
-            .filter(|(s, _, q)| *s == side && q.iter().map(|o| o.1).sum::<u64>() > 0)
+            .filter(|(s, _, q)| {
+                *s == side && q.iter().map(|&(oid, sz)| self.seen(oid, sz)).sum::<u64>() > 0
+            })
             .map(|(_, px, _)| px)
             .next()
     }
@@ -224,7 +248,7 @@ impl Reference {
             self.book[..at]
                 .iter()
                 .map(|e| match *e {
-                    Entry::Hist(_, s, p, sz) if s == o.side && p == o.px => sz,
+                    Entry::Hist(oid, s, p, sz) if s == o.side && p == o.px => self.seen(oid, sz),
                     _ => 0,
                 })
                 .sum(),
@@ -377,14 +401,28 @@ impl Reference {
             }
             return;
         }
-        // GTC or IOC: take from the visible opposite levels, best first,
-        // without depleting them.
+        // GTC or IOC: take from the visible opposite levels, best first;
+        // in impact mode from each order's effective size, in queue order.
         let mut left = o.sz.0;
         for (side, px, q) in self.levels() {
             if side != other(o.side) || left == 0 || !better_or_equal(o.side, o.px, px) {
                 continue;
             }
-            let take = left.min(q.iter().map(|x| x.1).sum());
+            let take = if self.impact {
+                let mut got = 0;
+                for (oid, _) in q {
+                    let e = self.eff.get_mut(&oid).unwrap();
+                    let f = (left - got).min(*e);
+                    *e -= f;
+                    got += f;
+                    if f > 0 {
+                        self.cov.impact_takes += 1;
+                    }
+                }
+                got
+            } else {
+                left.min(q.iter().map(|x| x.1).sum())
+            };
             if take > 0 {
                 left -= take;
                 self.cov.taker_fills += 1;
@@ -428,10 +466,10 @@ impl Reference {
         }
     }
 
-    fn fill(&mut self, id: OrderId, block: u64, ts: u64, size: u64) {
+    fn fill(&mut self, id: OrderId, block: u64, ts: u64, size: u64) -> u64 {
         let f = size.min(self.remaining[id.0 as usize]);
         if f == 0 {
-            return;
+            return 0;
         }
         self.remaining[id.0 as usize] -= f;
         let o = &mut self.orders[id.0 as usize];
@@ -450,6 +488,7 @@ impl Reference {
             let at = self.position(id).unwrap();
             self.book.remove(at);
         }
+        f
     }
 
     /// One historical event: first what it does to each resting
@@ -459,24 +498,32 @@ impl Reference {
             Entry::Hist(_, _, _, sz) => sz,
             Entry::Virt(_) => unreachable!(),
         });
-        // Size traded against the historical order.
-        let traded = match e.kind {
-            EventKind::Fill { before, after } => before.0 - after.0,
-            EventKind::Remove {
-                reason: RemoveReason::Fill,
-            } => size,
-            _ => 0,
+        let traded = self.traded(e, size);
+        // Impact mode: one pool of flow, handed out in price-time priority.
+        let mut pool = match e.kind {
+            EventKind::Add { sz, .. } => sz.0,
+            _ => traded,
         };
+        let mut order = self.resting();
+        if self.impact {
+            order.sort_by_key(|id| {
+                let o = self.orders[id.0 as usize];
+                let px = if o.side == Side::Bid { -o.px.0 } else { o.px.0 };
+                (o.side == Side::Ask, px, self.position(*id).unwrap())
+            });
+        }
         let mut released = Vec::new();
-        for id in self.resting() {
+        for id in order {
             let o = self.orders[id.0 as usize];
+            let avail = if self.impact { pool } else { u64::MAX };
             if e.side != o.side {
                 // A taker that rests at a price crossing ours would have
                 // traded with us first. A post-only one would be rejected.
                 if let EventKind::Add { sz, .. } = e.kind {
                     if e.class == Class::Taker && better_or_equal(o.side, o.px, e.px) {
                         self.cov.crossing_taker_fills += 1;
-                        self.fill(id, block, e.ts_ns, sz.0);
+                        let f = self.fill(id, block, e.ts_ns, sz.0.min(avail));
+                        self.spend(&mut pool, f, sz.0);
                     }
                 }
                 continue;
@@ -485,7 +532,8 @@ impl Reference {
                 // A trade through our price on our side.
                 if traded > 0 && better_or_equal(o.side, o.px, e.px) {
                     self.cov.through_fills += 1;
-                    self.fill(id, block, e.ts_ns, traded);
+                    let f = self.fill(id, block, e.ts_ns, traded.min(avail));
+                    self.spend(&mut pool, f, traded);
                 }
                 continue;
             }
@@ -497,33 +545,89 @@ impl Reference {
                 released.push(id);
             } else if traded > 0 {
                 if self.ahead(id).unwrap() > 0 {
-                    self.owed[id.0 as usize] += traded;
+                    let i = id.0 as usize;
+                    let owe = if self.impact {
+                        traded
+                            .min(pool)
+                            .min(self.remaining[i].saturating_sub(self.owed[i]))
+                    } else {
+                        traded
+                    };
+                    self.owed[i] += owe;
+                    self.spend(&mut pool, owe, traded);
                 } else {
                     self.cov.queue_fills += 1;
-                    self.fill(id, block, e.ts_ns, traded);
+                    let f = self.fill(id, block, e.ts_ns, traded.min(avail));
+                    self.spend(&mut pool, f, traded);
                 }
             }
         }
-        // The event itself (filled hypothetical orders have left the book,
-        // so look the order up again).
-        let at = self.hist_position(e.oid);
-        match e.kind {
-            EventKind::Add { sz, .. } => self.book.push(Entry::Hist(e.oid, e.side, e.px, sz.0)),
-            EventKind::Fill { after, .. } | EventKind::Resize { after, .. } => {
-                if let Entry::Hist(_, _, _, sz) = &mut self.book[at.unwrap()] {
-                    *sz = after.0;
-                }
-            }
-            EventKind::Remove { .. } => {
-                self.book.remove(at.unwrap());
-            }
-        }
+        self.apply(e);
         for id in released {
             if self.ahead(id) == Some(0) && self.owed[id.0 as usize] > 0 {
                 let owed = std::mem::take(&mut self.owed[id.0 as usize]);
                 self.cov.owed_released += 1;
                 self.fill(id, block, e.ts_ns, owed);
             }
+        }
+    }
+
+    /// Size an event trades against its historical order of `size`: in
+    /// impact mode, what the fill takes off the order's effective size.
+    fn traded(&mut self, e: &Event, size: u64) -> u64 {
+        let raw = match e.kind {
+            EventKind::Fill { before, after } => before.0 - after.0,
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            } => size,
+            _ => 0,
+        };
+        if !self.impact {
+            return raw;
+        }
+        let eff = self.eff.get(&e.oid).copied().unwrap_or(0);
+        let traded = match e.kind {
+            EventKind::Fill { before, after } => eff - eff.saturating_sub(before.0 - after.0),
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            } => eff,
+            _ => 0,
+        };
+        self.cov.depleted_fills += u64::from(traded < raw);
+        traded
+    }
+
+    /// Apply a historical event to the book (filled hypothetical orders
+    /// have left it, so look the order up again).
+    fn apply(&mut self, e: &Event) {
+        let at = self.hist_position(e.oid);
+        match e.kind {
+            EventKind::Add { sz, .. } => {
+                self.book.push(Entry::Hist(e.oid, e.side, e.px, sz.0));
+                self.eff.insert(e.oid, sz.0);
+            }
+            EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
+                if let Entry::Hist(_, _, _, sz) = &mut self.book[at.unwrap()] {
+                    *sz = after.0;
+                }
+                let eff = self.eff.get_mut(&e.oid).unwrap();
+                *eff = eff.saturating_sub(before.0 - after.0);
+            }
+            EventKind::Remove { .. } => {
+                self.book.remove(at.unwrap());
+                self.eff.remove(&e.oid);
+            }
+        }
+    }
+
+    /// Impact mode: `used` of the event's flow is gone; count when an
+    /// order got less than the event offered.
+    fn spend(&mut self, pool: &mut u64, used: u64, offered: u64) {
+        if self.impact {
+            if *pool < offered {
+                self.cov.shared_flow += 1;
+            }
+            *pool -= used;
         }
     }
 }

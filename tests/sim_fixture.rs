@@ -38,6 +38,7 @@ fn quote(joined: &Joined, timing: CancelTiming) -> (u64, u64, u64) {
     let cfg = SimConfig {
         latency: NonZeroU64::new(2).unwrap(),
         cancel_timing: timing,
+        ..SimConfig::default()
     };
     let mut s = Simulator::new(replay, cfg);
     let mut live = Vec::new();

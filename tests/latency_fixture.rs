@@ -82,3 +82,25 @@ fn the_quoter_trades_at_every_latency() {
         assert!(f > 0, "k {k}");
     }
 }
+
+/// Impact mode only changes what takers take and how flow is shared among
+/// several resting orders on one side. The quoter sends post-only orders,
+/// one per side, so its fills are the same with it on.
+#[test]
+fn impact_mode_leaves_a_one_order_per_side_quoter_unchanged() {
+    let j = common::load().reconciled();
+    let scale = Scale::for_coin("BTC").unwrap();
+    let fills = |impact: bool| {
+        let replay = Replay::new(j.seeded_book().unwrap(), &j.events, ReplayConfig::default());
+        let cfg = SimConfig {
+            impact,
+            ..SimConfig::default()
+        };
+        let mut r = Runner::new(Simulator::new(replay, cfg), Quoter::new(scale));
+        r.run().unwrap();
+        r.sim().fills().to_vec()
+    };
+    let off = fills(false);
+    assert_ne!(off.len(), 0);
+    assert_eq!(off, fills(true));
+}

@@ -107,6 +107,27 @@ def test_simulate_one_order(replay):
     assert p["gross"] - p["net"] == pytest.approx(p["maker_notional"] * 0.00015)
 
 
+class TwoBidsAndAnIoc(hl_replay.Strategy):
+    """Two post-only bids at the touch and an IOC buy at the best ask."""
+
+    def on_start(self, ctx):
+        ctx.submit("bid", ctx.best_bid, 0.01, "alo")
+        ctx.submit("bid", ctx.best_bid, 0.01, "alo")
+        ctx.submit("bid", ctx.best_ask, 0.001, "ioc")
+        ctx.submit("bid", ctx.best_ask, 0.001, "ioc")
+
+    def on_block(self, ctx):
+        pass
+
+
+def test_impact_mode_never_fills_one_lot_twice(replay):
+    off = replay.simulate(TwoBidsAndAnIoc())
+    on = replay.simulate(TwoBidsAndAnIoc(), impact=True)
+    assert on.anomalies == off.anomalies == 0
+    # Each lot fills one order at most, so impact never adds fills.
+    assert on.fills["sz"].sum() <= off.fills["sz"].sum() + 1e-12
+
+
 class Requote(hl_replay.Strategy):
     """Join the best bid, then move the bid to each new best bid."""
 

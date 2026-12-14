@@ -160,7 +160,8 @@ impl Session {
     }
 
     /// Run a Python strategy over the replay with hypothetical orders.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false))]
+    #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
         py: Python<'py>,
@@ -169,6 +170,7 @@ impl Session {
         cancel_timing: &str,
         maker_fee: f64,
         taker_fee: f64,
+        impact: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let latency = NonZeroU64::new(latency)
             .ok_or_else(|| PyValueError::new_err("latency must be at least 1 block"))?;
@@ -191,6 +193,7 @@ impl Session {
             SimConfig {
                 latency,
                 cancel_timing,
+                impact,
             },
         );
         let adapter = PyStrategy {
