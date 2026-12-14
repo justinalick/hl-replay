@@ -178,17 +178,17 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M11. Hygiene
 
-- [ ] gitleaks runs as a pre-commit hook (config committed, setup in CONTRIBUTING or README) and in CI on every push and pull request
-- [ ] Issue 12 rows fixed or closed with a written reason: release tag guard, wheels installed and tested before upload, license files in wheels, crate size and license expression, fixture user ids, MSRV job, stale comments
-- [ ] Windows either in CI or its wheel dropped
+- [x] gitleaks runs as a pre-commit hook (config committed, setup in CONTRIBUTING or README) and in CI on every push and pull request
+- [x] Issue 12 rows fixed or closed with a written reason: release tag guard, wheels installed and tested before upload, license files in wheels, crate size and license expression, fixture user ids, MSRV job, stale comments
+- [x] Windows either in CI or its wheel dropped
 
 ### M12. Simulator API: strategy runner, fees, modify (B23, B24, B25)
 
-- [ ] `Strategy` trait in Rust and a Python equivalent: called once per block with the book, the strategy's orders and fills; returns submits, cancels and modifies, which take effect at block t + k
-- [ ] Fee model: maker and taker rates as parameters (negative maker rate allowed); every PnL is reported gross and net
-- [ ] Modify for hypothetical orders, following the queue rule DESIGN.md section 7 applies to observed modifies, with a test that a modify and a cancel plus a new order end at the same queue place
-- [ ] A runner with a strategy that does nothing reproduces the golden digest; one that submits a single order reproduces the existing single-order fills byte for byte
-- [ ] Hot path stays allocation-free with a no-op strategy (dhat test); benchmark table rerun
+- [x] `Strategy` trait in Rust and a Python equivalent: called once per block with the book, the strategy's orders and fills; returns submits, cancels and modifies, which take effect at block t + k
+- [x] Fee model: maker and taker rates as parameters (negative maker rate allowed); every PnL is reported gross and net
+- [x] Modify for hypothetical orders, following the queue rule DESIGN.md section 7 applies to observed modifies, with a test that a modify and a cancel plus a new order end at the same queue place
+- [x] A runner with a strategy that does nothing reproduces the golden digest; one that submits a single order reproduces the existing single-order fills byte for byte
+- [x] Hot path stays allocation-free with a no-op strategy (dhat test); benchmark table rerun
 
 ### M13. Light executable spec (B20)
 
