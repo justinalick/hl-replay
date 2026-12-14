@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1dfa32b..a27aa6c 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -169,7 +169,7 @@ impl Queue {
+         };
+         if e.px == self.px {
+             if self.ahead_oids.contains(&e.oid) {
+-                self.ahead = self.ahead.saturating_sub(left);
++                self.ahead = self.ahead.saturating_sub(traded);
+                 if matches!(e.kind, EventKind::Remove { .. }) {
+                     self.ahead_oids.remove(&e.oid);
+                 }

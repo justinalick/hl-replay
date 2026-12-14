@@ -54,6 +54,17 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  spec-mutants:
+    # Each patch in tests/spec/mutants seeds one bug into the simulator's
+    # priority or queue handling; the executable spec must fail on each.
+    name: spec catches seeded bugs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/spec_mutants.sh
+
   msrv:
     # The library and the bindings build on `rust-version`. The tests need a
     # newer compiler (README, Status), so this job only checks the libraries.

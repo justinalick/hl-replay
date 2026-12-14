@@ -1,0 +1,14 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1dfa32b..7e6e25b 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -50,7 +50,8 @@ pub struct Queue {
+ impl Queue {
+     /// A virtual order of `sz` joining the back of the level at `px` now.
+     pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
+-        Self::from_orders(side, px, sz, book.level_orders(side, px).into_iter())
++        let _ = book;
++        Self::from_orders(side, px, sz, std::iter::empty())
+     }
+ 
+     /// A virtual order of `sz` taking the queue position of the resting

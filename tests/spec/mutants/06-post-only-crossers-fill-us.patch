@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1dfa32b..a28a379 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -150,7 +150,7 @@ impl Queue {
+                 Side::Ask => e.px >= self.px,
+             };
+             return match e.kind {
+-                EventKind::Add { sz, .. } if crosses && e.class == Class::Taker => self.take(sz.0),
++                EventKind::Add { sz, .. } if crosses && e.class != Class::Lead => self.take(sz.0),
+                 _ => 0,
+             };
+         }

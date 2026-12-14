@@ -1,0 +1,12 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1dfa32b..7049d89 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -183,7 +183,6 @@ impl Queue {
+                 return 0;
+             }
+             if self.ahead > 0 {
+-                self.owed += traded;
+                 return 0;
+             }
+             return self.take(traded);
