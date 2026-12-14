@@ -51,7 +51,7 @@ fn a_strategy_that_does_nothing_reproduces_the_golden_digest() {
     let mut r = Runner::new(sim(&j, 1, CancelTiming::BeforeTakers), s);
     assert_eq!(r.run(), Ok(1776));
     assert_eq!(r.strategy().d.0, GOLDEN, "{:#018x}", r.strategy().d.0);
-    assert!(r.sim().fills().is_empty());
+    assert_eq!(r.sim().fills(), &[], "nothing was submitted");
 }
 
 /// The README example: one post-only bid of 0.001 BTC at the touch, live
@@ -143,7 +143,7 @@ fn a_quoting_strategy_reproduces_the_quoter_run_by_hand() {
     let scale = Scale::for_coin("BTC").unwrap();
     for timing in [CancelTiming::BeforeTakers, CancelTiming::AfterTakers] {
         let fills = quote_by_hand(&j, timing);
-        assert!(!fills.is_empty());
+        assert!(!fills.is_empty(), "the quotes trade");
         let mut r = Runner::new(sim(&j, 2, timing), Quoter::default());
         r.run().unwrap();
         assert_eq!(r.sim().fills(), &fills[..], "{timing:?}");
