@@ -75,6 +75,7 @@ pub mod oxford;
 pub mod reconcile;
 pub mod replay;
 pub mod sim;
+pub mod strategy;
 pub mod study;
 
 pub use book::{Book, BookError, Snapshot};

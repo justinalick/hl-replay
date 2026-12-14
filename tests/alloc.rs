@@ -1,4 +1,5 @@
-//! Verifies the replay hot path is allocation-free in steady state
+//! Verifies the replay hot path, alone and under the strategy runner, is
+//! allocation-free in steady state
 //! (ROADMAP.md M2). dhat's counting allocator wraps the system allocator;
 //! the allocation count must not move while the whole input replays.
 //!
@@ -7,6 +8,8 @@
 //! (`docs/benchmarks.md`).
 
 use hl_replay::replay::{Digest, Replay, ReplayConfig};
+use hl_replay::sim::{SimConfig, Simulator};
+use hl_replay::strategy::{NoOp, Runner};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -23,7 +26,7 @@ fn replay_hot_path_does_not_allocate() {
 
     // On the seeded book, and on a copy of it, which is what the benches
     // time.
-    for (name, book) in [("copy", seeded.clone()), ("seeded book", seeded)] {
+    for (name, book) in [("copy", seeded.clone()), ("seeded book", seeded.clone())] {
         let mut r = Replay::new(book, &joined.events, ReplayConfig::default());
         let mut d = Digest::default();
         let before = dhat::HeapStats::get().total_blocks;
@@ -38,4 +41,14 @@ fn replay_hot_path_does_not_allocate() {
             joined.events.len()
         );
     }
+
+    // The same replay under the strategy runner with a strategy that never
+    // acts (ROADMAP.md M12): the simulator and the runner add no allocation.
+    let replay = Replay::new(seeded.clone(), &joined.events, ReplayConfig::default());
+    let mut r = Runner::new(Simulator::new(replay, SimConfig::default()), NoOp);
+    let before = dhat::HeapStats::get().total_blocks;
+    let blocks = r.run();
+    let after = dhat::HeapStats::get().total_blocks;
+    assert!(blocks.unwrap() > 0);
+    assert_eq!(after - before, 0, "runner: {} allocations", after - before);
 }
