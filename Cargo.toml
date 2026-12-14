@@ -41,7 +41,6 @@ must_use_candidate = "allow"
 # Remaining panics are internal invariants (expect messages say which);
 # the two reachable ones are documented on Simulator::submit and npy_header.
 missing_panics_doc = "allow"
-# Error and panic sections are written with the public API docs in M4.
 
 [[bench]]
 name = "replay"
