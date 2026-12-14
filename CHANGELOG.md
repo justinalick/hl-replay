@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Breaking: `sim::SimOrder` gains `replaces` and `sim::Status` gains `NotModified`, so code that builds a `SimOrder` or matches every `Status` needs the new field or arm.
+
+- **Strategy runner.** `strategy::Strategy` (called before the first block and after every block, acting through `Ctx`: submit, cancel, modify) and `strategy::Runner`. A strategy that never acts reproduces the golden digest; a strategy's fills equal the same calls made by hand; the hot path stays allocation-free with a no-op strategy.
+- **Fees and PnL.** `strategy::Fees` (maker and taker rates as fractions of notional, negative maker rate for a rebate) and `strategy::Pnl` (cash, inventory at the mid, fees, gross and net). `study::Markout` gains `net_pnl` and `net_bps`.
+- **Modify for hypothetical orders.** `Simulator::modify` cancels an order and places a replacement as one action, sorted by the replacement (DESIGN.md S2) and queued at the back of its level, as an observed modify is. `Simulator::orders` and `Simulator::open_orders` list the orders.
+- **Python strategies.** `OxfordReplay.simulate(strategy, latency, cancel_timing, maker_fee, taker_fee)` runs a `hl_replay.Strategy` subclass through the same runner and returns fills and orders as Polars frames and the PnL gross and net.
 - **Fixed: a failed replay now ends.** After `Replay::step` or `Simulator::step` returns an error, every later call returns `None`. Before, each call returned an error again, so a loop that ignored errors never ended (issue 12).
 - **CI.** Windows joins Ubuntu and macOS in the Rust job, which covers the Windows wheel's code on every push. A new job checks that both libraries build on Rust 1.85, the declared `rust-version`. CONTRIBUTING.md documents the gitleaks pre-commit hook.
 

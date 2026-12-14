@@ -43,7 +43,8 @@ flowchart LR
 2. **Reconcile before anything else.** The data has no snapshots, so correctness is checked two ways: book invariants after every block (linked lists, level totals, no empty order or level, an uncrossed book), and each stream against the other two on every event (an add against its status, a fill against its trade and against the first order of the best level, what an order took against what its statuses report). That is 28 named checks, each with a unit test that feeds it a failing input (DESIGN.md section 6). The benches, the examples and the Python bindings run them first and stop on any violation.
 3. **Replay block by block.** The unit of time is the block: every event that carries one block time. Inside a block Hyperliquid sorts the actions: those that place no GTC or IOC order (post-only orders among them), then cancels, then GTC and IOC orders. A modify is sorted by the order it places. The data lists events in execution order, and 99% of blocks are one sorted run. The replay cuts the others into batches where the order starts again (DESIGN.md section 7 and D3).
 4. **The book.** Prices and sizes are exact integers (no floats). Orders live in a slab with intrusive doubly linked FIFO levels, so add, fill, cancel and insert-before are O(1) after one hash lookup. Price levels are a sorted `Vec` with the best price at the end, so the touch is the cheap end. The book is sized for the most orders and levels that rest at once, so the hot path never allocates.
-5. **Hypothetical orders.** A simulated order never changes historical flow. It records the historical orders ahead of it at its price. It fills when trades consume that queue and reach orders behind it, when trades print through its price, or when a taker order comes to rest through its price. Cancels ahead move it up but never fill it. Actions land `k` blocks after submission, in the phase the sort puts them in. The model is validated against every historical trade (`sim::validate_queue_model`).
+5. **Hypothetical orders.** A simulated order never changes historical flow. It records the historical orders ahead of it at its price. It fills when trades consume that queue and reach orders behind it, when trades print through its price, or when a taker order comes to rest through its price. Cancels ahead move it up but never fill it. Actions land `k` blocks after submission, in the phase the sort puts them in. The model is validated against every historical trade (`sim::validate_queue_model`). A modify cancels and places a replacement at the back of its level, as Hyperliquid's modifies do in the data.
+6. **Strategies.** A `Strategy` (Rust trait, or a Python class) is called after every block with the book, its orders and its new fills, and returns submits, cancels and modifies through its context. Profit is reported gross and net of maker and taker fees. The runner is checked to add nothing: a strategy that does nothing reproduces the golden replay digest, and the hot path stays allocation-free.
 
 Full design, data formats and the decisions behind them: [DESIGN.md](DESIGN.md).
 
@@ -130,6 +131,24 @@ r = hl_replay.OxfordReplay(
 )                              # raises if the three files do not reconcile
 events = r.events()            # Polars: one row per book event
 top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
+```
+
+A strategy in Python: rest a bid of 0.001 BTC at the touch and move it to every new best bid (a modify goes to the back of the queue).
+
+```python
+class Chase(hl_replay.Strategy):
+    def __init__(self):
+        self.id = None
+
+    def on_block(self, ctx):              # after every block
+        if self.id not in ctx.open:       # never placed, filled or rejected
+            self.id = ctx.submit("bid", ctx.best_bid, 0.001, "alo")
+        elif self.id in ctx.resting and ctx.resting[self.id][1] != ctx.best_bid:
+            self.id = ctx.modify(self.id, ctx.best_bid, 0.001)
+
+sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045)
+sim.fills, sim.orders          # Polars frames
+sim.pnl["gross"], sim.pnl["net"]
 ```
 
 Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 feed format:
