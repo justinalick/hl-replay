@@ -56,7 +56,18 @@ def sb(t, n, arm, h):
     return 0.5 * (bps(0) + bps(1)) * 1e4
 
 
-def share(t, n, arm):
+def notional(t, n, arm):
+    """Filled notional of both sides, from the block-end horizon."""
+    o = off(n, arm) + 1
+    return t[..., o + (0 * NH) * 2] + t[..., o + (1 * NH) * 2]
+
+
+def share(t, n, arm, pooled=False):
+    """Size the arm adds over the fills that happened. Across coins sizes are
+    in different units, so the pooled share weighs fills by notional, as
+    M9 does (scripts/m9_pooled.py, share)."""
+    if pooled:
+        return notional(t, n, arm) / notional(t, 1, "baseline")
     return size(t, n, arm) / size(t, 1, "baseline")
 
 
@@ -103,7 +114,8 @@ def main():
     for coin in COINS + ("pooled",):
         days = days_of(hours, coin)
         w = lambda f: m9.wild_t(days, f, rng, a.boot)
-        po = {"share": w(lambda t: share(t, 1, "post_only")),
+        pl = coin == "pooled"
+        po = {"share": w(lambda t: share(t, 1, "post_only", pl)),
               "post_only_bps": {}, "baseline_bps": {}, "gap_bps": {}}
         for h, hn in HNAMES.items():
             po["post_only_bps"][hn] = w(lambda t, h=h: sb(t, 1, "post_only", h))
@@ -118,12 +130,12 @@ def main():
         ws = {}
         for n in WINDOWS:
             ws[n] = {
-                "cancel_share": w(lambda t, n=n: share(t, n, "cancel")),
+                "cancel_share": w(lambda t, n=n: share(t, n, "cancel", pl)),
                 "cancel_gap_1s_bps": w(lambda t, n=n: sb(t, n, "cancel", 1) - sb(t, 1, "baseline", 1)),
-                "post_only_share": w(lambda t, n=n: share(t, n, "post_only")),
+                "post_only_share": w(lambda t, n=n: share(t, n, "post_only", pl)),
                 "post_only_gap_1s_bps": w(lambda t, n=n: sb(t, n, "post_only", 1) - sb(t, 1, "baseline", 1)),
-                "cancel_share_ratio_to_1": w(lambda t, n=n: share(t, n, "cancel") / share(t, 1, "cancel")),
-                "post_only_share_ratio_to_1": w(lambda t, n=n: share(t, n, "post_only") / share(t, 1, "post_only")),
+                "cancel_share_ratio_to_1": w(lambda t, n=n: share(t, n, "cancel", pl) / share(t, 1, "cancel", pl)),
+                "post_only_share_ratio_to_1": w(lambda t, n=n: share(t, n, "post_only", pl) / share(t, 1, "post_only", pl)),
             }
         out["windows"][coin] = ws
     for k, p in zip(keys, m9.holm(np.array(ps))):
