@@ -24,7 +24,7 @@ import polars as pl
 from ._hl_replay import Context, load_oxford
 
 __all__ = ["Context", "OxfordReplay", "Simulation", "Strategy"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 class Strategy:

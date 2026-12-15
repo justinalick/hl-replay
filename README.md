@@ -14,10 +14,19 @@ All numbers are on real data from the Oxford L4 dataset: the first three rows on
 |---|---|
 | **Correct** | Every fill in the replay is the next trade in Oxford's trade file, with the same order, price and size: **141,934 fills** in the two hours, no trade left over. 28 named checks tie the book diffs, the order statuses and the trades to each other after every one of 75,519 blocks. A virtual twin at the queue position of each of 106,740 orders that traded fills **exactly** as the real order did: **0 mismatches**. The checks are tested too: of 23 kinds of error injected into the fixture, 20 are caught every time, and the three that can get through are named. |
 | **Deterministic** | The same replay digest on Linux x86 and macOS ARM in CI, every run. |
-| **Fast** | **78 ns p50, 327 ns p99** per book update over a full hour (5.0 M updates), **18.7 M updates/s** for the replay, **zero heap allocations** in it (tested on the fixture and both hours). From compressed files to a verified replay that hour takes 13 s: parsing, joining and checking are the slow part, not the book. |
+| **Fast** | **78 ns p50, 327 ns p99** per book update over a full hour (5.0 M updates), **18.7 M updates/s** for the replay, **zero heap allocations** in it (tested on the fixture and both hours). From compressed files to a verified replay that hour takes 7 s: parsing, joining and checking are the slow part, not the book. |
 | **Useful** | Study: Hyperliquid runs a block's cancels before its takers. With **takers before cancels**, makers would have filled **9.35% more** notional (95% interval 8.4% to 10.3%), all of it on quotes that were being pulled. Those extra fills mark worse than the maker fills that happened: **-0.38 bps** [-0.46, -0.31] at 1 s, negative and significant after Holm correction for BTC, ETH and SOL separately, and negative on all 30 coin-days. At 10 s and 60 s the gap stays negative but is significant only for SOL at 10 s. BTC, ETH and SOL over every hour of 10 hash-drawn days of December 2025 (681 coin-hours, plan committed before the run), a ceiling and not what the rule is worth, behavior held fixed: [method, intervals, concentration and caveats](docs/cancel-first.md). The two hours above, studied first, had overstated it at 13.4% and 13.75%. |
 
-Version 0.2.0 adds the multi-day study, the viewer, the node-fill check of the block unit and the oxarchive cross-check, and fixes the queue order of seeded orders: [CHANGELOG.md](CHANGELOG.md). Version 0.1.2 answered an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): it fixed the two blockers and four majors, the minor one in part, and withdrew 0.1.1's study headline and its fixture-only benchmark numbers.
+**More studies on the same 681 coin-hours** (each with a plan committed before its run, M9's day-clustered bootstrap, Holm across its tests; all before fees, no market impact):
+
+| Question | Answer, pooled over BTC, ETH, SOL | Report |
+|---|---|---|
+| What is the front of the queue worth over joining the back? | **+0.125 bps** per place held for 10 s [+0.094, +0.156]; every coin and horizon significant. Every place still loses to the mid; the front loses less. | [queue-value.md](docs/queue-value.md) |
+| What does one more block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill for the first block [-0.087, -0.068], -0.300 by five. The quoter loses at every latency. | [latency.md](docs/latency.md) |
+| What does "post-only before takers" hand to fresh post-only orders? | **10.5%** of traded size [9.3, 11.8], marking **+0.55 bps** better than the average maker fill at 1 s [+0.39, +0.71]: the mirror of the cancel rule. | [priority-rules.md](docs/priority-rules.md) |
+| Which takers are expensive for makers? | **TWAP slices are cheap:** maker fills against them mark +0.44 bps at 10 s against -0.53 for other takers; significant in 5 of 9 coin-horizons. Taker size and sweep depth: no detectable difference after Holm. | [toxicity.md](docs/toxicity.md) |
+
+Version 0.3.0 adds a strategy runner with fees and modifies, an opt-in market-impact mode, an executable spec, the four studies above and the node-action check of in-block order. Version 0.2.0 added the multi-day study, the viewer, the node-fill check of the block unit and the oxarchive cross-check, and fixed the queue order of seeded orders: [CHANGELOG.md](CHANGELOG.md). Version 0.1.2 answered an audit of 0.1.1 that found seven problems ([issues 6 to 12](https://github.com/justinalick/hl-replay/issues?q=label%3Aaudit)): it fixed the two blockers and four majors, the minor one in part, and withdrew 0.1.1's study headline and its fixture-only benchmark numbers.
 
 ## See it
 
@@ -175,17 +184,17 @@ cargo run --release --example cancel_first -- \
 
 - **Oxford data only.** The replay reads no node output. Hyperliquid's public node fills were used only to check the block unit (below); node book diffs and snapshots are not public, so exact snapshot reconciliation is not done.
 - **BTC, ETH and SOL.** Each coin needs its size decimals; these three, the coins Oxford has full data for, are verified against data.
-- **Blocks come from block times.** Oxford has no block heights, so a block is every event with one block time. Hyperliquid's node fills confirm that each such time is exactly one chain block (265,294 trades over two hours, DESIGN.md S8). The replay sees only blocks that touch the coin, about 1 in 1.2 chain blocks for BTC, so a latency of `k` blocks is at least `k` chain blocks. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run, and the data cannot say why (DESIGN.md D3).
-- **No market impact.** Simulated orders do not change what historical traders did.
+- **Blocks come from block times.** Oxford has no block heights, so a block is every event with one block time. Hyperliquid's node fills confirm that each such time is exactly one chain block (265,294 trades over two hours, DESIGN.md S8). The replay sees only blocks that touch the coin, about 1 in 1.2 chain blocks for BTC, so a latency of `k` blocks is at least `k` chain blocks. In 1.1% and 0.5% of the two hours' blocks the events are not one sorted run. Hyperliquid's ordered node actions explain 592 of those 599 blocks: the join gives some events the wrong class (DESIGN.md S9, D3). Relabeling them moves the study's share by at most 0.3 points on those hours.
+- **No market impact by default.** Simulated orders do not change what historical traders did. An opt-in mode (`SimConfig::impact`) lets simulated takers deplete the book and simulated resting orders take fills ahead of historical ones; nobody reacts to them in either mode.
 - **Orders the data never touches are invisible.** An order resting untouched through the whole window cannot be seen, so a simulated order may have more queue ahead than the replay shows. Longer windows shrink this.
 - **Reconciliation has known blind spots**, listed in DESIGN.md section 6: for example the size of a reduce-only order until a cancel or a fill pins it.
 - **Plain FIFO.** Correct for the December 2025 data. Hyperliquid added priority fees in 2026, which the event type supports (`insert_before`) but the Oxford data does not contain.
 - **Nothing streams.** The three files are read whole, so memory grows with the input: an hour of BTC needs 2 GB.
-- **The study is one month, before priority fees.** December 2025, three coins. 39 of the 720 sampled coin-hours could not be replayed because Oxford's files are broken there (listed in docs/m9-hours.tsv).
+- **The studies are one month, before priority fees.** December 2025, three coins. 39 of the 720 sampled coin-hours could not be replayed because Oxford's files are broken there (listed in docs/m9-hours.tsv).
 
 ## Status
 
-Version 0.2.0. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
+Version 0.3.0. Scope and acceptance criteria: [ROADMAP.md](ROADMAP.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 Building needs Rust 1.85 or later. Running the tests needs Rust 1.91.1 or later, because the hftbacktest crate that one test runs the export through does.
 
