@@ -216,8 +216,8 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 
 ### M17. Maker fill toxicity by taker type (B28)
 
-- [ ] Maker fill markout split by TWAP slice or not (`twap_id`), taker size bucket and levels crossed, per coin, with intervals and Holm across splits
-- [ ] No wallet-level labels; only fields the parser already reads
+- [x] Maker fill markout split by TWAP slice or not (`twap_id`), taker size bucket and levels crossed, per coin, with intervals and Holm across splits
+- [x] No wallet-level labels; only fields the parser already reads
 
 ### M18. Market-impact mode (B22)
 
