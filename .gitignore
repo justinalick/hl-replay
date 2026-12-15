@@ -32,6 +32,7 @@ rustc-ice-*.txt
 !study/m9/m9_sums.tar.gz
 !study/m15/m15_sums.tar.gz
 !study/m16/m16_sums.tar.gz
+!study/m17/m17_sums.tar.gz
 
 # Python
 __pycache__/
