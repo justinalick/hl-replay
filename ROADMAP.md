@@ -234,8 +234,8 @@ Status: the maintainer asked for every backlog item from B18 to B28 on 2026-12-1
 ### M20. Ship v0.3
 
 - [x] README within the five-minute budget: the strategy runner in one example, the headline of each finished study with its interval
-- [ ] `CHANGELOG.md` entry; tag v0.3.0; crates.io and PyPI
-- [ ] Writeup addendum on justinalick.com
+- [x] `CHANGELOG.md` entry; tag v0.3.0; crates.io and PyPI
+- [x] Writeup addendum on justinalick.com
 
 ### Rules for v0.3
 
