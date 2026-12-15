@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-15)
 
 Breaking: `sim::SimConfig` gains `impact` (code that builds one with a struct literal needs it, or `..SimConfig::default()`); `sim::SimOrder` gains `replaces` and `sim::Status` gains `NotModified`, so code that builds a `SimOrder` or matches every `Status` needs the new field or arm. `study::Report` gains `post_only` and `study::Span` gains `post_only`, so code that builds either with a struct literal needs the new field.
 
