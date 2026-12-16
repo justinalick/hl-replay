@@ -104,3 +104,29 @@ jobs:
       - name: Committed study JSON is strict (no NaN or Infinity)
         run: python3 -I scripts/check_strict_json.py docs
         if: ${{ !cancelled() }}
+      - name: PyPI README shows every Python name in docs/usage.md
+        run: python3 -I scripts/check_python_docs.py names
+        if: ${{ !cancelled() }}
+
+  python-stranger:
+    # ROADMAP rule 18: install the built wheel where no checkout is visible
+    # and run the README and usage examples word for word.
+    name: python wheel as a stranger
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bundled fixture matches the committed one
+        run: for f in btc_20251201_00_book_diffs.jsonl.gz btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz ATTRIBUTION.md; do cmp "tests/fixtures/oxford/$f" "python/hl_replay/fixture/$f" || exit 1; done
+      - name: Build the wheel
+        run: pip install "maturin>=1.7,<2" && maturin build --release -m python/Cargo.toml -o "$RUNNER_TEMP/wheels"
+      - name: Install it into a clean environment outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/stranger"
+          "$RUNNER_TEMP/stranger/bin/pip" install "$RUNNER_TEMP"/wheels/*.whl
+      - name: README, usage and PyPI examples run word for word
+        run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"

@@ -4,7 +4,43 @@
 
 An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. It replays the Oxford L4 dataset block by block with Hyperliquid's in-block ordering, tracks exact queue position, and fills hypothetical orders against real flow with latency in blocks. **Would my order have filled, when, and what was ahead of it?**
 
-It models Hyperliquid as of December 2025: plain FIFO, no priority fees.
+The answer counts only the queue the data shows. Resting orders that never traded or got cancelled in the window are invisible, so real queues were longer and simulated fill rates are an upper bound.
+
+**Data:** Oxford L4 only (BTC, ETH, SOL, December 2025), matched as Hyperliquid ran then: plain FIFO, no priority fees. No 2026 data yet.
+
+## Try it
+
+```python
+import hl_replay, polars as pl  # pip install hl-replay
+
+r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")  # 3 min of BTC that ship with the package
+
+class Bid(hl_replay.Strategy):  # rest 0.01 BTC $20 under the best bid, note the queue ahead of it
+    ahead = None
+    def on_start(self, ctx): ctx.submit("bid", ctx.best_bid - 20, 0.01, "alo")
+    def on_block(self, ctx):
+        if self.ahead is None and 0 in ctx.resting: self.ahead = ctx.resting[0][3]
+
+b = Bid()
+fills = r.simulate(b, latency=2).fills
+print(f"{b.ahead} BTC ahead at entry")
+print(fills.group_by("block", pl.from_epoch("ts_ns", "ns").alias("time"), "px", maintain_order=True).agg(pl.col("sz").sum().round(5)))
+```
+
+```text
+1.59908 BTC ahead at entry
+shape: (2, 4)
+┌───────┬───────────────────────────────┬─────────┬─────────┐
+│ block ┆ time                          ┆ px      ┆ sz      │
+│ ---   ┆ ---                           ┆ ---     ┆ ---     │
+│ i64   ┆ datetime[ns]                  ┆ f64     ┆ f64     │
+╞═══════╪═══════════════════════════════╪═════════╪═════════╡
+│ 19    ┆ 2025-12-01 00:00:05.329464033 ┆ 90305.0 ┆ 0.00166 │
+│ 20    ┆ 2025-12-01 00:00:05.399799471 ┆ 90305.0 ┆ 0.00834 │
+└───────┴───────────────────────────────┴─────────┴─────────┘
+```
+
+CI runs this in a clean environment from the built wheel and fails if the output changes. Rust, strategies, export, reproduction: [usage.md](docs/usage.md).
 
 ## Results
 
@@ -37,12 +73,9 @@ flowchart LR
     D --> H["Python, hftbacktest"]
 ```
 
-1. **Join.** Diffs take their order's status time; fills take their trade's time.
-2. **Reconcile first.** 28 checks of each stream against the other two; any violation stops the run.
-3. **Replay by block.** Post-only and other non-taking actions, then cancels, then GTC and IOC orders.
-4. **Book.** Integer prices and sizes; a slab with intrusive FIFO lists makes add, fill and cancel O(1). The hot path never allocates.
-5. **Hypothetical orders.** They never change historical flow; they fill when trades consume the queue ahead or cross their price. Actions land `k` blocks after submission. Hyperliquid's tick and $10 minimum are enforced on request (always in Python).
-6. **Strategies.** Rust or Python, called every block; P&L net of fees.
+1. **Join** the three Oxford streams; **reconcile** each against the other two (28 checks); any violation stops the run.
+2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer book, O(1) add, fill and cancel, no allocation on the hot path.
+3. **Hypothetical orders** never change historical flow; they fill when trades consume the queue ahead or cross their price, `k` blocks after submission. Strategies in Rust or Python; P&L net of fees.
 
 Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/projects/hl-replay/viewer/).
 
@@ -67,27 +100,9 @@ Medians on a shared 4-vCPU VM after reconciling; the last row on rustc 1.97, the
 
 No public book snapshots exist to check against. Full list: [correctness.md](docs/correctness.md).
 
-## Quick start
-
-```python
-import hl_replay  # pip install hl-replay
-
-r = hl_replay.OxfordReplay(
-    "tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz",
-    "tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz",
-    "tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz",
-    coin="BTC",
-)                              # raises if the files do not reconcile
-top = r.top_of_book(depth=5)   # Polars, one row per block
-```
-
-Rust, strategies, export, reproduction: [usage.md](docs/usage.md).
-
 ## Limitations
 
-- Oxford data only: BTC, ETH, SOL, December 2025.
 - No market impact unless opted in; nobody reacts.
-- Untouched resting orders are invisible; real queues can be longer.
 - Files load whole: a BTC hour needs 2 GB.
 
 ## Status and license
