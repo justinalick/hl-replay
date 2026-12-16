@@ -255,13 +255,13 @@ Status: chosen by the maintainer on 2026-12-16 as 0.3.1 ("0.3.1 fixes, then stop
 
 ### M21. Bound the in-block labeling error (issue 30)
 
-- [ ] Every rerun below uses the M22 allocator fix, in both label arms, so the label effect is not mixed with the allocator effect
-- [ ] Post-only-first arm rerun with node-action labels on 2025-12-01 hours 0 and 1 (data already held), reported beside the cancel-first rerun in DESIGN.md D3 and docs/priority-rules.md
-- [ ] Sample fixed before any pull: one hour per study day, drawn by a seed written in the plan (10 hours); bucket coverage for those hours checked first
+- [x] Every rerun below uses the M22 allocator fix, in both label arms, so the label effect is not mixed with the allocator effect
+- [x] Post-only-first arm rerun with node-action labels on 2025-12-01 hours 0 and 1 (data already held), reported beside the cancel-first rerun in DESIGN.md D3 and docs/priority-rules.md
+- [ ] Deferred by the maintainer on 2026-12-16 ("Ship 0.4.0 without it"; the two-hour bound is in DESIGN.md D3), for this and the next two items. Sample fixed before any pull: one hour per study day, drawn by a seed written in the plan (10 hours); bucket coverage for those hours checked first
 - [ ] Each requester-pays pull has the maintainer's typed OK, with its size and cost stated first (estimate: about 98 GB, about $9); raw node files never committed
 - [ ] Cancel-first and post-only-first arms rerun relabeled on the sample; the shift of each headline reported against its interval half-width
-- [ ] Until the post-only rerun lands, the README's post-only headline (10.5%, +0.55 bps) carries a note that it uses the labels issue 30 says are wrong (`Class::Maker` in `src/study.rs`)
-- [ ] Issue 30 closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
+- [x] Until the post-only rerun lands, the README's post-only headline (10.5%, +0.55 bps) carries a note that it uses the labels issue 30 says are wrong (`Class::Maker` in `src/study.rs`)
+- [ ] Issue 30 stays open until the sample is relabeled (maintainer's choice, 2026-12-16). Closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
 
 ### M22. Study correctness (outside audit, 2026-12-16)
 
