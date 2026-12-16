@@ -243,7 +243,7 @@ Rules 1 to 4, 6, 8 and 9 apply. In addition:
 
 10. **Kill rule.** Cut from the end: M19 first, then M18, then the block-length arm of M16, then M17. Never add scope to recover time. If M12 runs past three weekends, stop and ship what passes.
 11. **Studies follow M9.** No study number is published without a committed plan, a reconciled replay of every hour it uses, and intervals.
-12. **Data.** Oxford data only for studies; no vendor data. Work on markets after December 2025 or on HIP-3 is out of scope.
+12. **Data.** Oxford data for studies until M26 ships; vendor data allowed through M25 and M26 under rule 11, never committed. (Amended 2026-12-17 by the maintainer, [docs/reviews/usability-2026-12-17.md](docs/reviews/usability-2026-12-17.md).)
 
 ## Milestones (v0.4.0, corrections, then stop)
 
@@ -287,43 +287,68 @@ Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets a
 - [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person (799 words and 163 before the studies table on 2026-12-16; detail in docs/correctness.md and docs/usage.md; the cold read is still to do)
 - [x] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
 - [x] Stale approval issues (2 to 5, 19 to 25) closed, each with a link to what shipped
-- [ ] `CHANGELOG.md` entry with a dated addendum on the corrected study; tag v0.4.0; crates.io and PyPI
+- [x] `CHANGELOG.md` entry with a dated addendum on the corrected study; tag v0.4.0; crates.io and PyPI (2026-12-16)
 
-## Milestones (v0.5)
+## Milestones (v0.5, usable on 2026 data)
 
-Status: asked for by the maintainer on 2026-12-16. Starts only when M23 (ship 0.4.0) is done; each milestone needs the maintainer's approval in an issue before work starts (rule 3). Outside-audit items B3, B4, C1 to C4 and D are candidates here or in the backlog, each with its own approval.
+Status: set by the maintainer's instructions of 2026-12-17 ([docs/reviews/usability-2026-12-17.md](docs/reviews/usability-2026-12-17.md); findings are issues 36 to 45, label `usability-review`). They replace the v0.5 plan of 2026-12-16 (fidelity, then streaming), which moves to v0.6. Direction, in the maintainer's words: "hl-replay is a tool for users, not only a correctness showcase. Its rigor stays. It's no longer the goal on its own."
 
-**Budget.** 4 weekends: M24 2.5, M25 1, M26 0.5.
+M23 shipped 0.4.0 on 2026-12-16. Its two open items move: the one-toolchain benchmark rerun to M26, the timed cold read to rule 18's stranger test in M24. M21's three deferred items (the paid relabel sample, issue 30) move to v0.6 with the studies.
 
-### M24. Fidelity: where the simulator is wrong, and by how much
+Studies are frozen. No new studies or study reruns on Oxford data until M26 ships, unless a finding blocks a criterion below.
 
-Was 0.3.1 M22 until the maintainer moved it out on 2026-12-16 ("Ship fixes now, study in v0.4"); v0.5 since 0.3.1 became 0.4.0; folds in the former v0.4 L2 queue-model and multi-hour milestones. The twin check (a twin at the exact queue position of each traded order fills as the order did) shows the queue model is consistent with the data; it cannot show how a fill simulator does without the exact queue, or what the replay misses. Behavior is held fixed in every replay, so how other traders would react cannot be tested from history; the report says so.
+**Budget.** 3 weekends: M24 0.5, M25 0.5, M26 2.
 
-- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), models, error measures, horizons, what counts as a null
-- [ ] Holdout: for a seeded random sample of real resting orders, the order is removed from the replay and a hypothetical order of the same side, price and size is submitted at its submission block; predicted against realized fill (yes or no) and fill time in blocks, per coin, bucketed by queue ahead at entry
-- [ ] Calibration of L2 queue models: hftbacktest's `RiskAverseQueueModel` and `ProbQueueModel` (its docs, "Queue Models", citing Rigtorp 2013) run on the L2 book derived from the replay for the same orders; predicted fill probability against realized fill rate by queue-depth bucket, with day-clustered intervals and Holm across tests. No claim that this comparison is new without a source
-- [ ] Invisible queue: the book and simulator carry across consecutive Oxford hours (one run, reconciled at every block, seed only at the start; golden digest unchanged for single-hour runs). For windows of 1, 2 and 3 hours ending at the same hour, report how the queue ahead seen for the same orders drifts with window length, and how much the M14 queue-value result moves
-- [ ] A test shows an order the data never touches cannot make a hypothetical order fill (the fill rule needs a trade behind or through the order, which would touch it); if that is false, the bias in fills is measured too
-- [ ] Report in `docs/fidelity.md`
-- [ ] README first screen leads with fidelity (holdout and calibration error, invisible-queue drift), within the five-minute budget
+### M24. Usability (U1 to U4)
 
-### M25. Bounded-memory streaming ingest (B10, narrowed)
+Ship as 0.4.1 on crates.io and PyPI as soon as M24 is done. Don't wait for M25.
 
-- [ ] The three Oxford files are read and joined as streams; peak memory for an hour of BTC under 300 MB (now 1,830 MB), reconciled output byte-identical to today's
-- [ ] Benchmark table rerun: peak memory and files-to-verified-replay time
-- [ ] Hot path still allocation-free
+- [ ] U1 ([#36](https://github.com/justinalick/hl-replay/issues/36)): the fixture ships in the wheel, or `hl_replay.fixture_paths()` downloads it to a cache; the CC BY 4.0 attribution travels with it
+- [ ] U1: a CI job installs the built wheel into a clean virtual environment outside the repo checkout and runs the README quick start and the `Chase` strategy example word for word; any failure fails CI
+- [ ] U2 ([#37](https://github.com/justinalick/hl-replay/issues/37)): `python/README.md` matches `docs/usage.md`, including `Strategy`, `simulate`, `fills`, `orders` and `pnl`
+- [ ] U2: a CI check fails if a Python name shown in `docs/usage.md` is missing from `python/README.md`
+- [ ] U3 ([#38](https://github.com/justinalick/hl-replay/issues/38)): above the results table, a 10-line example that answers the headline question ("would my order have filled, when, and what was ahead of it?"), with its real output pasted in; the output comes from a CI-checked run
+- [ ] U3: next to the headline question, the invisible-queue caveat: resting orders that never traded or got cancelled aren't visible, so real queues were longer and simulated fill rates are an upper bound. Fill-rate outputs in the API docs say the same
+- [ ] U3: the first screen states the data scope in one line, and the scope changes as M25 and M26 ship
+- [ ] U3: the README stays within the five-minute budget (rule 14)
+- [ ] U4 ([#39](https://github.com/justinalick/hl-replay/issues/39)): the unreconciled path is unreachable through the public API (for example, a `Reconciled<T>` type only `replay_oxford` can produce), or an issue documents why that can't be done
+- [ ] 0.4.1 on crates.io and PyPI, checked as a stranger (rule 18); CHANGELOG opens with "Still can't do" (rule 16)
 
-### M26. Ship v0.5
+### M25. 2026 data feasibility gate (D1, D3, D4)
 
-- [ ] README stays within the five-minute budget set in M23
-- [ ] `CHANGELOG.md` entry; tag v0.5.0; crates.io and PyPI
+Spike only: no library code merges in this milestone.
+
+- [ ] Answer in `DESIGN.md`, with sources and fetch dates: (a) Does 0xArchive provide an order-status stream for Hyperliquid core? (b) Does it offer a bulk or historical export, in what format and at what cost per coin-hour? (c) Are its L4 snapshots taken at block boundaries, and do they say which block? (d) What do its terms allow for redistribution and for use in a public open-source project?
+- [ ] Fetch one 2026 BTC hour (diffs, fills, and snapshots at the start and end of the hour) to a local directory that is never committed. Get the maintainer's typed OK first, with the size and cost stated (rule 11 and the requester-pays rule apply to vendor pulls too)
+- [ ] Rebuild the book from the start snapshot plus diffs with a throwaway script. Report whether it matches the end snapshot exactly (oid set, sizes, and order within each level)
+- [ ] Write a one-page decision for the maintainer: GO (proceed to M26 with the estimate below), REDESIGN (reconciliation needs a new design first, with its scope), or NO-GO (with the alternative: own node, another vendor, or keep Oxford only and say so on the first screen). Stop and wait for the maintainer's written choice
+
+### M26. 2026 historical ingest (only after a GO from M25)
+
+Budget: 2 weekends. This is backlog B1, done through 0xArchive instead of a node.
+
+- [ ] An `oxarchive` ingest module (or separate workspace crate, so the library takes no HTTP-client dependency) maps diffs, fills and snapshots into `Event`, filling `block` and `insert_before`
+- [ ] Book and simulator honor `insert_before` and the IOC priority buckets for data dated after the priority-fee launch, and plain FIFO for earlier data. The cutover date is a cited constant, not a guess
+- [ ] Snapshot reconciliation (level 3: full L4 equality) runs at every snapshot and is fatal on mismatch. The level 2 checks are rebuilt on the streams that exist and listed in `docs/correctness.md` with what was lost from the Oxford set
+- [ ] One 2026 BTC hour replays end to end and passes reconciliation. The README quick start gains a 2026 example behind a credential
+- [ ] Python: `hl_replay.OxArchiveReplay(...)` with the same frames and the same `simulate` as `OxfordReplay`
+- [ ] Hot path still allocation-free. Benchmark table rerun on the 2026 hour, on one toolchain (carries M23's open benchmark item)
+- [ ] Ship as 0.5.0
+
+### M27 and later (v0.6)
+
+The old M24 (fidelity) and M25 (bounded-memory streaming) move to v0.6. Rerun fidelity on 2026 data once M26 ships. Streaming matters more with vendor volumes, so reconsider its priority then. Live streaming (B11) stays in the backlog until the maintainer approves it in an issue (D6, [#45](https://github.com/justinalick/hl-replay/issues/45)). Their criteria, as written on 2026-12-16, are in git history (ROADMAP.md at 746d17d).
 
 ### Rules for v0.4.0 and v0.5
 
 Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 
-13. **Kill rule.** In v0.5, if M24 runs past three weekends, ship what passes, holdout first, then the invisible queue, then the L2 calibration; M25 is cut before any of M24.
+13. **Kill rule.** The 2026-12-16 kill rule moved to v0.6 with the fidelity and streaming milestones. For M26, the M25 decision page states the budget and what is cut first if it overruns; the maintainer's written choice sets it. Never add scope to recover time.
 14. **README budget.** No milestone ships if it pushes the README past five minutes.
+15. **Product-limiting decisions need the maintainer's own words.** Any roadmap line that narrows who can use the tool (data sources, markets, dates, matching rules, platforms) must quote the maintainer's message word for word and link the issue it came from. "The maintainer judged..." with no quote and no link isn't allowed.
+16. **Say what got cut.** Every release's CHANGELOG entry and every end-of-milestone report to the maintainer opens with a "Still can't do" list: what a user still can't do, in plain words (for example: "replay any data after December 2025").
+17. **Users before evidence.** A milestone that adds studies, audits or correctness tooling can't start while a usability or data blocker from the 2026-12-17 review is open, unless the maintainer approves the exception in an issue.
+18. **Test as a stranger.** Every release is checked by installing the published package into a clean environment with no repo checkout and running the README examples word for word. If they fail, the release doesn't ship.
 
 ## Backlog (locked until v0.1 and maintainer approval)
 
