@@ -286,7 +286,7 @@ Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets a
 - [x] Per-block latency labelled as not comparable across coins (L2); Holm scope stated in docs/correctness.md (L3)
 - [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person (799 words and 163 before the studies table on 2026-12-16; detail in docs/correctness.md and docs/usage.md; the cold read is still to do)
 - [x] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
-- [ ] Stale approval issues (2 to 5, 19 to 25) closed
+- [x] Stale approval issues (2 to 5, 19 to 25) closed, each with a link to what shipped
 - [ ] `CHANGELOG.md` entry with a dated addendum on the corrected study; tag v0.4.0; crates.io and PyPI
 
 ## Milestones (v0.5)
