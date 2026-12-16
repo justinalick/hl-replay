@@ -59,7 +59,7 @@ use crate::num::{NumError, Px, Scale, Sz};
 use crate::oxford::StatusRecord;
 use crate::oxford::status::{status_id, tif_id};
 use crate::replay::{Batch, Block, Observer, Replay, ReplayConfig, ReplayError};
-use crate::sim::Queue;
+use crate::sim::{Queue, event_sizes};
 
 /// Markouts at one horizon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -457,13 +457,16 @@ struct Fill {
 }
 
 struct Twin {
+    /// Independent arms: this twin alone reads all the flow.
     q: Queue,
+    /// Joint arm: the twins of a batch share each event's flow, each lot to
+    /// one twin, best price then queue order. A claim that loses keeps its
+    /// size for the next event.
+    joint: Queue,
+    /// Joint arm with unfilled IOCs: the same, plus what the IOCs gave it.
+    joint_ioc: Queue,
     cutoff: usize,
     key: u64,
-    /// Size of the order when it was canceled, in lots.
-    lots: u64,
-    /// Lots the joint arm has given it so far in the batch.
-    joint: u64,
 }
 
 #[derive(Default)]
@@ -546,12 +549,11 @@ impl State {
             let mut pool = ioc.sz.0;
             for i in order {
                 let t = &mut self.twins[i];
-                let got = (t.lots - t.joint).min(pool);
+                let got = t.joint_ioc.consume(pool);
                 if got == 0 {
                     continue;
                 }
                 pool -= got;
-                t.joint += got;
                 self.fills.push(Fill {
                     side: t.q.side(),
                     px: t.q.px(),
@@ -568,21 +570,25 @@ impl State {
         }
     }
 
-    /// Joint counterfactual: every twin in the batch stays at once, so a
-    /// trade is shared among them in price-time priority (better price
-    /// first, then lower oid, which is queue order for orders added in the
-    /// data) instead of each twin claiming all of it.
-    fn allocate_jointly(&mut self, e: &Event, block: u64, claims: &mut [(usize, u64)]) {
-        let mut pool = match e.kind {
-            EventKind::Fill { before, after } => before.0 - after.0,
-            // A taker that came to rest through the twins' prices: the size
-            // it rests with is all it has left to trade.
+    /// Joint counterfactual: every twin in the batch stays at once, so an
+    /// event's flow is shared among them in price-time priority (better
+    /// price first, then lower oid, which is queue order for orders added
+    /// in the data) instead of each twin claiming all of it. Each joint arm
+    /// keeps its own queue per twin, so a twin that loses a claim keeps its
+    /// size for later flow; size owed by a match-time cancel was reserved
+    /// from its event's flow when it was recorded.
+    fn allocate_jointly(&mut self, book: &Book, e: &Event, block: u64) {
+        if self.twins.is_empty() {
+            return;
+        }
+        let (traded, left) = event_sizes(book, e);
+        let flow = match e.kind {
             EventKind::Add { sz, .. } => sz.0,
-            // Owed size released by a match-time cancel: not shared.
-            _ => u64::MAX,
+            _ => traded,
         };
         let twins = &self.twins;
-        claims.sort_by_key(|&(i, _)| {
+        let mut order: Vec<usize> = (0..twins.len()).collect();
+        order.sort_by_key(|&i| {
             let q = &twins[i].q;
             let px = match q.side() {
                 Side::Bid => -q.px().0,
@@ -590,23 +596,30 @@ impl State {
             };
             (px, twins[i].key)
         });
-        for &(i, lots) in claims.iter() {
-            let got = lots.min(pool);
-            if got == 0 {
-                break;
-            }
-            pool -= got;
+        let (mut pool, mut pool_ioc) = (flow, flow);
+        for i in order {
             let t = &mut self.twins[i];
-            t.joint += got;
-            self.fills.push(Fill {
-                side: t.q.side(),
-                px: t.q.px(),
-                lots: got,
-                ts_ns: e.ts_ns,
-                block,
-                arms: JOINT | JOINT_IOC,
-                key: t.key,
-            });
+            let a = t.joint.on_flow(e, traded, left, Some(&mut pool));
+            let b = t.joint_ioc.on_flow(e, traded, left, Some(&mut pool_ioc));
+            let mut push = |lots, arms| {
+                if lots > 0 {
+                    self.fills.push(Fill {
+                        side: t.q.side(),
+                        px: t.q.px(),
+                        lots,
+                        ts_ns: e.ts_ns,
+                        block,
+                        arms,
+                        key: t.key,
+                    });
+                }
+            };
+            if a == b {
+                push(a, JOINT | JOINT_IOC);
+            } else {
+                push(a, JOINT);
+                push(b, JOINT_IOC);
+            }
         }
     }
 }
@@ -621,8 +634,7 @@ impl Observer for State {
 
     fn on_event(&mut self, book: &Book, e: &Event) {
         let b = self.batch.expect("on_phase runs first");
-        let mut claims = Vec::new();
-        for (i, t) in self.twins.iter_mut().enumerate() {
+        for t in &mut self.twins {
             let lots = t.q.on_event(book, e);
             if lots > 0 {
                 let random = if self.pos < t.cutoff { RANDOM } else { 0 };
@@ -635,12 +647,9 @@ impl Observer for State {
                     arms: AFTER_ALL | random,
                     key: t.key,
                 });
-                claims.push((i, lots));
             }
         }
-        if !claims.is_empty() {
-            self.allocate_jointly(e, b.block, &mut claims);
-        }
+        self.allocate_jointly(book, e, b.block);
         match e.kind {
             EventKind::Fill { before, after } => self.fills.push(Fill {
                 side: e.side,
@@ -674,6 +683,8 @@ impl Observer for State {
                         let draw =
                             usize::try_from(mix(e.oid) % (takers as u64 + 1)).expect("fits usize");
                         self.twins.push(Twin {
+                            joint: q.clone(),
+                            joint_ioc: q.clone(),
                             q,
                             // The random arm is defined for the data's own
                             // batches only.
@@ -683,8 +694,6 @@ impl Observer for State {
                                 b.cancel_end + draw
                             },
                             key: e.oid,
-                            lots: sz.0,
-                            joint: 0,
                         });
                     }
                 }
@@ -700,6 +709,10 @@ impl Observer for State {
         // blocks, the last batch of every n-th block does.
         let ends = self.window <= 1 || (b.last && (b.block + 1) % self.window == 0);
         for t in &mut self.twins {
+            // The joint queues read the same events as `q`; anomalies are
+            // counted once, from the independent queue.
+            t.joint.end_block();
+            t.joint_ioc.end_block();
             t.q.end_block();
             if ends {
                 self.anomalies += t.q.anomalies();
@@ -1512,6 +1525,31 @@ mod tests {
         // is first.
         let asks = run(Side::Ask, [1005, 1000], 1010, (Side::Bid, 990));
         assert!(close(asks, 0.5 * 100.0 + 0.1 * 100.5), "{asks}");
+    }
+
+    /// Two twins at 100.0 and 99.0 compete for two prints at 98.0 of 1
+    /// coin each. The twin at 100.0 (1 coin) takes the first print; the
+    /// twin at 99.0 (1 coin) must still be there for the second.
+    #[test]
+    fn joint_losing_claim_survives_for_the_next_print() {
+        let events = [
+            add(0, 0, 1, Side::Bid, 1000, 100_000),
+            add(1, 0, 2, Side::Bid, 990, 100_000),
+            add(2, 0, 3, Side::Bid, 980, 300_000),
+            add(3, 0, 4, Side::Ask, 1010, 100_000),
+            cancel(4, 10, 1, Side::Bid, 1000),
+            cancel(5, 10, 2, Side::Bid, 990),
+            trade(6, 10, 3, Side::Bid, 980, 300_000, 200_000),
+            trade(7, 10, 3, Side::Bid, 980, 200_000, 100_000),
+        ];
+        let r = study(&events, &[0]);
+        assert!(close(r.baseline.size, 2.0), "{}", r.baseline.size);
+        assert!(close(r.after_all.size, 2.0), "{}", r.after_all.size);
+        let j = r.after_all_joint;
+        assert!(close(j.size, 2.0), "joint size {}", j.size);
+        assert!(close(j.notional, 199.0), "joint notional {}", j.notional);
+        assert_eq!(j.orders, 2);
+        assert_eq!(r.anomalies, 0);
     }
 
     /// The cancel half of a modify runs with the order that replaces it,

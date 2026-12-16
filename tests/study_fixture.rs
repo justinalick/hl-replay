@@ -60,9 +60,12 @@ fn the_fixture_numbers_are_pinned() {
     assert!(pinned(&r.after_all, 388, 2151, 117.855, bps), "{r:#?}");
     let bps = [0.0693, -0.2602, 0.9687, 2.1511];
     assert!(pinned(&r.random, 221, 1129, 45.4609, bps), "{r:#?}");
-    let bps = [0.2352, -0.0425, 0.9018, 2.3689];
+    // 0.3.1: a twin that loses a joint claim keeps its size for later
+    // flow (0.3.0 debited it: 181 orders, 503 fills, 20.39733 BTC, bps
+    // [0.2352, -0.0425, 0.9018, 2.3689]).
+    let bps = [-0.2128, -0.5674, 0.0832, 1.9004];
     assert!(
-        pinned(&r.after_all_joint, 181, 503, 20.397_33, bps),
+        pinned(&r.after_all_joint, 169, 513, 21.752_76, bps),
         "{r:#?}"
     );
     let bps = [0.1940, -0.5585, 2.4589, 2.3674];
@@ -71,7 +74,7 @@ fn the_fixture_numbers_are_pinned() {
 
 /// The fixture's 180 s are three minutes. They add up to the arms they
 /// split, and they are far too few for an interval that means anything:
-/// the joint arm's share of the traded size is 25.5%, 8.0% and 1.7% in the
+/// the joint arm's share of the traded size is 27.8%, 7.9% and 1.7% in the
 /// three, and the interval is wider than a share can be.
 #[test]
 fn the_minutes_add_up_and_feed_the_jackknife() {
@@ -104,7 +107,7 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
         }
     }
     let shares: Vec<f64> = r.minutes.iter().map(|m| m.share().unwrap()).collect();
-    let want = [0.255_054, 0.079_815, 0.016_577];
+    let want = [0.277_650, 0.079_317, 0.016_889];
     assert!(
         shares.iter().zip(want).all(|(&s, w)| close(s, w, 1e-6)),
         "{shares:?}"
@@ -114,21 +117,21 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
     assert_eq!(j.spans, 3);
     let share = j.share.unwrap();
     assert!(
-        close(share.value, 20.397_33 / 255.535_22, 1e-9),
+        close(share.value, 21.752_76 / 255.535_22, 1e-9),
         "{share:?}"
     );
-    // Without the first minute the share is 2.8%, without the last 19.0%.
+    // Without the first minute the share is 2.8%, without the last 20.4%.
     let (lowest, highest) = share.leave_one_out;
-    assert!(close(lowest, 0.027_776, 1e-6) && close(highest, 0.189_598, 1e-6));
-    // Standard error 0.0954, times 4.302653 for two degrees of freedom.
+    assert!(close(lowest, 0.027_945, 1e-6) && close(highest, 0.203_567, 1e-6));
+    // Standard error 0.1033, times 4.302653 for two degrees of freedom.
     assert!(
-        close(share.lo, -0.330_603, 1e-6) && close(share.hi, 0.490_247, 1e-6),
+        close(share.lo, -0.359_391, 1e-6) && close(share.hi, 0.529_644, 1e-6),
         "{share:?}"
     );
-    // At 1 s the joint arm made -0.04 bps and the fills that happened
-    // -0.56 bps: a gap of +0.52 bps, with an interval that spans zero.
+    // At 1 s the joint arm made -0.57 bps and the fills that happened
+    // -0.56 bps: a gap of -0.01 bps, with an interval that spans zero.
     let m = j.markouts[1].unwrap();
-    assert!(close(m.gap.value, 0.5160, 5e-5), "{m:?}");
+    assert!(close(m.gap.value, -0.0090, 5e-5), "{m:?}");
     assert!(m.gap.lo < 0.0 && 0.0 < m.gap.hi, "{m:?}");
     assert!(j.markouts.iter().all(Option::is_some));
     let whole = r.jackknife(3);
@@ -136,7 +139,7 @@ fn the_minutes_add_up_and_feed_the_jackknife() {
 }
 
 /// The arm with unfilled IOC takers. It keeps every other arm as it was,
-/// and adds 6.3 BTC to the joint arm's 20.4 from 82 of the 2,134 unfilled
+/// and adds 5.6 BTC to the joint arm's 21.8 from 82 of the 2,134 unfilled
 /// IOCs: the others crossed no twin.
 #[test]
 fn unfilled_iocs_add_to_the_joint_arm_only() {
@@ -159,8 +162,8 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
     assert_eq!(r.baseline, plain.baseline);
     assert_eq!((r.unfilled_iocs, r.unfilled_iocs_with_twins), (2134, 82));
     let a = &r.joint_ioc;
-    assert_eq!((a.orders, a.fills), (199, 538));
-    assert!(close(a.size, 26.723_8, 1e-4), "{a:#?}");
+    assert_eq!((a.orders, a.fills), (187, 547));
+    assert!(close(a.size, 27.387_9, 1e-4), "{a:#?}");
     assert!(a.size <= r.after_all_joint.size + r.after_all.size);
     let total: f64 = r.minutes.iter().map(|m| m.joint_ioc.size).sum();
     assert!(close(total, a.size, 1e-9));

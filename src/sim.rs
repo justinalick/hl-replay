@@ -163,7 +163,13 @@ impl Queue {
     /// order leaves its level with. With a `pool`, every fill and every
     /// owed size is taken from it and capped by it, so that orders reading
     /// the same flow in turn never share one lot (impact mode).
-    fn on_flow(&mut self, e: &Event, traded: u64, left: u64, mut pool: Option<&mut u64>) -> u64 {
+    pub(crate) fn on_flow(
+        &mut self,
+        e: &Event,
+        traded: u64,
+        left: u64,
+        mut pool: Option<&mut u64>,
+    ) -> u64 {
         if self.remaining == 0 {
             return 0;
         }
@@ -241,6 +247,12 @@ impl Queue {
         }
     }
 
+    /// Fill this order by up to `lots` from flow it does not read itself
+    /// (the study's unfilled IOCs); returns what it took.
+    pub(crate) fn consume(&mut self, lots: u64) -> u64 {
+        self.take(lots)
+    }
+
     fn take(&mut self, traded: u64) -> u64 {
         let f = traded.min(self.remaining);
         self.remaining -= f;
@@ -253,7 +265,7 @@ impl Queue {
 
 /// (size traded against the event's historical order, size the order
 /// leaves its level with), from the book before the event.
-fn event_sizes(book: &Book, e: &Event) -> (u64, u64) {
+pub(crate) fn event_sizes(book: &Book, e: &Event) -> (u64, u64) {
     match e.kind {
         EventKind::Add { .. } => (0, 0),
         EventKind::Fill { before, after } => {
