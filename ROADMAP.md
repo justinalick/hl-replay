@@ -325,9 +325,9 @@ Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 13. **Kill rule.** In v0.5, if M24 runs past three weekends, ship what passes, holdout first, then the invisible queue, then the L2 calibration; M25 is cut before any of M24.
 14. **README budget.** No milestone ships if it pushes the README past five minutes.
 
-## M27. MCP server and Claude Code plugin (B17)
+## Approved backlog item B17: MCP server and Claude Code plugin
 
-Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hl-replay/issues/34), out of milestone order on the maintainer's call (rule 1 would put M24 first). Kept outside the crate and the `hl-replay` wheel. Budget: 1 weekend; nothing else is added to it.
+Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hl-replay/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hl-replay` wheel. Budget: 1 weekend; nothing else is added to it.
 
 - [x] `mcp/`: a separate Python package (`hl-replay-mcp`) on the bindings, with four read-only tools: load a window, the book after each block, simulate one order, queue position block by block
 - [x] Reconcile or refuse: a window that fails reconciliation is refused and no tool serves anything from it; tested on a fixture with one trade removed
@@ -358,7 +358,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B14 | Agent-based stress harness for HIP-3 parameters | Margin and OI cap sizing before deployment | M3, B5 | 3 |
 | B15 | Executable specification of the matching rules, checked against the engine | Links the engine to a reviewable spec | M2 | 2 |
 | B16 | Cancel-first study across days and coins with significance tests | Turns a one-hour point estimate into a result with an interval | M3 | 1 |
-| B17 | Moved to M27 (issue 34), 2026-12-16. Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
+| B17 | Approved in issue 34, 2026-12-16 (section above). Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
 | B18 | Queue-position value curve: fill probability and 1 s, 10 s and 60 s markout by queue position at entry, per coin, on the M9 sample, with the method committed before the run | Puts a number on the trade-off behind every quoting decision, using the exact queue the engine already checks (theory: Moallemi and Yuan, "A Model for Queue Position Valuation in a Limit Order Book", 2016) | M9 | 1 |
 | B19 | Latency in blocks, measured then priced: the distribution of blocks makers take to cancel or requote after a sweep, then one fixed quoter (folds in B7) run at k = 0 to 5 with fills and markout per extra block, reported as a bound | Replaces the assumed `k` with one measured from Oxford data, and answers what one block of latency is worth | M9 | 1.5 |
 | B20 | Light executable spec (smaller B15): a slow, plain reference matcher checked against the engine by a proptest over random block sequences | Model-based testing links the engine to rules a reviewer can read in one sitting | M2 | 1 |
