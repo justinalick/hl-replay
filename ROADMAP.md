@@ -247,11 +247,11 @@ Rules 1 to 4, 6, 8 and 9 apply. In addition:
 
 ## Milestones (v0.3.1, maintenance, then stop)
 
-Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No new features in 0.3.1. On 2026-12-16 the maintainer then asked for more features: they are planned as v0.4 below and start only after M22 ships.
+Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). Widened the same day, on the maintainer's approval, by an outside review of v0.1: its point that "0 mismatches" checks the book more than the simulator, and that the invisible-queue bias is only stated, not measured. M22 answers both before any new feature. v0.4 starts only after M23 ships.
 
-**Goal.** Close the last open correctness question (issue 30) with a measured bound, and make the README readable in five minutes.
+**Goal.** Close the last open correctness question (issue 30), measure where the simulator is wrong and by how much, and make the README lead with that, readable in five minutes.
 
-**Budget.** One weekend: M21 0.5, M22 0.5.
+**Budget.** 3.5 weekends: M21 0.5, M22 2.5, M23 0.5.
 
 ### M21. Bound the in-block labeling error (issue 30)
 
@@ -262,7 +262,18 @@ Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No ne
 - [ ] Until the post-only rerun lands, the README's post-only headline (10.5%, +0.55 bps) carries a note that it uses the labels issue 30 says are wrong (`Class::Maker` in `src/study.rs`)
 - [ ] Issue 30 closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
 
-### M22. Ship 0.3.1
+### M22. Fidelity: where the simulator is wrong, and by how much
+
+Folds in the former v0.4 M23 and M24. The twin check (a twin at the exact queue position of each traded order fills as the order did) shows the queue model is consistent with the data; it cannot show how a fill simulator does without the exact queue, or what the replay misses. Behavior is held fixed in every replay, so how other traders would react cannot be tested from history; the report says so.
+
+- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), models, error measures, horizons, what counts as a null
+- [ ] Holdout: for a seeded random sample of real resting orders, the order is removed from the replay and a hypothetical order of the same side, price and size is submitted at its submission block; predicted against realized fill (yes or no) and fill time in blocks, per coin, bucketed by queue ahead at entry
+- [ ] Calibration of L2 queue models: hftbacktest's `RiskAverseQueueModel` and `ProbQueueModel` (its docs, "Queue Models", citing Rigtorp 2013) run on the L2 book derived from the replay for the same orders; predicted fill probability against realized fill rate by queue-depth bucket, with day-clustered intervals and Holm across tests. No claim that this comparison is new without a source
+- [ ] Invisible queue: the book and simulator carry across consecutive Oxford hours (one run, reconciled at every block, seed only at the start; golden digest unchanged for single-hour runs). For windows of 1, 2 and 3 hours ending at the same hour, report how the queue ahead seen for the same orders drifts with window length, and how much the M14 queue-value result moves
+- [ ] A test shows an order the data never touches cannot make a hypothetical order fill (the fill rule needs a trade behind or through the order, which would touch it); if that is false, the bias in fills is measured too
+- [ ] Report in `docs/fidelity.md`
+
+### M23. Ship 0.3.1
 
 Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets an issue first.
 
@@ -273,50 +284,33 @@ Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets a
 - [ ] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
 - [ ] Benchmark table rerun on one toolchain (audit L1); per-block latency labelled as not comparable across coins (L2); Holm scope stated (L3)
 - [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
+- [ ] README first screen leads with fidelity (M22: holdout and calibration error, invisible-queue drift), not latency; speed moves below it
+- [ ] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
 - [ ] Stale approval issues (2 to 5, 19 to 25) closed
 - [ ] `CHANGELOG.md` entry; tag v0.3.1; crates.io and PyPI
 
 ## Milestones (v0.4)
 
-Status: asked for by the maintainer on 2026-12-16, after 0.3.1 was chosen. Starts only when M22 is done. Each milestone needs the maintainer's approval in its own issue before work starts (rule 3).
+Status: asked for by the maintainer on 2026-12-16, after 0.3.1 was chosen. Starts only when M23 is done; needs the maintainer's approval in an issue before work starts (rule 3). The former M23 (L2 queue models) and M24 (multi-hour replay) moved into 0.3.1 as M22.
 
-**Goal.** Use the one asset other tools lack, exact L4 queues, to grade the queue models people use on L2 data, and remove the two engineering limits a reader notices first: hour-sized windows and 2 GB of memory per hour.
+**Budget.** 1.5 weekends: M24 1, M25 0.5.
 
-**Order.** The study first (it uses only data and code that exist), then the engineering milestones, so the kill rule cuts from the end.
-
-**Budget.** Four weekends: M23 1.5, M24 1, M25 1, M26 0.5.
-
-### M23. Grade L2 queue models against the exact queue (B9, narrowed)
-
-hftbacktest estimates queue position from L2 data with `RiskAverseQueueModel` and `ProbQueueModel` (its docs, "Queue Models", citing Rigtorp 2013). hl-replay knows the true queue. No claim that this comparison is new is made without a source.
-
-- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), the models and their parameters, error measures (queue-ahead error at fill, fill yes or no, fill time in blocks), horizons, what counts as a null
-- [ ] The models run on the L2 book derived from the replay, side by side with the exact queue, for the same hypothetical orders
-- [ ] Per coin, with day-clustered intervals and Holm across tests; which model and parameter is least wrong on Hyperliquid
-- [ ] Report in `docs/l2-queue-models.md`
-
-### M24. Continuous multi-hour replay
-
-- [ ] The book and the simulator carry across hour boundaries: one run over consecutive Oxford hours, reconciled at every block, with the seed used only at the start
-- [ ] Measured: how much queue ahead the one-hour seed misses ("orders the data never touches", README limitations), by comparing hour 2 seeded alone with hour 2 carried from hour 1
-- [ ] Golden digest unchanged for single-hour runs
-
-### M25. Bounded-memory streaming ingest (B10, narrowed)
+### M24. Bounded-memory streaming ingest (B10, narrowed)
 
 - [ ] The three Oxford files are read and joined as streams; peak memory for an hour of BTC under 300 MB (now 1,830 MB), reconciled output byte-identical to today's
 - [ ] Benchmark table rerun: peak memory and files-to-verified-replay time
 - [ ] Hot path still allocation-free
 
-### M26. Ship v0.4
+### M25. Ship v0.4
 
-- [ ] README stays within the five-minute budget set in M22: at most one new row per milestone
+- [ ] README stays within the five-minute budget set in M23: at most one new row
 - [ ] `CHANGELOG.md` entry; tag v0.4.0; crates.io and PyPI
 
-### Rules for v0.4
+### Rules for v0.3.1 and v0.4
 
 Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 
-13. **Kill rule.** Cut from the end: M25 first, then M24. If M23 runs past two weekends, ship what passes.
+13. **Kill rule.** In 0.3.1, if M22 runs past three weekends, ship what passes, holdout first, then the invisible queue, then the L2 calibration. v0.4 is cut entirely before anything in 0.3.1.
 14. **README budget.** No milestone ships if it pushes the README past five minutes.
 
 ## Backlog (locked until v0.1 and maintainer approval)
