@@ -247,7 +247,7 @@ Rules 1 to 4, 6, 8 and 9 apply. In addition:
 
 ## Milestones (v0.3.1, maintenance, then stop)
 
-Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No new features. After M22 the project is in maintenance: bug fixes and data corrections only, each through an issue.
+Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No new features in 0.3.1. On 2026-12-16 the maintainer then asked for more features: they are planned as v0.4 below and start only after M22 ships.
 
 **Goal.** Close the last open correctness question (issue 30) with a measured bound, and make the README readable in five minutes.
 
@@ -266,6 +266,49 @@ Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No ne
 - [ ] README read in five minutes: under 1,000 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
 - [ ] Stale approval issues (2 to 5, 19 to 25) closed
 - [ ] `CHANGELOG.md` entry; tag v0.3.1; crates.io and PyPI
+
+## Milestones (v0.4)
+
+Status: asked for by the maintainer on 2026-12-16, after 0.3.1 was chosen. Starts only when M22 is done. Each milestone needs the maintainer's approval in its own issue before work starts (rule 3).
+
+**Goal.** Use the one asset other tools lack, exact L4 queues, to grade the queue models people use on L2 data, and remove the two engineering limits a reader notices first: hour-sized windows and 2 GB of memory per hour.
+
+**Order.** The study first (it uses only data and code that exist), then the engineering milestones, so the kill rule cuts from the end.
+
+**Budget.** Four weekends: M23 1.5, M24 1, M25 1, M26 0.5.
+
+### M23. Grade L2 queue models against the exact queue (B9, narrowed)
+
+hftbacktest estimates queue position from L2 data with `RiskAverseQueueModel` and `ProbQueueModel` (its docs, "Queue Models", citing Rigtorp 2013). hl-replay knows the true queue. No claim that this comparison is new is made without a source.
+
+- [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), the models and their parameters, error measures (queue-ahead error at fill, fill yes or no, fill time in blocks), horizons, what counts as a null
+- [ ] The models run on the L2 book derived from the replay, side by side with the exact queue, for the same hypothetical orders
+- [ ] Per coin, with day-clustered intervals and Holm across tests; which model and parameter is least wrong on Hyperliquid
+- [ ] Report in `docs/l2-queue-models.md`
+
+### M24. Continuous multi-hour replay
+
+- [ ] The book and the simulator carry across hour boundaries: one run over consecutive Oxford hours, reconciled at every block, with the seed used only at the start
+- [ ] Measured: how much queue ahead the one-hour seed misses ("orders the data never touches", README limitations), by comparing hour 2 seeded alone with hour 2 carried from hour 1
+- [ ] Golden digest unchanged for single-hour runs
+
+### M25. Bounded-memory streaming ingest (B10, narrowed)
+
+- [ ] The three Oxford files are read and joined as streams; peak memory for an hour of BTC under 300 MB (now 1,830 MB), reconciled output byte-identical to today's
+- [ ] Benchmark table rerun: peak memory and files-to-verified-replay time
+- [ ] Hot path still allocation-free
+
+### M26. Ship v0.4
+
+- [ ] README stays within the five-minute budget set in M22: at most one new row per milestone
+- [ ] `CHANGELOG.md` entry; tag v0.4.0; crates.io and PyPI
+
+### Rules for v0.4
+
+Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
+
+13. **Kill rule.** Cut from the end: M25 first, then M24. If M23 runs past two weekends, ship what passes.
+14. **README budget.** No milestone ships if it pushes the README past five minutes.
 
 ## Backlog (locked until v0.1 and maintainer approval)
 
