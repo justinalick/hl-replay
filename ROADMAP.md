@@ -245,16 +245,17 @@ Rules 1 to 4, 6, 8 and 9 apply. In addition:
 11. **Studies follow M9.** No study number is published without a committed plan, a reconciled replay of every hour it uses, and intervals.
 12. **Data.** Oxford data only for studies; no vendor data. Work on markets after December 2025 or on HIP-3 is out of scope.
 
-## Milestones (v0.3.1, maintenance, then stop)
+## Milestones (v0.4.0, corrections, then stop)
 
-Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). Widened the same day, on the maintainer's approval, by an outside review of v0.1: its point that "0 mismatches" checks the book more than the simulator, and that the invisible-queue bias is only stated, not measured. M22 answers both before any new feature. v0.4 starts only after M23 ships.
+Status: chosen by the maintainer on 2026-12-16 as 0.3.1 ("0.3.1 fixes, then stop"; "Ship fixes now, study in v0.4"). Renumbered 0.4.0 the same day, on the maintainer's approval, because an outside audit's fixes change what the cancel-first headline means. The fidelity study is v0.5 M24.
 
-**Goal.** Close the last open correctness question (issue 30), measure where the simulator is wrong and by how much, and make the README lead with that, readable in five minutes.
+**Goal.** Correct the cancel-first study and its headline, close issue 30 on the corrected code, fix the simulator's order validation, and make the README readable in five minutes.
 
-**Budget.** 3.5 weekends: M21 0.5, M22 2.5, M23 0.5.
+**Budget.** About two weekends: M21 0.5, M22 1, M23 0.5.
 
 ### M21. Bound the in-block labeling error (issue 30)
 
+- [ ] Every rerun below uses the M22 allocator fix, in both label arms, so the label effect is not mixed with the allocator effect
 - [ ] Post-only-first arm rerun with node-action labels on 2025-12-01 hours 0 and 1 (data already held), reported beside the cancel-first rerun in DESIGN.md D3 and docs/priority-rules.md
 - [ ] Sample fixed before any pull: one hour per study day, drawn by a seed written in the plan (10 hours); bucket coverage for those hours checked first
 - [ ] Each requester-pays pull has the maintainer's typed OK, with its size and cost stated first (estimate: about 98 GB, about $9); raw node files never committed
@@ -262,9 +263,40 @@ Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). Widen
 - [ ] Until the post-only rerun lands, the README's post-only headline (10.5%, +0.55 bps) carries a note that it uses the labels issue 30 says are wrong (`Class::Maker` in `src/study.rs`)
 - [ ] Issue 30 closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
 
-### M22. Fidelity: where the simulator is wrong, and by how much
+### M22. Study correctness (outside audit, 2026-12-16)
 
-Folds in the former v0.4 M23 and M24. The twin check (a twin at the exact queue position of each traded order fills as the order did) shows the queue model is consistent with the data; it cannot show how a fill simulator does without the exact queue, or what the replay misses. Behavior is held fixed in every replay, so how other traders would react cannot be tested from history; the report says so.
+An outside audit of main 699adea, each claim checked on the native build before acting. Its A1 test fails on 0.3.0.
+
+- [x] A1: the joint arm keeps a losing claim's size for later flow (per-twin joint queues sharing each event's flow); the audit's failing test passes; independent arms, baseline and replay digest unchanged
+- [ ] A2: twin fills split by source: prints reallocated from other makers, crossing taker residuals, unfilled IOCs. Reports and README stop calling the share added volume; markout gaps recomputed
+- [ ] A3: study runners refuse a nonempty output directory without a matching run manifest (git tree, binary hash, configuration, input hashes); every rerun in a fresh directory
+- [ ] B1: no NaN or infinite value in any published JSON (strict parse in CI); the reference ratio at n = 1 is reported as 1 without inference; a zero standard error gives no p-value
+- [ ] Cancel-first (M9) and the priority-rule cancel arm (M16) rerun on the raw 681 hours with the fix; old and new numbers side by side in a dated addendum, old results kept
+
+### M23. Ship 0.4.0
+
+Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets an issue first.
+
+- [x] Simulator rejects prices and sizes Hyperliquid rejects: 5 significant figures, at most 6 minus szDecimals decimals, and the $10 minimum notional, in `Simulator::with_order_rules` (opt-in in Rust, always on in Python), with a test per rule (audit H1, outside audit B2: an off-tick ALO bid was accepted and filled ahead of the whole queue)
+- [ ] README states how many orders the "0 mismatches" queue check excludes and why, per coin (audit M1)
+- [ ] Dec 1 comparisons use the same study arm, and `docs/cancel-first.md` and `docs/priority-rules.md` give the same share for the same hour (audit M2)
+- [ ] Queue-value headline also shows the within-queue comparison, not only front against a new order (audit M3)
+- [ ] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
+- [ ] Benchmark table rerun on one toolchain (audit L1); per-block latency labelled as not comparable across coins (L2); Holm scope stated (L3)
+- [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
+- [ ] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
+- [ ] Stale approval issues (2 to 5, 19 to 25) closed
+- [ ] `CHANGELOG.md` entry with a dated addendum on the corrected study; tag v0.4.0; crates.io and PyPI
+
+## Milestones (v0.5)
+
+Status: asked for by the maintainer on 2026-12-16. Starts only when M23 (ship 0.4.0) is done; each milestone needs the maintainer's approval in an issue before work starts (rule 3). Outside-audit items B3, B4, C1 to C4 and D are candidates here or in the backlog, each with its own approval.
+
+**Budget.** 4 weekends: M24 2.5, M25 1, M26 0.5.
+
+### M24. Fidelity: where the simulator is wrong, and by how much
+
+Was 0.3.1 M22 until the maintainer moved it out on 2026-12-16 ("Ship fixes now, study in v0.4"); v0.5 since 0.3.1 became 0.4.0; folds in the former v0.4 L2 queue-model and multi-hour milestones. The twin check (a twin at the exact queue position of each traded order fills as the order did) shows the queue model is consistent with the data; it cannot show how a fill simulator does without the exact queue, or what the replay misses. Behavior is held fixed in every replay, so how other traders would react cannot be tested from history; the report says so.
 
 - [ ] Analysis plan committed before any run (as M9): sample (the M9 hours), models, error measures, horizons, what counts as a null
 - [ ] Holdout: for a seeded random sample of real resting orders, the order is removed from the replay and a hypothetical order of the same side, price and size is submitted at its submission block; predicted against realized fill (yes or no) and fill time in blocks, per coin, bucketed by queue ahead at entry
@@ -272,45 +304,24 @@ Folds in the former v0.4 M23 and M24. The twin check (a twin at the exact queue 
 - [ ] Invisible queue: the book and simulator carry across consecutive Oxford hours (one run, reconciled at every block, seed only at the start; golden digest unchanged for single-hour runs). For windows of 1, 2 and 3 hours ending at the same hour, report how the queue ahead seen for the same orders drifts with window length, and how much the M14 queue-value result moves
 - [ ] A test shows an order the data never touches cannot make a hypothetical order fill (the fill rule needs a trade behind or through the order, which would touch it); if that is false, the bias in fills is measured too
 - [ ] Report in `docs/fidelity.md`
+- [ ] README first screen leads with fidelity (holdout and calibration error, invisible-queue drift), within the five-minute budget
 
-### M23. Ship 0.3.1
-
-Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets an issue first.
-
-- [ ] Simulator rejects prices and sizes Hyperliquid rejects: 5 significant figures, at most 6 minus szDecimals decimals, and the $10 minimum notional, in `Simulator::submit`, `modify` and the Python bindings, with a test per rule (audit H1: an off-tick ALO bid was accepted and filled ahead of the whole queue)
-- [ ] README states how many orders the "0 mismatches" queue check excludes and why, per coin (audit M1)
-- [ ] Dec 1 comparisons use the same study arm, and `docs/cancel-first.md` and `docs/priority-rules.md` give the same share for the same hour (audit M2)
-- [ ] Queue-value headline also shows the within-queue comparison, not only front against a new order (audit M3)
-- [ ] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
-- [ ] Benchmark table rerun on one toolchain (audit L1); per-block latency labelled as not comparable across coins (L2); Holm scope stated (L3)
-- [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
-- [ ] README first screen leads with fidelity (M22: holdout and calibration error, invisible-queue drift), not latency; speed moves below it
-- [ ] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
-- [ ] Stale approval issues (2 to 5, 19 to 25) closed
-- [ ] `CHANGELOG.md` entry; tag v0.3.1; crates.io and PyPI
-
-## Milestones (v0.4)
-
-Status: asked for by the maintainer on 2026-12-16, after 0.3.1 was chosen. Starts only when M23 is done; needs the maintainer's approval in an issue before work starts (rule 3). The former M23 (L2 queue models) and M24 (multi-hour replay) moved into 0.3.1 as M22.
-
-**Budget.** 1.5 weekends: M24 1, M25 0.5.
-
-### M24. Bounded-memory streaming ingest (B10, narrowed)
+### M25. Bounded-memory streaming ingest (B10, narrowed)
 
 - [ ] The three Oxford files are read and joined as streams; peak memory for an hour of BTC under 300 MB (now 1,830 MB), reconciled output byte-identical to today's
 - [ ] Benchmark table rerun: peak memory and files-to-verified-replay time
 - [ ] Hot path still allocation-free
 
-### M25. Ship v0.4
+### M26. Ship v0.5
 
-- [ ] README stays within the five-minute budget set in M23: at most one new row
-- [ ] `CHANGELOG.md` entry; tag v0.4.0; crates.io and PyPI
+- [ ] README stays within the five-minute budget set in M23
+- [ ] `CHANGELOG.md` entry; tag v0.5.0; crates.io and PyPI
 
-### Rules for v0.3.1 and v0.4
+### Rules for v0.4.0 and v0.5
 
 Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 
-13. **Kill rule.** In 0.3.1, if M22 runs past three weekends, ship what passes, holdout first, then the invisible queue, then the L2 calibration. v0.4 is cut entirely before anything in 0.3.1.
+13. **Kill rule.** In v0.5, if M24 runs past three weekends, ship what passes, holdout first, then the invisible queue, then the L2 calibration; M25 is cut before any of M24.
 14. **README budget.** No milestone ships if it pushes the README past five minutes.
 
 ## Backlog (locked until v0.1 and maintainer approval)
