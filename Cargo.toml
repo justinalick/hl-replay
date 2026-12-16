@@ -9,7 +9,7 @@ repository = "https://github.com/justinalick/hl-replay"
 readme = "README.md"
 keywords = ["hyperliquid", "orderbook", "backtesting", "microstructure", "simulation"]
 categories = ["simulation", "finance"]
-exclude = ["/python", "/data", "/scripts", "/.github", "/target", "/viewer/clip.json", "/docs/img", "/tests/fixtures", "/xval", "/study"]
+exclude = ["/python", "/mcp", "/plugin", "/.claude-plugin", "/data", "/scripts", "/.github", "/target", "/viewer/clip.json", "/docs/img", "/tests/fixtures", "/xval", "/study"]
 
 [workspace]
 members = [".", "python"]

@@ -1,0 +1,320 @@
+"""The work behind each MCP tool, with no MCP in it.
+
+Every function takes plain arguments and returns plain dicts, so the tests
+can call it directly and the server stays a thin layer of descriptions.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import hl_replay
+import polars as pl
+
+SUFFIXES = {
+    "diffs": "_book_diffs.jsonl.gz",
+    "statuses": "_order_statuses.bin.gz",
+    "trades": "_trades.jsonl.gz",
+}
+
+MAX_BOOK_ROWS = 200
+MAX_DEPTH = 10
+MAX_HORIZON = 500
+
+# One line each, returned with every simulation so no caller reads a fill
+# without them. The long form is in the server instructions and README.
+CAVEATS = [
+    "Model: Hyperliquid matching as of December 2025 on Oxford L4 data. No priority fees; nobody reacts to the hypothetical order.",
+    "Invisible queue: resting orders the data never touches are not in the book, so the real queue ahead can be longer and fills here can come too early.",
+    "Validation is circular: the queue check (0 mismatches) replays history against the data the model is built from. It shows consistency, not out-of-sample accuracy; resized or skipped orders are left out of it (6% BTC, 22% ETH, 29% SOL).",
+    "In-block labels are provisional (issue 30): a post-only add sent with a GTC or IOC can sort with the takers, and a modify's cancel half with the modify.",
+    "Without impact=True the order never changes the historical book; with it, the effect is first order only.",
+]
+
+
+class Refused(Exception):
+    """A request the server will not run. The message says why."""
+
+
+@dataclass
+class Window:
+    id: str
+    coin: str
+    stem: str
+    replay: hl_replay.OxfordReplay
+    report: dict[str, int]
+    _top: dict[int, pl.DataFrame] = field(default_factory=dict)
+
+    def top(self, depth: int) -> pl.DataFrame:
+        if depth not in self._top:
+            self._top[depth] = self.replay.top_of_book(depth=depth)
+        return self._top[depth]
+
+    @property
+    def blocks(self) -> int:
+        return self.report["blocks"]
+
+
+def _iso(ts_ns: int | None) -> str | None:
+    if ts_ns is None:
+        return None
+    t = datetime.fromtimestamp(ts_ns / 1e9, tz=timezone.utc)
+    return t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _resolve(path: str) -> Path:
+    p = Path(os.path.expanduser(path))
+    if not p.is_absolute():
+        p = Path(os.environ.get("HL_REPLAY_DATA", ".")) / p
+    return p.resolve()
+
+
+class Store:
+    """Loaded windows, keyed by an id the tools pass around."""
+
+    def __init__(self) -> None:
+        self._windows: dict[str, Window] = {}
+        self._by_stem: dict[str, str] = {}
+
+    def get(self, window: str) -> Window:
+        try:
+            return self._windows[window]
+        except KeyError:
+            raise Refused(f"no window {window!r}; call load_window first") from None
+
+    def load(self, stem: str, coin: str | None = None) -> dict[str, Any]:
+        """Load and reconcile one Oxford window, or refuse."""
+        base = _resolve(stem)
+        for suffix in SUFFIXES.values():
+            if base.name.endswith(suffix):
+                base = base.with_name(base.name[: -len(suffix)])
+        paths = {k: base.with_name(base.name + s) for k, s in SUFFIXES.items()}
+        missing = [p.name for p in paths.values() if not p.is_file()]
+        if missing:
+            raise Refused(
+                "missing files: " + ", ".join(missing) + ". A window is three files "
+                "named <stem>_book_diffs.jsonl.gz, <stem>_order_statuses.bin.gz and "
+                "<stem>_trades.jsonl.gz, as scripts/extract_oxford_fixture.py writes them"
+            )
+        coin = (coin or base.name.split("_", 1)[0]).upper()
+        key = f"{base}|{coin}"
+        if key in self._by_stem:
+            return self.summary(self._windows[self._by_stem[key]])
+        try:
+            replay = hl_replay.OxfordReplay(paths["diffs"], paths["statuses"], paths["trades"], coin=coin)
+        except (RuntimeError, ValueError, OSError) as e:
+            # The library reconciles on load; a failure means unverified data,
+            # and nothing is served from it.
+            raise Refused(f"refused: {base.name} did not reconcile, so nothing from it is served ({e})") from None
+        wid = base.name.lower()
+        if not wid.startswith(coin.lower() + "_"):
+            wid = f"{wid}-{coin.lower()}"
+        if wid in self._windows:
+            wid = f"{wid}-{len(self._windows)}"
+        w = Window(wid, coin, base.name, replay, replay.report)
+        self._windows[wid] = w
+        self._by_stem[key] = wid
+        return self.summary(w)
+
+    def summary(self, w: Window) -> dict[str, Any]:
+        top = w.top(1)
+        return {
+            "window": w.id,
+            "coin": w.coin,
+            "stem": w.stem,
+            "verified": True,
+            "blocks": w.blocks,
+            "first_block_time": _iso(top["ts_ns"][0]) if top.height else None,
+            "last_block_time": _iso(top["ts_ns"][-1]) if top.height else None,
+            "reconciliation": w.report,
+            "note": "Every block passed the book invariants and every event matched its order status and trade. "
+            "'block' is a running count inside this window, not a chain height.",
+        }
+
+    def book(self, window: str, start_block: int = 0, n_blocks: int = 20, depth: int = 1) -> dict[str, Any]:
+        w = self.get(window)
+        if not 1 <= depth <= MAX_DEPTH:
+            raise Refused(f"depth must be 1 to {MAX_DEPTH}")
+        if not 0 <= start_block < w.blocks:
+            raise Refused(f"start_block must be 0 to {w.blocks - 1}")
+        n = max(1, min(n_blocks, MAX_BOOK_ROWS))
+        rows = w.top(depth).slice(start_block, n)
+        out = []
+        for r in rows.iter_rows(named=True):
+            row: dict[str, Any] = {
+                "block": r["block"],
+                "time": _iso(r["ts_ns"]),
+                "events": {k[2:]: r[k] for k in ("n_lead", "n_maker", "n_cancel", "n_taker")},
+                "resting_orders": r["resting"],
+            }
+            for side in ("bid", "ask"):
+                row[side + "s"] = [
+                    [r[f"{side}_px_{i}"], r[f"{side}_sz_{i}"]]
+                    for i in range(depth)
+                    if r.get(f"{side}_px_{i}") is not None
+                ]
+            out.append(row)
+        return {"window": w.id, "blocks": out, "truncated": start_block + n < w.blocks and n_blocks > n}
+
+    def run_order(
+        self,
+        window: str,
+        side: str,
+        size: float,
+        price: float | None = None,
+        tif: str = "alo",
+        after_block: int = 0,
+        latency: int = 1,
+        cancel_after_blocks: int | None = None,
+        cancel_timing: str = "before_takers",
+        maker_fee: float = 0.0,
+        taker_fee: float = 0.0,
+        impact: bool = False,
+    ) -> tuple[Window, _OneOrder, hl_replay.Simulation]:
+        w = self.get(window)
+        if side not in ("bid", "ask"):
+            raise Refused("side must be 'bid' or 'ask'")
+        if tif not in ("alo", "gtc", "ioc"):
+            raise Refused("tif must be 'alo', 'gtc' or 'ioc'")
+        if latency < 1:
+            raise Refused("latency is in blocks and must be at least 1")
+        if not 0 <= after_block < w.blocks - latency:
+            raise Refused(f"after_block must be 0 to {w.blocks - latency - 1} so the order goes live inside the window")
+        if cancel_after_blocks is not None and cancel_after_blocks < 1:
+            raise Refused("cancel_after_blocks must be at least 1")
+        s = _OneOrder(side, price, size, tif, after_block, cancel_after_blocks)
+        try:
+            sim = w.replay.simulate(
+                s,
+                latency=latency,
+                cancel_timing=cancel_timing,
+                maker_fee=maker_fee,
+                taker_fee=taker_fee,
+                impact=impact,
+            )
+        except (ValueError, RuntimeError) as e:
+            raise Refused(str(e)) from None
+        if s.error:
+            raise Refused(s.error)
+        return w, s, sim
+
+    def simulate_order(self, window: str, **kw: Any) -> dict[str, Any]:
+        w, s, sim = self.run_order(window, **kw)
+        order = sim.orders.row(0, named=True)
+        fills = [
+            {
+                "block": f["block"],
+                "time": _iso(f["ts_ns"]),
+                "price": f["px"],
+                "size": f["sz"],
+                "liquidity": f["liquidity"],
+            }
+            for f in sim.fills.iter_rows(named=True)
+        ]
+        q = s.trajectory
+        return {
+            "window": w.id,
+            "order": {
+                "side": order["side"],
+                "price": order["px"],
+                "size": order["sz"],
+                "tif": order["tif"],
+                "decided_after_block": s.after_block,
+                "live_block": order["live_block"],
+                "status": order["status"],
+                "filled": order["filled"],
+            },
+            "book_at_decision": s.decision,
+            "queue": {
+                "ahead_at_entry": q[0]["ahead"] if q else None,
+                "blocks_resting": len(q),
+                "ahead_min": min(x["ahead"] for x in q) if q else None,
+                "note": "Size ahead at the order's price, from the exact L4 queue. A lower bound: see the invisible-queue caveat.",
+            },
+            "fills": fills,
+            "pnl": sim.pnl,
+            "anomalies": sim.anomalies,
+            "caveats": CAVEATS,
+        }
+
+    def queue_position(self, window: str, horizon_blocks: int = 50, **kw: Any) -> dict[str, Any]:
+        w, s, sim = self.run_order(window, **kw)
+        order = sim.orders.row(0, named=True)
+        h = max(1, min(horizon_blocks, MAX_HORIZON))
+        return {
+            "window": w.id,
+            "order": {
+                "side": order["side"],
+                "price": order["px"],
+                "size": order["sz"],
+                "live_block": order["live_block"],
+                "final_status": order["status"],
+                "filled": order["filled"],
+            },
+            "trajectory": s.trajectory[:h],
+            "truncated": len(s.trajectory) > h,
+            "note": "One row per block the order rests: size ahead of it at its price and its size left. "
+            "Ahead is a lower bound (invisible queue).",
+            "caveats": CAVEATS,
+        }
+
+
+class _OneOrder(hl_replay.Strategy):
+    """Place one order after a given block, follow it, cancel it if asked."""
+
+    def __init__(
+        self,
+        side: str,
+        price: float | None,
+        size: float,
+        tif: str,
+        after_block: int,
+        cancel_after_blocks: int | None,
+    ) -> None:
+        self.side, self.price, self.size, self.tif = side, price, size, tif
+        self.after_block = after_block
+        self.cancel_after = cancel_after_blocks
+        self.id: int | None = None
+        self.error: str | None = None
+        self.decision: dict[str, Any] = {}
+        self.trajectory: list[dict[str, Any]] = []
+        self.done = False
+        self.canceled = False
+
+    def on_block(self, ctx: hl_replay.Context) -> None:
+        if self.done or self.error:
+            return
+        if self.id is None:
+            if ctx.block != self.after_block:
+                return
+            self.decision = {
+                "best_bid": ctx.best_bid,
+                "bid_size": ctx.bid_size,
+                "best_ask": ctx.best_ask,
+                "ask_size": ctx.ask_size,
+            }
+            px = self.price
+            if px is None:
+                px = ctx.best_bid if self.side == "bid" else ctx.best_ask
+                if px is None:
+                    self.error = f"no {self.side} level after block {ctx.block} to join; give a price"
+                    return
+            try:
+                self.id = ctx.submit(self.side, px, self.size, self.tif)
+            except ValueError as e:
+                self.error = str(e)
+            return
+        status = ctx.open.get(self.id)
+        if status is None:
+            self.done = True
+            return
+        r = ctx.resting.get(self.id)
+        if r is not None:
+            self.trajectory.append({"block": ctx.block, "ahead": r[3], "remaining": r[2]})
+        if self.cancel_after is not None and not self.canceled and ctx.block >= self.after_block + self.cancel_after:
+            ctx.cancel(self.id)
+            self.canceled = True
