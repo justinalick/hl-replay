@@ -20,7 +20,7 @@ import polars as pl
 from ._hl_replay import Context, load_oxford
 
 __all__ = ["Context", "OxfordReplay", "Simulation", "Strategy", "fixture_paths"]
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 _FIXTURE = Path(__file__).parent / "fixture"
 

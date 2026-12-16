@@ -1,6 +1,6 @@
 [package]
 name = "hl-replay"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Execution simulator for Hyperliquid's L4 order book as of December 2025 (Oxford L4 data, no priority fees): in-block ordering, exact queue position, simulated fills"

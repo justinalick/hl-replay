@@ -4,6 +4,22 @@
 
 - **MCP server and Claude Code plugin (B17, issue 34).** `mcp/` is a separate Python package, `hl-replay-mcp`, with four read-only tools on the bindings: `load_window` (reconciles or refuses), `book`, `simulate_order` and `queue_position`. Tool descriptions and results state the model's limits. `plugin/` and `.claude-plugin/marketplace.json` install it in Claude Code with two skills. The crate and the `hl-replay` wheel are unchanged. Still can't do: install the server from PyPI (it installs from this repository with `uvx`), or use it on any data but Oxford L4 (BTC, ETH, SOL, December 2025).
 
+## 0.4.1 (unreleased)
+
+Usability fixes from the 2026-12-17 review (issues 36 to 39; ROADMAP M24). No result changes.
+
+**Still can't do:**
+- Replay any data after December 2025, or any market other than Oxford's BTC, ETH and SOL.
+- Model Hyperliquid's 2026 priority fees: ALO orders inserted ahead (`insertBefore`) and fee-sorted IOCs. Queue positions on 2026 data would be wrong.
+- Read node output, vendor data or a live feed.
+- Load less than a whole file: a BTC hour still needs about 2 GB.
+- Count resting orders the data never touches: queues are longer than shown, so fill rates are an upper bound.
+
+- **`pip install hl-replay` alone runs the quick start.** The wheel ships the three-minute BTC fixture with its CC BY 4.0 attribution; `hl_replay.fixture_paths()` returns its three paths (#36).
+- **PyPI page.** It said the simulator was Rust-only; it now documents `Strategy`, `Context`, `simulate`, `fills`, `orders` and `pnl` and states the fill-rate caveat. CI fails if a Python name used in docs/usage.md is missing from it (#37).
+- **README first screen.** The headline question now has a runnable answer with its real output, the invisible-queue caveat and the data scope beside it. A CI job builds the wheel, installs it in a clean environment outside the checkout and runs the README, usage and PyPI examples word for word; the README output must match exactly (#38).
+- **Simulator on reconciled data only, by default (Rust).** `Simulator::verified` takes a `reconcile::Reconciled`, which only `reconcile::verified_replay` can make. `Simulator::unverified` names the unchecked path for hand-built events. `Simulator::new` still works but is deprecated and will be removed in 0.5.0 (#39). Not breaking.
+
 ## 0.4.0 (2026-12-16)
 
 Corrections from an outside audit and from the audit of 0.3.0. The cancel-first headline changes: see the dated addenda in docs/cancel-first.md and docs/priority-rules.md. **Breaking:** `study::Arm` and `study::SpanArm` have a new public field, `by_source`, so code that builds them with struct literals must add it; `study_sums` output gains `by_source` per arm and minute.
