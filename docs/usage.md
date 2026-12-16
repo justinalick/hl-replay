@@ -89,3 +89,14 @@ cargo run --release --example cancel_first -- \
     data/oxford_h0/btc_20251201_00_order_statuses.bin.gz \
     data/oxford_h0/btc_20251201_00_trades.jsonl.gz BTC
 ```
+
+## From an agent (MCP)
+
+`mcp/` is an MCP server over the Python bindings: load a verified window, read the book, simulate one order, follow its queue position. It refuses windows that do not reconcile, and every result carries the model's limits. In Claude Code:
+
+```text
+/plugin marketplace add justinalick/hl-replay
+/plugin install hl-replay@hl-replay
+```
+
+Details: [mcp/README.md](../mcp/README.md).

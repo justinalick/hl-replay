@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **MCP server and Claude Code plugin (M27, issue 34).** `mcp/` is a separate Python package, `hl-replay-mcp`, with four read-only tools on the bindings: `load_window` (reconciles or refuses), `book`, `simulate_order` and `queue_position`. Tool descriptions and results state the model's limits. `plugin/` and `.claude-plugin/marketplace.json` install it in Claude Code with two skills. The crate and the `hl-replay` wheel are unchanged.
+
 ## 0.4.0 (2026-12-16)
 
 Corrections from an outside audit and from the audit of 0.3.0. The cancel-first headline changes: see the dated addenda in docs/cancel-first.md and docs/priority-rules.md. **Breaking:** `study::Arm` and `study::SpanArm` have a new public field, `by_source`, so code that builds them with struct literals must add it; `study_sums` output gains `by_source` per arm and minute.
