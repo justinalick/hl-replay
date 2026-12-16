@@ -259,11 +259,20 @@ Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No ne
 - [ ] Sample fixed before any pull: one hour per study day, drawn by a seed written in the plan (10 hours); bucket coverage for those hours checked first
 - [ ] Each requester-pays pull has the maintainer's typed OK, with its size and cost stated first (estimate: about 98 GB, about $9); raw node files never committed
 - [ ] Cancel-first and post-only-first arms rerun relabeled on the sample; the shift of each headline reported against its interval half-width
+- [ ] Until the post-only rerun lands, the README's post-only headline (10.5%, +0.55 bps) carries a note that it uses the labels issue 30 says are wrong (`Class::Maker` in `src/study.rs`)
 - [ ] Issue 30 closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
 
 ### M22. Ship 0.3.1
 
-- [ ] README read in five minutes: under 1,000 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
+Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets an issue first.
+
+- [ ] Simulator rejects prices and sizes Hyperliquid rejects: 5 significant figures, at most 6 minus szDecimals decimals, and the $10 minimum notional, in `Simulator::submit`, `modify` and the Python bindings, with a test per rule (audit H1: an off-tick ALO bid was accepted and filled ahead of the whole queue)
+- [ ] README states how many orders the "0 mismatches" queue check excludes and why, per coin (audit M1)
+- [ ] Dec 1 comparisons use the same study arm, and `docs/cancel-first.md` and `docs/priority-rules.md` give the same share for the same hour (audit M2)
+- [ ] Queue-value headline also shows the within-queue comparison, not only front against a new order (audit M3)
+- [ ] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
+- [ ] Benchmark table rerun on one toolchain (audit L1); per-block latency labelled as not comparable across coins (L2); Holm scope stated (L3)
+- [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
 - [ ] Stale approval issues (2 to 5, 19 to 25) closed
 - [ ] `CHANGELOG.md` entry; tag v0.3.1; crates.io and PyPI
 
