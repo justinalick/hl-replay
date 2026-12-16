@@ -245,6 +245,28 @@ Rules 1 to 4, 6, 8 and 9 apply. In addition:
 11. **Studies follow M9.** No study number is published without a committed plan, a reconciled replay of every hour it uses, and intervals.
 12. **Data.** Oxford data only for studies; no vendor data. Work on markets after December 2025 or on HIP-3 is out of scope.
 
+## Milestones (v0.3.1, maintenance, then stop)
+
+Status: chosen by the maintainer on 2026-12-16 ("0.3.1 fixes, then stop"). No new features. After M22 the project is in maintenance: bug fixes and data corrections only, each through an issue.
+
+**Goal.** Close the last open correctness question (issue 30) with a measured bound, and make the README readable in five minutes.
+
+**Budget.** One weekend: M21 0.5, M22 0.5.
+
+### M21. Bound the in-block labeling error (issue 30)
+
+- [ ] Post-only-first arm rerun with node-action labels on 2025-12-01 hours 0 and 1 (data already held), reported beside the cancel-first rerun in DESIGN.md D3 and docs/priority-rules.md
+- [ ] Sample fixed before any pull: one hour per study day, drawn by a seed written in the plan (10 hours); bucket coverage for those hours checked first
+- [ ] Each requester-pays pull has the maintainer's typed OK, with its size and cost stated first (estimate: about 98 GB, about $9); raw node files never committed
+- [ ] Cancel-first and post-only-first arms rerun relabeled on the sample; the shift of each headline reported against its interval half-width
+- [ ] Issue 30 closed with the bound, or, if a shift is at least half the interval half-width, left open with the numbers and a note for the maintainer
+
+### M22. Ship 0.3.1
+
+- [ ] README read in five minutes: under 1,000 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
+- [ ] Stale approval issues (2 to 5, 19 to 25) closed
+- [ ] `CHANGELOG.md` entry; tag v0.3.1; crates.io and PyPI
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.
