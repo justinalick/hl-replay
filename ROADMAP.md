@@ -278,13 +278,14 @@ An outside audit of main 699adea, each claim checked on the native build before 
 Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets an issue first.
 
 - [x] Simulator rejects prices and sizes Hyperliquid rejects: 5 significant figures, at most 6 minus szDecimals decimals, and the $10 minimum notional, in `Simulator::with_order_rules` (opt-in in Rust, always on in Python), with a test per rule (audit H1, outside audit B2: an off-tick ALO bid was accepted and filled ahead of the whole queue)
-- [ ] README states how many orders the "0 mismatches" queue check excludes and why, per coin (audit M1)
-- [ ] Dec 1 comparisons use the same study arm, and `docs/cancel-first.md` and `docs/priority-rules.md` give the same share for the same hour (audit M2)
-- [ ] Queue-value headline also shows the within-queue comparison, not only front against a new order (audit M3)
-- [ ] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
-- [ ] Benchmark table rerun on one toolchain (audit L1); per-block latency labelled as not comparable across coins (L2); Holm scope stated (L3)
-- [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person
-- [ ] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
+- [x] README states how many orders the "0 mismatches" queue check excludes and why, per coin (audit M1)
+- [x] Dec 1 comparisons use the same study arm, and `docs/cancel-first.md` and `docs/priority-rules.md` give the same share for the same hour (audit M2)
+- [x] Queue-value headline also shows the within-queue comparison, not only front against a new order (audit M3)
+- [x] Merged-block figures: the "lower bound" wording is proved or removed, and the share above 100% explained or fixed (audit M4)
+- [ ] Benchmark table rerun on one toolchain (audit L1); until then the README names both toolchains
+- [x] Per-block latency labelled as not comparable across coins (L2); Holm scope stated in docs/correctness.md (L3)
+- [ ] README read in five minutes: under 800 words, the first screen under 250, one number per row; detail moved to docs/. Checked by a timed cold read by a person (799 words and 163 before the studies table on 2026-12-16; detail in docs/correctness.md and docs/usage.md; the cold read is still to do)
+- [x] README and the crate description say plainly that the model is Hyperliquid as of December 2025: no priority fees (added in 2026), no node ingest, Oxford data only
 - [ ] Stale approval issues (2 to 5, 19 to 25) closed
 - [ ] `CHANGELOG.md` entry with a dated addendum on the corrected study; tag v0.4.0; crates.io and PyPI
 

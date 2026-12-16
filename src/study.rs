@@ -311,7 +311,7 @@ pub struct Estimate {
 /// Side-balanced markouts at one horizon, in bps, with their intervals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkoutEstimates {
-    /// Joint arm: the fills that takers before cancels would add.
+    /// Joint arm: the fills that takers before cancels would give the canceled quotes (mostly moved from other makers, see [`Source`]).
     pub joint: Estimate,
     /// Fills that happened.
     pub baseline: Estimate,

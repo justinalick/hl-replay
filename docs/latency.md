@@ -17,7 +17,7 @@ Sample: the 681 coin-hours of the cancel-first study (BTC, ETH, SOL; 10 days of 
 | SOL | -0.142 [-0.165, -0.118] | -0.263 [-0.306, -0.220] | -0.370 [-0.412, -0.329] | -0.463 [-0.509, -0.417] | -0.518 [-0.567, -0.470] |
 | pooled | -0.077 [-0.087, -0.068] | -0.153 [-0.174, -0.133] | -0.217 [-0.242, -0.193] | -0.268 [-0.297, -0.239] | -0.300 [-0.332, -0.268] |
 
-All 15 coin-k tests reject zero after Holm (each adjusted p is 0.0015, the floor for 15 tests at 9,999 draws). The cost grows about linearly for the first two blocks, then flattens: pooled steps of -0.077, -0.076, -0.064, -0.051 and -0.032 bps. It is largest for SOL and smallest for BTC.
+All 15 coin-k tests reject zero after Holm (each adjusted p is 0.0015, the floor for 15 tests at 9,999 draws). The cost grows about linearly for the first two blocks, then flattens: pooled steps of -0.077, -0.076, -0.064, -0.051 and -0.032 bps. It is largest for SOL and smallest for BTC, per block that touches the coin. Those blocks are not the same length of time for each coin (for BTC one is about 1.2 chain blocks; the other coins were not measured), so this ranks the coins per block, not per millisecond.
 
 **The quoter loses money at every latency, and a slower one does not lose more per hour.** Per coin-hour, pooled:
 

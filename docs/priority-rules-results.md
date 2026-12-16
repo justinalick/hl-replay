@@ -20,7 +20,7 @@ Markouts, side-balanced bps (post-only arm / all maker fills that happened):
 | SOL | +0.535 [+0.183, +0.888] / -0.273 [-0.471, -0.075] | +0.104 [-0.595, +0.803] / -0.624 [-0.880, -0.367] | -0.486 [-1.515, +0.544] / -0.488 [-0.947, -0.029] |
 | pooled | +0.508 [+0.327, +0.689] / -0.043 [-0.176, +0.090] | +0.252 [-0.290, +0.794] / -0.512 [-0.756, -0.269] | +0.123 [-0.455, +0.701] / -0.444 [-0.906, +0.019] |
 
-## Arm 2: blocks merged n at a time (sensitivity; lower bounds)
+## Arm 2: blocks merged n at a time (sensitivity; mechanical, not bounds)
 
 | coin | n | cancel arm share | cancel gap 1 s (bps) | post-only share | post-only gap 1 s (bps) |
 |---|---|---|---|---|---|

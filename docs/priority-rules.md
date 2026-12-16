@@ -52,7 +52,7 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 - **The post-only rule grows slower than the window** (1.4, 2.0, 2.8 times), and the quality of what it hands out barely changes (+0.55 to +0.49 bps).
 - **Shares above 100% are possible.** The cancel arm includes unfilled IOC takers replayed as takers (the cancel-first study's primary arm). Their size is not in traded size, so the share has no 100% ceiling. That is how the n = 8 share passes 100%; the split between historical and IOC flow is not broken out.
 
-**What this is not.** It is not a forecast of a chain with longer blocks. In a real merged batch, cancels and post-only orders from a later block would also run ahead of an earlier block's takers, and traders would behave differently. History shows neither, so each figure is a lower bound for its n on this data. Budish, Cramton and Shim ("The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response", QJE 130(4), 2015) make the market-design case for batching. This arm only shows how the two in-batch rules scale with batch length here.
+**What this is not.** It is not a forecast of a chain with longer blocks. In a real merged batch, cancels and post-only orders from a later block would also run ahead of an earlier block's takers, and traders would behave differently. History shows neither, and either could move the figures up or down, so each figure is the mechanical result of merging blocks with history held fixed, not a bound. The cancel share passes 100% at n = 8 because its numerator includes unfilled IOC size, which is not in its denominator, the traded size. Budish, Cramton and Shim ("The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response", QJE 130(4), 2015) make the market-design case for batching. This arm only shows how the two in-batch rules scale with batch length here.
 
 ## Deviations from the plan
 
@@ -62,9 +62,9 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 
 ## Limits
 
-- Both arms are bounds: post-only first is an upper bound on what fresh post-only orders lose without the rule; merged blocks give lower bounds for each n.
+- Post-only first is an upper bound on what fresh post-only orders lose without the rule. Merged blocks give mechanical figures for each n, not bounds (corrected in 0.4.0; 0.3.0 called them lower bounds).
 - Before fees, with no market impact, three coins, one month, before Hyperliquid's priority fees.
-- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). Relabeled by node action on those two hours, the cancel-first share moves from 15.53% to 15.84% and from 14.21% to 14.22%, with the same 1 s gap (DESIGN.md D3); the post-only arm was not rerun.
+- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). Relabeled by node action on those two hours, the cancel-first share with unfilled IOCs (the arm cancel-first.md reports as 9.35% pooled) moves from 15.53% to 15.84% and from 14.21% to 14.22%, with the same 1 s gap (DESIGN.md D3); the post-only arm was not rerun.
 
 ## Reproduce
 

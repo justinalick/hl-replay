@@ -33,7 +33,7 @@ What the sample supports:
 - **Those fills are worse for the maker than the fills makers did get.** The gap at 1 s is negative and significant for each coin after Holm correction (p ≤ 0.0014). It is negative on every one of the 30 coin-days. It is largest for SOL and smallest for BTC.
 - **Beyond 1 s the evidence is weaker.** All twelve gap estimates are negative, at the end of the block and at 1, 10 and 60 s, for all three coins. After correction across the nine primary tests, only SOL at 10 s joins the three 1 s results. No 60 s gap survives correction.
 - **The dollar sums are small.** At 1 s the added fills lose $172 k against the mid over the 681 coin-hours, about $250 per coin-hour on $5.9 M of added notional, before fees and rebates.
-- **The two Dec 1 hours overstated both numbers.** They gave a 13.4% to 13.75% share and a 1 s gap of -1.17 and -0.53 bps. The two hours were not part of this sample and are kept below as seen data.
+- **The two Dec 1 hours overstated both numbers.** They gave a 13.4% to 13.75% share in the arm without unfilled IOCs (8.48% here; with IOCs they gave 15.53% and 14.21% against 9.35%, docs/m19-split-blocks.json) and a 1 s gap of -1.17 and -0.53 bps. The two hours were not part of this sample and are kept below as seen data.
 
 The question "is there a difference?" has an answer at 1 s. How large the gap is at 60 s is not settled by 10 days: the smallest pooled gap the test could detect at 60 s is 0.36 bps, about the size of the estimate.
 

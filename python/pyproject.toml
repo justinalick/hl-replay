@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "hl-replay"
 version = "0.3.0"
-description = "Execution simulator for Hyperliquid's L4 order book: replay the Oxford L4 dataset into Polars"
+description = "Execution simulator for Hyperliquid's L4 order book as of December 2025: replay the Oxford L4 dataset into Polars"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 # Copies of the two files at the repository root. A wheel can only carry

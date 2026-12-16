@@ -175,7 +175,7 @@ def report(out):
     for c, po in out["post_only"].items():
         print(f"| {c} | " + " | ".join(
             f"{fmt(po['post_only_bps'][h])} / {fmt(po['baseline_bps'][h])}" for h in HNAMES.values()) + " |")
-    print("\n## Arm 2: blocks merged n at a time (sensitivity; lower bounds)\n")
+    print("\n## Arm 2: blocks merged n at a time (sensitivity; mechanical, not bounds)\n")
     print("| coin | n | cancel arm share | cancel gap 1 s (bps) | post-only share | post-only gap 1 s (bps) |")
     print("|---|---|---|---|---|---|")
     for c, ws in out["windows"].items():
