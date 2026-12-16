@@ -45,7 +45,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
-use crate::num::{Px, Sz};
+use crate::num::{Px, Scale, Sz};
 use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
 /// The historical queue in front of one virtual resting order.
@@ -345,7 +345,9 @@ pub enum Status {
     Canceled,
     /// IOC remainder expired.
     Expired,
-    /// ALO that would have crossed.
+    /// ALO that would have crossed, or, with
+    /// [`Simulator::with_order_rules`], an order (or a modify's replacement)
+    /// whose price or size Hyperliquid rejects.
     Rejected,
     /// Replacement order of a modify that found the original no longer
     /// resting (filled, canceled, expired or never placed). Hyperliquid
@@ -438,6 +440,9 @@ struct State {
     /// Impact mode: when each order came to rest, for time priority.
     rested_at: Vec<u64>,
     next_rest: u64,
+    /// When set, orders that break Hyperliquid's order rules are rejected
+    /// on submission ([`Simulator::with_order_rules`]).
+    rules: Option<Scale>,
 }
 
 /// A replay with hypothetical orders.
@@ -457,6 +462,21 @@ impl<'a> Simulator<'a> {
                 ..State::default()
             },
         }
+    }
+
+    /// Reject orders that Hyperliquid would reject for their price or size
+    /// ([`Scale::check_order`]: at most 5 significant figures for a
+    /// fractional price, a positive size, an order value of at least $10).
+    /// Such an order ends as [`Status::Rejected`] without reaching the book;
+    /// a modify to such a price or size leaves the original order as it is.
+    ///
+    /// Without it the simulator accepts any price and size on the scale's
+    /// grid, which suits one-lot probes but lets an order rest at a price
+    /// no real order could use. The Python bindings always set it.
+    #[must_use]
+    pub fn with_order_rules(mut self, scale: Scale) -> Self {
+        self.st.rules = Some(scale);
+        self
     }
 
     /// The underlying replay.
@@ -496,8 +516,18 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
-        self.st.pending.push((due, Action::Place(id)));
+        if self.breaks_rules(px, sz) {
+            self.st.orders[id.0 as usize].status = Status::Rejected;
+        } else {
+            self.st.pending.push((due, Action::Place(id)));
+        }
         id
+    }
+
+    fn breaks_rules(&self, px: Px, sz: Sz) -> bool {
+        self.st
+            .rules
+            .is_some_and(|s| s.check_order(px, sz).is_err())
     }
 
     /// Request a modify: cancel `id` and place a replacement of the same
@@ -534,7 +564,11 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
-        self.st.pending.push((due, Action::Modify { old: id, new }));
+        if self.breaks_rules(px, sz) {
+            self.st.orders[new.0 as usize].status = Status::Rejected;
+        } else {
+            self.st.pending.push((due, Action::Modify { old: id, new }));
+        }
         new
     }
 
@@ -1407,6 +1441,43 @@ mod tests {
         let v = validate_queue_model(&Book::default(), &e.0).unwrap();
         assert_eq!((v.orders, v.trades, v.blocks, v.excluded), (3, 3, 4, 0));
         assert_eq!((v.mismatch_count, v.anomalies), (0, 0), "{v:?}");
+    }
+
+    /// With Hyperliquid's order rules, a BTC bid at 90325.1 (six
+    /// significant figures) never reaches the book, a modify to it leaves
+    /// the original resting, and an order under $10 is rejected. Without
+    /// them, the same bid rests ahead of the whole level and fills.
+    #[test]
+    fn order_rules_reject_what_hyperliquid_rejects() {
+        let btc = Scale::for_coin("BTC").unwrap();
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 903_250, 1_000);
+        e.add(10, 2, ASK, 903_260, 1_000);
+        e.fill(30, 1, BID, 903_250, 1_000, 900);
+        let run = |rules: bool| {
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            if rules {
+                s = s.with_order_rules(btc);
+            }
+            step(&mut s);
+            let off = s.submit(BID, Px(903_251), Sz(100), Tif::Alo);
+            let ok = s.submit(BID, Px(903_250), Sz(100), Tif::Alo);
+            let tiny = s.submit(BID, Px(903_250), Sz(10), Tif::Alo); // $9.03
+            let moved = s.modify(ok, Px(903_251), Sz(100));
+            while s.step().is_some() {}
+            [off, ok, tiny, moved].map(|id| s.order(id).status)
+        };
+        assert_eq!(
+            run(true),
+            [
+                Status::Rejected,
+                Status::Resting,
+                Status::Rejected,
+                Status::Rejected
+            ]
+        );
+        let loose = run(false);
+        assert_eq!(loose[0], Status::Filled, "{loose:?}");
     }
 
     #[test]

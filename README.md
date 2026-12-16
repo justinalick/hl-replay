@@ -114,7 +114,7 @@ replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
 
 let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
 let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
-let mut sim = Simulator::new(replay, cfg);
+let mut sim = Simulator::new(replay, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
 let bid = sim.book().best_bid().unwrap();
 let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC, live two blocks later
 while let Some(block) = sim.step() {

@@ -195,7 +195,8 @@ impl Session {
                 cancel_timing,
                 impact,
             },
-        );
+        )
+        .with_order_rules(self.scale);
         let adapter = PyStrategy {
             obj: strategy,
             px_div: self.px_div,

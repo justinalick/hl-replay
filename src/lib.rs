@@ -51,7 +51,7 @@
 //!
 //! let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
 //! let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
-//! let mut sim = Simulator::new(replay, cfg);
+//! let mut sim = Simulator::new(replay, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
 //! let bid = sim.book().best_bid().unwrap();
 //! let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC at the touch
 //! while let Some(block) = sim.step() {
@@ -85,4 +85,4 @@ pub mod toxicity;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};
-pub use num::{Px, Scale, Sz};
+pub use num::{OrderRuleError, Px, Scale, Sz};

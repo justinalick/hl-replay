@@ -173,3 +173,28 @@ def test_simulate_modifies_and_validates(replay):
 
     with pytest.raises(KeyError):
         replay.simulate(Boom())
+
+
+def test_orders_hyperliquid_rejects_never_rest(replay):
+    # BTC prices above $10,000 have no room for a decimal under the
+    # five-significant-figure rule, and an order must be worth $10.
+    class Probe(hl_replay.Strategy):
+        def __init__(self):
+            self.ids = None
+
+        def on_block(self, ctx):
+            if self.ids is None:
+                bid = ctx.best_bid
+                self.ids = [
+                    ctx.submit("bid", bid + 0.1, 0.001, "alo"),  # six figures
+                    ctx.submit("bid", bid, 0.0001, "alo"),  # about $9
+                    ctx.submit("bid", bid, 0.001, "alo"),  # valid
+                ]
+
+    p = Probe()
+    sim = replay.simulate(p, latency=1)
+    status = dict(zip(sim.orders["order_id"], sim.orders["status"]))
+    assert [status[i] for i in p.ids[:2]] == ["rejected", "rejected"]
+    assert status[p.ids[2]] != "rejected"
+    rejected = set(p.ids[:2])
+    assert not any(i in rejected for i in sim.fills["order_id"])

@@ -49,6 +49,38 @@ impl Scale {
         }
     }
 
+    /// Check an order against Hyperliquid's perp order rules
+    /// ([HL-TICK], DESIGN.md section 3): a positive size, a price with at
+    /// most 5 significant figures unless it is a whole number, and an order
+    /// value (limit price times size) of at least $10. The decimal limits
+    /// are already enforced by the units of [`Px`] and [`Sz`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the first rule the order breaks.
+    pub fn check_order(self, px: Px, sz: Sz) -> Result<(), OrderRuleError> {
+        if px.0 <= 0 || sz.0 == 0 {
+            return Err(OrderRuleError::NotPositive);
+        }
+        let unit = 10_i64.pow(self.px_decimals);
+        if px.0 % unit != 0 {
+            let mut m = px.0;
+            while m % 10 == 0 {
+                m /= 10;
+            }
+            if m >= 100_000 {
+                return Err(OrderRuleError::Tick);
+            }
+        }
+        // px * sz in units of 10^-(px_decimals + sz_decimals) dollars.
+        let value = u128::from(px.0.unsigned_abs()) * u128::from(sz.0);
+        let min = 10 * 10_u128.pow(self.px_decimals + self.sz_decimals);
+        if value < min {
+            return Err(OrderRuleError::MinValue);
+        }
+        Ok(())
+    }
+
     /// Parse a decimal price string exactly.
     ///
     /// # Errors
@@ -95,6 +127,30 @@ impl Scale {
         oxford_fixed(enc, self.sz_decimals).map(Sz)
     }
 }
+
+/// An order rule of Hyperliquid's that an order breaks
+/// ([`Scale::check_order`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderRuleError {
+    /// Price or size is zero or negative.
+    NotPositive,
+    /// A fractional price with more than 5 significant figures.
+    Tick,
+    /// Order value under $10.
+    MinValue,
+}
+
+impl fmt::Display for OrderRuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotPositive => "price and size must be positive",
+            Self::Tick => "a fractional price may have at most 5 significant figures",
+            Self::MinValue => "order value must be at least $10",
+        })
+    }
+}
+
+impl std::error::Error for OrderRuleError {}
 
 /// Errors from exact number conversion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +234,40 @@ mod tests {
         ));
         assert!(matches!(s.parse_sz("-1"), Err(NumError::Syntax(_))));
         assert!(matches!(s.parse_sz(".5"), Err(NumError::Syntax(_))));
+    }
+
+    /// Hyperliquid's order rules ([HL-TICK], and its error "Order must
+    /// have minimum value of $10."), on the outside audit's vectors.
+    #[test]
+    fn order_rules_follow_hyperliquid() {
+        let btc = Scale::for_coin("BTC").unwrap();
+        let eth = Scale::for_coin("ETH").unwrap();
+        let px = |s: Scale, v: &str| s.parse_px(v).unwrap();
+        let sz = |s: Scale, v: &str| s.parse_sz(v).unwrap();
+        let check = |s: Scale, p: &str, z: &str| s.check_order(px(s, p), sz(s, z));
+        // Six significant figures fit BTC's one decimal but not the rule.
+        assert_eq!(check(btc, "90000.1", "0.001"), Err(OrderRuleError::Tick));
+        assert_eq!(check(btc, "90325.1", "0.001"), Err(OrderRuleError::Tick));
+        assert_eq!(check(btc, "90325", "0.001"), Ok(()));
+        // A whole-number price is always allowed.
+        assert_eq!(check(btc, "123456", "0.001"), Ok(()));
+        // $9 fails, $10 passes.
+        assert_eq!(
+            check(btc, "100000", "0.00009"),
+            Err(OrderRuleError::MinValue)
+        );
+        assert_eq!(check(btc, "100000", "0.0001"), Ok(()));
+        // A trailing fractional zero is not significant.
+        assert_eq!(check(eth, "1234.50", "0.1"), Ok(()));
+        assert_eq!(check(eth, "1234.56", "0.1"), Err(OrderRuleError::Tick));
+        assert_eq!(
+            btc.check_order(Px(0), Sz(100)),
+            Err(OrderRuleError::NotPositive)
+        );
+        assert_eq!(
+            btc.check_order(Px(900_000), Sz(0)),
+            Err(OrderRuleError::NotPositive)
+        );
     }
 
     #[test]
