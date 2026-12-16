@@ -1,6 +1,33 @@
 # What Hyperliquid's cancels-before-takers rule keeps from trading
 
-> **Correction notice (2026-12-16).** The figures below are 0.3.0's and are being recomputed. An outside audit found two problems, both confirmed: (1) the joint arm used up the size of a canceled quote that lost a claim to a better-priced one, so it missed later trades it should have taken (fixed on main; on the three-minute fixture the share with unfilled IOCs rises 2.5% and the joint arm's 1 s markout moves from -0.04 to -0.57 bps); (2) the share counts fills that would mostly have been taken from other makers, so it is not added volume, and phrases below such as "more volume would trade" are wrong. Since 0.4.0 the study splits these fills by source: prints that went to other makers in the data (displaced, no added volume), takers that rested in the data, and IOCs that got no fill (the only fills that can add volume, and for resting takers only an upper bound). On the fixture hour, of the 10.72% of traded size, 8.51% is displaced and at most 2.21% added. The corrected 681-hour run will be added beside these numbers, which stay as the record of 0.3.0.
+> **Corrected 2026-12-16 (0.4.0).** An outside audit found two problems, both confirmed. The addendum directly below gives the corrected figures. Everything after it is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the addendum wins.
+
+## Addendum, 2026-12-16: corrected results (0.4.0)
+
+**What changed.** (1) The joint arm used up the size of a canceled quote that lost a claim to a better-priced one, so it missed later trades it should have taken. Each twin now keeps its own queue in each joint arm (CHANGELOG 0.4.0). (2) The 0.3.0 share counted fills that other makers had in the data as if they were extra. Each fill now carries its source: a print another maker had (displaced: the volume is unchanged), a taker that rested in the data, or an IOC that got no fill (added, at most). Nothing else changed: same 681 coin-hours, same plan, same bootstrap and seed.
+
+**How it was run.** All 720 sample coin-hours rerun from the raw Oxford files with `scripts/m9_run.sh` at commit 43b4365, into a fresh directory with a run manifest (clean tree). The same 39 coin-hours fail for the same Oxford file faults, so the sample is the same 681. The fills that happened (the baseline) are unchanged: $43.24 B of maker notional, as in 0.3.0. Pooled with `scripts/m9_pooled.py`, 9,999 draws, days as clusters, Holm over the 9 primary tests.
+
+| | BTC | ETH | SOL | pooled |
+|---|---:|---:|---:|---:|
+| Fills to canceled quotes, takers before cancels incl. unfilled IOCs, share of maker notional that traded | 11.75% [10.40, 13.09] | 10.61% [9.60, 11.61] | 10.30% [8.75, 11.85] | **11.26%** [10.06, 12.45] |
+| of which **displaced**: prints other makers had in the data | 10.94% [9.70, 12.19] | 9.56% [8.49, 10.64] | 8.96% [7.71, 10.21] | **10.34%** [9.23, 11.44] |
+| of which **added, at most**: unfilled IOCs and takers that rested | 0.80% [0.64, 0.96] | 1.04% [0.78, 1.30] | 1.33% [1.02, 1.65] | **0.92%** [0.80, 1.04] |
+| Same share without unfilled IOCs | 11.04% [9.77, 12.31] | 9.67% [8.54, 10.80] | 9.07% [7.76, 10.38] | 10.44% [9.33, 11.55] |
+| Markout gap at 1 s, bps | -0.33 [-0.49, -0.17] | -0.75 [-0.95, -0.55] | -0.79 [-1.04, -0.54] | **-0.49** [-0.63, -0.36] |
+| Gap at 10 s | -0.28 [-0.59, +0.02] | -0.62 [-0.95, -0.30] | -0.73 [-1.05, -0.42] | -0.42 [-0.60, -0.23] |
+| Gap at 60 s | -0.50 [-0.87, -0.14] | -0.83 [-1.56, -0.11] | -0.81 [-1.55, -0.08] | -0.63 [-0.97, -0.30] |
+
+Holm-adjusted p-values of the 9 primary tests: 1 s 0.0009 for each coin; 10 s BTC 0.093, ETH 0.013, SOL 0.0009; 60 s BTC 0.042, ETH 0.081, SOL 0.081. Square brackets are 95% intervals; shares weigh coins by notional when pooled.
+
+**What it means.**
+
+- **Against 0.3.0.** The share rises from 9.35% to 11.26%, the joint arm without IOCs from 8.48% to 10.44%. The 1 s gap widens from -0.38 to -0.49 bps. The fix gives more fills to canceled quotes, and those fills mark worse.
+- **The rule mostly decides who trades, not how much.** 10.34 of the 11.26 points are prints that other makers had in the data. Under takers before cancels these fills move from those makers to the quotes that canceled, and total volume does not change. At most 0.92% of maker notional is added, from IOCs that got nothing and takers that rested. For the resting takers this is only an upper bound, because the study does not follow what those orders did later. They are 0.10 points of the 0.92; IOCs are the other 0.82.
+- **What the rule protects makers from.** The fills it keeps from canceled quotes mark worse than the fills makers did get, by about half a basis point at 1 s, significantly for every coin. At 10 s and 60 s the gap stays negative for every coin, but it is significant after Holm only for ETH and SOL at 10 s and for BTC at 60 s.
+- **Still a ceiling, not a value.** As in 0.3.0, takers before cancels is the opposite extreme of the rule, not arrival order (see below and DESIGN.md D6). The labels of issue 30 are not corrected here (ROADMAP M21).
+
+The corrected per-hour sums are `study/m9/m9_sums_040.tar.gz` (with the run manifest) and the pooled results `docs/m9-results-0.4.0.json`; `scripts/m9_reproduce.sh sums /tmp/m9` reproduces the table. The 0.3.0 sums stay in `study/m9/m9_sums.tar.gz` and still reproduce the 0.3.0 numbers (`scripts/m9_reproduce.sh sums-0.3.0 /tmp/m9old`).
 
 Hyperliquid sorts the actions in each block. Actions that place no GTC or IOC order, post-only orders among them, run first, then cancels, then GTC and IOC orders (DESIGN.md S2). A maker's cancel that lands in the same block as a taker therefore runs first. This study measures what that ordering keeps from trading. It uses the Oxford L4 data (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; data doi:10.5281/zenodo.18184441, CC BY 4.0).
 

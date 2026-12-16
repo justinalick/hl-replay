@@ -80,7 +80,7 @@ cargo run --release --example export_hftbacktest -- \
     tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz BTC btc_l3.npy
 ```
 
-Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results.json` and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour:
+Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour:
 
 ```text
 python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0

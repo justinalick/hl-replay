@@ -20,7 +20,7 @@ Studies on 681 coin-hours of BTC, ETH and SOL (plans committed first, day-cluste
 
 | Question | Answer, pooled | Report |
 |---|---|---|
-| What does cancels-before-takers keep from trading? | **Being recomputed** after an outside audit found an allocation bug (fixed). 0.3.0's 9.35% of maker notional is **not added volume**: most are fills moved from other makers. | [cancel-first.md](docs/cancel-first.md) |
+| What does cancels-before-takers keep from trading? | Mostly **who** trades: **10.3%** of maker notional would move to canceled quotes, **at most 0.9%** is added; those fills mark **-0.49 bps** worse at 1 s [-0.63, -0.36]. | [cancel-first.md](docs/cancel-first.md) |
 | What is the front of the queue worth? | **+0.125 bps** at 10 s, front versus joining at the back [+0.094, +0.156]; within it, about zero. | [queue-value.md](docs/queue-value.md) |
 | What does a block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill [-0.087, -0.068]. | [latency.md](docs/latency.md) |
 | What does post-only-before-takers hand new post-only orders? | 10.5% of traded size, **provisional** ([issue 30](https://github.com/justinalick/hl-replay/issues/30)). | [priority-rules.md](docs/priority-rules.md) |
@@ -44,7 +44,7 @@ flowchart LR
 5. **Hypothetical orders.** They never change historical flow; they fill when trades consume the queue ahead or cross their price. Actions land `k` blocks after submission. Hyperliquid's tick and $10 minimum are enforced on request (always in Python).
 6. **Strategies.** Rust or Python, called every block; P&L net of fees.
 
-Design: [DESIGN.md](DESIGN.md). [Watch the replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/projects/hl-replay/viewer/).
 
 ## Benchmarks
 
@@ -88,7 +88,7 @@ Rust, strategies, export, reproduction: [usage.md](docs/usage.md).
 - Oxford data only: BTC, ETH, SOL, December 2025.
 - No market impact unless opted in; nobody reacts.
 - Untouched resting orders are invisible; real queues can be longer.
-- Files are read whole: a BTC hour needs 2 GB.
+- Files load whole: a BTC hour needs 2 GB.
 
 ## Status and license
 
