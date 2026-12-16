@@ -1,6 +1,23 @@
 # What each of Hyperliquid's in-block priority rules hands to makers
 
-> **Correction notice (2026-12-16).** The cancel arm's figures below are 0.3.0's and are being recomputed. An outside audit found two problems, both confirmed: (1) the joint arm used up the size of a canceled quote that lost a claim to a better-priced one, so it missed later trades it should have taken (fixed on main; on the three-minute fixture the share with unfilled IOCs rises 2.5% and the joint arm's 1 s markout moves from -0.04 to -0.57 bps); (2) the share counts fills that would mostly have been taken from other makers, so it is not added volume, and phrases below such as "more volume would trade" are wrong. The post-only arm is not affected by (1) but uses the labels issue 30 questions. The corrected 681-hour run will be added beside these numbers, which stay as the record of 0.3.0.
+> **Corrected 2026-12-16 (0.4.0).** The outside audit's allocator fix changes the cancel arm, not the post-only arm. The addendum directly below gives the corrected figures. Everything after it is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the addendum wins.
+
+## Addendum, 2026-12-16: corrected results (0.4.0)
+
+The same 681 coin-hours rerun from the raw Oxford files at commit 43b4365 (`scripts/priority_run.sh`, fresh directory with a run manifest, 0 failures), pooled by `scripts/priority_rules.py` with the same draws and seed. Sums: `study/m16/m16_sums_040.tar.gz`; results: [priority-rules-results-0.4.0.md](priority-rules-results-0.4.0.md) and [.json](priority-rules-results-0.4.0.json).
+
+| pooled | cancel arm share | cancel gap 1 s | post-only share | post-only gap 1 s |
+|---:|---:|---:|---:|---:|
+| n = 1 | 11.26% [10.06, 12.46] (was 9.35%) | -0.49 [-0.63, -0.36] (was -0.38) | 10.54% [9.31, 11.78] | +0.55 [+0.40, +0.71] |
+| n = 2 | 15.45% [13.99, 16.91] (was 14.16%) | -0.59 [-0.70, -0.47] (was -0.83) | 14.45% [12.88, 16.03] | +0.54 [+0.39, +0.69] |
+| n = 4 | 24.67% [22.59, 26.75] (was 30.52%) | -0.90 [-1.03, -0.77] (was -1.96) | 20.80% [18.64, 22.96] | +0.52 [+0.38, +0.66] |
+| n = 8 | 56.29% [51.06, 61.52] (was 101.53%) | -1.78 [-1.95, -1.62] (was -3.38) | 29.51% [26.50, 32.51] | +0.49 [+0.36, +0.61] |
+
+- **Consistency.** At n = 1 the cancel arm reproduces the corrected cancel-first study ([cancel-first.md](cancel-first.md), addendum) to rounding: 11.258% and -0.495 bps, from a separate code path on the same hours.
+- **The post-only arm is unchanged**, to every printed digit: it never used the joint allocator. Its labels are still those of issue 30; relabeled on the two Dec 1 hours it moves by up to 2.6% of its size (DESIGN.md D3).
+- **The cancel arm moved in both directions.** At n = 1 it rises, because 0.3.0 used up the size of a quote that lost a claim. At n = 4 and 8 it falls, because 0.3.0 also paid each twin its owed size outside the shared flow, so in a merged window several twins could take the same lots. The 0.3.0 n = 8 share above 100% came mostly from that double count, not from unfilled IOCs as the text below says. The corrected cancel rule still grows faster than the window (1.4, 2.2 and 5.0 times the n = 1 share at n = 2, 4, 8) and its fills still get worse as the window grows.
+- **Most of the cancel arm is displaced volume.** At n = 1, 10.34 of the 11.26 points are prints other makers had in the data (cancel-first.md, addendum). The M16 sums do not carry the source split, so it is not given for n > 1.
+- **Merged-block figures are mechanical**, not bounds (see "What this is not" below).
 
 Hyperliquid sorts the actions of each block: post-only placements first, then cancels, then takers (DESIGN.md S2, S3). The cancel-first study ([cancel-first.md](cancel-first.md)) priced the cancel rule. This report prices the other rule, **post-only first**, and shows how both rules scale when blocks are merged. Data: the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; doi:10.5281/zenodo.18184441, CC BY 4.0).
 
@@ -69,8 +86,10 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 ## Reproduce
 
 ```
-mkdir m16 && tar -xzf study/m16/m16_sums.tar.gz -C m16
-python3 scripts/priority_rules.py m16 --hours docs/m9-hours.tsv --out docs/priority-rules-results.json > docs/priority-rules-results.md
+mkdir m16 && tar -xzf study/m16/m16_sums_040.tar.gz -C m16
+python3 scripts/priority_rules.py m16 --hours docs/m9-hours.tsv --out docs/priority-rules-results-0.4.0.json > docs/priority-rules-results-0.4.0.md
 ```
+
+The 0.3.0 numbers come from `study/m16/m16_sums.tar.gz` the same way, into `docs/priority-rules-results.json` (that file was regenerated in 0.4.0 only to drop NaN values; its numbers are 0.3.0's).
 
 From the data: `scripts/priority_run.sh <mirror dir> <out dir> 4`, then the command above on the output directory. Code: `src/study.rs` (`priority_rules`), `examples/priority_sums.rs`, `scripts/priority_run.sh`, `scripts/priority_rules.py`, `scripts/m9_pooled.py`.
