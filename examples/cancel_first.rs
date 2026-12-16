@@ -174,10 +174,37 @@ fn print(r: &Report) {
     row("all cancels after all takers, joint", &r.after_all_joint);
     row("joint plus unfilled IOC takers", &r.joint_ioc);
     row("fills that happened (baseline)", &r.baseline);
+    print_sources(r);
     print_intervals(r, &hz);
     print_span_lengths(r, &hz);
     print_one_minute_left_out(r, &hz);
     print_by_ten_minutes(r, &hz);
+}
+
+/// Where the joint IOC arm's size came from. Prints moved from other
+/// makers and add nothing to the volume; only unfilled IOCs and resting
+/// takers can add volume.
+fn print_sources(r: &Report) {
+    let a = &r.joint_ioc;
+    let [print, residual, ioc] = a.by_source;
+    let of_baseline = |x: f64| {
+        if r.baseline.size > 0.0 {
+            pct(x / r.baseline.size)
+        } else {
+            "n/a".to_string()
+        }
+    };
+    println!();
+    println!(
+        "joint plus unfilled IOC takers, by source: {:.4} displaced from other makers ({} of the size that traded); \
+         {:.4} added, at most ({:.4} from unfilled IOCs, {:.4} from takers that rested; {} of the size that traded)",
+        print.size,
+        of_baseline(print.size),
+        residual.size + ioc.size,
+        ioc.size,
+        residual.size,
+        of_baseline(residual.size + ioc.size),
+    );
 }
 
 fn bps(x: Option<f64>) -> String {

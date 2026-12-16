@@ -47,6 +47,11 @@
 //! [`cancels_before_takers_with_iocs`] adds them (see [`UnfilledIoc`]) in
 //! one more arm, [`Report::joint_ioc`].
 //!
+//! Most of what a twin fills is not added volume. A print in the data that
+//! a twin takes instead moves from the maker that had it; only takers
+//! that rested in the data and IOCs that got nothing can add volume.
+//! [`Arm::by_source`] splits every arm by [`Source`].
+//!
 //! Uncertainty. [`Report::minutes`] splits the joint arm and the baseline
 //! by minute, and [`Report::jackknife`] puts intervals on them.
 
@@ -95,6 +100,61 @@ impl Markout {
     }
 }
 
+/// Where a hypothetical fill's size came from. Only [`Source::Ioc`] and
+/// [`Source::Residual`] can be size that did not trade in the data; a
+/// [`Source::Print`] lot traded in the data with another maker, so a twin
+/// that takes it displaces that maker and adds nothing to the volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A trade in the data: the lot moves from the maker that had it.
+    Print = 0,
+    /// A taker's order that rested in the data and would have crossed the
+    /// twin. Added volume, unless that resting order later traded in the
+    /// data anyway; the study does not follow it, so this is an upper
+    /// bound on the volume it adds.
+    Residual = 1,
+    /// An IOC that got no fill in the data ([`UnfilledIoc`]): added volume.
+    Ioc = 2,
+}
+
+impl Source {
+    /// Every source, in index order of [`Arm::by_source`].
+    pub const ALL: [Source; 3] = [Source::Print, Source::Residual, Source::Ioc];
+
+    fn of(e: &Event) -> Self {
+        if matches!(e.kind, EventKind::Add { .. }) {
+            Self::Residual
+        } else {
+            Self::Print
+        }
+    }
+}
+
+/// Fills of one arm from one [`Source`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct SourceSums {
+    /// Fills.
+    pub fills: u64,
+    /// Filled size, coin units.
+    pub size: f64,
+    /// Filled notional, quote currency.
+    pub notional: f64,
+}
+
+impl SourceSums {
+    fn push(&mut self, size: f64, notional: f64) {
+        self.fills += 1;
+        self.size += size;
+        self.notional += notional;
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.fills += other.fills;
+        self.size += other.size;
+        self.notional += other.notional;
+    }
+}
+
 /// Fills of one arm.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Arm {
@@ -110,9 +170,18 @@ pub struct Arm {
     pub markouts: Vec<Markout>,
     /// Markouts of bid fills and ask fills, one per horizon.
     pub by_side: [Vec<Markout>; 2],
+    /// The same fills by [`Source`], indexed as [`Source::ALL`].
+    pub by_source: [SourceSums; 3],
 }
 
 impl Arm {
+    fn push(&mut self, size: f64, notional: f64, src: Source) {
+        self.fills += 1;
+        self.size += size;
+        self.notional += notional;
+        self.by_source[src as usize].push(size, notional);
+    }
+
     /// Markout at horizon `h` in bps, averaged over the bid and ask sides
     /// with equal weight. Price drift moves the two sides in opposite
     /// directions, so this removes it to first order. `None` unless both
@@ -133,6 +202,8 @@ pub struct SpanArm {
     pub size: f64,
     /// Markouts of bid fills and ask fills, one per horizon.
     pub by_side: [Vec<Markout>; 2],
+    /// The same fills by [`Source`], indexed as [`Source::ALL`].
+    pub by_source: [SourceSums; 3],
 }
 
 impl SpanArm {
@@ -141,11 +212,15 @@ impl SpanArm {
         Self {
             size: 0.0,
             by_side: [none.clone(), none],
+            by_source: Default::default(),
         }
     }
 
     fn add(&mut self, other: &Self) {
         self.size += other.size;
+        for (mine, theirs) in self.by_source.iter_mut().zip(&other.by_source) {
+            mine.add(theirs);
+        }
         for (mine, theirs) in self.by_side.iter_mut().zip(&other.by_side) {
             for (m, t) in mine.iter_mut().zip(theirs) {
                 m.fills += t.fills;
@@ -454,6 +529,7 @@ struct Fill {
     arms: u8,
     /// Order key, to count orders per arm.
     key: u64,
+    src: Source,
 }
 
 struct Twin {
@@ -562,6 +638,7 @@ impl State {
                     block: b.block,
                     arms: JOINT_IOC,
                     key: t.key,
+                    src: Source::Ioc,
                 });
                 if pool == 0 {
                     break;
@@ -611,6 +688,7 @@ impl State {
                         block,
                         arms,
                         key: t.key,
+                        src: Source::of(e),
                     });
                 }
             };
@@ -646,6 +724,7 @@ impl Observer for State {
                     block: b.block,
                     arms: AFTER_ALL | random,
                     key: t.key,
+                    src: Source::of(e),
                 });
             }
         }
@@ -663,6 +742,7 @@ impl Observer for State {
                     BASELINE
                 },
                 key: e.oid,
+                src: Source::Print,
             }),
             EventKind::Add { .. } if e.class == Class::Maker => {
                 self.post_only.insert(e.oid);
@@ -894,9 +974,7 @@ pub fn priority_rules(
             if f.arms & (1 << i) == 0 {
                 continue;
             }
-            a.fills += 1;
-            a.size += size;
-            a.notional += notional;
+            a.push(size, notional, f.src);
             if seen[i].insert(f.key) {
                 a.orders += 1;
             }
@@ -919,6 +997,7 @@ pub fn priority_rules(
                 continue;
             }
             arm.size += size;
+            arm.by_source[f.src as usize].push(size, notional);
             for (k, pnl) in marks.iter().enumerate() {
                 if let Some(pnl) = *pnl {
                     add(&mut arm.by_side[side_ix][k], pnl);
@@ -1084,6 +1163,91 @@ mod tests {
         assert!(close(r.joint_ioc.notional, 100.0 + 0.5 * 99.0));
         assert!(close(r.minutes[0].joint_ioc.size, 1.5));
         assert!(close(r.minutes[0].share_ioc().unwrap_or(-1.0), -1.0) || r.baseline.size == 0.0);
+    }
+
+    /// Lots of the joint arm with unfilled IOCs, by source.
+    fn lots_by_source(r: &Report) -> [u64; 3] {
+        r.joint_ioc.by_source.map(|s| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let lots = (s.size * 1e5).round() as u64;
+            lots
+        })
+    }
+
+    /// The bids of [`two_bids_canceled`] plus a bid at 98.0 (oid 4) that
+    /// stays, then `extra` in the cancels' block.
+    fn canceled_then(extra: &[Event]) -> Vec<Event> {
+        let mut events = two_bids_canceled();
+        events.insert(3, add(3, 0, 4, Side::Bid, 980, 1_000_000));
+        for (i, e) in events.iter_mut().enumerate() {
+            e.seq = i as u64;
+        }
+        let next = events.len() as u64;
+        events.extend(extra.iter().enumerate().map(|(i, e)| Event {
+            seq: next + i as u64,
+            ..*e
+        }));
+        events
+    }
+
+    fn sell_print(lots: u64) -> Event {
+        let k = EventKind::Fill {
+            before: Sz(1_000_000),
+            after: Sz(1_000_000 - lots),
+        };
+        ev(0, 10, 4, Side::Bid, 980, k, Class::Taker)
+    }
+
+    #[test]
+    fn a_print_taken_by_a_twin_is_displaced_not_added() {
+        // A sell of 10 lots hits the bid at 98.0 in the data; the canceled
+        // bid at 100.0 would have had it instead. Volume is unchanged.
+        let r = run_iocs(&canceled_then(&[sell_print(10)]), &[]);
+        assert_eq!(lots_by_source(&r), [10, 0, 0]);
+        assert_eq!(r.baseline.by_source[0].fills, 1);
+        assert_eq!(r.minutes[0].joint_ioc.by_source[0].fills, 1);
+    }
+
+    #[test]
+    fn an_unfilled_ioc_taken_by_a_twin_is_added() {
+        let r = run_iocs(&canceled_then(&[]), &[ioc(10, Side::Ask, 990, 3)]);
+        assert_eq!(lots_by_source(&r), [0, 0, 3]);
+        assert_eq!(r.after_all_joint.by_source, [SourceSums::default(); 3]);
+    }
+
+    #[test]
+    fn a_resting_taker_that_crosses_a_twin_is_a_residual() {
+        // A GTC sell rests at 99.5 in the data; the bid at 100.0 would
+        // have taken 4 lots of it.
+        let gtc = ev(
+            0,
+            10,
+            9,
+            Side::Ask,
+            995,
+            EventKind::Add {
+                sz: Sz(4),
+                insert_before: None,
+            },
+            Class::Taker,
+        );
+        let r = run_iocs(&canceled_then(&[gtc]), &[]);
+        assert_eq!(lots_by_source(&r), [0, 4, 0]);
+    }
+
+    #[test]
+    fn a_mixed_block_splits_displaced_from_added() {
+        // 5 lots printed against the bid at 98.0, then an IOC of 2 lots
+        // that got nothing in the data.
+        let r = run_iocs(
+            &canceled_then(&[sell_print(5)]),
+            &[ioc(10, Side::Ask, 990, 2)],
+        );
+        assert_eq!(lots_by_source(&r), [5, 0, 2]);
+        assert!(close(
+            r.joint_ioc.by_source.iter().map(|s| s.size).sum::<f64>(),
+            r.joint_ioc.size
+        ));
     }
 
     #[test]
@@ -1684,6 +1848,7 @@ mod tests {
         let empty = || SpanArm {
             size: 0.0,
             by_side: [none(), none()],
+            by_source: Default::default(),
         };
         let want = [
             // 85 s is 55 s after the first event. The bid's 0.4 coins at
@@ -1694,6 +1859,7 @@ mod tests {
                 baseline: SpanArm {
                     size: 0.4,
                     by_side: [vec![m(1, 40.0, 0.16), m(1, 40.0, 0.4)], none()],
+                    by_source: Default::default(),
                 },
                 ..Span::default()
             },
@@ -1706,10 +1872,12 @@ mod tests {
                 joint: SpanArm {
                     size: 0.5,
                     by_side: [none(), vec![m(1, 50.4, -0.1), m(1, 50.4, 0.025)]],
+                    by_source: Default::default(),
                 },
                 baseline: SpanArm {
                     size: 1.0,
                     by_side: [none(), vec![m(1, 101.0, 0.0), m(1, 101.0, 0.25)]],
+                    by_source: Default::default(),
                 },
                 ..Span::default()
             },
@@ -1721,6 +1889,7 @@ mod tests {
                 baseline: SpanArm {
                     size: 0.2,
                     by_side: [vec![m(1, 20.0, 0.15), m(0, 0.0, 0.0)], none()],
+                    by_source: Default::default(),
                 },
                 ..Span::default()
             },
@@ -1767,6 +1936,7 @@ mod tests {
         SpanArm {
             size,
             by_side: [markouts(bids), markouts(asks)],
+            by_source: Default::default(),
         }
     }
 
@@ -1828,10 +1998,12 @@ mod tests {
                 joint: SpanArm {
                     size: sizes.0,
                     by_side: [side(pnl[0]), side(pnl[1])],
+                    by_source: Default::default(),
                 },
                 baseline: SpanArm {
                     size: sizes.1,
                     by_side: [side(pnl[2]), side(pnl[3])],
+                    by_source: Default::default(),
                 },
                 joint_ioc: SpanArm::new(1),
                 post_only: SpanArm::new(1),

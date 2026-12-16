@@ -1,8 +1,8 @@
 //! M3 cancels-before-takers study on the committed fixture.
 
 use hl_replay::study::{
-    Arm, DEFAULT_HORIZONS_NS, Report, Span, cancels_before_takers, cancels_before_takers_with_iocs,
-    unfilled_iocs,
+    Arm, DEFAULT_HORIZONS_NS, Report, SourceSums, Span, cancels_before_takers,
+    cancels_before_takers_with_iocs, unfilled_iocs,
 };
 
 #[allow(missing_docs, dead_code)]
@@ -167,6 +167,28 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
     assert!(a.size <= r.after_all_joint.size + r.after_all.size);
     let total: f64 = r.minutes.iter().map(|m| m.joint_ioc.size).sum();
     assert!(close(total, a.size, 1e-9));
+    // Outside audit A2: by source. 21.75 BTC are prints the data gave
+    // other makers (displaced, no added volume); 5.64 BTC come from IOCs
+    // that got nothing in the data (added); one residual of 12 lots.
+    let lots = |x: f64| (x * 1e5).round();
+    let src: Vec<(u64, f64)> = a
+        .by_source
+        .iter()
+        .map(|s| (s.fills, lots(s.size)))
+        .collect();
+    assert_eq!(
+        src,
+        [(512, 2_175_264.0), (1, 12.0), (34, 563_513.0)],
+        "{:#?}",
+        a.by_source
+    );
+    assert!(close(
+        a.by_source.iter().map(|s| s.size).sum(),
+        a.size,
+        1e-9
+    ));
+    assert_eq!(r.after_all_joint.by_source[2], SourceSums::default());
+    assert_eq!(r.baseline.by_source[0].fills, r.baseline.fills);
     // The span helpers read the IOC arm, not the joint arm.
     let all = &r.spans(3)[0];
     assert!(close(

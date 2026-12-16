@@ -41,11 +41,25 @@ def idx(arm, side=None, h=None, field=None):
     return a + 1 + (side * NH + h) * 2 + (0 if field == "notional" else 1)
 
 
-WIDTH = len(ARMS) * (1 + 2 * NH * 2)
+# Outside audit A2 (0.4.0): the joint IOC arm's fills by source, as
+# (size, notional) per source in study::Source order. Sums written before
+# 0.4.0 lack them; those columns are NaN and every source statistic is
+# skipped.
+SOURCES = ("print", "residual", "ioc")
+SRC0 = len(ARMS) * (1 + 2 * NH * 2)
+WIDTH = SRC0 + 2 * len(SOURCES)
+
+
+def src_idx(source, field):
+    return SRC0 + 2 * SOURCES.index(source) + (0 if field == "size" else 1)
 
 
 def vec(minute):
     v = np.zeros(WIDTH)
+    by_source = minute["joint_ioc"].get("by_source")
+    for i, source in enumerate(SOURCES):
+        v[src_idx(source, "size")] = by_source[i]["size"] if by_source else np.nan
+        v[src_idx(source, "notional")] = by_source[i]["notional"] if by_source else np.nan
     for arm in ARMS:
         v[idx(arm)] = minute[arm]["size"]
         for side in (0, 1):
@@ -82,6 +96,18 @@ def share(arm, pooled=False):
     if pooled:
         return lambda t: notional(t, arm) / notional(t, "baseline")
     return lambda t: t[..., idx(arm)] / t[..., idx("baseline")]
+
+
+def source_share(sources, pooled=False):
+    """Joint IOC arm fills from `sources` over the fills that happened:
+    ("print",) is displaced volume, ("residual", "ioc") is added volume.
+    Pooled across coins it weighs by notional, as share() does."""
+    field = "notional" if pooled else "size"
+    def stat(t):
+        num = sum(t[..., src_idx(s, field)] for s in sources)
+        den = notional(t, "baseline") if pooled else t[..., idx("baseline")]
+        return num / den
+    return stat
 
 
 def wild_t(days, stat, rng, b):
@@ -138,6 +164,9 @@ def main():
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
+    # A separate stream for the source split, so that adding it leaves every
+    # earlier statistic's draws as they were.
+    rng_src = np.random.default_rng(a.seed + 1)
 
     minutes = defaultdict(list)  # (coin, day) -> list of (hour, minute vectors)
     hours_meta = {}
@@ -217,6 +246,14 @@ def main():
                                  "max": float(np.max(shares)), "hours": len(shares)}
         if not pooled:
             r["size"] = {arm: float(dm[:, idx(arm)].sum()) for arm in ARMS}
+        if not np.isnan(dm[:, SRC0:]).any():
+            r["by_source"] = {
+                "displaced_share": wild_t(dm, source_share(("print",), pooled), rng_src, a.boot),
+                "added_share": wild_t(dm, source_share(("residual", "ioc"), pooled), rng_src, a.boot),
+                "notional_usd": {s: float(dm[:, src_idx(s, "notional")].sum()) for s in SOURCES},
+            }
+            if not pooled:
+                r["by_source"]["size"] = {s: float(dm[:, src_idx(s, "size")].sum()) for s in SOURCES}
         r["per_day"] = {day: {"share_ioc": float(share("joint_ioc", pooled)(dm[i])),
                               "gap_ioc_1s": float(gap("joint_ioc", 1)(dm[i]))} for i, day in enumerate(days)}
         (out["pooled"] if g == "pooled" else out["coins"].setdefault(g, {})).update(r)
@@ -245,8 +282,13 @@ def report(out):
     print(f"Days: {', '.join(out['days'])}. Coin-hours: {out['hours']}. Missing: {len(out['missing_hours'])}.\n")
     print("| | " + " | ".join([*COINS, "pooled"]) + " |")
     print("|---|" + "---:|" * 4)
-    rows = [("Extra size, takers before cancels incl. unfilled IOCs", lambda r: fmt(r["share_ioc"], True)),
+    rows = [("Fills to canceled quotes, takers before cancels incl. unfilled IOCs, share of fills that"
+             " happened (not added volume)", lambda r: fmt(r["share_ioc"], True)),
             ("Same, without unfilled IOCs (0.1.2 arm)", lambda r: fmt(r["share_joint"], True))]
+    if "by_source" in out["pooled"]:
+        rows += [("Of which displaced: prints other makers had", lambda r: fmt(r["by_source"]["displaced_share"], True)),
+                 ("Of which added: unfilled IOCs and resting takers (upper bound)",
+                  lambda r: fmt(r["by_source"]["added_share"], True))]
     for h in PRIMARY_H:
         rows.append((f"Markout gap at {HORIZONS[h]}, bps", lambda r, h=h: fmt(r["gap_ioc"][HORIZONS[h]])))
     for name, f in rows:
