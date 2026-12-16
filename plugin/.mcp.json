@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "hl-replay": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/justinalick/hl-replay@main#subdirectory=mcp", "hl-replay-mcp"],
+      "env": { "HL_REPLAY_DATA": "${CLAUDE_PROJECT_DIR}" }
+    }
+  }
+}
