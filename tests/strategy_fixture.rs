@@ -26,7 +26,7 @@ fn sim(j: &Joined, latency: u64, cancel_timing: CancelTiming) -> Simulator<'_> {
         cancel_timing,
         ..SimConfig::default()
     };
-    Simulator::new(replay, cfg)
+    Simulator::unverified(replay, cfg)
 }
 
 /// Writes the digest and never acts.

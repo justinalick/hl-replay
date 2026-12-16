@@ -351,7 +351,7 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
         cancel_timing: timing,
         impact: case.impact,
     };
-    let mut sim = Simulator::new(
+    let mut sim = Simulator::unverified(
         Replay::new(Book::default(), &events, ReplayConfig::default()),
         cfg,
     );

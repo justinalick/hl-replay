@@ -45,7 +45,7 @@ fn replay_hot_path_does_not_allocate() {
     // The same replay under the strategy runner with a strategy that never
     // acts (ROADMAP.md M12): the simulator and the runner add no allocation.
     let replay = Replay::new(seeded.clone(), &joined.events, ReplayConfig::default());
-    let mut r = Runner::new(Simulator::new(replay, SimConfig::default()), NoOp);
+    let mut r = Runner::new(Simulator::unverified(replay, SimConfig::default()), NoOp);
     let before = dhat::HeapStats::get().total_blocks;
     let blocks = r.run();
     let after = dhat::HeapStats::get().total_blocks;

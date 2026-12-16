@@ -69,6 +69,7 @@ use crate::oxford::index::StatusIndex;
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, order_type_id, status_id, tif_id};
 use crate::oxford::trade::Trade;
+use crate::replay::{Replay, ReplayConfig};
 
 /// Every name a [`Violation::check`] can carry. Each has a test with an
 /// input that fails it.
@@ -261,6 +262,61 @@ struct Seen {
     fills: usize,
     /// Oid of the last add of an order that is not a trigger order.
     last_add: u64,
+}
+
+/// A replay of a window that passed [`replay_oxford`].
+///
+/// [`verified_replay`] is the only way to make one, so a simulator built
+/// with [`crate::sim::Simulator::verified`] cannot run on data that was
+/// never checked. It cannot be built by hand:
+///
+/// ```compile_fail
+/// let r = hl_replay::reconcile::Reconciled { replay: todo!(), report: Default::default() };
+/// ```
+#[derive(Debug)]
+pub struct Reconciled<'a> {
+    replay: Replay<'a>,
+    report: Report,
+}
+
+impl<'a> Reconciled<'a> {
+    /// The reconciliation counts of the window.
+    #[must_use]
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// The replay, not yet started.
+    #[must_use]
+    pub fn into_replay(self) -> Replay<'a> {
+        self.replay
+    }
+}
+
+/// Reconcile a joined Oxford window, then return a fresh replay of it.
+///
+/// # Errors
+///
+/// Returns the first [`Violation`] that [`replay_oxford`] finds, or a
+/// `seed` violation if two seeded orders share an oid.
+pub fn verified_replay<'a>(
+    joined: &'a Joined,
+    statuses: &[StatusRecord],
+    scale: Scale,
+    cfg: ReplayConfig,
+) -> Result<Reconciled<'a>, Violation> {
+    let (_, report) = replay_oxford(joined, statuses, scale)?;
+    let book = joined.seeded_book().map_err(|e| Violation {
+        check: "seed",
+        seq: None,
+        oid: None,
+        detail: e.to_string(),
+        context: String::new(),
+    })?;
+    Ok(Reconciled {
+        replay: Replay::new(book, &joined.events, cfg),
+        report,
+    })
 }
 
 /// Replay joined Oxford events with full reconciliation.

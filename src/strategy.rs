@@ -432,7 +432,7 @@ mod tests {
             ev(4, 40, Side::Ask, 101, add, Class::Maker), // block 3
         ];
         let replay = Replay::new(Book::default(), &events, ReplayConfig::default());
-        let sim = Simulator::new(replay, SimConfig::default());
+        let sim = Simulator::unverified(replay, SimConfig::default());
         let mut r = Runner::new(sim, Probe::default());
         assert_eq!(r.run(), Ok(4));
         assert_eq!(

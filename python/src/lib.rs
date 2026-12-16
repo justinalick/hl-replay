@@ -183,12 +183,13 @@ impl Session {
                 )));
             }
         };
+        // A Session exists only after load_oxford reconciled this window.
         let replay = Replay::new(
             self.joined.seeded_book().map_err(err)?,
             &self.joined.events,
             ReplayConfig::default(),
         );
-        let sim = Simulator::new(
+        let sim = Simulator::unverified(
             replay,
             SimConfig {
                 latency,

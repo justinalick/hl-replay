@@ -84,7 +84,7 @@ fn benches(c: &mut Criterion) {
             || seeded.clone(),
             |book| {
                 let r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
-                Runner::new(Simulator::new(r, SimConfig::default()), NoOp)
+                Runner::new(Simulator::unverified(r, SimConfig::default()), NoOp)
                     .run()
                     .unwrap()
             },
@@ -96,7 +96,7 @@ fn benches(c: &mut Criterion) {
             || seeded.clone(),
             |book| {
                 let r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
-                let sim = Simulator::new(r, SimConfig::default());
+                let sim = Simulator::unverified(r, SimConfig::default());
                 Runner::new(sim, Quoter::default()).run().unwrap()
             },
             BatchSize::LargeInput,

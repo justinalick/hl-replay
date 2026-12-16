@@ -25,8 +25,8 @@
 //! use std::path::Path;
 //!
 //! use hl_replay::oxford::{self, diff::parse_diffs};
-//! use hl_replay::reconcile::replay_oxford;
-//! use hl_replay::replay::{Replay, ReplayConfig};
+//! use hl_replay::reconcile::verified_replay;
+//! use hl_replay::replay::ReplayConfig;
 //! use hl_replay::sim::{SimConfig, Simulator, Tif};
 //! use hl_replay::{Scale, Side, Sz};
 //!
@@ -47,11 +47,10 @@
 //!     scale,
 //! )?;
 //! let joined = oxford::join(&diffs, &statuses, &trades, scale);
-//! replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
+//! let window = verified_replay(&joined, &statuses, scale, ReplayConfig::default())?; // fails on any inconsistency
 //!
-//! let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
 //! let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
-//! let mut sim = Simulator::new(replay, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
+//! let mut sim = Simulator::verified(window, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
 //! let bid = sim.book().best_bid().unwrap();
 //! let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC at the touch
 //! while let Some(block) = sim.step() {

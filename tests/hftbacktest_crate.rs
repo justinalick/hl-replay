@@ -295,7 +295,7 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
     // places a post-only order at the same price: the two queues would
     // differ by construction.
     let replay = Replay::new(j.seeded_book().unwrap(), events, ReplayConfig::default());
-    let mut sim = Simulator::new(replay, SimConfig::default());
+    let mut sim = Simulator::unverified(replay, SimConfig::default());
     let mut orders: Vec<TestOrder> = Vec::new();
     let mut blocks: FxHashMap<u64, &[Event]> = FxHashMap::default();
     while let Some(b) = sim.step() {

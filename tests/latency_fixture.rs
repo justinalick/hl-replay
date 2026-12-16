@@ -43,7 +43,7 @@ fn quoter_run(k: u64) -> (u64, f64, u64) {
         latency: NonZeroU64::new(1 + k).unwrap(),
         ..SimConfig::default()
     };
-    let mut r = Runner::new(Simulator::new(replay, cfg), Quoter::new(scale));
+    let mut r = Runner::new(Simulator::unverified(replay, cfg), Quoter::new(scale));
     r.run().unwrap();
     let pnl = r.pnl(Fees::ZERO, scale).unwrap();
     let sim = r.sim();
@@ -96,7 +96,7 @@ fn impact_mode_leaves_a_one_order_per_side_quoter_unchanged() {
             impact,
             ..SimConfig::default()
         };
-        let mut r = Runner::new(Simulator::new(replay, cfg), Quoter::new(scale));
+        let mut r = Runner::new(Simulator::unverified(replay, cfg), Quoter::new(scale));
         r.run().unwrap();
         r.sim().fills().to_vec()
     };

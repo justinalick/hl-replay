@@ -81,7 +81,7 @@ fn run(
             latency: NonZeroU64::new(1 + k).expect("nonzero"),
             ..SimConfig::default()
         };
-        let mut r = Runner::new(Simulator::new(replay, cfg), Quoter::new(scale));
+        let mut r = Runner::new(Simulator::unverified(replay, cfg), Quoter::new(scale));
         r.run()?;
         let sim = r.sim();
         let gross = r.pnl(Fees::ZERO, scale).ok_or("no mid at the end")?;

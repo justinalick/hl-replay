@@ -453,8 +453,19 @@ pub struct Simulator<'a> {
 }
 
 impl<'a> Simulator<'a> {
-    /// Wrap a replay that has not started yet, or that is between blocks.
-    pub fn new(replay: Replay<'a>, cfg: SimConfig) -> Self {
+    /// Simulate on a window that passed reconciliation
+    /// ([`crate::reconcile::verified_replay`]). Use this for real data.
+    #[must_use]
+    pub fn verified(window: crate::reconcile::Reconciled<'a>, cfg: SimConfig) -> Self {
+        Self::unverified(window.into_replay(), cfg)
+    }
+
+    /// Simulate on a replay nobody checked: hand-built events in tests,
+    /// or data from a source hl-replay cannot reconcile. Fills on such a
+    /// replay are only as good as its events. Wraps a replay that has not
+    /// started yet, or that is between blocks.
+    #[must_use]
+    pub fn unverified(replay: Replay<'a>, cfg: SimConfig) -> Self {
         Self {
             replay,
             st: State {
@@ -462,6 +473,16 @@ impl<'a> Simulator<'a> {
                 ..State::default()
             },
         }
+    }
+
+    /// Same as [`Simulator::unverified`], which says what it skips.
+    #[deprecated(
+        since = "0.4.1",
+        note = "use `Simulator::verified` for real data, or `Simulator::unverified` to skip reconciliation on purpose"
+    )]
+    #[must_use]
+    pub fn new(replay: Replay<'a>, cfg: SimConfig) -> Self {
+        Self::unverified(replay, cfg)
     }
 
     /// Reject orders that Hyperliquid would reject for their price or size
@@ -1177,7 +1198,7 @@ mod tests {
 
     fn sim(ev: &[Event], latency: u64, timing: CancelTiming) -> Simulator<'_> {
         let r = Replay::new(Book::default(), ev, ReplayConfig::default());
-        Simulator::new(
+        Simulator::unverified(
             r,
             SimConfig {
                 latency: NonZeroU64::new(latency).unwrap(),
@@ -1676,7 +1697,7 @@ mod tests {
             impact: true,
             ..SimConfig::default()
         };
-        Simulator::new(r, cfg)
+        Simulator::unverified(r, cfg)
     }
 
     #[test]
@@ -1717,7 +1738,7 @@ mod tests {
             e.add(20, 3, BID, 90, 1);
             e.gone(30, 1, ASK, 101, RemoveReason::Fill);
             let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
-            let mut s = Simulator::new(
+            let mut s = Simulator::unverified(
                 r,
                 SimConfig {
                     impact,
@@ -1748,7 +1769,7 @@ mod tests {
             e.add(20, 3, ASK, 110, 1);
             e.fill(30, 1, BID, 99, 5, 2);
             let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
-            let mut s = Simulator::new(
+            let mut s = Simulator::unverified(
                 r,
                 SimConfig {
                     impact,

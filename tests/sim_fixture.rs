@@ -40,7 +40,7 @@ fn quote(joined: &Joined, timing: CancelTiming) -> (u64, u64, u64) {
         cancel_timing: timing,
         ..SimConfig::default()
     };
-    let mut s = Simulator::new(replay, cfg);
+    let mut s = Simulator::unverified(replay, cfg);
     let mut live = Vec::new();
     let mut ids = Vec::new();
     while let Some(b) = s.step() {
@@ -96,7 +96,7 @@ fn quoting_at_the_touch_is_deterministic_and_cancel_order_matters() {
 fn an_order_never_acts_in_the_block_it_reacted_to() {
     let j = joined();
     let replay = Replay::new(j.seeded_book().unwrap(), &j.events, ReplayConfig::default());
-    let mut s = Simulator::new(replay, SimConfig::default());
+    let mut s = Simulator::unverified(replay, SimConfig::default());
     assert_eq!(SimConfig::default().latency.get(), 1);
     // Per order: the time of the block it was submitted after.
     let mut seen_ts: Vec<u64> = Vec::new();
@@ -132,4 +132,28 @@ fn an_order_never_acts_in_the_block_it_reacted_to() {
         );
     }
     assert_eq!(s.anomalies(), 0);
+}
+
+/// `Simulator::verified` runs the same simulation as the unchecked path on
+/// a window that reconciles, and reports the window's reconciliation counts.
+#[test]
+fn verified_simulator_matches_the_unchecked_path() {
+    let f = common::load();
+    let j = f.join();
+    let window =
+        hl_replay::reconcile::verified_replay(&j, &f.statuses, f.scale, ReplayConfig::default())
+            .unwrap();
+    assert_eq!(window.report().blocks, 1776);
+    let run = |mut s: Simulator<'_>| {
+        let bid = s.book().best_bid().unwrap();
+        let id = s.submit(Side::Bid, bid, Sz(100), Tif::Alo);
+        while let Some(b) = s.step() {
+            b.unwrap();
+        }
+        (s.order(id).filled, s.fills().len())
+    };
+    let checked = run(Simulator::verified(window, SimConfig::default()));
+    let replay = Replay::new(j.seeded_book().unwrap(), &j.events, ReplayConfig::default());
+    let unchecked = run(Simulator::unverified(replay, SimConfig::default()));
+    assert_eq!(checked, unchecked);
 }
