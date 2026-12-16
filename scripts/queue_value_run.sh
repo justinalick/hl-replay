@@ -10,13 +10,16 @@
 # check the queue model and write its twins (examples/queue_value_twins) as
 # <out>/<COIN>_<YYYYMMDD>_<HH>.csv.gz, then delete the extract. An hour that
 # fails is listed in <out>/failed.txt with its error, never dropped
-# silently; rerun the script to retry it. Hours already done are skipped.
+# silently; rerun the script to retry it. Hours already done are skipped, but only in a directory
+# whose run_manifest.txt matches this code and mirror (scripts/run_manifest.sh).
 set -euo pipefail
 mirror=$(realpath "$1"); out=$(realpath -m "$2"); jobs=${3:-4}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out/logs" "$out/tmp"
 cargo build --release --example queue_value_twins --manifest-path "$repo/Cargo.toml" >/dev/null
 bin="$repo/target/release/examples/queue_value_twins"
+. "$repo/scripts/run_manifest.sh"
+claim_out_dir "$out" "$repo" "$bin" "$mirror" queue_value_twins
 
 one() {
   local coin=$1 day=$2 h=$3 sha_d=$4 sha_s=$5 sha_t=$6

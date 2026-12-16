@@ -4,6 +4,8 @@
 
 - **Cancel-first study: joint arm fixed.** A canceled quote that lost a claim to a better-priced one had its size used up anyway and missed later trades. Each twin now keeps its own queue per joint arm, and each event's flow is shared among them in price then queue order. Fixture: joint arm 20.40 -> 21.75 BTC, with unfilled IOCs 26.72 -> 27.39 BTC. Found by an outside audit. The 681-hour figures are being recomputed; the 0.3.0 headline is provisional and is not added volume (see the notice in docs/cancel-first.md).
 - **Order rules.** `Simulator::with_order_rules(scale)` rejects a fractional price with more than 5 significant figures, a zero size and an order worth under $10, as Hyperliquid does (`Scale::check_order`). Always on in the Python bindings.
+- **No p-value where none is defined.** The pooled scripts gave an arm with no variation a NaN estimate and p = 1/(B+1); they now report the value with null interval and p and a `status` reason, Holm refuses a missing p, and every results JSON is written strict (`allow_nan=False`, checked in CI by `scripts/check_strict_json.py`). Found by an outside audit.
+- **Study reruns can't mix code versions.** The five `scripts/*_run.sh` runners skipped hours already in the output directory whatever code wrote them. They now write `run_manifest.txt` (git commit and tree, binary and mirror SHA-256) and refuse to resume a directory that lacks it or differs, and refuse a dirty work tree unless `HLR_ALLOW_DIRTY=1`. Found by an outside audit.
 
 ## 0.3.0 (2026-12-15)
 

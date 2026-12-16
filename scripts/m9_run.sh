@@ -9,13 +9,16 @@
 # (examples/study_sums), keep the sums and the extract's manifest (with the
 # SHA-256 of each extract), and delete the extract. An hour that fails is
 # listed in <out>/failed.txt with its error and never silently dropped; rerun
-# the script to retry it. Hours already done are skipped.
+# the script to retry it. Hours already done are skipped, but only in a directory
+# whose run_manifest.txt matches this code and mirror (scripts/run_manifest.sh).
 set -euo pipefail
 mirror=$(realpath "$1"); out=$(realpath -m "$2"); jobs=${3:-4}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out/manifests" "$out/logs" "$out/tmp"
 cargo build --release --example study_sums --manifest-path "$repo/Cargo.toml" >/dev/null
 bin="$repo/target/release/examples/study_sums"
+. "$repo/scripts/run_manifest.sh"
+claim_out_dir "$out" "$repo" "$bin" "$mirror" study_sums
 days=$(python3 -c "import json;print(' '.join(json.load(open('$mirror/book_diffs.manifest.json'))['days']))")
 
 one() {

@@ -269,8 +269,8 @@ An outside audit of main 699adea, each claim checked on the native build before 
 
 - [x] A1: the joint arm keeps a losing claim's size for later flow (per-twin joint queues sharing each event's flow); the audit's failing test passes; independent arms, baseline and replay digest unchanged
 - [ ] A2: twin fills split by source: prints reallocated from other makers, crossing taker residuals, unfilled IOCs. Reports and README stop calling the share added volume; markout gaps recomputed
-- [ ] A3: study runners refuse a nonempty output directory without a matching run manifest (git tree, binary hash, configuration, input hashes); every rerun in a fresh directory
-- [ ] B1: no NaN or infinite value in any published JSON (strict parse in CI); the reference ratio at n = 1 is reported as 1 without inference; a zero standard error gives no p-value
+- [x] A3: study runners refuse a nonempty output directory without a matching run manifest (git tree, binary hash, configuration, input hashes); every rerun in a fresh directory
+- [x] B1: no NaN or infinite value in any published JSON (strict parse in CI); the reference ratio at n = 1 is reported as 1 without inference; a zero standard error gives no p-value
 - [ ] Cancel-first (M9) and the priority-rule cancel arm (M16) rerun on the raw 681 hours with the fix; old and new numbers side by side in a dated addendum, old results kept
 
 ### M23. Ship 0.4.0
