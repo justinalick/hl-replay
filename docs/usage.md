@@ -9,8 +9,8 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig};
+use hl_replay::reconcile::verified_replay;
+use hl_replay::replay::ReplayConfig;
 use hl_replay::sim::{SimConfig, Simulator, Tif};
 use hl_replay::{Scale, Side, Sz};
 
@@ -20,11 +20,10 @@ let statuses = oxford::parse_statuses(&oxford::read_gz(&dir.join("btc_20251201_0
 let diffs = parse_diffs(&oxford::read_gz(&dir.join("btc_20251201_00_book_diffs.jsonl.gz"))?, "BTC", scale)?;
 let trades = oxford::parse_trades(&oxford::read_gz(&dir.join("btc_20251201_00_trades.jsonl.gz"))?, "BTC", scale)?;
 let joined = oxford::join(&diffs, &statuses, &trades, scale);
-replay_oxford(&joined, &statuses, scale)?; // fails on any inconsistency
+let window = verified_replay(&joined, &statuses, scale, ReplayConfig::default())?; // fails on any inconsistency
 
-let replay = Replay::new(joined.seeded_book()?, &joined.events, ReplayConfig::default());
 let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
-let mut sim = Simulator::new(replay, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
+let mut sim = Simulator::verified(window, cfg).with_order_rules(scale); // reject what Hyperliquid rejects
 let bid = sim.book().best_bid().unwrap();
 let id = sim.submit(Side::Bid, bid, Sz(100), Tif::Alo); // 0.001 BTC, live two blocks later
 while let Some(block) = sim.step() {
@@ -36,19 +35,16 @@ while let Some(block) = sim.step() {
 println!("{:?}, queue: {:?}", sim.order(id), sim.queue_position(id));
 ```
 
-The Rust API does not force the `replay_oxford` call. Make it: everything in this repository does.
+`Simulator::verified` takes only a window that `verified_replay` reconciled. `Simulator::unverified` skips the check on purpose (hand-built events in tests); `Simulator::new` is its deprecated name.
 
-Python (`pip install hl-replay`, or `pip install ./python` from a clone):
+Python (`pip install hl-replay`, or `pip install ./python` from a clone). The package ships the three-minute BTC fixture; `hl_replay.fixture_paths()` returns its three paths:
 
 ```python
 import hl_replay
 
-r = hl_replay.OxfordReplay(
-    "tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz",
-    "tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz",
-    "tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz",
-    coin="BTC",
-)                              # raises if the three files do not reconcile
+r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
+                               # the bundled 3 min of BTC; raises if files do not reconcile
+# your own Oxford hour: hl_replay.OxfordReplay(diffs_path, statuses_path, trades_path, coin="ETH")
 events = r.events()            # Polars: one row per book event
 top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 ```
@@ -67,8 +63,8 @@ class Chase(hl_replay.Strategy):
             self.id = ctx.modify(self.id, ctx.best_bid, 0.001)
 
 sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045)
-sim.fills, sim.orders          # Polars frames
-sim.pnl["gross"], sim.pnl["net"]
+print(sim.fills, sim.orders)   # Polars frames
+print(sim.pnl["gross"], sim.pnl["net"])
 ```
 
 Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 feed format:
