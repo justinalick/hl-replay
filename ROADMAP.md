@@ -350,6 +350,17 @@ Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 17. **Users before evidence.** A milestone that adds studies, audits or correctness tooling can't start while a usability or data blocker from the 2026-12-17 review is open, unless the maintainer approves the exception in an issue.
 18. **Test as a stranger.** Every release is checked by installing the published package into a clean environment with no repo checkout and running the README examples word for word. If they fail, the release doesn't ship.
 
+## Approved backlog item B17: MCP server and Claude Code plugin
+
+Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hl-replay/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hl-replay` wheel. Budget: 1 weekend; nothing else is added to it.
+
+- [x] `mcp/`: a separate Python package (`hl-replay-mcp`) on the bindings, with four read-only tools: load a window, the book after each block, simulate one order, queue position block by block
+- [x] Reconcile or refuse: a window that fails reconciliation is refused and no tool serves anything from it; tested on a fixture with one trade removed
+- [x] Tool descriptions and every simulation result state the known limits: December 2025 model, invisible queue (size ahead is a lower bound), circular queue validation, provisional in-block labels (issue 30), no reaction to the order
+- [x] Tests on the fixture, including one through an in-process MCP client, run in CI with the binding tests
+- [x] `plugin/`: Claude Code plugin (server config and two skills, simulate-fills and fetch-oxford) and `.claude-plugin/marketplace.json`; `claude plugin validate` passes on both
+- [ ] Publishing `hl-replay-mcp` to PyPI is a separate decision; until then the plugin installs the server from this repository with `uvx`
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.
@@ -372,7 +383,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B14 | Agent-based stress harness for HIP-3 parameters | Margin and OI cap sizing before deployment | M3, B5 | 3 |
 | B15 | Executable specification of the matching rules, checked against the engine | Links the engine to a reviewable spec | M2 | 2 |
 | B16 | Cancel-first study across days and coins with significance tests | Turns a one-hour point estimate into a result with an interval | M3 | 1 |
-| B17 | Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
+| B17 | Approved in issue 34, 2026-12-16 (section above). Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
 | B18 | Queue-position value curve: fill probability and 1 s, 10 s and 60 s markout by queue position at entry, per coin, on the M9 sample, with the method committed before the run | Puts a number on the trade-off behind every quoting decision, using the exact queue the engine already checks (theory: Moallemi and Yuan, "A Model for Queue Position Valuation in a Limit Order Book", 2016) | M9 | 1 |
 | B19 | Latency in blocks, measured then priced: the distribution of blocks makers take to cancel or requote after a sweep, then one fixed quoter (folds in B7) run at k = 0 to 5 with fills and markout per extra block, reported as a bound | Replaces the assumed `k` with one measured from Oxford data, and answers what one block of latency is worth | M9 | 1.5 |
 | B20 | Light executable spec (smaller B15): a slow, plain reference matcher checked against the engine by a proptest over random block sequences | Model-based testing links the engine to rules a reviewer can read in one sitting | M2 | 1 |
