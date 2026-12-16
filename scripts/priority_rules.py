@@ -137,11 +137,17 @@ def main():
                 "cancel_share_ratio_to_1": w(lambda t, n=n: share(t, n, "cancel", pl) / share(t, 1, "cancel", pl)),
                 "post_only_share_ratio_to_1": w(lambda t, n=n: share(t, n, "post_only", pl) / share(t, 1, "post_only", pl)),
             }
+            if n == 1:
+                # A share divided by itself: 1 by definition, nothing to
+                # infer. The bootstrap above still ran, so later draws of
+                # the seeded generator are the same as before.
+                for k in ("cancel_share_ratio_to_1", "post_only_share_ratio_to_1"):
+                    ws[n][k] = {"value": 1.0, "status": "reference"}
         out["windows"][coin] = ws
     for k, p in zip(keys, m9.holm(np.array(ps))):
         out["primary"][k]["p_holm"] = float(p)
     with open(a.out, "w") as fh:
-        json.dump(out, fh, indent=1, sort_keys=True)
+        json.dump(out, fh, indent=1, sort_keys=True, allow_nan=False)
         fh.write("\n")
     report(out)
 

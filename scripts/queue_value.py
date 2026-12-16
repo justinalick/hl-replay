@@ -131,7 +131,7 @@ def cmd_sums(a):
             "twins_without_mid": dropped,
         }
     with open(a.out, "w") as fh:
-        json.dump(out, fh, separators=(",", ":"), sort_keys=True)
+        json.dump(out, fh, separators=(",", ":"), sort_keys=True, allow_nan=False)
     print(f"{len(out['hours'])} hours, terciles {terciles}", file=sys.stderr)
 
 
@@ -240,7 +240,7 @@ def cmd_pooled(a):
     for k, p in zip(keys, adj):
         out["primary"][k]["p_holm"] = float(p)
     with open(a.out, "w") as fh:
-        json.dump(out, fh, indent=1, sort_keys=True)
+        json.dump(out, fh, indent=1, sort_keys=True, allow_nan=False)
         fh.write("\n")
     report(out)
 
@@ -367,7 +367,7 @@ def cmd_coverage(a):
         res["worst_case_coverage"] = min(d["coverage"] for d in res["designs"].values())
         result["horizons"][hn] = res
     with open(a.out, "w") as fh:
-        json.dump(result, fh, indent=1, sort_keys=True)
+        json.dump(result, fh, indent=1, sort_keys=True, allow_nan=False)
         fh.write("\n")
 
 

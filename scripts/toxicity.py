@@ -139,7 +139,7 @@ def main():
     for k, p in zip(keys, m9.holm(np.array(ps))):
         out["primary"][k]["p_holm"] = float(p)
     with open(a.out, "w") as fh:
-        json.dump(out, fh, indent=1, sort_keys=True)
+        json.dump(out, fh, indent=1, sort_keys=True, allow_nan=False)
         fh.write("\n")
     report(out)
 

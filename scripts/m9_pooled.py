@@ -97,7 +97,16 @@ def wild_t(days, stat, rng, b):
     x = w * c
     tstar = np.abs(x.mean(1) / (x.std(1, ddof=1) / np.sqrt(n)))
     q = float(np.nanpercentile(tstar, 95))
-    t_obs = abs(d / se) if se > 0 else np.inf
+    if not (np.isfinite(d) and np.isfinite(se) and se > 0 and np.all(np.isfinite(loo))):
+        # No inference is defined: a zero or undefined standard error would
+        # make every bootstrap draw "smaller" and give the smallest p by
+        # construction. Report the estimate alone, and why.
+        return {
+            "value": float(d) if np.isfinite(d) else None, "lo": None, "hi": None, "p": None,
+            "se": None, "mde_80": None, "leave_one_day_out": None,
+            "status": "no inference: zero or undefined standard error",
+        }
+    t_obs = abs(d / se)
     p = float((1 + np.sum(tstar >= t_obs)) / (b + 1))
     return {
         "value": d, "lo": d - q * se, "hi": d + q * se, "p": p, "se": float(se),
@@ -107,6 +116,9 @@ def wild_t(days, stat, rng, b):
 
 
 def holm(ps):
+    if any(p is None or not np.isfinite(p) for p in ps):
+        raise SystemExit("a planned test has no p-value; the Holm family is fixed, so the run stops")
+    ps = np.asarray(ps, dtype=float)
     order = np.argsort(ps)
     m = len(ps)
     adj = np.empty(m)
@@ -217,7 +229,7 @@ def main():
     out["any_primary_significant"] = bool(min(holm(ps)) < 0.05)
     if len(days) != a.expect_days or missing:
         print(f"warning: {len(days)} days, {len(missing)} hours missing", file=sys.stderr)
-    text = json.dumps(out, indent=1, sort_keys=True)
+    text = json.dumps(out, indent=1, sort_keys=True, allow_nan=False)
     if a.out:
         a.out.write_text(text + "\n")
     report(out)

@@ -58,7 +58,7 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 
 1. **The pooled shares weigh fills by notional.** The plan says inference is M9's but does not say how to pool shares across coins. The first run of `scripts/priority_rules.py` summed sizes across coins, which mixes BTC, ETH and SOL units, so its pooled shares were meaningless (8.61% for post-only, 8.92% for the cancel arm at n = 1). The script now weighs pooled shares by notional, as `scripts/m9_pooled.py` does, and its n = 1 cancel share matches the published 9.35%. Per-coin numbers and every markout were unaffected. The fix was made after seeing the pooled numbers. It is reported here for that reason, though the rule it applies was fixed by M9 before this run.
 2. **The sums are committed as one tarball,** `study/m16/m16_sums.tar.gz` (681 per-hour JSON files, deterministic tar), following `study/m9/m9_sums.tar.gz`.
-3. **Ratios to n = 1 are in the results JSON only.** At n = 1 the ratio is 1 by construction, so its interval is undefined (NaN in the JSON).
+3. **Ratios to n = 1 are in the results JSON only.** At n = 1 the ratio is 1 by construction, so it is reported as `{"value": 1.0, "status": "reference"}` with no interval or p-value. Until 2026-12-16 the JSON carried NaN intervals and a meaningless p of 0.0001 there (outside audit B1); no other figure changed when that was fixed.
 
 ## Limits
 

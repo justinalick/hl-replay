@@ -170,7 +170,7 @@ def main():
         pick = max(worst, key=worst.get)
     result["worst_case_coverage"] = worst
     result["chosen_method"] = pick
-    text = json.dumps(result, indent=1, sort_keys=True)
+    text = json.dumps(result, indent=1, sort_keys=True, allow_nan=False)
     if a.out:
         with open(a.out, "w") as fh:
             fh.write(text + "\n")

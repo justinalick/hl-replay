@@ -255,7 +255,7 @@ def main():
                         for t, r in sorted(found.items()) if not r["one_run_by_action"]},
     }
     with open(a.out, "w") as fh:
-        json.dump(out, fh, indent=1, sort_keys=True)
+        json.dump(out, fh, indent=1, sort_keys=True, allow_nan=False)
     if a.labels:
         for f in a.split:
             with open(f + ".labels.jsonl", "w") as fh:
