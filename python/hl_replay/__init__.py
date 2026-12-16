@@ -1,15 +1,10 @@
 """Replay the Oxford L4 Hyperliquid dataset into Polars DataFrames.
 
-Example::
+Example, on the three-minute BTC fixture that ships with the package::
 
     import hl_replay
 
-    r = hl_replay.OxfordReplay(
-        "btc_20251201_00_book_diffs.jsonl.gz",
-        "btc_20251201_00_order_statuses.bin.gz",
-        "btc_20251201_00_trades.jsonl.gz",
-        coin="BTC",
-    )
+    r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
     events = r.events()            # one row per book event
     top = r.top_of_book(depth=5)   # one row per block, top five levels
 """
@@ -18,13 +13,32 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from os import PathLike
+from pathlib import Path
 
 import polars as pl
 
 from ._hl_replay import Context, load_oxford
 
-__all__ = ["Context", "OxfordReplay", "Simulation", "Strategy"]
+__all__ = ["Context", "OxfordReplay", "Simulation", "Strategy", "fixture_paths"]
 __version__ = "0.4.0"
+
+_FIXTURE = Path(__file__).parent / "fixture"
+
+
+def fixture_paths() -> tuple[str, str, str]:
+    """Paths of the bundled fixture: book diffs, order statuses, trades.
+
+    Three minutes of BTC from 2025-12-01 00:00 UTC, extracted from the
+    Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff; Zenodo,
+    doi:10.5281/zenodo.18184441) under CC BY 4.0. What was changed and
+    how to reproduce it is in ``ATTRIBUTION.md`` next to the files. Pass
+    the tuple straight to :class:`OxfordReplay`.
+    """
+    return (
+        str(_FIXTURE / "btc_20251201_00_book_diffs.jsonl.gz"),
+        str(_FIXTURE / "btc_20251201_00_order_statuses.bin.gz"),
+        str(_FIXTURE / "btc_20251201_00_trades.jsonl.gz"),
+    )
 
 
 class Strategy:
@@ -56,6 +70,10 @@ class Simulation:
     ``fills``, in quote currency. ``gross``, ``net`` and ``inventory`` are
     None when a position is open and the book has no mid. ``anomalies``
     counts trades the queue model could not explain (0 under strict FIFO).
+
+    Fills are an upper bound: the queue ahead counts only orders the data
+    shows. Resting orders that never traded or got cancelled in the window
+    are invisible, so real queues were longer and real fill rates lower.
     """
 
     def __init__(self, raw: dict) -> None:
