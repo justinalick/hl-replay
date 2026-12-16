@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+- **Cancel-first study: joint arm fixed.** A canceled quote that lost a claim to a better-priced one had its size used up anyway and missed later trades. Each twin now keeps its own queue per joint arm, and each event's flow is shared among them in price then queue order. Fixture: joint arm 20.40 -> 21.75 BTC, with unfilled IOCs 26.72 -> 27.39 BTC. Found by an outside audit. The 681-hour figures are being recomputed; the 0.3.0 headline is provisional and is not added volume (see the notice in docs/cancel-first.md).
+- **Order rules.** `Simulator::with_order_rules(scale)` rejects a fractional price with more than 5 significant figures, a zero size and an order worth under $10, as Hyperliquid does (`Scale::check_order`). Always on in the Python bindings.
+
 ## 0.3.0 (2026-12-15)
 
 Breaking: `sim::SimConfig` gains `impact` (code that builds one with a struct literal needs it, or `..SimConfig::default()`); `sim::SimOrder` gains `replaces` and `sim::Status` gains `NotModified`, so code that builds a `SimOrder` or matches every `Status` needs the new field or arm. `study::Report` gains `post_only` and `study::Span` gains `post_only`, so code that builds either with a struct literal needs the new field.
