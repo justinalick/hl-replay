@@ -6,7 +6,7 @@ argument-hint: "[stem] [bid|ask] [size] [block]"
 
 Use the hl-replay MCP tools in this order.
 
-1. `load_window` with the stem of the three Oxford files (for example `data/oxford_h0/btc_20251201_00`). It reconciles the window or refuses it. If it refuses, stop and report the reason: never estimate fills from data that did not reconcile. If the files are missing, offer the fetch-oxford skill.
+1. `load_window` with the stem of the three Oxford files (for example `data/oxford_h0/btc_20251201_00`), or `fixture` for the three-minute BTC sample bundled with hl-replay 0.4.1 and later. It reconciles the window or refuses it. If it refuses, stop and report the reason: never estimate fills from data that did not reconcile. If the files are missing, offer the fetch-oxford skill.
 2. `book` around the block of interest to choose a block and a price. `block` is a running count inside the window, not a chain height.
 3. `simulate_order` for fills, status, size ahead at entry and PnL; `queue_position` for the block-by-block place in the queue. Latency is in blocks and at least 1.
 

@@ -87,7 +87,16 @@ class Store:
             raise Refused(f"no window {window!r}; call load_window first") from None
 
     def load(self, stem: str, coin: str | None = None) -> dict[str, Any]:
-        """Load and reconcile one Oxford window, or refuse."""
+        """Load and reconcile one Oxford window, or refuse.
+
+        ``stem="fixture"`` loads the three-minute BTC fixture that ships
+        inside the hl-replay package (0.4.1 and later).
+        """
+        if stem == "fixture":
+            fixture_paths = getattr(hl_replay, "fixture_paths", None)
+            if fixture_paths is None:
+                raise Refused("this hl-replay has no bundled fixture; upgrade to 0.4.1 or later, or give a stem")
+            stem = fixture_paths()[0]
         base = _resolve(stem)
         for suffix in SUFFIXES.values():
             if base.name.endswith(suffix):

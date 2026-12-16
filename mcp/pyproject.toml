@@ -28,3 +28,7 @@ packages = ["hl_replay_mcp"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint.isort]
+known-first-party = ["hl_replay_mcp"]
+known-third-party = ["mcp", "hl_replay"]

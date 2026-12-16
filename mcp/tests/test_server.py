@@ -5,10 +5,10 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from hl_replay_mcp import server
-from hl_replay_mcp.core import CAVEATS, Refused, Store
-
 from mcp import Client
+
+from hl_replay_mcp import server
+from hl_replay_mcp.core import CAVEATS, SUFFIXES, Refused, Store
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "oxford"
 STEM = str(FIX / "btc_20251201_00")
@@ -51,6 +51,16 @@ def test_refuses_data_that_does_not_reconcile(tmp_path):
 def test_refuses_missing_files(tmp_path):
     with pytest.raises(Refused, match="missing files"):
         Store().load(str(tmp_path / "btc_20251201_00"))
+
+
+def test_fixture_keyword(monkeypatch):
+    import hl_replay
+
+    monkeypatch.setattr(hl_replay, "fixture_paths", lambda: tuple(STEM + s for s in SUFFIXES.values()), raising=False)
+    assert Store().load("fixture")["window"] == "btc_20251201_00"
+    monkeypatch.delattr(hl_replay, "fixture_paths")
+    with pytest.raises(Refused, match="0.4.1"):
+        Store().load("fixture")
 
 
 def test_book(store):

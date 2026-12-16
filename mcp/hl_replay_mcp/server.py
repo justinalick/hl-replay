@@ -81,7 +81,8 @@ def load_window(
         Field(
             description="Path prefix of the three Oxford files, e.g. data/oxford_h0/btc_20251201_00 for "
             "btc_20251201_00_book_diffs.jsonl.gz, _order_statuses.bin.gz and _trades.jsonl.gz. "
-            "Any one of the three full paths also works."
+            "Any one of the three full paths also works. 'fixture' loads the three-minute BTC sample "
+            "(2025-12-01 00:00 UTC) bundled with hl-replay 0.4.1 and later."
         ),
     ],
     coin: Annotated[str | None, Field(description="BTC, ETH or SOL. Default: the stem's first word.")] = None,
