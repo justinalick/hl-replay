@@ -54,7 +54,7 @@ def main():
     tsv, manifests, expected, new = sys.argv[1:5]
     check_hours(tsv, manifests)
     same(json.loads(Path(expected).read_text()), json.loads(Path(new).read_text()))
-    print("results match docs/m9-results.json")
+    print(f"results match {expected}")
 
 
 if __name__ == "__main__":
