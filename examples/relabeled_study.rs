@@ -156,16 +156,31 @@ fn run(
         r.cancels_with_takers.to_string()
     });
     line(
-        "added size share, joint plus unfilled IOCs",
+        "share of traded size to canceled quotes, joint plus unfilled IOCs",
         &before,
         &after,
         |r| pct(r.joint_ioc.size / r.baseline.size),
     );
+    line("same, joint (0.1.2 arm)", &before, &after, |r| {
+        pct(r.after_all_joint.size / r.baseline.size)
+    });
     line(
-        "added size share, joint (0.1.2 arm)",
+        "of the first: displaced from other makers",
         &before,
         &after,
-        |r| pct(r.after_all_joint.size / r.baseline.size),
+        |r| pct(r.joint_ioc.by_source[0].size / r.baseline.size),
+    );
+    line(
+        "of the first: added at most (resting takers, unfilled IOCs)",
+        &before,
+        &after,
+        |r| pct((r.joint_ioc.by_source[1].size + r.joint_ioc.by_source[2].size) / r.baseline.size),
+    );
+    line(
+        "post-only arm: share of traded size (priority-rules.md)",
+        &before,
+        &after,
+        |r| pct(r.post_only.size / r.baseline.size),
     );
     for (h, hz) in DEFAULT_HORIZONS_NS.iter().enumerate() {
         let name = if *hz == 0 {
@@ -178,6 +193,12 @@ fn run(
             &before,
             &after,
             |r| gap(&r.joint_ioc, &r.baseline, h),
+        );
+        line(
+            &format!("gap at {name}, post-only arm minus baseline (sb bps)"),
+            &before,
+            &after,
+            |r| gap(&r.post_only, &r.baseline, h),
         );
     }
     Ok(())
