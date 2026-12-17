@@ -138,3 +138,21 @@ def test_from_node_dir_reads_a_restarted_nodes_repeated_blocks(paths, tmp_path):
         shutil.copy(c, cks / Path(c).name)
     r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
     assert r.report["blocks"] == 10_000 and r.report["checkpoints_checked"] == 1
+
+
+def test_segments_from_node_dir(paths, replay, tmp_path):
+    import shutil
+    first = int(str(paths["checkpoints"][0]).split("_")[-3])
+    mid = first + 5_000
+    data, cks = tmp_path / "data", tmp_path / "cks"
+    for stream, src in (("raw_book_diffs", paths["diffs"]), ("fills", paths["fills"])):
+        d = data / f"node_{stream}_by_block" / "hourly" / "20261216"
+        d.mkdir(parents=True)
+        shutil.copy(src, d / "19.gz")
+    cks.mkdir()
+    for c in paths["checkpoints"]:
+        shutil.copy(c, cks / Path(c).name)
+    replay.save_l4(cks / f"sol_{mid}.json", "SOL", block=mid)
+    parts = list(hl_replay.NodeReplay.segments_from_node_dir(data, cks, "SOL", 2))
+    assert [p.report["checkpoints_checked"] for p in parts] == [1, 1]
+    assert sum(p.report["events"] for p in parts) == replay.report["events"]

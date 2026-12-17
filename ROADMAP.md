@@ -329,7 +329,7 @@ Route chosen by the maintainer on 2026-12-17 from the M25 decision page ([docs/r
 
 Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark rerun, then the Python class, then priority-fee modeling, which falls back to refusing hypothetical orders on data dated after the cutover. Ingest, checkpoint reconciliation and the public fixture are never cut.
 
-- [ ] A node ingest module maps the node's raw book diffs, order statuses and fills (one JSON line per block) into `Event`, filling in `block` and `insert_before`, and streams them so no whole hour is held in memory. Side spellings per DESIGN.md D8
+- [x] A node ingest module maps the node's raw book diffs, order statuses and fills (one JSON line per block) into `Event`, filling in `block` and `insert_before`, and streams them so no whole hour is held in memory. Side spellings per DESIGN.md D8. Done as: files are streamed and only the chosen coins' events are kept; long ranges load one checkpoint interval (10,000 blocks) at a time with `NodeDir::segments`. A single simulation still holds its window
 - [x] Seed from a `compute-l4-snapshots` checkpoint, or an info-server L4 snapshot. A checkpoint at height H is the book after block H (DESIGN.md 10.1)
 - [ ] Book honors `insert_before`. Level 3 reconciliation (full L4 equality, queue order included) runs at every checkpoint and is fatal on mismatch. Level 2 checks are rebuilt on the node streams and listed in `docs/correctness.md`
 - [x] Public 2026 fixture: a few minutes of one coin cut from the 2026-12-16 recording, with addresses replaced by numeric ids, plus the checkpoints that bound it. It is the only node data ever committed (maintainer's choice above). CI replays it and reconciles at every checkpoint in it

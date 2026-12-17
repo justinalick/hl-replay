@@ -982,11 +982,34 @@ fn node_dir_files(
     Ok(d)
 }
 
+/// The `(from_block, to_block)` windows between consecutive checkpoints
+/// of a node data directory inside a block range.
+#[pyfunction]
+#[pyo3(signature = (root, checkpoints, from_block = None, to_block = None))]
+fn node_dir_segments(
+    root: PathBuf,
+    checkpoints: PathBuf,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+) -> PyResult<Vec<(u64, u64)>> {
+    let ws = hl_replay::source::NodeDir::new(root, checkpoints)
+        .segments(hl_replay::source::Window {
+            from_block,
+            to_block,
+        })
+        .map_err(err)?;
+    Ok(ws
+        .into_iter()
+        .filter_map(|w| Some((w.from_block?, w.to_block?)))
+        .collect())
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
+    m.add_function(wrap_pyfunction!(node_dir_segments, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
