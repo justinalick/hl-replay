@@ -1,6 +1,24 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.5.0)
+
+Reads your own node's output (ROADMAP M26). **Breaking:** `Simulator::new` is removed (use `Simulator::verified`, or `Simulator::unverified` on purpose; #39); `replay::ReplayConfig` gains `check_heights`, so code that builds one with a struct literal needs it or `..ReplayConfig::default()`. On Oxford data every result is unchanged.
+
+**Still can't do:**
+- Follow a live node: files are read after they are written.
+- Replay several coins in one pass, spot, or HIP-3 markets: one perp coin at a time.
+- Hold less than one coin's events for the window in memory (the files themselves are streamed).
+- See which historical takers paid a priority fee: a hypothetical IOC is placed after all of its block's takers, a bound, not an estimate. A fee-paying add that jumped nobody carries no `insertBefore`, so it is not seen to pass a hypothetical order: queue places on 2026 data are slightly optimistic.
+- Know an order's type without the order-status files: such adds are taken as GTC (`adds_tif_guessed`); this only moves where a simulated action lands inside a block.
+- Count latency in milliseconds or chain blocks: it counts the blocks that touch the coin.
+- Read `.lz4` files.
+- On Oxford data, count resting orders the data never touches: fill rates there stay an upper bound.
+
+- **Node files (`node` module, `hl_replay.NodeReplay`).** Reads `--batch-by-block` raw book diffs, fills and optionally order statuses (plain, `.gz` or `.zst`, one file or a list of hourly files), seeded from an `hl-node compute-l4-snapshots` checkpoint, an info-server `l4Snapshots` file or a flat `.parquet` snapshot table. Every later checkpoint inside the window must equal the replayed book exactly, queue order included, or loading fails. `insertBefore` places priority adds in the queue.
+- **Public 2026 fixture.** 10,000 blocks of SOL from our own node (2026-12-16), addresses replaced by pseudonyms, with the two checkpoints that bound it; shipped in the wheel (`hl_replay.node_fixture_paths()`). CI reconciles it, checks the queue model on it (0 mismatches) and runs the README example on it.
+- **Priority fees for hypothetical orders**, which pay none (DESIGN.md D7). From 2026-04-13, GTC and IOC orders run after their block's historical takers; for 400 ms after a hypothetical order rests, any add at its level carrying `insertBefore` goes ahead of it.
+- **Vendor archives of node output.** Hydromancer's `node_*_by_block` files are node output and read as they are; its `l4_snapshots` parquet files are accepted as checkpoints. No vendor data is in the repository.
+- **Docs start from "I run a node":** README, docs/usage.md and the PyPI page; Oxford moves to its own section.
 
 - **MCP server and Claude Code plugin (B17, issue 34).** `mcp/` is a separate Python package, `hl-replay-mcp`, with four read-only tools on the bindings: `load_window` (reconciles or refuses), `book`, `simulate_order` and `queue_position`. Tool descriptions and results state the model's limits. `plugin/` and `.claude-plugin/marketplace.json` install it in Claude Code with two skills. The crate and the `hl-replay` wheel are unchanged. Still can't do: install the server from PyPI (it installs from this repository with `uvx`), or use it on any data but Oxford L4 (BTC, ETH, SOL, December 2025).
 

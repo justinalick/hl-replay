@@ -558,16 +558,6 @@ impl<'a> Simulator<'a> {
         }
     }
 
-    /// Same as [`Simulator::unverified`], which says what it skips.
-    #[deprecated(
-        since = "0.4.1",
-        note = "use `Simulator::verified` for real data, or `Simulator::unverified` to skip reconciliation on purpose"
-    )]
-    #[must_use]
-    pub fn new(replay: Replay<'a>, cfg: SimConfig) -> Self {
-        Self::unverified(replay, cfg)
-    }
-
     /// Reject orders that Hyperliquid would reject for their price or size
     /// ([`Scale::check_order`]: at most 5 significant figures for a
     /// fractional price, a positive size, an order value of at least $10).
