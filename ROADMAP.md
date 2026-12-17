@@ -323,17 +323,20 @@ Spike only: no library code merges in this milestone.
 - [x] Exact at all nine node checkpoints, queue order included (DESIGN.md 10.1). Originally: rebuild the book from the start snapshot plus diffs with a throwaway script. Report whether it matches the end snapshot exactly (oid set, sizes, and order within each level)
 - [x] [docs/reviews/m25-decision.md](docs/reviews/m25-decision.md), recommending REDESIGN (node format). Waiting for the maintainer's written choice. Originally: write a one-page decision for the maintainer: GO (proceed to M26 with the estimate below), REDESIGN (reconciliation needs a new design first, with its scope), or NO-GO (with the alternative: own node, another vendor, or keep Oxford only and say so on the first screen). Stop and wait for the maintainer's written choice
 
-### M26. 2026 historical ingest (only after a GO from M25)
+### M26. 2026 ingest from node files (REDESIGN chosen after M25)
 
-Budget: 2 weekends. This is backlog B1, done through 0xArchive instead of a node.
+Route chosen by the maintainer on 2026-12-17 from the M25 decision page ([docs/reviews/m25-decision.md](docs/reviews/m25-decision.md)): "Node format, public fixture". This is backlog B1. It replaces the 0xArchive route, which was answered from its docs only (DESIGN.md section 10).
 
-- [ ] An `oxarchive` ingest module (or separate workspace crate, so the library takes no HTTP-client dependency) maps diffs, fills and snapshots into `Event`, filling `block` and `insert_before`
-- [ ] Book and simulator honor `insert_before` and the IOC priority buckets for data dated after the priority-fee launch, and plain FIFO for earlier data. The cutover date is a cited constant, not a guess
-- [ ] Snapshot reconciliation (level 3: full L4 equality) runs at every snapshot and is fatal on mismatch. The level 2 checks are rebuilt on the streams that exist and listed in `docs/correctness.md` with what was lost from the Oxford set
-- [ ] One 2026 BTC hour replays end to end and passes reconciliation. The README quick start gains a 2026 example behind a credential
-- [ ] Python: `hl_replay.OxArchiveReplay(...)` with the same frames and the same `simulate` as `OxfordReplay`
-- [ ] Hot path still allocation-free. Benchmark table rerun on the 2026 hour, on one toolchain (carries M23's open benchmark item)
-- [ ] Ship as 0.5.0
+Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark rerun, then the Python class, then priority-fee modeling, which falls back to refusing hypothetical orders on data dated after the cutover. Ingest, checkpoint reconciliation and the public fixture are never cut.
+
+- [ ] A node ingest module maps the node's raw book diffs, order statuses and fills (one JSON line per block) into `Event`, filling in `block` and `insert_before`, and streams them so no whole hour is held in memory. Side spellings per DESIGN.md D8
+- [ ] Seed from a `compute-l4-snapshots` checkpoint, or an info-server L4 snapshot. A checkpoint at height H is the book after block H (DESIGN.md 10.1)
+- [ ] Book honors `insert_before`. Level 3 reconciliation (full L4 equality, queue order included) runs at every checkpoint and is fatal on mismatch. Level 2 checks are rebuilt on the node streams and listed in `docs/correctness.md`
+- [ ] Public 2026 fixture: a few minutes of one coin cut from the 2026-12-16 recording, with addresses replaced by numeric ids, plus the checkpoints that bound it. It is the only node data ever committed (maintainer's choice above). CI replays it and reconciles at every checkpoint in it
+- [ ] Hypothetical orders: priority-fee placement (ALO 400 ms tail, IOC buckets at 8 bps and above, per DESIGN.md section 10) is modeled or explicitly refused. The cutover date is a cited constant. Earlier data stays plain FIFO
+- [ ] Python: `hl_replay.NodeReplay(...)`, with the same frames and the same `simulate` as `OxfordReplay`. The invisible-queue caveat is dropped for node data only
+- [ ] Hot path still allocation-free. Benchmark table rerun on a recorded hour, on one toolchain (carries over M23's open benchmark item)
+- [ ] Ship as 0.5.0, checked as a stranger (rule 18). Removes `Simulator::new` (#39)
 
 ### M27 and later (v0.6)
 

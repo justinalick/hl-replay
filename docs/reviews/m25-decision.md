@@ -1,5 +1,7 @@
 # M25 decision: 2026 data (2026-12-16)
 
+**Chosen 2026-12-17 by the maintainer: "Node format, public fixture".** ROADMAP.md M26 is rewritten to match.
+
 For the maintainer. Evidence: [DESIGN.md section 10](../../DESIGN.md#10-2026-data-through-0xarchive-m25-desk-answers). Instructions: [usability-2026-12-17.md](usability-2026-12-17.md).
 
 ## What M25 found
@@ -22,6 +24,7 @@ For the maintainer. Evidence: [DESIGN.md section 10](../../DESIGN.md#10-2026-dat
   - Users bring node files, from their own node or from a vendor or bucket that serves the node format.
   - CI stays on the Oxford fixture.
   - A 0xArchive adapter can follow later, if anyone asks for it.
+  - If it overruns, cut in this order: the benchmark rerun, then the Python class, then priority-fee modeling (refuse such hypothetical orders instead). Ingest, checkpoint reconciliation and the fixture are never cut.
 - **GO as written.** M26 ingests through 0xArchive. This needs the $49 month, gives no `insert_before` before July 2026, has no independent mid-hour check, and can't put any 2026 example in public without the vendor's permission.
 - **NO-GO.** Stay on Oxford December 2025 data only, and say so on the first screen.
 
