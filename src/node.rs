@@ -615,6 +615,12 @@ pub struct NodeReport {
     pub removes_unexplained: usize,
     /// Checkpoints compared after seeding.
     pub checkpoints_checked: usize,
+    /// Height of the last checkpoint compared: the replay ends there
+    /// ([`verified_replay`]). Zero before verification.
+    pub verified_to: u64,
+    /// Blocks with events read after the last checkpoint compared and left
+    /// out of the replay, since nothing checked them.
+    pub blocks_unchecked: usize,
     /// Orders in the seeding checkpoint.
     pub seeds: usize,
 }
@@ -1352,7 +1358,10 @@ fn peaks(seed: &Checkpoint, events: &[Event]) -> (usize, usize) {
 /// `checkpoints[0]` seeds the book and must be the book after the block
 /// before `data`'s first block. Every later checkpoint inside the data must
 /// equal the replayed book exactly after its block: the same orders, sizes
-/// and queue order. A checkpoint past the data is ignored.
+/// and queue order. A checkpoint past the data is ignored. The replay ends
+/// at the last checkpoint compared ([`NodeReport::verified_to`]): blocks
+/// after it were never checked and are left out
+/// ([`NodeReport::blocks_unchecked`]).
 ///
 /// # Errors
 ///
@@ -1380,6 +1389,7 @@ pub fn verified_replay<'a>(
     later.sort_by_key(|c| c.height);
     let mut later = later.into_iter().peekable();
     let mut checked = 0;
+    let mut verified_to = 0;
     let last_block = last;
     let mut book = book;
     let mut i = 0;
@@ -1409,6 +1419,7 @@ pub fn verified_replay<'a>(
             ));
         }
         checked += 1;
+        verified_to = c.height;
         later.next();
     }
     if checked == 0 {
@@ -1422,25 +1433,37 @@ pub fn verified_replay<'a>(
             ),
         ));
     }
-    for e in &events[i..] {
-        book.apply(e)
-            .map_err(|err| violation("book", Some(e.seq), Some(e.oid), err.to_string()))?;
-    }
-    book.check_structure()
-        .map_err(|err| violation("structure", None, None, err))?;
+    // Blocks after the last checkpoint compared were never checked: the
+    // replay ends at that checkpoint, and the report says what was left.
+    let kept = &events[..i];
     let mut report = data.report.clone();
+    report.blocks_unchecked = blocks_in(&events[i..]);
     report.checkpoints_checked = checked;
+    report.verified_to = verified_to;
     report.seeds = seed.len();
     let rec_report = crate::reconcile::Report {
-        events: events.len(),
-        blocks: report.blocks_with_events,
+        events: kept.len(),
+        blocks: report.blocks_with_events - report.blocks_unchecked,
         seeds: seed.len(),
         ..Default::default()
     };
     Ok((
-        Reconciled::new(Replay::new(start, events, cfg), rec_report),
+        Reconciled::new(Replay::new(start, kept, cfg), rec_report),
         report,
     ))
+}
+
+/// Distinct blocks among `events`, which are in block order.
+fn blocks_in(events: &[Event]) -> usize {
+    let mut n = 0;
+    let mut prev = None;
+    for e in events {
+        if e.block != prev {
+            n += 1;
+            prev = e.block;
+        }
+    }
+    n
 }
 
 #[cfg(test)]

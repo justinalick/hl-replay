@@ -158,9 +158,13 @@ fn load_node(
     let replay = window.into_replay();
     let seed = replay.book().clone();
     drop(replay);
+    // The verified replay ends at the last checkpoint compared; blocks
+    // after it were never checked, so the session leaves them out too.
+    let mut events = data.events;
+    events.truncate(events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to)));
     Ok(Session {
         paid: Some(Arc::new(data.paid_taker_blocks)),
-        events: Arc::new(data.events),
+        events: Arc::new(events),
         seed,
         cfg: ReplayConfig {
             check_heights: false,
@@ -175,6 +179,11 @@ fn load_node(
             ("events", r.events),
             ("seeds", r.seeds),
             ("checkpoints_checked", r.checkpoints_checked),
+            (
+                "verified_to",
+                usize::try_from(r.verified_to).unwrap_or(usize::MAX),
+            ),
+            ("blocks_unchecked", r.blocks_unchecked),
             ("insert_before", r.insert_before),
             ("fills", r.fills),
             ("fills_unmatched", r.fills_unmatched),

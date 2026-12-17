@@ -131,7 +131,7 @@ fn mid_checkpoint(d: &NodeData) -> Checkpoint {
 /// with `checkpoints_checked == 1`, and its replay covers every block to
 /// `END`.
 #[test]
-#[ignore = "audit-0.5.1: blocks after the last checkpoint are replayed unverified"]
+
 fn blocks_after_the_last_checkpoint_are_not_called_verified() {
     let mut d = data();
     let mid = mid_checkpoint(&d);
