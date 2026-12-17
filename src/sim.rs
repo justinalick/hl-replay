@@ -21,7 +21,13 @@
 //!
 //! Inside its block the action is placed by Hyperliquid's sort (DESIGN.md
 //! S2): ALO orders after the batch's historical ALO adds, then cancels, then
-//! GTC and IOC orders ahead of the batch's historical takers. Almost every
+//! GTC and IOC orders ahead of the batch's historical takers. Hypothetical
+//! orders pay no priority fee, so from the fees' launch
+//! ([`PRIORITY_FEES_LIVE_NS`]) GTC and IOC orders run after the batch's
+//! historical takers instead,
+//! and for [`ALO_PRIORITY_WINDOW_NS`] after it rests, any add at the
+//! order's level that paid a fee (node data marks it with `insertBefore`)
+//! goes ahead of it. Almost every
 //! block is one batch. In a block with several, the action joins the last
 //! one, the conservative choice: the data cannot say which batch it would
 //! have been in, so it is never placed ahead of an event it could have been
@@ -48,6 +54,20 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
 use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
+/// Hyperliquid's post-only priority window: the tail of each level made of
+/// orders placed in the last 400 ms is sorted by priority fee, highest
+/// first ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees),
+/// "ALO priority"). A hypothetical order pays no fee, so any fee-paying
+/// add at its level within this window goes ahead of it.
+pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
+
+/// Start of the UTC day order priority fees went live on mainnet,
+/// 2026-04-13 (alpha launch; DESIGN.md D7 cites the secondary reports,
+/// Hyperliquid's docs give no date). From this block time on, a hypothetical IOC or GTC order,
+/// which pays no fee, runs after the historical takers of its block: they
+/// may have paid to go first, and the data cannot say which did.
+pub const PRIORITY_FEES_LIVE_NS: u64 = 1_776_038_400_000_000_000;
+
 /// The historical queue in front of one virtual resting order.
 #[derive(Clone, Debug)]
 pub struct Queue {
@@ -58,6 +78,9 @@ pub struct Queue {
     ahead_oids: FxHashSet<u64>,
     /// The historical order a twin stands in for ([`Self::in_place_of`]).
     own: Option<u64>,
+    /// End of this order's post-only priority window
+    /// ([`Self::placed_without_fee`]).
+    tail_until: Option<u64>,
     owed: u64,
     anomalies: u64,
 }
@@ -90,6 +113,7 @@ impl Queue {
             ahead: 0,
             ahead_oids: FxHashSet::default(),
             own: None,
+            tail_until: None,
             owed: 0,
             anomalies: 0,
         };
@@ -98,6 +122,16 @@ impl Queue {
             q.ahead_oids.insert(oid);
         }
         q
+    }
+
+    /// Mark this order as placed at block time `ts_ns` with no priority
+    /// fee. For [`ALO_PRIORITY_WINDOW_NS`] after that, a same-level add
+    /// that carries `insertBefore` (so paid a fee, node data only) goes
+    /// ahead of it, as Hyperliquid would sort it.
+    #[must_use]
+    pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
+        self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
+        self
     }
 
     /// Side of the virtual order.
@@ -193,8 +227,11 @@ impl Queue {
         if let EventKind::Add { sz, insert_before } = e.kind {
             // A post-only order placed by priority directly in front of an
             // order ahead of this one is ahead of this one too
-            // (`insertBefore`, node data only).
-            let ahead_of_us = |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a);
+            // (`insertBefore`, node data only). So is any priority add
+            // while this order, which paid no fee, is still in its window.
+            let in_window = self.tail_until.is_some_and(|t| e.ts_ns < t);
+            let ahead_of_us =
+                |a: u64| in_window || self.ahead_oids.contains(&a) || self.own == Some(a);
             if e.px == self.px && insert_before.is_some_and(ahead_of_us) {
                 self.ahead += sz.0;
                 self.ahead_oids.insert(e.oid);
@@ -685,6 +722,19 @@ impl State {
         taken
     }
 
+    /// Run the due IOC and GTC places and modifies, in submission order.
+    fn run_takers(&mut self, book: &Book, b: &Batch) {
+        let takers = self.take_due(b, |s, a| match a {
+            Action::Place(id) | Action::Modify { new: id, .. } => {
+                s.orders[id.0 as usize].tif != Tif::Alo
+            }
+            Action::Cancel(_) => false,
+        });
+        for &a in &takers {
+            self.run_order_action(book, b, a);
+        }
+    }
+
     /// Run a place or a modify of the phase being run.
     fn run_order_action(&mut self, book: &Book, b: &Batch, a: Action) {
         let id = match a {
@@ -701,13 +751,13 @@ impl State {
             Action::Cancel(_) => return,
         };
         if self.orders[id.0 as usize].tif == Tif::Alo {
-            self.place_alo(book, id);
+            self.place_alo(book, b, id);
         } else {
             self.place_taker(book, b, id);
         }
     }
 
-    fn rest(&mut self, book: &Book, id: OrderId, sz: Sz) {
+    fn rest(&mut self, book: &Book, id: OrderId, sz: Sz, ts_ns: u64) {
         let o = &mut self.orders[id.0 as usize];
         o.status = Status::Resting;
         let q = if self.cfg.impact {
@@ -718,7 +768,8 @@ impl State {
             Queue::from_orders(o.side, o.px, sz, ahead)
         } else {
             Queue::join_back(book, o.side, o.px, sz)
-        };
+        }
+        .placed_without_fee(ts_ns);
         self.queues[id.0 as usize] = Some(q);
         self.rested_at[id.0 as usize] = self.next_rest;
         self.next_rest += 1;
@@ -742,7 +793,7 @@ impl State {
             .map(|(px, _)| px)
     }
 
-    fn place_alo(&mut self, book: &Book, id: OrderId) {
+    fn place_alo(&mut self, book: &Book, b: &Batch, id: OrderId) {
         let o = self.orders[id.0 as usize];
         let opp = |side| match side {
             Side::Bid => Side::Ask,
@@ -763,7 +814,7 @@ impl State {
         if crosses {
             self.orders[id.0 as usize].status = Status::Rejected;
         } else {
-            self.rest(book, id, o.sz);
+            self.rest(book, id, o.sz, b.ts_ns);
         }
     }
 
@@ -804,7 +855,7 @@ impl State {
         if left == 0 {
             self.orders[id.0 as usize].status = Status::Filled;
         } else if o.tif == Tif::Gtc {
-            self.rest(book, id, Sz(left));
+            self.rest(book, id, Sz(left), b.ts_ns);
         } else {
             self.orders[id.0 as usize].status = Status::Expired;
         }
@@ -967,12 +1018,10 @@ impl Observer for State {
                     self.run_cancels(b);
                 }
             }
-            Class::Taker => {
-                let takers = self.take_due(b, is(false));
-                for &a in &takers {
-                    self.run_order_action(book, b, a);
-                }
-            }
+            Class::Taker if b.ts_ns < PRIORITY_FEES_LIVE_NS => self.run_takers(book, b),
+            // From the fee launch, they run after the batch's historical
+            // takers instead (`on_batch_end`).
+            Class::Taker => {}
         }
     }
 
@@ -994,7 +1043,10 @@ impl Observer for State {
         }
     }
 
-    fn on_batch_end(&mut self, _book: &Book, b: &Batch) {
+    fn on_batch_end(&mut self, book: &Book, b: &Batch) {
+        if b.ts_ns >= PRIORITY_FEES_LIVE_NS && b.last && !self.pending.is_empty() {
+            self.run_takers(book, b);
+        }
         let after_takers = self.cfg.cancel_timing == CancelTiming::AfterTakers;
         if after_takers && b.last && !self.pending.is_empty() {
             self.run_cancels(b);
@@ -1677,6 +1729,60 @@ mod tests {
         assert_eq!((o.status, o.filled), (Status::Canceled, Sz(0)));
         let o = cancel_race(CancelTiming::AfterTakers);
         assert_eq!((o.status, o.filled), (Status::Filled, Sz(3)));
+    }
+
+    /// Our post-only order pays no priority fee: for 400 ms any add at its
+    /// level that paid one (it carries `insertBefore`) goes ahead of it,
+    /// wherever its anchor is. After that our place is locked in.
+    #[test]
+    fn fee_paying_adds_jump_us_only_inside_the_window() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t - 50, 1, BID, 100, 2); // A, ahead of us
+        let prio = |e: &mut Ev, ts, oid, anchor| {
+            let k = EventKind::Add {
+                sz: Sz(4),
+                insert_before: Some(anchor),
+            };
+            e.push(ts, oid, BID, 100, k, Class::Maker);
+        };
+        e.add(t + 50_000_000, 2, BID, 100, 3); // B, no fee: behind us
+        prio(&mut e, t + 100_000_000, 3, 2); // pays, anchored on B
+        prio(&mut e, t + ALO_PRIORITY_WINDOW_NS, 4, 2); // window over
+        let mut book = Book::default();
+        book.apply(&e.0[0]).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(t);
+        for ev in &e.0[1..] {
+            feed(&mut q, &mut book, ev);
+        }
+        assert_eq!(q.ahead(), Sz(2 + 4), "A and the add inside the window");
+        // Without the window (a twin of a real order), only anchors ahead
+        // of it count.
+        let mut book = Book::default();
+        book.apply(&e.0[0]).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(1));
+        for ev in &e.0[1..] {
+            feed(&mut q, &mut book, ev);
+        }
+        assert_eq!(q.ahead(), Sz(2));
+    }
+
+    /// From the fee launch, a hypothetical IOC (no fee) runs after the
+    /// block's historical takers, which may have paid to go first.
+    #[test]
+    fn after_fee_launch_our_ioc_follows_the_real_takers() {
+        let filled = |t0: u64| {
+            let mut e = Ev(Vec::new());
+            e.add(t0 + 10, 1, ASK, 100, 5);
+            e.fill(t0 + 20, 1, ASK, 100, 5, 2);
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            step(&mut s);
+            let ioc = s.submit(BID, Px(100), Sz(5), Tif::Ioc);
+            step(&mut s);
+            s.order(ioc).filled
+        };
+        assert_eq!(filled(0), Sz(5), "before: ahead of the real taker");
+        assert_eq!(filled(PRIORITY_FEES_LIVE_NS), Sz(2), "after: behind it");
     }
 
     #[test]

@@ -22,7 +22,7 @@ print(r.report)        # blocks, events, checkpoints_checked, insert_before, fil
 events = r.events()    # Polars: one row per book event, with its block height
 ```
 
-`sz_decimals` is the coin's `szDecimals` from the `meta` info request; perps only. Files may be plain or `.gz`; decompress `.zst` or `.lz4` first. Without `statuses`, an add with no priority placement and no trade in its block is taken as GTC (`report["adds_tif_guessed"]`), which only affects where a simulated action lands inside that block. Simulated orders pay no priority fee: a post-only order joins the back of its level, and real priority placements can go ahead of it.
+`sz_decimals` is the coin's `szDecimals` from the `meta` info request; perps only. Files may be plain or `.gz`; decompress `.zst` or `.lz4` first. Without `statuses`, an add with no priority placement and no trade in its block is taken as GTC (`report["adds_tif_guessed"]`), which only affects where a simulated action lands inside that block. Simulated orders pay no priority fee, and the simulator places them the way Hyperliquid would ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)): on data from 2026-04-13 on, a GTC or IOC order runs after the real takers of its block, and for 400 ms after a post-only order rests, any add at its level that paid a fee (it carries `insertBefore`) goes ahead of it. IOC fee buckets need the fees paid, which the diffs do not carry, so the IOC rule is the conservative bound, not an estimate.
 
 Rust:
 

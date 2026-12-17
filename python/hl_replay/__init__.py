@@ -112,9 +112,10 @@ class Simulation:
     real fill rates lower. Node data starts from a checkpoint that lists
     every resting order, so it has no such gap.
 
-    Simulated orders pay no priority fee: a post-only order joins the back
-    of its level, and real post-only orders placed by priority
-    (``insertBefore``) can still go ahead of it.
+    Simulated orders pay no priority fee. On data from 2026-04-13 on, GTC
+    and IOC orders trade after the block's real takers, and for 400 ms
+    after a post-only order rests, real adds that paid a fee
+    (``insertBefore``) go ahead of it.
     """
 
     def __init__(self, raw: dict) -> None:

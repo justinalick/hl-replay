@@ -103,7 +103,7 @@ Full list: [correctness.md](docs/correctness.md).
 
 - No market impact unless opted in; nobody reacts.
 - Files load whole: a BTC hour needs 2 GB.
-- Simulated orders pay no priority fee.
+- Simulated orders pay no priority fee; payers go first (DESIGN.md D7).
 
 ## Status and license
 

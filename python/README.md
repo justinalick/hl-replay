@@ -44,6 +44,6 @@ sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker no
 
 `simulate` also takes `cancel_timing="after_takers"` (the counterfactual to Hyperliquid's cancels-first rule) and `impact=True` (hypothetical orders take size from the book). Prices and sizes Hyperliquid would reject (tick, significant figures, $10 minimum) are rejected.
 
-**On Oxford data fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer. Node checkpoints list every resting order. On either source, simulated orders pay no priority fee, so real priority placements can go ahead of them.
+**On Oxford data fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer. Node checkpoints list every resting order. Simulated orders pay no priority fee: on 2026 data they trade after the block's real takers, and fee-paying adds can jump a resting order for 400 ms.
 
 More: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md), [changelog](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md). The cancel-first study and the hftbacktest export are in the Rust crate.
