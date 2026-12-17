@@ -1,0 +1,457 @@
+//! `hl-replay serve` (feature `server`) on the committed node fixture: a
+//! websocket client rebuilds the L4 book from one `Snapshot` and the
+//! per-block `Updates` alone, and ends equal to the batch replay that
+//! matched the closing checkpoint. Also: `l2Book`, `status`,
+//! `orderQueue`, errors, unsubscribe.
+#![cfg(feature = "server")]
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, Write};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use hl_replay::book::Book;
+use hl_replay::live::{Live, LiveConfig, Note};
+use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+use hl_replay::replay::ReplayConfig;
+use hl_replay::server::{Server, ServerConfig};
+use hl_replay::{Scale, Side};
+use serde_json::{Value, json};
+use tungstenite::Message;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+const SEED: u64 = 1_260_150_000;
+const END: u64 = 1_260_160_000;
+
+fn scale() -> Scale {
+    Scale::perp(2)
+}
+
+fn lines(kind: &str) -> Vec<String> {
+    open(format!("{DIR}/sol_{}_{END}_node_{kind}.jsonl.gz", SEED + 1))
+        .unwrap()
+        .lines()
+        .map(Result::unwrap)
+        .filter(|l| !l.trim().is_empty())
+        .collect()
+}
+
+/// A node data directory written a block range at a time.
+struct Writer {
+    root: PathBuf,
+    ck: PathBuf,
+    diffs: Vec<String>,
+    fills: Vec<String>,
+}
+
+impl Writer {
+    fn new(name: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("hl-replay-serve-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let ck = root.join("checkpoints");
+        fs::create_dir_all(&ck).unwrap();
+        for s in ["raw_book_diffs", "fills"] {
+            fs::create_dir_all(root.join(format!("node_{s}_by_block/hourly/20260206"))).unwrap();
+        }
+        Self {
+            root,
+            ck,
+            diffs: lines("raw_book_diffs"),
+            fills: lines("fills"),
+        }
+    }
+
+    fn checkpoint(&self, h: u64) {
+        fs::copy(
+            format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
+            self.ck.join(format!("sol_{h}_l4_checkpoint.json.gz")),
+        )
+        .unwrap();
+    }
+
+    fn write(&self, from: u64, to: u64) {
+        for (stream, all) in [("raw_book_diffs", &self.diffs), ("fills", &self.fills)] {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(
+                    self.root
+                        .join(format!("node_{stream}_by_block/hourly/20260206/16")),
+                )
+                .unwrap();
+            for b in from..=to {
+                let i = usize::try_from(b - SEED - 1).unwrap();
+                writeln!(f, "{}", all[i]).unwrap();
+            }
+        }
+    }
+
+    fn cfg(&self) -> LiveConfig {
+        let mut c = LiveConfig::new(&self.root, &self.ck, &[("SOL", scale())]);
+        c.stall = Duration::from_secs(60);
+        c
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn batch_book_at_end() -> hl_replay::book::Snapshot {
+    let base = format!("{DIR}/sol_{}_{END}", SEED + 1);
+    let d = NodeReader::new("SOL", scale())
+        .read_files(
+            format!("{base}_node_raw_book_diffs.jsonl.gz"),
+            format!("{base}_node_fills.jsonl.gz"),
+        )
+        .unwrap();
+    let ck = |h: u64| {
+        read_checkpoint_file(
+            format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale(),
+            Some(h),
+        )
+        .unwrap()
+    };
+    let (r, _) = verified_replay(&d, &[ck(SEED), ck(END)], ReplayConfig::default()).unwrap();
+    let mut rp = r.into_replay();
+    while let Some(b) = rp.step() {
+        b.unwrap();
+    }
+    rp.book().snapshot()
+}
+
+/// What the client saw.
+#[derive(Default)]
+struct Seen {
+    book: Option<Book>,
+    snapshots: u32,
+    updates: u64,
+    last_height: u64,
+    l2: Vec<Value>,
+    status: Vec<Value>,
+    queue: Vec<Value>,
+    errors: Vec<String>,
+    responses: Vec<Value>,
+}
+
+fn side(s: &Value) -> Side {
+    if s == "B" { Side::Bid } else { Side::Ask }
+}
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap()
+}
+
+impl Seen {
+    fn take(&mut self, msg: &Value) {
+        let d = &msg["data"];
+        match s(&msg["channel"]) {
+            "l4Book" => {
+                if let Some(snap) = d.get("Snapshot") {
+                    let mut b = Book::default();
+                    for o in snap["levels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|l| l.as_array().unwrap())
+                    {
+                        b.add(
+                            o["oid"].as_u64().unwrap(),
+                            side(&o["side"]),
+                            scale().parse_px(s(&o["limitPx"])).unwrap(),
+                            scale().parse_sz(s(&o["sz"])).unwrap(),
+                            None,
+                        )
+                        .unwrap();
+                    }
+                    self.book = Some(b);
+                    self.snapshots += 1;
+                    self.last_height = snap["height"].as_u64().unwrap();
+                } else {
+                    let up = &d["Updates"];
+                    let height = up["height"].as_u64().unwrap();
+                    assert!(
+                        height > self.last_height,
+                        "{height} after {}",
+                        self.last_height
+                    );
+                    assert_eq!(
+                        up["blocksSinceVerified"].as_u64().unwrap(),
+                        height - up["verified"].as_u64().unwrap()
+                    );
+                    self.last_height = height;
+                    self.updates += 1;
+                    let b = self.book.as_mut().expect("Updates before a Snapshot");
+                    for x in up["book_diffs"].as_array().unwrap() {
+                        let oid = x["oid"].as_u64().unwrap();
+                        let diff = &x["raw_book_diff"];
+                        if diff == "remove" {
+                            b.remove(oid).unwrap();
+                        } else if let Some(n) = diff.get("new") {
+                            b.add(
+                                oid,
+                                side(&x["side"]),
+                                scale().parse_px(s(&x["px"])).unwrap(),
+                                scale().parse_sz(s(&n["sz"])).unwrap(),
+                                n.get("insertBefore").and_then(Value::as_u64),
+                            )
+                            .unwrap();
+                        } else {
+                            let up = &diff["update"];
+                            b.fill(
+                                oid,
+                                scale().parse_sz(s(&up["origSz"])).unwrap(),
+                                scale().parse_sz(s(&up["newSz"])).unwrap(),
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+            "l2Book" => self.l2.push(d.clone()),
+            "status" => self.status.push(d.clone()),
+            "orderQueue" => self.queue.push(d.clone()),
+            "error" => self.errors.push(s(d).to_owned()),
+            "subscriptionResponse" => self.responses.push(d.clone()),
+            c => panic!("unknown channel {c}"),
+        }
+    }
+}
+
+/// Connect, subscribe, and read until the status says block `END` matched
+/// a checkpoint and the stream reached it.
+fn client(addr: SocketAddr, oid: u64) -> Seen {
+    let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+    let send = |ws: &mut tungstenite::WebSocket<_>, v: Value| {
+        ws.send(Message::text(v.to_string())).unwrap();
+    };
+    for sub in [
+        json!({"type": "status"}),
+        json!({"type": "l4Book", "coin": "SOL"}),
+        json!({"type": "l2Book", "coin": "SOL", "nLevels": 3}),
+        json!({"type": "orderQueue", "coin": "SOL", "oid": oid}),
+        json!({"type": "l2Book", "coin": "BTC"}),
+        json!({"type": "l2Book", "coin": "SOL", "nSigFigs": 3}),
+        json!({"type": "trades", "coin": "SOL"}),
+    ] {
+        send(&mut ws, json!({"method": "subscribe", "subscription": sub}));
+    }
+    send(
+        &mut ws,
+        json!({"method": "subscribe", "subscription": {"type": "l4Book", "coin": "SOL"}}),
+    );
+    send(&mut ws, json!({"method": "nonsense"}));
+    let mut seen = Seen::default();
+    let mut unsubscribed = false;
+    loop {
+        let Message::Text(t) = ws.read().unwrap() else {
+            continue;
+        };
+        let m: Value = serde_json::from_str(t.as_str()).unwrap();
+        seen.take(&m);
+        if !unsubscribed && seen.l2.len() >= 3 {
+            unsubscribed = true;
+            send(
+                &mut ws,
+                json!({"method": "unsubscribe", "subscription": {"type": "l2Book", "coin": "SOL", "nLevels": 3}}),
+            );
+        }
+        let done = seen.status.last().is_some_and(|st| st["verified"] == END);
+        if done && seen.last_height == END {
+            break;
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_client_rebuilds_the_book_from_the_stream() {
+    let w = Writer::new("rebuild");
+    w.checkpoint(SEED);
+    w.write(SEED + 1, SEED + 1_000);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut notes: Vec<Note> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let step = |live: &mut Live, server: &mut Server, notes: &mut Vec<Note>| {
+        assert!(Instant::now() < deadline, "timed out: {notes:?}");
+        let p = live.poll().unwrap();
+        server.service(live, &p.notes);
+        notes.extend(p.notes);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    while live.head().is_none_or(|h| h.0 < SEED + 1_000) || live.book("SOL").is_none() {
+        step(&mut live, &mut server, &mut notes);
+    }
+    // An order to follow: the first in the queue at the best bid.
+    let book = live.book("SOL").unwrap();
+    let best = book.best_bid().unwrap();
+    let oid = book.level_orders(Side::Bid, best)[0].0;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(client(addr, oid)).unwrap());
+    while server.clients() == 0 {
+        step(&mut live, &mut server, &mut notes);
+    }
+    for _ in 0..20 {
+        step(&mut live, &mut server, &mut notes);
+    }
+    for to in (SEED + 1_500..=END).step_by(500) {
+        w.write(to - 499, to);
+        while live.head().is_none_or(|h| h.0 < to) {
+            step(&mut live, &mut server, &mut notes);
+        }
+    }
+    w.checkpoint(END);
+    let seen = loop {
+        step(&mut live, &mut server, &mut notes);
+        if let Ok(s) = rx.try_recv() {
+            break s;
+        }
+    };
+
+    // The book rebuilt from the stream is the verified batch book.
+    assert_eq!(seen.book.unwrap().snapshot(), batch_book_at_end());
+    assert_eq!(seen.snapshots, 1);
+    // One message per block with SOL events (not every block has one).
+    assert!(seen.updates > 5_000, "{}", seen.updates);
+    // Status: serving at SEED on subscribe, then verified at END.
+    assert_eq!(seen.status[0]["serving"], true);
+    assert_eq!(seen.status[0]["verified"], SEED);
+    assert_eq!(seen.status.last().unwrap()["blocksSinceVerified"], 0);
+    // l2Book: 3 levels a side, every message tagged, then unsubscribed.
+    assert!(seen.l2.len() >= 3);
+    for l in &seen.l2 {
+        assert_eq!(l["levels"][0].as_array().unwrap().len(), 3);
+        assert_eq!(l["levels"][1].as_array().unwrap().len(), 3);
+        assert!(l["blocksSinceVerified"].as_u64().is_some());
+    }
+    assert!(seen.l2.len() < 50, "unsubscribe ignored: {}", seen.l2.len());
+    // orderQueue: first in line, nothing ahead, until it left the book.
+    assert_eq!(seen.queue[0]["ahead"], "0");
+    assert_eq!(seen.queue[0]["resting"], true);
+    // Four subscribe responses and one unsubscribe; one error per bad request.
+    assert_eq!(seen.responses.len(), 5, "{:?}", seen.responses);
+    let errs = seen.errors.join("\n");
+    for e in [
+        "coin BTC is not served here",
+        "nSigFigs and mantissa are not supported",
+        "trades are not served",
+        "Already subscribed",
+        "Error parsing JSON",
+    ] {
+        assert!(errs.contains(e), "{e} missing from:\n{errs}");
+    }
+    assert_eq!(seen.errors.len(), 5, "{errs}");
+    assert!(!notes.iter().any(|n| matches!(n, Note::Stopped { .. })));
+}
+
+/// A checkpoint mismatch stops serving and reseeds inside one poll, with no
+/// gap in the log. The client is told, gets no update on top of the book it
+/// had, and starts again from a fresh `Snapshot` once a checkpoint matches.
+#[test]
+fn a_stop_is_announced_and_followed_by_a_fresh_snapshot() {
+    let w = Writer::new("stop");
+    w.checkpoint(SEED);
+    w.write(SEED + 1, SEED + 3_000);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut notes: Vec<Note> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let step = |live: &mut Live, server: &mut Server, notes: &mut Vec<Note>| {
+        assert!(Instant::now() < deadline, "timed out: {notes:?}");
+        let p = live.poll().unwrap();
+        server.service(live, &p.notes);
+        notes.extend(p.notes);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    while live.head().is_none_or(|h| h.0 < SEED + 3_000) || live.book("SOL").is_none() {
+        step(&mut live, &mut server, &mut notes);
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        for sub in [
+            json!({"type": "status"}),
+            json!({"type": "l4Book", "coin": "SOL"}),
+        ] {
+            ws.send(Message::text(
+                json!({"method": "subscribe", "subscription": sub}).to_string(),
+            ))
+            .unwrap();
+        }
+        let mut seen = Seen::default();
+        // Every message in order, by channel, to check what came between.
+        let mut order = Vec::new();
+        loop {
+            let Message::Text(t) = ws.read().unwrap() else {
+                continue;
+            };
+            let m: Value = serde_json::from_str(t.as_str()).unwrap();
+            order.push(match m["data"].get("Snapshot") {
+                Some(_) => "snapshot".to_owned(),
+                None => s(&m["channel"]).to_owned(),
+            });
+            seen.take(&m);
+            if seen.snapshots == 2 {
+                break;
+            }
+        }
+        tx.send((seen, order)).unwrap();
+    });
+    while server.clients() == 0 {
+        step(&mut live, &mut server, &mut notes);
+    }
+    for _ in 0..20 {
+        step(&mut live, &mut server, &mut notes);
+    }
+    // The seed's book, filed as if it were the book after block SEED+2000.
+    fs::copy(
+        format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"),
+        w.ck.join(format!("sol_{}_l4_checkpoint.json.gz", SEED + 2_000)),
+    )
+    .unwrap();
+    while !notes.iter().any(|n| matches!(n, Note::Stopped { .. })) {
+        step(&mut live, &mut server, &mut notes);
+    }
+    w.write(SEED + 3_001, END);
+    w.checkpoint(END);
+    let (seen, order) = loop {
+        step(&mut live, &mut server, &mut notes);
+        if let Ok(x) = rx.try_recv() {
+            break x;
+        }
+    };
+    let stop_at = order.iter().position(|c| c == "error").expect("no error");
+    let second = order.iter().rposition(|c| c == "snapshot").unwrap();
+    assert!(stop_at < second, "{order:?}");
+    assert!(
+        !order[stop_at..second].iter().any(|c| c == "l4Book"),
+        "updates sent between the stop and the new snapshot: {order:?}"
+    );
+    assert!(
+        seen.errors[0].contains("STOPPED serving"),
+        "{:?}",
+        seen.errors
+    );
+    assert!(seen.status.iter().any(|st| st["serving"] == false));
+    // The new snapshot is the book at the next checkpoint that matched.
+    assert_eq!(seen.last_height, END);
+    assert_eq!(seen.book.unwrap().snapshot(), batch_book_at_end());
+}

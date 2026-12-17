@@ -20,6 +20,12 @@ rustc-hash = "2"
 ruzstd = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+# Only for `hl-replay serve` (feature "server").
+tungstenite = { version = "0.30", optional = true }
+
+[features]
+# A websocket server for live books: `cargo install hl-replay --features server`.
+server = ["dep:tungstenite"]
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }

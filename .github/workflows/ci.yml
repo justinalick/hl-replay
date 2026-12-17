@@ -53,6 +53,11 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
+      # The websocket server (feature "server") is off by default.
+      - run: cargo clippy --features server --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --features server --test server_fixture
+        if: ${{ !cancelled() }}
 
   spec-mutants:
     # Each patch in tests/spec/mutants seeds one bug into the simulator's

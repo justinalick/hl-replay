@@ -1,6 +1,6 @@
 # Live mode: a verified L4 book from a running node
 
-`hl-replay live` (Python `hl_replay.Live`, Rust `hl_replay::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a polling loop plus a CLI that prints the book. It is not a server. Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
+`hl-replay live` (Python `hl_replay.Live`, Rust `hl_replay::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a polling loop plus a CLI that prints the book; `hl-replay serve` puts the same books behind a websocket ([server.md](server.md)). Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
 
 ```
 hl-replay live ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \

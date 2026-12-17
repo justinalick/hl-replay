@@ -81,6 +81,16 @@ Usage:
       every --snapshot-every seconds (default 600). Stops after --for
       seconds, then prints latency (node write to book) and per-block
       cost. Exit 0, or 2 on a usage or I/O error.
+  hl-replay serve <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
+          [--listen <addr:port>] [--max-clients <n>] [--for <seconds>]
+          [--info-server <host:port>] [--snapshot-every <seconds>]
+          [--max-unverified <blocks>] [--no-statuses]
+      Live mode behind a websocket server (default --listen 127.0.0.1:8000):
+      l2Book and l4Book in the message format of Hyperliquid's
+      order_book_server (no user addresses), plus status and orderQueue
+      channels. Every book message carries verified (the last checkpoint
+      matched) and blocksSinceVerified. Needs a build with
+      --features server. Exit 0, or 2 on a usage or I/O error.
   hl-replay --version
   hl-replay --help
 
@@ -88,7 +98,8 @@ Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
       https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md
       https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md
       https://github.com/justinalick/hl-replay/blob/main/docs/extract.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/live.md";
+      https://github.com/justinalick/hl-replay/blob/main/docs/live.md
+      https://github.com/justinalick/hl-replay/blob/main/docs/server.md";
 
 /// The command being run, so a usage error shows only its section.
 static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -132,7 +143,7 @@ fn help_for(cmd: Option<&str>) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(c) = args.first() {
-        if ["check", "own-orders", "export", "extract", "live"].contains(&c.as_str()) {
+        if ["check", "own-orders", "export", "extract", "live", "serve"].contains(&c.as_str()) {
             let _ = COMMAND.set(c.clone());
         }
     }
@@ -142,6 +153,7 @@ fn main() -> ExitCode {
         Some("export") => export(&args[1..]),
         Some("extract") => extract(&args[1..]),
         Some("live") => live(&args[1..]),
+        Some("serve") => serve(&args[1..]),
         Some("--version" | "-V") => {
             println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -1197,5 +1209,77 @@ fn live_run(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     live_summary(live.stats(), out.json);
+    Ok(())
+}
+
+#[cfg(not(feature = "server"))]
+fn serve(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", help_for(Some("serve")));
+        return ExitCode::SUCCESS;
+    }
+    usage(
+        "serve: this build has no server; install with \
+         `cargo install hl-replay --features server`",
+    )
+}
+
+#[cfg(feature = "server")]
+fn serve(args: &[String]) -> ExitCode {
+    match serve_run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => usage(&e),
+    }
+}
+
+#[cfg(feature = "server")]
+fn serve_run(args: &[String]) -> Result<(), String> {
+    use hl_replay::server::{Server, ServerConfig};
+    use std::time::{Duration, Instant};
+    let mut scfg = ServerConfig::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--listen" => scfg
+                .listen
+                .clone_from(it.next().ok_or("--listen needs addr:port")?),
+            "--max-clients" => {
+                scfg.max_clients = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--max-clients needs a whole number")?;
+            }
+            "--help" | "-h" => {
+                println!("{}", help_for(Some("serve")));
+                return Ok(());
+            }
+            "--depth" | "--every-ms" | "--json" => {
+                return Err(format!("serve: {a} is an option of live, not serve"));
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    let (cfg, out) = parse_live(&rest).map_err(|e| e.replacen("live:", "serve:", 1))?;
+    let idle = cfg.poll_every;
+    let mut live = hl_replay::live::Live::open(cfg).map_err(|e| e.to_string())?;
+    let mut server =
+        Server::bind(scfg.clone()).map_err(|e| format!("serve: listen on {}: {e}", scfg.listen))?;
+    eprintln!(
+        "serving on ws://{}",
+        server.local_addr().map_err(|e| e.to_string())?
+    );
+    let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
+    while until.is_none_or(|u| Instant::now() < u) {
+        let p = live.poll().map_err(|e| e.to_string())?;
+        for n in &p.notes {
+            eprintln!("{n}");
+        }
+        let busy = server.service(&live, &p.notes);
+        if p.blocks == 0 && p.notes.is_empty() && !busy {
+            std::thread::sleep(idle);
+        }
+    }
+    live_summary(live.stats(), false);
     Ok(())
 }

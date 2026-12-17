@@ -1124,10 +1124,10 @@ impl Live {
     ///
     /// The log runs from the last matched checkpoint to [`Self::head`], and
     /// while serving the book equals that checkpoint plus the log. A caller
-    /// that streams these events must check the first block: when it is
-    /// above `after + 1`, a checkpoint dropped blocks it has not seen yet
-    /// (or the book was seeded again), so it must start over from the
-    /// whole book instead.
+    /// that streams these events must start over from the whole book when
+    /// the first block is above `after + 1` (a checkpoint dropped blocks it
+    /// has not seen yet) and after every [`Note::Seeded`]: a checkpoint
+    /// mismatch reseeds the book within one poll, with no gap in the log.
     #[must_use]
     pub fn events_after(&self, coin: &str, after: u64) -> Option<(u64, &[Event])> {
         let k = self.market(coin)?;

@@ -6,7 +6,7 @@ An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and P
 
 **How wrong is it?** On Oxford data (Dec 2025, before priority fees), we hid 2.4 M resting orders (120 coin-hours, preregistered) and placed a copy (a *twin*) of each where the simulator puts any new order. Of the 17,551 that traded, it predicts **61%** of their fill notional (95% CI 55-67%, days bootstrapped). It filled none of the 2.38 M that never traded, but that is a [consistency check](docs/fidelity.md#false-fills-a-consistency-check): 99.7% of twins sit at or behind the real order. [fidelity.md](docs/fidelity.md)
 
-**Data:** your node's output ([flags](docs/usage.md)), any perp, current rules; or the public Oxford L4 research dataset (BTC, ETH, SOL, December 2025). Or follow a running node with a verified live L4 book ([live.md](docs/live.md)).
+**Data:** your node's output ([flags](docs/usage.md)), any perp, current rules; or the public Oxford L4 research dataset (BTC, ETH, SOL, December 2025). Or follow your node: a verified live L4 book ([live.md](docs/live.md); websocket: [server.md](docs/server.md)).
 
 ## Try it
 

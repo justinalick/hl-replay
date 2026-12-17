@@ -1,0 +1,104 @@
+# Websocket server: live books for other programs
+
+`hl-replay serve` runs [live mode](live.md) and serves its books over a websocket. Use it when a bot in another process or language needs a node's L4 or L2 book and how much has been checked. It needs a build with the `server` feature:
+
+```
+cargo install hl-replay --features server
+hl-replay serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
+    --info-server 127.0.0.1:3001 --listen 127.0.0.1:8000
+```
+
+The options are those of `hl-replay live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) and `--max-clients <n>` (default 256). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
+
+## Requests
+
+The request format is the one Hyperliquid's API and `order_book_server` use:
+
+```json
+{"method": "subscribe",   "subscription": {"type": "l4Book", "coin": "SOL"}}
+{"method": "unsubscribe", "subscription": {"type": "l4Book", "coin": "SOL"}}
+```
+
+| `type` | Fields | Sends |
+|---|---|---|
+| `l2Book` | `coin`, `nLevels` (1 to 100, default 20) | the top levels after every poll that read new blocks |
+| `l4Book` | `coin` | one `Snapshot`, then one `Updates` per block that changed the coin's book |
+| `status` | none | serving or not, at subscribe and on every seed, match or stop |
+| `orderQueue` | `coin`, `oid` | an order's price, size and the size ahead of it, at subscribe and when any of them changes |
+
+Every reply has the shape `{"channel": ..., "data": ...}`. A subscribe or unsubscribe is answered on `subscriptionResponse` with the request echoed back. A bad request is answered on `error` with a message. Bad requests include an unknown coin, `nSigFigs` or `mantissa`, `trades`, and a repeat subscription.
+
+## Messages
+
+Every book message carries `height` (the block), `verified` (the height of the last checkpoint the book matched, order by order and in queue order) and `blocksSinceVerified`. Blocks since `verified` passed the book's own checks on every event. Whether they equal the exchange's state is only known at the next checkpoint (see [live.md](live.md#what-is-served)). Prices and sizes are decimal strings and `time` is block time in ms. The values below are illustrative.
+
+```json
+{"channel": "l2Book", "data": {"coin": "SOL", "time": 1770393602123, "height": 1260155000,
+  "verified": 1260150000, "blocksSinceVerified": 5000,
+  "levels": [[{"px": "84.12", "sz": "310.5", "n": 4}, ...], [{"px": "84.13", ...}, ...]]}}
+
+{"channel": "l4Book", "data": {"Snapshot": {"coin": "SOL", "time": ..., "height": 1260155000,
+  "verified": 1260150000, "blocksSinceVerified": 5000,
+  "levels": [[{"coin": "SOL", "side": "B", "limitPx": "84.12", "sz": "12.5", "oid": 301889}, ...], [...]]}}}
+
+{"channel": "l4Book", "data": {"Updates": {"coin": "SOL", "time": ..., "height": 1260155001,
+  "verified": 1260150000, "blocksSinceVerified": 5001, "order_statuses": [],
+  "book_diffs": [
+    {"coin": "SOL", "oid": 301901, "side": "A", "px": "84.15", "raw_book_diff": {"new": {"sz": "3"}}},
+    {"coin": "SOL", "oid": 301902, "side": "A", "px": "84.15", "raw_book_diff": {"new": {"sz": "1", "insertBefore": 301901}}},
+    {"coin": "SOL", "oid": 301889, "side": "B", "px": "84.12", "raw_book_diff": {"update": {"origSz": "12.5", "newSz": "10"}}},
+    {"coin": "SOL", "oid": 301877, "side": "B", "px": "84.11", "raw_book_diff": "remove"}]}}}
+
+{"channel": "status", "data": {"serving": true, "verified": 1260150000, "blocksSinceVerified": 5001,
+  "head": 1260155001, "time": ..., "markets": ["SOL"]}}
+{"channel": "status", "data": {"serving": false, "reason": "...", "needCheckpointAtOrAfter": 1260157000, ...}}
+
+{"channel": "orderQueue", "data": {"coin": "SOL", "oid": 301889, "height": 1260155001,
+  "verified": 1260150000, "blocksSinceVerified": 5001,
+  "resting": true, "side": "B", "px": "84.12", "sz": "10", "ahead": "0"}}
+```
+
+Snapshot orders are best price first, and in queue order within a level. Apply the `book_diffs` of an `Updates` in the order given. `new` rests an order at the back of its level, or directly in front of `insertBefore` (a post-only order that paid for priority). `update` changes a resting order's size, by a fill or a cut that is not a trade. `remove` takes the order off the book. A client that does this from the snapshot holds the server's book exactly; the test below checks that.
+
+## When serving stops
+
+A gap, a conflicting rewrite, a book error, a checkpoint mismatch or too long without a checkpoint stops serving (the rules are in [live.md](live.md#what-is-served)). Then:
+
+1. Every client with a book subscription gets `{"channel": "error", "data": "STOPPED serving: <why>. ..."}`, and `status` subscribers get `serving: false`.
+2. No book message is sent until a later checkpoint seeds the book again.
+3. Each `l4Book` subscription then gets a new `Snapshot`. Throw away the old book. `l2Book` and `orderQueue` simply resume.
+
+A mismatch can reseed within one poll, with no gap in the block numbers. The server still sends the error and a new `Snapshot`, never `Updates` on top of the old book.
+
+## Compared with `order_book_server`
+
+Hyperliquid's [`order_book_server`](https://github.com/hyperliquid-dex/order_book_server) is the example its docs point node operators to. Its docs page calls it "not actively maintained" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency), last updated 2026-11-12). Its repository did add `insertBefore` handling on 2026-07-15. It has no license file, so none of its code is used here. Only its message format is followed, so that its clients need few changes:
+
+| | `order_book_server` | `hl-replay serve` |
+|---|---|---|
+| Requests, envelope, `l2Book` and `l4Book` shapes | | same |
+| User addresses | in snapshots, diffs and trades | never sent |
+| `order_statuses` in `Updates` | the node's statuses | always empty |
+| `l4Book` snapshot orders | full order (user, time, order type, trigger fields) | `coin`, `side`, `limitPx`, `sz`, `oid` |
+| `book_diffs` entries | `user`, `oid`, `px`, `coin`, `raw_book_diff` | `coin`, `oid`, `side`, `px`, `raw_book_diff` |
+| `trades` | yes | no |
+| `l2Book` `nSigFigs`, `mantissa` | yes | no (exact price levels only) |
+| `Updates` per block | blocks with updates | blocks that changed this coin's book |
+| On a checkpoint mismatch | exits | stops serving, says so, serves again from the next checkpoint |
+| How far from the last check | not said | `verified`, `blocksSinceVerified` on every message, and `status` |
+| Queue position of one order | no | `orderQueue` |
+| Compression | permessage-deflate | none |
+
+## How it runs
+
+One thread runs everything. After each poll of the node's files, the server accepts connections, sends what changed, then answers new requests with the state as of that block. All sockets are non-blocking. The book is only read between polls, so no lock is taken and a client never sees a half-applied block. Each message is built once per poll and shared by every client that needs it. A client that falls more than 64 MiB behind is disconnected.
+
+Tests: `tests/server_fixture.rs` (run with `cargo test --features server`) feeds the public SOL node fixture to the server as if a node were writing it. A websocket client rebuilds the L4 book from one `Snapshot` and about 7,000 `Updates`. It ends equal, order by order and in queue order, to the batch replay that matched the closing checkpoint. A second test files a wrong checkpoint: the client gets the `STOPPED` error, no `Updates` on top of its old book, and a fresh `Snapshot` once the next checkpoint matches.
+
+## Still can't do
+
+- Send trades, order statuses or user addresses.
+- Aggregate `l2Book` levels (`nSigFigs`, `mantissa`).
+- Place hypothetical orders over the websocket (use `Live::place` in Rust or Python).
+- TLS, authentication or compression.
+- Say how long a block takes from the node writing it to a client receiving it: not measured yet on a real node (ROADMAP M34). Live mode's own figure (node write to book) is in [live.md](live.md#latency-and-cost).
