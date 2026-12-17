@@ -73,7 +73,11 @@ quote asset exists on mainnet).
 every chosen coin in one pass over the all-coin files. Reconcile each coin
 against its own checkpoints with `node::verified_replay`, then hand the
 replays to `MultiReplay::new`. `tests/multi_market.rs` does this on synthetic
-files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market.
+files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market, and
+`tests/hip3_fixture.rs` on real data: 10,000 blocks of `xyz:GOLD` from our own
+node (`tests/fixtures/node_hip3`, pseudonymized) rebuild the node's next
+checkpoint exactly, and replayed together with the SOL node fixture each
+market's per-block digest equals its digest alone.
 
 ## Still can't do
 
@@ -81,8 +85,6 @@ files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market.
   per market.
 - Model cross-market effects: margin shared across coins, liquidations, open
   interest caps.
-- Test on a real HIP-3 recording: the public fixtures have none yet, so the
-  HIP-3 tests use synthetic data.
 
 ## Python
 

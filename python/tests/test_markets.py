@@ -15,7 +15,7 @@ def markets():
 
 
 def test_reads_main_and_hip3_markets(markets):
-    assert len(markets) == 5
+    assert len(markets) == 6
     assert "xyz:TSLA" in markets and "TSLA" not in markets
     tsla = markets.get("xyz:TSLA")
     assert tsla["asset"] == 110_001

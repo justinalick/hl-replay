@@ -399,7 +399,7 @@ Who: HIP-3 traders and anyone quoting several coins. Why: the node writes every 
 - [x] Tick, lot and minimum-notional rules per market come from the node's `meta` and `perpDexs` info responses or a saved copy, not constants; a market without rules is refused (`market::Markets`; the 5-significant-figure and $10 rules are protocol constants, docs/multi-market.md)
 - [x] The fee model takes the HIP-3 deployer fee; PnL reports it on its own line (`Market::fees`, `Pnl::deployer_fees`)
 - [x] Reconciliation at every checkpoint for every replayed coin; the allocation-free hot path holds with several coins (each coin through `node::verified_replay`; tests/alloc.rs)
-- [ ] A HIP-3 market in the public fixture, or a stated reason it can't be included
+- [x] A HIP-3 market in the public fixture, or a stated reason it can't be included (`tests/fixtures/node_hip3`: xyz:GOLD, 10,000 blocks, rebuilt exactly; tests/hip3_fixture.rs)
 
 ### M31. A live L4 book from a running node, B11
 

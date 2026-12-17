@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A real HIP-3 market in the tests (M30 done).** `tests/fixtures/node_hip3`: 10,000 blocks of `xyz:GOLD` from our own mainnet node (2026-12-17), with order statuses and the two bounding checkpoints, users pseudonymized. `tests/hip3_fixture.rs` rebuilds the end checkpoint exactly, replays GOLD together with the SOL node fixture with each market's digest equal to its digest alone, and charges a hypothetical order the HIP-3 deployer fee. The whole 70-minute recording (xyz:GOLD and xyz:SP500) matched all six later checkpoints for both coins. Still can't do: replay spot markets, simulate several markets in one `Simulator`, or model margin shared across markets.
+
 ## 0.5.2 (2026-12-17)
 
 Fixes the findings of an independent audit of 0.5.1 (issues 57 to 61), including 0.5.1's own queue fix, which made simulated queues more optimistic. Also ships live mode.
