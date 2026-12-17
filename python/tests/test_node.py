@@ -1,4 +1,5 @@
 import gzip
+from pathlib import Path
 import json
 from decimal import Decimal
 
@@ -101,3 +102,20 @@ def test_l2_and_saved_l4_read_back(paths, replay, tmp_path):
     assert _orders(out) == _orders(end)
     with pytest.raises(ValueError):
         replay.book_at()
+
+
+def test_from_node_dir(paths, tmp_path):
+    import shutil
+    first = int(str(paths["checkpoints"][0]).split("_")[-3])
+    data, cks = tmp_path / "data", tmp_path / "cks"
+    for stream, src in (("raw_book_diffs", paths["diffs"]), ("fills", paths["fills"])):
+        d = data / f"node_{stream}_by_block" / "hourly" / "20261216"
+        d.mkdir(parents=True)
+        shutil.copy(src, d / "19.gz")
+    cks.mkdir()
+    for c in paths["checkpoints"]:
+        shutil.copy(c, cks / Path(c).name)
+    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    assert r.report["checkpoints_checked"] == 1
+    with pytest.raises(ValueError):
+        hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first)

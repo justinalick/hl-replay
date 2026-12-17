@@ -915,10 +915,56 @@ impl ReplayIter {
 }
 
 /// Native module.
+/// The files a node data directory holds for a block range: hourly diffs,
+/// fills and statuses, and the checkpoints from the seed (the last one
+/// before `from_block`) up to `to_block`.
+#[pyfunction]
+#[pyo3(signature = (root, checkpoints, from_block = None, to_block = None))]
+fn node_dir_files(
+    py: Python<'_>,
+    root: PathBuf,
+    checkpoints: PathBuf,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let files = hl_replay::source::NodeDir::new(root, checkpoints)
+        .files(hl_replay::source::Window {
+            from_block,
+            to_block,
+        })
+        .map_err(err)?;
+    let mut cks: Vec<(u64, PathBuf)> = files
+        .checkpoints
+        .iter()
+        .filter_map(|p| hl_replay::source::height_in_name(p).map(|h| (h, p.clone())))
+        .collect();
+    cks.sort();
+    let seed = match from_block {
+        Some(f) => cks.iter().rposition(|(h, _)| *h < f),
+        None => (!cks.is_empty()).then_some(0),
+    }
+    .ok_or_else(|| PyValueError::new_err("no checkpoint before the first block asked for"))?;
+    let picked: Vec<PathBuf> = cks[seed..]
+        .iter()
+        .filter(|(h, _)| to_block.is_none_or(|t| *h <= t))
+        .map(|(_, p)| p.clone())
+        .collect();
+    let d = PyDict::new(py);
+    d.set_item("diffs", files.diffs)?;
+    d.set_item("fills", files.fills)?;
+    d.set_item(
+        "statuses",
+        (!files.statuses.is_empty()).then_some(files.statuses),
+    )?;
+    d.set_item("checkpoints", picked)?;
+    Ok(d)
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
+    m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;

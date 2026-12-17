@@ -22,7 +22,7 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, load_node, load_oxford
+from ._hl_replay import Context, load_node, load_oxford, node_dir_files
 from ._hl_replay import Markets
 
 __all__ = [
@@ -294,6 +294,29 @@ class NodeReplay(_Replay):
             _paths(diffs), _paths(fills), cks, coin, sz_decimals,
             _paths(statuses), heights,
         )
+
+    @classmethod
+    def from_node_dir(
+        cls,
+        data_dir: str | PathLike[str],
+        checkpoints_dir: str | PathLike[str],
+        coin: str,
+        sz_decimals: int,
+        from_block: int | None = None,
+        to_block: int | None = None,
+    ) -> NodeReplay:
+        """Point at your node's data directory and pick blocks.
+
+        ``data_dir`` holds ``node_raw_book_diffs_by_block/hourly/``,
+        ``node_fills_by_block/hourly/`` and, if written,
+        ``node_order_statuses_by_block/hourly/`` (the node's own layout,
+        and the layout of archives of it). ``checkpoints_dir`` holds L4
+        checkpoints named by block height. The replay starts from the
+        last checkpoint before ``from_block`` and reads the whole hours
+        that cover the range; checkpoints up to ``to_block`` are checked.
+        """
+        f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
+        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"])
 
 
 def _paths(p):
