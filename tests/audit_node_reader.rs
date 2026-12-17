@@ -240,3 +240,27 @@ fn with_statuses_a_post_only_ask_does_not_fill_us() {
 fn without_statuses_a_post_only_ask_does_not_fill_us() {
     assert_eq!(alo_ask_at_our_price(None), Sz(0));
 }
+
+/// Follow-up to #49: every block has a fills line, but some trades are
+/// gone from them. Their updates read as size cuts; past
+/// `MAX_RESIZE_SHARE` the replay is refused.
+#[test]
+fn fills_missing_trades_inside_present_lines_are_refused() {
+    let fills = fixture_fills();
+    let mut cut = 0;
+    let kept: Vec<String> = fills
+        .lines()
+        .map(|l| {
+            if cut < 200 && l.contains("\"crossed\":false") {
+                cut += 1;
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                let mut v = v;
+                v["events"] = serde_json::Value::Array(Vec::new());
+                v.to_string()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    assert!(refused(kept.join("\n").as_bytes()));
+}

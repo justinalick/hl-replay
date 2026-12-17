@@ -665,8 +665,10 @@ dependencies = [
 name = "hl-replay-py"
 version = "0.4.1"
 dependencies = [
+ "flate2",
  "hl-replay",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

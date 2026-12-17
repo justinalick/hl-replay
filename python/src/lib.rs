@@ -2,15 +2,19 @@
 //! Hyperliquid node's own files, then read events and per-block book state
 //! as columns for Polars, and simulate hypothetical orders.
 
+mod multi;
+
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hl_replay::check::WindowReader;
 use hl_replay::node::{self, NodeReader};
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
 use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hl_replay::snapshot::{self, At, Stamp};
 use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
 use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -97,7 +101,8 @@ fn height_from_name(path: &std::path::Path) -> Option<u64> {
 /// Load a node's files for one coin and reconcile them against the node's
 /// checkpoints. Raises on any difference.
 #[pyfunction]
-#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None))]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None, to_block = None))]
 fn load_node(
     diffs: Vec<PathBuf>,
     fills: Vec<PathBuf>,
@@ -106,6 +111,7 @@ fn load_node(
     sz_decimals: u32,
     statuses: Option<Vec<PathBuf>>,
     heights: Option<Vec<u64>>,
+    to_block: Option<u64>,
 ) -> PyResult<Session> {
     if sz_decimals > 6 {
         return Err(PyValueError::new_err("sz_decimals must be 0 to 6 (perps)"));
@@ -130,18 +136,21 @@ fn load_node(
             .or_else(|| height_from_name(path));
         cks.push(node::read_checkpoint_file(path, coin, scale, h).map_err(err)?);
     }
-    let mut reader = NodeReader::new(coin, scale).blocks(Some(cks[0].height + 1), None);
+    let from = cks[0].height + 1;
+    let mut reader = NodeReader::new(coin, scale).blocks(Some(from), to_block);
+    // With an end block, read through check::WindowReader: each block of
+    // the window once and in order, so a restarted node's repeated blocks
+    // load; without one, files are read as given.
+    let open = |files: &[PathBuf]| -> PyResult<Box<dyn std::io::BufRead>> {
+        Ok(match to_block {
+            Some(to) => Box::new(WindowReader::new(files, from, to).into_buf_read()),
+            None => node::open_many(files).map_err(err)?,
+        })
+    };
     if let Some(st) = statuses {
-        reader = reader
-            .statuses(node::open_many(&st).map_err(err)?)
-            .map_err(err)?;
+        reader = reader.statuses(open(&st)?).map_err(err)?;
     }
-    let data = reader
-        .read(
-            node::open_many(&diffs).map_err(err)?,
-            node::open_many(&fills).map_err(err)?,
-        )
-        .map_err(err)?;
+    let data = reader.read(open(&diffs)?, open(&fills)?).map_err(err)?;
     let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
     let replay = window.into_replay();
     let seed = replay.book().clone();
@@ -326,6 +335,111 @@ impl Session {
             return Err(e);
         }
         self.sim_result(py, &sim, fees)
+    }
+
+    /// Every resting order after the block, best price first, queue order
+    /// kept: side, px, sz, oid, level (0 = best), place (0 = front),
+    /// size_ahead; plus the last block's height and time.
+    #[pyo3(signature = (block = None, time_ns = None))]
+    fn book_at<'py>(
+        &self,
+        py: Python<'py>,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<(Bound<'py, PyDict>, Option<u64>, Option<u64>)> {
+        let (book, stamp) = self.rebuilt(block, time_ns)?;
+        let snap = book.snapshot();
+        let (mut side, mut px, mut sz, mut oid) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut level, mut place, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, levels) in [("bid", &snap.bids), ("ask", &snap.asks)] {
+            for (l, (p, orders)) in levels.iter().enumerate() {
+                let mut before = 0_u64;
+                for (k, (o, s)) in orders.iter().enumerate() {
+                    side.push(name);
+                    px.push(p.0 as f64 / self.px_div);
+                    sz.push(s.0 as f64 / self.sz_div);
+                    oid.push(*o);
+                    level.push(l as u64);
+                    place.push(k as u64);
+                    ahead.push(before as f64 / self.sz_div);
+                    before += s.0;
+                }
+            }
+        }
+        let d = PyDict::new(py);
+        d.set_item("side", side)?;
+        d.set_item("px", px)?;
+        d.set_item("sz", sz)?;
+        d.set_item("oid", oid)?;
+        d.set_item("level", level)?;
+        d.set_item("place", place)?;
+        d.set_item("size_ahead", ahead)?;
+        Ok((d, stamp.and_then(|s| s.height), stamp.map(|s| s.ts_ns)))
+    }
+
+    /// The best `depth` levels per side after the block: side, px, sz,
+    /// orders.
+    #[pyo3(signature = (depth, block = None, time_ns = None))]
+    fn l2_at<'py>(
+        &self,
+        py: Python<'py>,
+        depth: usize,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (book, _) = self.rebuilt(block, time_ns)?;
+        let levels = snapshot::l2(&book, depth);
+        let d = PyDict::new(py);
+        d.set_item(
+            "side",
+            levels
+                .iter()
+                .map(|l| if l.side == Side::Bid { "bid" } else { "ask" })
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "px",
+            levels
+                .iter()
+                .map(|l| l.px.0 as f64 / self.px_div)
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "sz",
+            levels
+                .iter()
+                .map(|l| l.sz.0 as f64 / self.sz_div)
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "orders",
+            levels.iter().map(|l| l.orders).collect::<Vec<_>>(),
+        )?;
+        Ok(d)
+    }
+
+    /// Write the book after the block as a node L4 checkpoint file
+    /// (`compute-l4-snapshots` format; gzip if the path ends in `.gz`).
+    /// Returns the last block's height, if the data has heights.
+    #[pyo3(signature = (path, coin, block = None, time_ns = None))]
+    fn save_l4(
+        &self,
+        path: PathBuf,
+        coin: &str,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<Option<u64>> {
+        let (book, stamp) = self.rebuilt(block, time_ns)?;
+        let f = std::fs::File::create(&path).map_err(err)?;
+        if path.extension().is_some_and(|e| e == "gz") {
+            let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            snapshot::write_l4(&mut gz, &book, coin, self.scale).map_err(err)?;
+            gz.finish().map_err(err)?;
+        } else {
+            let mut w = std::io::BufWriter::new(f);
+            snapshot::write_l4(&mut w, &book, coin, self.scale).map_err(err)?;
+        }
+        Ok(stamp.and_then(|s| s.height))
     }
 
     /// Iterate the replay block by block; each item is up to `chunk` rows,
@@ -603,6 +717,22 @@ impl Strategy for PyStrategy<'_> {
 
 #[allow(clippy::cast_precision_loss)]
 impl Session {
+    /// Rebuild the book after block `height`, or after every block at or
+    /// before `time_ns`.
+    fn rebuilt(
+        &self,
+        height: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<(Book, Option<Stamp>)> {
+        let at = match (height, time_ns) {
+            (Some(h), None) => At::Block(h),
+            (None, Some(t)) => At::TimeNs(t),
+            _ => return Err(PyValueError::new_err("give exactly one of block or time")),
+        };
+        let r = Replay::new(self.seed.clone(), &self.events, self.cfg);
+        snapshot::book_at_unverified(r, at).map_err(err)
+    }
+
     fn sim_result<'py>(
         &self,
         py: Python<'py>,
@@ -790,13 +920,77 @@ impl ReplayIter {
     }
 }
 
+/// Check node output for gaps, rewinds and replayable windows; the
+/// report as JSON text (`hl_replay.check` parses it).
+#[pyfunction]
+#[pyo3(signature = (path, checkpoints=None))]
+fn check_json(path: PathBuf, checkpoints: Option<PathBuf>) -> PyResult<String> {
+    let r = hl_replay::check::check_with(&path, checkpoints.as_deref())
+        .map_err(|e| err(format!("{}: {e}", path.display())))?;
+    serde_json::to_string(&r).map_err(err)
+}
+
 /// Native module.
+/// The files a node data directory holds for a block range: hourly diffs,
+/// fills and statuses, and the checkpoints from the seed (the last one
+/// before `from_block`) up to `to_block`.
+#[pyfunction]
+#[pyo3(signature = (root, checkpoints, from_block = None, to_block = None))]
+fn node_dir_files(
+    py: Python<'_>,
+    root: PathBuf,
+    checkpoints: PathBuf,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let files = hl_replay::source::NodeDir::new(root, checkpoints)
+        .files(hl_replay::source::Window {
+            from_block,
+            to_block,
+        })
+        .map_err(err)?;
+    let mut cks: Vec<(u64, PathBuf)> = files
+        .checkpoints
+        .iter()
+        .filter_map(|p| hl_replay::source::height_in_name(p).map(|h| (h, p.clone())))
+        .collect();
+    cks.sort();
+    let seed = match from_block {
+        Some(f) => cks.iter().rposition(|(h, _)| *h < f),
+        None => (!cks.is_empty()).then_some(0),
+    }
+    .ok_or_else(|| PyValueError::new_err("no checkpoint before the first block asked for"))?;
+    let picked: Vec<PathBuf> = cks[seed..]
+        .iter()
+        .filter(|(h, _)| to_block.is_none_or(|t| *h <= t))
+        .map(|(_, p)| p.clone())
+        .collect();
+    let d = PyDict::new(py);
+    d.set_item("diffs", files.diffs)?;
+    d.set_item("fills", files.fills)?;
+    d.set_item(
+        "statuses",
+        (!files.statuses.is_empty()).then_some(files.statuses),
+    )?;
+    let end = to_block.or_else(|| {
+        picked
+            .last()
+            .and_then(|p| hl_replay::source::height_in_name(p))
+    });
+    d.set_item("checkpoints", picked)?;
+    d.set_item("to_block", end)?;
+    Ok(d)
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
+    m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
+    m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;
+    m.add_class::<multi::Markets>()?;
     Ok(())
 }

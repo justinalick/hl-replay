@@ -39,7 +39,7 @@ What is read, per market:
 | `szDecimals` | `meta` universe | lot size, and price decimals `6 - szDecimals` |
 | `maxLeverage`, `marginMode`, `isDelisted` | `meta` universe | reported, not simulated |
 | `growthMode` | `meta` universe (HIP-3) | cuts the normal fee by 90% |
-| `deployerFeeScale` | `perpDexs` entry of the market's dex | the HIP-3 deployer's fee share |
+| `deployerFeeScale` | `meta` universe (HIP-3; older responses had one per dex in `perpDexs`, used as a fallback) | the HIP-3 deployer's fee share |
 | asset id | position in `perpDexs` and `meta` | `100000 + 10000 * dex_index + index_in_meta` for HIP-3 ([asset ids](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids)) |
 
 Two rules are protocol constants, the same for every perp, and are not in the
@@ -65,8 +65,7 @@ share in `fees` and reports it alone in `deployer_fees`.
 
 Assumptions, stated because the docs don't settle them: growth mode is not
 applied to rebates; collateral is not "aligned" (the docs say no aligned
-quote asset exists on mainnet); the dex's `deployerFeeScale` applies to all
-its markets.
+quote asset exists on mainnet).
 
 ## Reading the node files
 
@@ -84,3 +83,15 @@ files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market.
   interest caps.
 - Test on a real HIP-3 recording: the public fixtures have none yet, so the
   HIP-3 tests use synthetic data.
+
+## Python
+
+```python
+import hl_replay
+
+m = hl_replay.Markets("markets/")          # saved by scripts/fetch_markets.sh
+m.get("xyz:TSLA")                          # sz_decimals, asset, dex, fee scale...
+f = m.fees("xyz:TSLA", maker=0.00015, taker=0.00045)
+# Load each coin with NodeReplay(coin=..., sz_decimals=m.get(coin)["sz_decimals"]),
+# and pass f["maker"], f["taker"] to simulate(maker_fee=..., taker_fee=...).
+```

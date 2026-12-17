@@ -366,11 +366,11 @@ Not repeated here: bounded-memory streaming (the old M25; M26 already requires s
 
 Who: every node operator, before any replay. Why: the node's writers drop or rewind data without an error. A by-block writer stalled silently for 70.6 s and "permanently dropp[ed] 985 blocks, no error logged" ([node #154](https://github.com/hyperliquid-dex/node/issues/154)); crash loops leave "scattered gaps in `node_fills` / `node_order_statuses` / `node_raw_book_diffs`" ([node #160](https://github.com/hyperliquid-dex/node/issues/160)); a low-memory restart makes by-block output start again at an earlier block in the same file ([node #136](https://github.com/hyperliquid-dex/node/issues/136)).
 
-- [ ] `hl-replay check <data dir>` lists, per stream and hour: first and last block, missing blocks, rewinds, duplicate blocks, blocks present in one stream and not another, and the checkpoints found
-- [ ] It prints the replayable windows: gap-free in all three streams and bounded by a checkpoint, with block ranges and times; `--json` gives the same report for scripts
-- [ ] A rewind (an earlier block number after a later one, as in node #136) is reported with both block numbers, and the replay keeps the last complete copy of each block or refuses, per a documented rule; never silently merges
-- [ ] Tests on the public node fixture with injected gaps, rewinds and a truncated last line; each is reported, none panics
-- [ ] Python: `hl_replay.check(path) -> dict`, same report
+- [x] `hl-replay check <data dir>` lists, per stream and hour: first and last block, missing blocks, rewinds, duplicate blocks, blocks present in one stream and not another, and the checkpoints found
+- [x] It prints the replayable windows: gap-free in all three streams and bounded by a checkpoint, with block ranges and times; `--json` gives the same report for scripts
+- [x] A rewind (an earlier block number after a later one, as in node #136) is reported with both block numbers, and the replay keeps the last complete copy of each block or refuses, per a documented rule; never silently merges. Done as: every copy must match (then the first, equal to the last, is replayed), otherwise refuse; docs/check.md
+- [x] Tests on the public node fixture with injected gaps, rewinds and a truncated last line; each is reported, none panics
+- [x] Python: `hl_replay.check(path) -> dict`, same report
 
 ### M28. Keep only what you replay (`hl-replay extract`), folds in B10
 

@@ -1,4 +1,5 @@
 import gzip
+from pathlib import Path
 import json
 from decimal import Decimal
 
@@ -72,3 +73,68 @@ def test_a_wrong_parquet_checkpoint_fails(paths, tmp_path):
         hl_replay.NodeReplay(
             **{**paths, "checkpoints": [first, tmp_path / "1260160000.parquet"]}
         )
+
+
+def _orders(checkpoint):
+    with gzip.open(checkpoint, "rt") as f:
+        [[_coin, [bids, asks]]] = json.load(f)
+    return {(o["oid"], Decimal(o["limitPx"]), Decimal(o["sz"])) for o in bids + asks}
+
+
+def test_book_at_the_end_block_is_the_nodes_checkpoint(paths, replay):
+    end = paths["checkpoints"][-1]
+    height = int(str(end).split("_")[-3])
+    book = replay.book_at(block=height)
+    got = {(o, Decimal(str(p)), Decimal(str(s))) for o, p, s in book.select("oid", "px", "sz").iter_rows()}
+    assert got == _orders(end)
+    best = book.filter((pl.col("level") == 0) & (pl.col("place") == 0))
+    assert sorted(best["side"]) == ["ask", "bid"]
+    assert (book.filter(pl.col("place") == 0)["size_ahead"] == 0).all()
+
+
+def test_l2_and_saved_l4_read_back(paths, replay, tmp_path):
+    end = paths["checkpoints"][-1]
+    height = int(str(end).split("_")[-3])
+    l2 = replay.l2_at(5, block=height)
+    assert l2.height == 10 and set(l2["side"]) == {"bid", "ask"}
+    out = tmp_path / f"sol_{height}.json.gz"
+    assert replay.save_l4(out, "SOL", block=height) == height
+    assert _orders(out) == _orders(end)
+    with pytest.raises(ValueError):
+        replay.book_at()
+
+
+def test_from_node_dir(paths, tmp_path):
+    import shutil
+    first = int(str(paths["checkpoints"][0]).split("_")[-3])
+    data, cks = tmp_path / "data", tmp_path / "cks"
+    for stream, src in (("raw_book_diffs", paths["diffs"]), ("fills", paths["fills"])):
+        d = data / f"node_{stream}_by_block" / "hourly" / "20261216"
+        d.mkdir(parents=True)
+        shutil.copy(src, d / "19.gz")
+    cks.mkdir()
+    for c in paths["checkpoints"]:
+        shutil.copy(c, cks / Path(c).name)
+    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    assert r.report["checkpoints_checked"] == 1
+    with pytest.raises(ValueError):
+        hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first)
+
+
+def test_from_node_dir_reads_a_restarted_nodes_repeated_blocks(paths, tmp_path):
+    """A node that restarts rewrites recent blocks (node issue 136): the
+    hour file then holds some blocks twice. Loading by range reads each once."""
+    import shutil
+    first = int(str(paths["checkpoints"][0]).split("_")[-3])
+    data, cks = tmp_path / "data", tmp_path / "cks"
+    for stream, src in (("raw_book_diffs", paths["diffs"]), ("fills", paths["fills"])):
+        with gzip.open(src, "rt") as f:
+            lines = f.readlines()
+        d = data / f"node_{stream}_by_block" / "hourly" / "20261216"
+        d.mkdir(parents=True)
+        (d / "19").write_text("".join(lines[:5000] + lines[4990:]))
+    cks.mkdir()
+    for c in paths["checkpoints"]:
+        shutil.copy(c, cks / Path(c).name)
+    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    assert r.report["blocks"] == 10_000 and r.report["checkpoints_checked"] == 1

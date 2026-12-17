@@ -22,20 +22,43 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, load_node, load_oxford
+from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files
+from ._hl_replay import Markets
 
 __all__ = [
     "Context",
+    "Markets",
     "NodeReplay",
     "OxfordReplay",
     "Simulation",
     "Strategy",
+    "check",
     "fixture_paths",
     "node_fixture_paths",
 ]
 __version__ = "0.4.1"
 
 _FIXTURE = Path(__file__).parent / "fixture"
+
+
+def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> dict:
+    """Check a node's output before replaying it; same report as
+    ``hl-replay check --json``.
+
+    Reads every by-block file under ``path`` (book diffs, fills, order
+    statuses; plain, ``.gz`` or ``.zst``) and the checkpoints whose file
+    names carry their height. Returns per stream and file the first and
+    last block, missing blocks, rewinds, repeats, conflicting copies and
+    malformed lines, and ``windows``: block ranges present in every
+    stream, with no conflicting copy, starting right after a checkpoint.
+    ``problems == 0`` means clean. ``checkpoints`` is a directory of L4
+    checkpoints named by height, if they are kept apart from ``path``.
+    See ``docs/check.md``.
+    """
+    import json
+
+    cks = None if checkpoints is None else str(checkpoints)
+    return json.loads(check_json(str(path), cks))
 
 
 def fixture_paths() -> tuple[str, str, str]:
@@ -197,6 +220,31 @@ class _Replay:
         """All blocks from :meth:`blocks` in one frame."""
         return pl.concat(list(self.blocks(depth)))
 
+    def book_at(self, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
+        """The full order book after block height ``block``, or after every
+        block at or before ``time_ns``. Give exactly one.
+
+        One row per resting order, best price first and queue order kept:
+        ``side``, ``px``, ``sz``, ``oid``, ``level`` (0 = best),
+        ``place`` (0 = front of the queue) and ``size_ahead``. The frame's
+        rebuilt state is checked only where the data has checkpoints; build
+        the replay with checkpoints to have every window verified.
+        """
+        cols, _height, _ts = self._session.book_at(block, time_ns)
+        return pl.DataFrame(cols)
+
+    def l2_at(self, depth: int = 10, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
+        """The best ``depth`` price levels per side after the block:
+        ``side``, ``px``, ``sz`` (total) and ``orders`` (count)."""
+        return pl.DataFrame(self._session.l2_at(depth, block, time_ns))
+
+    def save_l4(self, path: str, coin: str, block: int | None = None, time_ns: int | None = None) -> int | None:
+        """Write the book after the block as a node L4 checkpoint
+        (``hl-node compute-l4-snapshots`` layout; gzip if ``path`` ends in
+        ``.gz``), so it can seed a later replay. Returns the block height,
+        when the data has heights."""
+        return self._session.save_l4(str(path), coin, block, time_ns)
+
 
 class OxfordReplay(_Replay):
     """One coin's Oxford L4 window, reconciled on load.
@@ -238,7 +286,9 @@ class NodeReplay(_Replay):
     included, or loading fails with ``RuntimeError``.
 
     ``sz_decimals`` is the coin's ``szDecimals`` from the exchange's
-    ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only.
+    ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only. With
+    ``to_block``, only blocks up to it are read, and a block the node wrote
+    twice after a restart is read once (differing copies or a gap raise).
     """
 
     def __init__(
@@ -250,6 +300,7 @@ class NodeReplay(_Replay):
         sz_decimals: int,
         statuses: str | PathLike[str] | list[str | PathLike[str]] | None = None,
         heights: list[int] | None = None,
+        to_block: int | None = None,
     ) -> None:
         cks = [Path(c) for c in checkpoints]
         if any(c.suffix == ".parquet" for c in cks):
@@ -260,13 +311,37 @@ class NodeReplay(_Replay):
                         cks[i], hs[i] = _parquet_checkpoint(c, coin, Path(tmp) / f"{i}.json")
                 self._session = load_node(
                     _paths(diffs), _paths(fills), cks, coin, sz_decimals,
-                    _paths(statuses), _heights(hs, cks),
+                    _paths(statuses), _heights(hs, cks), to_block,
                 )
             return
         self._session = load_node(
             _paths(diffs), _paths(fills), cks, coin, sz_decimals,
-            _paths(statuses), heights,
+            _paths(statuses), heights, to_block,
         )
+
+    @classmethod
+    def from_node_dir(
+        cls,
+        data_dir: str | PathLike[str],
+        checkpoints_dir: str | PathLike[str],
+        coin: str,
+        sz_decimals: int,
+        from_block: int | None = None,
+        to_block: int | None = None,
+    ) -> NodeReplay:
+        """Point at your node's data directory and pick blocks.
+
+        ``data_dir`` holds ``node_raw_book_diffs_by_block/hourly/``,
+        ``node_fills_by_block/hourly/`` and, if written,
+        ``node_order_statuses_by_block/hourly/`` (the node's own layout,
+        and the layout of archives of it). ``checkpoints_dir`` holds L4
+        checkpoints named by block height. The replay starts from the
+        last checkpoint before ``from_block`` and reads the whole hours
+        that cover the range; checkpoints up to ``to_block`` are checked.
+        """
+        f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
+        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
+                   to_block=f["to_block"])
 
 
 def _paths(p):
