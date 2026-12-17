@@ -113,10 +113,16 @@ class Simulation:
     real fill rates lower. Node data starts from a checkpoint that lists
     every resting order, so it has no such gap.
 
+    The fills must have a line for every block of the diffs, and a
+    checkpoint after the first must fall inside the files, or loading
+    fails. Without ``statuses``, adds of unknown type are taken as
+    post-only (``report["adds_tif_guessed"]``).
+
     Simulated orders pay no priority fee. On data from 2026-04-13 on, GTC
-    and IOC orders trade after the block's real takers, and for 400 ms
-    after a post-only order rests, real adds that paid a fee
-    (``insertBefore``) go ahead of it.
+    and IOC orders trade after the real takers of a block where one paid a
+    fee (``report["priority_fills"]``), and for 400 ms after a post-only
+    order rests, real adds that paid a fee (``insertBefore``) go ahead of
+    it.
     """
 
     def __init__(self, raw: dict) -> None:

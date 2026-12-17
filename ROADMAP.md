@@ -388,7 +388,7 @@ Who: anyone who trades on Hyperliquid and runs a node. Why: it is the test a use
 - [ ] Given addresses or cloids in the user's own config (never in the repository, logs or published output), extract their orders, cancels, modifies and fills from the node streams
 - [ ] Re-run those orders as hypothetical orders at latency k = 0 to 5 blocks; report per order whether the simulator's fill matches the real one (filled or not, block, size), and the k that matches best
 - [ ] The match rate and its known causes of disagreement (market impact of the real order, priority fees, invisible orders) are written in `docs/` with the limits stated
-- [ ] Tests use the anonymized fixture: one id is treated as "the user", and real fills come from the fixture itself
+- [ ] Tests use the pseudonymized node fixture: one id is treated as "the user", and real fills come from the fixture itself
 - [ ] `hl-replay own-orders` and `NodeReplay.own_orders(...)`
 
 ### M30. Many coins and HIP-3 markets in one run, folds in B5

@@ -115,3 +115,42 @@ fn zst_files_decompress() {
     assert_eq!(lines.len(), 500);
     assert_eq!(lines[499], r#"{"block_number":499,"events":[]}"#);
 }
+
+/// The fee rules run on real data: 23 taker fills in the fixture paid a
+/// priority fee. A buy IOC at the best ask after every block fills at least
+/// as much when it goes behind the takers only where one paid, as when it
+/// goes behind them everywhere (the bound without the fills' list).
+#[test]
+fn priority_fees_read_from_fills_order_hypothetical_takers() {
+    let d = data();
+    assert_eq!(d.report.priority_fills, 23);
+    assert_ne!(d.paid_taker_blocks.len(), 0);
+    let run = |paid: bool| {
+        let (window, _) = verified_replay(
+            &d,
+            &[checkpoint(SEED), checkpoint(END)],
+            ReplayConfig::default(),
+        )
+        .unwrap();
+        let mut s = Simulator::verified(window, SimConfig::default());
+        if paid {
+            s = s.with_paid_takers(d.paid_taker_blocks.iter().copied());
+        }
+        let mut filled = 0;
+        let mut ids = Vec::new();
+        while let Some(b) = s.step() {
+            b.unwrap();
+            if let Some(ask) = s.book().best_ask() {
+                ids.push(s.submit(Side::Bid, ask, Sz(100), Tif::Ioc));
+            }
+        }
+        for id in ids {
+            filled += s.order(id).filled.0;
+        }
+        filled
+    };
+    let (known, bound) = (run(true), run(false));
+    println!("filled with the paid list {known}, behind every taker {bound}");
+    assert!(known >= bound);
+    assert!(known > bound, "the paid list changes nothing on this data");
+}

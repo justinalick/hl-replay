@@ -43,6 +43,7 @@ The diffs and fills keep the node's `--batch-by-block` line format: one compact 
 - Removed every `hash` (transaction hash), `cloid` (client order id) and `builder` field, wherever it occurs.
 - Oids, prices, sizes, times, trade ids and block numbers are unchanged.
 - After the cut, the files contain no `0x` + 40-hex string that is not a pseudonym and no 64-hex string.
+- Pseudonymized, not anonymized: every trade here is public on chain, so matching the fills to Hyperliquid's public trade feed can link a pseudonym back to its address.
 - Order statuses are not included: for this window they come to 5.3 MB gzipped (335,614 events), over the fixture's size budget.
 
 ## Rebuild check
