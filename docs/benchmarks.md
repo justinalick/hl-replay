@@ -16,7 +16,7 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 
 ## Node data (0.5.0)
 
-`HL_REPLAY_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 5% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
+`HL_REPLAY_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 6% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
 
 | | Node fixture (SOL) | Oxford fixture (BTC), same session |
 |---|---:|---:|

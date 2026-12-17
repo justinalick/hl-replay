@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.5.0)
+## 0.5.0 (2026-12-17)
 
 Reads your own node's output (ROADMAP M26). **Breaking:** `Simulator::new` is removed (use `Simulator::verified`, or `Simulator::unverified` on purpose; #39); `replay::ReplayConfig` gains `check_heights`, so code that builds one with a struct literal needs it or `..ReplayConfig::default()`. On Oxford data every result is unchanged.
 

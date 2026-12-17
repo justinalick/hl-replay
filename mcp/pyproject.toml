@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 license-files = ["licenses/LICENSE-MIT", "licenses/LICENSE-APACHE"]
 requires-python = ">=3.10"
 # The tool texts quote 0.4.0's limits; widen the pin only after rereading them.
-dependencies = ["hl-replay>=0.4.0,<0.5", "mcp>=2.3,<3"]
+dependencies = ["hl-replay>=0.4.1,<0.6", "mcp>=2.3,<3"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
