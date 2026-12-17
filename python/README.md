@@ -49,4 +49,6 @@ sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker no
 
 **On Oxford data fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer. Node checkpoints list every resting order. Simulated orders pay no priority fee: on 2026 data they trade after the block's real takers, and fee-paying adds can jump a resting order for 400 ms.
 
+**Check the simulator on your own orders:** `r.own_orders(users=[your_address])` (or `orders=` an API export, `oids=`, and `sent=` your send times) replays each of your orders as a twin with the real order hidden and compares its fills with yours at latency 1 to 6 blocks: `.summary`, `.orders`, `.best_k`. [How to read it](https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md).
+
 More: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md), [changelog](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md). The cancel-first study and the hftbacktest export are in the Rust crate.

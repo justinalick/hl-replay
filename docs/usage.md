@@ -62,6 +62,20 @@ r.save_l4("sol_1260155000.json", "SOL", block=1_260_155_000)  # gzip if the name
 
 Rust: `hl_replay::snapshot::{book_at, l2, write_l2_csv, write_l4}` on a verified window (`book_at(window, At::Block(h))`).
 
+### Check the simulator on your own orders
+
+If you trade, replay your own orders: each one goes through the simulator as a twin with the real order hidden, and its fills are set beside yours, at latency k = 1 to 6 blocks. Give your address (matched in the book diffs, never in any output), an API export, or oids; with your send times, k becomes a fitted latency. Details and how to read the table: [own-orders.md](own-orders.md).
+
+```python
+import hl_replay
+
+r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+own = r.own_orders(users=["0x000000000000000000000000000000000000000f"])  # a pseudonym in the fixture
+print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best k: own.best_k
+```
+
+CLI: `hl-replay own-orders <data dir> --checkpoints <dir> --coin SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
+
 ## From the Oxford dataset
 
 Moved from the README in 0.4.0.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Replay your own orders (`hl-replay own-orders`, `NodeReplay.own_orders`, `own` module; ROADMAP M29).** Pick your orders by address from the book diffs, by a `historicalOrders` or `userFills` export, or by oid. Each order that rested is replayed as a twin with the real order hidden (`Simulator::submit_replacing`) at latency k = 1 to 6 blocks, and its fills are compared with the real ones: recall, false fills, size error, first-fill block, best k, and what the order would have filled at its exact queue place. With your send times (`--sent`, `oid,sent_ns[,cancel_sent_ns]`), your real lag is measured per order and k is a fit; without them, k = 1 is the real timing and the sweep checks for bias. The text and default JSON carry no oid or address. On the public fixture, one pseudonymized trader's 702 orders: recall 46% with 0 false fills at k = 1, and the twins match the exact-place fills (196.75 of 291.89 traded), so the gap is flow history shows only because the order was there. docs/own-orders.md. `Replay::config` is new. Still can't do: compare taker orders or orders that paid a priority fee, fit latency without send times, match send times by `cloid`, or span more than one window.
+
 ## 0.5.0 (2026-12-17)
 
 Reads your own node's output (ROADMAP M26). **Breaking:** `Simulator::new` is removed (use `Simulator::verified`, or `Simulator::unverified` on purpose; #39); `replay::ReplayConfig` gains `check_heights`, so code that builds one with a struct literal needs it or `..ReplayConfig::default()`. On Oxford data every result is unchanged.

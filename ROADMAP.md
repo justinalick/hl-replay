@@ -385,11 +385,11 @@ Who: operators who can't keep the node's output. Why: the node README says "the 
 
 Who: anyone who trades on Hyperliquid and runs a node. Why: it is the test a user trusts most: put the orders you actually sent through the simulator and compare its fills with the fills you got. hftbacktest builds order-latency models from a user's own live logs (`intp_order_latency`, example `logging_order_latency.rs` in [hftbacktest 0.9.4](https://docs.rs/crate/hftbacktest/latest/source/examples/)); backlog B8 was cut in v0.2 because this project placed no orders, which a trading node operator does.
 
-- [ ] Given addresses or cloids in the user's own config (never in the repository, logs or published output), extract their orders, cancels, modifies and fills from the node streams
-- [ ] Re-run those orders as hypothetical orders at latency k = 0 to 5 blocks; report per order whether the simulator's fill matches the real one (filled or not, block, size), and the k that matches best
-- [ ] The match rate and its known causes of disagreement (market impact of the real order, priority fees, invisible orders) are written in `docs/` with the limits stated
-- [ ] Tests use the pseudonymized node fixture: one id is treated as "the user", and real fills come from the fixture itself
-- [ ] `hl-replay own-orders` and `NodeReplay.own_orders(...)`
+- [x] Given addresses or cloids in the user's own config (never in the repository, logs or published output), extract their orders, cancels, modifies and fills from the node streams. Done as: addresses (`--user`, `--users-file`) matched in the book diffs, or oids from a `historicalOrders`/`userFills` export; real fills from the node data itself. Not done: cloids (the order statuses' `cloid` is not read yet)
+- [x] Re-run those orders as hypothetical orders at latency k = 0 to 5 blocks; report per order whether the simulator's fill matches the real one (filled or not, block, size), and the k that matches best. Done as k = 1 to 6 (the simulator's latency is at least 1: an order can't land in the block it reacted to); without send times k is a delay check, with `--sent` a fitted latency and the measured lag per order; ties reported
+- [x] The match rate and its known causes of disagreement (market impact of the real order, priority fees, invisible orders) are written in `docs/` with the limits stated (docs/own-orders.md; exact-place fills separate placement cost from flow seen only because the order was there)
+- [x] Tests use the pseudonymized node fixture: one id is treated as "the user", and real fills come from the fixture itself (pseudonym 0x…0f; tests/own_orders.rs, python/tests/test_own_orders.py)
+- [x] `hl-replay own-orders` and `NodeReplay.own_orders(...)`
 
 ### M30. Many coins and HIP-3 markets in one run, folds in B5
 
