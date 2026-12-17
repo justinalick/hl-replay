@@ -791,7 +791,22 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 /// Returns the I/O error if `root` cannot be listed. Unreadable or
 /// malformed files are reported, not returned as errors.
 pub fn check(root: impl AsRef<Path>) -> io::Result<CheckReport> {
+    check_with(root, None)
+}
+
+/// [`check`], with L4 checkpoints also taken from `checkpoints`: a
+/// directory whose every file is an L4 book named by its height, as
+/// [`crate::source::NodeDir`] reads it.
+///
+/// # Errors
+///
+/// As [`check`], and if `checkpoints` cannot be listed.
+pub fn check_with(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Result<CheckReport> {
     let root = root.as_ref();
+    let mut extra = Vec::new();
+    if let Some(dir) = checkpoints {
+        walk(dir, &mut extra)?;
+    }
     let mut paths = Vec::new();
     if root.is_file() {
         paths.push(root.to_path_buf());
@@ -819,6 +834,18 @@ pub fn check(root: impl AsRef<Path>) -> io::Result<CheckReport> {
         } else if let Some(s) = Stream::of_path(&p) {
             let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
             by_stream[s as usize].push((d, h, shown(&p), p));
+        }
+    }
+    for p in extra {
+        if !checkpoints
+            .iter()
+            .any(|c: &CheckpointFile| c.path == p.to_string_lossy())
+        {
+            checkpoints.push(CheckpointFile {
+                path: p.to_string_lossy().into_owned(),
+                height: height_in_name(&p),
+                kind: "l4",
+            });
         }
     }
     checkpoints.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.path.cmp(&b.path)));

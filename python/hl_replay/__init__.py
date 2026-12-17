@@ -41,7 +41,7 @@ __version__ = "0.4.1"
 _FIXTURE = Path(__file__).parent / "fixture"
 
 
-def check(path: str | PathLike) -> dict:
+def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> dict:
     """Check a node's output before replaying it; same report as
     ``hl-replay check --json``.
 
@@ -51,11 +51,14 @@ def check(path: str | PathLike) -> dict:
     last block, missing blocks, rewinds, repeats, conflicting copies and
     malformed lines, and ``windows``: block ranges present in every
     stream, with no conflicting copy, starting right after a checkpoint.
-    ``problems == 0`` means clean. See ``docs/check.md``.
+    ``problems == 0`` means clean. ``checkpoints`` is a directory of L4
+    checkpoints named by height, if they are kept apart from ``path``.
+    See ``docs/check.md``.
     """
     import json
 
-    return json.loads(check_json(str(path)))
+    cks = None if checkpoints is None else str(checkpoints)
+    return json.loads(check_json(str(path), cks))
 
 
 def fixture_paths() -> tuple[str, str, str]:

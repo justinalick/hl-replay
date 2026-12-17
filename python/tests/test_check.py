@@ -32,6 +32,21 @@ def test_gap_is_reported(tmp_path):
     assert r["problems"] > 0
 
 
+def test_checkpoint_directory_kept_apart(tmp_path):
+    data, cks = tmp_path / "data", tmp_path / "l4"
+    data.mkdir()
+    cks.mkdir()
+    for f in NODE.iterdir():
+        if "checkpoint" in f.name:
+            (cks / f.name.split("_")[1]).write_bytes(f.read_bytes())
+        elif f.name.endswith(".gz"):
+            (data / f.name).write_bytes(f.read_bytes())
+    assert hl_replay.check(data)["windows"] == []
+    r = hl_replay.check(data, checkpoints=cks)
+    assert r["problems"] == 0
+    assert [w["verify_at"] for w in r["windows"]] == [[1260160000]]
+
+
 def test_missing_path_raises():
     with pytest.raises(RuntimeError):
         hl_replay.check("/nonexistent/hl-replay")

@@ -7,10 +7,11 @@ const USAGE: &str = "\
 hl-replay: check and replay Hyperliquid node output
 
 Usage:
-  hl-replay check <dir or file> [--json]
+  hl-replay check <dir or file> [--checkpoints <dir>] [--json]
       Scan by-block node files (book diffs, fills, order statuses) and
       checkpoints for gaps, rewinds, repeats and cut-off lines; list the
-      block windows that are safe to replay. Exit 0 when clean, 1 when
+      block windows that are safe to replay. --checkpoints names a
+      directory of L4 checkpoints named by height, if they are kept apart. Exit 0 when clean, 1 when
       problems were found, 2 on a usage or I/O error.
   hl-replay --version
   hl-replay --help
@@ -42,9 +43,15 @@ fn usage(msg: &str) -> ExitCode {
 fn check(args: &[String]) -> ExitCode {
     let mut json = false;
     let mut path = None;
-    for a in args {
+    let mut checkpoints = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
+            "--checkpoints" => match it.next() {
+                Some(d) => checkpoints = Some(d.clone()),
+                None => return usage("--checkpoints needs a directory"),
+            },
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -57,13 +64,15 @@ fn check(args: &[String]) -> ExitCode {
     let Some(path) = path else {
         return usage("check needs a directory or file");
     };
-    let report = match hl_replay::check::check(&path) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let report =
+        match hl_replay::check::check_with(&path, checkpoints.as_deref().map(std::path::Path::new))
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
     if json {
         match serde_json::to_string_pretty(&report) {
             Ok(s) => println!("{s}"),

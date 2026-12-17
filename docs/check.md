@@ -12,13 +12,14 @@
 cargo install hl-replay          # the command line (from 0.5.0; until then: cargo run --release --bin hl-replay -- check ...)
 hl-replay check ~/hl/data        # or any directory, or one file
 hl-replay check ~/hl/data --json # the same report for scripts
+hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints  # checkpoints kept apart, named by height
 ```
 
 From Python (`pip install hl-replay`), the same report as a dict:
 
 ```python
 import hl_replay
-r = hl_replay.check("/path/to/hl/data")
+r = hl_replay.check("/path/to/hl/data", checkpoints="/path/to/l4_checkpoints")
 r["problems"], r["windows"]
 ```
 
