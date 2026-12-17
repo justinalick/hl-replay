@@ -1,14 +1,12 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1dfa32b..3a8599b 100644
+index f5caa3f..0f43d98 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -648,12 +648,14 @@ impl Observer for State {
+@@ -1081,11 +1081,13 @@ impl Observer for State {
              }
          };
          match phase {
--            Class::Lead | Class::Maker => {}
 -            Class::Cancel => {
-+            Class::Lead => {}
 +            Class::Maker => {
                  let alos = self.take_due(b, is(true));
                  for &a in &alos {

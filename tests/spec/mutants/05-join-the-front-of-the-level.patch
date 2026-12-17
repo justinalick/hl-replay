@@ -1,8 +1,8 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1dfa32b..7e6e25b 100644
+index f5caa3f..9f20afb 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -50,7 +50,8 @@ pub struct Queue {
+@@ -89,7 +89,8 @@ pub struct Queue {
  impl Queue {
      /// A virtual order of `sz` joining the back of the level at `px` now.
      pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
@@ -11,4 +11,4 @@ index 1dfa32b..7e6e25b 100644
 +        Self::from_orders(side, px, sz, std::iter::empty())
      }
  
-     /// A virtual order of `sz` taking the queue position of the resting
+     /// [`Self::join_back`] for an order that stands in for the historical
