@@ -415,9 +415,9 @@ Who: bot builders who need the book and their queue place now, not after the fac
 
 Who: users of hftbacktest, an open-source HFT and market-making backtester. Why: its Hyperliquid support is L2 snapshots and trades (see above), whose third-party adapter states that snapshots omit "individual order priority" ([hftbacktest-hyperliquid](https://github.com/spyrux/hftbacktest-hyperliquid)). This project's export already passes inside the hftbacktest crate on Oxford data (docs/correctness.md).
 
-- [ ] `hl-replay export hftbacktest` takes node data, one coin or several (M30)
-- [ ] The existing crate test runs on the node fixture; every fill-rule difference is listed as it is for Oxford
-- [ ] Where the L3 format can't express an `insert_before` placement, the export says how many orders it affects
+- [x] `hl-replay export hftbacktest` takes node data, one coin or several (M30). Done as: `--market COIN=szDecimals` repeated, one `.npy` per market, read one checkpoint interval at a time with each verified before it is written; also `--oxford`; Python `export_hftbacktest` and `save_hftbacktest`; docs/hftbacktest.md
+- [x] The existing crate test runs on the node fixture; every fill-rule difference is listed as it is for Oxford. Done as: hftbacktest rebuilds the node checkpoint's 11,939 orders; 3,755 test orders, two new named differences (priority adds, earlier batches)
+- [x] Where the L3 format can't express an `insert_before` placement, the export says how many orders it affects. Done as: `insert_before_adds` and `orders_jumped` in the report (fixture: 16,451 and 55,385)
 
 ### M33. What others pay for priority
 

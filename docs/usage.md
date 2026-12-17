@@ -145,13 +145,10 @@ print(sim.fills, sim.orders)   # Polars frames
 print(sim.pnl["gross"], sim.pnl["net"])
 ```
 
-Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 feed format:
+Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 (market-by-order) feed, verified first, one file per market ([docs/hftbacktest.md](hftbacktest.md)):
 
 ```text
-cargo run --release --example export_hftbacktest -- \
-    tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz \
-    tests/fixtures/oxford/btc_20251201_00_order_statuses.bin.gz \
-    tests/fixtures/oxford/btc_20251201_00_trades.jsonl.gz BTC btc_l3.npy
+hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints --market SOL=2 --out feeds/
 ```
 
 Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour:
