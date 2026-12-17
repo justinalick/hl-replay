@@ -85,6 +85,7 @@ class Live:
         max_unverified: int = 30_000,
         stall_s: float = 5.0,
         watch: bool = True,
+        keep_snapshots: bool = False,
     ) -> None:
         self._n = _NativeLive(
             str(Path(root).expanduser()),
@@ -96,6 +97,7 @@ class Live:
             max_unverified,
             stall_s,
             watch,
+            keep_snapshots,
         )
 
     def poll(self) -> dict:

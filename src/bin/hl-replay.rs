@@ -80,7 +80,8 @@ Usage:
       Books after the last matched checkpoint are printed labeled with the
       blocks since it, up to --max-unverified (default 30,000) blocks.
       --info-server asks the node's info server for a checkpoint
-      every --snapshot-every seconds (default 600). Stops after --for
+      every --snapshot-every seconds (default 600) and deletes each one it
+      took once a later one matched (--keep-snapshots keeps them). Stops after --for
       seconds, then prints latency (node write to book) and per-block
       cost. Exit 0, or 2 on a usage or I/O error.
   hl-replay serve <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
@@ -1061,6 +1062,7 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     };
     let (mut statuses, mut info, mut snap_every, mut max_unverified) = (None, None, 600, None);
     let (mut demo, mut speed) = (None::<String>, 1.0_f64);
+    let mut keep_snapshots = false;
     let mut it = args.iter();
     let num = |v: Option<&String>, f: &str| -> Result<u64, String> {
         v.and_then(|s| s.parse().ok())
@@ -1081,6 +1083,7 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
             "--info-server" => info = it.next().cloned(),
             "--snapshot-every" => snap_every = num(it.next(), "--snapshot-every")?,
             "--max-unverified" => max_unverified = Some(num(it.next(), "--max-unverified")?),
+            "--keep-snapshots" => keep_snapshots = true,
             "--demo" => {
                 demo = Some(
                     it.next()
@@ -1133,6 +1136,7 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     cfg.statuses = statuses;
     cfg.info_server = info;
     cfg.snapshot_every = Duration::from_secs(snap_every);
+    cfg.prune_snapshots = !keep_snapshots;
     if let Some(m) = max_unverified {
         cfg.max_unverified = m;
     }

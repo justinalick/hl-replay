@@ -114,6 +114,11 @@ pub struct LiveConfig {
     pub info_server: Option<String>,
     /// How often to ask the info server for a checkpoint.
     pub snapshot_every: Duration,
+    /// Delete the info-server snapshots this view took itself once a
+    /// later checkpoint has matched (each is hundreds of MB on mainnet:
+    /// kept, they fill about 2 GB an hour at the default interval). Files
+    /// it did not write are never deleted.
+    pub prune_snapshots: bool,
     /// Watch the stream and checkpoint directories for changes (inotify
     /// on Linux, through the `notify` crate), so [`Live::wait`] and
     /// [`Live::run`] wake as soon as the node writes. If the watch can't be
@@ -147,6 +152,7 @@ impl LiveConfig {
             max_unverified: 30_000,
             info_server: None,
             snapshot_every: Duration::from_secs(600),
+            prune_snapshots: true,
             watch: true,
             rescan_every: Duration::from_millis(100),
             poll_every: Duration::from_millis(2),
@@ -937,6 +943,8 @@ pub struct Live {
     watch_error: Option<String>,
     /// Notes found outside a poll, handed out by the next one.
     queued: Vec<Note>,
+    /// Info-server snapshots this view wrote, by height.
+    own_snapshots: BTreeMap<u64, PathBuf>,
     last_scan: Option<Instant>,
     last_snapshot: Option<Instant>,
     snapshot_job: Option<Receiver<Result<PathBuf, String>>>,
@@ -1029,6 +1037,7 @@ impl Live {
             watch: None,
             watch_error: None,
             queued: Vec::new(),
+            own_snapshots: BTreeMap::new(),
             cfg,
         };
         live.start_watch();
@@ -1077,7 +1086,8 @@ impl Live {
         {
             return Ok(());
         }
-        if info_snapshot(&addr, &self.cfg.checkpoints).is_ok() {
+        if let Ok(p) = info_snapshot(&addr, &self.cfg.checkpoints) {
+            self.note_own_snapshot(p);
             self.last_snapshot = Some(Instant::now());
             self.scan_checkpoints(true)?;
         }
@@ -1872,6 +1882,27 @@ impl Live {
         self.trim_log(h);
         self.health = Health::Serving { verified: h };
         notes.push(Note::Verified { height: h });
+        self.prune_own_snapshots(h);
+    }
+
+    fn note_own_snapshot(&mut self, p: PathBuf) {
+        if let Some(h) = height_in_name(&p) {
+            self.own_snapshots.insert(h, p);
+        }
+    }
+
+    /// Delete this view's own snapshots below `h`, the checkpoint just
+    /// matched: the book never goes back before its base.
+    fn prune_own_snapshots(&mut self, h: u64) {
+        if !self.cfg.prune_snapshots {
+            return;
+        }
+        let old: Vec<u64> = self.own_snapshots.range(..h).map(|(&k, _)| k).collect();
+        for k in old {
+            if let Some(p) = self.own_snapshots.remove(&k) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
 
     fn trim_log(&mut self, h: u64) {
@@ -1936,9 +1967,10 @@ impl Live {
         };
         if let Some(rx) = &self.snapshot_job {
             match rx.try_recv() {
-                Ok(Ok(_)) => {
+                Ok(Ok(p)) => {
                     self.snapshot_job = None;
                     self.last_scan = None;
+                    self.note_own_snapshot(p);
                 }
                 Ok(Err(reason)) => {
                     self.snapshot_job = None;

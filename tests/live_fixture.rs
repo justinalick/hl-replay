@@ -700,11 +700,11 @@ fn a_write_wakes_the_watch() {
 
 /// No checkpoint on disk and an info server: live asks it for a snapshot
 /// before starting and starts right after its height, skipping into the
-/// hour file (here 3 MB of earlier blocks) instead of reading it all.
+/// hour file (here 3 MB of earlier blocks) instead of reading it all; and
+/// deletes its own snapshots once a later one matched.
 #[test]
 fn with_no_checkpoint_it_asks_the_info_server_first() {
     use std::fmt::Write as _;
-    use std::io::Read as _;
     let w = Writer::new("snapfirst");
     // Earlier blocks of the same hour, before the snapshot's height.
     for stream in ["raw_book_diffs", "fills"] {
@@ -719,46 +719,63 @@ fn with_no_checkpoint_it_asks_the_info_server_first() {
         w.append(stream, 16, text.as_bytes());
     }
     feed_files(&w, SEED + 1, SEED + 300);
-    // A fake info server: answers one fileSnapshot with the SEED checkpoint
-    // in the info server's [height, books] shape.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let server = std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
-        let mut req = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = s.read(&mut buf).unwrap();
-            req.extend_from_slice(&buf[..n]);
-            if n == 0 || req.ends_with(b"}") {
-                break;
-            }
-        }
-        let req = String::from_utf8(req).unwrap();
-        let body: serde_json::Value =
-            serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
-        let out = body["outPath"].as_str().unwrap().to_owned();
-        let books = {
-            let mut t = String::new();
-            open(format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"))
-                .unwrap()
-                .read_to_string(&mut t)
-                .unwrap();
-            t
-        };
-        fs::write(out, format!("[{SEED}, {books}]")).unwrap();
-        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
-            .unwrap();
-    });
+    let (addr, server) = fake_info_server(vec![SEED, END]);
     let mut cfg = w.cfg();
     cfg.info_server = Some(addr);
+    cfg.snapshot_every = Duration::from_millis(100);
     let mut live = Live::open(cfg).unwrap();
-    server.join().unwrap();
     let mut notes = Vec::new();
     poll_until_state(&mut live, &mut notes, |l, _| {
         l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
     });
     assert_eq!(live.health(), &Health::Serving { verified: SEED });
+    server.join().unwrap();
+
+    // Its own snapshots are deleted once a later one matched.
+    let own = |h: u64| w.ck.join(format!("{h}.l4_snapshot.json"));
+    assert!(own(SEED).exists() && own(END).exists());
+    feed(&w, &mut live, SEED + 301, END, 1 << 20, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert!(!own(SEED).exists(), "{notes:?}");
+    assert!(own(END).exists());
+}
+
+/// A fake info server on localhost answering one `fileSnapshot` per height
+/// given, in turn, with the fixture checkpoint at that height in the info
+/// server's `[height, books]` shape.
+fn fake_info_server(heights: Vec<u64>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::Read as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        for h in heights {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                if n == 0 || req.ends_with(b"}") {
+                    break;
+                }
+            }
+            let req = String::from_utf8(req).unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+            let out = body["outPath"].as_str().unwrap().to_owned();
+            let mut books = String::new();
+            open(format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"))
+                .unwrap()
+                .read_to_string(&mut books)
+                .unwrap();
+            fs::write(out, format!("[{h}, {books}]")).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
+                .unwrap();
+        }
+    });
+    (addr, server)
 }
 
 /// Append blocks `from..=to` of both streams whole, with no reader.

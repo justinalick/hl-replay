@@ -100,7 +100,7 @@ impl NativeLive {
 impl NativeLive {
     #[new]
     #[pyo3(signature = (root, checkpoints, markets, statuses=None, info_server=None,
-                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true))]
+                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true, keep_snapshots=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         root: PathBuf,
@@ -112,6 +112,7 @@ impl NativeLive {
         max_unverified: u64,
         stall_s: f64,
         watch: bool,
+        keep_snapshots: bool,
     ) -> PyResult<Self> {
         let ms: Vec<(&str, Scale)> = markets
             .iter()
@@ -124,6 +125,7 @@ impl NativeLive {
         cfg.max_unverified = max_unverified;
         cfg.stall = Duration::from_secs_f64(stall_s.max(0.0));
         cfg.watch = watch;
+        cfg.prune_snapshots = !keep_snapshots;
         Ok(Self {
             inner: RsLive::open(cfg).map_err(err)?,
         })
