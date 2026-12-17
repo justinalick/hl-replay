@@ -7,11 +7,11 @@
 //! JSON, never from constants in this crate:
 //!
 //! - `{"type":"perpDexs"}`: the list of perp dexs. Entry 0 is `null`, the
-//!   first (main) dex; every other entry is a HIP-3 dex with its `name` and
-//!   `deployerFeeScale`.
+//!   first (main) dex; every other entry is a HIP-3 dex with its `name`.
 //! - `{"type":"meta","dex":NAME}` for each dex (`""` for the main one): the
 //!   dex's `universe` of assets with `name`, `szDecimals`, `maxLeverage`,
-//!   `isDelisted`, `marginMode` and `growthMode`.
+//!   `isDelisted`, `marginMode`, and on HIP-3 assets `growthMode` and
+//!   `deployerFeeScale`.
 //!
 //! A HIP-3 asset is named `dex:COIN` and its asset id is
 //! `100000 + 10000 * dex_index + index_in_meta` ([HL-ASSET]); a main-dex
@@ -63,8 +63,9 @@ pub struct MarketRules {
     /// `growthMode == "enabled"` (HIP-3): the normal fee is cut by 90%
     /// before the deployer's share is added.
     pub growth_mode: bool,
-    /// The HIP-3 deployer's fee scale (`deployerFeeScale` of the market's
-    /// dex in `perpDexs`), 0 on the main dex.
+    /// The HIP-3 deployer's fee scale: the asset's `deployerFeeScale` in
+    /// `meta` (older responses put one per dex in `perpDexs`, used when the
+    /// asset has none), 0 on the main dex.
     pub deployer_fee_scale: f64,
 }
 
@@ -238,6 +239,8 @@ struct AssetJson {
     is_delisted: bool,
     #[serde(rename = "growthMode", default)]
     growth_mode: Option<String>,
+    #[serde(rename = "deployerFeeScale", default)]
+    deployer_fee_scale: Option<String>,
 }
 
 /// Every market of every perp dex, by name.
@@ -363,6 +366,16 @@ impl Markets {
                 )));
             }
         };
+        let deployer_fee_scale = match a.deployer_fee_scale.as_deref() {
+            Some(s) if dex.is_some() => parse_scale(s)?,
+            Some(_) => {
+                return Err(MarketError::Invalid(format!(
+                    "main-dex asset {:?} has a deployerFeeScale",
+                    a.name
+                )));
+            }
+            None => deployer_fee_scale,
+        };
         if self.by_coin.contains_key(&a.name) {
             return Err(MarketError::Invalid(format!("{} listed twice", a.name)));
         }
@@ -486,7 +499,8 @@ mod tests {
         "marginTables":[]}"#;
     const XYZ: &str = r#"[{"universe":[{"szDecimals":4,"name":"xyz:XYZ100","maxLeverage":20,"marginTableId":20,
         "onlyIsolated":true,"marginMode":"strictIsolated","growthMode":"enabled"},
-        {"szDecimals":3,"name":"xyz:TSLA","maxLeverage":10,"onlyIsolated":true,"marginMode":"strictIsolated"}],
+        {"szDecimals":3,"name":"xyz:TSLA","maxLeverage":10,"onlyIsolated":true,"marginMode":"strictIsolated"},
+        {"szDecimals":2,"name":"xyz:GOLD","maxLeverage":10,"deployerFeeScale":"0.5","lastFeeScaleChangeTime":"1970-01-01T00:00:00"}],
         "marginTables":[],"collateralToken":0},[{},{}]]"#;
 
     fn markets() -> Markets {
@@ -496,7 +510,9 @@ mod tests {
     #[test]
     fn reads_main_and_hip3_markets_with_asset_ids() {
         let m = markets();
-        assert_eq!(m.len(), 6);
+        assert_eq!(m.len(), 7);
+        // A per-asset scale in meta wins over the dex's.
+        assert!((m.get("xyz:GOLD").unwrap().rules.deployer_fee_scale - 0.5).abs() < 1e-12);
         let btc = m.get("BTC").unwrap();
         assert_eq!(
             (btc.asset, btc.scale, btc.dex.as_deref()),
@@ -517,7 +533,7 @@ mod tests {
         assert!(!tsla.rules.growth_mode);
         assert!(m.get("xyz:XYZ100").unwrap().rules.growth_mode);
         assert_eq!(m.by_asset(110_000).unwrap().coin, "xyz:XYZ100");
-        assert_eq!(m.dex("xyz").len(), 2);
+        assert_eq!(m.dex("xyz").len(), 3);
     }
 
     #[test]
@@ -546,6 +562,17 @@ mod tests {
         // Repeated names.
         let dup = MAIN.replace("\"ETH\"", "\"BTC\"");
         assert!(Markets::from_info(DEXS, &[&dup, XYZ]).is_err());
+        // A fee scale on a main-dex asset.
+        let main_fee = MAIN
+            .replace(
+                r#""maxLeverage":40}"#,
+                r#""maxLeverage":40,"deployerFeeScale":"1.0"}"#,
+            )
+            .replace(
+                r#"{"name":"BTC","szDecimals":5,"maxLeverage":50}"#,
+                r#"{"name":"BTC","szDecimals":5,"maxLeverage":50,"deployerFeeScale":"1.0"}"#,
+            );
+        assert!(Markets::from_info(DEXS, &[&main_fee, XYZ]).is_err());
         // Main dex only.
         assert_eq!(Markets::from_info("[null]", &[MAIN]).unwrap().len(), 4);
     }
