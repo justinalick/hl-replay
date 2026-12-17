@@ -555,6 +555,18 @@ struct FillEv<'a> {
     tid: u64,
     #[serde(rename = "twapId", default)]
     twap_id: Option<IgnoredAny>,
+    #[serde(rename = "priorityGas", default, borrow)]
+    priority_gas: Option<&'a RawValue>,
+}
+
+/// Whether a fill's `priorityGas` is above zero (number or string).
+fn paid(gas: Option<&RawValue>) -> bool {
+    gas.is_some_and(|g| {
+        g.get()
+            .trim_matches('"')
+            .parse::<f64>()
+            .is_ok_and(|v| v > 0.0)
+    })
 }
 
 #[derive(Deserialize)]
@@ -591,8 +603,13 @@ pub struct NodeReport {
     pub resizes: usize,
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
-    /// Adds whose time in force no data gave, taken as GTC.
+    /// Adds whose time in force no data gave, taken as post-only (ALO):
+    /// most resting orders are, and a post-only add never trades with a
+    /// hypothetical order (Hyperliquid would reject it), so the guess
+    /// never invents a fill.
     pub adds_tif_guessed: usize,
+    /// Taker fills that paid a priority fee (`priorityGas` above zero).
+    pub priority_fills: usize,
     /// Removes no status explained.
     pub removes_unexplained: usize,
     /// Checkpoints compared after seeding.
@@ -612,6 +629,10 @@ pub struct NodeData {
     pub blocks: Option<(u64, u64)>,
     /// Events in execution order.
     pub events: Vec<Event>,
+    /// Block times (ns) of the blocks where a taker of this coin paid a
+    /// priority fee: a hypothetical taker, which pays none, goes after
+    /// those blocks' historical takers ([`crate::sim::Simulator::with_paid_takers`]).
+    pub paid_taker_blocks: Vec<u64>,
     /// Counts.
     pub report: NodeReport,
 }
@@ -803,8 +824,11 @@ impl NodeReader {
                     evs[k].push(e);
                 }
             }
-            // Bring the fills to block `b`.
+            // Bring the fills to block `b`. The fills file has a line for
+            // every block (empty `events` when none), so a block with no
+            // line means lost fills, and its trades would read as resizes.
             let mut makers: Vec<Vec<MakerFill>> = (0..n).map(|_| Vec::new()).collect();
+            let mut covered = false;
             loop {
                 if pending.is_none() {
                     match fills.next() {
@@ -826,6 +850,7 @@ impl NodeReader {
                 }
                 pending = None;
                 if fb == b {
+                    covered = true;
                     let fl: Line<(IgnoredAny, FillEv)> =
                         serde_json::from_str(&fline).map_err(|e| rec("fills", j + 1, e))?;
                     let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); n];
@@ -838,6 +863,16 @@ impl NodeReader {
                         makers[k] = st.block_fills(&fs[k], j + 1)?;
                     }
                 }
+            }
+            if !covered {
+                return Err(rec(
+                    "fills",
+                    0,
+                    format!(
+                        "no line for block {b}: the fills must cover every block of the \
+                         diffs (same hours, --batch-by-block), or trades read as resizes"
+                    ),
+                ));
             }
             for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
                 st.block(b, ts, e, m, i + 1)?;
@@ -870,6 +905,8 @@ struct MakerFill {
 struct State<'r> {
     r: &'r CoinCfg,
     has_statuses: bool,
+    paid_block: bool,
+    paid_taker_blocks: Vec<u64>,
     first: Option<u64>,
     last: Option<u64>,
     events: Vec<Event>,
@@ -885,6 +922,8 @@ impl<'r> State<'r> {
         Self {
             r,
             has_statuses,
+            paid_block: false,
+            paid_taker_blocks: Vec::new(),
             first: None,
             last: None,
             events: Vec::new(),
@@ -899,6 +938,10 @@ impl<'r> State<'r> {
         let mut taker_class: FxHashMap<u64, Class> = FxHashMap::default();
         for f in fills {
             if f.crossed {
+                if paid(f.priority_gas) {
+                    self.report.priority_fills += 1;
+                    self.paid_block = true;
+                }
                 self.takers.insert(f.oid);
                 let c = if f.twap_id.is_some() {
                     Class::Lead
@@ -969,6 +1012,9 @@ impl<'r> State<'r> {
             });
         }
         self.report.fills_unmatched += maker.len();
+        if std::mem::take(&mut self.paid_block) {
+            self.paid_taker_blocks.push(ts);
+        }
         if self.events.len() > before {
             self.report.blocks_with_events += 1;
         }
@@ -1007,7 +1053,7 @@ impl<'r> State<'r> {
                 Some(_) => Class::Taker,
                 None => {
                     self.report.adds_tif_guessed += 1;
-                    Class::Taker
+                    Class::Maker
                 }
             }
         };
@@ -1047,6 +1093,7 @@ impl<'r> State<'r> {
             scale: self.r.scale,
             blocks: self.first.zip(self.last),
             events: self.events,
+            paid_taker_blocks: self.paid_taker_blocks,
             report,
         }
     }
@@ -1060,6 +1107,48 @@ fn violation(check: &'static str, seq: Option<u64>, oid: Option<u64>, detail: St
         detail,
         context: String::new(),
     }
+}
+
+/// The seeding checkpoint and the blocks read, checked to fit together.
+fn seed_and_window<'c>(
+    data: &NodeData,
+    checkpoints: &'c [Checkpoint],
+) -> Result<(&'c Checkpoint, u64, u64), Violation> {
+    let Some(seed) = checkpoints.first() else {
+        return Err(violation(
+            "seed",
+            None,
+            None,
+            "no checkpoint: node data needs one to start from".into(),
+        ));
+    };
+    let Some((first, last)) = data.blocks else {
+        return Err(violation(
+            "seed",
+            None,
+            None,
+            format!(
+                "no blocks read after the checkpoint at {}: the files do not reach it",
+                seed.height
+            ),
+        ));
+    };
+    {
+        if first != seed.height + 1 {
+            return Err(violation(
+                "seed",
+                None,
+                None,
+                format!(
+                    "checkpoint is the book after block {}, so the data must start at block {}, \
+                     not {first}",
+                    seed.height,
+                    seed.height + 1
+                ),
+            ));
+        }
+    }
+    Ok((seed, first, last))
 }
 
 /// The most orders resting at once, and the most distinct levels per side,
@@ -1110,29 +1199,7 @@ pub fn verified_replay<'a>(
         check_heights: false,
         ..cfg
     };
-    let Some(seed) = checkpoints.first() else {
-        return Err(violation(
-            "seed",
-            None,
-            None,
-            "no checkpoint: node data needs one to start from".into(),
-        ));
-    };
-    if let Some((first, _)) = data.blocks {
-        if first != seed.height + 1 {
-            return Err(violation(
-                "seed",
-                None,
-                None,
-                format!(
-                    "checkpoint is the book after block {}, so the data must start at block {}, \
-                     not {first}",
-                    seed.height,
-                    seed.height + 1
-                ),
-            ));
-        }
-    }
+    let (seed, first, last) = seed_and_window(data, checkpoints)?;
     let (orders, levels) = peaks(seed, &data.events);
     let book = seed
         .book(orders, levels)
@@ -1142,7 +1209,7 @@ pub fn verified_replay<'a>(
     later.sort_by_key(|c| c.height);
     let mut later = later.into_iter().peekable();
     let mut checked = 0;
-    let last_block = data.blocks.map_or(seed.height, |(_, l)| l);
+    let last_block = last;
     let mut book = book;
     let mut i = 0;
     let events = &data.events;
@@ -1172,6 +1239,17 @@ pub fn verified_replay<'a>(
         }
         checked += 1;
         later.next();
+    }
+    if checked == 0 {
+        return Err(violation(
+            "checkpoint",
+            None,
+            None,
+            format!(
+                "no checkpoint after the seed falls in blocks {first}..={last}, so nothing \
+                 was verified: give one at a block the files reach"
+            ),
+        ));
     }
     for e in &events[i..] {
         book.apply(e)
@@ -1274,11 +1352,14 @@ mod tests {
             ),
             line(102, ""),
         ];
-        let fills = [line(
-            101,
-            r#"["u",{"coin":"SOL","px":"11.0","sz":"3.0","side":"B","time":1,"oid":6,"crossed":true,"tid":7,"twapId":null}],
-               ["v",{"coin":"SOL","px":"11.0","sz":"3.0","side":"A","time":1,"oid":4,"crossed":false,"tid":7,"twapId":null}]"#,
-        )];
+        let fills = [
+            line(
+                101,
+                r#"["u",{"coin":"SOL","px":"11.0","sz":"3.0","side":"B","time":1,"oid":6,"crossed":true,"tid":7,"twapId":null,"priorityGas":"0.5"}],
+                   ["v",{"coin":"SOL","px":"11.0","sz":"3.0","side":"A","time":1,"oid":4,"crossed":false,"tid":7,"twapId":null}]"#,
+            ),
+            line(102, ""),
+        ];
         let d = data(&diffs, &fills);
         let classes: Vec<_> = d.events.iter().map(|e| e.class).collect();
         assert_eq!(
@@ -1300,6 +1381,11 @@ mod tests {
         ));
         assert_eq!(d.report.fills, 1);
         assert_eq!(d.report.insert_before, 1);
+        assert_eq!(d.report.priority_fills, 1);
+        assert_eq!(
+            d.paid_taker_blocks,
+            [parse_time_ns("2026-12-16T00:00:41.5").unwrap()]
+        );
         assert_eq!(d.blocks, Some((101, 102)));
 
         // The book after block 101: bids 11.0 [6], 10.0 [5, 2]; no asks.
@@ -1352,7 +1438,7 @@ mod tests {
                 r#"{"user":"u","oid":9,"coin":"ETH","side":"A","px":"2000.0","raw_book_diff":"remove"}"#,
             ),
         ];
-        let (d, f) = (diffs.join("\n"), String::new());
+        let (d, f) = (diffs.join("\n"), [line(101, ""), line(102, "")].join("\n"));
         let both = NodeReader::many(&[("ETH", Scale::perp(4)), ("SOL", Scale::perp(2))])
             .read_many(d.as_bytes(), f.as_bytes())
             .unwrap();
@@ -1375,7 +1461,9 @@ mod tests {
     #[test]
     fn missing_block_is_an_error() {
         let diffs = [line(101, ""), line(103, "")];
-        let r = NodeReader::new("SOL", Scale::perp(2)).read(diffs.join("\n").as_bytes(), &b""[..]);
-        assert!(r.is_err());
+        let fills = [line(101, ""), line(102, ""), line(103, "")].join("\n");
+        let r = NodeReader::new("SOL", Scale::perp(2))
+            .read(diffs.join("\n").as_bytes(), fills.as_bytes());
+        assert!(r.unwrap_err().to_string().contains("missing or repeated"));
     }
 }

@@ -29,6 +29,9 @@ fn divisor(decimals: u32) -> f64 {
 #[pyclass(frozen)]
 struct Session {
     events: Arc<Vec<Event>>,
+    /// Block times where a historical taker paid a priority fee; `None`
+    /// for Oxford data (before the fees).
+    paid: Option<Arc<Vec<u64>>>,
     seed: Book,
     cfg: ReplayConfig,
     scale: Scale,
@@ -57,6 +60,7 @@ fn load_oxford(
     let seed = joined.seeded_book().map_err(err)?;
     Ok(Session {
         events: Arc::new(joined.events),
+        paid: None,
         seed,
         cfg: ReplayConfig::default(),
         scale,
@@ -143,6 +147,7 @@ fn load_node(
     let seed = replay.book().clone();
     drop(replay);
     Ok(Session {
+        paid: Some(Arc::new(data.paid_taker_blocks)),
         events: Arc::new(data.events),
         seed,
         cfg: ReplayConfig {
@@ -163,6 +168,7 @@ fn load_node(
             ("fills_unmatched", r.fills_unmatched),
             ("resizes", r.resizes),
             ("adds_tif_guessed", r.adds_tif_guessed),
+            ("priority_fills", r.priority_fills),
             ("removes_unexplained", r.removes_unexplained),
         ],
     })
@@ -294,6 +300,10 @@ impl Session {
             },
         )
         .with_order_rules(self.scale);
+        let sim = match &self.paid {
+            Some(p) => sim.with_paid_takers(p.iter().copied()),
+            None => sim,
+        };
         let adapter = PyStrategy {
             obj: strategy,
             px_div: self.px_div,

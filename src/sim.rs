@@ -24,7 +24,8 @@
 //! GTC and IOC orders ahead of the batch's historical takers. Hypothetical
 //! orders pay no priority fee, so from the fees' launch
 //! ([`PRIORITY_FEES_LIVE_NS`]) GTC and IOC orders run after the batch's
-//! historical takers instead,
+//! historical takers instead when one of them paid a fee
+//! ([`Simulator::with_paid_takers`]),
 //! and for [`ALO_PRIORITY_WINDOW_NS`] after it rests, any add at the
 //! order's level that paid a fee (node data marks it with `insertBefore`)
 //! goes ahead of it. Almost every
@@ -63,9 +64,10 @@ pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
 
 /// Start of the UTC day order priority fees went live on mainnet,
 /// 2026-04-13 (alpha launch; DESIGN.md D7 cites the secondary reports,
-/// Hyperliquid's docs give no date). From this block time on, a hypothetical IOC or GTC order,
-/// which pays no fee, runs after the historical takers of its block: they
-/// may have paid to go first, and the data cannot say which did.
+/// Hyperliquid's docs give no date). From this block time on, a
+/// hypothetical IOC or GTC order, which pays no fee, runs after the
+/// historical takers of a block where one paid
+/// ([`Simulator::with_paid_takers`]; in every block if not given).
 pub const PRIORITY_FEES_LIVE_NS: u64 = 1_776_038_400_000_000_000;
 
 /// The historical queue in front of one virtual resting order.
@@ -493,6 +495,18 @@ struct State {
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
     rules: Option<Scale>,
+    /// Block times of the blocks where a historical taker paid a priority
+    /// fee ([`Simulator::with_paid_takers`]). `None`: unknown.
+    paid: Option<FxHashSet<u64>>,
+}
+
+impl State {
+    /// Whether this batch's hypothetical GTC and IOC orders run after its
+    /// historical takers: from the fees' launch, in a block where a taker
+    /// paid one, or in every block when the data does not say.
+    fn takers_go_last(&self, b: &Batch) -> bool {
+        b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+    }
 }
 
 /// A replay with hypothetical orders.
@@ -537,6 +551,19 @@ impl<'a> Simulator<'a> {
     #[must_use]
     pub fn with_order_rules(mut self, scale: Scale) -> Self {
         self.st.rules = Some(scale);
+        self
+    }
+
+    /// Say which blocks had a historical taker that paid a priority fee,
+    /// by block time (`NodeData::paid_taker_blocks` from node fills'
+    /// `priorityGas`). From the fees' launch a hypothetical GTC or IOC
+    /// order, which pays none, runs after the historical takers of such a
+    /// block and ahead of them elsewhere (they paid nothing either, and
+    /// arrival order is not in the data). Without this call it runs after
+    /// them in every block from the launch: the conservative bound.
+    #[must_use]
+    pub fn with_paid_takers(mut self, block_times: impl IntoIterator<Item = u64>) -> Self {
+        self.st.paid = Some(block_times.into_iter().collect());
         self
     }
 
@@ -1007,7 +1034,7 @@ impl Observer for State {
                     self.run_cancels(b);
                 }
             }
-            Class::Taker if b.ts_ns < PRIORITY_FEES_LIVE_NS => self.run_takers(book, b),
+            Class::Taker if !self.takers_go_last(b) => self.run_takers(book, b),
             // From the fee launch, takers run after the batch's historical
             // takers instead (`on_batch_end`).
             Class::Lead | Class::Maker | Class::Taker => {}
@@ -1033,7 +1060,7 @@ impl Observer for State {
     }
 
     fn on_batch_end(&mut self, book: &Book, b: &Batch) {
-        if b.ts_ns >= PRIORITY_FEES_LIVE_NS && b.last && !self.pending.is_empty() {
+        if self.takers_go_last(b) && b.last && !self.pending.is_empty() {
             self.run_takers(book, b);
         }
         let after_takers = self.cfg.cancel_timing == CancelTiming::AfterTakers;
