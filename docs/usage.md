@@ -8,7 +8,7 @@ Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/n
 hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
-It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too and carries its own height. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails.
+It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. Before replaying, run `hl-replay check ~/hl/data` (or `hl_replay.check(path)`): node writers drop and repeat blocks without an error, and it lists the block windows that are safe to replay ([docs/check.md](check.md)). A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too and carries its own height. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails.
 
 ```python
 import hl_replay

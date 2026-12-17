@@ -1,0 +1,94 @@
+# Check your node's data before you replay it
+
+`hl-replay check` reads the files your node wrote and tells you which block ranges are safe to replay. Run it before every replay: a node's writers lose and repeat data without logging an error.
+
+- A by-block writer stalled for 70.6 s and "permanently dropp[ed] 985 blocks, no error logged" ([node #154](https://github.com/hyperliquid-dex/node/issues/154)).
+- Crash loops leave scattered gaps in fills, order statuses and book diffs ([node #160](https://github.com/hyperliquid-dex/node/issues/160)).
+- After a low-memory restart the node reloads its last saved state and writes the blocks after it again, in the same hourly file: block 885820213 was followed by 885820001 ([node #136](https://github.com/hyperliquid-dex/node/issues/136)).
+
+## Install and run
+
+```text
+cargo install hl-replay          # the command line (from 0.5.0; until then: cargo run --release --bin hl-replay -- check ...)
+hl-replay check ~/hl/data        # or any directory, or one file
+hl-replay check ~/hl/data --json # the same report for scripts
+```
+
+From Python (`pip install hl-replay`), the same report as a dict:
+
+```python
+import hl_replay
+r = hl_replay.check("/path/to/hl/data")
+r["problems"], r["windows"]
+```
+
+It reads every file whose path names a by-block stream (`node_raw_book_diffs_by_block`, `node_fills_by_block`, `node_order_statuses_by_block`; plain, `.gz` or `.zst`), in hour order, and every checkpoint whose file name carries its height: `compute-l4-snapshots` output named like `sol_1260150000_l4_checkpoint.json`, an `l4_snapshots` `.parquet` table, or the node's own `periodic_abci_states/{date}/{height}.rmp` (listed as `abci_state`; turn it into an L4 book with `hl-node compute-l4-snapshots` before replaying). The node must run with `--batch-by-block`: other layouts have no block number per line and are reported as malformed. It needs one pass over the files and keeps about 8 bytes per block in memory, plus a few MB per stream for comparing repeated blocks.
+
+## What it reports
+
+On the fixture that ships with the package (`tests/fixtures/node`):
+
+```text
+$ hl-replay check tests/fixtures/node
+hl-replay check tests/fixtures/node
+
+diffs (1 file(s), blocks 1260150001..=1260160000, 10000 present)
+  sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz   10000 lines  1260150001..1260160000  ok
+
+fills (1 file(s), blocks 1260150001..=1260160000, 10000 present)
+  sol_1260150001_1260160000_node_fills.jsonl.gz   10000 lines  1260150001..1260160000  ok
+
+checkpoints:
+    1260150000  l4         sol_1260150000_l4_checkpoint.json.gz
+    1260160000  l4         sol_1260160000_l4_checkpoint.json.gz
+
+replayable windows:
+  blocks 1260150001..=1260160000 (10000 blocks, 2026-12-16T19:16:30.966Z to 2026-12-16T19:28:19.423Z) from checkpoint 1260150000, verify at 1260160000
+note: no order status files: windows use diffs and fills only (times in force are guessed)
+
+clean
+```
+
+Per stream and per file (one hour, in the node's layout): the first and last block and their times, blocks skipped inside the file, rewinds and repeated lines, malformed lines, and a cut-off last line. Per stream: every missing range, every rewind (file, line, the block before and after), and every conflicting block. Across streams: ranges that one stream has and another lacks, within the span all of them cover (streams that start or stop at slightly different blocks are not flagged). Lists stop at 50 entries; the counts beside them are complete.
+
+A **replayable window** is a block range that every stream has in full (diffs and fills, and order statuses if you recorded any), with no conflicting copy and no file with a bad line, starting right after a checkpoint. A checkpoint at height H is the book after block H, so its window starts at H + 1. Later checkpoints inside the window are listed under "verify at": pass them to the replay and it checks the book against each, queue order included. Usable blocks with no checkpoint before them are counted but not listed as a window.
+
+The exit code is 0 when clean, 1 when there is any problem (a gap, a conflict, a malformed line, an unreadable file, a mismatch between streams, a missing stream, or no window), and 2 when the path can't be read or the command is wrong. Rewinds whose copies all match and cut-off last lines are notes, not problems.
+
+## The rule for repeated blocks
+
+A block that appears twice, after a rewind or otherwise, is compared copy against copy: its `block_time` and its `events`, byte for byte. `local_time`, when the node wrote the line, is left out because a rewritten copy has a new one.
+
+- **All copies equal:** the block is usable. The first copy is the one replayed.
+- **Two copies differ:** the block is a conflict. No window contains it and the replay refuses it. Copies are never merged.
+- **A repeat of a block more than 200,000 blocks back** can't be compared (the check keeps recent copies only) and counts as a conflict. A restart rewinds about 10,000 blocks, to the node's last saved state.
+
+A malformed last line of a file is treated as cut off mid-write, which is normal for the hour the node is still writing, and skipped. A malformed line anywhere else makes every block of its file unusable, because which block it held is unknown.
+
+## Replaying a window
+
+`NodeReader` (and `NodeReplay`) refuses any block that does not follow the previous one by exactly one, including before the window starts. For files with rewinds or gaps outside your window, read them through `check::WindowReader`, which applies the rule above: it passes blocks `from..=to` once each, in order, fails on a conflicting copy or a cut in the middle of a file, and fails at the end if a block of the window is not there.
+
+```rust
+use hl_replay::check::WindowReader;
+use hl_replay::node::NodeReader;
+use hl_replay::Scale;
+
+let (from, to) = (1_260_150_001, 1_260_160_000); // a window `check` listed
+let hours = |s: &str| [format!("{s}/hourly/20261216/19"), format!("{s}/hourly/20261216/20")];
+let data = NodeReader::new("SOL", Scale::perp(2))
+    .blocks(Some(from), Some(to))
+    .read(
+        WindowReader::new(hours("node_raw_book_diffs_by_block"), from, to).into_buf_read(),
+        WindowReader::new(hours("node_fills_by_block"), from, to).into_buf_read(),
+    )?;
+```
+
+The tests in `tests/check_fixture.rs` do this on copies of the fixture with a 985-block stall, a 213-block rewind and a conflicting copy; the rewound window replays to the closing checkpoint exactly.
+
+## Limits
+
+- Checkpoint heights are read from file names, not from the files. A checkpoint whose name has no height is listed with a note and can't start a window.
+- A window is a statement about the files, not about the book. Whether the book rebuilds exactly is known only from the replay, which checks every checkpoint inside the window.
+- The streaming (non-by-block) outputs and `.lz4` files are not read.
+- From Python, `WindowReader` is not yet exposed: give `NodeReplay` a window whose files hold no rewind or gap before it.
