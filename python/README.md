@@ -40,7 +40,8 @@ class Chase(hl_replay.Strategy):        # rest 1 SOL at the touch, follow the be
             self.id = ctx.modify(self.id, ctx.best_bid, 1)
 
 sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045)
-sim.fills    # Polars: order_id, block, ts_ns, side, px, sz, liquidity
+sim.fills    # Polars: order_id, block, height, ts_ns, side, px, sz, liquidity
+             # block counts only blocks that touch the coin; height is the chain height (node data)
 sim.orders   # Polars: order_id, side, px, sz, tif, live_block, status, filled, replaces
 sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker notional, fills
 ```

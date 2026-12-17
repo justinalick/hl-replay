@@ -55,6 +55,11 @@ own.best_k, own.tied_k, own.excluded, own.lag_blocks
 On the public fixture (`tests/fixtures/node`, SOL, 10,000 blocks), with pseudonym `0x…0f` as "the user":
 
 ```
+hl-replay own-orders tests/fixtures/node --checkpoints tests/fixtures/node --coin SOL \
+  --user 0x000000000000000000000000000000000000000f
+```
+
+```
 orders given: 704  compared: 702  (no send times: k = 1 is the real timing, larger k delays the twin)
   compared with no order status for their cancel (taken as yours): 680
   not compared, resting at start: 2
@@ -68,7 +73,7 @@ traded 291.8900 in the data; 196.7500 at the orders' exact queue places (...)
 best k: 1
 ```
 
-- **recall**: of the orders that really traded, the share whose twin traded. **false fills**: of the orders that did not trade, the share whose twin did. Read these two, not **agree**. A quoting strategy cancels most of its orders unfilled, so agreement is mostly "neither filled" and looks good whatever the model does.
+- **recall**: of the orders that really traded, the share whose twin traded. **false fills**: of the orders that did not trade, the share whose twin did. Read these two, not **agree**. At `k = 1` the twin sits at or behind the real order's place, where it can fill only on trades that would have filled the real order too, so 0% there is a consistency check, not evidence that the model never invents fills ([fidelity.md](fidelity.md#false-fills-a-consistency-check)); at larger `k` the twin lands later and can fill where the real order did not. A quoting strategy cancels most of its orders unfilled, so agreement is mostly "neither filled" and looks good whatever the model does.
 - **size err** is `sum |twin − real|` of traded size over the real traded size. **best k** has the smallest size error. **tied** lists every `k` that scores the same, because the data can't tell them apart.
 - **exact queue places** is what the orders would have filled at their real place in the queue, with the order itself hidden. If the twins at `k = 1` match it (as above: 196.75 and 196.75), the simulator's placement of a new order costs nothing here. The gap to the real 291.89 is flow that history shows only because your order was there: a taker that stopped inside your order leaves no trace behind it once your order is hidden. The simulator can't predict that flow, so it under-predicts your fills rather than inventing them. That matches the held-out test in [`fidelity-plan.md`](fidelity-plan.md).
 

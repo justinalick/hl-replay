@@ -27,7 +27,7 @@ The middle column is a 40-line FIFO in the driver: each level a queue, new order
 
 Why oxarchive's queue order differs, from its source (`src/l4_reconstructor.rs` in oxarchive 1.20.0):
 
-- **It is the data structure, not the input.** Each level is a `HashSet` of oids (lines 57-61), and `bids()`/`asks()` sort by price only (lines 183-202), so orders inside a level come out in hash-set order, which changes between runs. The diffs it receives are in arrival order, and a plain FIFO on the same input matches the node in all but 2 levels. The crate exposes oid sets and L2 levels, not queue position; it does not claim to keep queue order, so this is a difference in scope, not a bug.
+- **It is the data structure, not the input.** Each level is a `HashSet` of oids (lines 57-61), and `bids()`/`asks()` (lines 183-202) iterate its order map (`HashMap<u64, L4Order>`) and sort by price only, so orders inside a level come out in the map's iteration order, which changes between runs. The diffs it receives are in arrival order, and a plain FIFO on the same input matches the node in all but 2 levels. The crate exposes oid sets and L2 levels, not queue position; it does not claim to keep queue order, so this is a difference in scope, not a bug.
 - **`insertBefore` matters at the margin.** Its `L4Diff` (lines 34-42) has no `insertBefore`, although the SDK's API type carries `insert_before` (`src/types.rs`). On this window that field decides 2 of 1,418 levels at the final checkpoint; over the whole recording it decided 37 SOL levels across 9 checkpoints (DESIGN.md 10.1).
 
 Time to the book at block 1,260,160,000, median of 7 runs (4-vCPU shared VM, rustc 1.100.1; two sessions gave oxarchive apply 929 and 1,221 ms, hl-replay files-to-book 275 and 282 ms):

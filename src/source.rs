@@ -273,7 +273,9 @@ pub fn height_in_name(p: &Path) -> Option<u64> {
 /// L4 checkpoints from `hl-node compute-l4-snapshots`, named by height.
 /// Hourly files are found under `node_raw_book_diffs_by_block/hourly/`
 /// (or `node_raw_book_diffs/hourly/`), and so on, plain, `.gz` or `.zst`;
-/// only the hours the window needs are read.
+/// only the hours the window needs are read. A directory without that
+/// layout is searched for files named by stream (`*raw_book_diffs*`,
+/// `*node_fills*`, `*order_statuses*`), as `hl-replay check` reads it.
 #[derive(Clone, Debug)]
 pub struct NodeDir {
     /// The node's data directory.
@@ -312,14 +314,26 @@ impl NodeDir {
         let mut checkpoints: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.is_file() && height_in_name(p).is_some())
+            .filter(|p| {
+                p.is_file()
+                    && height_in_name(p).is_some()
+                    && crate::check::Stream::of_path(p).is_none()
+            })
             .collect();
         checkpoints.sort_by_key(|p| height_in_name(p));
-        let diffs = self.hours("raw_book_diffs")?;
-        let fills = self.hours("fills")?;
+        let mut diffs = self.hours("raw_book_diffs")?;
+        let mut fills = self.hours("fills")?;
+        let mut statuses = self.hours("order_statuses")?;
+        if diffs.is_empty() && fills.is_empty() {
+            // Not the node's layout: a flat copy (a vendor's, or the
+            // bundled fixture), found the way `check` and `extract` find
+            // it.
+            let found = crate::check::find(&self.root, None)?;
+            (diffs, fills, statuses) = (found.diffs, found.fills, found.statuses);
+        }
         if diffs.is_empty() || fills.is_empty() {
             return Err(missing(format!(
-                "{}: no hourly raw book diffs or fills found (run the node with \
+                "{}: no raw book diffs or fills found (run the node with \
                  --write-raw-book-diffs --write-fills --batch-by-block)",
                 self.root.display()
             )));
@@ -340,7 +354,7 @@ impl NodeDir {
         Ok(NodeFiles {
             diffs: span(diffs)?,
             fills: span(fills)?,
-            statuses: span(self.hours("order_statuses")?)?,
+            statuses: span(statuses)?,
             checkpoints,
             heights: None,
         })

@@ -1,12 +1,12 @@
 # Fidelity: how well the simulator predicts orders it has not seen
 
-**Answer.** On real resting orders held out of the replay, the simulator recovers **61.2% [55.3, 67.1]** of the real maker fill notional. It almost never predicts a fill that did not happen: **0 of 2,382,411** orders that never traded got a predicted fill. It errs on the side of fewer fills, not more. Resting orders that sit before an Oxford window and are never touched inside it change the queue the simulator reports, never its fills (**0 of 1,155,257** orders changed).
+**Answer.** On real resting orders held out of Oxford replays (December 2025, before priority fees), the simulator recovers **61.2% [55.3, 67.1]** of the real maker fill notional. It errs on the side of fewer fills, not more. **0 of 2,382,411** orders that never traded got a predicted fill, but read that as a consistency check, not a measure of invented fills: 99.7% of twins sit at or behind the real order's place, and there a twin can fill only on a trade that would have reached the real order too, so only a simulator bug could fill it (see [False fills](#false-fills-a-consistency-check)). There is **no held-out test on node data yet**: the 400 ms priority rule, paid-taker ordering, guessed order types (no statuses) and modify pairing are all untested by this number. Resting orders that sit before an Oxford window and are never touched inside it change the queue the simulator reports, never its fills (**0 of 1,155,257** orders changed).
 
 Plan committed before any sample hour ran: [fidelity-plan.md](fidelity-plan.md) (commit 3bc1539). Full tables: [fidelity-results.md](fidelity-results.md). Data: Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, doi:10.5281/zenodo.18184441, CC BY 4.0), 120 coin-hours of BTC, ETH and SOL on 10 days of December 2025, 20,000 orders drawn per hour. Intervals are 95%, wild cluster bootstrap-t with days as clusters.
 
 ## Why this test
 
-The older check (`validate_queue_model`, "0 mismatches") puts a twin at the queue place of each order that traded, and the twin reads that order's own trades. It shows the queue model agrees with the data. It says nothing about predicting an order the simulator has not seen. Here each sampled order is hidden, a twin with the same side, price and size is submitted through the public API one block ahead (`Simulator::submit_replacing`), and the twin's fills are compared with what the real order got, until the real order was filled or canceled. Orders that never traded and orders that were canceled are in the sample, so false fills can show up.
+The older check (`validate_queue_model`, "0 mismatches") puts a twin at the queue place of each order that traded, and the twin reads that order's own trades. It shows the queue model agrees with the data. It says nothing about predicting an order the simulator has not seen. Here each sampled order is hidden, a twin with the same side, price and size is submitted through the public API one block ahead (`Simulator::submit_replacing`), and the twin's fills are compared with what the real order got, until the real order was filled or canceled. Orders that never traded and orders that were canceled are in the sample, so missed fills show up; false fills can show up only where the twin sits ahead of the real order (below).
 
 ## Results
 
@@ -36,9 +36,13 @@ Order-level disagreement, the Brier score of a yes/no prediction, is 0.3%, but t
 
 **Out of reach.** Orders added and removed inside one block take **6.4%** [4.6, 8.3] of maker fill notional. A hypothetical action joins the last batch of its block, so no simulated order can stand in for them.
 
+## False fills: a consistency check
+
+A twin at or behind its real order's place fills only on a trade that reached past the real order's place or through its price, and either would have filled the real order. So for an order that never traded, such a twin cannot fill unless the simulator has a bug (a print-through or an ordering error), and the 0 of 2,382,411 says there was none. Only the 0.3% of twins placed ahead of the real order can fill where it did not, and their false fills were not reported separately in this run; that count needs a rerun on the per-order outputs. The same holds for `own-orders`' "0 false fills", which uses the same design.
+
 ## What this means for a user
 
-- A predicted fill is reliable: in this sample the simulator never produced a fill where the real order got none.
+- The simulator showed no fill-ordering bug on 2.4 M held-out Oxford orders. That is not evidence that it cannot invent fills ahead of the real queue, which this test barely exercised.
 - Predicted fill size is low by about a third overall. It's low by about two thirds at the front of a new level and for GTC orders that rest. Treat simulated fill rates as conservative, with the miss concentrated where takers stop in your order.
 - Behavior is held fixed. How others would react to your order is not tested here.
 

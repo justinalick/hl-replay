@@ -99,6 +99,18 @@ fn a_node_directory_replays_like_the_files() {
     let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }
 
+/// A flat directory (the bundled fixture, or a vendor's copy) is read the
+/// way `hl-replay check` reads it, with checkpoints in the same directory.
+#[test]
+fn a_flat_directory_is_a_node_directory_too() {
+    let sol = Market::perp("SOL", 2);
+    let loaded = NodeDir::new(NODE, NODE)
+        .load(&sol, Window::default())
+        .unwrap();
+    assert_eq!(loaded.events().len(), 264_238);
+    assert!(loaded.verify(ReplayConfig::default()).is_ok());
+}
+
 #[test]
 fn the_oxford_hour_is_a_source_too() {
     let ox = OxfordFiles {

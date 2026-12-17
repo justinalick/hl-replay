@@ -834,6 +834,26 @@ impl Session {
         let fills = sim.fills();
         f.set_item("order_id", fills.iter().map(|x| x.id.0).collect::<Vec<_>>())?;
         f.set_item("block", fills.iter().map(|x| x.block).collect::<Vec<_>>())?;
+        // Chain height of each fill's block (None for Oxford data): `block`
+        // counts only the blocks that touch the coin.
+        let events = sim.replay().events();
+        let mut heights: Vec<Option<u64>> = Vec::new();
+        let mut at = 0;
+        while let Some(b) = hl_replay::replay::next_block(events, at, heights.len() as u64) {
+            heights.push(b.height);
+            at = b.end;
+        }
+        f.set_item(
+            "height",
+            fills
+                .iter()
+                .map(|x| {
+                    usize::try_from(x.block)
+                        .ok()
+                        .and_then(|i| heights.get(i).copied().flatten())
+                })
+                .collect::<Vec<_>>(),
+        )?;
         f.set_item("ts_ns", fills.iter().map(|x| x.ts_ns).collect::<Vec<_>>())?;
         f.set_item(
             "side",
