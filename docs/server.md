@@ -95,10 +95,27 @@ One thread runs everything. After each poll of the node's files, the server acce
 
 Tests: `tests/server_fixture.rs` (run with `cargo test --features server`) feeds the public SOL node fixture to the server as if a node were writing it. A websocket client rebuilds the L4 book from one `Snapshot` and about 7,000 `Updates`. It ends equal, order by order and in queue order, to the batch replay that matched the closing checkpoint. A second test files a wrong checkpoint: the client gets the `STOPPED` error, no `Updates` on top of its old book, and a fresh `Snapshot` once the next checkpoint matches.
 
+## Latency
+
+`examples/serve_latency.rs` runs live mode, the server and one `l4Book` client on loopback. For each block it pairs two times: the node writing the block's line (its `local_time`) to the book holding it, and the book holding it to the client having parsed its `Updates` message.
+
+```
+cargo run --release --features server --example serve_latency -- [--blocks 3000]
+cargo run --release --features server --example serve_latency -- \
+    <node data dir> --checkpoints <dir> --market SOL=2 --for 600
+```
+
+| Where | Blocks | Node write to book p50 / p99 | Book to client p50 / p99 | Node write to client p50 / p99 |
+|---|---|---|---|---|
+| Fake node: SOL fixture at its recorded pace, cloud VM | 2,467 | 0.21 / 1.07 ms | 0.26 / 1.22 ms | 0.48 / 2.04 ms |
+| Mainnet node, SOL, 10 min, 2026-12-17 | 6,755 | 91 ms / 1.24 s | 0.38 / 1.92 ms | 92 ms / 1.24 s |
+
+The server's own hop is the book-to-client column: under 0.4 ms at the median and under 2 ms at p99 on both machines. On the mainnet node, the node write to book figure is not the server's or live mode's cost. That node ran about 74 s behind the chain and got blocks from one slow peer in bursts, so many blocks sat in the files before the next burst woke the reader. Over a 4-hour soak on the same node, live mode alone measured p50 57.6 ms and p99 2.97 s on 202,000 blocks. A node with good peers should give a much lower first column. That has not been measured.
+
 ## Still can't do
 
 - Send trades, order statuses or user addresses.
 - Aggregate `l2Book` levels (`nSigFigs`, `mantissa`).
 - Place hypothetical orders over the websocket (use `Live::place` in Rust or Python).
 - TLS, authentication or compression.
-- Say how long a block takes from the node writing it to a client receiving it: not measured yet on a real node (ROADMAP M34). Live mode's own figure (node write to book) is in [live.md](live.md#latency-and-cost).
+- Give a benchmark-grade node-write-to-client figure: the one real-node run below was on a node fed in batches by one slow peer.

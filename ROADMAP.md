@@ -437,7 +437,7 @@ Who: bot builders who run a node and want the book in another process or languag
 - [x] `l2Book` and `l4Book` (one `Snapshot`, then `Updates` per block) in `order_book_server`'s request and message format, so its clients need few changes. No user addresses and no order statuses are sent. Every book message carries `verified` and `blocksSinceVerified`. Done as: docs/server.md lists each difference
 - [x] A `status` channel (serving or not, why, the checkpoint needed) and an `orderQueue` channel (size ahead of one resting order). A stop is sent to book subscribers as an `error`; `l4Book` starts again with a fresh `Snapshot` once a checkpoint matches, including after a mismatch that reseeds within one poll
 - [x] Tests: a websocket client rebuilds the book from the stream alone and ends equal to the batch replay verified at the closing checkpoint; a checkpoint mismatch stops the stream and a later checkpoint restarts it with a snapshot (tests/server_fixture.rs, run in CI with `--features server`)
-- [ ] Measured: node write to client receive, p50 and p99, on a real node
+- [x] Measured: node write to client receive, p50 and p99, on a real node. Done as: examples/serve_latency.rs; mainnet SOL, 6,755 blocks: server hop (book to client) p50 0.38 ms, p99 1.92 ms; node write to client p50 92 ms, p99 1.24 s, dominated by a node fed in bursts by one slow peer (docs/server.md#latency)
 
 ### Considered for v0.6 and rejected
 
