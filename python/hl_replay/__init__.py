@@ -1,10 +1,14 @@
-"""Replay the Oxford L4 Hyperliquid dataset into Polars DataFrames.
+"""Replay Hyperliquid's L4 order book into Polars DataFrames, and simulate
+hypothetical orders against it: would my order have filled, when, and what
+was ahead of it?
 
-Example, on the three-minute BTC fixture that ships with the package::
+Two sources: your own node's files (:class:`NodeReplay`, current rules,
+priority placements included) and the Oxford L4 dataset of December 2025
+(:class:`OxfordReplay`). Both ship a small fixture::
 
     import hl_replay
 
-    r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
+    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
     events = r.events()            # one row per book event
     top = r.top_of_book(depth=5)   # one row per block, top five levels
 """
@@ -17,9 +21,17 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, load_oxford
+from ._hl_replay import Context, load_node, load_oxford
 
-__all__ = ["Context", "OxfordReplay", "Simulation", "Strategy", "fixture_paths"]
+__all__ = [
+    "Context",
+    "NodeReplay",
+    "OxfordReplay",
+    "Simulation",
+    "Strategy",
+    "fixture_paths",
+    "node_fixture_paths",
+]
 __version__ = "0.4.1"
 
 _FIXTURE = Path(__file__).parent / "fixture"
@@ -41,8 +53,31 @@ def fixture_paths() -> tuple[str, str, str]:
     )
 
 
+def node_fixture_paths() -> dict:
+    """Keyword arguments for :class:`NodeReplay` on the bundled node fixture.
+
+    Ten thousand mainnet blocks of SOL (2026-12-16 19:16 to 19:28 UTC,
+    blocks 1260150001 to 1260160000) recorded by our own non-validator
+    node, with the two node checkpoints that bound them. Every user address
+    is replaced by a pseudonym; ``node/README.md`` next to the files says
+    what else was changed. Use it as ``NodeReplay(**node_fixture_paths())``.
+    """
+    d = _FIXTURE / "node"
+    base = "sol_1260150001_1260160000"
+    return {
+        "diffs": str(d / f"{base}_node_raw_book_diffs.jsonl.gz"),
+        "fills": str(d / f"{base}_node_fills.jsonl.gz"),
+        "checkpoints": [
+            str(d / "sol_1260150000_l4_checkpoint.json.gz"),
+            str(d / "sol_1260160000_l4_checkpoint.json.gz"),
+        ],
+        "coin": "SOL",
+        "sz_decimals": 2,
+    }
+
+
 class Strategy:
-    """Base class for a strategy run by :meth:`OxfordReplay.simulate`.
+    """Base class for a strategy run by ``simulate`` on a replay.
 
     Override :meth:`on_block`, and :meth:`on_start` to act before the first
     block. Both get a :class:`Context` with the book's top level, the fills
@@ -62,7 +97,7 @@ class Strategy:
 
 
 class Simulation:
-    """Result of :meth:`OxfordReplay.simulate`.
+    """Result of ``simulate`` on a replay.
 
     ``fills`` and ``orders`` are Polars frames; ``pnl`` holds ``position``
     (coins), ``cash``, ``mark`` (the mid at the end), ``inventory``,
@@ -71,9 +106,15 @@ class Simulation:
     None when a position is open and the book has no mid. ``anomalies``
     counts trades the queue model could not explain (0 under strict FIFO).
 
-    Fills are an upper bound: the queue ahead counts only orders the data
-    shows. Resting orders that never traded or got cancelled in the window
-    are invisible, so real queues were longer and real fill rates lower.
+    On Oxford data fills are an upper bound: the queue ahead counts only
+    orders the data shows. Resting orders that never traded or got
+    cancelled in the window are invisible, so real queues were longer and
+    real fill rates lower. Node data starts from a checkpoint that lists
+    every resting order, so it has no such gap.
+
+    Simulated orders pay no priority fee: a post-only order joins the back
+    of its level, and real post-only orders placed by priority
+    (``insertBefore``) can still go ahead of it.
     """
 
     def __init__(self, raw: dict) -> None:
@@ -84,24 +125,10 @@ class Simulation:
         self.blocks: int = raw["blocks"]
 
 
-class OxfordReplay:
-    """One coin's Oxford L4 window, reconciled on load.
+class _Replay:
+    """Shared by :class:`NodeReplay` and :class:`OxfordReplay`."""
 
-    The three files are the dataset's book diffs, order statuses and
-    trades for the same time window. Loading fails with ``RuntimeError``
-    if they do not reconcile (book invariants at every block, every event
-    against its order status, every fill against its trade), so every
-    frame this class returns comes from a verified replay.
-    """
-
-    def __init__(
-        self,
-        diffs: str | PathLike[str],
-        statuses: str | PathLike[str],
-        trades: str | PathLike[str],
-        coin: str = "BTC",
-    ) -> None:
-        self._session = load_oxford(diffs, statuses, trades, coin)
+    _session: object
 
     @property
     def report(self) -> dict[str, int]:
@@ -111,9 +138,10 @@ class OxfordReplay:
     def events(self) -> pl.DataFrame:
         """Every joined book event in stream order.
 
-        Columns: ``ts_ns``, ``seq``, ``oid``, ``side``, ``px``, ``kind``
+        Columns: ``ts_ns``, ``height`` (block height; node data only),
+        ``seq``, ``oid``, ``side``, ``px``, ``kind``
         (add, fill, resize, remove), ``size_before``, ``size_after``,
-        ``remove_reason`` (fill, cancel, system_cancel), and ``class`` (lead,
+        ``remove_reason`` (fill, cancel, system_cancel, unknown), and ``class`` (lead,
         maker, cancel, taker: where the event runs inside its block; lead
         events are the exchange's own, such as TWAP slices, and a modify
         carries the class of the order it places).
@@ -160,3 +188,57 @@ class OxfordReplay:
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
         """All blocks from :meth:`blocks` in one frame."""
         return pl.concat(list(self.blocks(depth)))
+
+
+class OxfordReplay(_Replay):
+    """One coin's Oxford L4 window, reconciled on load.
+
+    The three files are the dataset's book diffs, order statuses and
+    trades for the same time window. Loading fails with ``RuntimeError``
+    if they do not reconcile (book invariants at every block, every event
+    against its order status, every fill against its trade), so every
+    frame this class returns comes from a verified replay.
+    """
+
+    def __init__(
+        self,
+        diffs: str | PathLike[str],
+        statuses: str | PathLike[str],
+        trades: str | PathLike[str],
+        coin: str = "BTC",
+    ) -> None:
+        self._session = load_oxford(diffs, statuses, trades, coin)
+
+
+
+class NodeReplay(_Replay):
+    """One coin from your own Hyperliquid node, reconciled on load.
+
+    Run the node with ``--write-raw-book-diffs --write-fills
+    --batch-by-block`` (add ``--write-order-statuses`` for exact order
+    types). ``diffs`` and ``fills`` are files from
+    ``node_raw_book_diffs_by_block`` and ``node_fills_by_block``, plain or
+    ``.gz``; decompress ``.zst`` or ``.lz4`` first. ``checkpoints`` are L4
+    books from ``hl-node compute-l4-snapshots`` (named by block height, or
+    give ``heights``) or the info server's ``l4Snapshots``. The first one
+    is where the replay starts: the book after its block. Every later one
+    inside the files must match the replayed book exactly, queue order
+    included, or loading fails with ``RuntimeError``.
+
+    ``sz_decimals`` is the coin's ``szDecimals`` from the exchange's
+    ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only.
+    """
+
+    def __init__(
+        self,
+        diffs: str | PathLike[str],
+        fills: str | PathLike[str],
+        checkpoints: list[str | PathLike[str]],
+        coin: str,
+        sz_decimals: int,
+        statuses: str | PathLike[str] | None = None,
+        heights: list[int] | None = None,
+    ) -> None:
+        self._session = load_node(
+            diffs, fills, list(checkpoints), coin, sz_decimals, statuses, heights
+        )

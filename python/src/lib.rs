@@ -1,16 +1,18 @@
-//! Python bindings for hl-replay: load and reconcile Oxford L4 data, then
-//! read events and per-block book state as columns for Polars.
+//! Python bindings for hl-replay: load and reconcile Oxford L4 data or a
+//! Hyperliquid node's own files, then read events and per-block book state
+//! as columns for Polars, and simulate hypothetical orders.
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hl_replay::oxford::{self, Joined, diff::parse_diffs};
+use hl_replay::node::{self, NodeReader};
+use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
 use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
 use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
-use hl_replay::{Book, Class, EventKind, Px, RemoveReason, Scale, Side, Sz};
+use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -23,10 +25,12 @@ fn divisor(decimals: u32) -> f64 {
     10f64.powi(i32::try_from(decimals).unwrap_or(0))
 }
 
-/// Reconciled Oxford data for one coin.
+/// Reconciled data for one coin: events and the book they start from.
 #[pyclass(frozen)]
 struct Session {
-    joined: Arc<Joined>,
+    events: Arc<Vec<Event>>,
+    seed: Book,
+    cfg: ReplayConfig,
     scale: Scale,
     px_div: f64,
     sz_div: f64,
@@ -50,8 +54,11 @@ fn load_oxford(
         oxford::parse_trades(&oxford::read_gz(&trades).map_err(err)?, coin, scale).map_err(err)?;
     let joined = oxford::join(&diffs, &statuses, &trades, scale);
     let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
+    let seed = joined.seeded_book().map_err(err)?;
     Ok(Session {
-        joined: Arc::new(joined),
+        events: Arc::new(joined.events),
+        seed,
+        cfg: ReplayConfig::default(),
         scale,
         px_div: divisor(scale.px_decimals),
         sz_div: divisor(scale.sz_decimals),
@@ -72,6 +79,88 @@ fn load_oxford(
     })
 }
 
+/// The block a checkpoint file is the book after, from its name: the last
+/// run of six or more digits (`hl-node compute-l4-snapshots` names files
+/// by height).
+fn height_from_name(path: &std::path::Path) -> Option<u64> {
+    let name = path.file_name()?.to_string_lossy();
+    name.split(|c: char| !c.is_ascii_digit())
+        .rfind(|t| t.len() >= 6)?
+        .parse()
+        .ok()
+}
+
+/// Load a node's files for one coin and reconcile them against the node's
+/// checkpoints. Raises on any difference.
+#[pyfunction]
+#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None))]
+fn load_node(
+    diffs: PathBuf,
+    fills: PathBuf,
+    checkpoints: Vec<PathBuf>,
+    coin: &str,
+    sz_decimals: u32,
+    statuses: Option<PathBuf>,
+    heights: Option<Vec<u64>>,
+) -> PyResult<Session> {
+    if sz_decimals > 6 {
+        return Err(PyValueError::new_err("sz_decimals must be 0 to 6 (perps)"));
+    }
+    if checkpoints.is_empty() {
+        return Err(PyValueError::new_err(
+            "at least one checkpoint is needed: the book the diffs start from",
+        ));
+    }
+    if heights
+        .as_ref()
+        .is_some_and(|h| h.len() != checkpoints.len())
+    {
+        return Err(PyValueError::new_err("give one height per checkpoint"));
+    }
+    let scale = Scale::perp(sz_decimals);
+    let mut cks = Vec::with_capacity(checkpoints.len());
+    for (i, path) in checkpoints.iter().enumerate() {
+        let h = heights
+            .as_ref()
+            .map(|h| h[i])
+            .or_else(|| height_from_name(path));
+        cks.push(node::read_checkpoint_file(path, coin, scale, h).map_err(err)?);
+    }
+    let mut reader = NodeReader::new(coin, scale).blocks(Some(cks[0].height + 1), None);
+    if let Some(st) = statuses {
+        reader = reader.statuses(node::open(st).map_err(err)?).map_err(err)?;
+    }
+    let data = reader.read_files(diffs, fills).map_err(err)?;
+    let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
+    let replay = window.into_replay();
+    let seed = replay.book().clone();
+    drop(replay);
+    Ok(Session {
+        events: Arc::new(data.events),
+        seed,
+        cfg: ReplayConfig {
+            check_heights: false,
+            ..ReplayConfig::default()
+        },
+        scale,
+        px_div: divisor(scale.px_decimals),
+        sz_div: divisor(scale.sz_decimals),
+        report: vec![
+            ("blocks", r.blocks),
+            ("blocks_with_events", r.blocks_with_events),
+            ("events", r.events),
+            ("seeds", r.seeds),
+            ("checkpoints_checked", r.checkpoints_checked),
+            ("insert_before", r.insert_before),
+            ("fills", r.fills),
+            ("fills_unmatched", r.fills_unmatched),
+            ("resizes", r.resizes),
+            ("adds_tif_guessed", r.adds_tif_guessed),
+            ("removes_unexplained", r.removes_unexplained),
+        ],
+    })
+}
+
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
@@ -86,7 +175,7 @@ impl Session {
 
     /// Every joined event as columns.
     fn events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let ev = &self.joined.events;
+        let ev: &[Event] = &self.events;
         let n = ev.len();
         let (mut ts, mut seq, mut oid) = (
             Vec::with_capacity(n),
@@ -104,9 +193,11 @@ impl Session {
             Vec::with_capacity(n),
         );
         let mut reason: Vec<Option<&str>> = Vec::with_capacity(n);
+        let mut height: Vec<Option<u64>> = Vec::with_capacity(n);
         let sz = |s: hl_replay::Sz| s.0 as f64 / self.sz_div;
         for e in ev {
             ts.push(e.ts_ns);
+            height.push(e.block);
             seq.push(e.seq);
             oid.push(e.oid);
             side.push(match e.side {
@@ -147,6 +238,7 @@ impl Session {
         }
         let d = PyDict::new(py);
         d.set_item("ts_ns", ts)?;
+        d.set_item("height", height)?;
         d.set_item("seq", seq)?;
         d.set_item("oid", oid)?;
         d.set_item("side", side)?;
@@ -183,12 +275,9 @@ impl Session {
                 )));
             }
         };
-        // A Session exists only after load_oxford reconciled this window.
-        let replay = Replay::new(
-            self.joined.seeded_book().map_err(err)?,
-            &self.joined.events,
-            ReplayConfig::default(),
-        );
+        // A Session exists only after load_oxford or load_node reconciled
+        // this window.
+        let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
         let sim = Simulator::unverified(
             replay,
             SimConfig {
@@ -230,8 +319,8 @@ impl Session {
             return Err(PyValueError::new_err("chunk must be positive"));
         }
         Ok(ReplayIter {
-            book: self.joined.seeded_book().map_err(err)?,
-            joined: Arc::clone(&self.joined),
+            book: self.seed.clone(),
+            events: Arc::clone(&self.events),
             pos: 0,
             index: 0,
             depth,
@@ -598,7 +687,7 @@ impl Session {
 /// Iterator over replay chunks.
 #[pyclass]
 struct ReplayIter {
-    joined: Arc<Joined>,
+    events: Arc<Vec<Event>>,
     book: Book,
     pos: usize,
     index: u64,
@@ -616,7 +705,7 @@ impl ReplayIter {
     }
 
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let events = &self.joined.events;
+        let events: &[Event] = &self.events;
         let mut cols: Vec<(String, Vec<Option<f64>>)> = Vec::new();
         for side in ["bid", "ask"] {
             for i in 0..self.depth {
@@ -688,6 +777,7 @@ impl ReplayIter {
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
+    m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;

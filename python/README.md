@@ -2,15 +2,16 @@
 
 Execution simulator for Hyperliquid's order-by-order (L4) book: would my order have filled, when, and what was ahead of it? Python bindings for [hl-replay](https://github.com/justinalick/hl-replay); frames are Polars.
 
-**Data:** the Oxford L4 dataset only (BTC, ETH, SOL, December 2025; Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; data [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), CC BY 4.0), matched as Hyperliquid ran then: plain FIFO, no priority fees. No 2026 data yet. Every load is reconciled first; files that fail the checks raise instead of returning frames.
+**Data:** your own Hyperliquid node's files (any perp, current rules, priority placements included), checked block by block against the node's own L4 checkpoints; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025; Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; data [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), CC BY 4.0), matched as Hyperliquid ran then. Every load is reconciled first; files that fail the checks raise instead of returning frames.
 
-The package ships three minutes of BTC from that dataset (2025-12-01 00:00 UTC; what was changed is in `hl_replay/fixture/ATTRIBUTION.md`). `hl_replay.fixture_paths()` returns its three paths.
+Two fixtures ship with the package. `hl_replay.node_fixture_paths()` gives 10,000 blocks of SOL from our own node (2026-12-16, addresses replaced by pseudonyms; see `hl_replay/fixture/node/README.md`). `hl_replay.fixture_paths()` gives three minutes of Oxford BTC (2025-12-01; see `hl_replay/fixture/ATTRIBUTION.md`).
 
 ```python
 import hl_replay
 
-r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
-# your own Oxford hour: hl_replay.OxfordReplay(diffs_path, statuses_path, trades_path, coin="ETH")
+r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+# your node: hl_replay.NodeReplay(diffs=..., fills=..., checkpoints=[...], coin="SOL", sz_decimals=2)
+# Oxford: hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
 r.report                        # reconciliation counts
 events = r.events()             # one row per book event: add, fill, resize, remove
 top = r.top_of_book(depth=5)    # one row per block, top five levels after it
@@ -18,20 +19,22 @@ for chunk in r.blocks(depth=1, chunk_blocks=10_000):
     ...                         # stream long windows in chunks
 ```
 
+Your node must run with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses` for exact order types); checkpoints come from `hl-node compute-l4-snapshots` or the info server. Setup and every argument: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md#from-your-node).
+
 ## Simulate your own orders
 
 Subclass `hl_replay.Strategy` and override `on_block` (and `on_start` to act before the first block). Each call gets a `Context`: `best_bid`, `best_ask`, `bid_size`, `ask_size`, `block`, `ts_ns`, the `fills` since the last call, `open` orders and `resting` ones (side, price, size left, size ahead in the queue). Act with `ctx.submit(side, px, sz, tif)`, `ctx.cancel(order_id)` and `ctx.modify(order_id, px, sz)`; every action lands `latency` blocks later.
 
 ```python
-class Chase(hl_replay.Strategy):        # rest 0.001 BTC at the touch, follow the best bid
+class Chase(hl_replay.Strategy):        # rest 1 SOL at the touch, follow the best bid
     def __init__(self):
         self.id = None
 
     def on_block(self, ctx):
         if self.id not in ctx.open:
-            self.id = ctx.submit("bid", ctx.best_bid, 0.001, "alo")
+            self.id = ctx.submit("bid", ctx.best_bid, 1, "alo")
         elif self.id in ctx.resting and ctx.resting[self.id][1] != ctx.best_bid:
-            self.id = ctx.modify(self.id, ctx.best_bid, 0.001)
+            self.id = ctx.modify(self.id, ctx.best_bid, 1)
 
 sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045)
 sim.fills    # Polars: order_id, block, ts_ns, side, px, sz, liquidity
@@ -41,6 +44,6 @@ sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker no
 
 `simulate` also takes `cancel_timing="after_takers"` (the counterfactual to Hyperliquid's cancels-first rule) and `impact=True` (hypothetical orders take size from the book). Prices and sizes Hyperliquid would reject (tick, significant figures, $10 minimum) are rejected.
 
-**Fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer.
+**On Oxford data fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer. Node checkpoints list every resting order. On either source, simulated orders pay no priority fee, so real priority placements can go ahead of them.
 
 More: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md), [changelog](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md). The cancel-first study and the hftbacktest export are in the Rust crate.

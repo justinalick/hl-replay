@@ -1,5 +1,49 @@
 # Usage
 
+## From your node
+
+Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)) with the book diffs and fills written one block per line:
+
+```text
+hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
+```
+
+It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too and carries its own height. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails.
+
+```python
+import hl_replay
+
+r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())  # bundled: 10,000 blocks of SOL
+# yours: hl_replay.NodeReplay(diffs="node_raw_book_diffs_by_block/hourly/20261216/19",
+#     fills="node_fills_by_block/hourly/20261216/19",
+#     checkpoints=["l4_1260150000.json", "l4_1260160000.json"],
+#     coin="SOL", sz_decimals=2, statuses="node_order_statuses_by_block/hourly/20261216/19")
+print(r.report)        # blocks, events, checkpoints_checked, insert_before, fills, ...
+events = r.events()    # Polars: one row per book event, with its block height
+```
+
+`sz_decimals` is the coin's `szDecimals` from the `meta` info request; perps only. Files may be plain or `.gz`; decompress `.zst` or `.lz4` first. Without `statuses`, an add with no priority placement and no trade in its block is taken as GTC (`report["adds_tif_guessed"]`), which only affects where a simulated action lands inside that block. Simulated orders pay no priority fee: a post-only order joins the back of its level, and real priority placements can go ahead of it.
+
+Rust:
+
+```rust
+use hl_replay::node::{NodeReader, read_checkpoint_file, verified_replay};
+use hl_replay::replay::ReplayConfig;
+use hl_replay::sim::{SimConfig, Simulator};
+use hl_replay::Scale;
+
+let scale = Scale::perp(2); // SOL
+let seed = read_checkpoint_file("l4_1260150000.json", "SOL", scale, Some(1_260_150_000))?;
+let end = read_checkpoint_file("l4_1260160000.json", "SOL", scale, Some(1_260_160_000))?;
+let data = NodeReader::new("SOL", scale)
+    .blocks(Some(seed.height + 1), None)
+    .read_files("diffs/19", "fills/19")?;
+let (window, report) = verified_replay(&data, &[seed, end], ReplayConfig::default())?;
+let sim = Simulator::verified(window, SimConfig::default()).with_order_rules(scale);
+```
+
+## From the Oxford dataset
+
 Moved from the README in 0.4.0.
 
 Rust, placing a simulated post-only bid at the touch on the committed fixture (the crate doctest in `src/lib.rs`):

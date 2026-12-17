@@ -121,7 +121,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Bundled fixture matches the committed one
-        run: for f in btc_20251201_00_book_diffs.jsonl.gz btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz ATTRIBUTION.md; do cmp "tests/fixtures/oxford/$f" "python/hl_replay/fixture/$f" || exit 1; done
+        run: |
+          for f in btc_20251201_00_book_diffs.jsonl.gz btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz ATTRIBUTION.md; do cmp "tests/fixtures/oxford/$f" "python/hl_replay/fixture/$f" || exit 1; done
+          for f in tests/fixtures/node/*; do cmp "$f" "python/hl_replay/fixture/node/$(basename "$f")" || exit 1; done
       - name: Build the wheel
         run: pip install "maturin>=1.7,<2" && maturin build --release -m python/Cargo.toml -o "$RUNNER_TEMP/wheels"
       - name: Install it into a clean environment outside the checkout
