@@ -22,13 +22,13 @@ Order-level disagreement, the Brier score of a yes/no prediction, is 0.3%, but t
 **Where the missing 39% goes.**
 
 - **Placement: 6.4 points** (67.6 − 61.2). Within its block, the simulator puts a new order after that batch's historical post-only adds. Half the twins (50.8%) end up behind more queue than the real order had, and 48.9% sit exactly where it was. Twins ahead of the real place: 0.3%.
-- **Flow the data cannot show: 32.4 points** (100 − 67.6). Even at the exact place, a twin can only fill on trades it can see: trades on orders behind it, or through its price. A taker that stopped inside the real order leaves no trace once that order is hidden. A hypothetical order meets the same limit, because it is never in the history either. *Exploratory follow-up (not preregistered): how much of the real fill left a trace. See below.*
+- **Flow the data cannot show: 32.4 points** (100 − 67.6). Even at the exact place, a twin can only fill on trades it can see: trades on orders behind it, or through its price. A taker that stopped inside the real order leaves no trace once that order is hidden. A hypothetical order meets the same limit, because it is never in the history either.
 
 **By queue ahead at add (reliability).** Recall rises from **35.0%** for orders with nothing ahead of them to **69.8%** for those behind more than $1M. Orders at the front of a new level are where flow most often stops in the order itself.
 
 **By fate.** For orders that ended filled, recall is **71.1%** [65.0, 77.2] of notional and 84.9% of orders. Orders canceled after a partial fill (4,463) get **0%**. That's structural: a partial fill means the taker stopped inside the order, which leaves nothing behind it to see.
 
-**By time in force.** Post-only: **64.3%**. GTC orders that came to rest: **19.5%** [8.5, 30.4] of notional but 82.7% of orders. The twin fills most of the same GTC orders, but much less of their size. On the run machine, for the 1,321 GTC orders that traded, no twin sat behind more queue than the real order. So this is not placement; see the follow-up.
+**By time in force.** Post-only: **64.3%**. GTC orders that came to rest: **19.5%** [8.5, 30.4] of notional but 82.7% of orders. The twin fills most of the same GTC orders, but much less of their size. On the run machine, for the 1,321 GTC orders that traded, no twin sat behind more queue than the real order. So this is not placement. The likely cause is the flow limit above, at a larger scale: a GTC order that improves the price often sits alone at a new level, where takers stop inside it. That is a guess until it is measured.
 
 **Timing.** Among the 11,102 orders that both the real order and its twin filled, **93.9%** first filled in the same block. The twin filled earlier in 4 (0.04%). All 4 were GTC orders whose twin sat at the same queue place or further forward.
 
@@ -45,11 +45,6 @@ Order-level disagreement, the Brier score of a yes/no prediction, is 0.3%, but t
 ## Deviations from the plan
 
 - **Per-hour outputs.** The plan says the per-hour outputs go under `study/fidelity/`. The raw per-order outputs (about 78 MB, with Oxford order ids) stay on the run machine. The repo has the per-hour sums that the report is built from (`study/fidelity/fidelity_sums.json.gz`, 120 hours, with the run manifest), so every number here can be rebuilt from the repo.
-- **Exploratory follow-up**, added after the results were seen: the visibility measure below. It is labeled as exploratory wherever it appears.
-
-## Exploratory: how much real fill left a trace
-
-<!-- VISIBILITY -->
 
 ## Rebuild
 
