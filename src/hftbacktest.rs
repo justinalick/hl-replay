@@ -36,13 +36,17 @@
 //!
 //! Prices and sizes become `f64` here, at the boundary, and nowhere else.
 
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 
 use rustc_hash::FxHashSet;
 
-use crate::book::Book;
+use crate::book::{Book, BookError};
 use crate::event::{Event, EventKind, Side};
 use crate::num::{Px, Scale, Sz};
+use crate::reconcile::{Reconciled, Violation};
+use crate::replay::ReplayConfig;
+use crate::source::{Market, Source, SourceError, Window};
 
 /// Event flags and codes from hftbacktest's `types.rs`.
 pub mod flags {
@@ -92,21 +96,82 @@ pub const RECORD_LEN: usize = 64;
 pub const DESCR: &str = "[('ev', '<u8'), ('exch_ts', '<i8'), ('local_ts', '<i8'), \
 ('px', '<f8'), ('qty', '<f8'), ('order_id', '<u8'), ('ival', '<i8'), ('fval', '<f8'), ]";
 
-/// Convert a replay to hftbacktest events.
-///
-/// `start` is the book before the first event (the seeded book).
-/// `feed_latency_ns` is added to the exchange time to get `local_ts`; pass
-/// 0 to model latency inside hftbacktest instead.
-pub fn convert(
-    start: &Book,
-    events: &[Event],
-    scale: Scale,
+/// What the export could not carry over, and what it wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExportReport {
+    /// Records written.
+    pub records: usize,
+    /// Orders resting when the export starts, written as adds first.
+    pub seeded_orders: usize,
+    /// Replay events converted.
+    pub events: usize,
+    /// Adds that Hyperliquid placed in front of a resting order
+    /// (`insertBefore`, ALO priority fees). hftbacktest's L3 feed has no
+    /// way to say where an add goes: its queue model appends every add to
+    /// the back of its level. These orders sit behind where they really
+    /// were.
+    pub insert_before_adds: usize,
+    /// Resting orders those adds went in front of, summed over the adds:
+    /// each one is followed in hftbacktest's queue by an order that was
+    /// really ahead of it. A backtest order resting behind any of them is
+    /// short that add's size in its queue, so it fills early; one resting
+    /// ahead of them is not affected. Total size and the levels' contents
+    /// are exact either way.
+    pub orders_jumped: usize,
+}
+
+/// Converts replay events to hftbacktest events a piece at a time, so a
+/// long range can be exported one verified window after another (see
+/// [`crate::source::NodeDir::segments`]).
+pub struct Converter {
+    px_div: f64,
+    sz_div: f64,
     feed_latency_ns: i64,
-) -> Vec<HbtEvent> {
-    let px_div = 10f64.powi(i32::try_from(scale.px_decimals).unwrap_or(0));
-    let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
+    /// The book before the first event, until the seed is written.
+    seed: Option<Book>,
+    /// The replayed book, to measure `insertBefore` placements; `None` in
+    /// [`convert`], which does not count them.
+    book: Option<Book>,
+    /// Orders the feed has already deleted because a fill or a resize left
+    /// them empty: their `remove` writes nothing.
+    deleted: FxHashSet<u64>,
+    /// The depth changes of the current run of fills.
+    depth: Vec<HbtEvent>,
+    /// The run's block time and side.
+    run: Option<(u64, Side)>,
+    report: ExportReport,
+}
+
+impl Converter {
+    /// Start from `start`, the book before the first event. `feed_latency_ns`
+    /// is added to the exchange time to get `local_ts`; pass 0 to model
+    /// latency inside hftbacktest instead.
+    #[must_use]
+    pub fn new(start: &Book, scale: Scale, feed_latency_ns: i64) -> Self {
+        let mut c = Self::untracked(start, scale, feed_latency_ns);
+        c.book = Some(start.clone());
+        c
+    }
+
+    fn untracked(start: &Book, scale: Scale, feed_latency_ns: i64) -> Self {
+        Self {
+            px_div: 10f64.powi(i32::try_from(scale.px_decimals).unwrap_or(0)),
+            sz_div: 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0)),
+            feed_latency_ns,
+            seed: Some(start.clone()),
+            book: None,
+            deleted: FxHashSet::default(),
+            depth: Vec::new(),
+            run: None,
+            report: ExportReport {
+                seeded_orders: start.len(),
+                ..ExportReport::default()
+            },
+        }
+    }
+
     #[allow(clippy::cast_precision_loss)]
-    let ev = |code: u64, side: Side, ts: u64, px: Px, sz: Sz, oid: u64| {
+    fn ev(&self, code: u64, side: Side, ts: u64, px: Px, sz: Sz, oid: u64) -> HbtEvent {
         let side = match side {
             Side::Bid => flags::BUY_EVENT,
             Side::Ask => flags::SELL_EVENT,
@@ -115,70 +180,279 @@ pub fn convert(
         HbtEvent {
             ev: flags::EXCH_EVENT | flags::LOCAL_EVENT | side | code,
             exch_ts,
-            local_ts: exch_ts.saturating_add(feed_latency_ns),
-            px: px.0 as f64 / px_div,
-            qty: sz.0 as f64 / sz_div,
+            local_ts: exch_ts.saturating_add(self.feed_latency_ns),
+            px: px.0 as f64 / self.px_div,
+            qty: sz.0 as f64 / self.sz_div,
             order_id: oid,
             ival: 0,
             fval: 0.0,
         }
-    };
+    }
 
-    let mut out = Vec::with_capacity(start.len() + events.len() * 11 / 10);
-    let t0 = events.first().map_or(0, |e| e.ts_ns);
-    for side in [Side::Bid, Side::Ask] {
-        for (px, _) in start.levels_best_first(side) {
-            for (oid, sz) in start.level_orders(side, px) {
-                out.push(ev(flags::ADD_ORDER_EVENT, side, t0, px, sz, oid));
+    /// Check that the next window starts from the book the events so far
+    /// end with. Its own seed is not written again.
+    ///
+    /// # Errors
+    ///
+    /// The first difference, if the books differ (only from
+    /// [`Self::new`]; an untracked converter cannot check).
+    pub fn continue_from(&self, start: &Book) -> Result<(), String> {
+        let have = self.book.as_ref().or(self.seed.as_ref());
+        match have.and_then(|b| b.snapshot().diff(&start.snapshot())) {
+            None => Ok(()),
+            Some(d) => Err(format!(
+                "the next window does not start where the last one ended: {d}"
+            )),
+        }
+    }
+
+    /// Write the starting book as adds in queue order, stamped `t0`.
+    fn write_seed(&mut self, t0: u64, out: &mut Vec<HbtEvent>) {
+        let Some(start) = self.seed.take() else {
+            return;
+        };
+        for side in [Side::Bid, Side::Ask] {
+            for (px, _) in start.levels_best_first(side) {
+                for (oid, sz) in start.level_orders(side, px) {
+                    out.push(self.ev(flags::ADD_ORDER_EVENT, side, t0, px, sz, oid));
+                }
             }
         }
     }
-    // Orders the feed has already deleted because a fill or a resize left
-    // them empty: their `remove` writes nothing.
-    let mut deleted: FxHashSet<u64> = FxHashSet::default();
-    // The depth changes of the current run of fills, and the run's block
-    // and side.
-    let mut depth: Vec<HbtEvent> = Vec::new();
-    let mut run: Option<(u64, Side)> = None;
-    for e in events {
-        let mk = |code, sz| ev(code, e.side, e.ts_ns, e.px, sz, e.oid);
-        let emptied = matches!(e.kind, EventKind::Remove { .. }) && deleted.contains(&e.oid);
-        let continues = matches!(e.kind, EventKind::Fill { .. }) && run == Some((e.ts_ns, e.side));
+
+    /// Convert the next events, in execution order, appending to `out`.
+    /// The depth changes of a run of fills still open at the end are held
+    /// until the next call or [`Self::finish`].
+    ///
+    /// # Errors
+    ///
+    /// [`BookError`] if an event does not fit the book (only from
+    /// [`Self::new`], which replays the events to count `insertBefore`
+    /// placements). Verified data never fails.
+    pub fn push(&mut self, events: &[Event], out: &mut Vec<HbtEvent>) -> Result<(), BookError> {
+        let before = out.len();
+        if let Some(first) = events.first() {
+            self.write_seed(first.ts_ns, out);
+        }
+        out.reserve(events.len() * 11 / 10);
+        for e in events {
+            if let Some(book) = self.book.as_mut() {
+                if let EventKind::Add {
+                    insert_before: Some(anchor),
+                    ..
+                } = e.kind
+                {
+                    let level = book.level_orders(e.side, e.px);
+                    let at = level.iter().position(|&(oid, _)| oid == anchor);
+                    self.report.insert_before_adds += 1;
+                    self.report.orders_jumped += at.map_or(0, |i| level.len() - i);
+                }
+                book.apply(e)?;
+            }
+            self.convert_one(e, out);
+        }
+        self.report.events += events.len();
+        self.report.records += out.len() - before;
+        Ok(())
+    }
+
+    fn convert_one(&mut self, e: &Event, out: &mut Vec<HbtEvent>) {
+        let mk = |c: &Self, code, sz| c.ev(code, e.side, e.ts_ns, e.px, sz, e.oid);
+        let emptied = matches!(e.kind, EventKind::Remove { .. }) && self.deleted.contains(&e.oid);
+        let continues =
+            matches!(e.kind, EventKind::Fill { .. }) && self.run == Some((e.ts_ns, e.side));
         // The remove of an order a fill emptied writes nothing, so it does
         // not end a run either.
         if !continues && !emptied {
-            out.append(&mut depth);
-            run = None;
+            out.append(&mut self.depth);
+            self.run = None;
         }
         match e.kind {
-            EventKind::Add { sz, .. } => out.push(mk(flags::ADD_ORDER_EVENT, sz)),
+            EventKind::Add { sz, .. } => out.push(mk(self, flags::ADD_ORDER_EVENT, sz)),
             EventKind::Fill { before, after } => {
-                run = Some((e.ts_ns, e.side));
-                out.push(mk(flags::FILL_EVENT, Sz(before.0.saturating_sub(after.0))));
+                self.run = Some((e.ts_ns, e.side));
+                out.push(mk(
+                    self,
+                    flags::FILL_EVENT,
+                    Sz(before.0.saturating_sub(after.0)),
+                ));
                 if after.0 == 0 {
-                    depth.push(mk(flags::CANCEL_ORDER_EVENT, Sz(0)));
-                    deleted.insert(e.oid);
+                    let d = mk(self, flags::CANCEL_ORDER_EVENT, Sz(0));
+                    self.depth.push(d);
+                    self.deleted.insert(e.oid);
                 } else {
-                    depth.push(mk(flags::MODIFY_ORDER_EVENT, after));
+                    let d = mk(self, flags::MODIFY_ORDER_EVENT, after);
+                    self.depth.push(d);
                 }
             }
             EventKind::Resize { after, .. } => {
                 if after.0 == 0 {
-                    out.push(mk(flags::CANCEL_ORDER_EVENT, Sz(0)));
-                    deleted.insert(e.oid);
+                    out.push(mk(self, flags::CANCEL_ORDER_EVENT, Sz(0)));
+                    self.deleted.insert(e.oid);
                 } else {
-                    out.push(mk(flags::MODIFY_ORDER_EVENT, after));
+                    out.push(mk(self, flags::MODIFY_ORDER_EVENT, after));
                 }
             }
             EventKind::Remove { .. } => {
-                if !deleted.remove(&e.oid) {
-                    out.push(mk(flags::CANCEL_ORDER_EVENT, Sz(0)));
+                if !self.deleted.remove(&e.oid) {
+                    out.push(mk(self, flags::CANCEL_ORDER_EVENT, Sz(0)));
                 }
             }
         }
     }
-    out.append(&mut depth);
+
+    /// Write what is held back (the seed, if no event came, stamped 0) and
+    /// return the report.
+    pub fn finish(mut self, out: &mut Vec<HbtEvent>) -> ExportReport {
+        let before = out.len();
+        self.write_seed(0, out);
+        out.append(&mut self.depth);
+        self.report.records += out.len() - before;
+        self.report
+    }
+}
+
+/// Convert a replay to hftbacktest events.
+///
+/// `start` is the book before the first event (the seeded book).
+/// `feed_latency_ns` is added to the exchange time to get `local_ts`; pass
+/// 0 to model latency inside hftbacktest instead. Use [`export`] to also
+/// count what the format cannot express.
+#[must_use]
+pub fn convert(
+    start: &Book,
+    events: &[Event],
+    scale: Scale,
+    feed_latency_ns: i64,
+) -> Vec<HbtEvent> {
+    let mut c = Converter::untracked(start, scale, feed_latency_ns);
+    let mut out = Vec::with_capacity(start.len() + events.len() * 11 / 10);
+    c.push(events, &mut out)
+        .expect("an untracked converter never fails");
+    c.finish(&mut out);
     out
+}
+
+/// Convert a verified replay, and count the `insertBefore` placements the
+/// feed cannot carry ([`ExportReport`]).
+///
+/// # Errors
+///
+/// [`BookError`] if an event does not fit the book; a verified replay never
+/// fails.
+pub fn export(
+    verified: Reconciled<'_>,
+    scale: Scale,
+    feed_latency_ns: i64,
+) -> Result<(Vec<HbtEvent>, ExportReport), BookError> {
+    let replay = verified.into_replay();
+    let mut c = Converter::new(replay.book(), scale, feed_latency_ns);
+    let mut out = Vec::new();
+    c.push(replay.events(), &mut out)?;
+    let report = c.finish(&mut out);
+    Ok((out, report))
+}
+
+/// Why an export to files failed.
+#[derive(Debug)]
+pub enum ExportError {
+    /// Finding or reading the data failed.
+    Source(SourceError),
+    /// The data did not verify; nothing unverified is exported.
+    Verify(Violation),
+    /// An event did not fit the book.
+    Book(BookError),
+    /// A window's starting book differs from where the last one ended.
+    Seam(String),
+    /// Writing failed.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Source(e) => write!(f, "{e}"),
+            Self::Verify(e) => write!(f, "not verified, nothing exported: {e}"),
+            Self::Book(e) => write!(f, "{e}"),
+            Self::Seam(e) => write!(f, "{e}"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+/// Export several markets of a source to one hftbacktest `.npy` file each,
+/// reading `windows` one after another (from
+/// [`crate::source::NodeDir::segments`] for a long node range, or one
+/// [`Window::default`] for a set of files). Each window is verified before
+/// any of it is written, and each must start from the book the one before
+/// it ended with. Memory holds one window's events at a time.
+///
+/// `paths[i]` receives `markets[i]`. If a window fails, the files written
+/// so far are left incomplete, with a header no reader accepts; delete
+/// them.
+///
+/// # Errors
+///
+/// [`ExportError`] on the first failure.
+///
+/// # Panics
+///
+/// If `paths` and `markets` differ in length.
+pub fn export_files<S: Source>(
+    src: &S,
+    markets: &[Market],
+    windows: &[Window],
+    paths: &[PathBuf],
+    feed_latency_ns: i64,
+) -> Result<Vec<ExportReport>, ExportError> {
+    assert_eq!(markets.len(), paths.len(), "one path per market");
+    let mut writers = Vec::with_capacity(paths.len());
+    for p in paths {
+        let f = std::fs::File::create(p).map_err(ExportError::Io)?;
+        writers.push(NpyWriter::new(io::BufWriter::new(f)).map_err(ExportError::Io)?);
+    }
+    let mut conv: Vec<Option<Converter>> = markets.iter().map(|_| None).collect();
+    let mut out = Vec::new();
+    for &w in windows {
+        let loaded = src.load_many(markets, w).map_err(ExportError::Source)?;
+        for (i, l) in loaded.iter().enumerate() {
+            let replay = l
+                .verify(ReplayConfig::default())
+                .map_err(ExportError::Verify)?
+                .into_replay();
+            let c = match &mut conv[i] {
+                Some(c) => {
+                    c.continue_from(replay.book())
+                        .map_err(|d| ExportError::Seam(format!("{}: {d}", markets[i].coin)))?;
+                    c
+                }
+                slot @ None => slot.insert(Converter::new(
+                    replay.book(),
+                    markets[i].scale,
+                    feed_latency_ns,
+                )),
+            };
+            out.clear();
+            c.push(replay.events(), &mut out)
+                .map_err(ExportError::Book)?;
+            writers[i].write(&out).map_err(ExportError::Io)?;
+        }
+    }
+    let mut reports = Vec::with_capacity(markets.len());
+    for (c, w) in conv.into_iter().zip(writers) {
+        let mut w = w;
+        if let Some(c) = c {
+            out.clear();
+            reports.push(c.finish(&mut out));
+            w.write(&out).map_err(ExportError::Io)?;
+        } else {
+            reports.push(ExportReport::default());
+        }
+        w.finish().map_err(ExportError::Io)?;
+    }
+    Ok(reports)
 }
 
 /// The `.npy` header for `n` records, laid out as hftbacktest writes it:
@@ -190,18 +464,87 @@ pub fn convert(
 /// Does not panic in practice: any `usize` shape gives a header under 256 bytes,
 /// far below the 64 KiB a version 1.0 header allows.
 pub fn npy_header(n: usize) -> Vec<u8> {
+    npy_header_at_least(n, 0)
+}
+
+/// [`npy_header`], padded with spaces to at least `len` bytes (rounded up to
+/// a multiple of 64). `NumPy` and hftbacktest read the padding as
+/// whitespace.
+fn npy_header_at_least(n: usize, len: usize) -> Vec<u8> {
     let mut dict = format!("{{'descr': {DESCR}, 'fortran_order': False, 'shape': ({n}, )}}");
     let unpadded = 10 + dict.len() + 1;
-    dict.extend(std::iter::repeat_n(
-        ' ',
-        unpadded.next_multiple_of(64) - unpadded,
-    ));
+    let total = unpadded.max(len).next_multiple_of(64);
+    dict.extend(std::iter::repeat_n(' ', total - unpadded));
     dict.push('\n');
     let len = u16::try_from(dict.len()).expect("header under 64 KiB");
     let mut h = b"\x93NUMPY\x01\x00".to_vec();
     h.extend_from_slice(&len.to_le_bytes());
     h.extend_from_slice(dict.as_bytes());
     h
+}
+
+/// Writes an `.npy` file a batch of records at a time, without knowing the
+/// count up front: the header leaves room for any count and is rewritten
+/// by [`Self::finish`].
+pub struct NpyWriter<W: Write + Seek> {
+    w: W,
+    n: usize,
+    header_len: usize,
+}
+
+impl<W: Write + Seek> NpyWriter<W> {
+    /// Reserve the header.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the writer.
+    pub fn new(mut w: W) -> io::Result<Self> {
+        let h = npy_header(usize::MAX);
+        w.write_all(&h)?;
+        Ok(Self {
+            w,
+            n: 0,
+            header_len: h.len(),
+        })
+    }
+
+    /// Append records.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the writer.
+    pub fn write(&mut self, events: &[HbtEvent]) -> io::Result<()> {
+        write_records(&mut self.w, events)?;
+        self.n += events.len();
+        Ok(())
+    }
+
+    /// Records written so far.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// No record written yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Write the final header and return the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error from the writer.
+    pub fn finish(mut self) -> io::Result<W> {
+        let h = npy_header_at_least(self.n, self.header_len);
+        debug_assert_eq!(h.len(), self.header_len);
+        self.w.seek(SeekFrom::Start(0))?;
+        self.w.write_all(&h)?;
+        self.w.seek(SeekFrom::End(0))?;
+        self.w.flush()?;
+        Ok(self.w)
+    }
 }
 
 /// Write events as an hftbacktest-readable `.npy` file.
@@ -211,6 +554,10 @@ pub fn npy_header(n: usize) -> Vec<u8> {
 /// Returns any error from the writer.
 pub fn write_npy<W: Write>(w: &mut W, events: &[HbtEvent]) -> io::Result<()> {
     w.write_all(&npy_header(events.len()))?;
+    write_records(w, events)
+}
+
+fn write_records<W: Write>(w: &mut W, events: &[HbtEvent]) -> io::Result<()> {
     let mut rec = [0u8; RECORD_LEN];
     for e in events {
         for (i, word) in [
@@ -448,5 +795,76 @@ mod tests {
             read_npy(&good[..good.len() - 1]).unwrap_err(),
             "data is not a whole number of records"
         );
+    }
+
+    /// An add placed in front of a resting order is written as a plain add
+    /// (hftbacktest appends it) and counted with the orders it jumped.
+    #[test]
+    fn insert_before_is_counted_with_the_orders_it_jumps() {
+        let mut start = Book::default();
+        for oid in 1..=3 {
+            start.apply(&add(oid, BID, 1000)).unwrap();
+        }
+        // Order 4 goes in front of order 2: it jumps orders 2 and 3.
+        let jump = ev(
+            5,
+            4,
+            BID,
+            1000,
+            EventKind::Add {
+                sz: Sz(100_000),
+                insert_before: Some(2),
+            },
+        );
+        let mut c = Converter::new(&start, Scale::perp(5), 7);
+        let mut out = Vec::new();
+        c.push(&[jump], &mut out).unwrap();
+        let r = c.finish(&mut out);
+        assert_eq!(
+            r,
+            ExportReport {
+                records: 4,
+                seeded_orders: 3,
+                events: 1,
+                insert_before_adds: 1,
+                orders_jumped: 2,
+            }
+        );
+        let ids: Vec<u64> = out.iter().map(|e| e.order_id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        assert!(out.iter().all(|e| e.local_ts == e.exch_ts + 7));
+        assert!(out.iter().all(|e| e.exch_ts == 5), "seed stamped at t0");
+        // Same records as the untracked converter.
+        assert_eq!(out, convert(&start, &[jump], Scale::perp(5), 7));
+    }
+
+    /// Converting in pieces gives the same records as in one go, and the
+    /// streaming writer gives a file the reader accepts.
+    #[test]
+    fn pieces_and_streaming_match_one_go() {
+        let events = [
+            add(1, BID, 1000),
+            add(2, BID, 999),
+            fill(10, 1, BID, 1000, 100_000, 0),
+            fill(10, 2, BID, 999, 100_000, 40_000),
+            filled(10, 1, BID, 1000),
+            add(3, ASK, 1010),
+        ];
+        let whole = convert(&Book::default(), &events, Scale::perp(5), 0);
+        for cut in 0..=events.len() {
+            let mut c = Converter::new(&Book::default(), Scale::perp(5), 0);
+            let mut w = NpyWriter::new(io::Cursor::new(Vec::new())).unwrap();
+            let mut out = Vec::new();
+            c.push(&events[..cut], &mut out).unwrap();
+            w.write(&out).unwrap();
+            out.clear();
+            c.push(&events[cut..], &mut out).unwrap();
+            let r = c.finish(&mut out);
+            w.write(&out).unwrap();
+            assert_eq!(r.records, whole.len());
+            assert_eq!(w.len(), whole.len());
+            let bytes = w.finish().unwrap().into_inner();
+            assert_eq!(read_npy(&bytes).unwrap(), whole, "cut at {cut}");
+        }
     }
 }
