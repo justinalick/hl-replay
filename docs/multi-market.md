@@ -70,16 +70,14 @@ its markets.
 
 ## Reading the node files
 
-Today each coin is read with its own `node::NodeReader` and reconciled
-against its own checkpoints with `node::verified_replay`, then handed to
-`MultiReplay::new`. `tests/multi_market.rs` does this on synthetic files in
-which oids 1, 2 and 5 rest in both SOL and a HIP-3 market. A reader that
-splits all coins in one pass over the files is in progress.
+`node::NodeReader::many(&[(coin, scale), ...]).read_many(diffs, fills)` reads
+every chosen coin in one pass over the all-coin files. Reconcile each coin
+against its own checkpoints with `node::verified_replay`, then hand the
+replays to `MultiReplay::new`. `tests/multi_market.rs` does this on synthetic
+files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market.
 
 ## Still can't do
 
-- Read all coins in one pass over the node files: each coin reads the files
-  again.
 - Simulate hypothetical orders on several markets in one `Simulator`: run one
   per market.
 - Model cross-market effects: margin shared across coins, liquidations, open

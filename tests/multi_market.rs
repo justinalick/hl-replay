@@ -48,11 +48,14 @@ fn files() -> (String, String) {
         ),
         line(102, ""),
     ];
-    let fills = [line(
-        101,
-        r#"["u",{"coin":"xyz:TSLA","px":"251.0","sz":"0.5","side":"B","time":1,"oid":9,"crossed":true,"tid":1,"twapId":null,"fee":"0.1","deployerFee":"0.05"}],
+    let fills = [
+        line(
+            101,
+            r#"["u",{"coin":"xyz:TSLA","px":"251.0","sz":"0.5","side":"B","time":1,"oid":9,"crossed":true,"tid":1,"twapId":null,"fee":"0.1","deployerFee":"0.05"}],
            ["v",{"coin":"xyz:TSLA","px":"251.0","sz":"0.5","side":"A","time":1,"oid":2,"crossed":false,"tid":1,"twapId":null,"fee":"0.0","deployerFee":"0.0"}]"#,
-    )];
+        ),
+        line(102, ""),
+    ];
     (diffs.join("\n"), fills.join("\n"))
 }
 
@@ -63,16 +66,19 @@ fn same_oids_in_two_markets_replay_and_reconcile_together() {
     assert_eq!(chosen[1].asset, 110_001);
     let (diffs, fills) = files();
 
-    // Each coin read from the same all-coin files, with its own rules, and
-    // reconciled against its own checkpoints.
-    let data: Vec<NodeData> = chosen
-        .iter()
-        .map(|m| {
-            NodeReader::new(&m.coin, m.scale)
-                .read(diffs.as_bytes(), fills.as_bytes())
-                .unwrap()
-        })
-        .collect();
+    // Every chosen coin from one pass over the all-coin files, each with its
+    // own rules, then reconciled against its own checkpoints.
+    let coins: Vec<(&str, _)> = chosen.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
+    let data: Vec<NodeData> = NodeReader::many(&coins)
+        .read_many(diffs.as_bytes(), fills.as_bytes())
+        .unwrap();
+    // The same as reading each coin on its own.
+    for (m, d) in chosen.iter().zip(&data) {
+        let alone = NodeReader::new(&m.coin, m.scale)
+            .read(diffs.as_bytes(), fills.as_bytes())
+            .unwrap();
+        assert_eq!(alone.events, d.events, "{}", m.coin);
+    }
     let mut parts = Vec::new();
     for (m, d) in chosen.iter().zip(&data) {
         let seed = read_checkpoint(SEED.as_bytes(), &m.coin, m.scale, Some(100)).unwrap();

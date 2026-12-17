@@ -395,10 +395,10 @@ Who: anyone who trades on Hyperliquid and runs a node. Why: it is the test a use
 
 Who: HIP-3 traders and anyone quoting several coins. Why: the node writes every coin in one file, and fills carry a `deployerFee` for HIP-3 ([node README](https://github.com/hyperliquid-dex/node)); order ids are "not reliably unique across coins" ([Dwellir raw book diffs spec](https://www.dwellir.com/docs/hyperliquid/stream_raw_book_diffs)), so a book keyed by `oid` alone breaks.
 
-- [ ] Books keyed by `(coin, oid)`; one pass over the node files replays a chosen set of coins, HIP-3 names such as `dex:COIN` included
+- [x] Books keyed by `(coin, oid)`; one pass over the node files replays a chosen set of coins, HIP-3 names such as `dex:COIN` included (`multi::MultiReplay`, `NodeReader::many`; tests/multi_market.rs)
 - [x] Tick, lot and minimum-notional rules per market come from the node's `meta` and `perpDexs` info responses or a saved copy, not constants; a market without rules is refused (`market::Markets`; the 5-significant-figure and $10 rules are protocol constants, docs/multi-market.md)
 - [x] The fee model takes the HIP-3 deployer fee; PnL reports it on its own line (`Market::fees`, `Pnl::deployer_fees`)
-- [ ] Reconciliation at every checkpoint for every replayed coin; the allocation-free hot path holds with several coins
+- [x] Reconciliation at every checkpoint for every replayed coin; the allocation-free hot path holds with several coins (each coin through `node::verified_replay`; tests/alloc.rs)
 - [ ] A HIP-3 market in the public fixture, or a stated reason it can't be included
 
 ### M31. A live L4 book from a running node, B11
