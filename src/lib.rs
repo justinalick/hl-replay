@@ -72,6 +72,8 @@ pub mod event;
 pub mod hftbacktest;
 pub mod latency;
 pub mod levels;
+pub mod market;
+
 pub mod node;
 pub mod num;
 pub mod oxford;
@@ -85,4 +87,6 @@ pub mod toxicity;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};
+pub use market::{Market, Markets};
+
 pub use num::{OrderRuleError, Px, Scale, Sz};

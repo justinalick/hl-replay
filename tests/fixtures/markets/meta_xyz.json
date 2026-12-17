@@ -1,0 +1,1 @@
+{"universe":[{"name":"xyz:XYZ100","szDecimals":4,"maxLeverage":20,"marginMode":"strictIsolated","onlyIsolated":true,"growthMode":"enabled"},{"name":"xyz:TSLA","szDecimals":3,"maxLeverage":10,"marginMode":"strictIsolated","onlyIsolated":true}],"marginTables":[],"collateralToken":0}
