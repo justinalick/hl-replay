@@ -1,0 +1,489 @@
+{
+ "by_ahead_usd": {
+  "0": {
+   "exact": 0.4449458078613642,
+   "real_usd": 20146081.68052,
+   "recall": 0.3802585165604404,
+   "recall_ci": [
+    0.2749900318716454,
+    0.4856629892072235
+   ]
+  },
+  "0-10000": {
+   "exact": 0.5197846612730997,
+   "real_usd": 37561261.63481001,
+   "recall": 0.4845137291995025,
+   "recall_ci": [
+    0.4295255555489786,
+    0.5464916370201336
+   ]
+  },
+  "10000-100000": {
+   "exact": 0.6928216456441929,
+   "real_usd": 69064831.68624,
+   "recall": 0.6432953001009303,
+   "recall_ci": [
+    0.5761174391409895,
+    0.7024730396087545
+   ]
+  },
+  "100000-1000000": {
+   "exact": 0.6918622125303802,
+   "real_usd": 131487277.26321001,
+   "recall": 0.6714343733796523,
+   "recall_ci": [
+    0.5647999126373451,
+    0.7607711458520383
+   ]
+  },
+  ">1000000": {
+   "exact": 0.4873923525958261,
+   "real_usd": 19184680.59076,
+   "recall": 0.48583656124142766,
+   "recall_ci": [
+    0.37604935825616237,
+    0.6928829967532765
+   ]
+  }
+ },
+ "by_coin": {
+  "BTC": {
+   "ahead_twins": 361,
+   "exact": 0.63186294263137,
+   "exact_ci": [
+    0.5679367044433751,
+    0.681403873370973
+   ],
+   "false_fill_rate": 0.0,
+   "false_fills": 0,
+   "false_fills_ahead": 0,
+   "order_recall": 0.7565325236282769,
+   "orders": 2531095,
+   "pess": 0.5784869877252988,
+   "pess_ci": [
+    0.5036421534217972,
+    0.6368887808379178
+   ],
+   "real_usd": 238912120.7542,
+   "recall": 0.6008872194189682,
+   "recall_ci": [
+    0.5310294575787025,
+    0.6559815130916604
+   ],
+   "traded": 23383,
+   "untraded": 2507712
+  },
+  "ETH": {
+   "ahead_twins": 17,
+   "exact": 0.6045354703017096,
+   "exact_ci": [
+    0.5275344766444671,
+    0.6668541498703098
+   ],
+   "false_fill_rate": 0.0,
+   "false_fills": 0,
+   "false_fills_ahead": 0,
+   "order_recall": 0.610055423594616,
+   "orders": 1096852,
+   "pess": 0.5039869317429629,
+   "pess_ci": [
+    0.4253461404061441,
+    0.5769366966385215
+   ],
+   "real_usd": 26076372.79808,
+   "recall": 0.5567869976080044,
+   "recall_ci": [
+    0.4798662103318663,
+    0.6224036275538907
+   ],
+   "traded": 5052,
+   "untraded": 1091800
+  },
+  "SOL": {
+   "ahead_twins": 1,
+   "exact": 0.7976330702968989,
+   "exact_ci": [
+    0.6113743171481091,
+    0.8583602335842508
+   ],
+   "false_fill_rate": 0.0,
+   "false_fills": 0,
+   "false_fills_ahead": 0,
+   "order_recall": 0.584877315973961,
+   "orders": 915421,
+   "pess": 0.7821155211045894,
+   "pess_ci": [
+    0.5707476630072283,
+    0.8499857777376622
+   ],
+   "real_usd": 12455639.30326,
+   "recall": 0.788094379469612,
+   "recall_ci": [
+    0.5816831295935253,
+    0.8537087815403187
+   ],
+   "traded": 3994,
+   "untraded": 911427
+  },
+  "xyz:GOLD": {
+   "ahead_twins": 30,
+   "exact": 0.26165566961461884,
+   "exact_ci": [
+    0.08684187806489446,
+    0.4519745006911124
+   ],
+   "false_fill_rate": 0.0,
+   "false_fills": 0,
+   "false_fills_ahead": 0,
+   "order_recall": 0.25,
+   "orders": 81135,
+   "pess": 0.2128282752582734,
+   "pess_ci": [
+    0.03455157828322072,
+    0.41439994970158134
+   ],
+   "real_usd": 257383.15787000002,
+   "recall": 0.23854976443723433,
+   "recall_ci": [
+    0.054059529882756106,
+    0.4373384824351166
+   ],
+   "traded": 224,
+   "untraded": 80911
+  }
+ },
+ "by_fate": {
+  "canceled": {
+   "exact": 0.0,
+   "real_usd": 31233239.98606,
+   "recall": 0.0,
+   "recall_ci": [
+    0.0,
+    0.0
+   ]
+  },
+  "filled": {
+   "exact": 0.7200203948136535,
+   "real_usd": 245352547.00527003,
+   "recall": 0.6842987636408101,
+   "recall_ci": [
+    0.6284780218268,
+    0.7293290125910714
+   ]
+  },
+  "live": {
+   "exact": 0.0,
+   "real_usd": 858345.86421,
+   "recall": 0.0,
+   "recall_ci": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "by_tif": {
+  "alo": {
+   "exact": 0.7254670854833304,
+   "real_usd": 233863246.26897,
+   "recall": 0.6879904133272452,
+   "recall_ci": [
+    0.6267826347214809,
+    0.7478559025222977
+   ]
+  },
+  "gtc": {
+   "exact": 0.16059219164684807,
+   "real_usd": 43580886.58657,
+   "recall": 0.16059271982196802,
+   "recall_ci": [
+    0.10427042795922217,
+    0.2277505232807858
+   ]
+  }
+ },
+ "maker_traded_share": {
+  "eligible_traded_usd": 0.6394546782465713,
+  "one_block_traded_usd": 0.042700363996150396,
+  "paid_priority_traded_usd": 0.23332551319168757
+ },
+ "pooled": {
+  "perps": {
+   "ahead_twins": 379,
+   "exact": 0.6367366141249524,
+   "exact_ci": [
+    0.5819517763247397,
+    0.6828251511657759
+   ],
+   "false_fill_rate": 0.0,
+   "false_fills": 0,
+   "false_fills_ahead": 0,
+   "order_recall": 0.7125720805451911,
+   "orders": 4543368,
+   "pess": 0.5806266340902849,
+   "pess_ci": [
+    0.5170349925332642,
+    0.6346636408863531
+   ],
+   "real_usd": 277444132.85554004,
+   "recall": 0.6051468554905414,
+   "recall_ci": [
+    0.5459039022433989,
+    0.6558980396656527
+   ],
+   "traded": 32429,
+   "untraded": 4510939
+  }
+ },
+ "timing": {
+  "both_filled": 23108,
+  "same_first_block": 21597,
+  "twin_earlier": 3
+ },
+ "windows": [
+  {
+   "adds": 1923174,
+   "candidates": 1438358,
+   "coin": "BTC",
+   "eligible_traded_usd": 124354006.77444,
+   "excluded_crossed": 10,
+   "label": "BTC_20261216_a",
+   "maker_traded_usd": 204618164.18242002,
+   "node_report": {
+    "adds_tif_guessed": 599,
+    "blocks": 50000,
+    "events": 3880282,
+    "fills": 33952,
+    "fills_unmatched": 0,
+    "insert_before": 272858,
+    "modify_halves": 607179,
+    "priority_fills": 3824,
+    "removes_unexplained": 0,
+    "resizes": 496,
+    "seeds": 0
+   },
+   "one_block_orders": 210849,
+   "one_block_traded_usd": 12056583.605640002,
+   "paid_priority_orders": 272858,
+   "paid_priority_traded_usd": 53480820.39782,
+   "paid_taker_blocks": 1208,
+   "px_decimals": 1,
+   "sampled": 1438358,
+   "statuses": true,
+   "sz_decimals": 5,
+   "window_ns": [
+    1797447890348944777,
+    1797451405662491689
+   ]
+  },
+  {
+   "adds": 1485045,
+   "candidates": 1092753,
+   "coin": "BTC",
+   "eligible_traded_usd": 118646662.95708,
+   "excluded_crossed": 6,
+   "label": "BTC_20261216_b",
+   "maker_traded_usd": 179437493.68707,
+   "node_report": {
+    "adds_tif_guessed": 576,
+    "blocks": 40000,
+    "events": 2992832,
+    "fills": 22313,
+    "fills_unmatched": 0,
+    "insert_before": 229917,
+    "modify_halves": 458767,
+    "priority_fills": 2981,
+    "removes_unexplained": 2,
+    "resizes": 321,
+    "seeds": 0
+   },
+   "one_block_orders": 162018,
+   "one_block_traded_usd": 4750655.39054,
+   "paid_priority_orders": 229917,
+   "paid_priority_traded_usd": 34787210.50502,
+   "paid_taker_blocks": 923,
+   "px_decimals": 1,
+   "sampled": 1092753,
+   "statuses": true,
+   "sz_decimals": 5,
+   "window_ns": [
+    1797451405790641593,
+    1797454231867093005
+   ]
+  },
+  {
+   "adds": 828199,
+   "candidates": 637574,
+   "coin": "ETH",
+   "eligible_traded_usd": 14685287.452210002,
+   "excluded_crossed": 1,
+   "label": "ETH_20261216_a",
+   "maker_traded_usd": 23152777.49295,
+   "node_report": {
+    "adds_tif_guessed": 3,
+    "blocks": 50000,
+    "events": 1664282,
+    "fills": 7836,
+    "fills_unmatched": 0,
+    "insert_before": 122720,
+    "modify_halves": 170890,
+    "priority_fills": 959,
+    "removes_unexplained": 0,
+    "resizes": 366,
+    "seeds": 0
+   },
+   "one_block_orders": 66821,
+   "one_block_traded_usd": 1014904.2752600001,
+   "paid_priority_orders": 122720,
+   "paid_priority_traded_usd": 6909027.69302,
+   "paid_taker_blocks": 453,
+   "px_decimals": 2,
+   "sampled": 637574,
+   "statuses": true,
+   "sz_decimals": 4,
+   "window_ns": [
+    1797447890348944777,
+    1797451405662491689
+   ]
+  },
+  {
+   "adds": 601777,
+   "candidates": 459279,
+   "coin": "ETH",
+   "eligible_traded_usd": 11575716.563190002,
+   "excluded_crossed": 0,
+   "label": "ETH_20261216_b",
+   "maker_traded_usd": 19620879.17717,
+   "node_report": {
+    "adds_tif_guessed": 0,
+    "blocks": 40000,
+    "events": 1209835,
+    "fills": 5906,
+    "fills_unmatched": 0,
+    "insert_before": 91677,
+    "modify_halves": 137444,
+    "priority_fills": 516,
+    "removes_unexplained": 4,
+    "resizes": 23,
+    "seeds": 0
+   },
+   "one_block_orders": 50597,
+   "one_block_traded_usd": 775391.8740400001,
+   "paid_priority_orders": 91677,
+   "paid_priority_traded_usd": 6890593.487389999,
+   "paid_taker_blocks": 224,
+   "px_decimals": 2,
+   "sampled": 459279,
+   "statuses": true,
+   "sz_decimals": 4,
+   "window_ns": [
+    1797451405790641593,
+    1797454231867093005
+   ]
+  },
+  {
+   "adds": 86331,
+   "candidates": 81135,
+   "coin": "xyz:GOLD",
+   "eligible_traded_usd": 257383.15787000005,
+   "excluded_crossed": 0,
+   "label": "GOLD_20261217",
+   "maker_traded_usd": 262496.31681,
+   "node_report": {
+    "adds_tif_guessed": 0,
+    "blocks": 60000,
+    "events": 173341,
+    "fills": 615,
+    "fills_unmatched": 0,
+    "insert_before": 1743,
+    "modify_halves": 10525,
+    "priority_fills": 5,
+    "removes_unexplained": 0,
+    "resizes": 1,
+    "seeds": 0
+   },
+   "one_block_orders": 3453,
+   "one_block_traded_usd": 0.0,
+   "paid_priority_orders": 1743,
+   "paid_priority_traded_usd": 4180.20948,
+   "paid_taker_blocks": 4,
+   "px_decimals": 2,
+   "sampled": 81135,
+   "statuses": true,
+   "sz_decimals": 4,
+   "window_ns": [
+    1797478280166073661,
+    1797482542261822608
+   ]
+  },
+  {
+   "adds": 662256,
+   "candidates": 529090,
+   "coin": "SOL",
+   "eligible_traded_usd": 10951747.295240002,
+   "excluded_crossed": 2,
+   "label": "SOL_20261216_a",
+   "maker_traded_usd": 13018626.980700001,
+   "node_report": {
+    "adds_tif_guessed": 1,
+    "blocks": 50000,
+    "events": 1328915,
+    "fills": 4157,
+    "fills_unmatched": 0,
+    "insert_before": 88692,
+    "modify_halves": 155383,
+    "priority_fills": 256,
+    "removes_unexplained": 0,
+    "resizes": 61,
+    "seeds": 0
+   },
+   "one_block_orders": 44295,
+   "one_block_traded_usd": 264888.72417,
+   "paid_priority_orders": 88692,
+   "paid_priority_traded_usd": 1120121.2717400002,
+   "paid_taker_blocks": 101,
+   "px_decimals": 4,
+   "sampled": 529090,
+   "statuses": true,
+   "sz_decimals": 2,
+   "window_ns": [
+    1797447890348944777,
+    1797451405662491689
+   ]
+  },
+  {
+   "adds": 479566,
+   "candidates": 386334,
+   "coin": "SOL",
+   "eligible_traded_usd": 4165989.1144200005,
+   "excluded_crossed": 1,
+   "label": "SOL_20261216_b",
+   "maker_traded_usd": 4873818.80267,
+   "node_report": {
+    "adds_tif_guessed": 1,
+    "blocks": 40000,
+    "events": 961555,
+    "fills": 2398,
+    "fills_unmatched": 0,
+    "insert_before": 57797,
+    "modify_halves": 123830,
+    "priority_fills": 114,
+    "removes_unexplained": 2,
+    "resizes": 60,
+    "seeds": 0
+   },
+   "one_block_orders": 35309,
+   "one_block_traded_usd": 127357.17315000002,
+   "paid_priority_orders": 57797,
+   "paid_priority_traded_usd": 577159.5998800001,
+   "paid_taker_blocks": 39,
+   "px_decimals": 4,
+   "sampled": 386334,
+   "statuses": true,
+   "sz_decimals": 2,
+   "window_ns": [
+    1797451405790641593,
+    1797454231867093005
+   ]
+  }
+ ]
+}

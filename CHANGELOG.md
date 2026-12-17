@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Held-out fill test on node data** (docs/fidelity-node.md). The Oxford test rerun on two hours of our own node output (BTC, ETH, SOL, 2026-12-16, with order statuses, every window verified against every checkpoint), with paid takers and the 400 ms post-only window on: the simulator recovers 60.5% [54.6, 65.6] of held-out maker fill notional (Oxford: 61.2%), 58.1% with every in-window add taken as paid, and 0 of 4,510,939 untraded orders got a fill (379 twins sat ahead of the real order; none filled). `fidelity::holdout_with` (paid takers, window bound, replay settings), `fidelity::candidates_with` (node data without statuses), `examples/holdout_node.rs`, `scripts/fidelity_node.py`; sums in `study/fidelity-node/`. Still can't do: test orders that pay a priority fee (23.3% of maker fill notional on those hours), or say anything about day-to-day variation (one evening); xyz:GOLD (70 minutes, 224 traded orders) is too thin to judge.
+
 - **A real HIP-3 market in the tests (M30 done).** `tests/fixtures/node_hip3`: 10,000 blocks of `xyz:GOLD` from our own mainnet node (2026-12-17), with order statuses and the two bounding checkpoints, users pseudonymized. `tests/hip3_fixture.rs` rebuilds the end checkpoint exactly, replays GOLD together with the SOL node fixture with each market's digest equal to its digest alone, and charges a hypothetical order the HIP-3 deployer fee. The whole 70-minute recording (xyz:GOLD and xyz:SP500) matched all six later checkpoints for both coins. Still can't do: replay spot markets, simulate several markets in one `Simulator`, or model margin shared across markets.
 
 ## 0.5.2 (2026-12-17)
