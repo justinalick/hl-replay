@@ -42,6 +42,9 @@ checkpoints:
     1260150000  l4         sol_1260150000_l4_checkpoint.json.gz
     1260160000  l4         sol_1260160000_l4_checkpoint.json.gz
 
+usable (in every stream, no conflict):
+  blocks 1260150001..=1260160000 (10000 blocks)
+
 replayable windows:
   blocks 1260150001..=1260160000 (10000 blocks, 2026-12-16T19:16:30.966Z to 2026-12-16T19:28:19.423Z) from checkpoint 1260150000, verify at 1260160000
 note: no order status files: windows use diffs and fills only (times in force are guessed)
@@ -51,7 +54,7 @@ clean
 
 Per stream and per file (one hour, in the node's layout): the first and last block and their times, blocks skipped inside the file, rewinds and repeated lines, malformed lines, and a cut-off last line. Per stream: every missing range, every rewind (file, line, the block before and after), and every conflicting block. Across streams: ranges that one stream has and another lacks, within the span all of them cover (streams that start or stop at slightly different blocks are not flagged). Lists stop at 50 entries; the counts beside them are complete.
 
-A **replayable window** is a block range that every stream has in full (diffs and fills, and order statuses if you recorded any), with no conflicting copy and no file with a bad line, starting right after a checkpoint. A checkpoint at height H is the book after block H, so its window starts at H + 1. Later checkpoints inside the window are listed under "verify at": pass them to the replay and it checks the book against each, queue order included. Usable blocks with no checkpoint before them are counted but not listed as a window.
+A **replayable window** is a block range that every stream has in full (diffs and fills, and order statuses if you recorded any), with no conflicting copy and no file with a bad line, that starts right after one checkpoint and ends at a later one. A checkpoint at height H is the book after block H, so its window starts at H + 1; the window ends at the last checkpoint in the usable range, because a replay is only verified up to a checkpoint it reaches. Every checkpoint after the first, up to the end, is listed under "verify at": pass them to the replay and it checks the book against each, queue order included. The report also lists the **usable** ranges (every stream, no conflict) before they are cut to checkpoints, and counts usable blocks outside every window; to use them, make a checkpoint at a block inside them with `hl-node compute-l4-snapshots`.
 
 The exit code is 0 when clean, 1 when there is any problem (a gap, a conflict, a malformed line, an unreadable file, a mismatch between streams, a missing stream, or no window), and 2 when the path can't be read or the command is wrong. Rewinds whose copies all match and cut-off last lines are notes, not problems.
 
@@ -89,6 +92,6 @@ The tests in `tests/check_fixture.rs` do this on copies of the fixture with a 98
 ## Limits
 
 - Checkpoint heights are read from file names, not from the files. A checkpoint whose name has no height is listed with a note and can't start a window.
-- A window is a statement about the files, not about the book. Whether the book rebuilds exactly is known only from the replay, which checks every checkpoint inside the window.
+- A window is a statement about the files, not about the book. Whether the book rebuilds exactly is known only from the replay, which checks every checkpoint in the window.
 - The streaming (non-by-block) outputs and `.lz4` files are not read.
 - From Python, `WindowReader` is not yet exposed: give `NodeReplay` a window whose files hold no rewind or gap before it.

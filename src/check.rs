@@ -15,7 +15,7 @@
 //! blocks, malformed lines, and blocks that one stream has and another
 //! lacks. It lists the checkpoints it finds and the replayable windows:
 //! block ranges present in every stream, with no conflicting copies, that
-//! start right after a checkpoint.
+//! start right after a checkpoint and end at a later one.
 //!
 //! # The rewind rule
 //!
@@ -234,12 +234,14 @@ pub struct CheckpointFile {
 }
 
 /// A block range that every stream has in full, with no conflicting copy,
-/// starting right after a checkpoint.
+/// starting right after a checkpoint and ending at a later one, so that a
+/// replay of it is verified ([`crate::node::verified_replay`] requires a
+/// checkpoint after the seed).
 #[derive(Clone, Debug, Serialize)]
 pub struct Window {
     /// First block (`checkpoint + 1`).
     pub from: u64,
-    /// Last block.
+    /// Last block: the height of the last checkpoint in the usable range.
     pub to: u64,
     /// Number of blocks.
     pub blocks: u64,
@@ -253,8 +255,8 @@ pub struct Window {
     pub checkpoint_path: String,
     /// Its kind (see [`CheckpointFile::kind`]).
     pub checkpoint_kind: &'static str,
-    /// Later checkpoints inside the window, which a replay can be checked
-    /// against.
+    /// Checkpoints after the seed, up to and including `to`: the replay is
+    /// checked against each. Never empty.
     pub verify_at: Vec<u64>,
 }
 
@@ -291,9 +293,9 @@ pub struct CheckReport {
     pub usable: Vec<Range>,
     /// Replayable windows.
     pub windows: Vec<Window>,
-    /// Usable blocks no window covers, because no checkpoint precedes them
-    /// in the same usable range.
-    pub unanchored_blocks: u64,
+    /// Usable blocks no window covers: no checkpoint before them, or none
+    /// after them, in the same usable range.
+    pub unverifiable_blocks: u64,
     /// Problems: gaps, conflicts, malformed lines, mismatches, unreadable
     /// files, a missing stream or no window. Zero means clean.
     pub problems: usize,
@@ -900,8 +902,8 @@ fn mismatches(streams: &[StreamReport], found: &[Stream]) -> (Vec<Mismatch>, usi
     (mismatches, mismatch_count)
 }
 
-/// A window per usable range that has a checkpoint in it, and the usable
-/// blocks no window covers.
+/// A window per usable range with two checkpoints in it (the first starts
+/// it, the last ends it), and the usable blocks no window covers.
 fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (Vec<Window>, u64) {
     let mut windows = Vec::new();
     let mut unanchored = 0;
@@ -915,19 +917,24 @@ fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (
             continue;
         };
         let h = c.height.expect("filtered");
-        unanchored += (h + 1).saturating_sub(r.from);
         let mut verify_at: Vec<u64> = checkpoints
             .iter()
             .filter_map(|c| c.height)
             .filter(|&v| v > h && v <= r.to)
             .collect();
         verify_at.dedup();
+        // A replay is only verified up to its last checkpoint.
+        let Some(&to) = verify_at.last() else {
+            unanchored += r.len();
+            continue;
+        };
+        unanchored += r.len() - (to - h);
         windows.push(Window {
             from: h + 1,
-            to: r.to,
-            blocks: r.to - h,
+            to,
+            blocks: to - h,
             from_time: times.get(h + 1),
-            to_time: times.get(r.to),
+            to_time: times.get(to),
             checkpoint: h,
             checkpoint_path: c.path.clone(),
             checkpoint_kind: c.kind,
@@ -1035,7 +1042,7 @@ fn assemble(
         checkpoints,
         usable,
         windows,
-        unanchored_blocks: unanchored,
+        unverifiable_blocks: unanchored,
         problems,
         notes,
     }
@@ -1138,6 +1145,13 @@ impl CheckReport {
             let h = c.height.map_or("?".to_owned(), |h| h.to_string());
             let _ = writeln!(o, "  {h:>12}  {:<10} {}", c.kind, c.path);
         }
+        let _ = writeln!(o, "\nusable (in every stream, no conflict):");
+        if self.usable.is_empty() {
+            let _ = writeln!(o, "  none");
+        }
+        for r in self.usable.iter().take(LIST_LIMIT) {
+            let _ = writeln!(o, "  blocks {}..={} ({} blocks)", r.from, r.to, r.len());
+        }
         let _ = writeln!(o, "\nreplayable windows:");
         if self.windows.is_empty() {
             let _ = writeln!(o, "  none");
@@ -1166,11 +1180,11 @@ impl CheckReport {
                 }
             );
         }
-        if self.unanchored_blocks > 0 {
+        if self.unverifiable_blocks > 0 {
             let _ = writeln!(
                 o,
-                "  ({} usable blocks have no checkpoint before them)",
-                self.unanchored_blocks
+                "  ({} usable blocks are outside every window: no checkpoint before or after them)",
+                self.unverifiable_blocks
             );
         }
         for n in &self.notes {

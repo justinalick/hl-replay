@@ -74,9 +74,10 @@ fn stream(r: &CheckReport, s: Stream) -> &hl_replay::check::StreamReport {
     r.streams.iter().find(|x| x.stream == s).unwrap()
 }
 
-/// Replay `from..=to` through `WindowReader` and `NodeReader`, checked
-/// against the fixture's checkpoints.
-fn replay(diffs: &[PathBuf], fills: &[PathBuf], to: u64) {
+/// Replay the whole fixture window through `WindowReader` and
+/// `NodeReader`, checked against the closing checkpoint.
+fn replay(diffs: &[PathBuf], fills: &[PathBuf]) {
+    let to = END;
     let scale = Scale::perp(2);
     let data = NodeReader::new("SOL", scale)
         .blocks(Some(SEED + 1), Some(to))
@@ -86,7 +87,7 @@ fn replay(diffs: &[PathBuf], fills: &[PathBuf], to: u64) {
         )
         .unwrap();
     assert_eq!(data.blocks, Some((SEED + 1, to)));
-    let mut cps = vec![
+    let cps = vec![
         read_checkpoint_file(
             format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"),
             "SOL",
@@ -94,18 +95,14 @@ fn replay(diffs: &[PathBuf], fills: &[PathBuf], to: u64) {
             Some(SEED),
         )
         .unwrap(),
+        read_checkpoint_file(
+            format!("{DIR}/sol_{END}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale,
+            Some(END),
+        )
+        .unwrap(),
     ];
-    if to == END {
-        cps.push(
-            read_checkpoint_file(
-                format!("{DIR}/sol_{END}_l4_checkpoint.json.gz"),
-                "SOL",
-                scale,
-                Some(END),
-            )
-            .unwrap(),
-        );
-    }
     let (_, rep) = verified_replay(&data, &cps, ReplayConfig::default()).unwrap();
     assert_eq!(rep.checkpoints_checked, cps.len() - 1);
 }
@@ -148,11 +145,11 @@ fn hours_are_read_in_numeric_order_and_replay_across_files() {
     assert_eq!(s.files[0].hour.as_deref(), Some("20261216/9"));
     assert_eq!(s.files[1].hour.as_deref(), Some("20261216/10"));
     assert_eq!(r.windows.len(), 1);
-    replay(&[d9, d10], &[f9, f10], END);
+    replay(&[d9, d10], &[f9, f10]);
 }
 
 #[test]
-fn gap_in_one_stream_is_reported_and_splits_the_windows() {
+fn gap_in_one_stream_is_reported_and_splits_the_usable_blocks() {
     let (mut d, f) = (lines("raw_book_diffs"), lines("fills"));
     let dir = Dir::new("gap");
     // A writer stall: 985 blocks of diffs lost (node #154).
@@ -169,22 +166,43 @@ fn gap_in_one_stream_is_reported_and_splits_the_windows() {
     assert_eq!(r.mismatches[0].present_in, vec![Stream::Fills]);
     assert_eq!(r.mismatches[0].missing_in, vec![Stream::Diffs]);
     assert!(r.problems >= 2);
-    // Only the part before the gap starts at a checkpoint.
-    assert_eq!(r.windows.len(), 1);
-    assert_eq!((r.windows[0].from, r.windows[0].to), (SEED + 1, a - 1));
-    assert_eq!(r.windows[0].verify_at, Vec::<u64>::new());
-    assert_eq!(r.unanchored_blocks, END - z);
-    // The listed window replays; one that crosses the gap is refused.
+    // Usable on both sides of the gap, but neither side lies between two
+    // checkpoints, so nothing can be replayed and verified.
+    let usable: Vec<(u64, u64)> = r.usable.iter().map(|u| (u.from, u.to)).collect();
+    assert_eq!(usable, vec![(SEED + 1, a - 1), (z + 1, END)]);
+    assert!(r.windows.is_empty());
+    assert_eq!(r.unverifiable_blocks, 10_000 - 985);
+    // The reader passes the part before the gap line for line, and refuses
+    // a range that crosses it.
     let dp = dir
         .0
         .join("node_raw_book_diffs_by_block/hourly/20261216/19");
-    let fp = dir.0.join("node_fills_by_block/hourly/20261216/19");
-    replay(std::slice::from_ref(&dp), std::slice::from_ref(&fp), a - 1);
+    let mut s = String::new();
+    WindowReader::new([&dp], SEED + 1, a - 1)
+        .read_to_string(&mut s)
+        .unwrap();
+    let want = d[..idx(a)].join("\n") + "\n";
+    assert_eq!(s, want);
     let mut s = String::new();
     let e = WindowReader::new([&dp], SEED + 1, END)
         .read_to_string(&mut s)
         .unwrap_err();
     assert!(e.to_string().contains("not in the files"), "{e}");
+
+    // A checkpoint after the gap (only its name is read here) starts a
+    // window that runs to the closing one.
+    let mid = z + 1_000;
+    std::fs::copy(
+        format!("{DIR}/sol_{END}_l4_checkpoint.json.gz"),
+        dir.0.join(format!("sol_{mid}_l4_checkpoint.json.gz")),
+    )
+    .unwrap();
+    let r = dir.check();
+    assert_eq!(r.windows.len(), 1);
+    let w = &r.windows[0];
+    assert_eq!((w.from, w.to, w.checkpoint), (mid + 1, END, mid));
+    assert_eq!(w.verify_at, vec![END]);
+    assert_eq!(r.unverifiable_blocks, (a - 1 - SEED) + 1_000);
 }
 
 #[test]
@@ -229,7 +247,7 @@ fn rewind_with_identical_copies_is_a_note_and_replays_exactly() {
             .read_files(&dp, &fp)
             .is_err()
     );
-    replay(&[dp], &[fp], END);
+    replay(&[dp], &[fp]);
 }
 
 #[test]
@@ -259,9 +277,9 @@ fn rewind_with_a_different_copy_is_a_conflict_and_never_merged() {
     assert_eq!(s.conflicts, vec![bad]);
     assert_eq!(s.conflict_count, 1);
     assert!(r.problems >= 1);
-    assert_eq!(r.windows.len(), 1);
-    assert_eq!((r.windows[0].from, r.windows[0].to), (SEED + 1, bad - 1));
-    assert_eq!(r.unanchored_blocks, END - bad);
+    let usable: Vec<(u64, u64)> = r.usable.iter().map(|u| (u.from, u.to)).collect();
+    assert_eq!(usable, vec![(SEED + 1, bad - 1), (bad + 1, END)]);
+    assert!(r.windows.is_empty());
     let mut s = String::new();
     let e = WindowReader::new([&dp], SEED + 1, END)
         .read_to_string(&mut s)
@@ -286,7 +304,9 @@ fn cut_off_last_line_is_skipped_and_one_mid_file_is_not() {
     assert_eq!(s.last_block, Some(END - 1));
     // Streams that end at different blocks are not a mismatch: recordings stop unevenly.
     assert_eq!(r.mismatch_count, 0);
-    assert_eq!((r.windows[0].from, r.windows[0].to), (SEED + 1, END - 1));
+    // The closing checkpoint is now out of reach: no verified window.
+    assert_eq!((r.usable[0].from, r.usable[0].to), (SEED + 1, END - 1));
+    assert!(r.windows.is_empty());
     assert!(r.notes.iter().any(|n| n.contains("cut-off")));
 
     // The same cut in the middle of a file: its blocks are unusable.
