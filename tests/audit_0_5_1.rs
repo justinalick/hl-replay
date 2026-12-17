@@ -1,7 +1,6 @@
-//! Failing tests from the independent audit of 0.5.1 (label `audit-0.5.1`).
-//! Each test is `#[ignore]`d so CI stays green; run them with
-//! `cargo test --release --test audit_0_5_1 -- --ignored`. Each one
-//! names the issue it reproduces; the fix should un-ignore it.
+//! Tests from the independent audit of 0.5.1 (label `audit-0.5.1`), each
+//! reproducing the issue it names. They failed on 0.5.1 and pass since the
+//! fixes in 0.5.2.
 
 use hl_replay::book::Book;
 use hl_replay::event::{Class, Event, EventKind};
@@ -131,7 +130,6 @@ fn mid_checkpoint(d: &NodeData) -> Checkpoint {
 /// with `checkpoints_checked == 1`, and its replay covers every block to
 /// `END`.
 #[test]
-
 fn blocks_after_the_last_checkpoint_are_not_called_verified() {
     let mut d = data();
     let mid = mid_checkpoint(&d);

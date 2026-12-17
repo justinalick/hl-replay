@@ -199,18 +199,22 @@ fn live_book_follows_the_writer_and_matches_the_checkpoint() {
     notes.extend(live.poll().unwrap().notes);
     assert!(live.book("SOL").is_none());
     feed(&w, &mut live, SEED + 1, SEED + 6_000, 997, &mut notes);
+    // The reader notices the next hour's file on its own clock, so wait
+    // for the rollover as well as the seed.
     poll_until(&mut live, &mut notes, |n| {
         n.iter()
             .any(|x| matches!(x, Note::Seeded { height, .. } if *height == SEED))
+            && n.iter().any(|x| {
+                matches!(
+                    x,
+                    Note::Rollover {
+                        stream: Stream::Diffs,
+                        ..
+                    }
+                )
+            })
     });
     assert!(live.book("SOL").is_some(), "{:?}", live.health());
-    assert!(notes.iter().any(|n| matches!(
-        n,
-        Note::Rollover {
-            stream: Stream::Diffs,
-            ..
-        }
-    )));
     // A restart: the node writes blocks again from an earlier one.
     feed(&w, &mut live, SEED + 5_701, SEED + 6_000, 4_096, &mut notes);
     feed(&w, &mut live, SEED + 6_001, SEED + 6_001, 4_096, &mut notes);
