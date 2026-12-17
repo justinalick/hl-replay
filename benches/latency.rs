@@ -32,13 +32,50 @@ fn pct(sorted: &[u64], p: f64) -> u64 {
     sorted[i]
 }
 
-/// The public node fixture (10,000 blocks of SOL), verified against its
-/// end checkpoint, for `HL_REPLAY_NODE=1`.
+/// Node data for `HL_REPLAY_NODE=1`: the public node fixture (10,000
+/// blocks of SOL), or, with `HL_REPLAY_NODE_DIR` (a node data directory),
+/// `HL_REPLAY_NODE_CHECKPOINTS`, `HL_REPLAY_NODE_COIN` and
+/// `HL_REPLAY_NODE_SZ_DECIMALS`, every checkpoint interval of that
+/// directory, verified, concatenated into one event stream.
 fn node_input() -> (hl_replay::Book, Vec<hl_replay::Event>) {
     use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+    use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+    let t = Instant::now();
+    if let Some(root) = std::env::var_os("HL_REPLAY_NODE_DIR") {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+        let dir = NodeDir::new(root, var("HL_REPLAY_NODE_CHECKPOINTS"));
+        let m = Market::perp(
+            &var("HL_REPLAY_NODE_COIN"),
+            var("HL_REPLAY_NODE_SZ_DECIMALS").parse().unwrap(),
+        );
+        let loaded = dir.load(&m, Window::default()).unwrap();
+        let Loaded::Node { data, checkpoints } = &loaded else {
+            unreachable!()
+        };
+        let (window, report) = verified_replay(
+            data,
+            checkpoints,
+            hl_replay::replay::ReplayConfig::default(),
+        )
+        .unwrap_or_else(|v| panic!("refusing to benchmark: {v}"));
+        let seed = window.into_replay().book().clone();
+        println!(
+            "input: node directory, {} ({} events, {} checkpoints checked)",
+            m.coin,
+            data.events.len(),
+            report.checkpoints_checked
+        );
+        println!(
+            "from compressed files to verified events: {:.3} s",
+            t.elapsed().as_secs_f64()
+        );
+        let Loaded::Node { data, .. } = loaded else {
+            unreachable!()
+        };
+        return (seed, data.events);
+    }
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
     let scale = hl_replay::Scale::perp(2);
-    let t = Instant::now();
     let ck = |h: u64| {
         read_checkpoint_file(
             format!("{dir}/sol_{h}_l4_checkpoint.json.gz"),
@@ -61,14 +98,15 @@ fn node_input() -> (hl_replay::Book, Vec<hl_replay::Event>) {
             .unwrap(),
         )
         .unwrap();
-    verified_replay(&data, &cks, hl_replay::replay::ReplayConfig::default())
+    let (window, _) = verified_replay(&data, &cks, hl_replay::replay::ReplayConfig::default())
         .unwrap_or_else(|v| panic!("refusing to benchmark: {v}"));
+    let seed = window.into_replay().book().clone();
     println!("input: node fixture, SOL ({} events)", data.events.len());
     println!(
         "from compressed files to verified events: {:.3} s",
         t.elapsed().as_secs_f64()
     );
-    (cks[0].book(100_000, 50_000).unwrap(), data.events)
+    (seed, data.events)
 }
 
 fn main() {
