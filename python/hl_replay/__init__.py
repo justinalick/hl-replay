@@ -28,8 +28,10 @@ from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
 from ._hl_replay import NativeDemo as _NativeDemo
 from ._hl_replay import NativeLive as _NativeLive
+from ._hl_replay import AloRates, read_replica as _read_replica
 
 __all__ = [
+    "AloRates",
     "Context",
     "Live",
     "LiveDemo",
@@ -45,6 +47,7 @@ __all__ = [
     "fixture_paths",
     "node_fixture_dir",
     "node_fixture_paths",
+    "read_replica",
 ]
 __version__ = "0.5.3"
 
@@ -467,6 +470,14 @@ class Simulation:
     fee (``report["priority_fills"]``), and for 400 ms after a post-only
     order rests, real adds that paid a fee (``insertBefore``) go ahead of
     it, with the younger orders they skipped, which paid too.
+
+    With ``alo_rates`` (from :func:`read_replica`) the rates every real
+    post-only order paid are known, and simulated post-only orders pay
+    ``alo_rate_bps``: see ``docs/priority-fees.md``. ``orders`` then has
+    ``priority_jumped`` (size the order went ahead of when placed) and
+    ``priority_passed`` (size that went ahead of it afterwards), and
+    ``alo_priority_fees`` is the fee charged in USDC, which Hyperliquid
+    takes at placement whether or not the order fills.
     """
 
     def __init__(self, raw: dict) -> None:
@@ -475,6 +486,20 @@ class Simulation:
         self.pnl: dict = dict(raw["pnl"])
         self.anomalies: int = raw["anomalies"]
         self.blocks: int = raw["blocks"]
+        self.alo_priority_fees: float = raw["alo_priority_fees"]
+
+
+def read_replica(paths: str | PathLike | list[str | PathLike], assets: int | list[int]) -> AloRates:
+    """Read the post-only (ALO) orders of ``assets`` (asset ids: BTC 0,
+    ETH 1, SOL 5; HIP-3 ``100000 + 10000 * dex index + coin index``) and
+    the priority rates they paid from a node's ``replica_cmds`` files, in
+    order (plain, ``.gz`` or ``.zst``; decompress Hyperliquid's ``.lz4``
+    archive first). ``rates()`` maps oid to rate in units of 10^-8 of
+    resting notional (10,000 = 1 bp); ``info()`` gives counts and the block
+    times covered."""
+    ps = [paths] if isinstance(paths, (str, PathLike)) else list(paths)
+    a = [assets] if isinstance(assets, int) else list(assets)
+    return _read_replica([str(p) for p in ps], a)
 
 
 class _Replay:
@@ -521,6 +546,8 @@ class _Replay:
         maker_fee: float = 0.0,
         taker_fee: float = 0.0,
         impact: bool = False,
+        alo_rate_bps: float = 0.0,
+        alo_rates: AloRates | None = None,
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
@@ -533,9 +560,28 @@ class _Replay:
         size from the orders they hit, and hypothetical resting orders take
         each lot of historical flow once, in price-time priority. First
         order only: nobody reacts to the hypothetical orders.
+
+        ``alo_rates`` (from :func:`read_replica`, covering the replayed
+        blocks) models post-only priority from the rates real orders paid,
+        and ``alo_rate_bps`` is the rate every simulated post-only order
+        pays (in bp of resting notional, in steps of 0.0001 bp).
         """
-        raw = self._session.simulate(strategy, latency, cancel_timing, maker_fee, taker_fee, impact)
+        if alo_rate_bps < 0:
+            raise ValueError("alo_rate_bps must not be negative")
+        rate = round(alo_rate_bps * 10_000)
+        raw = self._session.simulate(
+            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates
+        )
         return Simulation(raw)
+
+    def priority_fees(self, alo_rates: AloRates) -> dict:
+        """What real post-only orders paid for priority in this replay:
+        counts, the share that paid, rate quantiles in bp and fees in USDC,
+        overall (``all``), ``by_distance`` from the best price and
+        ``by_hour``. Same report as ``hl-replay priority-fees --json``."""
+        import json
+
+        return json.loads(self._session.priority_fees(alo_rates))
 
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
         """All blocks from :meth:`blocks` in one frame."""

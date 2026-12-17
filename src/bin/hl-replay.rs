@@ -101,6 +101,19 @@ Usage:
       --speed (default 1), and follows it as above until the last block,
       checking each checkpoint as it lands. --market defaults to the
       bundled fixtures' coin (SOL=2, xyz:GOLD=4).
+  hl-replay priority-fees <node data dir> --checkpoints <dir> --coin <COIN>
+          --replica <file>... [--asset <id>] [--markets <dir>]
+          [--sz-decimals <n>] [--from <block>] [--to <block>] [--json]
+      What other makers paid for post-only (ALO) priority: read the
+      rates of the coin's post-only orders from the node's replica_cmds
+      files (plain, .gz or .zst; decompress Hyperliquid's .lz4 archive
+      first), replay the verified window and report the share that paid
+      and the rates (bp of resting notional) and USDC fees, by distance
+      from the best price and by hour. The asset id comes from --markets
+      (saved meta/perpDexs info), --asset, or is built in for BTC (0),
+      ETH (1) and SOL (5). Fees are charged at placement whether or not
+      the order fills. Exit 0 on a report, 2 on a usage, I/O or
+      verification error.
   hl-replay --version
   hl-replay --help
 
@@ -109,7 +122,8 @@ Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
       https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md
       https://github.com/justinalick/hl-replay/blob/main/docs/extract.md
       https://github.com/justinalick/hl-replay/blob/main/docs/live.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/server.md";
+      https://github.com/justinalick/hl-replay/blob/main/docs/server.md
+      https://github.com/justinalick/hl-replay/blob/main/docs/priority-fees.md";
 
 /// The command being run, so a usage error shows only its section.
 static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -157,7 +171,7 @@ fn help_for(cmd: Option<&str>) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(c) = args.first() {
-        if ["check", "own-orders", "export", "extract", "live", "serve"].contains(&c.as_str()) {
+        if ["check", "own-orders", "export", "extract", "live", "serve", "priority-fees"].contains(&c.as_str()) {
             let _ = COMMAND.set(c.clone());
         }
     }
@@ -168,6 +182,7 @@ fn main() -> ExitCode {
         Some("extract") => extract(&args[1..]),
         Some("live") => live(&args[1..]),
         Some("serve") => serve(&args[1..]),
+        Some("priority-fees") => priority_fees(&args[1..]),
         Some("--version" | "-V") => {
             println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -1376,5 +1391,170 @@ fn serve_run(args: &[String]) -> Result<(), String> {
         }
     }
     live_summary(live.stats(), false);
+    Ok(())
+}
+
+/// Asset ids of the coins whose size decimals are built in too.
+fn builtin_asset(coin: &str) -> Option<u32> {
+    match coin {
+        "BTC" => Some(0),
+        "ETH" => Some(1),
+        "SOL" => Some(5),
+        _ => None,
+    }
+}
+
+/// Options of `priority-fees`.
+#[derive(Default)]
+struct PrioArgs {
+    dir: Option<String>,
+    cks: Option<String>,
+    coin: Option<String>,
+    replica: Vec<String>,
+    asset: Option<u32>,
+    markets: Option<String>,
+    sz_dec: Option<u32>,
+    window: hl_replay::source::Window,
+    json: bool,
+}
+
+/// `Ok(None)` for `--help`.
+fn parse_prio(args: &[String]) -> Result<Option<PrioArgs>, String> {
+    let mut o = PrioArgs::default();
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} needs a value"))
+        };
+        let num = |v: String| {
+            v.parse::<u64>()
+                .map_err(|_| format!("{a}: not a number: {v:?}"))
+        };
+        match a.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--json" => o.json = true,
+            "--checkpoints" => o.cks = Some(val()?),
+            "--coin" => o.coin = Some(val()?),
+            "--markets" => o.markets = Some(val()?),
+            "--asset" => {
+                o.asset = Some(u32::try_from(num(val()?)?).map_err(|e| e.to_string())?);
+            }
+            "--sz-decimals" => {
+                let d = u32::try_from(num(val()?)?).ok().filter(|&d| d <= 6);
+                o.sz_dec = Some(d.ok_or("--sz-decimals must be 0 to 6")?);
+            }
+            "--from" => o.window.from_block = Some(num(val()?)?),
+            "--to" => o.window.to_block = Some(num(val()?)?),
+            "--replica" => {
+                o.replica.push(val()?);
+                while let Some(n) = it.next_if(|n| !n.starts_with("--")) {
+                    o.replica.push(n.clone());
+                }
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option {s:?}")),
+            s if o.dir.is_none() => o.dir = Some(s.to_owned()),
+            s => return Err(format!("unexpected argument {s:?}")),
+        }
+    }
+    if o.dir.is_none() || o.cks.is_none() || o.coin.is_none() {
+        return Err("priority-fees needs a node data directory, --checkpoints and --coin".into());
+    }
+    if o.replica.is_empty() {
+        return Err("priority-fees needs --replica <replica_cmds file>...".into());
+    }
+    Ok(Some(o))
+}
+
+fn priority_fees(args: &[String]) -> ExitCode {
+    match parse_prio(args) {
+        Ok(None) => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Err(m) => usage(&m),
+        Ok(Some(o)) => match priority_fees_run(&o) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(OwnErr::Usage(m)) => usage(&m),
+            Err(OwnErr::Fail(m)) => {
+                eprintln!("error: {m}");
+                ExitCode::from(2)
+            }
+        },
+    }
+}
+
+fn prio_market(o: &PrioArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
+    if let Some(m) = &o.markets {
+        return hl_replay::Markets::from_info_dir(m)
+            .and_then(|ms| ms.get(coin).cloned())
+            .map_err(|e| OwnErr::Fail(format!("{m}: {e}")));
+    }
+    let d = o
+        .sz_dec
+        .or_else(|| hl_replay::Scale::for_coin(coin).map(|s| s.sz_decimals))
+        .ok_or_else(|| OwnErr::Usage(format!("give --sz-decimals or --markets for {coin:?}")))?;
+    let a = o
+        .asset
+        .or_else(|| builtin_asset(coin))
+        .ok_or_else(|| OwnErr::Usage(format!("give --asset or --markets for {coin:?}")))?;
+    let mut m = hl_replay::Market::perp(coin, d);
+    m.asset = a;
+    Ok(m)
+}
+
+fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
+    use hl_replay::source::Source;
+
+    let fail = |m: String| OwnErr::Fail(m);
+    let (dir, cks, coin) = (
+        o.dir.as_deref().unwrap_or_default(),
+        o.cks.as_deref().unwrap_or_default(),
+        o.coin.as_deref().unwrap_or_default(),
+    );
+    let market = prio_market(o, coin)?;
+    let rates = hl_replay::node::open_many(&o.replica)
+        .map_err(|e| e.to_string())
+        .and_then(|r| {
+            hl_replay::priority::read_replica(r, &[market.asset]).map_err(|e| e.to_string())
+        })
+        .map_err(|e| fail(format!("reading replica_cmds: {e}")))?;
+    let files = hl_replay::source::NodeDir::new(dir, cks)
+        .files(o.window)
+        .map_err(|e| fail(format!("{dir}: {e}")))?;
+    let loaded = files
+        .load(&market, o.window)
+        .map_err(|e| fail(e.to_string()))?;
+    let window = loaded
+        .verify(hl_replay::replay::ReplayConfig::default())
+        .map_err(|v| {
+            fail(format!(
+                "the data did not verify, so nothing is reported: {v}"
+            ))
+        })?;
+    let d = hl_replay::priority::distribution(window.into_replay(), &rates)
+        .map_err(|e| fail(e.to_string()))?;
+    if o.json {
+        let mut v = d.to_json();
+        v["coin"] = coin.into();
+        v["asset"] = market.asset.into();
+        v["replica_blocks"] = rates.blocks.into();
+        v["replica_orders"] = rates.orders.len().into();
+        v["replica_not_rested"] = rates.not_rested.into();
+        v["replica_non_alo_priced"] = rates.non_alo_priced.into();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&v).map_err(|e| fail(e.to_string()))?
+        );
+    } else {
+        println!(
+            "{coin} (asset {}): {} post-only orders read from {} replica_cmds blocks",
+            market.asset,
+            rates.orders.len(),
+            rates.blocks
+        );
+        print!("{}", d.to_text());
+    }
     Ok(())
 }

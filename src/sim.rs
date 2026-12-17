@@ -53,7 +53,9 @@
 //! size an order behind ours is spared is not carried forward, and the
 //! historical book the strategy reads is unchanged.
 
+use std::collections::VecDeque;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -100,6 +102,13 @@ pub struct Queue {
     /// Every add at this level inside the window goes ahead
     /// ([`Self::assume_window_adds_paid`]).
     all_paid: bool,
+    /// This order's own post-only priority rate and the rates historical
+    /// orders paid, by oid ([`Simulator::with_alo_priority`]).
+    prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
+    /// Size this order went ahead of at placement by its rate.
+    jumped: u64,
+    /// Size that went ahead of this order after it rested, by priority.
+    passed: u64,
 }
 
 impl Queue {
@@ -159,6 +168,9 @@ impl Queue {
             hidden: None,
             behind: Vec::new(),
             all_paid: false,
+            prio: None,
+            jumped: 0,
+            passed: 0,
         };
         for (oid, s) in ahead {
             q.ahead += s.0;
@@ -238,6 +250,34 @@ impl Queue {
         self.anomalies
     }
 
+    /// Historical size this order went ahead of when it was placed, by
+    /// paying a higher post-only priority rate than those orders
+    /// ([`Simulator::with_alo_priority`]).
+    pub fn jumped(&self) -> Sz {
+        Sz(self.jumped)
+    }
+
+    /// Historical size that went ahead of this order while it rested, by
+    /// post-only priority (`insertBefore`, a higher rate, or the
+    /// pessimistic bound).
+    pub fn passed(&self) -> Sz {
+        Sz(self.passed)
+    }
+
+    /// Move the last historical orders ahead of this one, `moved` (front
+    /// first, with sizes), behind it: it outbid them in the priority window.
+    fn jump(&mut self, moved: Vec<(u64, u64)>) {
+        for &(o, s) in &moved {
+            if self.ahead_oids.remove(&o) {
+                self.ahead = self.ahead.saturating_sub(s);
+                self.jumped += s;
+            }
+        }
+        let mut behind = moved;
+        behind.append(&mut self.behind);
+        self.behind = behind;
+    }
+
     /// Close the block. Size still owed (see [`Self::on_event`]) has no
     /// explanation in the data: it is dropped and counted as an anomaly.
     pub fn end_block(&mut self) {
@@ -296,42 +336,8 @@ impl Queue {
             };
         }
         if let EventKind::Add { sz, insert_before } = e.kind {
-            // A post-only order placed by priority directly in front of an
-            // order ahead of this one is ahead of this one too
-            // (`insertBefore`, node data only).
-            //
-            // While this order, which paid no fee, is in its window, every
-            // order behind it is younger, so in the window too, and the
-            // level's tail from this order back is sorted by fee rate. A
-            // priority add outranks this order, and so does every order
-            // behind it that the add did not jump: it went in front of the
-            // first order with a lower rate, so those it skipped paid at
-            // least as much (Hyperliquid's priority fees doc, "ALO
-            // priority"). A payer that found nothing to jump shows no
-            // `insertBefore` until a later add skips it, so this is a
-            // lower bound on what goes ahead; [`Self::assume_window_adds_paid`]
-            // is the upper one.
-            if e.px != self.px {
-                return 0;
-            }
-            let ahead_of_us = |a: u64| {
-                self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a)
-            };
-            if insert_before.is_some_and(ahead_of_us) {
-                self.go_ahead(e.oid, sz.0);
-            } else if self.tracks_behind(e.ts_ns) {
-                if insert_before.is_some() || self.all_paid {
-                    let skipped = insert_before
-                        .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
-                        .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
-                    let moved: Vec<_> = self.behind.drain(..skipped).collect();
-                    for (o, s) in moved {
-                        self.go_ahead(o, s);
-                    }
-                    self.go_ahead(e.oid, sz.0);
-                } else {
-                    self.behind.push((e.oid, sz.0));
-                }
+            if e.px == self.px {
+                self.on_add(e, sz.0, insert_before);
             }
             return 0;
         }
@@ -380,6 +386,62 @@ impl Queue {
             self.take_from(traded, &mut pool)
         } else {
             0
+        }
+    }
+
+    /// A same-level add (see [`Self::on_flow`]).
+    fn on_add(&mut self, e: &Event, sz: u64, insert_before: Option<u64>) {
+        // A post-only order placed by priority directly in front of an
+        // order ahead of this one is ahead of this one too
+        // (`insertBefore`, node data only).
+        //
+        // While this order, which paid no fee, is in its window, every
+        // order behind it is younger, so in the window too, and the
+        // level's tail from this order back is sorted by fee rate. A
+        // priority add outranks this order, and so does every order
+        // behind it that the add did not jump: it went in front of the
+        // first order with a lower rate, so those it skipped paid at
+        // least as much (Hyperliquid's priority fees doc, "ALO
+        // priority"). A payer that found nothing to jump shows no
+        // `insertBefore` until a later add skips it, so this is a
+        // lower bound on what goes ahead; [`Self::assume_window_adds_paid`]
+        // is the upper one.
+        let ahead_of_us =
+            |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a);
+        if insert_before.is_some_and(ahead_of_us) {
+            self.go_ahead(e.oid, sz);
+            self.passed += sz;
+        } else if let Some((own, rate)) = self
+            .prio
+            .as_ref()
+            .map(|(own, r)| (*own, r.get(&e.oid).copied().unwrap_or(0)))
+        {
+            // Rates known: inside this order's window the tail is
+            // sorted by rate, highest first, and an equal rate stays
+            // behind the older order.
+            if self.tracks_behind(e.ts_ns) {
+                if rate > own {
+                    self.go_ahead(e.oid, sz);
+                    self.passed += sz;
+                } else {
+                    self.behind.push((e.oid, sz));
+                }
+            }
+        } else if self.tracks_behind(e.ts_ns) {
+            if insert_before.is_some() || self.all_paid {
+                let skipped = insert_before
+                    .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
+                    .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
+                let moved: Vec<_> = self.behind.drain(..skipped).collect();
+                for (o, s) in moved {
+                    self.go_ahead(o, s);
+                    self.passed += s;
+                }
+                self.go_ahead(e.oid, sz);
+                self.passed += sz;
+            } else {
+                self.behind.push((e.oid, sz));
+            }
         }
     }
 
@@ -604,6 +666,11 @@ struct State {
     hidden: Vec<Option<u64>>,
     /// [`Simulator::assume_window_adds_paid`].
     all_paid: bool,
+    /// [`Simulator::with_alo_priority`]: own rate, historical rates.
+    prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
+    /// With `prio`: historical adds of the last
+    /// [`ALO_PRIORITY_WINDOW_NS`], (block time, oid), oldest first.
+    young: VecDeque<(u64, u64)>,
     next_rest: u64,
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
@@ -689,6 +756,60 @@ impl<'a> Simulator<'a> {
     pub fn assume_window_adds_paid(mut self) -> Self {
         self.st.all_paid = true;
         self
+    }
+
+    /// Model post-only priority from the rates orders actually paid
+    /// ([`crate::priority::read_replica`] on the node's `replica_cmds`,
+    /// [`crate::priority::AloRates::rate_map`]): `rates` maps oid to rate
+    /// in units of 10^-8 of resting notional, and every hypothetical
+    /// post-only order pays `own_rate` in the same units (0 for none).
+    ///
+    /// Hyperliquid sorts the tail of each level made of orders placed in
+    /// the last [`ALO_PRIORITY_WINDOW_NS`] by rate, highest first. So a
+    /// hypothetical order goes ahead of the orders at the back of its level
+    /// that are younger than the window and paid less than `own_rate`, and,
+    /// while its own window is open, a later add at its level goes ahead of
+    /// it if that add paid more. Equal rates keep time order. An oid not in
+    /// `rates` counts as having paid nothing, so `rates` must cover the
+    /// replayed blocks ([`crate::priority::AloRates::covers`]). This
+    /// replaces the bounds of [`Self::assume_window_adds_paid`], which is
+    /// ignored with it; an add the data places in front of an order ahead
+    /// (`insertBefore`) still goes ahead. The fee itself is charged
+    /// whether or not the order fills; [`Self::alo_priority_fees`] sums it.
+    #[must_use]
+    pub fn with_alo_priority(mut self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
+        self.st.prio = Some((own_rate, Arc::new(rates)));
+        self
+    }
+
+    /// The size a resting or finished order went ahead of when placed by
+    /// its priority rate, and the size that went ahead of it by priority
+    /// afterwards: `(jumped, passed)`. `None` for an order that never
+    /// rested.
+    pub fn priority_effect(&self, id: OrderId) -> Option<(Sz, Sz)> {
+        self.st.queues[id.0 as usize]
+            .as_ref()
+            .map(|q| (q.jumped(), q.passed()))
+    }
+
+    /// Post-only priority fees owed by the hypothetical orders, in price
+    /// times size units of the replay's scale times the rate: the sum over
+    /// every post-only order that rested of `px * sz * own_rate / 10^8`,
+    /// as raw `px.0 * sz.0 * own_rate` (divide by the scale's price and
+    /// size divisors and by 10^8 for USDC). Hyperliquid charges it at
+    /// placement whether or not the order fills. Zero without
+    /// [`Self::with_alo_priority`].
+    pub fn alo_priority_fees(&self) -> u128 {
+        let Some((own, _)) = &self.st.prio else {
+            return 0;
+        };
+        self.st
+            .orders
+            .iter()
+            .zip(&self.st.queues)
+            .filter(|(o, q)| o.tif == Tif::Alo && q.is_some())
+            .map(|(o, _)| u128::from(o.px.0.unsigned_abs()) * u128::from(o.sz.0) * u128::from(*own))
+            .sum()
     }
 
     /// The underlying replay.
@@ -951,7 +1072,15 @@ impl State {
             Queue::join_back(book, o.side, o.px, sz)
         }
         .placed_without_fee(ts_ns);
-        let q = if self.all_paid {
+        let q = if let Some((own, rates)) = &self.prio {
+            let mut q = q;
+            q.prio = Some((*own, Arc::clone(rates)));
+            if *own > 0 {
+                let moved = self.outbid(book, &q, ts_ns, *own, rates);
+                q.jump(moved);
+            }
+            q
+        } else if self.all_paid {
             q.assume_window_adds_paid()
         } else {
             q
@@ -960,6 +1089,46 @@ impl State {
         self.rested_at[id.0 as usize] = self.next_rest;
         self.next_rest += 1;
         self.resting.push(id);
+    }
+
+    /// The historical orders at the back of `q`'s level that a new order
+    /// paying `own` goes ahead of: those placed less than
+    /// [`ALO_PRIORITY_WINDOW_NS`] before `ts_ns` that paid less, front
+    /// first, with the sizes `q` counts.
+    fn outbid(
+        &self,
+        book: &Book,
+        q: &Queue,
+        ts_ns: u64,
+        own: u64,
+        rates: &FxHashMap<u64, u64>,
+    ) -> Vec<(u64, u64)> {
+        let young: FxHashSet<u64> = self
+            .young
+            .iter()
+            .filter(|&&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) > ts_ns)
+            .map(|&(_, o)| o)
+            .collect();
+        let level: Vec<(u64, u64)> = book
+            .level_orders(q.side, q.px)
+            .into_iter()
+            .filter(|(o, _)| q.ahead_oids.contains(o))
+            .map(|(o, s)| {
+                (
+                    o,
+                    if self.cfg.impact {
+                        self.effective(o, s)
+                    } else {
+                        s.0
+                    },
+                )
+            })
+            .collect();
+        let keep = level
+            .iter()
+            .rposition(|(o, _)| !young.contains(o) || rates.get(o).copied().unwrap_or(0) >= own)
+            .map_or(0, |i| i + 1);
+        level[keep..].to_vec()
     }
 
     /// Size of a historical order left after hypothetical takers (impact
@@ -1211,6 +1380,18 @@ impl Observer for State {
     }
 
     fn on_event(&mut self, book: &Book, e: &Event) {
+        if self.prio.is_some() {
+            while self
+                .young
+                .front()
+                .is_some_and(|&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) <= e.ts_ns)
+            {
+                self.young.pop_front();
+            }
+            if matches!(e.kind, EventKind::Add { .. }) {
+                self.young.push_back((e.ts_ns, e.oid));
+            }
+        }
         if self.cfg.impact {
             self.on_event_impact(book, e);
             return;
@@ -1984,6 +2165,50 @@ mod tests {
             feed(&mut q, &mut book, ev);
         }
         assert_eq!(q.ahead(), Sz(2));
+    }
+
+    /// With the rates orders paid (`replica_cmds`), a hypothetical
+    /// post-only order that pays a rate goes ahead of the young tail of
+    /// its level that paid less, and while its window is open an add that
+    /// paid more goes ahead of it; after the window nothing passes it.
+    #[test]
+    fn known_rates_place_a_paying_order_in_the_sorted_tail() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t - 1_000_000_000, 1, BID, 100, 2); // old: never jumped
+        e.add(t, 2, BID, 100, 3); // young, rate 5
+        e.add(t, 3, BID, 100, 4); // young, rate 0
+        e.add(t + 100_000_000, 9, ASK, 200, 1); // we land here
+        e.add(t + 200_000_000, 4, BID, 100, 5); // rate 20, in our window
+        e.add(t + 300_000_000, 5, BID, 100, 6); // rate 1, in our window
+        e.add(t + 600_000_000, 6, BID, 100, 7); // rate 99, window over
+        let rates: FxHashMap<u64, u64> = [(2, 5), (4, 20), (5, 1), (6, 99)].into_iter().collect();
+        let run = |own: Option<u64>| {
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            if let Some(own) = own {
+                s = s.with_alo_priority(own, rates.clone());
+            }
+            step(&mut s);
+            step(&mut s);
+            let id = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+            while s.step().is_some() {}
+            let (jumped, passed) = s.priority_effect(id).unwrap();
+            (
+                s.queue_position(id).unwrap().ahead,
+                jumped,
+                passed,
+                s.alo_priority_fees(),
+            )
+        };
+        // Pays 10: goes ahead of both young orders (5 and 0), then the
+        // add paying 20 passes it; the one paying 1 does not.
+        assert_eq!(run(Some(10)), (Sz(2 + 5), Sz(3 + 4), Sz(5), 100 * 10));
+        // Pays 3: ahead of the order paying 0, behind the one paying 5.
+        assert_eq!(run(Some(3)), (Sz(2 + 3 + 5), Sz(4), Sz(5), 300));
+        // Pays nothing: both paying adds in the window pass it.
+        assert_eq!(run(Some(0)), (Sz(2 + 3 + 4 + 5 + 6), Sz(0), Sz(11), 0));
+        // Rates unknown, no insertBefore: the lower bound, nothing passes.
+        assert_eq!(run(None), (Sz(2 + 3 + 4), Sz(0), Sz(0), 0));
     }
 
     /// While our window is open, every order behind us is younger than we

@@ -1,0 +1,780 @@
+//! What other makers pay for post-only (ALO) priority (ROADMAP M33).
+//!
+//! Hyperliquid sorts the tail of each price level made of orders placed in
+//! the last 400 ms ([`crate::sim::ALO_PRIORITY_WINDOW_NS`]) by priority
+//! rate, highest first. An order action pays for that with a grouping of
+//! the form `{"p": N}`: the rate is `N / 10^8` of the order's resting
+//! notional, so `p = 10_000` is 1 bp, and "ALO priority fees are deducted
+//! at time of placing the order regardless of whether the order fills"
+//! ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)).
+//! The docs give the USDC value as `order_price * order_sz * rate`.
+//!
+//! The node's raw book diffs show where a priority add went
+//! (`insertBefore`) but not what it paid. The node's `replica_cmds` files
+//! hold every action in order with its response, so the rate of each
+//! post-only order can be joined to its oid there. [`read_replica`] does
+//! that for chosen assets; [`AloRates`] is what it returns, and what
+//! [`crate::sim::Simulator::with_alo_priority`] reads to place a
+//! hypothetical order that pays a rate of its own; [`distribution`]
+//! reports the rates by distance from the best price and by hour.
+//!
+//! Limits. Only the first fill-or-rest status of each order is read: an
+//! order that rested gets its oid from the `resting` status, one that
+//! filled in full never rests and is not counted. A modify keeps no
+//! queue priority and carries no grouping; its new order counts as unpaid.
+//! Rates are read for actions where every order is post-only, as the docs
+//! require for ALO priority; a grouping on any other action is counted
+//! apart ([`AloRates::non_alo_priced`]).
+
+// Rates, sizes and counts become f64 only for the report's figures.
+#![allow(clippy::cast_precision_loss)]
+
+use std::fmt::{self, Write as _};
+use std::io::BufRead;
+
+use rustc_hash::FxHashMap;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
+
+use crate::book::Book;
+use crate::event::{Class, Event, EventKind, Side};
+use crate::num::Px;
+use crate::replay::{Observer, Replay, ReplayError};
+
+/// Priority rate units: the `p` of a grouping is this many per 1.
+pub const RATE_DENOM: u64 = 100_000_000;
+
+/// One post-only order that came to rest, read from `replica_cmds`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AloOrder {
+    /// Block time, ns since the Unix epoch (UTC).
+    pub ts_ns: u64,
+    /// Asset id (`a` in the action).
+    pub asset: u32,
+    /// Side.
+    pub side: Side,
+    /// Limit price, as sent.
+    pub px: f64,
+    /// Size, as sent.
+    pub sz: f64,
+    /// Priority rate in units of 10^-8 (`p` of the grouping), 0 if unpaid.
+    pub rate: u64,
+}
+
+impl AloOrder {
+    /// Rate in basis points.
+    pub fn rate_bps(&self) -> f64 {
+        self.rate as f64 / 1e4
+    }
+
+    /// Fee in USDC, as the docs define it: price times size times rate.
+    pub fn fee_usdc(&self) -> f64 {
+        self.px * self.sz * self.rate as f64 / RATE_DENOM as f64
+    }
+}
+
+/// Post-only orders and their priority rates, by oid.
+#[derive(Clone, Debug, Default)]
+pub struct AloRates {
+    /// Every post-only order on the chosen assets that rested, by oid,
+    /// paid or not.
+    pub orders: FxHashMap<u64, AloOrder>,
+    /// Block lines read.
+    pub blocks: u64,
+    /// First and last block time read, ns.
+    pub first_ts_ns: Option<u64>,
+    /// Last block time read, ns.
+    pub last_ts_ns: Option<u64>,
+    /// Post-only orders on the chosen assets that did not rest (rejected,
+    /// or an error status), skipped.
+    pub not_rested: u64,
+    /// Actions on the chosen assets with a priority grouping that are not
+    /// all post-only (IOC priority, whose fee is in node fills'
+    /// `priorityGas`, or anything the docs do not describe).
+    pub non_alo_priced: u64,
+}
+
+impl AloRates {
+    /// The rate an order paid, in 10^-8, or `None` if `oid` is not a
+    /// post-only order read here.
+    pub fn rate(&self, oid: u64) -> Option<u64> {
+        self.orders.get(&oid).map(|o| o.rate)
+    }
+
+    /// Whether `ts_ns` lies inside the block times read.
+    pub fn covers(&self, ts_ns: u64) -> bool {
+        matches!((self.first_ts_ns, self.last_ts_ns), (Some(a), Some(b)) if a <= ts_ns && ts_ns <= b)
+    }
+
+    /// Rates only, by oid, for [`crate::sim::Simulator::with_alo_priority`].
+    pub fn rate_map(&self) -> FxHashMap<u64, u64> {
+        self.orders.iter().map(|(&o, a)| (o, a.rate)).collect()
+    }
+}
+
+/// Error reading `replica_cmds`.
+#[derive(Debug)]
+pub enum PriorityError {
+    /// I/O failure.
+    Io(std::io::Error),
+    /// A malformed line.
+    Line {
+        /// One-based line number.
+        line: usize,
+        /// What was wrong.
+        msg: String,
+    },
+}
+
+impl fmt::Display for PriorityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "replica_cmds: {e}"),
+            Self::Line { line, msg } => write!(f, "replica_cmds line {line}: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PriorityError {}
+
+impl From<std::io::Error> for PriorityError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+#[derive(Deserialize)]
+struct Line<'a> {
+    #[serde(borrow)]
+    abci_block: Abci<'a>,
+    resps: Resps<'a>,
+}
+
+#[derive(Deserialize)]
+struct Abci<'a> {
+    time: &'a str,
+    signed_action_bundles: Vec<(IgnoredAny, Bundle)>,
+}
+
+#[derive(Deserialize)]
+struct Bundle {
+    signed_actions: Vec<Signed>,
+}
+
+#[derive(Deserialize)]
+struct Signed {
+    action: Action,
+}
+
+#[derive(Deserialize)]
+struct Action {
+    #[serde(rename = "type")]
+    ty: String,
+    #[serde(default)]
+    orders: Vec<OrderReq>,
+    #[serde(default)]
+    grouping: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct OrderReq {
+    a: u32,
+    b: bool,
+    p: String,
+    s: String,
+    #[serde(default)]
+    t: Option<serde_json::Value>,
+}
+
+impl OrderReq {
+    fn is_alo(&self) -> bool {
+        self.t
+            .as_ref()
+            .and_then(|t| t.get("limit"))
+            .and_then(|l| l.get("tif"))
+            .and_then(|v| v.as_str())
+            == Some("Alo")
+    }
+}
+
+#[derive(Deserialize)]
+struct Resps<'a> {
+    #[serde(rename = "Full", borrow)]
+    full: Vec<(IgnoredAny, Vec<&'a RawValue>)>,
+}
+
+/// `p` of a grouping `{"p": N}`; 0 for `"na"` and anything else.
+fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
+    g.and_then(|g| g.get("p"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// Oids of the order statuses in an action response, one per order, `None`
+/// where the order did not rest.
+fn resting_oids(resp: &RawValue, n: usize) -> Vec<Option<u64>> {
+    let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
+    let statuses = v
+        .pointer("/res/response/data/statuses")
+        .and_then(serde_json::Value::as_array);
+    let mut out = vec![None; n];
+    if let Some(sts) = statuses {
+        for (slot, st) in out.iter_mut().zip(sts) {
+            *slot = st
+                .pointer("/resting/oid")
+                .and_then(serde_json::Value::as_u64);
+        }
+    }
+    out
+}
+
+/// Block time `2026-12-16T19:00:00.123456789` (UTC, no zone) to ns.
+///
+/// # Errors
+///
+/// A message if the text is not of that form.
+pub fn parse_time(text: &str) -> Result<u64, String> {
+    let bad = || format!("bad block time {text:?}");
+    let (date, rest) = text.split_once('T').ok_or_else(bad)?;
+    let (hms, frac) = rest.split_once('.').unwrap_or((rest, ""));
+    let num = |x: &str| x.parse::<i64>().map_err(|_| bad());
+    let ymd: Vec<_> = date.split('-').collect();
+    let clock: Vec<_> = hms.split(':').collect();
+    if ymd.len() != 3
+        || clock.len() != 3
+        || frac.len() > 9
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(bad());
+    }
+    let (year, month, day) = (num(ymd[0])?, num(ymd[1])?, num(ymd[2])?);
+    // Days from civil (Howard Hinnant's algorithm).
+    let yr = if month <= 2 { year - 1 } else { year };
+    let era = yr.div_euclid(400);
+    let yoe = yr - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + num(clock[0])? * 3600 + num(clock[1])? * 60 + num(clock[2])?;
+    let mut ns = 0u64;
+    let mut unit = 100_000_000u64;
+    for b in frac.bytes() {
+        ns += u64::from(b - b'0') * unit;
+        unit /= 10;
+    }
+    u64::try_from(secs)
+        .map_err(|_| bad())
+        .map(|s| s * 1_000_000_000 + ns)
+}
+
+/// Read the post-only orders on `assets` and their priority rates from
+/// `replica_cmds` lines (a node's own files, or Hyperliquid's archive of
+/// them after `lz4 -d`). Lines may be read from several files in turn by
+/// calling this with [`crate::node::open_many`].
+///
+/// # Errors
+///
+/// An I/O error, or a line that is not a `replica_cmds` block.
+pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, PriorityError> {
+    let mut out = AloRates::default();
+    for (i, line) in r.lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let err = |msg: String| PriorityError::Line { line: i + 1, msg };
+        let l: Line<'_> = serde_json::from_str(&line).map_err(|e| err(e.to_string()))?;
+        let ts = parse_time(l.abci_block.time).map_err(err)?;
+        out.blocks += 1;
+        out.first_ts_ns.get_or_insert(ts);
+        out.last_ts_ns = Some(ts);
+        if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
+            return Err(err("bundles and responses differ in number".into()));
+        }
+        for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
+            if b.signed_actions.len() != rs.len() {
+                return Err(err("actions and responses differ in number".into()));
+            }
+            for (sa, resp) in b.signed_actions.iter().zip(rs) {
+                let a = &sa.action;
+                if a.ty != "order" || !a.orders.iter().any(|o| assets.contains(&o.a)) {
+                    continue;
+                }
+                let rate = grouping_rate(a.grouping.as_ref());
+                let all_alo = a.orders.iter().all(OrderReq::is_alo);
+                if !all_alo {
+                    if rate > 0 {
+                        out.non_alo_priced += 1;
+                    }
+                    continue;
+                }
+                let oids = resting_oids(resp, a.orders.len());
+                for (o, oid) in a.orders.iter().zip(oids) {
+                    if !assets.contains(&o.a) {
+                        continue;
+                    }
+                    let Some(oid) = oid else {
+                        out.not_rested += 1;
+                        continue;
+                    };
+                    out.orders.insert(
+                        oid,
+                        AloOrder {
+                            ts_ns: ts,
+                            asset: o.a,
+                            side: if o.b { Side::Bid } else { Side::Ask },
+                            px: o.p.parse().unwrap_or(f64::NAN),
+                            sz: o.s.parse().unwrap_or(f64::NAN),
+                            rate,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where a post-only add landed, counted in price levels from its side's
+/// best price before it was applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Distance {
+    /// A new best price (or the side was empty).
+    NewBest,
+    /// Joined the best level.
+    Best,
+    /// 1 level behind the best.
+    L1,
+    /// 2 to 4 levels behind.
+    L2to4,
+    /// 5 to 9 levels behind.
+    L5to9,
+    /// 10 or more levels behind.
+    L10Plus,
+}
+
+impl Distance {
+    /// All buckets, nearest first.
+    pub const ALL: [Self; 6] = [
+        Self::NewBest,
+        Self::Best,
+        Self::L1,
+        Self::L2to4,
+        Self::L5to9,
+        Self::L10Plus,
+    ];
+
+    /// Short label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewBest => "new best",
+            Self::Best => "at best",
+            Self::L1 => "1 behind",
+            Self::L2to4 => "2-4 behind",
+            Self::L5to9 => "5-9 behind",
+            Self::L10Plus => "10+ behind",
+        }
+    }
+
+    fn of(book: &Book, side: Side, px: Px) -> Self {
+        let better = |p: Px| match side {
+            Side::Bid => p > px,
+            Side::Ask => p < px,
+        };
+        let mut n = 0usize;
+        let mut best = None;
+        for (p, _) in book.levels_best_first(side) {
+            best.get_or_insert(p);
+            if n >= 10 || !better(p) {
+                break;
+            }
+            n += 1;
+        }
+        match n {
+            0 if best == Some(px) => Self::Best,
+            0 => Self::NewBest,
+            1 => Self::L1,
+            2..=4 => Self::L2to4,
+            5..=9 => Self::L5to9,
+            _ => Self::L10Plus,
+        }
+    }
+}
+
+/// Rates of one group of post-only adds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bucket {
+    /// Post-only adds joined to `replica_cmds`.
+    pub adds: u64,
+    /// Of those, adds that paid a rate.
+    pub paid: u64,
+    /// Rates paid, in bps, sorted (paid adds only).
+    pub paid_bps: Vec<f64>,
+    /// Fees paid, USDC, total.
+    pub fees_usdc: f64,
+    /// Resting notional of the paid adds, USDC.
+    pub paid_notional_usdc: f64,
+}
+
+impl Bucket {
+    fn push(&mut self, o: &AloOrder) {
+        self.adds += 1;
+        if o.rate > 0 {
+            self.paid += 1;
+            self.paid_bps.push(o.rate_bps());
+            self.fees_usdc += o.fee_usdc();
+            self.paid_notional_usdc += o.px * o.sz;
+        }
+    }
+
+    fn finish(&mut self) {
+        self.paid_bps.sort_by(f64::total_cmp);
+    }
+
+    /// Share of adds that paid.
+    pub fn paid_share(&self) -> f64 {
+        if self.adds == 0 {
+            0.0
+        } else {
+            self.paid as f64 / self.adds as f64
+        }
+    }
+
+    /// The `q` quantile (0 to 1, nearest rank) of the rates paid, in bps.
+    pub fn quantile_bps(&self, q: f64) -> Option<f64> {
+        let n = self.paid_bps.len();
+        if n == 0 {
+            return None;
+        }
+        // Nearest rank: the smallest k with k / n >= q.
+        let k = (1..=n).find(|&k| k as f64 >= q * n as f64).unwrap_or(n);
+        Some(self.paid_bps[k - 1])
+    }
+}
+
+/// Distribution of post-only priority rates on one coin's replay.
+#[derive(Clone, Debug, Default)]
+pub struct Distribution {
+    /// Blocks replayed.
+    pub blocks: u64,
+    /// Every joined add.
+    pub all: Bucket,
+    /// By distance from the best price.
+    pub by_distance: Vec<(Distance, Bucket)>,
+    /// By UTC hour, as ns of the hour's start.
+    pub by_hour: Vec<(u64, Bucket)>,
+    /// Post-only adds in the replay (class maker) with no order read from
+    /// `replica_cmds` (outside its blocks, or a modify's new order).
+    pub adds_unjoined: u64,
+    /// Adds with `insertBefore` (placed ahead of a resting order).
+    pub insert_before_adds: u64,
+    /// Of those, adds whose order paid no rate: a placement the rate
+    /// cannot explain. Zero on consistent data.
+    pub insert_before_unpaid: u64,
+    /// Adds with `insertBefore` whose anchor (the order they went in front
+    /// of) is a post-only order read from `replica_cmds`.
+    pub insert_before_anchor_known: u64,
+    /// Of those, adds whose anchor paid at least as much: the docs' sort
+    /// (highest rate first) cannot explain them. Zero on consistent data.
+    pub insert_before_not_outbid: u64,
+}
+
+struct Collect<'r> {
+    rates: &'r AloRates,
+    d: Distribution,
+    dist: FxHashMap<Distance, Bucket>,
+    hour: FxHashMap<u64, Bucket>,
+}
+
+impl Observer for Collect<'_> {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        let EventKind::Add { insert_before, .. } = e.kind else {
+            return;
+        };
+        if let Some(o) = self.rates.orders.get(&e.oid) {
+            let k = Distance::of(book, e.side, e.px);
+            self.d.all.push(o);
+            self.dist.entry(k).or_default().push(o);
+            self.hour
+                .entry(e.ts_ns - e.ts_ns % 3_600_000_000_000)
+                .or_default()
+                .push(o);
+            if let Some(anchor) = insert_before {
+                self.d.insert_before_adds += 1;
+                if o.rate == 0 {
+                    self.d.insert_before_unpaid += 1;
+                }
+                if let Some(a) = self.rates.rate(anchor) {
+                    self.d.insert_before_anchor_known += 1;
+                    if a >= o.rate {
+                        self.d.insert_before_not_outbid += 1;
+                    }
+                }
+            }
+        } else if e.class == Class::Maker && self.rates.covers(e.ts_ns) {
+            self.d.adds_unjoined += 1;
+        }
+    }
+}
+
+/// Run `replay` to its end and report the rates of the post-only adds
+/// found in `rates`, by distance from the best price on their side (before
+/// the add) and by hour. Give it a verified replay
+/// ([`crate::source::Loaded::verify`]): nothing is reported on data no
+/// checkpoint checked.
+///
+/// # Errors
+///
+/// A [`ReplayError`] if an event does not apply.
+pub fn distribution(mut replay: Replay<'_>, rates: &AloRates) -> Result<Distribution, ReplayError> {
+    let mut c = Collect {
+        rates,
+        d: Distribution::default(),
+        dist: FxHashMap::default(),
+        hour: FxHashMap::default(),
+    };
+    while let Some(b) = replay.step_observed(&mut c) {
+        b?;
+    }
+    let Collect {
+        mut d,
+        mut dist,
+        hour,
+        ..
+    } = c;
+    d.all.finish();
+    d.by_distance = Distance::ALL
+        .iter()
+        .filter_map(|k| {
+            dist.remove(k).map(|mut b| {
+                b.finish();
+                (*k, b)
+            })
+        })
+        .collect();
+    let mut hours: Vec<_> = hour.into_iter().collect();
+    hours.sort_by_key(|(h, _)| *h);
+    for (_, b) in &mut hours {
+        b.finish();
+    }
+    d.by_hour = hours;
+    d.blocks = replay.blocks_done();
+    Ok(d)
+}
+
+impl Bucket {
+    /// Summary as JSON: counts, the share that paid, rate quantiles in bps
+    /// (paid adds only) and fees in USDC.
+    pub fn summary(&self) -> serde_json::Value {
+        serde_json::json!({
+            "adds": self.adds,
+            "paid": self.paid,
+            "paid_share": self.paid_share(),
+            "rate_bps_p50": self.quantile_bps(0.5),
+            "rate_bps_p90": self.quantile_bps(0.9),
+            "rate_bps_p99": self.quantile_bps(0.99),
+            "rate_bps_max": self.quantile_bps(1.0),
+            "fees_usdc": self.fees_usdc,
+            "paid_notional_usdc": self.paid_notional_usdc,
+        })
+    }
+
+    fn row(&self, label: &str) -> String {
+        let q = |x: Option<f64>| x.map_or_else(|| "-".to_owned(), |v| format!("{v:.2}"));
+        format!(
+            "{label:<20} {:>9} {:>8} {:>6.1}% {:>7} {:>7} {:>7} {:>7} {:>12.2}\n",
+            self.adds,
+            self.paid,
+            100.0 * self.paid_share(),
+            q(self.quantile_bps(0.5)),
+            q(self.quantile_bps(0.9)),
+            q(self.quantile_bps(0.99)),
+            q(self.quantile_bps(1.0)),
+            self.fees_usdc,
+        )
+    }
+}
+
+impl Distribution {
+    /// The report as JSON.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "blocks": self.blocks,
+            "all": self.all.summary(),
+            "by_distance": self.by_distance.iter().map(|(k, b)| {
+                let mut v = b.summary();
+                v["distance"] = k.label().into();
+                v
+            }).collect::<Vec<_>>(),
+            "by_hour": self.by_hour.iter().map(|(h, b)| {
+                let mut v = b.summary();
+                v["hour_start_ns"] = (*h).into();
+                v
+            }).collect::<Vec<_>>(),
+            "adds_unjoined": self.adds_unjoined,
+            "insert_before_adds": self.insert_before_adds,
+            "insert_before_unpaid": self.insert_before_unpaid,
+            "insert_before_anchor_known": self.insert_before_anchor_known,
+            "insert_before_not_outbid": self.insert_before_not_outbid,
+        })
+    }
+
+    /// The report as a table.
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "{:<20} {:>9} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>12}\n",
+            "post-only adds",
+            "adds",
+            "paid",
+            "paid",
+            "p50 bp",
+            "p90 bp",
+            "p99 bp",
+            "max bp",
+            "fees USDC"
+        );
+        for (k, b) in &self.by_distance {
+            out += &b.row(k.label());
+        }
+        out += &self.all.row("all");
+        if self.by_hour.len() > 1 {
+            out += "\nby hour (UTC)\n";
+            for (h, b) in &self.by_hour {
+                let secs = h / 1_000_000_000;
+                out += &b.row(&format!(
+                    "{:02}:00 day {}",
+                    (secs / 3600) % 24,
+                    secs / 86_400
+                ));
+            }
+        }
+        let _ = write!(
+            out,
+            "\n{} blocks. Rates are fractions of resting notional (1 bp = p 10,000); fees = px * sz * rate, charged at placement whether or not the order fills.\n\
+             Adds placed ahead of a resting order (insertBefore): {}; unpaid: {} (should be 0); anchor's rate known: {}, of which anchor paid as much or more: {} (should be 0).\n\
+             Post-only adds in covered blocks with no replica_cmds order: {}.\n",
+            self.blocks,
+            self.insert_before_adds,
+            self.insert_before_unpaid,
+            self.insert_before_anchor_known,
+            self.insert_before_not_outbid,
+            self.adds_unjoined
+        );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One block: a paid post-only order on asset 5, an unpaid one, a
+    /// post-only order that did not rest, a priced IOC, and an order on
+    /// another asset.
+    const LINE: &str = r#"{"abci_block":{"time":"2026-12-16T19:00:00.5","signed_action_bundles":[["h0",{"signed_actions":[
+        {"action":{"type":"order","orders":[{"a":5,"b":true,"p":"100.5","s":"2","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":{"p":20000}}},
+        {"action":{"type":"order","orders":[{"a":5,"b":false,"p":"101","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}},{"a":5,"b":false,"p":"99","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":"na"}},
+        {"action":{"type":"order","orders":[{"a":5,"b":true,"p":"102","s":"1","r":false,"t":{"limit":{"tif":"Ioc"}}}],"grouping":{"p":80000}}},
+        {"action":{"type":"order","orders":[{"a":0,"b":true,"p":"1","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":{"p":1}}},
+        {"action":{"type":"cancel","cancels":[{"a":5,"o":1}]}}
+    ]}]]},"resps":{"Full":[["h0",[
+        {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":11}}]}}}},
+        {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":12}},{"error":"Post only order would have immediately matched"}]}}}},
+        {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"filled":{"totalSz":"1","avgPx":"102","oid":13}}]}}}},
+        {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":14}}]}}}},
+        {"res":{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}}
+    ]]]}}"#;
+
+    fn one_line() -> String {
+        LINE.lines().map(str::trim).collect()
+    }
+
+    #[test]
+    fn replica_rates_are_read_by_oid() {
+        let r = read_replica(one_line().as_bytes(), &[5]).unwrap();
+        assert_eq!(r.blocks, 1);
+        assert_eq!(r.orders.len(), 2, "two rested post-only orders on asset 5");
+        let paid = r.orders[&11];
+        assert_eq!(
+            (paid.rate, paid.side, paid.px, paid.sz),
+            (20_000, Side::Bid, 100.5, 2.0)
+        );
+        assert!((paid.rate_bps() - 2.0).abs() < 1e-12);
+        assert!((paid.fee_usdc() - 100.5 * 2.0 * 2e-4).abs() < 1e-12);
+        assert_eq!(r.rate(12), Some(0));
+        assert_eq!(r.rate(14), None, "other asset");
+        assert_eq!(r.not_rested, 1);
+        assert_eq!(r.non_alo_priced, 1, "the IOC");
+        let t = parse_time("2026-12-16T19:00:00.5").unwrap();
+        assert!(r.covers(t) && !r.covers(t + 1));
+        let bad = one_line().replace(r#"["h0",[{"res""#, r#"["h0",[{"x":0},{"res""#);
+        assert!(
+            read_replica(bad.as_bytes(), &[5]).is_err(),
+            "responses out of line"
+        );
+    }
+
+    #[test]
+    fn rates_are_bucketed_by_distance_from_the_best() {
+        use crate::event::Class;
+        use crate::num::Sz;
+        use crate::replay::ReplayConfig;
+        let ts = parse_time("2026-12-16T19:00:00.5").unwrap();
+        let add = |seq, oid, px, ib| Event {
+            ts_ns: ts,
+            block: None,
+            seq,
+            oid,
+            side: Side::Bid,
+            px: Px(px),
+            kind: EventKind::Add {
+                sz: Sz(1),
+                insert_before: ib,
+            },
+            class: Class::Maker,
+        };
+        // 1 and 2 build the bid side at 100 and 99; 11 (paid) joins 100,
+        // 12 (unpaid) goes in front of 2 at 99, one level behind; 3 has
+        // no replica order.
+        let ev = [
+            add(0, 1, 100, None),
+            add(1, 2, 99, None),
+            add(2, 11, 100, None),
+            add(3, 12, 99, Some(2)),
+            add(4, 3, 101, None),
+        ];
+        let r = read_replica(one_line().as_bytes(), &[5]).unwrap();
+        let replay = Replay::new(Book::default(), &ev, ReplayConfig::default());
+        let d = distribution(replay, &r).unwrap();
+        assert_eq!((d.all.adds, d.all.paid), (2, 1));
+        assert_eq!(d.by_distance.len(), 2);
+        assert_eq!(d.by_distance[0].0, Distance::Best);
+        assert_eq!(d.by_distance[0].1.paid_bps, vec![2.0]);
+        assert_eq!(d.by_distance[1].0, Distance::L1);
+        assert_eq!(d.by_distance[1].1.paid, 0);
+        assert_eq!((d.insert_before_adds, d.insert_before_unpaid), (1, 1));
+        // 12 went in front of 2, which has no replica order.
+        assert_eq!(d.insert_before_anchor_known, 0);
+        assert_eq!(d.adds_unjoined, 3, "oids 1, 2, 3");
+        assert_eq!(d.all.quantile_bps(0.5), Some(2.0));
+        assert!(d.to_text().contains("at best"));
+        assert_eq!(d.to_json()["all"]["paid"], 1);
+    }
+
+    #[test]
+    fn block_time_parses_to_ns() {
+        assert_eq!(parse_time("1970-01-01T00:00:01").unwrap(), 1_000_000_000);
+        assert_eq!(
+            parse_time("2026-04-13T00:00:00").unwrap(),
+            crate::sim::PRIORITY_FEES_LIVE_NS
+        );
+        assert_eq!(
+            parse_time("2026-04-13T00:00:00.5").unwrap(),
+            crate::sim::PRIORITY_FEES_LIVE_NS + 500_000_000
+        );
+        assert_eq!(parse_time("2026-04-13T00:00:00.000000001").unwrap() % 10, 1);
+        assert!(parse_time("2026-04-13 00:00:00").is_err());
+        assert!(parse_time("2026-04-13T00:00:00.1234567890").is_err());
+    }
+}

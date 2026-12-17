@@ -83,6 +83,7 @@ pub mod node;
 pub mod num;
 pub mod own;
 pub mod oxford;
+pub mod priority;
 pub mod queue_value;
 pub mod reconcile;
 pub mod replay;

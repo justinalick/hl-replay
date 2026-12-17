@@ -343,7 +343,7 @@ impl Session {
     }
 
     /// Run a Python strategy over the replay with hypothetical orders.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
@@ -354,7 +354,14 @@ impl Session {
         maker_fee: f64,
         taker_fee: f64,
         impact: bool,
+        alo_rate: u64,
+        alo_rates: Option<PyRef<'py, AloRates>>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        if alo_rate > 0 && alo_rates.is_none() {
+            return Err(PyValueError::new_err(
+                "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
+            ));
+        }
         let latency = NonZeroU64::new(latency)
             .ok_or_else(|| PyValueError::new_err("latency must be at least 1 block"))?;
         let cancel_timing = match cancel_timing {
@@ -382,6 +389,10 @@ impl Session {
             Some(p) => sim.with_paid_takers(p.iter().copied()),
             None => sim,
         };
+        let sim = match &alo_rates {
+            Some(r) => sim.with_alo_priority(alo_rate, r.inner.rate_map()),
+            None => sim,
+        };
         let adapter = PyStrategy {
             obj: strategy,
             px_div: self.px_div,
@@ -404,6 +415,14 @@ impl Session {
             return Err(e);
         }
         self.sim_result(py, &sim, fees)
+    }
+
+    /// Distribution of post-only priority rates over this replay, as JSON
+    /// (`hl_replay::priority::distribution`).
+    fn priority_fees(&self, rates: PyRef<'_, AloRates>) -> PyResult<String> {
+        let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
+        let d = hl_replay::priority::distribution(replay, &rates.inner).map_err(err)?;
+        Ok(d.to_json().to_string())
     }
 
     /// Every resting order after the block, best price first, queue order
@@ -911,7 +930,28 @@ impl Session {
                 .map(|x| x.replaces.map(|r| r.0))
                 .collect::<Vec<_>>(),
         )?;
+        let effect: Vec<_> = (0..orders.len())
+            .map(|i| sim.priority_effect(OrderId(i as u32)))
+            .collect();
+        o.set_item(
+            "priority_jumped",
+            effect
+                .iter()
+                .map(|e| e.map(|(j, _)| sz(j)))
+                .collect::<Vec<_>>(),
+        )?;
+        o.set_item(
+            "priority_passed",
+            effect
+                .iter()
+                .map(|e| e.map(|(_, p)| sz(p)))
+                .collect::<Vec<_>>(),
+        )?;
         out.set_item("orders", o)?;
+        #[allow(clippy::cast_precision_loss)] // a report figure
+        let prio_fees = sim.alo_priority_fees() as f64
+            / (self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64);
+        out.set_item("alo_priority_fees", prio_fees)?;
 
         let p = Pnl::of_fills(fills, |id| sim.order(id).side, fees, self.scale);
         let mark = strategy::mid(sim.book());
@@ -1291,6 +1331,51 @@ fn archive_files(
     Ok(d)
 }
 
+/// Post-only orders and the priority rates they paid, read from a node's
+/// `replica_cmds` files.
+#[pyclass(frozen)]
+struct AloRates {
+    inner: Arc<hl_replay::priority::AloRates>,
+}
+
+#[pymethods]
+impl AloRates {
+    /// Rate by oid, in units of 10^-8 of resting notional (0 = unpaid).
+    fn rates(&self) -> std::collections::HashMap<u64, u64> {
+        self.inner
+            .orders
+            .iter()
+            .map(|(&o, a)| (o, a.rate))
+            .collect()
+    }
+
+    /// Counts: blocks, orders, paid, not_rested, non_alo_priced, and the
+    /// first and last block times read.
+    fn info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let r = &self.inner;
+        let d = PyDict::new(py);
+        d.set_item("blocks", r.blocks)?;
+        d.set_item("orders", r.orders.len())?;
+        d.set_item("paid", r.orders.values().filter(|o| o.rate > 0).count())?;
+        d.set_item("not_rested", r.not_rested)?;
+        d.set_item("non_alo_priced", r.non_alo_priced)?;
+        d.set_item("first_ts_ns", r.first_ts_ns)?;
+        d.set_item("last_ts_ns", r.last_ts_ns)?;
+        Ok(d)
+    }
+}
+
+/// Read post-only priority rates for `assets` from `replica_cmds` files,
+/// in order (plain, .gz or .zst).
+#[pyfunction]
+fn read_replica(paths: Vec<PathBuf>, assets: Vec<u32>) -> PyResult<AloRates> {
+    let r = node::open_many(&paths).map_err(err)?;
+    let inner = hl_replay::priority::read_replica(r, &assets).map_err(err)?;
+    Ok(AloRates {
+        inner: Arc::new(inner),
+    })
+}
+
 /// An archive's checkpoint intervals as `(from_block, to_block)`.
 #[pyfunction]
 fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
@@ -1310,6 +1395,8 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_json, m)?)?;
     m.add_function(wrap_pyfunction!(archive_files, m)?)?;
     m.add_function(wrap_pyfunction!(archive_segments, m)?)?;
+    m.add_function(wrap_pyfunction!(read_replica, m)?)?;
+    m.add_class::<AloRates>()?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;
