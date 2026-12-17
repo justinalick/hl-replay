@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.3 (2026-12-17)
+
+Live mode runs against a real node, a websocket server serves its books, and fixes from a cold-start test (a clean install that follows only the docs).
+
+**Still can't do:**
+- Everything 0.5.2 lists, still.
+- Show that live mode and `serve` hold up for hours: no multi-hour soak test has run yet.
+- Say what latency a `serve` client sees: client-side latency is not measured.
+- Serve over TLS or with authentication: `serve` is plain websocket, for a trusted network or behind your own proxy.
+
 - **Live mode: hypothetical takers.** `Live::place_order` (Python `place(..., tif=)`) takes post-only, GTC and IOC orders. Each arrives in its block where the offline simulator sorts it (the last batch; post-only after its post-only adds, GTC and IOC after its cancels, or after its takers when one paid a priority fee). GTC and IOC take what crosses from the live book, level by level (`taker_fills`, no impact), a GTC remainder rests and an IOC remainder expires (new `VirtualState::Expired`). Post-only orders now arrive inside their block, after its post-only adds, instead of ahead of the whole block: one more case where live agreed with the simulator only loosely. `VirtualOrder::ahead` is `None` once an order no longer rests. `tests/live_fixture.rs` checks that seven orders of every kind end live exactly as `Simulator` ends them. Still can't do: hypothetical orders that pay a priority fee, or impact mode, live.
 - **Websocket server (`hl-replay serve`, feature `server`; ROADMAP M34).** Serves live mode's books to other programs: `l2Book` and `l4Book` (one `Snapshot`, then `Updates` per block, `insertBefore` included) in the request and message format of Hyperliquid's `order_book_server`, without user addresses or order statuses, plus `status` and `orderQueue` channels. Every book message carries `verified` (the last checkpoint matched) and `blocksSinceVerified`. A stop is sent as an `error`, and `l4Book` restarts with a fresh `Snapshot` once a checkpoint matches. A test client rebuilds the fixture's book from the stream alone and ends equal to the verified batch replay. `cargo install hl-replay --features server`; the default build gains no dependency. New library method `Live::events_after`, the events applied since a block. docs/server.md. Still can't do: trades, `nSigFigs` aggregation, hypothetical orders over the socket, TLS, authentication or compression; node-write-to-client latency is not measured on a real node yet.
 - **Live mode wakes on the node's writes.** `Live` watches the stream and checkpoint directories (inotify on Linux, via the `notify` crate) instead of sleeping 2 ms between reads; `Live::wait` (Python `wait`) blocks until the node writes, and `run` and `updates` use it. With no notification for 100 ms (`LiveConfig::rescan_every`) it reads anyway; if the watch can't be set up it says so (`watch_error`) and polls every 2 ms as before (`LiveConfig::watch = false` forces that). On a fake node at the recorded pace, node write to book drops from p50 1.14 ms to 0.47 ms (p99 2.32 to 1.77 ms) (`examples/live_latency.rs`). New dependency: `notify` 8.2 (CC0-1.0, MSRV 1.77).

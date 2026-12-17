@@ -46,7 +46,7 @@ __all__ = [
     "node_fixture_dir",
     "node_fixture_paths",
 ]
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 _FIXTURE = Path(__file__).parent / "fixture"
 
