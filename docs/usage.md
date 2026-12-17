@@ -16,7 +16,7 @@ hl-replay extract "$FIX" --coins SOL --out /tmp/sol
 hl-replay own-orders "$FIX" --checkpoints "$FIX" --coin SOL --user 0x000000000000000000000000000000000000000f
 ```
 
-(In a clone of the repository the same files are `tests/fixtures/node`, and a HIP-3 market, `xyz:GOLD` with order statuses, is in `tests/fixtures/node_hip3`; pass `--sz-decimals xyz:GOLD=4` to `extract`, `--sz-decimals 4` to `own-orders`.)
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_paths("xyz:GOLD")` in Python, from the release after 0.5.2; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
 
 ## From your node
 
@@ -61,7 +61,7 @@ curl -s -X POST localhost:3001/info -H 'Content-Type: application/json' -d '{"ty
 mv /tmp/l4_now.json ~/l4_checkpoints/$(head -c 40 /tmp/l4_now.json | grep -o '[0-9]\+' | head -1).json
 ```
 
-A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and skips files with none, without a warning (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is ignored; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape; it is fixed on main (CHANGELOG, Unreleased). Info-server snapshots with `includeUsers` carry every user's address: keep them private.
+A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape; it is fixed on main (CHANGELOG, Unreleased). Info-server snapshots with `includeUsers` carry every user's address: keep them private.
 
 Rust:
 
@@ -111,7 +111,7 @@ own = r.own_orders(users=["0x000000000000000000000000000000000000000f"])  # a ps
 print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best k: own.best_k
 ```
 
-CLI: `hl-replay own-orders <data dir> --checkpoints <dir> --coin SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
+CLI: `hl-replay own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
 
 ## From the Oxford dataset
 

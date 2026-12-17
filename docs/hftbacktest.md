@@ -10,7 +10,7 @@ hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints \
     --market SOL=2 --market BTC=5 --from 1260150001 --to 1260160000 --out feeds/
 ```
 
-- `--market COIN=szDecimals`, once per market. `szDecimals` comes from the `meta` info request; HIP-3 coins take their dex prefix (`--market xyz:GOLD=4`). One file per market: `feeds/SOL.npy`, `feeds/xyz_GOLD.npy`.
+- `--market COIN=szDecimals`, once per market. `szDecimals` comes from the `meta` info request; HIP-3 coins take their dex prefix (`--market xyz:GOLD=4`). `--market COIN` alone works for BTC, ETH and SOL, or for any coin with `--markets <dir>` (saved metadata, `scripts/fetch_markets.sh`), as in every command. One file per market: `feeds/SOL.npy`, `feeds/xyz_GOLD.npy`.
 - `--checkpoints` is a directory of L4 checkpoints named by block height (`hl-node compute-l4-snapshots` output), as for every other command. The export starts at the last checkpoint before `--from` and needs at least one more inside the range: nothing is written from blocks no checkpoint vouched for.
 - The range is read one checkpoint interval (10,000 blocks) at a time. Each interval is verified before it is written, and each must start from the book the last one ended with. Memory is one interval. The output is 64 bytes per record: one per order resting at the start, and about one per book event after it (276,584 records for the fixture's 11,891 orders and 264,238 events).
 - `--feed-latency-ns N` sets `local_ts = exch_ts + N`. Leave it at 0 to model feed latency inside hftbacktest.

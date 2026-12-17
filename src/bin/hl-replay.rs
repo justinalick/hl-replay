@@ -6,6 +6,12 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 hl-replay: check and replay Hyperliquid node output
 
+Markets: every command names a market as --market COIN=szDecimals
+(--market SOL=2, --market xyz:GOLD=4), or --market COIN with
+--markets <dir> (saved meta/perpDexs info: scripts/fetch_markets.sh) or
+for BTC, ETH and SOL, which are built in. szDecimals comes from the meta
+info request; HIP-3 coins take their dex prefix.
+
 Usage:
   hl-replay check <dir or file> [--checkpoints <dir>] [--json]
       Scan by-block node files (book diffs, fills, order statuses) and
@@ -13,8 +19,8 @@ Usage:
       block windows that are safe to replay. --checkpoints names a
       directory of L4 checkpoints named by height, if they are kept apart. Exit 0 when clean, 1 when
       problems were found, 2 on a usage or I/O error.
-  hl-replay own-orders <dir> [--checkpoints <dir>] --coin <COIN> <whose orders> [options]
-  hl-replay own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --coin <COIN> ...
+  hl-replay own-orders <dir> [--checkpoints <dir>] --market <COIN[=N]> <whose orders> [options]
+  hl-replay own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --market <COIN[=N]> ...
       Checkpoints are read from the data directory unless
       --checkpoints names another. Replay your own orders as hypothetical twins, each with the real
       order hidden, and compare the twins' fills with the fills you got,
@@ -26,8 +32,8 @@ Usage:
       Options:
         --sent <file.csv>     your send times: oid,sent_ns[,cancel_sent_ns];
                               makes k a fitted latency, not a delay
-        --sz-decimals <n>     the coin's szDecimals (known: BTC, ETH, SOL)
         --markets <dir>       saved meta/perpDexs info, for any coin
+        (--coin C --sz-decimals N also works)
         --from <block> --to <block>   blocks to replay (inside one
                               checkpoint-bounded window)
         --max-k <n>           largest k (default 6)
@@ -35,33 +41,32 @@ Usage:
                               order (oids, prices: keep it private)
       Exit 0 on a report, 2 on a usage, I/O or verification error.
   hl-replay export hftbacktest <node data dir> [--checkpoints <dir>]
-          --market <COIN=szDecimals>... [--from <block>] [--to <block>]
+          --market <COIN[=N]>... [--markets <dir>] [--from <block>] [--to <block>]
           [--out <dir>] [--feed-latency-ns <ns>] [--json]
   hl-replay export hftbacktest --oxford <diffs> <statuses> <trades>
-          --market <COIN=szDecimals> [--out <dir>] [--feed-latency-ns <ns>] [--json]
+          --market <COIN[=N]> [--out <dir>] [--feed-latency-ns <ns>] [--json]
       Write one hftbacktest L3 (market-by-order) .npy file per market,
       from data verified against every checkpoint it spans (node) or its
       order statuses and trades (Oxford). Node ranges are read one
       checkpoint interval at a time. Repeat --market for several markets,
-      e.g. --market SOL=2 --market xyz:GOLD=4 (szDecimals from the meta
-      info request). Prints what the format could not carry: adds placed
+      e.g. --market SOL=2 --market xyz:GOLD=4. Prints what the format could not carry: adds placed
       in front of a resting order (insertBefore), which hftbacktest
       appends to the back of their level.
-  hl-replay extract <dir or file>... --coins <A,B> --out <dir>
+  hl-replay extract <dir or file>... --market <COIN[=N]>... --out <dir>
           [--from <block>] [--to <block>] [--checkpoints <dir>]
-          [--info <dir>] [--sz-decimals <COIN=N,...>] [--no-verify] [--json]
+          [--markets <dir>] [--no-verify] [--json]
       Keep only the coins and blocks you replay: write a new directory
       archive (gzip, one file per stream per checkpoint interval, the
       checkpoints cut to your coins) that replays to the same events and
       books. It starts after the last checkpoint before --from and ends at
       the last checkpoint at or before --to (or the last one the data
       reaches). Then it replays the archive and checks every checkpoint,
-      which needs each coin's szDecimals: from --info (a directory with
-      meta.json and perpDexs.json), --sz-decimals, or built in for BTC,
-      ETH and SOL. --diffs, --fills and --statuses name files directly.
+      which needs each coin's szDecimals (see Markets above; --coins A,B,
+      --info <dir> and --sz-decimals A=N,B=M also work). --diffs, --fills
+      and --statuses name files directly.
       Exit 0 when written and verified, 1 when verification failed, 2 on
       any other error.
-  hl-replay live <node data dir> --checkpoints <dir> --market <COIN=szDecimals>...
+  hl-replay live <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
           [--depth <n>] [--every-ms <ms>] [--for <seconds>] [--json]
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
@@ -111,8 +116,14 @@ fn help_for(cmd: Option<&str>) -> String {
         return USAGE.to_owned();
     }
     let doc = if cmd == "export" { "hftbacktest" } else { cmd };
+    let markets = USAGE
+        .split_once("Markets:")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .map(|(m, _)| format!("\n\nMarkets:{m}"))
+        .filter(|_| cmd != "check")
+        .unwrap_or_default();
     format!(
-        "Usage:\n{}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
+        "Usage:\n{}{markets}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
          All commands: hl-replay --help",
         out.join("\n")
     )
@@ -248,12 +259,29 @@ fn parse_own(args: &[String]) -> Result<OwnArgs, String> {
             "--fills" => o.fills.push(val(a)?),
             "--statuses" => o.statuses.push(val(a)?),
             "--checkpoint" => o.checkpoint.push(val(a)?),
-            "--coin" => o.coin = Some(val(a)?),
+            "--coin" => {
+                let c = val(a)?;
+                if o.coin.as_ref().is_some_and(|x| *x != c) {
+                    return Err(format!("--coin {c} and --market name different coins"));
+                }
+                o.coin = Some(c);
+            }
             "--user" => o.users.push(val(a)?),
             "--users-file" => o.users_file = Some(val(a)?),
             "--orders" => o.orders = Some(val(a)?),
             "--sent" => o.sent = Some(val(a)?),
             "--markets" => o.markets = Some(val(a)?),
+            "--market" => {
+                let m = parse_market(&val(a)?)?;
+                if o.coin.as_ref().is_some_and(|c| *c != m.coin) {
+                    return Err(format!(
+                        "--market {} and --coin name different coins",
+                        m.coin
+                    ));
+                }
+                o.coin = Some(m.coin);
+                o.sz_decimals = m.sz_decimals.or(o.sz_decimals);
+            }
             "--sz-decimals" => {
                 let v = val(a)?;
                 o.sz_decimals = Some(
@@ -298,6 +326,9 @@ fn own_orders(args: &[String]) -> ExitCode {
 }
 
 fn own_market(o: &OwnArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
+    if let (Some(d), Some(_)) = (o.sz_decimals, &o.markets) {
+        return Ok(hl_replay::Market::perp(coin, d));
+    }
     if let Some(dir) = &o.markets {
         return hl_replay::Markets::from_info_dir(dir)
             .and_then(|m| m.get(coin).cloned())
@@ -308,7 +339,7 @@ fn own_market(o: &OwnArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
         .map(|d| hl_replay::Market::perp(coin, d))
         .ok_or_else(|| {
             OwnErr::Usage(format!(
-                "give --sz-decimals or --markets for {coin:?}: its size decimals are not built in"
+                "give --market {coin}=szDecimals or --markets <dir>: szDecimals for {coin:?} is not built in"
             ))
         })
 }
@@ -462,19 +493,66 @@ struct ExportArgs {
     json: bool,
 }
 
-fn parse_market(s: &str) -> Result<hl_replay::source::Market, String> {
-    let (coin, dec) = s
-        .rsplit_once('=')
-        .ok_or_else(|| format!("--market {s:?}: give COIN=szDecimals, e.g. SOL=2"))?;
-    let dec: u32 = dec
-        .parse()
-        .ok()
-        .filter(|d| *d <= 6)
-        .ok_or_else(|| format!("--market {s:?}: szDecimals must be 0 to 6"))?;
+/// A `--market` argument: `COIN=szDecimals`, or `COIN` alone when
+/// `--markets <dir>` or the built-in coins (BTC, ETH, SOL) give its
+/// szDecimals. The same spelling in every command.
+#[derive(Clone, Debug, Default)]
+struct MarketArg {
+    coin: String,
+    sz_decimals: Option<u32>,
+}
+
+fn parse_market(s: &str) -> Result<MarketArg, String> {
+    let (coin, dec) = match s.rsplit_once('=') {
+        Some((c, d)) => {
+            let d: u32 = d
+                .parse()
+                .ok()
+                .filter(|d| *d <= 6)
+                .ok_or_else(|| format!("--market {s:?}: szDecimals must be 0 to 6"))?;
+            (c, Some(d))
+        }
+        None => (s, None),
+    };
     if coin.is_empty() {
         return Err(format!("--market {s:?}: no coin"));
     }
-    Ok(hl_replay::source::Market::perp(coin, dec))
+    Ok(MarketArg {
+        coin: coin.to_owned(),
+        sz_decimals: dec,
+    })
+}
+
+/// Each `--market`'s szDecimals: as given, else from `--markets <dir>`
+/// (saved `meta`/`perpDexs`), else built in.
+fn resolve_markets(
+    args: &[MarketArg],
+    dir: Option<&str>,
+) -> Result<Vec<hl_replay::Market>, String> {
+    let saved = dir
+        .map(|d| hl_replay::Markets::from_info_dir(d).map_err(|e| format!("--markets {d}: {e}")))
+        .transpose()?;
+    args.iter()
+        .map(|a| {
+            let d = a
+                .sz_decimals
+                .or_else(|| {
+                    saved
+                        .as_ref()
+                        .and_then(|m| m.get(&a.coin).ok())
+                        .map(|m| m.scale.sz_decimals)
+                })
+                .or_else(|| hl_replay::Scale::for_coin(&a.coin).map(|s| s.sz_decimals))
+                .ok_or_else(|| {
+                    format!(
+                        "--market {c}: szDecimals not known; give --market {c}=szDecimals \
+                         (from the meta info request) or --markets <dir>",
+                        c = a.coin
+                    )
+                })?;
+            Ok(hl_replay::Market::perp(&a.coin, d))
+        })
+        .collect()
 }
 
 fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
@@ -482,6 +560,7 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
         out: ".".into(),
         ..ExportArgs::default()
     };
+    let (mut market_args, mut markets_dir) = (Vec::new(), None);
     let mut it = args.iter();
     let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| {
         it.next()
@@ -496,7 +575,8 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
         match arg.as_str() {
             "--json" => a.json = true,
             "--checkpoints" => a.checkpoints = Some(value(&mut it, arg)?),
-            "--market" => a.markets.push(parse_market(&value(&mut it, arg)?)?),
+            "--market" => market_args.push(parse_market(&value(&mut it, arg)?)?),
+            "--markets" => markets_dir = Some(value(&mut it, arg)?),
             "--from" => a.from = Some(num(value(&mut it, arg)?, arg)?),
             "--to" => a.to = Some(num(value(&mut it, arg)?, arg)?),
             "--out" => a.out = value(&mut it, arg)?,
@@ -518,9 +598,10 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
             s => return Err(format!("unexpected argument {s:?}")),
         }
     }
-    if a.markets.is_empty() {
+    if market_args.is_empty() {
         return Err("export needs at least one --market COIN=szDecimals".into());
     }
+    a.markets = resolve_markets(&market_args, markets_dir.as_deref())?;
     match (&a.dir, &a.oxford) {
         (Some(_), Some(_)) => Err("give a node data directory or --oxford, not both".into()),
         (None, None) => Err("export needs a node data directory or --oxford <files>".into()),
@@ -702,7 +783,13 @@ fn extract(args: &[String]) -> ExitCode {
         };
         let r: Result<(), ExitCode> = (|| {
             match a.as_str() {
-                "--coins" => opts.coins = list(&value("a list of coins")?),
+                "--coins" => {
+                    for c in list(&value("a list of coins")?) {
+                        if !opts.coins.contains(&c) {
+                            opts.coins.push(c);
+                        }
+                    }
+                }
                 "--out" | "-o" => out = Some(value("a directory")?),
                 "--from" | "--to" => {
                     let v = value("a block number")?;
@@ -716,7 +803,16 @@ fn extract(args: &[String]) -> ExitCode {
                     }
                 }
                 "--checkpoints" => checkpoints = Some(value("a directory")?),
-                "--info" => info = Some(value("a directory")?),
+                "--info" | "--markets" => info = Some(value("a directory")?),
+                "--market" => {
+                    let m = parse_market(&value("COIN=szDecimals")?).map_err(|e| usage(&e))?;
+                    if let Some(d) = m.sz_decimals {
+                        opts.sz_decimals.insert(m.coin.clone(), d);
+                    }
+                    if !opts.coins.contains(&m.coin) {
+                        opts.coins.push(m.coin);
+                    }
+                }
                 "--sz-decimals" => {
                     for kv in list(&value("COIN=N pairs")?) {
                         let Some((c, n)) = kv.rsplit_once('=') else {
@@ -748,7 +844,7 @@ fn extract(args: &[String]) -> ExitCode {
         return usage("extract needs --out <dir>");
     };
     if opts.coins.is_empty() {
-        return usage("extract needs --coins");
+        return usage("extract needs --coins or --market");
     }
     let fail = |e: &dyn std::fmt::Display| {
         eprintln!("error: {e}");
@@ -811,7 +907,7 @@ fn extract(args: &[String]) -> ExitCode {
     }
     if verify && !missing.is_empty() {
         return usage(&format!(
-            "no szDecimals for {}: give --info or --sz-decimals (or --no-verify)",
+            "no szDecimals for {}: give --market COIN=szDecimals or --markets <dir> (or --no-verify)",
             missing.join(", ")
         ));
     }
@@ -902,7 +998,8 @@ struct LiveOut {
 
 fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut), String> {
     use std::time::Duration;
-    let (mut root, mut checkpoints, mut markets) = (None, None, Vec::new());
+    let (mut root, mut checkpoints, mut market_args) = (None, None, Vec::new());
+    let mut markets_dir = None;
     let mut out = LiveOut {
         depth: 5,
         every: Duration::from_secs(1),
@@ -918,9 +1015,10 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     while let Some(a) = it.next() {
         match a.as_str() {
             "--checkpoints" => checkpoints = it.next().cloned(),
-            "--market" => markets.push(parse_market(
+            "--market" => market_args.push(parse_market(
                 it.next().ok_or("--market needs COIN=szDecimals")?,
             )?),
+            "--markets" => markets_dir = it.next().cloned(),
             "--depth" => out.depth = usize::try_from(num(it.next(), "--depth")?).unwrap_or(5),
             "--every-ms" => out.every = Duration::from_millis(num(it.next(), "--every-ms")?),
             "--for" => out.secs = Some(num(it.next(), "--for")?),
@@ -939,9 +1037,10 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     }
     let root: String = root.ok_or("live: give the node's data directory")?;
     let checkpoints: String = checkpoints.ok_or("live: give --checkpoints <dir>")?;
-    if markets.is_empty() {
+    if market_args.is_empty() {
         return Err("live: give at least one --market COIN=szDecimals".into());
     }
+    let markets = resolve_markets(&market_args, markets_dir.as_deref())?;
     let ms: Vec<(&str, hl_replay::Scale)> =
         markets.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
     let mut cfg = hl_replay::live::LiveConfig::new(&root, &checkpoints, &ms);

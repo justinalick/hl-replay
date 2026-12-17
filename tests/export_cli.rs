@@ -205,8 +205,8 @@ fn export_usage_errors_exit_2() {
         (&["export", "parquet"][..], "unknown export format"),
         (&["export", "hftbacktest", "d"][..], "at least one --market"),
         (
-            &["export", "hftbacktest", "d", "--market", "SOL"][..],
-            "COIN=szDecimals",
+            &["export", "hftbacktest", "d", "--market", "ZZZ"][..],
+            "szDecimals not known",
         ),
         (
             &["export", "hftbacktest", "d", "--market", "SOL=7"][..],
