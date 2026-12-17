@@ -1,0 +1,12 @@
+# Corrections
+
+Every published number that turned out wrong, what replaced it, and how the error was caught. Old results are kept in the files they were published in, each marked as superseded. Details are in [CHANGELOG.md](../CHANGELOG.md) and the dated addenda the rows link to.
+
+| Release | What was wrong | Caught by | Now |
+|---|---|---|---|
+| 0.1.1, yanked from crates.io and PyPI the same day (2026-12-13) | The replay unit ("batch") was an artifact of modifies, not something the exchange runs. 5 to 7% of fills carried the previous block's time. The reconciliation checks were narrower than the README said. The study headline ("about 1.2 bps worse, roughly $14k per hour") came from one hour with no interval and didn't replicate on a second hour. The benchmarks were measured on a 3-minute fixture only. | Audit of the published 0.1.1, issues [#6](https://github.com/justinalick/hl-replay/issues/6) to [#12](https://github.com/justinalick/hl-replay/issues/12) | 0.1.2, the same day: the block as the unit, fills dated by their trade, 28 named checks each tested on a failing input, the study on two hours with intervals, benchmarks on a full hour. |
+| 0.1.2 | The two-hour cancel-first share (13.4% and 13.75% of traded size) overstated the effect. | Pre-registered study on 681 coin-hours ([plan](m9-analysis-plan.md)) | 0.2.0: 9.35% [8.42, 10.29]. The two hours are kept as seen data. |
+| 0.2.0 to 0.3.0 | Joint-arm bug: a canceled quote that lost a claim to a better-priced one still had its size used up, so it missed later trades. The 9.35% share was also described as added volume, but most of it is fills that other makers had. | Outside audit (2026-12-16), confirmed with a failing test before the fix | 0.4.0: rerun on the same 681 hours from the raw files. 11.26% [10.06, 12.45] of maker notional goes to canceled quotes. 10.34 points of that is displaced from other makers, at most 0.92 is added. The 1 s gap moves from -0.38 to -0.49 bps ([addendum](cancel-first.md)). |
+| 0.3.0 | The priority-rule cancel arm double-counted lots in merged windows (n = 8: 101.5%). The simulator accepted prices off the tick grid and orders below the minimum size. | Same audit, and an audit of 0.3.0 | 0.4.0: 56.3% at n = 8 ([addendum](priority-rules.md)). `Simulator::with_order_rules` rejects what Hyperliquid rejects. |
+
+**Still open.** The post-only-before-takers figure (10.5%) uses in-block labels that [issue 30](https://github.com/justinalick/hl-replay/issues/30) says are partly wrong. It's marked provisional wherever it appears.
