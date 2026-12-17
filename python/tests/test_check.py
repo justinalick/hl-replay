@@ -1,0 +1,37 @@
+"""M27: hl_replay.check gives the same report as `hl-replay check --json`."""
+
+from pathlib import Path
+
+import pytest
+
+import hl_replay
+
+NODE = Path(hl_replay.__file__).parent / "fixture" / "node"
+
+
+def test_bundled_node_fixture_is_clean():
+    r = hl_replay.check(NODE)
+    assert r["problems"] == 0
+    assert [s["stream"] for s in r["streams"]] == ["diffs", "fills"]
+    (w,) = r["windows"]
+    assert (w["from"], w["to"], w["checkpoint"]) == (1260150001, 1260160000, 1260150000)
+    assert w["verify_at"] == [1260160000]
+    assert w["from_time"] == "2026-12-16T19:16:30.966Z"
+
+
+def test_gap_is_reported(tmp_path):
+    d = tmp_path / "node_raw_book_diffs_by_block" / "hourly" / "20261216"
+    d.mkdir(parents=True)
+    line = '{{"local_time":"x","block_time":"2026-12-16T19:00:00.{:09d}","block_number":{},"events":[]}}'
+    (d / "19").write_text("\n".join(line.format(b, b) for b in [1, 2, 3, 7, 8]) + "\n")
+    r = hl_replay.check(tmp_path)
+    (s,) = r["streams"]
+    assert s["missing"] == [{"from": 4, "to": 6}]
+    assert s["missing_blocks"] == 3
+    assert r["windows"] == []
+    assert r["problems"] > 0
+
+
+def test_missing_path_raises():
+    with pytest.raises(RuntimeError):
+        hl_replay.check("/nonexistent/hl-replay")

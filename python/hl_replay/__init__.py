@@ -22,7 +22,7 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, load_node, load_oxford, node_dir_files
+from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files
 from ._hl_replay import Markets
 
 __all__ = [
@@ -32,12 +32,30 @@ __all__ = [
     "OxfordReplay",
     "Simulation",
     "Strategy",
+    "check",
     "fixture_paths",
     "node_fixture_paths",
 ]
 __version__ = "0.4.1"
 
 _FIXTURE = Path(__file__).parent / "fixture"
+
+
+def check(path: str | PathLike) -> dict:
+    """Check a node's output before replaying it; same report as
+    ``hl-replay check --json``.
+
+    Reads every by-block file under ``path`` (book diffs, fills, order
+    statuses; plain, ``.gz`` or ``.zst``) and the checkpoints whose file
+    names carry their height. Returns per stream and file the first and
+    last block, missing blocks, rewinds, repeats, conflicting copies and
+    malformed lines, and ``windows``: block ranges present in every
+    stream, with no conflicting copy, starting right after a checkpoint.
+    ``problems == 0`` means clean. See ``docs/check.md``.
+    """
+    import json
+
+    return json.loads(check_json(str(path)))
 
 
 def fixture_paths() -> tuple[str, str, str]:

@@ -914,6 +914,14 @@ impl ReplayIter {
     }
 }
 
+/// Check node output for gaps, rewinds and replayable windows; the
+/// report as JSON text (`hl_replay.check` parses it).
+#[pyfunction]
+fn check_json(path: PathBuf) -> PyResult<String> {
+    let r = hl_replay::check::check(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    serde_json::to_string(&r).map_err(err)
+}
+
 /// Native module.
 /// The files a node data directory holds for a block range: hourly diffs,
 /// fills and statuses, and the checkpoints from the seed (the last one
@@ -965,6 +973,7 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
+    m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;
