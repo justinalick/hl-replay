@@ -18,13 +18,17 @@
 //! hypothetical order that pays a rate of its own; [`distribution`]
 //! reports the rates by distance from the best price and by hour.
 //!
-//! Limits. Only the first fill-or-rest status of each order is read: an
-//! order that rested gets its oid from the `resting` status, one that
-//! filled in full never rests and is not counted. A modify keeps no
-//! queue priority and carries no grouping; its new order counts as unpaid.
-//! Rates are read for actions where every order is post-only, as the docs
-//! require for ALO priority; a grouping on any other action is counted
-//! apart ([`AloRates::non_alo_priced`]).
+//! Limits. An order's oid comes from its `resting` status, so only orders
+//! that rested are read; a post-only order rejected for crossing names no
+//! oid ([`AloRates::not_rested`]), and whether it is charged is not in the
+//! data. Modifies carry no grouping, so the orders they place pay nothing
+//! (the docs support priority grouping on order actions only): those of a
+//! `batchModify` are read with rate 0 ([`AloOrder::modify`]); a single
+//! `modify` names no oid in its response and is only counted
+//! ([`AloRates::modifies_unread`]). Rates are read for order actions where
+//! every order is post-only, as the docs require for ALO priority; a
+//! grouping on any other order action is counted apart
+//! ([`AloRates::non_alo_priced`]).
 
 // Rates, sizes and counts become f64 only for the report's figures.
 #![allow(clippy::cast_precision_loss)]
@@ -60,6 +64,9 @@ pub struct AloOrder {
     pub sz: f64,
     /// Priority rate in units of 10^-8 (`p` of the grouping), 0 if unpaid.
     pub rate: u64,
+    /// Placed by a batch modify, which carries no grouping and so pays
+    /// nothing.
+    pub modify: bool,
 }
 
 impl AloOrder {
@@ -89,6 +96,9 @@ pub struct AloRates {
     /// Post-only orders on the chosen assets that did not rest (rejected,
     /// or an error status), skipped.
     pub not_rested: u64,
+    /// Post-only orders placed by a single `modify` action. Its response
+    /// names no oid, so they are not joined; they pay nothing.
+    pub modifies_unread: u64,
     /// Actions on the chosen assets with a priority grouping that are not
     /// all post-only (IOC priority, whose fee is in node fills'
     /// `priorityGas`, or anything the docs do not describe).
@@ -185,6 +195,22 @@ struct Action {
     orders: Vec<OrderReq>,
     #[serde(default)]
     grouping: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct BatchModify {
+    #[serde(default)]
+    modifies: Vec<ModifyReq>,
+}
+
+#[derive(Deserialize)]
+struct ModifyReq {
+    order: OrderReq,
+}
+
+#[derive(Deserialize)]
+struct Modify {
+    order: OrderReq,
 }
 
 #[derive(Deserialize)]
@@ -309,25 +335,41 @@ pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, Priorit
             for (sa, resp) in b.signed_actions.iter().zip(rs) {
                 let ty: ActionType<'_> =
                     serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
-                if ty.ty != "order" {
+                let (orders, rate, modify): (Vec<OrderReq>, u64, bool) = match ty.ty {
+                    "order" => {
+                        let a: Action = serde_json::from_str(sa.action.get())
+                            .map_err(|e| err(e.to_string()))?;
+                        (a.orders, grouping_rate(a.grouping.as_ref()), false)
+                    }
+                    // A batch modify carries no grouping, so pays no rate
+                    // (the docs support priority on order actions only).
+                    "batchModify" => {
+                        let a: BatchModify = serde_json::from_str(sa.action.get())
+                            .map_err(|e| err(e.to_string()))?;
+                        (a.modifies.into_iter().map(|m| m.order).collect(), 0, true)
+                    }
+                    "modify" => {
+                        let a: Modify = serde_json::from_str(sa.action.get())
+                            .map_err(|e| err(e.to_string()))?;
+                        if assets.contains(&a.order.a) && a.order.is_alo() {
+                            out.modifies_unread += 1;
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if !orders.iter().any(|o| assets.contains(&o.a)) {
                     continue;
                 }
-                let a: Action =
-                    serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
-                if !a.orders.iter().any(|o| assets.contains(&o.a)) {
-                    continue;
-                }
-                let rate = grouping_rate(a.grouping.as_ref());
-                let all_alo = a.orders.iter().all(OrderReq::is_alo);
-                if !all_alo {
+                if !modify && !orders.iter().all(OrderReq::is_alo) {
                     if rate > 0 {
                         out.non_alo_priced += 1;
                     }
                     continue;
                 }
-                let oids = resting_oids(resp, a.orders.len());
-                for (o, oid) in a.orders.iter().zip(oids) {
-                    if !assets.contains(&o.a) {
+                let oids = resting_oids(resp, orders.len());
+                for (o, oid) in orders.iter().zip(oids) {
+                    if !assets.contains(&o.a) || !o.is_alo() {
                         continue;
                     }
                     let Some(oid) = oid else {
@@ -343,6 +385,7 @@ pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, Priorit
                             px: o.p.parse().unwrap_or(f64::NAN),
                             sz: o.s.parse().unwrap_or(f64::NAN),
                             rate,
+                            modify,
                         },
                     );
                 }
@@ -612,6 +655,23 @@ impl Bucket {
     }
 }
 
+/// `2026-12-16 19:00` for the hour starting at `ns` (UTC).
+fn hour_label(ns: u64) -> String {
+    let secs = ns / 1_000_000_000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02} {:02}:00", (secs / 3600) % 24)
+}
+
 impl Distribution {
     /// The report as JSON.
     pub fn to_json(&self) -> serde_json::Value {
@@ -657,19 +717,14 @@ impl Distribution {
         if self.by_hour.len() > 1 {
             out += "\nby hour (UTC)\n";
             for (h, b) in &self.by_hour {
-                let secs = h / 1_000_000_000;
-                out += &b.row(&format!(
-                    "{:02}:00 day {}",
-                    (secs / 3600) % 24,
-                    secs / 86_400
-                ));
+                out += &b.row(&hour_label(*h));
             }
         }
         let _ = write!(
             out,
-            "\n{} blocks. Rates are fractions of resting notional (1 bp = p 10,000); fees = px * sz * rate, charged at placement whether or not the order fills.\n\
+            "\n{} blocks with an event of this coin. Rates are fractions of resting notional (1 bp = p 10,000); fees = px * sz * rate, charged at placement whether or not the order fills.\n\
              Adds placed ahead of a resting order (insertBefore): {}; unpaid: {} (should be 0); anchor's rate known: {}, of which anchor paid as much or more: {} (should be 0).\n\
-             Post-only adds in covered blocks with no replica_cmds order: {}.\n",
+             Post-only adds in covered blocks with no order read (single modifies, which name no oid): {}.\n",
             self.blocks,
             self.insert_before_adds,
             self.insert_before_unpaid,
@@ -694,14 +749,18 @@ mod tests {
         {"action":{"type":"order","orders":[{"a":5,"b":true,"p":"102","s":"1","r":false,"t":{"limit":{"tif":"Ioc"}}}],"grouping":{"p":80000}}},
         {"action":{"type":"order","orders":[{"a":0,"b":true,"p":"1","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":{"p":1}}},
         {"action":{"type":"cancel","cancels":[{"a":5,"o":1}]}},
-        {"action":{"type":"someNewAction","orders":"not a list"}}
+        {"action":{"type":"someNewAction","orders":"not a list"}},
+        {"action":{"type":"batchModify","modifies":[{"oid":7,"order":{"a":5,"b":false,"p":"103","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}},{"oid":8,"order":{"a":5,"b":false,"p":"104","s":"1","r":false,"t":{"limit":{"tif":"Gtc"}}}}]}},
+        {"action":{"type":"modify","oid":9,"order":{"a":5,"b":true,"p":"98","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}}}
     ]}]]},"resps":{"Full":[["h0",[
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":11}}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":12}},{"error":"Post only order would have immediately matched"}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"filled":{"totalSz":"1","avgPx":"102","oid":13}}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":14}}]}}}},
         {"res":{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}},
-        {"res":{"status":"err","response":"unknown"}}
+        {"res":{"status":"err","response":"unknown"}},
+        {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":15}},{"resting":{"oid":16}}]}}}},
+        {"res":{"status":"ok","response":{"type":"default"}}}
     ]]]}}"#;
 
     fn one_line() -> String {
@@ -712,7 +771,14 @@ mod tests {
     fn replica_rates_are_read_by_oid() {
         let r = read_replica(one_line().as_bytes(), &[5]).unwrap();
         assert_eq!(r.blocks, 1);
-        assert_eq!(r.orders.len(), 2, "two rested post-only orders on asset 5");
+        assert_eq!(
+            r.orders.len(),
+            3,
+            "two rested post-only orders, one batch modify"
+        );
+        assert_eq!((r.rate(15), r.orders[&15].modify), (Some(0), true));
+        assert_eq!(r.rate(16), None, "a GTC placed by a batch modify");
+        assert_eq!(r.modifies_unread, 1);
         let paid = r.orders[&11];
         assert_eq!(
             (paid.rate, paid.side, paid.px, paid.sz),
@@ -778,6 +844,17 @@ mod tests {
         assert_eq!(d.all.quantile_bps(0.5), Some(2.0));
         assert!(d.to_text().contains("at best"));
         assert_eq!(d.to_json()["all"]["paid"], 1);
+    }
+
+    #[test]
+    fn hours_are_labeled_by_date() {
+        let t = parse_time("2026-12-16T19:00:00").unwrap();
+        assert_eq!(hour_label(t), "2026-12-16 19:00");
+        assert_eq!(
+            hour_label(parse_time("2024-02-29T23:59:59").unwrap()),
+            "2024-02-29 23:00"
+        );
+        assert_eq!(hour_label(0), "1970-01-01 00:00");
     }
 
     #[test]

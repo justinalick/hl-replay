@@ -1543,6 +1543,7 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
         v["replica_orders"] = rates.orders.len().into();
         v["replica_not_rested"] = rates.not_rested.into();
         v["replica_non_alo_priced"] = rates.non_alo_priced.into();
+        v["replica_modifies_unread"] = rates.modifies_unread.into();
         println!(
             "{}",
             serde_json::to_string_pretty(&v).map_err(|e| fail(e.to_string()))?

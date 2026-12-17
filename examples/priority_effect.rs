@@ -81,6 +81,7 @@ fn run(loaded: &Loaded, rates: &AloRates, own: u64, every: u64) -> (Row, u128) {
     (row, sim.alo_priority_fees())
 }
 
+#[allow(clippy::cast_precision_loss)] // report figures
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut every = 100u64;
@@ -122,7 +123,10 @@ fn main() {
         "{coin}: {} post-only orders read; probe every {every} blocks, one lot at the best bid",
         rates.orders.len()
     );
-    println!("rate bp  placed rested  mean jumped  mean passed  mean ahead  filled  fees (raw)");
+    let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
+    let px_div = 10f64.powi(i32::try_from(scale.px_decimals).unwrap_or(0));
+    println!("sizes in {coin}; filled = share of rested probes with any fill");
+    println!("rate bp  placed rested  mean jumped  mean passed  mean ahead  filled  fees USDC");
     for bps in rates_bps {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let own = (bps * 10_000.0).round() as u64;
@@ -136,13 +140,14 @@ fn main() {
             }
         };
         println!(
-            "{bps:>7} {:>7} {:>6} {:>12.2} {:>12.2} {:>11.2} {:>6.1}% {fees}",
+            "{bps:>7} {:>7} {:>6} {:>12.4} {:>12.4} {:>11.4} {:>6.1}% {:.6}",
             r.placed,
             r.rested,
             mean(r.jumped),
             mean(r.passed),
             mean(r.ahead_after),
-            100.0 * mean(r.filled),
+            100.0 * r.filled as f64 / r.rested.max(1) as f64,
+            fees as f64 / (px_div * sz_div * 1e8),
         );
     }
 }
