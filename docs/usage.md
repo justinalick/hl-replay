@@ -14,7 +14,9 @@ It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{dat
 import hl_replay
 
 r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())  # bundled: 10,000 blocks of SOL
-# yours: hl_replay.NodeReplay(diffs="node_raw_book_diffs_by_block/hourly/20261216/19",
+# yours, by block range: hl_replay.NodeReplay.from_node_dir("~/hl/data", "checkpoints/", "SOL", 2,
+#     from_block=1_260_150_001, to_block=1_260_160_000)
+# or by file: hl_replay.NodeReplay(diffs="node_raw_book_diffs_by_block/hourly/20261216/19",
 #     fills="node_fills_by_block/hourly/20261216/19",
 #     checkpoints=["l4_1260150000.json", "l4_1260160000.json"],
 #     coin="SOL", sz_decimals=2, statuses="node_order_statuses_by_block/hourly/20261216/19")
@@ -41,6 +43,22 @@ let data = NodeReader::new("SOL", scale)
 let (window, report) = verified_replay(&data, &[seed, end], ReplayConfig::default())?;
 let sim = Simulator::verified(window, SimConfig::default()).with_order_rules(scale);
 ```
+
+### Rebuild the book at any block
+
+The replay is also a book rebuilder: ask for the book after any block height (or any time) and get every resting order, in queue order, as a frame; or the price levels; or an L4 file in the node's own checkpoint layout, which seeds a later replay. Inside a window whose checkpoints matched, the rebuilt book is the one they vouched for; at a checkpoint's own block it equals the checkpoint, order for order (tested in CI on the fixture).
+
+```python
+import hl_replay
+
+r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+book = r.book_at(block=1_260_155_000)   # side, px, sz, oid, level (0 = best), place (0 = front), size_ahead
+print(book.head(3))
+l2 = r.l2_at(10, time_ns=1_797_448_947_223_476_533)  # top ten levels; that time is block 1,260,155,000
+r.save_l4("sol_1260155000.json", "SOL", block=1_260_155_000)  # gzip if the name ends in .gz
+```
+
+Rust: `hl_replay::snapshot::{book_at, l2, write_l2_csv, write_l4}` on a verified window (`book_at(window, At::Block(h))`).
 
 ## From the Oxford dataset
 

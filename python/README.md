@@ -10,13 +10,16 @@ Two fixtures ship with the package. `hl_replay.node_fixture_paths()` gives 10,00
 import hl_replay
 
 r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
-# your node: hl_replay.NodeReplay(diffs=..., fills=..., checkpoints=[...], coin="SOL", sz_decimals=2)
+# your node: hl_replay.NodeReplay.from_node_dir("~/hl/data", "checkpoints/", "SOL", 2, from_block=..., to_block=...)
 # Oxford: hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
 r.report                        # reconciliation counts
 events = r.events()             # one row per book event: add, fill, resize, remove
 top = r.top_of_book(depth=5)    # one row per block, top five levels after it
 for chunk in r.blocks(depth=1, chunk_blocks=10_000):
     ...                         # stream long windows in chunks
+book = r.book_at(block=1_260_155_000)  # every resting order after that block, queue place and size ahead
+l2 = r.l2_at(10, block=1_260_155_000)  # top ten levels per side
+r.save_l4("sol_1260155000.json", "SOL", block=1_260_155_000)  # node checkpoint layout: seeds a later replay
 ```
 
 Your node must run with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses` for exact order types); checkpoints come from `hl-node compute-l4-snapshots` or the info server. Setup and every argument: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md#from-your-node).

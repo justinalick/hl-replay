@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml)
 
-An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your own node's files: it rebuilds the book block by block, checks it against the node's own checkpoints, tracks exact queue position (priority placements included), and fills hypothetical orders against real flow with latency in blocks. **Would my order have filled, when, and what was ahead of it?**
+An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your own node's files: it rebuilds the full book at any block (L4/L2 export), checks it against the node's own checkpoints, tracks exact queue position (priority placements included), and fills hypothetical orders against real flow with latency in blocks. **Would my order have filled, when, and what was ahead of it?**
 
 **Data:** your node's output (`--write-raw-book-diffs --write-fills --batch-by-block`), any perp, current rules; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025), where resting orders that never traded or got cancelled are invisible, so fill rates are an upper bound.
 
@@ -37,7 +37,7 @@ shape: (1, 4)
 └───────┴───────────────────────────────┴────────┴──────┘
 ```
 
-CI runs this in a clean environment from the built wheel and fails if the output changes. Rust, strategies, export, reproduction: [usage.md](docs/usage.md).
+CI runs this in a clean environment from the built wheel and fails if the output changes. Rust, rebuilds, strategies, export: [usage.md](docs/usage.md).
 
 ## Results
 
@@ -107,6 +107,6 @@ Full list: [correctness.md](docs/correctness.md).
 
 ## Status and license
 
-Version 0.4.1 ([ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)). Rust 1.85+. [Contributing](CONTRIBUTING.md); commits are scanned by gitleaks.
+Version 0.4.1 ([ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)). Rust 1.85+. [Contributing](CONTRIBUTING.md).
 
 Code: MIT or Apache-2.0. The fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). The fixture keeps numeric user ids; it is not anonymized. The node fixture comes from our own node, with pseudonymous addresses ([README](tests/fixtures/node/README.md)).
