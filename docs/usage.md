@@ -79,7 +79,7 @@ while let Some(block) = sim.step() {
 println!("{:?}, queue: {:?}", sim.order(id), sim.queue_position(id));
 ```
 
-`Simulator::verified` takes only a window that `verified_replay` reconciled. `Simulator::unverified` skips the check on purpose (hand-built events in tests); `Simulator::new` is its deprecated name.
+`Simulator::verified` takes only a window that `verified_replay` reconciled. `Simulator::unverified` skips the check on purpose (hand-built events in tests). (`Simulator::new` was removed in 0.5.0.)
 
 Python (`pip install hl-replay`, or `pip install ./python` from a clone). The package ships the three-minute BTC fixture; `hl_replay.fixture_paths()` returns its three paths:
 
