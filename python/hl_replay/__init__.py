@@ -199,6 +199,31 @@ class _Replay:
         """All blocks from :meth:`blocks` in one frame."""
         return pl.concat(list(self.blocks(depth)))
 
+    def book_at(self, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
+        """The full order book after block height ``block``, or after every
+        block at or before ``time_ns``. Give exactly one.
+
+        One row per resting order, best price first and queue order kept:
+        ``side``, ``px``, ``sz``, ``oid``, ``level`` (0 = best),
+        ``place`` (0 = front of the queue) and ``size_ahead``. The frame's
+        rebuilt state is checked only where the data has checkpoints; build
+        the replay with checkpoints to have every window verified.
+        """
+        cols, _height, _ts = self._session.book_at(block, time_ns)
+        return pl.DataFrame(cols)
+
+    def l2_at(self, depth: int = 10, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
+        """The best ``depth`` price levels per side after the block:
+        ``side``, ``px``, ``sz`` (total) and ``orders`` (count)."""
+        return pl.DataFrame(self._session.l2_at(depth, block, time_ns))
+
+    def save_l4(self, path: str, coin: str, block: int | None = None, time_ns: int | None = None) -> int | None:
+        """Write the book after the block as a node L4 checkpoint
+        (``hl-node compute-l4-snapshots`` layout; gzip if ``path`` ends in
+        ``.gz``), so it can seed a later replay. Returns the block height,
+        when the data has heights."""
+        return self._session.save_l4(str(path), coin, block, time_ns)
+
 
 class OxfordReplay(_Replay):
     """One coin's Oxford L4 window, reconciled on load.

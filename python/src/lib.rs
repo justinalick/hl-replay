@@ -13,6 +13,7 @@ use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
 use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hl_replay::snapshot::{self, At, Stamp};
 use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
 use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -330,6 +331,111 @@ impl Session {
         self.sim_result(py, &sim, fees)
     }
 
+    /// Every resting order after the block, best price first, queue order
+    /// kept: side, px, sz, oid, level (0 = best), place (0 = front),
+    /// size_ahead; plus the last block's height and time.
+    #[pyo3(signature = (block = None, time_ns = None))]
+    fn book_at<'py>(
+        &self,
+        py: Python<'py>,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<(Bound<'py, PyDict>, Option<u64>, Option<u64>)> {
+        let (book, stamp) = self.rebuilt(block, time_ns)?;
+        let snap = book.snapshot();
+        let (mut side, mut px, mut sz, mut oid) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut level, mut place, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
+        for (name, levels) in [("bid", &snap.bids), ("ask", &snap.asks)] {
+            for (l, (p, orders)) in levels.iter().enumerate() {
+                let mut before = 0_u64;
+                for (k, (o, s)) in orders.iter().enumerate() {
+                    side.push(name);
+                    px.push(p.0 as f64 / self.px_div);
+                    sz.push(s.0 as f64 / self.sz_div);
+                    oid.push(*o);
+                    level.push(l as u64);
+                    place.push(k as u64);
+                    ahead.push(before as f64 / self.sz_div);
+                    before += s.0;
+                }
+            }
+        }
+        let d = PyDict::new(py);
+        d.set_item("side", side)?;
+        d.set_item("px", px)?;
+        d.set_item("sz", sz)?;
+        d.set_item("oid", oid)?;
+        d.set_item("level", level)?;
+        d.set_item("place", place)?;
+        d.set_item("size_ahead", ahead)?;
+        Ok((d, stamp.and_then(|s| s.height), stamp.map(|s| s.ts_ns)))
+    }
+
+    /// The best `depth` levels per side after the block: side, px, sz,
+    /// orders.
+    #[pyo3(signature = (depth, block = None, time_ns = None))]
+    fn l2_at<'py>(
+        &self,
+        py: Python<'py>,
+        depth: usize,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (book, _) = self.rebuilt(block, time_ns)?;
+        let levels = snapshot::l2(&book, depth);
+        let d = PyDict::new(py);
+        d.set_item(
+            "side",
+            levels
+                .iter()
+                .map(|l| if l.side == Side::Bid { "bid" } else { "ask" })
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "px",
+            levels
+                .iter()
+                .map(|l| l.px.0 as f64 / self.px_div)
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "sz",
+            levels
+                .iter()
+                .map(|l| l.sz.0 as f64 / self.sz_div)
+                .collect::<Vec<_>>(),
+        )?;
+        d.set_item(
+            "orders",
+            levels.iter().map(|l| l.orders).collect::<Vec<_>>(),
+        )?;
+        Ok(d)
+    }
+
+    /// Write the book after the block as a node L4 checkpoint file
+    /// (`compute-l4-snapshots` format; gzip if the path ends in `.gz`).
+    /// Returns the last block's height, if the data has heights.
+    #[pyo3(signature = (path, coin, block = None, time_ns = None))]
+    fn save_l4(
+        &self,
+        path: PathBuf,
+        coin: &str,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<Option<u64>> {
+        let (book, stamp) = self.rebuilt(block, time_ns)?;
+        let f = std::fs::File::create(&path).map_err(err)?;
+        if path.extension().is_some_and(|e| e == "gz") {
+            let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            snapshot::write_l4(&mut gz, &book, coin, self.scale).map_err(err)?;
+            gz.finish().map_err(err)?;
+        } else {
+            let mut w = std::io::BufWriter::new(f);
+            snapshot::write_l4(&mut w, &book, coin, self.scale).map_err(err)?;
+        }
+        Ok(stamp.and_then(|s| s.height))
+    }
+
     /// Iterate the replay block by block; each item is up to `chunk` rows,
     /// one per block, with the top `depth` levels after the block.
     #[pyo3(signature = (depth = 1, chunk = 10_000))]
@@ -605,6 +711,22 @@ impl Strategy for PyStrategy<'_> {
 
 #[allow(clippy::cast_precision_loss)]
 impl Session {
+    /// Rebuild the book after block `height`, or after every block at or
+    /// before `time_ns`.
+    fn rebuilt(
+        &self,
+        height: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<(Book, Option<Stamp>)> {
+        let at = match (height, time_ns) {
+            (Some(h), None) => At::Block(h),
+            (None, Some(t)) => At::TimeNs(t),
+            _ => return Err(PyValueError::new_err("give exactly one of block or time")),
+        };
+        let r = Replay::new(self.seed.clone(), &self.events, self.cfg);
+        snapshot::book_at_unverified(r, at).map_err(err)
+    }
+
     fn sim_result<'py>(
         &self,
         py: Python<'py>,

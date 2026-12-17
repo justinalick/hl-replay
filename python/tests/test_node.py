@@ -72,3 +72,32 @@ def test_a_wrong_parquet_checkpoint_fails(paths, tmp_path):
         hl_replay.NodeReplay(
             **{**paths, "checkpoints": [first, tmp_path / "1260160000.parquet"]}
         )
+
+
+def _orders(checkpoint):
+    with gzip.open(checkpoint, "rt") as f:
+        [[_coin, [bids, asks]]] = json.load(f)
+    return {(o["oid"], Decimal(o["limitPx"]), Decimal(o["sz"])) for o in bids + asks}
+
+
+def test_book_at_the_end_block_is_the_nodes_checkpoint(paths, replay):
+    end = paths["checkpoints"][-1]
+    height = int(str(end).split("_")[-3])
+    book = replay.book_at(block=height)
+    got = {(o, Decimal(str(p)), Decimal(str(s))) for o, p, s in book.select("oid", "px", "sz").iter_rows()}
+    assert got == _orders(end)
+    best = book.filter((pl.col("level") == 0) & (pl.col("place") == 0))
+    assert sorted(best["side"]) == ["ask", "bid"]
+    assert (book.filter(pl.col("place") == 0)["size_ahead"] == 0).all()
+
+
+def test_l2_and_saved_l4_read_back(paths, replay, tmp_path):
+    end = paths["checkpoints"][-1]
+    height = int(str(end).split("_")[-3])
+    l2 = replay.l2_at(5, block=height)
+    assert l2.height == 10 and set(l2["side"]) == {"bid", "ask"}
+    out = tmp_path / f"sol_{height}.json.gz"
+    assert replay.save_l4(out, "SOL", block=height) == height
+    assert _orders(out) == _orders(end)
+    with pytest.raises(ValueError):
+        replay.book_at()

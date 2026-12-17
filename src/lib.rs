@@ -83,6 +83,7 @@ pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
 pub mod sim;
+pub mod snapshot;
 pub mod source;
 pub mod strategy;
 pub mod study;
