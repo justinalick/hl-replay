@@ -95,12 +95,12 @@ fn height_from_name(path: &std::path::Path) -> Option<u64> {
 #[pyfunction]
 #[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None))]
 fn load_node(
-    diffs: PathBuf,
-    fills: PathBuf,
+    diffs: Vec<PathBuf>,
+    fills: Vec<PathBuf>,
     checkpoints: Vec<PathBuf>,
     coin: &str,
     sz_decimals: u32,
-    statuses: Option<PathBuf>,
+    statuses: Option<Vec<PathBuf>>,
     heights: Option<Vec<u64>>,
 ) -> PyResult<Session> {
     if sz_decimals > 6 {
@@ -128,9 +128,16 @@ fn load_node(
     }
     let mut reader = NodeReader::new(coin, scale).blocks(Some(cks[0].height + 1), None);
     if let Some(st) = statuses {
-        reader = reader.statuses(node::open(st).map_err(err)?).map_err(err)?;
+        reader = reader
+            .statuses(node::open_many(&st).map_err(err)?)
+            .map_err(err)?;
     }
-    let data = reader.read_files(diffs, fills).map_err(err)?;
+    let data = reader
+        .read(
+            node::open_many(&diffs).map_err(err)?,
+            node::open_many(&fills).map_err(err)?,
+        )
+        .map_err(err)?;
     let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
     let replay = window.into_replay();
     let seed = replay.book().clone();
