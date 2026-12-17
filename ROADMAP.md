@@ -329,13 +329,13 @@ Route chosen by the maintainer on 2026-12-17 from the M25 decision page ([docs/r
 
 Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark rerun, then the Python class, then priority-fee modeling, which falls back to refusing hypothetical orders on data dated after the cutover. Ingest, checkpoint reconciliation and the public fixture are never cut.
 
-- [ ] A node ingest module maps the node's raw book diffs, order statuses and fills (one JSON line per block) into `Event`, filling in `block` and `insert_before`, and streams them so no whole hour is held in memory. Side spellings per DESIGN.md D8
+- [x] A node ingest module maps the node's raw book diffs, order statuses and fills (one JSON line per block) into `Event`, filling in `block` and `insert_before`, and streams them so no whole hour is held in memory. Side spellings per DESIGN.md D8. Done as: files are streamed and only the chosen coins' events are kept; long ranges load one checkpoint interval (10,000 blocks) at a time with `NodeDir::segments`. A single simulation still holds its window
 - [x] Seed from a `compute-l4-snapshots` checkpoint, or an info-server L4 snapshot. A checkpoint at height H is the book after block H (DESIGN.md 10.1)
-- [ ] Book honors `insert_before`. Level 3 reconciliation (full L4 equality, queue order included) runs at every checkpoint and is fatal on mismatch. Level 2 checks are rebuilt on the node streams and listed in `docs/correctness.md`
+- [x] Book honors `insert_before`. Level 3 reconciliation (full L4 equality, queue order included) runs at every checkpoint and is fatal on mismatch. Level 2 checks are rebuilt on the node streams and listed in `docs/correctness.md`
 - [x] Public 2026 fixture: a few minutes of one coin cut from the 2026-12-16 recording, with addresses replaced by numeric ids, plus the checkpoints that bound it. It is the only node data ever committed (maintainer's choice above). CI replays it and reconciles at every checkpoint in it
 - [x] Hypothetical orders: priority-fee placement (ALO 400 ms tail, IOC buckets at 8 bps and above, per DESIGN.md section 10) is modeled or explicitly refused. The cutover date is a cited constant. Earlier data stays plain FIFO
 - [x] Python: `hl_replay.NodeReplay(...)`, with the same frames and the same `simulate` as `OxfordReplay`. The invisible-queue caveat is dropped for node data only
-- [ ] Hot path still allocation-free. Benchmark table rerun on a recorded hour, on one toolchain (carries over M23's open benchmark item)
+- [x] Hot path still allocation-free (node fixture in `tests/alloc.rs`). Benchmark on node data, one toolchain: the public node fixture ([benchmarks.md](docs/benchmarks.md#node-data-050)). Cut under rule 13's order: the rerun on a full recorded hour, because the 2026-12-16 recording holds trader addresses and stays off the benchmark machine; moved to v0.6
 - [ ] Ship as 0.5.0, checked as a stranger (rule 18). Removes `Simulator::new` (#39)
 
 ### Rules for v0.4.0 and v0.5

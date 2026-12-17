@@ -347,6 +347,54 @@ impl NodeDir {
     }
 }
 
+impl NodeDir {
+    /// The windows between consecutive checkpoints inside `w`, each one
+    /// verified at its end. Load them one after another with
+    /// [`Source::load`] to rebuild a long range in bounded memory: one
+    /// checkpoint interval (10,000 blocks on a node) is held at a time,
+    /// and each window starts from the checkpoint the last one was
+    /// checked against.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError`] when the directory cannot be read or `w` holds
+    /// fewer than two checkpoints.
+    pub fn segments(&self, w: Window) -> Result<Vec<Window>, SourceError> {
+        let mut hs: Vec<u64> = self
+            .files(w)?
+            .checkpoints
+            .iter()
+            .filter_map(|p| height_in_name(p))
+            .collect();
+        hs.sort_unstable();
+        hs.dedup();
+        let first = match w.from_block {
+            Some(f) => hs
+                .iter()
+                .rposition(|&h| h < f)
+                .ok_or_else(|| missing(format!("no checkpoint at or before block {}", f - 1)))?,
+            None => 0,
+        };
+        let hs: Vec<u64> = hs[first..]
+            .iter()
+            .copied()
+            .filter(|&h| w.to_block.is_none_or(|t| h <= t))
+            .collect();
+        if hs.len() < 2 {
+            return Err(missing(
+                "fewer than two checkpoints in the range: nothing could be verified",
+            ));
+        }
+        Ok(hs
+            .windows(2)
+            .map(|p| Window {
+                from_block: Some(p[0] + 1),
+                to_block: Some(p[1]),
+            })
+            .collect())
+    }
+}
+
 impl Source for NodeDir {
     fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError> {
         self.files(w)?.load(m, w)

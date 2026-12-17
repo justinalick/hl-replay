@@ -27,8 +27,8 @@ fn fixture(kind: &str) -> String {
 
 /// The fixture as a node writes it: two hourly files per stream (cut at
 /// line 4,000), plus a checkpoint directory.
-fn node_dir() -> (PathBuf, PathBuf) {
-    let root = std::env::temp_dir().join(format!("hlr-source-{}", std::process::id()));
+fn node_dir(tag: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for (kind, stream) in [
         ("raw_book_diffs", "node_raw_book_diffs_by_block"),
@@ -58,7 +58,7 @@ fn node_dir() -> (PathBuf, PathBuf) {
 
 #[test]
 fn a_node_directory_replays_like_the_files() {
-    let (data, cks) = node_dir();
+    let (data, cks) = node_dir("files");
     let sol = Market::perp("SOL", 2);
     let dir = NodeDir::new(&data, &cks);
     let loaded = dir.load(&sol, Window::default()).unwrap();
@@ -110,4 +110,48 @@ fn the_oxford_hour_is_a_source_too() {
     let loaded = ox.load(&btc, Window::default()).unwrap();
     let w = loaded.verify(ReplayConfig::default()).unwrap();
     assert_eq!(w.report().events, 173_367);
+}
+
+#[test]
+fn a_long_range_loads_one_checkpoint_interval_at_a_time() {
+    use hl_replay::snapshot::{At, book_at, write_l4};
+    let (data, cks) = node_dir("segments");
+    let sol = Market::perp("SOL", 2);
+    let dir = NodeDir::new(&data, &cks);
+    // A middle checkpoint, written from the verified rebuild, splits the
+    // range in two; the second half is still checked against the node's.
+    let mid = SEED + 5_000;
+    let whole = dir.load(&sol, Window::default()).unwrap();
+    let (book, _) = book_at(
+        whole.verify(ReplayConfig::default()).unwrap(),
+        At::Block(mid),
+    )
+    .unwrap();
+    let mut f = std::fs::File::create(cks.join(format!("sol_{mid}_l4.json"))).unwrap();
+    write_l4(&mut f, &book, "SOL", sol.scale).unwrap();
+    drop(f);
+
+    let segs = dir.segments(Window::default()).unwrap();
+    assert_eq!(
+        segs.iter()
+            .map(|w| (w.from_block, w.to_block))
+            .collect::<Vec<_>>(),
+        [(Some(SEED + 1), Some(mid)), (Some(mid + 1), Some(END))]
+    );
+    let mut events = 0;
+    for w in segs {
+        let part = dir.load(&sol, w).unwrap();
+        let v = part.verify(ReplayConfig::default()).unwrap();
+        assert!(v.report().events > 0);
+        events += part.events().len();
+    }
+    assert_eq!(events, 264_238);
+    let tail = dir
+        .segments(Window {
+            from_block: Some(mid + 1),
+            ..Window::default()
+        })
+        .unwrap();
+    assert_eq!(tail.len(), 1);
+    let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }

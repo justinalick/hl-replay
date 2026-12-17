@@ -44,6 +44,8 @@ let (window, report) = verified_replay(&data, &[seed, end], ReplayConfig::defaul
 let sim = Simulator::verified(window, SimConfig::default()).with_order_rules(scale);
 ```
 
+For long ranges, `hl_replay.NodeReplay.segments_from_node_dir(...)` (same arguments) yields one verified replay per checkpoint interval (10,000 blocks), each seeded from the checkpoint the previous one was checked against, so memory stays at one interval whatever the range. A simulation does not carry over between intervals. Rust: `NodeDir::segments(window)`, then `load` each.
+
 ### Rebuild the book at any block
 
 The replay is also a book rebuilder: ask for the book after any block height (or any time) and get every resting order, in queue order, as a frame; or the price levels; or an L4 file in the node's own checkpoint layout, which seeds a later replay. Inside a window whose checkpoints matched, the rebuilt book is the one they vouched for; at a checkpoint's own block it equals the checkpoint, order for order (tested in CI on the fixture).

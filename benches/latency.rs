@@ -32,29 +32,82 @@ fn pct(sorted: &[u64], p: f64) -> u64 {
     sorted[i]
 }
 
+/// The public node fixture (10,000 blocks of SOL), verified against its
+/// end checkpoint, for `HL_REPLAY_NODE=1`.
+fn node_input() -> (hl_replay::Book, Vec<hl_replay::Event>) {
+    use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+    let scale = hl_replay::Scale::perp(2);
+    let t = Instant::now();
+    let ck = |h: u64| {
+        read_checkpoint_file(
+            format!("{dir}/sol_{h}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale,
+            Some(h),
+        )
+        .unwrap()
+    };
+    let cks = [ck(1_260_150_000), ck(1_260_160_000)];
+    let data = NodeReader::new("SOL", scale)
+        .read(
+            open(format!(
+                "{dir}/sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz"
+            ))
+            .unwrap(),
+            open(format!(
+                "{dir}/sol_1260150001_1260160000_node_fills.jsonl.gz"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    verified_replay(&data, &cks, hl_replay::replay::ReplayConfig::default())
+        .unwrap_or_else(|v| panic!("refusing to benchmark: {v}"));
+    println!("input: node fixture, SOL ({} events)", data.events.len());
+    println!(
+        "from compressed files to verified events: {:.3} s",
+        t.elapsed().as_secs_f64()
+    );
+    (cks[0].book(100_000, 50_000).unwrap(), data.events)
+}
+
 fn main() {
-    let f = common::load();
-    let events = &f.joined.events;
+    let (seeded, owned);
+    if std::env::var_os("HL_REPLAY_NODE").is_some() {
+        let (book, events) = node_input();
+        seeded = book;
+        owned = events;
+    } else {
+        let f = common::load();
+        println!(
+            "input: {} ({} events)",
+            f.dir.display(),
+            f.joined.events.len()
+        );
+        println!("from compressed files to verified events, one run:");
+        for (step, took) in &f.ingest {
+            println!("  {step:<28} {:>8.3} s", took.as_secs_f64());
+        }
+        let total: f64 = f.ingest.iter().map(|(_, took)| took.as_secs_f64()).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let m = f.joined.events.len() as f64;
+        println!(
+            "  {:<28} {total:>8.3} s, {:.2} M events/s",
+            "total",
+            m / total / 1e6
+        );
+        match f.peak_rss {
+            Some(bytes) => println!("peak resident memory: {} MB", bytes / (1 << 20)),
+            None => println!("peak resident memory: not measured on this system"),
+        }
+        seeded = f.joined.seeded_book().unwrap();
+        owned = f.joined.events;
+    }
+    let events = &owned;
     #[allow(clippy::cast_precision_loss)]
     let n = events.len() as f64;
-    println!("input: {} ({} events)", f.dir.display(), events.len());
-    println!("from compressed files to verified events, one run:");
-    for (step, took) in &f.ingest {
-        println!("  {step:<28} {:>8.3} s", took.as_secs_f64());
-    }
-    let total: f64 = f.ingest.iter().map(|(_, took)| took.as_secs_f64()).sum();
-    println!(
-        "  {:<28} {total:>8.3} s, {:.2} M events/s",
-        "total",
-        n / total / 1e6
-    );
-    match f.peak_rss {
-        Some(bytes) => println!("peak resident memory: {} MB", bytes / (1 << 20)),
-        None => println!("peak resident memory: not measured on this system"),
-    }
 
     let passes = passes(events.len());
-    let seeded = f.joined.seeded_book().unwrap();
     let mut samples = Vec::with_capacity(events.len() * passes);
     let mut overhead = Vec::with_capacity(events.len());
     let mut wall_ns = 0u128;
@@ -87,11 +140,12 @@ fn main() {
     for _ in 0..passes {
         let book = seeded.clone();
         let t = Instant::now();
-        let mut r = hl_replay::replay::Replay::new(
-            book,
-            events,
-            hl_replay::replay::ReplayConfig::default(),
-        );
+        // Node data skips blocks that do not touch the coin.
+        let cfg = hl_replay::replay::ReplayConfig {
+            check_heights: false,
+            ..hl_replay::replay::ReplayConfig::default()
+        };
+        let mut r = hl_replay::replay::Replay::new(book, events, cfg);
         black_box(r.run(|_, _| {}).unwrap());
         best = best.min(t.elapsed().as_secs_f64());
     }

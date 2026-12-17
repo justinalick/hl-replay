@@ -22,7 +22,7 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files
+from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files, node_dir_segments
 from ._hl_replay import Markets
 
 __all__ = [
@@ -342,6 +342,27 @@ class NodeReplay(_Replay):
         f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
         return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
                    to_block=f["to_block"])
+
+    @classmethod
+    def segments_from_node_dir(
+        cls,
+        data_dir: str | PathLike[str],
+        checkpoints_dir: str | PathLike[str],
+        coin: str,
+        sz_decimals: int,
+        from_block: int | None = None,
+        to_block: int | None = None,
+    ) -> Iterator[NodeReplay]:
+        """Like :meth:`from_node_dir`, one checkpoint interval at a time.
+
+        Yields a verified replay per pair of consecutive checkpoints in the
+        range (10,000 blocks on a node), so a day of data needs the memory
+        of one interval. Each one starts from the checkpoint the previous
+        one was checked against. A simulation does not carry over from one
+        to the next.
+        """
+        for lo, hi in node_dir_segments(str(data_dir), str(checkpoints_dir), from_block, to_block):
+            yield cls.from_node_dir(data_dir, checkpoints_dir, coin, sz_decimals, lo, hi)
 
 
 def _paths(p):
