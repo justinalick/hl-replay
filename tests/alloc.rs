@@ -74,4 +74,51 @@ fn replay_hot_path_does_not_allocate() {
         "multi-market: {} allocations",
         after - before
     );
+
+    // Node data (ROADMAP.md M26): priority adds (`insertBefore`) go
+    // through the same allocation-free book. One profiler per process, so
+    // it runs here.
+    let (seed, events) = node_fixture();
+    let cfg = ReplayConfig {
+        check_heights: false,
+        ..ReplayConfig::default()
+    };
+    let mut r = Replay::new(seed, &events, cfg);
+    let before = dhat::HeapStats::get().total_blocks;
+    let blocks = r.run(|_, _| {});
+    let after = dhat::HeapStats::get().total_blocks;
+    assert!(blocks.unwrap() > 0);
+    assert_eq!(after - before, 0, "node: {} allocations", after - before);
+}
+
+/// The public node fixture, verified, as a seeded book and its events.
+fn node_fixture() -> (hl_replay::Book, Vec<hl_replay::Event>) {
+    use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+    let scale = hl_replay::Scale::perp(2);
+    let ck = |h: u64| {
+        read_checkpoint_file(
+            format!("{dir}/sol_{h}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale,
+            Some(h),
+        )
+        .unwrap()
+    };
+    let cks = [ck(1_260_150_000), ck(1_260_160_000)];
+    let data = NodeReader::new("SOL", scale)
+        .read(
+            open(format!(
+                "{dir}/sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz"
+            ))
+            .unwrap(),
+            open(format!(
+                "{dir}/sol_1260150001_1260160000_node_fills.jsonl.gz"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    let (window, _) = verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    let seed = window.into_replay().book().clone();
+    (seed, data.events)
 }

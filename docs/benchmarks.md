@@ -14,6 +14,21 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 **Machine:** Intel Xeon @ 2.30 GHz (cloud VM, 4 vCPU), Linux, rustc 1.100.1, `--release` (bench profile).
 **Date:** 2026-12-13.
 
+## Node data (0.5.0)
+
+`HL_REPLAY_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 5% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
+
+| | Node fixture (SOL) | Oxford fixture (BTC), same session |
+|---|---:|---:|
+| p50, ns per update | 116 [115, 131] | 89 [88, 111] |
+| p99 | 338 [311, 398] | 244 [236, 307] |
+| p99.9 | 639 [619, 814] | |
+| Replay driver | 12.8 M updates/s | 18.3 M updates/s |
+| Compressed files to verified events | 0.24 s | |
+| Heap allocations in the replay | 0 (`tests/alloc.rs`) | 0 |
+
+Node updates cost more than Oxford ones: a priority add walks to its anchor inside the level, and SOL's book on node data holds every resting order, including those Oxford never shows. Not yet measured: a full recorded hour on node data; the 2026-12-16 recording holds trader addresses and stays off the benchmark machine (ROADMAP M26, cut to v0.6).
+
 ## Per-update latency
 
 `cargo bench --bench latency`: every `Book::apply` is timed on its own with `Instant`. One run replays the fixture 20 times (3.47 M samples) or the hour 3 times (15.0 M samples), after one untimed pass.
