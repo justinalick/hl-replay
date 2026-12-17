@@ -1,0 +1,457 @@
+//! One way in for every data source: point hl-replay at your node's data
+//! directory, at a set of node-format files (your own or a vendor's), or
+//! at the Oxford L4 files, and get the same verified replay.
+//!
+//! ```no_run
+//! use hl_replay::node::verified_replay;
+//! use hl_replay::num::Scale;
+//! use hl_replay::replay::ReplayConfig;
+//! use hl_replay::source::{Market, NodeDir, Source, Window};
+//!
+//! let node = NodeDir::new("/home/me/hl/data", "/home/me/l4_checkpoints");
+//! let sol = Market::perp("SOL", 2);
+//! let loaded = node.load(&sol, Window::default()).unwrap();
+//! let window = loaded.verify(ReplayConfig::default()).unwrap();
+//! ```
+//!
+//! Every adapter loads one market at a time; [`Source::load_many`] reads
+//! the files once for several. [`Loaded::verify`] is the only way to a
+//! replay: node data must match every checkpoint inside it, Oxford data
+//! its order statuses and trades.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::event::Event;
+use crate::node::{self, Checkpoint, NodeData, NodeError, NodeReader};
+use crate::num::Scale;
+use crate::oxford::{self, Joined, StatusRecord};
+use crate::reconcile::{Reconciled, Violation};
+use crate::replay::ReplayConfig;
+
+pub use crate::market::Market;
+
+/// Blocks to load. `from_block` picks the seeding checkpoint: the last one
+/// at or before `from_block - 1` (the first one when unset). Both ends are
+/// inclusive; unset means as far as the files go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Window {
+    /// First block wanted.
+    pub from_block: Option<u64>,
+    /// Last block wanted.
+    pub to_block: Option<u64>,
+}
+
+/// Errors from finding or reading a source's files.
+#[derive(Debug)]
+pub enum SourceError {
+    /// Reading a file failed.
+    Node(NodeError),
+    /// Reading an Oxford file failed.
+    Oxford(oxford::IngestError),
+    /// The files needed are not there, or do not fit together.
+    Missing(String),
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Node(e) => write!(f, "{e}"),
+            Self::Oxford(e) => write!(f, "{e}"),
+            Self::Missing(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+impl From<NodeError> for SourceError {
+    fn from(e: NodeError) -> Self {
+        Self::Node(e)
+    }
+}
+
+impl From<std::io::Error> for SourceError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Node(NodeError::Io(e))
+    }
+}
+
+fn missing(msg: impl Into<String>) -> SourceError {
+    SourceError::Missing(msg.into())
+}
+
+/// One market's data, read and not yet checked.
+#[derive(Debug)]
+pub enum Loaded {
+    /// Node-format events and the checkpoints that seed and check them.
+    Node {
+        /// Events and counts.
+        data: NodeData,
+        /// Seed first, then the checkpoints to compare against.
+        checkpoints: Vec<Checkpoint>,
+    },
+    /// An Oxford window, checked against its statuses and trades.
+    Oxford {
+        /// Joined events.
+        joined: Joined,
+        /// Order statuses.
+        statuses: Vec<StatusRecord>,
+        /// Scale.
+        scale: Scale,
+    },
+}
+
+impl Loaded {
+    /// Reconcile, and return a replay that only a check can make.
+    ///
+    /// # Errors
+    ///
+    /// The first [`Violation`]: a checkpoint mismatch, a window nothing
+    /// checked, or (Oxford) an event that disagrees with its status.
+    pub fn verify(&self, cfg: ReplayConfig) -> Result<Reconciled<'_>, Violation> {
+        match self {
+            Self::Node { data, checkpoints } => {
+                node::verified_replay(data, checkpoints, cfg).map(|(r, _)| r)
+            }
+            Self::Oxford {
+                joined,
+                statuses,
+                scale,
+            } => crate::reconcile::verified_replay(joined, statuses, *scale, cfg),
+        }
+    }
+
+    /// Events in execution order.
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        match self {
+            Self::Node { data, .. } => &data.events,
+            Self::Oxford { joined, .. } => &joined.events,
+        }
+    }
+}
+
+/// A data source.
+pub trait Source {
+    /// Load one market for `w`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError`] when files are missing, malformed or do not fit.
+    fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError>;
+
+    /// Load several markets; adapters that can read the files once do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    fn load_many(&self, ms: &[Market], w: Window) -> Result<Vec<Loaded>, SourceError> {
+        ms.iter().map(|m| self.load(m, w)).collect()
+    }
+}
+
+/// Node-format files named one by one: your node's, or a vendor archive of
+/// node output (hourly `.zst` files read as they are). Diffs and fills are
+/// lists of consecutive hourly files, in order; statuses are optional.
+/// Checkpoints are `hl-node compute-l4-snapshots` files named by height
+/// (or with `heights`), or info-server `l4Snapshots` files.
+#[derive(Clone, Debug, Default)]
+pub struct NodeFiles {
+    /// Raw book diff files, in order.
+    pub diffs: Vec<PathBuf>,
+    /// Fill files covering the same blocks.
+    pub fills: Vec<PathBuf>,
+    /// Order status files, if any.
+    pub statuses: Vec<PathBuf>,
+    /// Checkpoint files.
+    pub checkpoints: Vec<PathBuf>,
+    /// Heights of the checkpoints, when their names do not carry them.
+    pub heights: Option<Vec<u64>>,
+}
+
+impl NodeFiles {
+    fn read_checkpoints(&self, m: &Market) -> Result<Vec<Checkpoint>, SourceError> {
+        if let Some(h) = &self.heights {
+            if h.len() != self.checkpoints.len() {
+                return Err(missing("give one height per checkpoint"));
+            }
+        }
+        let mut cks = Vec::with_capacity(self.checkpoints.len());
+        for (i, p) in self.checkpoints.iter().enumerate() {
+            let h = self
+                .heights
+                .as_ref()
+                .map(|h| h[i])
+                .or_else(|| height_in_name(p));
+            cks.push(node::read_checkpoint_file(p, &m.coin, m.scale, h)?);
+        }
+        cks.sort_by_key(|c| c.height);
+        Ok(cks)
+    }
+}
+
+/// Keep the seed for `w` (last checkpoint at or before `from - 1`) and the
+/// ones after it up to `to`.
+fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceError> {
+    let seed_at = match w.from_block {
+        Some(f) => cks
+            .iter()
+            .rposition(|c| c.height < f)
+            .ok_or_else(|| missing(format!("no checkpoint at or before block {}", f - 1)))?,
+        None => 0,
+    };
+    if cks.is_empty() {
+        return Err(missing("no checkpoint: node data needs one to start from"));
+    }
+    let mut out = cks.split_off(seed_at);
+    if let Some(t) = w.to_block {
+        out.retain(|c| c.height <= t);
+    }
+    Ok(out)
+}
+
+impl Source for NodeFiles {
+    fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError> {
+        let mut all = self.load_many(std::slice::from_ref(m), w)?;
+        Ok(all.swap_remove(0))
+    }
+
+    fn load_many(&self, ms: &[Market], w: Window) -> Result<Vec<Loaded>, SourceError> {
+        if self.diffs.is_empty() || self.fills.is_empty() {
+            return Err(missing("node data needs diff files and fill files"));
+        }
+        let mut cks = Vec::with_capacity(ms.len());
+        for m in ms {
+            cks.push(pick(self.read_checkpoints(m)?, w)?);
+        }
+        // One reader for all markets: start after the earliest seed.
+        let start = cks.iter().map(|c| c[0].height + 1).min();
+        if cks.iter().any(|c| Some(c[0].height + 1) != start) {
+            return Err(missing(
+                "the markets' seeding checkpoints are at different heights: load them apart",
+            ));
+        }
+        let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
+        let mut reader = NodeReader::many(&coins).blocks(start, w.to_block);
+        if !self.statuses.is_empty() {
+            reader = reader.statuses(node::open_many(&self.statuses)?)?;
+        }
+        let data =
+            reader.read_many(node::open_many(&self.diffs)?, node::open_many(&self.fills)?)?;
+        Ok(data
+            .into_iter()
+            .zip(cks)
+            .map(|(data, checkpoints)| Loaded::Node { data, checkpoints })
+            .collect())
+    }
+}
+
+/// The block height in a file name: its last run of six or more digits.
+#[must_use]
+pub fn height_in_name(p: &Path) -> Option<u64> {
+    let name = p.file_name()?.to_string_lossy();
+    name.split(|c: char| !c.is_ascii_digit())
+        .rfind(|d| d.len() >= 6)
+        .and_then(|d| d.parse().ok())
+}
+
+/// Your node's data directory (`~/hl/data`), run with
+/// `--write-raw-book-diffs --write-fills --batch-by-block` (and
+/// `--write-order-statuses` for exact order types), plus a directory of
+/// L4 checkpoints from `hl-node compute-l4-snapshots`, named by height.
+/// Hourly files are found under `node_raw_book_diffs_by_block/hourly/`
+/// (or `node_raw_book_diffs/hourly/`), and so on, plain, `.gz` or `.zst`;
+/// only the hours the window needs are read.
+#[derive(Clone, Debug)]
+pub struct NodeDir {
+    /// The node's data directory.
+    pub root: PathBuf,
+    /// Directory of checkpoint files.
+    pub checkpoints: PathBuf,
+}
+
+impl NodeDir {
+    /// A node data directory and a checkpoint directory.
+    pub fn new(root: impl Into<PathBuf>, checkpoints: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            checkpoints: checkpoints.into(),
+        }
+    }
+
+    /// The hourly files of one stream, oldest first, or none.
+    fn hours(&self, stream: &str) -> Result<Vec<PathBuf>, SourceError> {
+        for name in [format!("node_{stream}_by_block"), format!("node_{stream}")] {
+            let dir = self.root.join(name).join("hourly");
+            if dir.is_dir() {
+                return hourly_files(&dir);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// The files of this directory for window `w`: every hour from the one
+    /// holding `from` to the one holding `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError`] when a stream is missing or a file cannot be read.
+    pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
+        let mut checkpoints: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && height_in_name(p).is_some())
+            .collect();
+        checkpoints.sort_by_key(|p| height_in_name(p));
+        let diffs = self.hours("raw_book_diffs")?;
+        let fills = self.hours("fills")?;
+        if diffs.is_empty() || fills.is_empty() {
+            return Err(missing(format!(
+                "{}: no hourly raw book diffs or fills found (run the node with \
+                 --write-raw-book-diffs --write-fills --batch-by-block)",
+                self.root.display()
+            )));
+        }
+        // The seed decides the first block needed.
+        let first_needed = match w.from_block {
+            Some(f) => checkpoints
+                .iter()
+                .filter_map(|p| height_in_name(p))
+                .filter(|&h| h < f)
+                .max(),
+            None => checkpoints.first().and_then(|p| height_in_name(p)),
+        }
+        .map(|h| h + 1);
+        let span = |files: Vec<PathBuf>| -> Result<Vec<PathBuf>, SourceError> {
+            within(files, first_needed, w.to_block)
+        };
+        Ok(NodeFiles {
+            diffs: span(diffs)?,
+            fills: span(fills)?,
+            statuses: span(self.hours("order_statuses")?)?,
+            checkpoints,
+            heights: None,
+        })
+    }
+}
+
+impl Source for NodeDir {
+    fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError> {
+        self.files(w)?.load(m, w)
+    }
+
+    fn load_many(&self, ms: &[Market], w: Window) -> Result<Vec<Loaded>, SourceError> {
+        self.files(w)?.load_many(ms, w)
+    }
+}
+
+/// `hourly/{date}/{hour}[.ext]`, in time order.
+fn hourly_files(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    let mut out = Vec::new();
+    let mut days: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    days.sort();
+    for day in days {
+        let mut hours: Vec<(u32, PathBuf)> = std::fs::read_dir(&day)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter_map(|p| {
+                let stem = p
+                    .file_name()?
+                    .to_string_lossy()
+                    .split('.')
+                    .next()?
+                    .to_owned();
+                Some((stem.parse().ok()?, p))
+            })
+            .collect();
+        hours.sort();
+        out.extend(hours.into_iter().map(|(_, p)| p));
+    }
+    Ok(out)
+}
+
+/// The first block number in a node file.
+fn first_block(p: &Path) -> Result<Option<u64>, SourceError> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        block_number: u64,
+    }
+    for line in std::io::BufRead::lines(node::open(p)?) {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let h: Head =
+            serde_json::from_str(&line).map_err(|e| missing(format!("{}: {e}", p.display())))?;
+        return Ok(Some(h.block_number));
+    }
+    Ok(None)
+}
+
+/// The hourly files whose blocks meet `from..=to`.
+fn within(
+    files: Vec<PathBuf>,
+    from: Option<u64>,
+    to: Option<u64>,
+) -> Result<Vec<PathBuf>, SourceError> {
+    let mut starts = Vec::with_capacity(files.len());
+    for f in &files {
+        starts.push(first_block(f)?);
+    }
+    let mut keep = Vec::new();
+    for (i, f) in files.into_iter().enumerate() {
+        let Some(s) = starts[i] else { continue };
+        // The next file's first block bounds this one.
+        let next = starts[i + 1..].iter().flatten().next().copied();
+        let ends_before_from = from.is_some_and(|f| next.is_some_and(|n| n <= f));
+        let starts_after_to = to.is_some_and(|t| s > t);
+        if !ends_before_from && !starts_after_to {
+            keep.push(f);
+        }
+    }
+    Ok(keep)
+}
+
+/// One Oxford L4 hour: book diffs, order statuses and trades.
+#[derive(Clone, Debug)]
+pub struct OxfordFiles {
+    /// `*_book_diffs.jsonl.gz`.
+    pub diffs: PathBuf,
+    /// `*_order_statuses.bin.gz`.
+    pub statuses: PathBuf,
+    /// `*_trades.jsonl.gz`.
+    pub trades: PathBuf,
+}
+
+impl Source for OxfordFiles {
+    fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError> {
+        if w != Window::default() {
+            return Err(missing(
+                "Oxford files load as whole hours: leave the window unset",
+            ));
+        }
+        let ox = SourceError::Oxford;
+        let statuses =
+            oxford::parse_statuses(&oxford::read_gz(&self.statuses).map_err(ox)?).map_err(ox)?;
+        let diffs =
+            oxford::diff::parse_diffs(&oxford::read_gz(&self.diffs).map_err(ox)?, &m.coin, m.scale)
+                .map_err(ox)?;
+        let trades = oxford::parse_trades(
+            &oxford::read_gz(&self.trades).map_err(ox)?,
+            &m.coin,
+            m.scale,
+        )
+        .map_err(ox)?;
+        let joined = oxford::join(&diffs, &statuses, &trades, m.scale);
+        Ok(Loaded::Oxford {
+            joined,
+            statuses,
+            scale: m.scale,
+        })
+    }
+}

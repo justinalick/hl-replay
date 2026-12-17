@@ -1109,6 +1109,44 @@ fn violation(check: &'static str, seq: Option<u64>, oid: Option<u64>, detail: St
     }
 }
 
+/// Most size cuts allowed per trade read: one in twenty `update` diffs.
+/// Cuts with no fill are rare in node data (9 of 940 updates in the public
+/// fixture); a missing fill turns a trade into one, which the checkpoint
+/// cannot see because the book ends the same.
+pub const MAX_RESIZE_SHARE: f64 = 0.05;
+
+/// Refuse data whose fills do not explain its trades: any maker fill with
+/// no `update` diff, or more size cuts than [`MAX_RESIZE_SHARE`] of updates.
+fn check_fills(r: &NodeReport) -> Result<(), Violation> {
+    if r.fills_unmatched > 0 {
+        return Err(violation(
+            "fills",
+            None,
+            None,
+            format!(
+                "{} maker fills have no matching update diff: the fills and diffs disagree",
+                r.fills_unmatched
+            ),
+        ));
+    }
+    let updates = r.fills + r.resizes;
+    #[allow(clippy::cast_precision_loss)]
+    if updates > 0 && r.resizes as f64 > MAX_RESIZE_SHARE * updates as f64 {
+        return Err(violation(
+            "fills",
+            None,
+            None,
+            format!(
+                "{} of {updates} update diffs have no fill (over {:.0}%): fills are missing, \
+                 so trades would read as size cuts",
+                r.resizes,
+                MAX_RESIZE_SHARE * 100.0
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The seeding checkpoint and the blocks read, checked to fit together.
 fn seed_and_window<'c>(
     data: &NodeData,
@@ -1200,6 +1238,7 @@ pub fn verified_replay<'a>(
         ..cfg
     };
     let (seed, first, last) = seed_and_window(data, checkpoints)?;
+    check_fills(&data.report)?;
     let (orders, levels) = peaks(seed, &data.events);
     let book = seed
         .book(orders, levels)
