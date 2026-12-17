@@ -70,6 +70,7 @@ fn every_priority_placement_in_the_gold_blocks_paid_more_than_what_it_jumped() {
     assert!(d.all.paid > 0);
     assert!(d.insert_before_adds > 100, "{}", d.to_text());
     assert_eq!(d.insert_before_unpaid, 0, "{}", d.to_text());
+    assert_eq!(d.insert_before_unjoined, 0, "{}", d.to_text());
     assert!(d.insert_before_anchor_known > 50, "{}", d.to_text());
     assert_eq!(d.insert_before_not_outbid, 0, "{}", d.to_text());
     // Nearer the touch, more of the adds pay.

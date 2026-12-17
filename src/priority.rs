@@ -533,8 +533,13 @@ pub struct Distribution {
     /// Post-only adds in the replay (class maker) with no order read from
     /// `replica_cmds` (outside its blocks, or a modify's new order).
     pub adds_unjoined: u64,
-    /// Adds with `insertBefore` (placed ahead of a resting order).
+    /// Adds with `insertBefore` (placed ahead of a resting order) whose
+    /// order was read from `replica_cmds`.
     pub insert_before_adds: u64,
+    /// Adds with `insertBefore` in the blocks `replica_cmds` covers whose
+    /// order was not read there, so whose rate is unknown. They are not in
+    /// [`Self::insert_before_adds`] or the checks on it.
+    pub insert_before_unjoined: u64,
     /// Of those, adds whose order paid no rate: a placement the rate
     /// cannot explain. Zero on consistent data.
     pub insert_before_unpaid: u64,
@@ -578,8 +583,13 @@ impl Observer for Collect<'_> {
                     }
                 }
             }
-        } else if e.class == Class::Maker && self.rates.covers(e.ts_ns) {
-            self.d.adds_unjoined += 1;
+        } else if self.rates.covers(e.ts_ns) {
+            if e.class == Class::Maker {
+                self.d.adds_unjoined += 1;
+            }
+            if insert_before.is_some() {
+                self.d.insert_before_unjoined += 1;
+            }
         }
     }
 }
@@ -697,6 +707,7 @@ impl Distribution {
             }).collect::<Vec<_>>(),
             "adds_unjoined": self.adds_unjoined,
             "insert_before_adds": self.insert_before_adds,
+            "insert_before_unjoined": self.insert_before_unjoined,
             "insert_before_unpaid": self.insert_before_unpaid,
             "insert_before_anchor_known": self.insert_before_anchor_known,
             "insert_before_not_outbid": self.insert_before_not_outbid,
@@ -730,13 +741,14 @@ impl Distribution {
         let _ = write!(
             out,
             "\n{} blocks with an event of this coin. Rates are fractions of resting notional (1 bp = p 10,000); fees = px * sz * rate, charged at placement whether or not the order fills.\n\
-             Adds placed ahead of a resting order (insertBefore): {}; unpaid: {} (should be 0); anchor's rate known: {}, of which anchor paid as much or more: {} (should be 0).\n\
-             Post-only adds in covered blocks with no order read (single modifies, which name no oid): {}.\n",
+             Adds placed ahead of a resting order (insertBefore) read from replica_cmds: {}; unpaid: {} (should be 0); anchor's rate known: {}, of which anchor paid as much or more: {} (should be 0); not read (rate unknown): {}.\n\
+             Post-only adds in covered blocks with no order read (single modifies, which name no oid, and actions mixing post-only with other orders): {}.\n",
             self.blocks,
             self.insert_before_adds,
             self.insert_before_unpaid,
             self.insert_before_anchor_known,
             self.insert_before_not_outbid,
+            self.insert_before_unjoined,
             self.adds_unjoined
         );
         out
