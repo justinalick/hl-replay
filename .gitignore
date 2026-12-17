@@ -41,3 +41,4 @@ __pycache__/
 *.so
 *.pyd
 .venv/
+*.whl
