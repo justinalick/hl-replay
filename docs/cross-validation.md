@@ -15,20 +15,29 @@ cd xval
 cargo run --release --bin node_vs_oxarchive -- 7
 ```
 
-| At block 1,260,160,000, against the node's checkpoint | oxarchive 1.20.0 | hl-replay |
+| At block 1,260,160,000, against the node's checkpoint | oxarchive 1.20.0 | Arrival order only (no `insertBefore`) | hl-replay 0.5.0 |
+|---|---:|---:|---:|
+| Orders (11,939): missing, extra, wrong price or size | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+| Price levels (9,255) with the wrong total | 0 | 0 | 0 |
+| Levels with 2+ orders (1,418) in a different order than the node's | 854 to 906, varies per run | 2 | 0 |
+| Checks its result against a checkpoint | no | no | yes, or refuses to load |
+| Inputs | diffs | diffs | diffs + fills (+ statuses) |
+
+The middle column is a 40-line FIFO in the driver: each level a queue, new orders at the back, same `f64` diffs that oxarchive gets.
+
+Why oxarchive's queue order differs, from its source (`src/l4_reconstructor.rs` in oxarchive 1.20.0):
+
+- **It is the data structure, not the input.** Each level is a `HashSet` of oids (lines 57-61), and `bids()`/`asks()` sort by price only (lines 183-202), so orders inside a level come out in hash-set order, which changes between runs. The diffs it receives are in arrival order, and a plain FIFO on the same input matches the node in all but 2 levels. The crate exposes oid sets and L2 levels, not queue position; it does not claim to keep queue order, so this is a difference in scope, not a bug.
+- **`insertBefore` matters at the margin.** Its `L4Diff` (lines 34-42) has no `insertBefore`, although the SDK's API type carries `insert_before` (`src/types.rs`). On this window that field decides 2 of 1,418 levels at the final checkpoint; over the whole recording it decided 37 SOL levels across 9 checkpoints (DESIGN.md 10.1).
+
+Time to the book at block 1,260,160,000, median of 7 runs (4-vCPU shared VM, rustc 1.100.1; two sessions gave oxarchive apply 929 and 1,221 ms, hl-replay files-to-book 275 and 282 ms):
+
+| Stage | oxarchive 1.20.0 | hl-replay 0.5.0 |
 |---|---:|---:|
-| Orders (11,939): missing, extra, wrong price or size | 0, 0, 0 | 0, 0, 0 |
-| Price levels (9,255) with the wrong total | 0 | 0 |
-| Levels with 2+ orders (1,418) in the wrong queue order | 878 to 906 (differs per run) | 0 |
-| Checks its result against a checkpoint | no | yes, or refuses to load |
-| Inputs | diffs | diffs + fills (+ statuses) |
-| Files to book, median of 7 (4-vCPU shared VM, rustc 1.100.1) | 955 ms apply + 383 ms our JSON parse | 277 ms, read and checked |
+| Files to book | 1,338-1,632 ms (parse diffs with `serde_json::Value` + apply) | 275-282 ms (read diffs and fills, join, apply, check both checkpoints) |
+| Apply only, input already in memory | 929-1,221 ms | 63 ms (apply + checkpoint check) |
 
-What the numbers rest on, from oxarchive 1.20.0's `src/l4_reconstructor.rs`:
-
-- **Queue order is not kept.** Each level is a `HashSet` of oids (lines 57-61), and `bids()`/`asks()` sort by price only (lines 183-202), so the order inside a level is the hash set's, which changes between runs. Its `L4Diff` (lines 34-42) has no `insertBefore`, although the SDK's API type carries `insert_before` (`src/types.rs`). This is a design choice for a price-level view, not a bug; it means the crate cannot answer "what was ahead of my order".
-- **Speed.** Every `new` diff scans all opposite price levels for crossing prices (lines 105-131), so apply time grows with book depth. Parsing was done by our driver with `serde_json::Value`, the simplest client code; a faster parser would cut the 383 ms, not the 955.
-- **Same final set.** On this data its crossing rule never fired wrongly: oids, prices, sizes and level totals all equal the node's.
+The parse is our driver's, the simplest client code; a faster parser would only shrink oxarchive's first row. The apply cost comes from its crossing rule: every `new` diff scans all opposite price levels (lines 105-131). hl-replay reads more input (fills) and does more work (join, checks) in both rows.
 
 Limits of the comparison: one coin, one 12-minute window, one machine. oxarchive also sells hosted data and its own reconstructions; none of that is compared here, and no 0xArchive data was used.
 

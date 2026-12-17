@@ -128,9 +128,52 @@ fn run_oxarchive(seed: &[Row], diffs: &[L4Diff]) -> Vec<Row> {
         .collect()
 }
 
+/// Arrival order without `insertBefore`: each level a FIFO queue, new
+/// orders at the back. Shows how much of the queue gap is the
+/// hash set and how much is the missing field.
+fn run_fifo(seed: &[Row], diffs: &[L4Diff]) -> Vec<Row> {
+    let mut orders: HashMap<u64, (String, f64, f64)> = HashMap::new();
+    let mut levels: BTreeMap<(String, u64), Vec<u64>> = BTreeMap::new();
+    for r in seed {
+        orders.insert(r.1, (r.0.clone(), r.2, r.3));
+        levels
+            .entry((r.0.clone(), r.2.to_bits()))
+            .or_default()
+            .push(r.1);
+    }
+    for d in diffs {
+        match d.diff_type.as_str() {
+            "new" => {
+                orders.insert(d.oid, (d.side.clone(), d.price, d.new_size.unwrap()));
+                levels
+                    .entry((d.side.clone(), d.price.to_bits()))
+                    .or_default()
+                    .push(d.oid);
+            }
+            "update" => {
+                if let Some(o) = orders.get_mut(&d.oid) {
+                    o.2 = d.new_size.unwrap();
+                }
+            }
+            _ => {
+                if let Some((side, px, _)) = orders.remove(&d.oid) {
+                    let q = levels.get_mut(&(side, px.to_bits())).unwrap();
+                    q.retain(|&o| o != d.oid);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((side, px), q) in &levels {
+        for oid in q {
+            out.push((side.clone(), *oid, f64::from_bits(*px), orders[oid].2));
+        }
+    }
+    out
+}
+
 /// hl-replay: read, verify against both checkpoints, rebuild at `END`.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)] // prices and sizes far below 2^52
-fn run_hl_replay() -> Vec<Row> {
+fn read_hl_replay() -> (hl_replay::node::NodeData, [hl_replay::node::Checkpoint; 2]) {
     let scale = Scale::perp(2);
     let ck = |h: u64| {
         read_checkpoint_file(
@@ -148,7 +191,17 @@ fn run_hl_replay() -> Vec<Row> {
             open(path(&format!("sol_{}_{END}_node_fills.jsonl.gz", SEED + 1))).unwrap(),
         )
         .unwrap();
-    let (window, _) = verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    (data, cks)
+}
+
+/// Verify the window against both checkpoints and rebuild at `END`.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)] // prices and sizes far below 2^52
+fn rebuild_hl_replay(
+    data: &hl_replay::node::NodeData,
+    cks: &[hl_replay::node::Checkpoint],
+) -> Vec<Row> {
+    let scale = Scale::perp(2);
+    let (window, _) = verified_replay(data, cks, ReplayConfig::default()).unwrap();
     let (book, _) = book_at(window, At::Block(END)).unwrap();
     let snap = book.snapshot();
     let mut out = Vec::new();
@@ -166,6 +219,12 @@ fn run_hl_replay() -> Vec<Row> {
         }
     }
     out
+}
+
+/// hl-replay from files: read, verify against both checkpoints, rebuild.
+fn run_hl_replay() -> Vec<Row> {
+    let (data, cks) = read_hl_replay();
+    rebuild_hl_replay(&data, &cks)
 }
 
 #[derive(Debug, Default)]
@@ -259,6 +318,10 @@ fn main() {
             compare(&run_oxarchive(&seed, &diffs), &want)
         );
     }
+    println!(
+        "arrival order, no insertBefore: {:?}",
+        compare(&run_fifo(&seed, &diffs), &want)
+    );
     println!("hl-replay:        {:?}", compare(&run_hl_replay(), &want));
     let t_parse = median_ms(runs, || {
         std::hint::black_box(parse_for_oxarchive());
@@ -269,11 +332,16 @@ fn main() {
     let t_hl = median_ms(runs, || {
         std::hint::black_box(run_hl_replay());
     });
-    println!("median of {runs} runs, files to book at {END}:");
+    let (data, cks) = read_hl_replay();
+    let t_hl_apply = median_ms(runs, || {
+        std::hint::black_box(rebuild_hl_replay(&data, &cks));
+    });
+    println!("median of {runs} runs to the book at {END}:");
     println!(
-        "  oxarchive: apply {t_apply:.0} ms + parse with serde_json::Value {t_parse:.0} ms (diffs only; no fills, no check)"
+        "  files to book: oxarchive {:.0} ms (parse diffs {t_parse:.0} + apply {t_apply:.0}); hl-replay {t_hl:.0} ms (read diffs and fills, join, apply, check both checkpoints)",
+        t_parse + t_apply
     );
     println!(
-        "  hl-replay: {t_hl:.0} ms (diffs + fills read, joined, replayed, both checkpoints checked)"
+        "  apply only, input already in memory: oxarchive {t_apply:.0} ms; hl-replay {t_hl_apply:.0} ms (apply + checkpoint check)"
     );
 }
