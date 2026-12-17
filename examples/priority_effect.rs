@@ -136,7 +136,7 @@ fn main() {
             if r.rested == 0 {
                 0.0
             } else {
-                x as f64 / r.rested as f64
+                x as f64 / r.rested as f64 / sz_div
             }
         };
         println!(

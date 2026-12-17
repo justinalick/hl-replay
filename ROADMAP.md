@@ -423,9 +423,9 @@ Who: users of hftbacktest, an open-source HFT and market-making backtester. Why:
 
 Who: makers deciding whether to pay for ALO priority. Why: Hyperliquid's docs say "Gossip priority fees can be read from the `replica_cmds` files recorded by nodes" ([Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)); M26 models priority placement for a hypothetical order but not what fee competing orders paid.
 
-- [ ] Parse priority rates from `replica_cmds` for the replayed coins and report their distribution by level distance and time, in USDC as the docs define it
-- [ ] A hypothetical order's priority rate can be set from that distribution; the queue effect is shown in the `simulate` output
-- [ ] Docs state that fees are deducted whether or not the order fills, per the same page
+- [x] Parse priority rates from `replica_cmds` for the replayed coins and report their distribution by level distance and time, in USDC as the docs define it. Done as: `src/priority.rs`, `hl-replay priority-fees`, Python `read_replica` and `priority_fees`; run on BTC, ETH and SOL for 2026-12-16 19:00 to 21:00 UTC (docs/priority-fees.md). Every one of 863,661 `insertBefore` adds had paid, and more than the order it jumped wherever that rate was known
+- [x] A hypothetical order's priority rate can be set from that distribution; the queue effect is shown in the `simulate` output. Done as: `Simulator::with_alo_priority(own_rate, rates)`, Python `simulate(alo_rate_bps=..., alo_rates=...)` with `priority_jumped`, `priority_passed` and `alo_priority_fees`; `examples/priority_effect.rs` measures it per rate
+- [x] Docs state that fees are deducted whether or not the order fills, per the same page (docs/priority-fees.md, the CLI help, the Python docstrings)
 
 ### M34. Serve the live books over a websocket
 
