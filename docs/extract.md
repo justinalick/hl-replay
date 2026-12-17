@@ -22,7 +22,7 @@ for seg in hl_replay.NodeReplay.segments_from_archive("/path/to/archive", "ETH")
     ...                                                             # one checkpoint interval at a time
 ```
 
-On the fixture that ships with the package:
+On the SOL fixture (`tests/fixtures/node` in a clone, or `hl_replay/fixture/node` inside the installed Python package, see [usage.md](usage.md#install)):
 
 ```text
 $ hl-replay extract tests/fixtures/node --coins SOL --out /tmp/sol
