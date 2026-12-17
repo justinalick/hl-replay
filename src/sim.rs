@@ -83,12 +83,29 @@ pub struct Queue {
     tail_until: Option<u64>,
     owed: u64,
     anomalies: u64,
+    hidden: Option<u64>,
 }
 
 impl Queue {
     /// A virtual order of `sz` joining the back of the level at `px` now.
     pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
         Self::from_orders(side, px, sz, book.level_orders(side, px).into_iter())
+    }
+
+    /// [`Self::join_back`] for an order that stands in for the historical
+    /// order `hidden`: that order is never counted ahead, and its own events
+    /// never move or fill this one, as if it had not been in the data.
+    pub fn join_back_hiding(book: &Book, side: Side, px: Px, sz: Sz, hidden: u64) -> Self {
+        let mut q = Self::from_orders(
+            side,
+            px,
+            sz,
+            book.level_orders(side, px)
+                .into_iter()
+                .filter(|&(o, _)| o != hidden),
+        );
+        q.hidden = Some(hidden);
+        q
     }
 
     /// A virtual order of `sz` taking the queue position of the resting
@@ -116,6 +133,7 @@ impl Queue {
             tail_until: None,
             owed: 0,
             anomalies: 0,
+            hidden: None,
         };
         for (oid, s) in ahead {
             q.ahead += s.0;
@@ -132,6 +150,14 @@ impl Queue {
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
         self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
         self
+    }
+
+    /// Hide the historical order `oid` from this queue: its events no
+    /// longer move or fill it. Use it on a queue that does not count `oid`
+    /// ahead, such as [`Self::in_place_of`] of `oid` itself (see also
+    /// [`Self::join_back_hiding`]).
+    pub fn hide(&mut self, oid: u64) {
+        self.hidden = Some(oid);
     }
 
     /// Side of the virtual order.
@@ -209,7 +235,7 @@ impl Queue {
         left: u64,
         mut pool: Option<&mut u64>,
     ) -> u64 {
-        if self.remaining == 0 {
+        if self.remaining == 0 || self.hidden == Some(e.oid) {
             return 0;
         }
         if e.side != self.side {
@@ -230,8 +256,12 @@ impl Queue {
             // (`insertBefore`, node data only). So is any priority add
             // while this order, which paid no fee, is still in its window.
             let in_window = self.tail_until.is_some_and(|t| e.ts_ns < t);
-            let ahead_of_us =
-                |a: u64| in_window || self.ahead_oids.contains(&a) || self.own == Some(a);
+            let ahead_of_us = |a: u64| {
+                in_window
+                    || self.ahead_oids.contains(&a)
+                    || self.own == Some(a)
+                    || self.hidden == Some(a)
+            };
             if e.px == self.px && insert_before.is_some_and(ahead_of_us) {
                 self.ahead += sz.0;
                 self.ahead_oids.insert(e.oid);
@@ -489,6 +519,9 @@ struct State {
     taken: FxHashMap<u64, u64>,
     /// Impact mode: when each order came to rest, for time priority.
     rested_at: Vec<u64>,
+    /// For each order, the historical order it stands in for, if any
+    /// ([`Simulator::submit_replacing`]).
+    hidden: Vec<Option<u64>>,
     next_rest: u64,
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
@@ -572,6 +605,37 @@ impl<'a> Simulator<'a> {
     ///
     /// Panics on the 2^32nd order of one simulator.
     pub fn submit(&mut self, side: Side, px: Px, sz: Sz, tif: Tif) -> OrderId {
+        self.submit_inner(side, px, sz, tif, None)
+    }
+
+    /// Submit an order that stands in for the historical order `oid`, as
+    /// [`Self::submit`] does, except that `oid` is hidden from it: never
+    /// counted in its queue, and none of `oid`'s events (its fills, resizes
+    /// and removal) move or fill it. Everything else sees `oid` as history
+    /// shows it.
+    ///
+    /// Use it to ask what an order of yours that is in the data would have
+    /// done with another price, size or timing, without its own trades
+    /// counting twice; or, with the same price and size, to hold an order
+    /// out and test the fill model on it (`docs/fidelity.md`). Only the
+    /// resting part is hidden: if `oid` crossed on arrival, the fills it took
+    /// stay in history as the makers' fills.
+    ///
+    /// # Panics
+    ///
+    /// Panics on the 2^32nd order of one simulator.
+    pub fn submit_replacing(&mut self, oid: u64, side: Side, px: Px, sz: Sz, tif: Tif) -> OrderId {
+        self.submit_inner(side, px, sz, tif, Some(oid))
+    }
+
+    fn submit_inner(
+        &mut self,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        tif: Tif,
+        hidden: Option<u64>,
+    ) -> OrderId {
         let due = self.effective_block();
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
@@ -587,6 +651,7 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        self.st.hidden.push(hidden);
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
         } else {
@@ -635,6 +700,8 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        let hidden = self.st.hidden[id.0 as usize];
+        self.st.hidden.push(hidden);
         if self.breaks_rules(px, sz) {
             self.st.orders[new.0 as usize].status = Status::Rejected;
         } else {
@@ -760,12 +827,18 @@ impl State {
     fn rest(&mut self, book: &Book, id: OrderId, sz: Sz, ts_ns: u64) {
         let o = &mut self.orders[id.0 as usize];
         o.status = Status::Resting;
+        let hidden = self.hidden[id.0 as usize];
         let q = if self.cfg.impact {
             let ahead = book
                 .level_orders(o.side, o.px)
                 .into_iter()
+                .filter(|&(oid, _)| Some(oid) != hidden)
                 .map(|(oid, s)| (oid, Sz(s.0 - self.taken.get(&oid).copied().unwrap_or(0))));
-            Queue::from_orders(o.side, o.px, sz, ahead)
+            let mut q = Queue::from_orders(o.side, o.px, sz, ahead);
+            q.hidden = hidden;
+            q
+        } else if let Some(h) = hidden {
+            Queue::join_back_hiding(book, o.side, o.px, sz, h)
         } else {
             Queue::join_back(book, o.side, o.px, sz)
         }
@@ -1341,6 +1414,40 @@ mod tests {
         }
         assert_eq!(s.anomalies(), 0);
         (s.order(id).filled, s.fills().iter().map(|f| f.px).collect())
+    }
+
+    /// A twin of a historical order, with that order hidden: its own fills
+    /// never fill the twin, and it is never counted ahead of it. The twin
+    /// fills only on trades the data shows behind it or through its price.
+    #[test]
+    fn a_replacing_order_ignores_the_order_it_hides() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2); // block 0: A rests
+        e.add(20, 2, BID, 100, 3); // block 1: R, the order held out
+        e.add(30, 3, BID, 100, 4); // block 2: C behind R
+        e.gone(40, 1, BID, 100, RemoveReason::Fill); // block 3: A filled
+        e.fill(40, 2, BID, 100, 3, 1); // same block: the taker stops in R
+        e.gone(50, 2, BID, 100, RemoveReason::Fill); // block 4: R filled out
+        e.fill(50, 3, BID, 100, 4, 3); // same block: the taker reaches C
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit_replacing(2, BID, Px(100), Sz(3), Tif::Alo);
+        step(&mut s);
+        let ahead = s.queue_position(id).unwrap().ahead;
+        assert_eq!(ahead, Sz(2), "A only: R itself is not ahead");
+        step(&mut s);
+        step(&mut s);
+        assert_eq!(s.order(id).filled, Sz(0), "R's own fill is hidden");
+        assert_eq!(s.queue_position(id).unwrap().ahead, Sz(0));
+        step(&mut s);
+        // R's last fill is hidden too; C's fill of 1 is behind the twin.
+        assert_eq!(s.order(id).filled, Sz(1));
+        // A plain twin, without hiding, counts R ahead of it.
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        step(&mut s);
+        let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.queue_position(id).unwrap().ahead, Sz(5));
     }
 
     #[test]
