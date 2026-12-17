@@ -1,5 +1,5 @@
 //! The hftbacktest export, run inside hftbacktest itself (the crate, pinned
-//! to 0.9.4), on the committed fixture.
+//! to 0.9.4), on the committed Oxford fixture and on the node fixture.
 //!
 //! `hftbacktest_export.rs` reads the exported file back with a reader of
 //! its own. Here hftbacktest reads it, and the tests ask two things.
@@ -35,9 +35,23 @@
 //!    (DESIGN.md section 7). A test order that goes live in that block is
 //!    behind the slice in hl-replay. hftbacktest has no blocks: it got the
 //!    order a nanosecond earlier, so the slice trades with it.
+//!
+//! Node data from 2026 adds two more:
+//!
+//! 4. *hftbacktest fills it earlier, ahead of a priority add.* For 400 ms
+//!    after a post-only order rests, an add at its level that paid for
+//!    priority goes ahead of it (`sim::ALO_PRIORITY_WINDOW_NS`; the node
+//!    marks such adds with `insertBefore`). hftbacktest's L3 feed has no
+//!    field for a placement: it appends every add, so the paid add sits
+//!    behind the test order there. The export counts these adds
+//!    (`ExportReport::insert_before_adds`).
+//! 5. *hftbacktest fills it earlier, in an earlier batch.* A block can
+//!    hold several batches. hl-replay places the test order in the last
+//!    one (the conservative choice, `sim`), so a trade through its price in
+//!    an earlier batch misses it; hftbacktest has no batches.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::Path;
 
 use hftbacktest::backtest::assettype::LinearAsset;
@@ -47,11 +61,11 @@ use hftbacktest::backtest::models::{
 use hftbacktest::backtest::{Backtest, DataSource, ExchangeKind, L3AssetBuilder};
 use hftbacktest::depth::{HashMapMarketDepth, L3MarketDepth, MarketDepth};
 use hftbacktest::types::{Bot, ElapseResult, OrdType, Side as HbtSide, Status, TimeInForce};
-use hl_replay::hftbacktest::{convert, write_npy};
-use hl_replay::oxford::Joined;
+use hl_replay::hftbacktest::{Converter, NpyWriter, convert};
+use hl_replay::node::{self, NodeReader};
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
 use hl_replay::sim::{self, OrderId, SimConfig, Simulator, Tif};
-use hl_replay::{Class, Event, EventKind, Px, Scale, Side, Sz};
+use hl_replay::{Book, Class, Event, EventKind, Px, Scale, Side, Sz};
 use rustc_hash::FxHashMap;
 
 #[allow(missing_docs, dead_code)]
@@ -84,13 +98,75 @@ impl Units {
     }
 }
 
-/// Write the export of `joined` to a file and return its path.
-fn export(joined: &Joined, scale: Scale, name: &str) -> String {
-    let events = convert(&joined.seeded_book().unwrap(), &joined.events, scale, 0);
+/// A verified window: the book before it, its events and its units.
+struct Case {
+    seed: Book,
+    events: Vec<Event>,
+    scale: Scale,
+    /// Data from after 2026-04-13 needs the priority-fee rules (node data).
+    paid: Option<Vec<u64>>,
+}
+
+/// The committed Oxford fixture (December 2025, BTC).
+fn oxford() -> Case {
+    let f = common::load();
+    let j = f.reconciled();
+    Case {
+        seed: j.seeded_book().unwrap(),
+        events: j.events,
+        scale: f.scale,
+        paid: None,
+    }
+}
+
+/// The committed node fixture (December 2026, SOL), verified against the
+/// node's checkpoint at its end.
+fn node() -> Case {
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+    let scale = Scale::perp(2);
+    let ck = |h: u64| {
+        node::read_checkpoint_file(
+            format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale,
+            Some(h),
+        )
+        .unwrap()
+    };
+    let base = format!("{DIR}/sol_1260150001_1260160000");
+    let data = NodeReader::new("SOL", scale)
+        .read_files(
+            format!("{base}_node_raw_book_diffs.jsonl.gz"),
+            format!("{base}_node_fills.jsonl.gz"),
+        )
+        .unwrap();
+    let cks = [ck(1_260_150_000), ck(1_260_160_000)];
+    let seed = node::verified_replay(&data, &cks, ReplayConfig::default())
+        .unwrap()
+        .0
+        .into_replay()
+        .book()
+        .clone();
+    Case {
+        seed,
+        paid: Some(data.paid_taker_blocks.clone()),
+        events: data.events,
+        scale,
+    }
+}
+
+/// Write the export of `case` to a file, the way `hl-replay export
+/// hftbacktest` does, and return its path.
+fn export(case: &Case, name: &str) -> String {
+    let mut c = Converter::new(&case.seed, case.scale, 0);
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let mut w = BufWriter::new(File::create(&path).unwrap());
-    write_npy(&mut w, &events).unwrap();
-    w.flush().unwrap();
+    let mut w = NpyWriter::new(BufWriter::new(File::create(&path).unwrap())).unwrap();
+    let mut out = Vec::new();
+    c.push(&case.events, &mut out).unwrap();
+    c.finish(&mut out);
+    w.write(&out).unwrap();
+    assert_eq!(out, convert(&case.seed, &case.events, case.scale, 0));
+    w.finish().unwrap();
     path.to_str().unwrap().to_owned()
 }
 
@@ -140,16 +216,16 @@ fn backtest(path: &str, units: Units) -> Backtest<HashMapMarketDepth> {
     Backtest::builder().add_asset(asset).build().unwrap()
 }
 
-#[test]
-fn hftbacktest_rebuilds_the_same_book() {
-    let f = common::load();
-    let (j, units) = (f.reconciled(), Units::of(f.scale));
-    let mut book = j.seeded_book().unwrap();
-    for e in &j.events {
+/// hftbacktest ends with the same resting orders as the replay; returns
+/// how many.
+fn rebuilds_the_same_book(case: &Case, name: &str) -> usize {
+    let units = Units::of(case.scale);
+    let mut book = case.seed.clone();
+    for e in &case.events {
         book.apply(e).unwrap();
     }
 
-    let mut hbt = backtest(&export(&j, f.scale, "book.npy"), units);
+    let mut hbt = backtest(&export(case, name), units);
     assert!(matches!(hbt.goto_end(), Ok(ElapseResult::EndOfData)));
     let depth = hbt.depth(0);
     let theirs = depth.orders();
@@ -176,9 +252,21 @@ fn hftbacktest_rebuilds_the_same_book() {
         resting,
         "hftbacktest has orders the replay lacks"
     );
-    assert_eq!(resting, 2063);
     assert_eq!(depth.best_bid_tick(), book.best_bid().unwrap().0);
     assert_eq!(depth.best_ask_tick(), book.best_ask().unwrap().0);
+    resting
+}
+
+#[test]
+fn hftbacktest_rebuilds_the_same_book() {
+    assert_eq!(rebuilds_the_same_book(&oxford(), "book.npy"), 2063);
+}
+
+/// Node data: the book at the end equals the node's own checkpoint (11,939
+/// orders), so hftbacktest's equals it too.
+#[test]
+fn hftbacktest_rebuilds_the_node_checkpoint() {
+    assert_eq!(rebuilds_the_same_book(&node(), "node_book.npy"), 11_939);
 }
 
 /// One test order, sent to both simulators.
@@ -237,6 +325,28 @@ impl TestOrder {
     }
 }
 
+impl TestOrder {
+    /// An add that paid for ALO priority (it carries `insertBefore`) came
+    /// to the order's level by time `until`, inside the order's priority
+    /// window. hl-replay puts it ahead of the order, which paid no fee;
+    /// hftbacktest appends it behind.
+    fn jumped_by_priority(&self, events: &[Event], until: u64) -> bool {
+        let end = until.min(self.live_ns + sim::ALO_PRIORITY_WINDOW_NS - 1);
+        events.iter().any(|e| {
+            e.side == self.side
+                && e.px == self.px
+                && (self.live_ns..=end).contains(&e.ts_ns)
+                && matches!(
+                    e.kind,
+                    EventKind::Add {
+                        insert_before: Some(_),
+                        ..
+                    }
+                )
+        })
+    }
+}
+
 /// Send the orders to hftbacktest, each one nanosecond before the block it
 /// goes live in. Returns the time at which each was filled, if it was.
 fn fill_times_in_hftbacktest(path: &str, units: Units, orders: &[TestOrder]) -> Vec<Option<u64>> {
@@ -278,15 +388,23 @@ struct Tally {
     rejected: u32,
     /// Difference 3: hftbacktest fills it against a TWAP slice.
     earlier_twap: u32,
+    /// Difference 4 (node data from 2026): an add that paid for ALO
+    /// priority went in front of the order in hl-replay; hftbacktest put
+    /// it behind.
+    earlier_priority: u32,
+    /// Difference 5 (node data): a trade went through the order's price in
+    /// the block it goes live in, in an earlier batch of that block.
+    /// hl-replay puts the order in the block's last batch.
+    earlier_batch: u32,
     /// Filled in neither.
     neither: u32,
 }
 
-#[test]
-fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
-    let f = common::load();
-    let (j, units) = (f.reconciled(), Units::of(f.scale));
-    let events = &j.events;
+/// Send the same test orders to both simulators and sort every
+/// difference into a named reason, checked against the data.
+fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
+    let units = Units::of(case.scale);
+    let events = &case.events;
 
     // hl-replay. After every third block, join the best bid and the best
     // ask with a post-only order of one lot. It goes live in the next
@@ -294,13 +412,22 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
     // just before the block instead, so no order is sent where the block
     // places a post-only order at the same price: the two queues would
     // differ by construction.
-    let replay = Replay::new(j.seeded_book().unwrap(), events, ReplayConfig::default());
+    let cfg = ReplayConfig {
+        check_heights: case.paid.is_none(),
+        ..ReplayConfig::default()
+    };
+    let replay = Replay::new(case.seed.clone(), events, cfg);
     let mut sim = Simulator::unverified(replay, SimConfig::default());
+    if let Some(paid) = &case.paid {
+        sim = sim.with_paid_takers(paid.iter().copied());
+    }
     let mut orders: Vec<TestOrder> = Vec::new();
     let mut blocks: FxHashMap<u64, &[Event]> = FxHashMap::default();
+    let mut batches: FxHashMap<u64, u32> = FxHashMap::default();
     while let Some(b) = sim.step() {
         let b = b.unwrap();
         blocks.insert(b.ts_ns, &events[b.start..b.end]);
+        batches.insert(b.ts_ns, b.batches);
         let Some(next) = next_block(events, b.end, b.index + 1) else {
             break;
         };
@@ -329,10 +456,10 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
             }
         }
     }
-    assert_eq!(sim.anomalies(), 0);
+    let anomalies = sim.anomalies();
     let ours: FxHashMap<OrderId, u64> = sim.fills().iter().map(|f| (f.id, f.ts_ns)).collect();
 
-    let theirs = fill_times_in_hftbacktest(&export(&j, f.scale, "fills.npy"), units, &orders);
+    let theirs = fill_times_in_hftbacktest(&export(case, name), units, &orders);
 
     let mut tally = Tally::default();
     for (o, &theirs) in orders.iter().zip(&theirs) {
@@ -347,6 +474,13 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
             (Some(_), Some(y)) if o.crossed_by_post_only(blocks[&y]) => {
                 tally.earlier_post_only += 1;
             }
+            (Some(_), Some(y)) if o.jumped_by_priority(events, y) => {
+                tally.earlier_priority += 1;
+            }
+            (Some(_), Some(y)) if y == o.live_ns && batches[&y] > 1 => {
+                assert!(o.traded_through(blocks[&y]), "{what}: no trade through");
+                tally.earlier_batch += 1;
+            }
             (Some(_), Some(y)) => {
                 assert!(
                     y == o.live_ns && o.swept_by_twap(blocks[&y]),
@@ -354,28 +488,78 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
                 );
                 tally.earlier_twap += 1;
             }
-            (None, Some(y)) => {
-                assert_eq!(sim.order(o.id).status, sim::Status::Rejected, "{what}");
+            (None, Some(y)) if sim.order(o.id).status == sim::Status::Rejected => {
                 assert!(
                     y == o.live_ns && o.crossed_by_post_only(blocks[&y]),
                     "{what}"
                 );
                 tally.rejected += 1;
             }
+            // hl-replay never fills it: same reasons as above.
+            (None, Some(y)) if o.crossed_by_post_only(blocks[&y]) => {
+                tally.earlier_post_only += 1;
+            }
+            (None, Some(y)) if o.jumped_by_priority(events, y) => {
+                tally.earlier_priority += 1;
+            }
+            (None, Some(_)) => panic!("{what}: filled in hftbacktest only, for no named reason"),
             (Some(_), None) => panic!("{what}: filled in hl-replay only"),
         }
     }
-    println!("{} test orders: {tally:?}", orders.len());
-    assert_eq!(orders.len(), 627);
+    println!(
+        "{name}: {} test orders, {anomalies} anomalies: {tally:?}",
+        orders.len()
+    );
+    (orders.len(), anomalies, tally)
+}
+
+#[test]
+fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
     assert_eq!(
-        tally,
-        Tally {
-            same: 473,
-            later: 15,
-            earlier_post_only: 98,
-            rejected: 2,
-            earlier_twap: 1,
-            neither: 38,
-        }
+        compare(&oxford(), "fills.npy"),
+        (
+            627,
+            0,
+            Tally {
+                same: 473,
+                later: 15,
+                earlier_post_only: 98,
+                rejected: 2,
+                earlier_twap: 1,
+                earlier_priority: 0,
+                earlier_batch: 0,
+                neither: 38,
+            }
+        )
+    );
+}
+
+/// The node fixture (SOL, 10,000 blocks of December 2026). It has no order
+/// statuses, so the time in force of most adds is unknown and hl-replay
+/// takes them as post-only (`adds_tif_guessed`): an add that rests across
+/// a test order then fills nothing in hl-replay, while hftbacktest fills
+/// the order against it. That guess makes difference 2 the largest here;
+/// with statuses, the adds that were not post-only would fill in both.
+/// Ten blocks end with size owed to a test order (anomalies): the
+/// priority window puts every fee-paying add ahead of the test order,
+/// though some went in behind it, a bound documented in `sim`.
+#[test]
+fn node_test_orders_fill_at_the_same_time_or_for_a_named_reason() {
+    assert_eq!(
+        compare(&node(), "node_fills.npy"),
+        (
+            3755,
+            10,
+            Tally {
+                same: 845,
+                later: 20,
+                earlier_post_only: 2676,
+                rejected: 37,
+                earlier_twap: 0,
+                earlier_priority: 50,
+                earlier_batch: 2,
+                neither: 125,
+            }
+        )
     );
 }

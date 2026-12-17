@@ -113,3 +113,42 @@ fn npy_round_trips_and_rebuilds_the_book() {
         bytes.len()
     );
 }
+
+/// Node data: the export is made from a verified replay, and it counts the
+/// adds placed in front of a resting order (`insertBefore`) that the L3
+/// feed can only append.
+#[test]
+fn node_export_counts_insert_before_placements() {
+    use hl_replay::Scale;
+    use hl_replay::node::{self, NodeReader};
+    use hl_replay::replay::ReplayConfig;
+
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+    let scale = Scale::perp(2);
+    let ck = |h: u64| {
+        node::read_checkpoint_file(
+            format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
+            "SOL",
+            scale,
+            Some(h),
+        )
+        .unwrap()
+    };
+    let base = format!("{DIR}/sol_1260150001_1260160000");
+    let data = NodeReader::new("SOL", scale)
+        .read_files(
+            format!("{base}_node_raw_book_diffs.jsonl.gz"),
+            format!("{base}_node_fills.jsonl.gz"),
+        )
+        .unwrap();
+    let cks = [ck(1_260_150_000), ck(1_260_160_000)];
+    let (verified, _) = node::verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    let (events, report) = hftbacktest::export(verified, scale, 0).unwrap();
+    println!("{report:?}");
+    assert_eq!(report.records, events.len());
+    assert_eq!(report.seeded_orders, 11_891);
+    assert_eq!(report.events, 264_238);
+    assert_eq!(report.insert_before_adds, data.report.insert_before);
+    assert_eq!(report.insert_before_adds, 16_451);
+    assert_eq!(report.orders_jumped, 55_385);
+}
