@@ -155,16 +155,23 @@ class Live:
         """The oid of a followed cloid, once the node shows it open."""
         return self._n.cloid_oid(cloid)
 
-    def place(self, coin: str, side: str, px: float, sz: float, latency: int = 1) -> int:
-        """Rest a hypothetical order (no priority fee) at the back of its
-        level ``latency`` blocks from now; returns an id for
-        ``virtual_order``. A price that would cross on arrival is dropped:
-        only resting orders are modelled live."""
-        return self._n.place(coin, side, px, sz, latency)
+    def place(
+        self, coin: str, side: str, px: float, sz: float, latency: int = 1, tif: str = "alo"
+    ) -> int:
+        """Place a hypothetical order (no priority fee) that arrives
+        ``latency`` blocks from now, sorted into that block as the
+        simulator sorts it; returns an id for ``virtual_order``. ``tif``:
+        ``"alo"`` (post-only: rejected if it would cross, else rests at the
+        back of its level), ``"gtc"`` (takes what crosses from the book,
+        rests the rest) or ``"ioc"`` (takes what crosses, the rest
+        expires). Taking does not change the real book (no impact)."""
+        return self._n.place(coin, side, px, sz, latency, tif)
 
     def virtual_order(self, id: int) -> dict:
-        """``state`` (pending, resting, filled, dropped), ``ahead``,
-        ``remaining``, ``fills`` as (block, size)."""
+        """``state`` (pending, resting, filled, expired, dropped),
+        ``reason`` (for dropped), ``ahead`` (while resting), ``remaining``,
+        ``fills`` while resting as (block, size), ``taker_fills`` on
+        arrival as (block, price, size)."""
         return self._n.virtual_order(id)
 
     def stats(self) -> dict:

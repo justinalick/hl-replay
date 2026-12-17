@@ -1006,15 +1006,16 @@ impl LiveDecoder {
     }
 
     /// Hand out coin `k`'s events decoded so far (their `seq` keeps
-    /// counting across calls), and its unmatched maker fills since the
-    /// last call.
-    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> usize {
+    /// counting across calls), its unmatched maker fills since the last
+    /// call, and whether a taker of those blocks paid a priority fee.
+    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> (usize, bool) {
         let st = &mut self.states[k];
         st.seq_base += st.events.len() as u64;
         out.clear();
         std::mem::swap(out, &mut st.events);
+        let paid = !st.paid_taker_blocks.is_empty();
         st.paid_taker_blocks.clear();
-        std::mem::take(&mut st.report.fills_unmatched)
+        (std::mem::take(&mut st.report.fills_unmatched), paid)
     }
 
     /// Counts so far for coin `k`.

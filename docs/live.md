@@ -39,7 +39,7 @@ Files in `--checkpoints` named by height are used as they appear (scanned once a
 ## Your orders and hypothetical ones
 
 - `queue_ahead(coin, oid)`: size resting ahead of a real order at its level. `watch_cloid(cloid)` then `cloid_oid(cloid)` finds the oid from the node's order statuses.
-- `place(coin, side, px, sz, latency)`: a hypothetical order that pays no priority fee rests at the back of its level `latency` blocks later, and `virtual_order(id)` tracks its place in the queue and its fills with the simulator's own queue model (`sim::Queue`, including its post-only priority window). Only resting orders are modelled live: a price that would cross on arrival is dropped. A stop in serving drops open hypothetical orders.
+- `place(coin, side, px, sz, latency, tif="alo")` (Rust `place_order`): a hypothetical order that pays no priority fee arrives `latency` blocks later and is sorted into that block as the offline simulator sorts it: into the block's last batch, post-only after the batch's post-only adds, GTC and IOC after its cancels and before its takers (after them when one of its takers paid a priority fee). A post-only order that would cross is rejected (`dropped`, with the reason); otherwise it rests at the back of its level. A GTC or IOC order takes what crosses, level by level, from the book as it stands at that point (`taker_fills`: block, price, size); a GTC remainder rests, an IOC remainder expires (`expired`). Taking does not change the real book (no impact: later events still trade the size it took). A resting order's place and fills are tracked with the simulator's own queue model (`sim::Queue`, including its post-only priority window). A test checks that seven orders of every kind end live exactly as `Simulator` ends them on the same fixture blocks. A stop in serving drops open hypothetical orders.
 
 ## Latency and cost
 
@@ -51,7 +51,7 @@ Files in `--checkpoints` named by height are used as they appear (scanned once a
 
 ## Still can't do
 
-- Hypothetical orders that take liquidity, or that pay a priority fee.
+- Hypothetical orders that pay a priority fee, or whose taking changes the book (the offline simulator's impact mode).
 - Read compressed (`.gz`, `.zst`) files as they grow: those are read as finished hours, for catch-up only.
 - Notice a new file faster than the poll interval: no inotify.
 - Serve a book between a stop and the next checkpoint, or verify blocks between checkpoints against anything but the book's own rules.

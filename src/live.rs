@@ -57,10 +57,15 @@
 //!
 //! # Hypothetical orders
 //!
-//! [`Live::place`] rests a hypothetical order (it pays no priority fee)
-//! at the back of its level after a latency in blocks, and tracks its
-//! queue place and fills with [`crate::sim::Queue`], the simulator's own
-//! queue model, on every later event. [`Live::queue_ahead`] gives the size
+//! [`Live::place_order`] places a hypothetical order (it pays no priority
+//! fee) after a latency in blocks, sorted into its block as the offline
+//! simulator sorts it: a post-only order rests at the back of its level
+//! or is rejected if it would cross; a GTC or IOC order takes what
+//! crosses, level by level, from the book as it stands there (no impact:
+//! the real book is not changed), and a GTC remainder rests. A resting one
+//! is tracked with [`crate::sim::Queue`], the simulator's own queue model,
+//! on every later event. On the node fixture they end exactly as the
+//! simulator ends the same orders (`tests/live_fixture.rs`). [`Live::queue_ahead`] gives the size
 //! ahead of a real resting order by oid, or by cloid with
 //! [`Live::watch_cloid`] when the node writes order statuses.
 
@@ -78,10 +83,10 @@ use std::hash::Hasher as _;
 
 use crate::book::Book;
 use crate::check::Stream;
-use crate::event::{Event, Side};
+use crate::event::{Class, Event, Side};
 use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader};
 use crate::num::{Px, Scale, Sz};
-use crate::sim::Queue;
+use crate::sim::{PRIORITY_FEES_LIVE_NS, Queue, Tif};
 use crate::source::height_in_name;
 
 /// Settings for [`Live::open`].
@@ -333,6 +338,9 @@ pub enum VirtualState {
     Resting,
     /// Filled in full.
     Filled,
+    /// An IOC order whose unfilled part expired when it arrived (its
+    /// taker fills, if any, are in [`VirtualOrder::taker_fills`]).
+    Expired,
     /// Refused or dropped, and why.
     Dropped(String),
 }
@@ -348,24 +356,35 @@ pub struct VirtualOrder {
     pub px: Px,
     /// Size.
     pub sz: Sz,
+    /// Time in force.
+    pub tif: Tif,
     /// State.
     pub state: VirtualState,
-    /// Fills: block and size.
+    /// Fills while resting (maker), at its price: block and size.
     pub fills: Vec<(u64, Sz)>,
+    /// Fills on arrival (taker): block, price of the level taken, size.
+    pub taker_fills: Vec<(u64, Px, Sz)>,
     queue: Option<Queue>,
 }
 
 impl VirtualOrder {
-    /// Size ahead of it in the queue, once resting.
+    /// Size ahead of it in the queue, while resting.
     #[must_use]
     pub fn ahead(&self) -> Option<Sz> {
+        if self.state != VirtualState::Resting {
+            return None;
+        }
         self.queue.as_ref().map(Queue::ahead)
     }
 
-    /// Size not yet filled.
+    /// Size not yet filled (for an expired IOC order, the part that
+    /// expired).
     #[must_use]
     pub fn remaining(&self) -> Sz {
-        self.queue.as_ref().map_or(self.sz, Queue::remaining)
+        let taken: u64 = self.taker_fills.iter().map(|f| f.2.0).sum();
+        self.queue
+            .as_ref()
+            .map_or(Sz(self.sz.0 - taken), Queue::remaining)
     }
 }
 
@@ -663,6 +682,29 @@ impl Tail {
 }
 
 /// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
+/// Where hypothetical orders arrive in one block's events of one market,
+/// as indexes to insert before: post-only orders after the post-only adds
+/// of the block's last batch, GTC and IOC orders after its cancels, or
+/// after its takers too when `takers_first` (a taker of the block paid a
+/// priority fee, and hypothetical orders pay none). The data cannot say
+/// which batch an order would have been in, so it joins the last one,
+/// never ahead of an event it could have been behind.
+fn arrival_points(events: &[Event], takers_first: bool) -> (usize, usize) {
+    let last = events
+        .windows(2)
+        .rposition(|w| w[1].class < w[0].class)
+        .map_or(0, |i| i + 1);
+    let tail = &events[last..];
+    let after = |c: Class| last + tail.iter().position(|e| e.class > c).unwrap_or(tail.len());
+    let alo = after(Class::Maker);
+    let taker = if takers_first {
+        events.len()
+    } else {
+        after(Class::Cancel)
+    };
+    (alo, taker)
+}
+
 fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !dir.is_dir() {
@@ -949,21 +991,49 @@ impl Live {
             .flatten()
     }
 
-    /// Place a hypothetical order on market `coin`: it rests at the back of
-    /// its level `latency` blocks after the current head (at least one), and
-    /// pays no priority fee. A price that would cross when it arrives is
-    /// refused there ([`VirtualState::Dropped`]): only resting orders are
-    /// modelled live. Returns its index for [`Self::virtual_order`].
+    /// Place a hypothetical post-only order on market `coin`:
+    /// [`Self::place_order`] with [`Tif::Alo`]. A price that would cross
+    /// when it arrives is rejected there ([`VirtualState::Dropped`]), as
+    /// Hyperliquid rejects it.
     ///
     /// # Errors
     ///
-    /// [`LiveError::Config`] for an unknown market or a zero size.
+    /// As [`Self::place_order`].
     pub fn place(
         &mut self,
         coin: &str,
         side: Side,
         px: Px,
         sz: Sz,
+        latency: u64,
+    ) -> Result<usize, LiveError> {
+        self.place_order(coin, side, px, sz, Tif::Alo, latency)
+    }
+
+    /// Place a hypothetical order on market `coin`. It arrives in the
+    /// block `latency` blocks after the current head (at least one), pays
+    /// no priority fee, and is sorted into that block as the simulator
+    /// sorts it ([`crate::sim`]): into the block's last batch, a post-only
+    /// ([`Tif::Alo`]) order after the batch's post-only adds, a GTC or IOC
+    /// order after its cancels and before its takers, or after its takers
+    /// when one of them paid a priority fee. A post-only order that would
+    /// cross is rejected. A GTC or IOC order takes what crosses, level by
+    /// level, from the book as it stands there ([`VirtualOrder::taker_fills`];
+    /// the real book is not changed, so later events still trade the size
+    /// it took: no impact). A GTC remainder rests at the back of its level
+    /// and is tracked as a post-only one is; an IOC remainder expires.
+    /// Returns its index for [`Self::virtual_order`].
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::Config`] for an unknown market or a zero size.
+    pub fn place_order(
+        &mut self,
+        coin: &str,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        tif: Tif,
         latency: u64,
     ) -> Result<usize, LiveError> {
         let market = self
@@ -978,8 +1048,10 @@ impl Live {
             side,
             px,
             sz,
+            tif,
             state: VirtualState::Pending { at },
             fills: Vec::new(),
+            taker_fills: Vec::new(),
             queue: None,
         });
         Ok(self.virtuals.len() - 1)
@@ -1189,7 +1261,7 @@ impl Live {
         self.log_from.get_or_insert(b);
         let serving = matches!(self.health, Health::Serving { .. });
         for k in 0..self.books.len() {
-            let unmatched = self.decoder.take(k, &mut self.scratch);
+            let (unmatched, paid) = self.decoder.take(k, &mut self.scratch);
             if unmatched > 0 {
                 self.stop(
                     format!("block {b}: {unmatched} maker fills have no update diff"),
@@ -1199,14 +1271,11 @@ impl Live {
             }
             self.stats.events += self.scratch.len() as u64;
             if serving && matches!(self.health, Health::Serving { .. }) {
-                if let Err(e) = self.apply(k, b) {
+                if let Err(e) = self.apply(k, b, paid) {
                     self.stop(format!("block {b}: {e}"), b, notes);
                 }
             }
             self.log[k].append(&mut self.scratch);
-        }
-        if serving && matches!(self.health, Health::Serving { .. }) {
-            self.activate_virtuals(b);
         }
         // A book that cannot be checked is not served.
         if let (Health::Serving { verified }, Some(_)) = (&self.health, self.base_height) {
@@ -1244,14 +1313,28 @@ impl Live {
         }
     }
 
-    /// Apply the scratch events of market `k` to its book, feeding the
-    /// hypothetical orders first.
-    fn apply(&mut self, k: usize, b: u64) -> Result<(), String> {
-        let book = &mut self.books[k];
-        for e in &self.scratch {
+    /// Apply the scratch events of market `k` (one block) to its book,
+    /// feeding the hypothetical orders first, and bring in those that
+    /// arrive in this block at their place in its sort.
+    fn apply(&mut self, k: usize, b: u64, paid: bool) -> Result<(), String> {
+        let ts = self.head_ts;
+        let (alo_at, taker_at) = arrival_points(&self.scratch, paid && ts >= PRIORITY_FEES_LIVE_NS);
+        let n = self.scratch.len();
+        for i in 0..=n {
+            if i == alo_at {
+                self.arrive(k, b, true);
+            }
+            if i == taker_at {
+                self.arrive(k, b, false);
+            }
+            if i == n {
+                break;
+            }
+            let e = self.scratch[i];
+            let book = &mut self.books[k];
             for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
                 if let (VirtualState::Resting, Some(q)) = (&v.state, v.queue.as_mut()) {
-                    let filled = q.on_event(book, e);
+                    let filled = q.on_event(book, &e);
                     if filled > 0 {
                         v.fills.push((b, Sz(filled)));
                         if q.remaining().0 == 0 {
@@ -1260,7 +1343,7 @@ impl Live {
                     }
                 }
             }
-            book.apply(e).map_err(|err| err.to_string())?;
+            book.apply(&e).map_err(|err| err.to_string())?;
         }
         for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
             if let Some(q) = v.queue.as_mut() {
@@ -1270,28 +1353,63 @@ impl Live {
         Ok(())
     }
 
-    fn activate_virtuals(&mut self, b: u64) {
+    /// Bring in the pending hypothetical orders of market `k` due by block
+    /// `b`: the post-only ones (`alo`) or the GTC and IOC ones, in the
+    /// order they were placed.
+    fn arrive(&mut self, k: usize, b: u64, alo: bool) {
         let ts = self.head_ts;
+        let book = &self.books[k];
         for v in &mut self.virtuals {
             let VirtualState::Pending { at } = v.state else {
                 continue;
             };
-            if b + 1 < at {
+            if v.market != k || at > b || (v.tif == Tif::Alo) != alo {
                 continue;
             }
-            let book = &self.books[v.market];
-            let crosses = match v.side {
-                Side::Bid => book.best_ask().is_some_and(|a| v.px >= a),
-                Side::Ask => book.best_bid().is_some_and(|bb| v.px <= bb),
+            let crosses = |px: Px| match v.side {
+                Side::Bid => px <= v.px,
+                Side::Ask => px >= v.px,
             };
-            if crosses {
-                v.state = VirtualState::Dropped(
-                    "would cross on arrival: only resting orders are modelled live".into(),
-                );
+            let opp = match v.side {
+                Side::Bid => Side::Ask,
+                Side::Ask => Side::Bid,
+            };
+            if v.tif == Tif::Alo {
+                if book
+                    .levels_best_first(opp)
+                    .next()
+                    .is_some_and(|(px, _)| crosses(px))
+                {
+                    v.state = VirtualState::Dropped(
+                        "post-only order would cross on arrival: Hyperliquid rejects it".into(),
+                    );
+                    continue;
+                }
+                v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
+                v.state = VirtualState::Resting;
                 continue;
             }
-            v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
-            v.state = VirtualState::Resting;
+            let mut left = v.sz.0;
+            for (px, l) in book.levels_best_first(opp) {
+                if left == 0 || !crosses(px) {
+                    break;
+                }
+                let f = left.min(l.total);
+                if f == 0 {
+                    continue;
+                }
+                left -= f;
+                v.taker_fills.push((b, px, Sz(f)));
+            }
+            v.state = if left == 0 {
+                VirtualState::Filled
+            } else if v.tif == Tif::Gtc {
+                v.queue =
+                    Some(Queue::join_back(book, v.side, v.px, Sz(left)).placed_without_fee(ts));
+                VirtualState::Resting
+            } else {
+                VirtualState::Expired
+            };
         }
     }
 
@@ -1697,5 +1815,46 @@ mod tests {
             assert_eq!(snapshot_height(&p).ok(), h, "{text}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::event::EventKind;
+
+    fn ev(class: Class) -> Event {
+        Event {
+            ts_ns: 1,
+            block: Some(1),
+            seq: 0,
+            oid: 1,
+            side: Side::Bid,
+            px: Px(1),
+            kind: EventKind::Remove {
+                reason: crate::event::RemoveReason::Cancel,
+            },
+            class,
+        }
+    }
+
+    #[test]
+    fn arrivals_join_the_last_batch() {
+        use Class::{Cancel, Lead, Maker, Taker};
+        let evs: Vec<Event> = [
+            Lead, Maker, Cancel, Taker, Maker, Maker, Cancel, Taker, Taker,
+        ]
+        .into_iter()
+        .map(ev)
+        .collect();
+        // Last batch starts at 4: post-only after its adds (6), takers
+        // after its cancel (7), or after every taker when one paid (9).
+        assert_eq!(arrival_points(&evs, false), (6, 7));
+        assert_eq!(arrival_points(&evs, true), (6, 9));
+        assert_eq!(arrival_points(&[], false), (0, 0));
+        let only_takers: Vec<Event> = [Taker, Taker].into_iter().map(ev).collect();
+        assert_eq!(arrival_points(&only_takers, false), (0, 0));
+        let lead: Vec<Event> = [Lead, Taker].into_iter().map(ev).collect();
+        assert_eq!(arrival_points(&lead, false), (1, 1));
     }
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hl_replay::live::{Health, Live as RsLive, LiveConfig, VirtualState};
+use hl_replay::sim::Tif;
 use hl_replay::{Px, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -161,24 +162,41 @@ impl NativeLive {
         self.inner.cloid_oid(cloid)
     }
 
-    /// Place a hypothetical resting order; returns its id.
-    #[pyo3(signature = (coin, side, px, sz, latency=1))]
-    fn place(&mut self, coin: &str, side: &str, px: f64, sz: f64, latency: u64) -> PyResult<usize> {
+    /// Place a hypothetical order (tif "alo", "gtc" or "ioc"); returns its id.
+    #[pyo3(signature = (coin, side, px, sz, latency=1, tif="alo"))]
+    fn place(
+        &mut self,
+        coin: &str,
+        side: &str,
+        px: f64,
+        sz: f64,
+        latency: u64,
+        tif: &str,
+    ) -> PyResult<usize> {
         let s = self.scale(coin)?;
         let side = match side {
             "bid" | "buy" | "B" => Side::Bid,
             "ask" | "sell" | "A" => Side::Ask,
             o => return Err(PyValueError::new_err(format!("side {o:?}: bid or ask"))),
         };
+        let tif = match tif {
+            "alo" => Tif::Alo,
+            "gtc" => Tif::Gtc,
+            "ioc" => Tif::Ioc,
+            o => return Err(PyValueError::new_err(format!("tif {o:?}: alo, gtc or ioc"))),
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (p, z) = (
             Px((px * pow10(s.px_decimals)).round() as i64),
             Sz((sz * pow10(s.sz_decimals)).round().max(0.0) as u64),
         );
-        self.inner.place(coin, side, p, z, latency).map_err(err)
+        self.inner
+            .place_order(coin, side, p, z, tif, latency)
+            .map_err(err)
     }
 
-    /// A hypothetical order as a dict: state, ahead, remaining, fills.
+    /// A hypothetical order as a dict: state, ahead, remaining, fills,
+    /// taker_fills.
     fn virtual_order<'py>(&self, py: Python<'py>, id: usize) -> PyResult<Bound<'py, PyDict>> {
         let v = self
             .inner
@@ -186,11 +204,13 @@ impl NativeLive {
             .ok_or_else(|| PyValueError::new_err(format!("no order {id}")))?;
         let s = self.inner.markets()[v.market].1;
         let sd = pow10(s.sz_decimals);
+        let pd = pow10(s.px_decimals);
         let d = PyDict::new(py);
         let (state, why) = match &v.state {
             VirtualState::Pending { .. } => ("pending", None),
             VirtualState::Resting => ("resting", None),
             VirtualState::Filled => ("filled", None),
+            VirtualState::Expired => ("expired", None),
             VirtualState::Dropped(w) => ("dropped", Some(w.clone())),
         };
         d.set_item("state", state)?;
@@ -202,6 +222,12 @@ impl NativeLive {
             let fills: Vec<(u64, f64)> =
                 v.fills.iter().map(|(b, z)| (*b, z.0 as f64 / sd)).collect();
             d.set_item("fills", fills)?;
+            let taker: Vec<(u64, f64, f64)> = v
+                .taker_fills
+                .iter()
+                .map(|(b, p, z)| (*b, p.0 as f64 / pd, z.0 as f64 / sd))
+                .collect();
+            d.set_item("taker_fills", taker)?;
         }
         Ok(d)
     }

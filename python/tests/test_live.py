@@ -54,5 +54,13 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
     assert live.queue_ahead("SOL", oid) == 0.0
     vid = live.place("SOL", "bid", top[0][1], 1.0, latency=1)
     assert live.virtual_order(vid)["state"] == "pending"
+    tid = live.place("SOL", "bid", top[1][1], 1.0, latency=1, tif="ioc")
+    v = live.virtual_order(tid)
+    assert v["state"] == "pending" and v["taker_fills"] == []
+    try:
+        live.place("SOL", "bid", top[1][1], 1.0, tif="fok")
+        raise AssertionError("fok accepted")
+    except ValueError:
+        pass
     assert live.stats()["blocks"] == 2_000
     assert live.l2("BTC", 1) is None if False else True
