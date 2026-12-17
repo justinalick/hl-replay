@@ -300,27 +300,40 @@ def fixture_paths() -> tuple[str, str, str]:
     )
 
 
-def node_fixture_paths() -> dict:
-    """Keyword arguments for :class:`NodeReplay` on the bundled node fixture.
+def node_fixture_paths(market: str = "SOL") -> dict:
+    """Keyword arguments for :class:`NodeReplay` on a bundled node fixture.
 
-    Ten thousand mainnet blocks of SOL (2026-12-16 19:16 to 19:28 UTC,
-    blocks 1260150001 to 1260160000) recorded by our own non-validator
-    node, with the two node checkpoints that bound them. Every user address
-    is replaced by a pseudonym; ``node/README.md`` next to the files says
-    what else was changed. Use it as ``NodeReplay(**node_fixture_paths())``.
+    ``"SOL"`` (default): ten thousand mainnet blocks of SOL (2026-12-16
+    19:16 to 19:28 UTC, blocks 1260150001 to 1260160000), diffs and fills.
+    ``"xyz:GOLD"``: ten thousand blocks of a HIP-3 perp on the ``xyz`` dex
+    (2026-12-17 03:43 to 03:54 UTC, blocks 1260580001 to 1260590000), with
+    order statuses too. Both were recorded by our own non-validator node,
+    with the two node checkpoints that bound them. Every user address is
+    replaced by a pseudonym; the ``README.md`` next to the files says what
+    else was changed. Use it as ``NodeReplay(**node_fixture_paths())``.
     """
-    d = _FIXTURE / "node"
-    base = "sol_1260150001_1260160000"
-    return {
+    fixtures = {
+        "SOL": ("node", "sol", 1_260_150_000, 1_260_160_000, 2, False),
+        "xyz:GOLD": ("node_hip3", "xyzGOLD", 1_260_580_000, 1_260_590_000, 4, True),
+    }
+    if market not in fixtures:
+        raise ValueError(f"no bundled node fixture for {market!r}: choose from {sorted(fixtures)}")
+    sub, prefix, seed, end, sz_decimals, statuses = fixtures[market]
+    d = _FIXTURE / sub
+    base = f"{prefix}_{seed + 1}_{end}"
+    out = {
         "diffs": str(d / f"{base}_node_raw_book_diffs.jsonl.gz"),
         "fills": str(d / f"{base}_node_fills.jsonl.gz"),
         "checkpoints": [
-            str(d / "sol_1260150000_l4_checkpoint.json.gz"),
-            str(d / "sol_1260160000_l4_checkpoint.json.gz"),
+            str(d / f"{prefix}_{seed}_l4_checkpoint.json.gz"),
+            str(d / f"{prefix}_{end}_l4_checkpoint.json.gz"),
         ],
-        "coin": "SOL",
-        "sz_decimals": 2,
+        "coin": market,
+        "sz_decimals": sz_decimals,
     }
+    if statuses:
+        out["statuses"] = str(d / f"{base}_node_order_statuses.jsonl.gz")
+    return out
 
 
 class Strategy:

@@ -156,3 +156,14 @@ def test_segments_from_node_dir(paths, replay, tmp_path):
     parts = list(hl_replay.NodeReplay.segments_from_node_dir(data, cks, "SOL", 2))
     assert [p.report["checkpoints_checked"] for p in parts] == [1, 1]
     assert sum(p.report["events"] for p in parts) == replay.report["events"]
+
+
+def test_bundled_hip3_fixture_rebuilds_its_end_checkpoint():
+    p = hl_replay.node_fixture_paths("xyz:GOLD")
+    assert p["coin"] == "xyz:GOLD" and p["sz_decimals"] == 4 and "statuses" in p
+    r = hl_replay.NodeReplay(**p)
+    rep = r.report
+    assert (rep["blocks"], rep["events"], rep["insert_before"]) == (10_000, 30_590, 372)
+    assert (rep["checkpoints_checked"], rep["verified_to"], rep["fills_unmatched"]) == (1, 1_260_590_000, 0)
+    with pytest.raises(ValueError, match="xyz:GOLD"):
+        hl_replay.node_fixture_paths("GOLD")
