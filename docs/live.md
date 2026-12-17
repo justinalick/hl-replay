@@ -48,6 +48,9 @@ Files in `--checkpoints` named by height are used as they appear (scanned once a
 | Where | Write to book p50 / p99 | Decode + apply per block p50 / p99 |
 |---|---|---|
 | Simulated writer, SOL fixture at 20 blocks/s, cloud VM | 1.14 / 2.16 ms | 32 / 221 µs |
+| Mainnet node (16 vCPU, SOL + xyz:GOLD, 3.5 min, 477 blocks read at the tip), 2026-12-17 | 106 ms / 1.41 s | 1.8 / 8.7 ms (plus 1.5 ms reading) |
+
+On the mainnet node the book was seeded from an info-server snapshot and matched the next two snapshots exactly, about 1,250 blocks apart; nothing stopped it. Per-block cost there covers every coin's lines (the node writes all markets), so it is far above the fixture's. Mainnet blocks come about every 80 ms, so the reader keeps up with room to spare; it caught up 47,587 blocks in 210 s. The write-to-book figure is a small sample and its tail includes the end of the catch-up; the node itself wrote each block about 70 s after its block time on that machine, which no reader can recover.
 
 ## Still can't do
 
