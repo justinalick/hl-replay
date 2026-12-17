@@ -6,6 +6,32 @@ hl-replay's book is compared with a second, independently written L4 reconstruct
 
 **How much this proves:** a little. Read [What agreement does not show](#what-agreement-does-not-show) before citing it.
 
+## Side by side on node data (0.5.0)
+
+The same two reconstructors, now given what a node operator has: the public node fixture (10,000 blocks of SOL, 2026-12-16, 264,238 raw book diffs), the same seed checkpoint (block 1,260,150,000), and the node's own checkpoint at block 1,260,160,000 as the answer. Unlike the Oxford run above, this one has ground truth: the exchange's book.
+
+```
+cd xval
+cargo run --release --bin node_vs_oxarchive -- 7
+```
+
+| At block 1,260,160,000, against the node's checkpoint | oxarchive 1.20.0 | hl-replay |
+|---|---:|---:|
+| Orders (11,939): missing, extra, wrong price or size | 0, 0, 0 | 0, 0, 0 |
+| Price levels (9,255) with the wrong total | 0 | 0 |
+| Levels with 2+ orders (1,418) in the wrong queue order | 878 to 906 (differs per run) | 0 |
+| Checks its result against a checkpoint | no | yes, or refuses to load |
+| Inputs | diffs | diffs + fills (+ statuses) |
+| Files to book, median of 7 (4-vCPU shared VM, rustc 1.100.1) | 955 ms apply + 383 ms our JSON parse | 277 ms, read and checked |
+
+What the numbers rest on, from oxarchive 1.20.0's `src/l4_reconstructor.rs`:
+
+- **Queue order is not kept.** Each level is a `HashSet` of oids (lines 57-61), and `bids()`/`asks()` sort by price only (lines 183-202), so the order inside a level is the hash set's, which changes between runs. Its `L4Diff` (lines 34-42) has no `insertBefore`, although the SDK's API type carries `insert_before` (`src/types.rs`). This is a design choice for a price-level view, not a bug; it means the crate cannot answer "what was ahead of my order".
+- **Speed.** Every `new` diff scans all opposite price levels for crossing prices (lines 105-131), so apply time grows with book depth. Parsing was done by our driver with `serde_json::Value`, the simplest client code; a faster parser would cut the 383 ms, not the 955.
+- **Same final set.** On this data its crossing rule never fired wrongly: oids, prices, sizes and level totals all equal the node's.
+
+Limits of the comparison: one coin, one 12-minute window, one machine. oxarchive also sells hosted data and its own reconstructions; none of that is compared here, and no 0xArchive data was used.
+
 ## The other reconstructor
 
 [`oxarchive`](https://crates.io/crates/oxarchive) 1.20.0 is the Rust SDK of 0xArchive, a market-data vendor. It is MIT licensed (Copyright (c) 2026 0xArchive). DESIGN.md section 1 reviews it. Its `L4OrderBookReconstructor` keeps orders in a hash map keyed by oid and each level as a hash set of oids. Prices and sizes are `f64`. When a `new` diff crosses the book, it deletes every opposite order at a crossing price.
