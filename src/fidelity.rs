@@ -109,6 +109,17 @@ pub struct Candidates {
 /// those that lived inside one block.
 #[must_use]
 pub fn candidates(events: &[Event]) -> Candidates {
+    candidates_with(events, false)
+}
+
+/// [`candidates`], for data without order statuses: with
+/// `unknown_is_cancel`, a removal of unknown reason
+/// ([`RemoveReason::Unknown`], node data read without statuses, where every
+/// removal that is not a fill is one) counts as the owner's cancel instead
+/// of ruling the order out. A system cancel (statuses that say so) still
+/// rules it out.
+#[must_use]
+pub fn candidates_with(events: &[Event], unknown_is_cancel: bool) -> Candidates {
     let blocks = block_of_events(events);
     let mut bad: FxHashSet<u64> = FxHashSet::default();
     let mut adds: FxHashMap<u64, (u32, u64)> = FxHashMap::default();
@@ -128,8 +139,13 @@ pub fn candidates(events: &[Event]) -> Candidates {
             }
             EventKind::Resize { .. }
             | EventKind::Remove {
-                reason: RemoveReason::SystemCancel(_) | RemoveReason::Unknown,
+                reason: RemoveReason::SystemCancel(_),
             } => {
+                bad.insert(e.oid);
+            }
+            EventKind::Remove {
+                reason: RemoveReason::Unknown,
+            } if !unknown_is_cancel => {
                 bad.insert(e.oid);
             }
             EventKind::Remove { .. } => {
@@ -346,6 +362,38 @@ pub(crate) fn exact_place(
 ///
 /// Returns [`ReplayError`] if the replay fails; run reconciliation first.
 pub fn holdout(start: &Book, events: &[Event], oids: &[u64]) -> Result<Vec<HeldOut>, ReplayError> {
+    holdout_with(start, events, oids, &HoldoutOpts::default())
+}
+
+/// The node-data rules [`holdout`] leaves at their defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldoutOpts {
+    /// Block times of blocks where a historical taker paid a priority fee
+    /// (`NodeData::paid_taker_blocks`), for [`Simulator::with_paid_takers`].
+    /// `None`: not known, the simulator's conservative default.
+    pub paid_takers: Option<Vec<u64>>,
+    /// [`Simulator::assume_window_adds_paid`]: every same-level add inside
+    /// the post-only priority window goes ahead of the twin (the
+    /// pessimistic bound), not only adds the data proves paid.
+    pub assume_window_adds_paid: bool,
+    /// Replay settings: those of the verified replay the events came from
+    /// (node data turns off the block-height check, since a coin has no
+    /// event in most blocks).
+    pub replay: ReplayConfig,
+}
+
+/// [`holdout`] with the simulator options of `opts`: for node data after
+/// priority fees went live, pass the data's paid-taker blocks.
+///
+/// # Errors
+///
+/// Returns [`ReplayError`] if the replay fails; run reconciliation first.
+pub fn holdout_with(
+    start: &Book,
+    events: &[Event],
+    oids: &[u64],
+    opts: &HoldoutOpts,
+) -> Result<Vec<HeldOut>, ReplayError> {
     let blocks = block_of_events(events);
     let set: FxHashSet<u64> = oids.iter().copied().collect();
     let truth = truths(start, events, &blocks, &set)
@@ -369,9 +417,15 @@ pub fn holdout(start: &Book, events: &[Event], oids: &[u64]) -> Result<Vec<HeldO
         }
     }
     let mut sim = Simulator::unverified(
-        Replay::new(start.clone(), events, ReplayConfig::default()),
+        Replay::new(start.clone(), events, opts.replay),
         SimConfig::default(),
     );
+    if let Some(p) = &opts.paid_takers {
+        sim = sim.with_paid_takers(p.iter().copied());
+    }
+    if opts.assume_window_adds_paid {
+        sim = sim.assume_window_adds_paid();
+    }
     let mut twin: FxHashMap<u64, OrderId> = FxHashMap::default();
     let mut twin_ahead: FxHashMap<u64, Sz> = FxHashMap::default();
     let mut stopping: Vec<OrderId> = Vec::new();
