@@ -540,10 +540,10 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
 /// a test order then fills nothing in hl-replay, while hftbacktest fills
 /// the order against it. That guess makes difference 2 the largest here;
 /// with statuses, the adds that were not post-only would fill in both.
-/// No block ends with size owed to a test order (anomalies): a
-/// fee-paying add goes ahead of a test order in its window only if it went
-/// in directly behind it (0.5.1; ten in 0.5.0, which put every such add
-/// ahead).
+/// No block ends with size owed to a test order (anomalies): in a test
+/// order's window a fee-paying add goes ahead of it together with the
+/// orders behind it that the add skipped, which paid too (0.5.2; ten in
+/// 0.5.0, which moved the add but not what it skipped).
 #[test]
 fn node_test_orders_fill_at_the_same_time_or_for_a_named_reason() {
     assert_eq!(
@@ -552,12 +552,12 @@ fn node_test_orders_fill_at_the_same_time_or_for_a_named_reason() {
             3755,
             0,
             Tally {
-                same: 850,
+                same: 842,
                 later: 20,
                 earlier_post_only: 2676,
                 rejected: 37,
                 earlier_twap: 0,
-                earlier_priority: 45,
+                earlier_priority: 53,
                 earlier_batch: 2,
                 neither: 125,
             }

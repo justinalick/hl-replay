@@ -28,9 +28,12 @@
 //! ([`Simulator::with_paid_takers`]),
 //! and for [`ALO_PRIORITY_WINDOW_NS`] after it rests, an add at the
 //! order's level that paid a fee (node data marks it with `insertBefore`)
-//! goes ahead of it if it went in directly behind it in the data (an
-//! unjumped order between them was older than the window, and so is this
-//! one). Almost every
+//! goes ahead of it, together with every order behind it that the add
+//! skipped: those are younger than the order, so in the window too, and
+//! were skipped because they paid at least as much. A payer the data never
+//! shows skipping or being skipped stays behind, so this is a lower bound
+//! on what goes ahead; [`Simulator::assume_window_adds_paid`] gives the
+//! upper one. Almost every
 //! block is one batch. In a block with several, the action joins the last
 //! one, the conservative choice: the data cannot say which batch it would
 //! have been in, so it is never placed ahead of an event it could have been
@@ -88,10 +91,13 @@ pub struct Queue {
     owed: u64,
     anomalies: u64,
     hidden: Option<u64>,
-    /// Historical orders behind this one at its price, front first, kept
-    /// only while the priority window is open: a priority add jumps this
-    /// order only if it went in directly behind it in the data.
-    behind: Vec<u64>,
+    /// Historical orders behind this one at its price, front first, with
+    /// their sizes, kept only while the priority window is open: those a
+    /// priority add skipped paid a fee too ([`Self::on_flow`]).
+    behind: Vec<(u64, u64)>,
+    /// Every add at this level inside the window goes ahead
+    /// ([`Self::assume_window_adds_paid`]).
+    all_paid: bool,
 }
 
 impl Queue {
@@ -132,7 +138,7 @@ impl Queue {
             .into_iter()
             .skip_while(|&(o, _)| o != oid)
             .skip(1)
-            .map(|(o, _)| o)
+            .map(|(o, s)| (o, s.0))
             .collect();
         Some((side, q))
     }
@@ -150,6 +156,7 @@ impl Queue {
             anomalies: 0,
             hidden: None,
             behind: Vec::new(),
+            all_paid: false,
         };
         for (oid, s) in ahead {
             q.ahead += s.0;
@@ -165,6 +172,16 @@ impl Queue {
     #[must_use]
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
         self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
+        self
+    }
+
+    /// The pessimistic bound of the priority window: every add at this
+    /// order's level inside its window is taken as having paid a fee and
+    /// goes ahead of it, also when the data shows no `insertBefore` (a
+    /// payer that found nothing to jump in the real queue leaves none).
+    #[must_use]
+    pub fn assume_window_adds_paid(mut self) -> Self {
+        self.all_paid = true;
         self
     }
 
@@ -279,35 +296,50 @@ impl Queue {
         if let EventKind::Add { sz, insert_before } = e.kind {
             // A post-only order placed by priority directly in front of an
             // order ahead of this one is ahead of this one too
-            // (`insertBefore`, node data only). So is any priority add
-            // while this order, which paid no fee, is still in its window.
-            // In the window it jumps this order too, but only if it went in
-            // directly behind it: an order between the two that it did not
-            // jump was older than the window, and so is this one.
+            // (`insertBefore`, node data only).
+            //
+            // While this order, which paid no fee, is in its window, every
+            // order behind it is younger, so in the window too, and the
+            // level's tail from this order back is sorted by fee rate. A
+            // priority add outranks this order, and so does every order
+            // behind it that the add did not jump: it went in front of the
+            // first order with a lower rate, so those it skipped paid at
+            // least as much (Hyperliquid's priority fees doc, "ALO
+            // priority"). A payer that found nothing to jump shows no
+            // `insertBefore` until a later add skips it, so this is a
+            // lower bound on what goes ahead; [`Self::assume_window_adds_paid`]
+            // is the upper one.
             if e.px != self.px {
                 return 0;
             }
-            let in_window = self.tail_until.is_some_and(|t| e.ts_ns < t);
             let ahead_of_us = |a: u64| {
-                self.ahead_oids.contains(&a)
-                    || self.own == Some(a)
-                    || self.hidden == Some(a)
-                    || (in_window && self.behind.first() == Some(&a))
+                self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a)
             };
             if insert_before.is_some_and(ahead_of_us) {
-                self.ahead += sz.0;
-                self.ahead_oids.insert(e.oid);
+                self.go_ahead(e.oid, sz.0);
             } else if self.tracks_behind(e.ts_ns) {
-                let at = insert_before
-                    .and_then(|a| self.behind.iter().position(|&o| o == a))
-                    .unwrap_or(self.behind.len());
-                self.behind.insert(at, e.oid);
+                if insert_before.is_some() || self.all_paid {
+                    let skipped = insert_before
+                        .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
+                        .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
+                    let moved: Vec<_> = self.behind.drain(..skipped).collect();
+                    for (o, s) in moved {
+                        self.go_ahead(o, s);
+                    }
+                    self.go_ahead(e.oid, sz.0);
+                } else {
+                    self.behind.push((e.oid, sz.0));
+                }
             }
             return 0;
         }
         if e.px == self.px {
-            if matches!(e.kind, EventKind::Remove { .. }) && !self.behind.is_empty() {
-                self.behind.retain(|&o| o != e.oid);
+            if !self.behind.is_empty() {
+                if matches!(e.kind, EventKind::Remove { .. }) {
+                    self.behind.retain(|&(o, _)| o != e.oid);
+                } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == e.oid) {
+                    b.1 = b.1.saturating_sub(left);
+                }
             }
             if self.ahead_oids.contains(&e.oid) {
                 self.ahead = self.ahead.saturating_sub(left);
@@ -347,6 +379,12 @@ impl Queue {
         } else {
             0
         }
+    }
+
+    /// Count the historical order `oid` of size `sz` ahead of this one.
+    fn go_ahead(&mut self, oid: u64, sz: u64) {
+        self.ahead += sz;
+        self.ahead_oids.insert(oid);
     }
 
     /// Size `oid`, ahead of this order, lost to a hypothetical taker.
@@ -562,6 +600,8 @@ struct State {
     /// For each order, the historical order it stands in for, if any
     /// ([`Simulator::submit_replacing`]).
     hidden: Vec<Option<u64>>,
+    /// [`Simulator::assume_window_adds_paid`].
+    all_paid: bool,
     next_rest: u64,
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
@@ -635,6 +675,17 @@ impl<'a> Simulator<'a> {
     #[must_use]
     pub fn with_paid_takers(mut self, block_times: impl IntoIterator<Item = u64>) -> Self {
         self.st.paid = Some(block_times.into_iter().collect());
+        self
+    }
+
+    /// Take the pessimistic bound of the post-only priority window: every
+    /// add at a resting order's level within [`ALO_PRIORITY_WINDOW_NS`] of
+    /// its placement goes ahead of it, not only those the data shows paid
+    /// ([`Queue::assume_window_adds_paid`]). The default counts only adds
+    /// the data proves paid, a lower bound on what jumps the order.
+    #[must_use]
+    pub fn assume_window_adds_paid(mut self) -> Self {
+        self.st.all_paid = true;
         self
     }
 
@@ -898,6 +949,11 @@ impl State {
             Queue::join_back(book, o.side, o.px, sz)
         }
         .placed_without_fee(ts_ns);
+        let q = if self.all_paid {
+            q.assume_window_adds_paid()
+        } else {
+            q
+        };
         self.queues[id.0 as usize] = Some(q);
         self.rested_at[id.0 as usize] = self.next_rest;
         self.next_rest += 1;
@@ -1893,8 +1949,7 @@ mod tests {
     }
 
     /// Our post-only order pays no priority fee: for 400 ms an add at its
-    /// level that paid one (it carries `insertBefore`) and went in
-    /// directly behind it goes ahead of it. After that our place is locked
+    /// level that paid one (it carries `insertBefore`) goes ahead of it. After that our place is locked
     /// in.
     #[test]
     fn fee_paying_adds_jump_us_only_inside_the_window() {
@@ -1929,11 +1984,14 @@ mod tests {
         assert_eq!(q.ahead(), Sz(2));
     }
 
-    /// A fee-paying add that went in behind an unjumped order B, which is
-    /// behind us, did not jump B, so B was older than its window, and so
-    /// are we: it stays behind us, and trades on B leave us owed nothing.
+    /// While our window is open, every order behind us is younger than we
+    /// are, so in the window too. A fee-paying add that skips B, behind
+    /// us, to go in front of C did so because B's rate is at least its
+    /// own: B paid too, so both go ahead of our zero-fee order; C, which
+    /// it jumped, may have paid nothing and stays behind. The pessimistic
+    /// bound puts every add in the window ahead.
     #[test]
-    fn a_priority_add_anchored_deeper_behind_us_stays_behind() {
+    fn a_priority_add_anchored_deeper_behind_us_takes_what_it_skipped_ahead() {
         let t = 1_000_000_000;
         let mut e = Ev(Vec::new());
         e.add(t - 50, 1, BID, 100, 2); // A, ahead of us
@@ -1944,13 +2002,55 @@ mod tests {
             insert_before: Some(3),
         };
         e.push(t + 100_000_000, 4, BID, 100, k, Class::Maker); // pays, before C
+        e.add(t + ALO_PRIORITY_WINDOW_NS, 5, BID, 100, 7); // window over
+        let run = |all_paid: bool| {
+            let mut book = Book::default();
+            book.apply(&e.0[0]).unwrap();
+            let q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(t);
+            let mut q = if all_paid {
+                q.assume_window_adds_paid()
+            } else {
+                q
+            };
+            for ev in &e.0[1..] {
+                feed(&mut q, &mut book, ev);
+            }
+            q.ahead()
+        };
+        assert_eq!(run(false), Sz(2 + 3 + 4), "A, B and the add");
+        assert_eq!(run(true), Sz(2 + 3 + 3 + 4), "every add in the window");
+    }
+
+    /// A size change on an order behind us is carried when it later moves
+    /// ahead.
+    #[test]
+    fn a_skipped_order_moves_ahead_with_its_current_size() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t + 10_000_000, 2, BID, 100, 3); // B, behind us
+        e.add(t + 20_000_000, 3, BID, 100, 3); // C, behind B
+        e.push(
+            t + 30_000_000,
+            2,
+            BID,
+            100,
+            EventKind::Resize {
+                before: Sz(3),
+                after: Sz(1),
+            },
+            Class::Maker,
+        );
+        let k = EventKind::Add {
+            sz: Sz(4),
+            insert_before: Some(3),
+        };
+        e.push(t + 100_000_000, 4, BID, 100, k, Class::Maker);
         let mut book = Book::default();
-        book.apply(&e.0[0]).unwrap();
         let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(t);
-        for ev in &e.0[1..] {
+        for ev in &e.0 {
             feed(&mut q, &mut book, ev);
         }
-        assert_eq!(q.ahead(), Sz(2), "only A: the add went in behind B");
+        assert_eq!(q.ahead(), Sz(1 + 4));
     }
 
     /// From the fee launch, a hypothetical IOC (no fee) runs after the

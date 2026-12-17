@@ -89,18 +89,18 @@ The crate test sends the same one-lot post-only orders at the touch to hftbackte
 | | Oxford BTC (Dec 2025, 3 min) | Node SOL (Dec 2026, 10,000 blocks) |
 |---|---|---|
 | test orders | 627 | 3,755 |
-| filled at the same block time | 473 | 850 |
+| filled at the same block time | 473 | 842 |
 | hftbacktest later: it passes over an order resting alone at a better price | 15 | 20 |
 | hftbacktest earlier or only: it fills against a post-only order (Hyperliquid would reject the cross) | 98 | 2,676 |
 | rejected by hl-replay: that post-only order arrived in the order's first block | 2 | 37 |
 | hftbacktest earlier: a TWAP slice at the head of the order's first block | 1 | 0 |
-| hftbacktest earlier or only: a priority add went ahead of the order in hl-replay | 0 | 45 |
+| hftbacktest earlier or only: a priority add went ahead of the order in hl-replay | 0 | 53 |
 | hftbacktest earlier: a trade through the order in an earlier batch of its first block | 0 | 2 |
 | filled in neither | 38 | 125 |
 
 The node fixture has no order-status files, so the order type of most adds is unknown and hl-replay takes them as post-only (`adds_tif_guessed`). That guess is what makes the post-only row large there: with the statuses, the adds that were GTC would fill the test order in both. Pass `node_order_statuses_by_block` for exact types.
 
-hl-replay's simulator counts no block on the node fixture where size traded behind a test order while it still had size ahead (`anomalies`). In 0.5.0 it counted 10: the 400 ms rule put every priority add ahead of the simulated order, including adds that went in behind an older order resting behind it. From 0.5.1 such an add goes ahead only if it went in directly behind the simulated order.
+hl-replay's simulator counts no block on the node fixture where size traded behind a test order while it still had size ahead (`anomalies`). In 0.5.0 it counted 10: the 400 ms rule put a priority add ahead of the simulated order but left behind it the younger orders the add had skipped, which paid too and traded first. 0.5.1 explained those 10 the wrong way round (it kept the add behind as well, an optimistic queue; issue 57). From 0.5.2 the add and every order it skipped go ahead.
 
 ## Still can't do
 

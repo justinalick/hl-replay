@@ -361,7 +361,7 @@ class Simulation:
     and IOC orders trade after the real takers of a block where one paid a
     fee (``report["priority_fills"]``), and for 400 ms after a post-only
     order rests, real adds that paid a fee (``insertBefore``) go ahead of
-    it.
+    it, with the younger orders they skipped, which paid too.
     """
 
     def __init__(self, raw: dict) -> None:
