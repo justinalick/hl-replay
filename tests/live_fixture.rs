@@ -729,10 +729,13 @@ fn with_no_checkpoint_it_asks_the_info_server_first() {
         l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
     });
     assert_eq!(live.health(), &Health::Serving { verified: SEED });
+    // The next ask (every 100 ms) files END; wait for it while polling, as
+    // a release build can reach this point sooner.
+    let own = |h: u64| w.ck.join(format!("{h}.l4_snapshot.json"));
+    poll_until_state(&mut live, &mut notes, |_, _| own(END).exists());
     server.join().unwrap();
 
     // Its own snapshots are deleted once a later one matched.
-    let own = |h: u64| w.ck.join(format!("{h}.l4_snapshot.json"));
     assert!(own(SEED).exists() && own(END).exists());
     feed(&w, &mut live, SEED + 301, END, 1 << 20, &mut notes);
     poll_until_state(&mut live, &mut notes, |l, _| {
@@ -740,6 +743,43 @@ fn with_no_checkpoint_it_asks_the_info_server_first() {
     });
     assert!(!own(SEED).exists(), "{notes:?}");
     assert!(own(END).exists());
+}
+
+/// A file already in the checkpoint directory under the name an info-server
+/// snapshot would take is never replaced, and so never pruned: live mode
+/// deletes only files it wrote.
+#[test]
+fn pruning_never_deletes_a_file_it_did_not_write() {
+    use std::io::Read as _;
+    let w = Writer::new("snapkeep");
+    let mine = w.ck.join(format!("{SEED}.l4_snapshot.json"));
+    let mut books = String::new();
+    open(format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"))
+        .unwrap()
+        .read_to_string(&mut books)
+        .unwrap();
+    fs::write(&mine, format!("[{SEED}, {books}]")).unwrap();
+    // The info server first answers at the height of the user's file.
+    let (addr, server) = fake_info_server(vec![SEED, END]);
+    let mut cfg = w.cfg();
+    cfg.info_server = Some(addr);
+    cfg.snapshot_every = Duration::from_millis(100);
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 300, 1 << 20, &mut notes);
+    poll_until_state(&mut live, &mut notes, |_, _| {
+        w.ck.join(format!("{END}.l4_snapshot.json")).exists()
+    });
+    server.join().unwrap();
+    feed(&w, &mut live, SEED + 301, END, 1 << 20, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert!(mine.exists(), "the user's file was deleted: {notes:?}");
+    assert_eq!(
+        fs::read_to_string(&mine).unwrap(),
+        format!("[{SEED}, {books}]")
+    );
 }
 
 /// A fake info server on localhost answering one `fileSnapshot` per height

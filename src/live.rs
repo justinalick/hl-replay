@@ -947,7 +947,7 @@ pub struct Live {
     own_snapshots: BTreeMap<u64, PathBuf>,
     last_scan: Option<Instant>,
     last_snapshot: Option<Instant>,
-    snapshot_job: Option<Receiver<Result<PathBuf, String>>>,
+    snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
     stall_noted: Option<(Stream, u64)>,
     scratch: Vec<Event>,
     stats: Stats,
@@ -1086,8 +1086,10 @@ impl Live {
         {
             return Ok(());
         }
-        if let Ok(p) = info_snapshot(&addr, &self.cfg.checkpoints) {
-            self.note_own_snapshot(p);
+        if let Ok((p, created)) = take_info_snapshot(&addr, &self.cfg.checkpoints) {
+            if created {
+                self.note_own_snapshot(p);
+            }
             self.last_snapshot = Some(Instant::now());
             self.scan_checkpoints(true)?;
         }
@@ -1967,10 +1969,12 @@ impl Live {
         };
         if let Some(rx) = &self.snapshot_job {
             match rx.try_recv() {
-                Ok(Ok(p)) => {
+                Ok(Ok((p, created))) => {
                     self.snapshot_job = None;
                     self.last_scan = None;
-                    self.note_own_snapshot(p);
+                    if created {
+                        self.note_own_snapshot(p);
+                    }
                 }
                 Ok(Err(reason)) => {
                     self.snapshot_job = None;
@@ -2001,7 +2005,7 @@ impl Live {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker();
         std::thread::spawn(move || {
-            let _ = tx.send(info_snapshot(&addr, &dir));
+            let _ = tx.send(take_info_snapshot(&addr, &dir));
             if let Some(w) = wake {
                 let _ = w.send(());
             }
@@ -2017,8 +2021,16 @@ impl Live {
 ///
 /// A description of what failed.
 pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
+    take_info_snapshot(addr, dir).map(|(p, _)| p)
+}
+
+/// [`info_snapshot`], and whether this call created the file: `false` when
+/// a file of that name was already there, which is kept as it is (so
+/// pruning never deletes a file live mode did not write).
+fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String> {
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("info_l4_snapshot.json.tmp");
+    // Per process, so two views sharing a directory don't write one file.
+    let tmp = dir.join(format!("info_l4_snapshot.{}.json.tmp", std::process::id()));
     let body = serde_json::json!({
         "type": "fileSnapshot",
         "request": {"type": "l4Snapshots", "includeUsers": true, "includeTriggerOrders": false},
@@ -2053,8 +2065,20 @@ pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
         }
     };
     let out = dir.join(format!("{height}.l4_snapshot.json"));
-    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
-    Ok(out)
+    // A hard link fails if `out` exists, so a file already there (another
+    // view's, or one the user filed under this name) is never replaced.
+    // Where links are not supported, fall back to checking first.
+    let created = match std::fs::hard_link(&tmp, &out) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(_) if out.exists() => false,
+        Err(_) => {
+            std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+            return Ok((out, true));
+        }
+    };
+    let _ = std::fs::remove_file(&tmp);
+    Ok((out, created))
 }
 
 /// The height of an info-server snapshot file: `[height, books]` (what
