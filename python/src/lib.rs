@@ -1315,5 +1315,6 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Context>()?;
     m.add_class::<multi::Markets>()?;
     m.add_class::<live::NativeLive>()?;
+    m.add_class::<live::NativeDemo>()?;
     Ok(())
 }

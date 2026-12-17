@@ -1,6 +1,6 @@
 # Live mode: a verified L4 book from a running node
 
-`hl-replay live` (Python `hl_replay.Live`, Rust `hl_replay::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a polling loop plus a CLI that prints the book; `hl-replay serve` puts the same books behind a websocket ([server.md](server.md)). Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
+`hl-replay live` (Python `hl_replay.Live`, Rust `hl_replay::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a read loop (woken by inotify when the node writes, polling as a fallback) plus a CLI that prints the book; `hl-replay serve` puts the same books behind a websocket ([server.md](server.md)). Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
 
 ```
 hl-replay live ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
@@ -12,6 +12,24 @@ live = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2}, info_server="127.0.0.1
 for u in live.updates(seconds=60, every_ms=500):
     print(u["block"], u["health"], live.l2("SOL", 1))
 ```
+
+## No node? Try it on a fake one
+
+`--demo` plays a recorded node fixture into a temporary directory exactly as a node writes it (hourly files under `node_*_by_block/hourly/`, block by block at the recorded block pace, each line's `local_time` stamped as it is written, the closing checkpoint dropped in when its block lands) and follows it. From a clone of the repository:
+
+```
+hl-replay live --demo tests/fixtures/node --speed 20
+```
+
+With only pip: `LiveDemo` uses the bundled SOL fixture (`hl-replay live --demo "$(python -c 'import hl_replay; print(hl_replay.node_fixture_dir())')"` does the same from the CLI).
+
+```python
+with hl_replay.LiveDemo(speed=20) as demo:
+    for u in demo.live.updates(seconds=60, every_ms=1000):
+        print(u["block"], demo.live.health(), demo.live.l2("SOL", 1))
+```
+
+It seeds from the opening checkpoint, serves, and ends with `book matches checkpoint 1260160000` after the 10,000 blocks (about 12 minutes at `--speed 1`). `tests/fixtures/node_hip3` (xyz:GOLD, with order statuses) plays the same way.
 
 ## What is served
 
@@ -34,7 +52,7 @@ Anything below stops serving (`book()` returns `None`, the CLI prints `STOPPED s
 
 ## Checkpoints
 
-Files in `--checkpoints` named by height are used as they appear (scanned once a second, read on a background thread so a large one does not hold up the book): `hl-node compute-l4-snapshots` output from the node's periodic state, or info-server snapshots. With `--info-server`, live mode asks the node's info server for a `fileSnapshot` with `l4Snapshots` every `--snapshot-every` seconds and files it there by height. Those snapshots include user addresses: keep the directory private. On start, the book is seeded from the newest checkpoint whose next block the files hold; with none, it waits.
+Files in `--checkpoints` named by height are used as they appear (scanned once a second, read on a background thread so a large one does not hold up the book): `hl-node compute-l4-snapshots` output from the node's periodic state, or info-server snapshots. With `--info-server`, live mode asks the node's info server for a `fileSnapshot` with `l4Snapshots` every `--snapshot-every` seconds and files it there by height. Those snapshots include user addresses: keep the directory private. On start, the book is seeded from the newest checkpoint whose next block the files hold. With none and `--info-server` given, live mode first asks the info server for a snapshot and starts right after its height, jumping into the hour file by bisection on its block numbers rather than reading the hour from its top (on mainnet an all-coin hour of diffs is gigabytes; the real-node run below spent 210 s catching up 47,587 blocks this way before this change). With neither, it starts at the newest hour and waits for a checkpoint.
 
 ## Your orders and hypothetical ones
 
@@ -43,11 +61,14 @@ Files in `--checkpoints` named by height are used as they appear (scanned once a
 
 ## Latency and cost
 
-`--for <seconds>` ends a run and prints, per block: node write to book updated (the line's `local_time`, written by the node, to the moment the book holds the block, both on the same machine's clock; only blocks read while the node was writing them count), and decode plus apply time. Live mode polls the files every 2 ms (`LiveConfig::poll_every`), which bounds the first figure from below.
+`--for <seconds>` ends a run and prints, per block: node write to book updated (the line's `local_time`, written by the node, to the moment the book holds the block, both on the same machine's clock; only blocks read while the node was writing them count), and decode plus apply time.
+
+Live mode watches the stream and checkpoint directories (inotify on Linux, through the `notify` crate) and reads as soon as the node writes; with no notification for 100 ms (`LiveConfig::rescan_every`) it reads anyway, so a missed one costs at most that. If the watch can't be set up (no inotify, a filesystem that sends no events, the watch limit reached), it says so and polls every 2 ms (`LiveConfig::poll_every`), as before; `watch=False` forces that. Rerun the first table rows with `cargo run --release --example live_latency [-- --poll]`.
 
 | Where | Write to book p50 / p99 | Decode + apply per block p50 / p99 |
 |---|---|---|
-| Simulated writer, SOL fixture at 20 blocks/s, cloud VM | 1.14 / 2.16 ms | 32 / 221 µs |
+| Fake node (`--demo`), SOL fixture at its recorded pace, 3,000 blocks, cloud VM, watching | 0.47 / 1.77 ms | 47 / 336 µs |
+| The same, polling every 2 ms (0.5.2's only mode) | 1.14 / 2.32 ms | 48 / 316 µs |
 | Mainnet node (16 vCPU, SOL + xyz:GOLD, 3.5 min, 477 blocks read at the tip), 2026-12-17 | 106 ms / 1.41 s | 1.8 / 8.7 ms (plus 1.5 ms reading) |
 
 On the mainnet node the book was seeded from an info-server snapshot and matched the next two snapshots exactly, about 1,250 blocks apart; nothing stopped it. Per-block cost there covers every coin's lines (the node writes all markets), so it is far above the fixture's. Mainnet blocks come about every 80 ms, so the reader keeps up with room to spare; it caught up 47,587 blocks in 210 s. The write-to-book figure is a small sample and its tail includes the end of the catch-up; the node itself wrote each block about 70 s after its block time on that machine, which no reader can recover.
@@ -56,6 +77,6 @@ On the mainnet node the book was seeded from an info-server snapshot and matched
 
 - Hypothetical orders that pay a priority fee, or whose taking changes the book (the offline simulator's impact mode).
 - Read compressed (`.gz`, `.zst`) files as they grow: those are read as finished hours, for catch-up only.
-- Notice a new file faster than the poll interval: no inotify.
+- Wake on change where the OS sends no file events (some network filesystems): it falls back to reading every 100 ms while watching, or every 2 ms with `watch=False`.
 - Serve a book between a stop and the next checkpoint, or verify blocks between checkpoints against anything but the book's own rules.
 - Run without checkpoints: give `--info-server`, or run `compute-l4-snapshots` on each periodic state.

@@ -91,6 +91,14 @@ Usage:
       channels. Every book message carries verified (the last checkpoint
       matched) and blocksSinceVerified. Needs a build with
       --features server. Exit 0, or 2 on a usage or I/O error.
+  hl-replay live --demo <node fixture dir> [--speed <x>] [--market <COIN[=N]>]...
+      No node? Plays a recorded node fixture (the repository's
+      tests/fixtures/node, or the one pip installs, whose path Python's
+      hl_replay.node_fixture_dir() gives) into a temporary
+      directory as a node writes it, at the recorded block pace times
+      --speed (default 1), and follows it as above until the last block,
+      checking each checkpoint as it lands. --market defaults to the
+      bundled fixtures' coin (SOL=2, xyz:GOLD=4).
   hl-replay --version
   hl-replay --help
 
@@ -1002,6 +1010,8 @@ fn live(args: &[String]) -> ExitCode {
 
 /// What `hl-replay live` prints and for how long.
 struct LiveOut {
+    /// The fake node of `--demo`: kept alive for the run.
+    demo: Option<hl_replay::live::demo::Demo>,
     depth: usize,
     every: std::time::Duration,
     secs: Option<u64>,
@@ -1013,12 +1023,14 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     let (mut root, mut checkpoints, mut market_args) = (None, None, Vec::new());
     let mut markets_dir = None;
     let mut out = LiveOut {
+        demo: None,
         depth: 5,
         every: Duration::from_secs(1),
         secs: None,
         json: false,
     };
     let (mut statuses, mut info, mut snap_every, mut max_unverified) = (None, None, 600, None);
+    let (mut demo, mut speed) = (None::<String>, 1.0_f64);
     let mut it = args.iter();
     let num = |v: Option<&String>, f: &str| -> Result<u64, String> {
         v.and_then(|s| s.parse().ok())
@@ -1039,6 +1051,20 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
             "--info-server" => info = it.next().cloned(),
             "--snapshot-every" => snap_every = num(it.next(), "--snapshot-every")?,
             "--max-unverified" => max_unverified = Some(num(it.next(), "--max-unverified")?),
+            "--demo" => {
+                demo = Some(
+                    it.next()
+                        .cloned()
+                        .ok_or("--demo needs a node fixture directory")?,
+                );
+            }
+            "--speed" => {
+                speed = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|x: &f64| x.is_finite() && *x > 0.0)
+                    .ok_or("--speed needs a number above 0")?;
+            }
             s if s.starts_with("--") => return Err(format!("live: unknown option {s}")),
             s => {
                 if root.replace(s.to_owned()).is_some() {
@@ -1046,6 +1072,24 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
                 }
             }
         }
+    }
+    if let Some(dir) = &demo {
+        if root.is_some() || checkpoints.is_some() {
+            return Err("live: --demo writes its own data directory: give no other".into());
+        }
+        if market_args.is_empty() {
+            market_args.push(demo_market(std::path::Path::new(dir))?);
+        }
+        let d = hl_replay::live::demo::Demo::start(std::path::Path::new(dir), speed)
+            .map_err(|e| format!("live --demo: {e}"))?;
+        root = Some(d.root().display().to_string());
+        checkpoints = Some(d.checkpoints().display().to_string());
+        let (a, b) = d.blocks();
+        eprintln!(
+            "demo: playing blocks {a} to {b} of {dir} as a node would write them, at {speed}x the \
+             recorded pace"
+        );
+        out.demo = Some(d);
     }
     let root: String = root.ok_or("live: give the node's data directory")?;
     let checkpoints: String = checkpoints.ok_or("live: give --checkpoints <dir>")?;
@@ -1063,6 +1107,21 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
         cfg.max_unverified = m;
     }
     Ok((cfg, out))
+}
+
+/// The coin of a bundled node fixture, from its file names.
+fn demo_market(dir: &std::path::Path) -> Result<MarketArg, String> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| format!("live --demo {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    for (prefix, m) in [("sol_", "SOL=2"), ("xyzGOLD_", "xyz:GOLD=4")] {
+        if names.iter().any(|n| n.starts_with(prefix)) {
+            return parse_market(m);
+        }
+    }
+    Err("live --demo: give --market COIN=szDecimals for this fixture".into())
 }
 
 fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
@@ -1186,14 +1245,24 @@ fn live_summary(s: &hl_replay::live::Stats, json: bool) {
 }
 
 fn live_run(args: &[String]) -> Result<(), String> {
-    use std::time::Instant;
+    use hl_replay::live::Health;
+    use std::time::{Duration, Instant};
     let (cfg, out) = parse_live(args)?;
     let mut live = hl_replay::live::Live::open(cfg).map_err(|e| e.to_string())?;
-    let until = out
-        .secs
-        .map(|s| Instant::now() + std::time::Duration::from_secs(s));
+    if let Some(e) = live.watch_error() {
+        eprintln!("note: can't watch the data directory ({e}); polling every 2 ms instead");
+    }
+    let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
     let mut last_print: Option<Instant> = None;
-    live.run(until, |l, p| {
+    // --demo: end once the last block is in and its checkpoint matched
+    // (or 10 s after the last block, if none does).
+    let mut demo_done: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        if until.is_some_and(|u| now >= u) {
+            break;
+        }
+        let p = live.poll().map_err(|e| e.to_string())?;
         for n in &p.notes {
             if out.json {
                 println!("{}", serde_json::json!({ "note": n.to_string() }));
@@ -1203,11 +1272,29 @@ fn live_run(args: &[String]) -> Result<(), String> {
         }
         if p.blocks > 0 && last_print.is_none_or(|t| t.elapsed() >= out.every) {
             last_print = Some(Instant::now());
-            live_print(l, out.depth, out.json);
+            live_print(&live, out.depth, out.json);
         }
-        true
-    })
-    .map_err(|e| e.to_string())?;
+        if let Some(d) = &out.demo {
+            let last = d.blocks().1;
+            if d.finished() && live.head().is_some_and(|h| h.0 == last) {
+                let t = *demo_done.get_or_insert(now);
+                let matched =
+                    matches!(live.health(), Health::Serving { verified } if *verified == last);
+                if matched || t.elapsed() > Duration::from_secs(10) {
+                    live_print(&live, out.depth, out.json);
+                    break;
+                }
+            }
+        }
+        if p.blocks == 0 && p.notes.is_empty() {
+            let left = until.map_or(Duration::MAX, |u| u.saturating_duration_since(now));
+            live.wait(left);
+        }
+    }
+    if let Some(mut d) = out.demo {
+        d.stop()
+            .map_err(|e| format!("live --demo: the writer failed: {e}"))?;
+    }
     live_summary(live.stats(), out.json);
     Ok(())
 }

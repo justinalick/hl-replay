@@ -69,11 +69,14 @@
 //! ahead of a real resting order by oid, or by cloid with
 //! [`Live::watch_cloid`] when the node writes order statuses.
 
+pub mod demo;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write as _};
+use std::io::{self, Read, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -111,14 +114,25 @@ pub struct LiveConfig {
     pub info_server: Option<String>,
     /// How often to ask the info server for a checkpoint.
     pub snapshot_every: Duration,
-    /// How long [`Live::run`] sleeps when there is nothing new.
+    /// Watch the stream and checkpoint directories for changes (inotify
+    /// on Linux, through the `notify` crate), so [`Live::wait`] and
+    /// [`Live::run`] wake as soon as the node writes. If the watch can't be
+    /// set up, live mode polls instead ([`Live::watch_error`]).
+    pub watch: bool,
+    /// While watching: the longest [`Live::wait`] waits with no change
+    /// seen before it returns anyway, so a missed notification costs at
+    /// most this.
+    pub rescan_every: Duration,
+    /// When not watching: how long [`Live::run`] sleeps when there is
+    /// nothing new.
     pub poll_every: Duration,
 }
 
 impl LiveConfig {
     /// Settings for `root`, checkpoints in `checkpoints`, and the markets
     /// given; the rest default (stall 5 s, 30,000 unverified blocks, no
-    /// info server, poll every 2 ms).
+    /// info server, watch for changes and look anyway every 100 ms; with no
+    /// watch, poll every 2 ms).
     pub fn new(
         root: impl Into<PathBuf>,
         checkpoints: impl Into<PathBuf>,
@@ -133,6 +147,8 @@ impl LiveConfig {
             max_unverified: 30_000,
             info_server: None,
             snapshot_every: Duration::from_secs(600),
+            watch: true,
+            rescan_every: Duration::from_millis(100),
             poll_every: Duration::from_millis(2),
         }
     }
@@ -497,6 +513,14 @@ impl Tail {
         self.caught_up = false;
         if let Some(p) = files.get(pick) {
             self.open(p.clone())?;
+            if self.growing {
+                // Skip to near `from` instead of reading the hour from its
+                // top (an all-coin hour of diffs is gigabytes).
+                let mut f = File::open(p)?;
+                let at = line_before(&mut f, from)?;
+                f.seek(io::SeekFrom::Start(at))?;
+                self.src = Some(Box::new(f));
+            }
         } else {
             self.path = None;
             self.src = None;
@@ -736,6 +760,70 @@ fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Read the `block_number` of the line starting at `at`, if it is there.
+fn block_at(f: &mut File, at: u64) -> io::Result<Option<u64>> {
+    let mut head = [0u8; 256];
+    f.seek(io::SeekFrom::Start(at))?;
+    let n = f.read(&mut head)?;
+    let head = &head[..n];
+    let key = b"\"block_number\":";
+    let Some(i) = head.windows(key.len()).position(|w| w == key) else {
+        return Ok(None);
+    };
+    let digits: Vec<u8> = head[i + key.len()..]
+        .iter()
+        .copied()
+        .skip_while(u8::is_ascii_whitespace)
+        .take_while(u8::is_ascii_digit)
+        .collect();
+    if i + key.len() + digits.len() >= n {
+        return Ok(None); // cut off
+    }
+    Ok(std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|d| d.parse().ok()))
+}
+
+/// The start of the first line at or after `from_byte`, before `end`.
+fn next_line_start(f: &mut File, from_byte: u64, end: u64) -> io::Result<Option<u64>> {
+    if from_byte == 0 {
+        return Ok(Some(0));
+    }
+    f.seek(io::SeekFrom::Start(from_byte - 1))?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut pos = from_byte - 1;
+    while pos < end {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+            let s = pos + i as u64 + 1;
+            return Ok((s < end).then_some(s));
+        }
+        pos += n as u64;
+    }
+    Ok(None)
+}
+
+/// A line start in a by-block file at or before the first line of block
+/// `from` (within about 1 MB of it), found by bisection on the file's
+/// ascending block numbers; 0 when none can be read.
+fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
+    let (mut lo, mut hi) = (0u64, f.metadata()?.len());
+    while hi - lo > 1 << 20 {
+        let mid = lo + (hi - lo) / 2;
+        match next_line_start(f, mid, hi)? {
+            Some(s) => match block_at(f, s)? {
+                Some(b) if b < from => lo = s,
+                _ => hi = mid,
+            },
+            None => hi = mid,
+        }
+    }
+    Ok(lo)
+}
+
 /// The first block number in a node file, if it has a whole first line.
 fn first_block(p: &Path) -> io::Result<Option<u64>> {
     let mut r = node::open(p).map_err(|e| io::Error::other(e.to_string()))?;
@@ -764,6 +852,67 @@ fn stream_dir(root: &Path, stream: &str) -> Option<PathBuf> {
 
 type Loaded = (u64, PathBuf, Result<Vec<Checkpoint>, String>);
 
+/// Waits as [`Live::wait`] does; from [`Live::waiter`].
+#[derive(Clone, Debug)]
+pub struct Waiter {
+    woken: Option<Arc<Mutex<Receiver<()>>>>,
+    rescan_every: Duration,
+    poll_every: Duration,
+}
+
+impl Waiter {
+    /// As [`Live::wait`].
+    #[must_use]
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let Some(rx) = &self.woken else {
+            std::thread::sleep(self.poll_every.min(timeout));
+            return false;
+        };
+        let Ok(rx) = rx.lock() else {
+            std::thread::sleep(self.poll_every.min(timeout));
+            return false;
+        };
+        let woken = match rx.recv_timeout(self.rescan_every.min(timeout)) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
+        };
+        while rx.try_recv().is_ok() {}
+        woken
+    }
+}
+
+/// A watch on the directories live mode reads: every change, and every
+/// finished background job, sends a wake-up.
+struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    wake: Sender<()>,
+    woken: Arc<Mutex<Receiver<()>>>,
+}
+
+impl Watch {
+    fn new(streams: &[&Path], checkpoints: &Path) -> notify::Result<Self> {
+        use notify::{EventKind, RecursiveMode, Watcher as _};
+        let (wake, woken) = std::sync::mpsc::channel();
+        let tx = wake.clone();
+        let mut watcher = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+            // Opening and reading a file is no news; anything else (data
+            // written, a file or hour directory made, an error) is.
+            if !matches!(&r, Ok(e) if matches!(e.kind, EventKind::Access(_))) {
+                let _ = tx.send(());
+            }
+        })?;
+        for d in streams {
+            watcher.watch(d, RecursiveMode::Recursive)?;
+        }
+        watcher.watch(checkpoints, RecursiveMode::NonRecursive)?;
+        Ok(Self {
+            _watcher: watcher,
+            wake,
+            woken: Arc::new(Mutex::new(woken)),
+        })
+    }
+}
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
@@ -784,6 +933,10 @@ pub struct Live {
     pending: BTreeMap<u64, PathBuf>,
     tried: FxHashSet<PathBuf>,
     loading: Option<Receiver<Loaded>>,
+    watch: Option<Watch>,
+    watch_error: Option<String>,
+    /// Notes found outside a poll, handed out by the next one.
+    queued: Vec<Note>,
     last_scan: Option<Instant>,
     last_snapshot: Option<Instant>,
     snapshot_job: Option<Receiver<Result<PathBuf, String>>>,
@@ -873,9 +1026,14 @@ impl Live {
             stats: Stats::default(),
             virtuals: Vec::new(),
             cloids: FxHashMap::default(),
+            watch: None,
+            watch_error: None,
+            queued: Vec::new(),
             cfg,
         };
+        live.start_watch();
         live.scan_checkpoints(true)?;
+        live.snapshot_first()?;
         // Start at the newest checkpoint the files reach; with none, at the
         // newest hour (a checkpoint taken from now on can seed it).
         let files = hourly(&live.tails[0].dir)?;
@@ -900,6 +1058,30 @@ impl Live {
             t.seek(from)?;
         }
         Ok(live)
+    }
+
+    /// With an info server and no checkpoint the files reach, ask it for
+    /// one now and start right after it, instead of at the top of the
+    /// newest hour (minutes of catch-up on mainnet). On failure, start as
+    /// without; [`Self::poll`] asks again on its schedule and says why.
+    fn snapshot_first(&mut self) -> io::Result<()> {
+        let Some(addr) = self.cfg.info_server.clone() else {
+            return Ok(());
+        };
+        let files = hourly(&self.tails[0].dir)?;
+        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        if self
+            .pending
+            .keys()
+            .any(|&h| first_diff.is_some_and(|f| f <= h + 1))
+        {
+            return Ok(());
+        }
+        if info_snapshot(&addr, &self.cfg.checkpoints).is_ok() {
+            self.last_snapshot = Some(Instant::now());
+            self.scan_checkpoints(true)?;
+        }
+        Ok(())
     }
 
     /// The markets, in the order given.
@@ -1072,6 +1254,7 @@ impl Live {
     pub fn poll(&mut self) -> Result<Progress, LiveError> {
         let mut p = Progress::default();
         self.scan_checkpoints(false)?;
+        p.notes.append(&mut self.queued);
         self.ask_info_server(&mut p.notes);
         self.receive_checkpoint(&mut p.notes);
         let mut trouble = Vec::new();
@@ -1091,9 +1274,9 @@ impl Live {
         Ok(p)
     }
 
-    /// Call [`Self::poll`] until `until` (or forever), sleeping
-    /// [`LiveConfig::poll_every`] when there is nothing new, and hand each
-    /// non-empty result to `f`; stop when `f` returns false.
+    /// Call [`Self::poll`] until `until` (or forever), waiting
+    /// ([`Self::wait`]) when there is nothing new, and hand each non-empty
+    /// result to `f`; stop when `f` returns false.
     ///
     /// # Errors
     ///
@@ -1109,7 +1292,10 @@ impl Live {
             }
             let p = self.poll()?;
             if p.blocks == 0 && p.notes.is_empty() {
-                std::thread::sleep(self.cfg.poll_every);
+                let left = until.map_or(Duration::MAX, |u| {
+                    u.saturating_duration_since(Instant::now())
+                });
+                self.wait(left);
                 continue;
             }
             if !f(self, &p) {
@@ -1138,6 +1324,55 @@ impl Live {
         let log = &self.log[k];
         let i = log.partition_point(|e| e.block.is_some_and(|b| b <= after));
         Some((from, &log[i..]))
+    }
+
+    /// Wait until something may be new: while watching, until a watched
+    /// directory changes or a background checkpoint job finishes, at most
+    /// `timeout` and [`LiveConfig::rescan_every`]; otherwise sleep
+    /// [`LiveConfig::poll_every`] (at most `timeout`). Returns true if woken
+    /// by a change. Changes seen during a [`Self::poll`] are kept, so a
+    /// write between a poll and this call is never slept through.
+    pub fn wait(&mut self, timeout: Duration) -> bool {
+        self.waiter().wait(timeout)
+    }
+
+    /// A handle that does what [`Self::wait`] does and can be sent to
+    /// another thread (to wait without holding a lock on the [`Live`]).
+    #[must_use]
+    pub fn waiter(&self) -> Waiter {
+        Waiter {
+            woken: self.watch.as_ref().map(|w| Arc::clone(&w.woken)),
+            rescan_every: self.cfg.rescan_every,
+            poll_every: self.cfg.poll_every,
+        }
+    }
+
+    /// True when watching the directories for changes
+    /// ([`LiveConfig::watch`]).
+    #[must_use]
+    pub fn watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Why the watch asked for could not be set up (live mode then polls).
+    #[must_use]
+    pub fn watch_error(&self) -> Option<&str> {
+        self.watch_error.as_deref()
+    }
+
+    fn start_watch(&mut self) {
+        if !self.cfg.watch {
+            return;
+        }
+        let streams: Vec<&Path> = self.tails.iter().map(|t| t.dir.as_path()).collect();
+        match Watch::new(&streams, &self.cfg.checkpoints) {
+            Ok(w) => self.watch = Some(w),
+            Err(e) => self.watch_error = Some(e.to_string()),
+        }
+    }
+
+    fn waker(&self) -> Option<Sender<()>> {
+        self.watch.as_ref().map(|w| w.wake.clone())
     }
 
     fn stop(&mut self, reason: String, need: u64, notes: &mut Vec<Note>) {
@@ -1508,6 +1743,15 @@ impl Live {
                     self.pending.entry(h).or_insert_with(|| p.clone());
                 }
                 self.tried.insert(p);
+            } else if !e.file_name().to_string_lossy().starts_with('.') {
+                // As node directories treat it: never guess a height.
+                self.queued.push(Note::BadCheckpoint {
+                    file: p.clone(),
+                    reason: "no block height in its name (name checkpoints by height, \
+                             e.g. 1260150000.json): not used"
+                        .into(),
+                });
+                self.tried.insert(p);
             }
         }
         Ok(())
@@ -1543,6 +1787,7 @@ impl Live {
         self.pending.remove(&h);
         let markets = self.cfg.markets.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.waker();
         std::thread::spawn(move || {
             let r: Result<Vec<Checkpoint>, String> = markets
                 .iter()
@@ -1551,6 +1796,9 @@ impl Live {
                 })
                 .collect();
             let _ = tx.send((h, path, r));
+            if let Some(w) = wake {
+                let _ = w.send(());
+            }
         });
         self.loading = Some(rx);
         let _ = notes;
@@ -1715,8 +1963,12 @@ impl Live {
         self.last_snapshot = Some(Instant::now());
         let dir = self.cfg.checkpoints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.waker();
         std::thread::spawn(move || {
             let _ = tx.send(info_snapshot(&addr, &dir));
+            if let Some(w) = wake {
+                let _ = w.send(());
+            }
         });
         self.snapshot_job = Some(rx);
     }
@@ -1856,5 +2108,45 @@ mod arrival_tests {
         assert_eq!(arrival_points(&only_takers, false), (0, 0));
         let lead: Vec<Event> = [Lead, Taker].into_iter().map(ev).collect();
         assert_eq!(arrival_points(&lead, false), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+
+    #[test]
+    fn line_before_lands_just_before_the_block() {
+        use std::fmt::Write as _;
+        let p = std::env::temp_dir().join(format!("hl-replay-seek-{}", std::process::id()));
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        for b in 1_000..6_000u64 {
+            starts.push((b, text.len() as u64));
+            // Lines of uneven length, as blocks are.
+            let pad = " ".repeat(usize::try_from(b % 7).unwrap() * 150);
+            let _ = writeln!(
+                text,
+                "{{\"local_time\":\"2026-12-16T19:16:31.215075875\",\"block_time\":\"2026-12-16T19:16:30.966113088\",\"block_number\":{b},\"events\":[{pad}]}}"
+            );
+        }
+        std::fs::write(&p, &text).unwrap();
+        let mut f = File::open(&p).unwrap();
+        for from in [500, 1_000, 1_001, 3_333, 5_999, 6_000, 9_000] {
+            let at = line_before(&mut f, from).unwrap();
+            let (b, s) = *starts.iter().rev().find(|(_, s)| *s <= at).unwrap();
+            assert_eq!(s, at, "not a line start");
+            assert!(b < from || at == 0, "{from}: landed on {b}");
+            let target = starts
+                .iter()
+                .find(|(x, _)| *x >= from)
+                .map_or(text.len() as u64, |t| t.1);
+            assert!(
+                target - at <= 1 << 21,
+                "{from}: {} bytes short",
+                target - at
+            );
+        }
+        let _ = std::fs::remove_file(&p);
     }
 }

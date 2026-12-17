@@ -23,6 +23,63 @@ type L2Row = (&'static str, f64, f64, u32);
 /// (side, px, oid, sz).
 type L4Row = (&'static str, f64, u64, f64);
 
+/// Native fake node; use it through `hl_replay.LiveDemo`.
+#[pyclass]
+pub(crate) struct NativeDemo {
+    inner: Option<hl_replay::live::demo::Demo>,
+}
+
+impl NativeDemo {
+    fn get(&self) -> PyResult<&hl_replay::live::demo::Demo> {
+        self.inner
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("the demo is closed"))
+    }
+}
+
+#[pymethods]
+impl NativeDemo {
+    #[new]
+    fn new(fixture: PathBuf, speed: f64) -> PyResult<Self> {
+        Ok(Self {
+            inner: Some(hl_replay::live::demo::Demo::start(&fixture, speed).map_err(err)?),
+        })
+    }
+
+    /// The node data directory being written.
+    fn root(&self) -> PyResult<PathBuf> {
+        Ok(self.get()?.root().to_owned())
+    }
+
+    /// The checkpoint directory.
+    fn checkpoints(&self) -> PyResult<PathBuf> {
+        Ok(self.get()?.checkpoints())
+    }
+
+    /// First and last block of the recording.
+    fn blocks(&self) -> PyResult<(u64, u64)> {
+        Ok(self.get()?.blocks())
+    }
+
+    /// Last block written so far.
+    fn written(&self) -> PyResult<u64> {
+        Ok(self.get()?.written())
+    }
+
+    /// True once every block is written.
+    fn finished(&self) -> PyResult<bool> {
+        Ok(self.get()?.finished())
+    }
+
+    /// Stop writing and remove the directory.
+    fn close(&mut self) -> PyResult<()> {
+        if let Some(mut d) = self.inner.take() {
+            d.stop().map_err(err)?;
+        }
+        Ok(())
+    }
+}
+
 /// Native live view; use it through `hl_replay.Live`.
 #[pyclass(unsendable)]
 pub(crate) struct NativeLive {
@@ -43,7 +100,7 @@ impl NativeLive {
 impl NativeLive {
     #[new]
     #[pyo3(signature = (root, checkpoints, markets, statuses=None, info_server=None,
-                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0))]
+                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         root: PathBuf,
@@ -54,6 +111,7 @@ impl NativeLive {
         snapshot_every_s: f64,
         max_unverified: u64,
         stall_s: f64,
+        watch: bool,
     ) -> PyResult<Self> {
         let ms: Vec<(&str, Scale)> = markets
             .iter()
@@ -65,6 +123,7 @@ impl NativeLive {
         cfg.snapshot_every = Duration::from_secs_f64(snapshot_every_s.max(1.0));
         cfg.max_unverified = max_unverified;
         cfg.stall = Duration::from_secs_f64(stall_s.max(0.0));
+        cfg.watch = watch;
         Ok(Self {
             inner: RsLive::open(cfg).map_err(err)?,
         })
@@ -74,6 +133,24 @@ impl NativeLive {
     fn poll(&mut self) -> PyResult<(u64, Vec<String>)> {
         let p = self.inner.poll().map_err(err)?;
         Ok((p.blocks, p.notes.iter().map(ToString::to_string).collect()))
+    }
+
+    /// Wait up to `timeout_s` for the node to write (see `Live::wait`);
+    /// true if woken by a change. Releases the GIL while waiting.
+    fn wait(&mut self, py: Python<'_>, timeout_s: f64) -> bool {
+        let t = Duration::from_secs_f64(timeout_s.max(0.0));
+        let w = self.inner.waiter();
+        py.detach(|| w.wait(t))
+    }
+
+    /// True when watching the node's directories for changes.
+    fn watching(&self) -> bool {
+        self.inner.watching()
+    }
+
+    /// Why the watch could not be set up, if it could not.
+    fn watch_error(&self) -> Option<String> {
+        self.inner.watch_error().map(str::to_owned)
     }
 
     /// Health as a dict.

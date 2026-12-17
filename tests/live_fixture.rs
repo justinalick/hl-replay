@@ -655,3 +655,145 @@ fn events_after_rebuilds_the_live_book() {
     assert_eq!((from, evs.len()), (END + 1, 0));
     assert_eq!(f.restarts, 1, "{notes:?}");
 }
+
+/// With the watch on, a write wakes `wait` long before its timeout; with
+/// it off, `wait` sleeps the poll interval and reports no change.
+#[test]
+fn a_write_wakes_the_watch() {
+    let w = Writer::new("watch");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    assert!(live.watching(), "{:?}", live.watch_error());
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 10, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 10));
+    // Drain wake-ups from the writes above.
+    while live.wait(Duration::from_millis(1)) {}
+    let writer = {
+        let root = w.root.clone();
+        let next = format!("{}\n", w.line("raw_book_diffs", SEED + 11));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(root.join("node_raw_book_diffs_by_block/hourly/20260206/16"))
+                .unwrap();
+            f.write_all(next.as_bytes()).unwrap();
+        })
+    };
+    let mut cfg_wait = Duration::from_secs(10);
+    let t0 = std::time::Instant::now();
+    // `rescan_every` (100 ms) bounds each wait; keep waiting until woken.
+    while !live.wait(cfg_wait) {
+        cfg_wait = cfg_wait.saturating_sub(t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_secs(10), "no wake-up");
+    }
+    writer.join().unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+
+    let mut cfg = w.cfg();
+    cfg.watch = false;
+    let mut polled = Live::open(cfg).unwrap();
+    assert!(!polled.watching());
+    assert!(!polled.wait(Duration::from_secs(10)));
+}
+
+/// No checkpoint on disk and an info server: live asks it for a snapshot
+/// before starting and starts right after its height, skipping into the
+/// hour file (here 3 MB of earlier blocks) instead of reading it all.
+#[test]
+fn with_no_checkpoint_it_asks_the_info_server_first() {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+    let w = Writer::new("snapfirst");
+    // Earlier blocks of the same hour, before the snapshot's height.
+    for stream in ["raw_book_diffs", "fills"] {
+        let mut text = String::new();
+        for b in SEED - 3_000..=SEED {
+            let _ = writeln!(
+                text,
+                "{{\"local_time\":\"2026-12-16T19:10:00.000000000\",\"block_time\":\"2026-12-16T19:10:00.000000000\",\"block_number\":{b},\"events\":[{}]}}",
+                " ".repeat(1_000)
+            );
+        }
+        w.append(stream, 16, text.as_bytes());
+    }
+    feed_files(&w, SEED + 1, SEED + 300);
+    // A fake info server: answers one fileSnapshot with the SEED checkpoint
+    // in the info server's [height, books] shape.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            req.extend_from_slice(&buf[..n]);
+            if n == 0 || req.ends_with(b"}") {
+                break;
+            }
+        }
+        let req = String::from_utf8(req).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        let out = body["outPath"].as_str().unwrap().to_owned();
+        let books = {
+            let mut t = String::new();
+            open(format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"))
+                .unwrap()
+                .read_to_string(&mut t)
+                .unwrap();
+            t
+        };
+        fs::write(out, format!("[{SEED}, {books}]")).unwrap();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
+            .unwrap();
+    });
+    let mut cfg = w.cfg();
+    cfg.info_server = Some(addr);
+    let mut live = Live::open(cfg).unwrap();
+    server.join().unwrap();
+    let mut notes = Vec::new();
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
+    });
+    assert_eq!(live.health(), &Health::Serving { verified: SEED });
+}
+
+/// Append blocks `from..=to` of both streams whole, with no reader.
+fn feed_files(w: &Writer, from: u64, to: u64) {
+    for stream in ["raw_book_diffs", "fills"] {
+        let mut text = String::new();
+        for b in from..=to {
+            text.push_str(w.line(stream, b));
+            text.push('\n');
+        }
+        w.append(stream, hour_of(from), text.as_bytes());
+    }
+}
+
+/// A file in the checkpoint directory with no height in its name is
+/// reported, once, and not used (as node directories refuse it).
+#[test]
+fn a_checkpoint_with_no_height_is_reported() {
+    let w = Writer::new("noheight");
+    w.checkpoint(SEED);
+    fs::write(w.ck.join("latest_snapshot.json"), "[]").unwrap();
+    fs::write(w.ck.join(".partial"), "").unwrap();
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    for _ in 0..3 {
+        notes.extend(live.poll().unwrap().notes);
+    }
+    let bad: Vec<_> = notes
+        .iter()
+        .filter(|n| matches!(n, Note::BadCheckpoint { .. }))
+        .collect();
+    assert_eq!(bad.len(), 1, "{notes:?}");
+    assert!(
+        bad[0].to_string().contains("latest_snapshot.json"),
+        "{}",
+        bad[0]
+    );
+}

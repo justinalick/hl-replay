@@ -63,4 +63,21 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
     except ValueError:
         pass
     assert live.stats()["blocks"] == 2_000
+    assert live.watching(), live.watch_error()
+    assert live.wait(0.01) in (True, False)
     assert live.l2("BTC", 1) is None if False else True
+
+
+def test_live_demo_plays_the_bundled_fixture():
+    with hl_replay.LiveDemo(speed=2000) as demo:
+        first, last = demo.blocks
+        live = demo.live
+        for u in live.updates(seconds=60):
+            h = live.health()
+            if u["block"] == last and h["serving"] and h["verified_at"] == last:
+                break
+        assert demo.finished() and demo.written() == last
+        assert live.health()["verified_at"] == last
+        assert live.l2("SOL", 1)
+        root = demo._d.root()
+    assert not Path(root).exists()
