@@ -414,7 +414,13 @@ impl Queue {
         } else if let Some((own, rate)) = self
             .prio
             .as_ref()
-            .map(|(own, r)| (*own, r.get(&e.oid).copied().unwrap_or(0)))
+            .map(|(own, r)| (*own, r.get(&e.oid).copied()))
+            // An add the data shows jumping (`insertBefore`) whose rate was
+            // not read (blocks the rates don't cover, or an action the
+            // reader skips) paid something unknown: placed as without
+            // rates below, the lower bound, not as unpaid.
+            .filter(|(_, rate)| rate.is_some() || insert_before.is_none())
+            .map(|(own, rate)| (own, rate.unwrap_or(0)))
         {
             // Rates known: inside this order's window the tail is
             // sorted by rate, highest first, and an equal rate stays
@@ -771,7 +777,9 @@ impl<'a> Simulator<'a> {
     /// while its own window is open, a later add at its level goes ahead of
     /// it if that add paid more. Equal rates keep time order. An oid not in
     /// `rates` counts as having paid nothing, so `rates` must cover the
-    /// replayed blocks ([`crate::priority::AloRates::covers`]). This
+    /// replayed blocks ([`crate::priority::AloRates::covers`]); an add the
+    /// data shows jumping (`insertBefore`) whose oid is missing paid an
+    /// unknown rate, and is placed as without rates (the lower bound). This
     /// replaces the bounds of [`Self::assume_window_adds_paid`], which is
     /// ignored with it; an add the data places in front of an order ahead
     /// (`insertBefore`) still goes ahead. The fee itself is charged
@@ -2246,6 +2254,33 @@ mod tests {
         };
         assert_eq!(run(false), Sz(2 + 3 + 4), "A, B and the add");
         assert_eq!(run(true), Sz(2 + 3 + 3 + 4), "every add in the window");
+    }
+
+    /// With rates given but missing an add the data shows jumping (its oid
+    /// not in `rates`: blocks the rates don't cover, or an action the
+    /// reader skips), the add is placed as without rates: the lower bound,
+    /// never a place ahead of it.
+    #[test]
+    fn an_unpriced_priority_add_falls_back_to_the_lower_bound() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t - 50, 1, BID, 100, 2); // A, ahead of us
+        e.add(t + 10_000_000, 2, BID, 100, 3); // B, behind us
+        e.add(t + 20_000_000, 3, BID, 100, 3); // C, behind B
+        let k = EventKind::Add {
+            sz: Sz(4),
+            insert_before: Some(3),
+        };
+        e.push(t + 100_000_000, 4, BID, 100, k, Class::Maker); // pays, before C
+        let mut book = Book::default();
+        book.apply(&e.0[0]).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(t);
+        q.prio = Some((0, Arc::new(FxHashMap::default())));
+        for ev in &e.0[1..] {
+            feed(&mut q, &mut book, ev);
+        }
+        assert_eq!(q.ahead(), Sz(2 + 3 + 4), "A, B and the add");
+        assert_eq!(q.passed(), Sz(3 + 4));
     }
 
     /// A size change on an order behind us is carried when it later moves
