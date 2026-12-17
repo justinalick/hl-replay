@@ -26,9 +26,11 @@
 //! ([`PRIORITY_FEES_LIVE_NS`]) GTC and IOC orders run after the batch's
 //! historical takers instead when one of them paid a fee
 //! ([`Simulator::with_paid_takers`]),
-//! and for [`ALO_PRIORITY_WINDOW_NS`] after it rests, any add at the
+//! and for [`ALO_PRIORITY_WINDOW_NS`] after it rests, an add at the
 //! order's level that paid a fee (node data marks it with `insertBefore`)
-//! goes ahead of it. Almost every
+//! goes ahead of it if it went in directly behind it in the data (an
+//! unjumped order between them was older than the window, and so is this
+//! one). Almost every
 //! block is one batch. In a block with several, the action joins the last
 //! one, the conservative choice: the data cannot say which batch it would
 //! have been in, so it is never placed ahead of an event it could have been
@@ -86,6 +88,10 @@ pub struct Queue {
     owed: u64,
     anomalies: u64,
     hidden: Option<u64>,
+    /// Historical orders behind this one at its price, front first, kept
+    /// only while the priority window is open: a priority add jumps this
+    /// order only if it went in directly behind it in the data.
+    behind: Vec<u64>,
 }
 
 impl Queue {
@@ -121,6 +127,13 @@ impl Queue {
             .take_while(|&(o, _)| o != oid);
         let mut q = Self::from_orders(side, px, sz, ahead);
         q.own = Some(oid);
+        q.behind = book
+            .level_orders(side, px)
+            .into_iter()
+            .skip_while(|&(o, _)| o != oid)
+            .skip(1)
+            .map(|(o, _)| o)
+            .collect();
         Some((side, q))
     }
 
@@ -136,6 +149,7 @@ impl Queue {
             owed: 0,
             anomalies: 0,
             hidden: None,
+            behind: Vec::new(),
         };
         for (oid, s) in ahead {
             q.ahead += s.0;
@@ -152,6 +166,16 @@ impl Queue {
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
         self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
         self
+    }
+
+    /// Whether orders behind this one are still worth tracking: only
+    /// while its priority window is open.
+    fn tracks_behind(&mut self, ts_ns: u64) -> bool {
+        let open = self.tail_until.is_some_and(|t| ts_ns < t);
+        if !open && !self.behind.is_empty() {
+            self.behind = Vec::new();
+        }
+        open
     }
 
     /// Hide the historical order `oid` from this queue: its events no
@@ -257,20 +281,34 @@ impl Queue {
             // order ahead of this one is ahead of this one too
             // (`insertBefore`, node data only). So is any priority add
             // while this order, which paid no fee, is still in its window.
+            // In the window it jumps this order too, but only if it went in
+            // directly behind it: an order between the two that it did not
+            // jump was older than the window, and so is this one.
+            if e.px != self.px {
+                return 0;
+            }
             let in_window = self.tail_until.is_some_and(|t| e.ts_ns < t);
             let ahead_of_us = |a: u64| {
-                in_window
-                    || self.ahead_oids.contains(&a)
+                self.ahead_oids.contains(&a)
                     || self.own == Some(a)
                     || self.hidden == Some(a)
+                    || (in_window && self.behind.first() == Some(&a))
             };
-            if e.px == self.px && insert_before.is_some_and(ahead_of_us) {
+            if insert_before.is_some_and(ahead_of_us) {
                 self.ahead += sz.0;
                 self.ahead_oids.insert(e.oid);
+            } else if self.tracks_behind(e.ts_ns) {
+                let at = insert_before
+                    .and_then(|a| self.behind.iter().position(|&o| o == a))
+                    .unwrap_or(self.behind.len());
+                self.behind.insert(at, e.oid);
             }
             return 0;
         }
         if e.px == self.px {
+            if matches!(e.kind, EventKind::Remove { .. }) && !self.behind.is_empty() {
+                self.behind.retain(|&o| o != e.oid);
+            }
             if self.ahead_oids.contains(&e.oid) {
                 self.ahead = self.ahead.saturating_sub(left);
                 if matches!(e.kind, EventKind::Remove { .. }) {
@@ -1854,9 +1892,10 @@ mod tests {
         assert_eq!((o.status, o.filled), (Status::Filled, Sz(3)));
     }
 
-    /// Our post-only order pays no priority fee: for 400 ms any add at its
-    /// level that paid one (it carries `insertBefore`) goes ahead of it,
-    /// wherever its anchor is. After that our place is locked in.
+    /// Our post-only order pays no priority fee: for 400 ms an add at its
+    /// level that paid one (it carries `insertBefore`) and went in
+    /// directly behind it goes ahead of it. After that our place is locked
+    /// in.
     #[test]
     fn fee_paying_adds_jump_us_only_inside_the_window() {
         let t = 1_000_000_000;
@@ -1888,6 +1927,30 @@ mod tests {
             feed(&mut q, &mut book, ev);
         }
         assert_eq!(q.ahead(), Sz(2));
+    }
+
+    /// A fee-paying add that went in behind an unjumped order B, which is
+    /// behind us, did not jump B, so B was older than its window, and so
+    /// are we: it stays behind us, and trades on B leave us owed nothing.
+    #[test]
+    fn a_priority_add_anchored_deeper_behind_us_stays_behind() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t - 50, 1, BID, 100, 2); // A, ahead of us
+        e.add(t + 10_000_000, 2, BID, 100, 3); // B, behind us
+        e.add(t + 20_000_000, 3, BID, 100, 3); // C, behind B
+        let k = EventKind::Add {
+            sz: Sz(4),
+            insert_before: Some(3),
+        };
+        e.push(t + 100_000_000, 4, BID, 100, k, Class::Maker); // pays, before C
+        let mut book = Book::default();
+        book.apply(&e.0[0]).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(t);
+        for ev in &e.0[1..] {
+            feed(&mut q, &mut book, ev);
+        }
+        assert_eq!(q.ahead(), Sz(2), "only A: the add went in behind B");
     }
 
     /// From the fee launch, a hypothetical IOC (no fee) runs after the

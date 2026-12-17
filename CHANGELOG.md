@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (0.5.1)
+
+**Still can't do:** as 0.5.0.
+
+- **Fix: priority adds jumped simulated orders they could not have jumped.** In 0.5.0, for 400 ms after a simulated post-only order rested, every fee-paying add at its price went ahead of it. An add that went in behind an older order resting behind the simulated one did not jump that order, so that order was outside the 400 ms window, and so was the simulated one. Such adds now stay behind it. On the node fixture this removes all 10 blocks where size traded behind a simulated order that still had size ahead (`anomalies`), and 5 of 3,755 test orders now fill at the same time as in hftbacktest (docs/hftbacktest.md).
+
 ## Unreleased
 
 - **`hl-replay extract` (ROADMAP M28): keep only what you replay** (`hl_replay.extract` in Python). Reads node output once and writes the coins and blocks you name, between two checkpoints, into a versioned directory archive: the node's own lines with other coins' events removed (kept events byte for byte, empty blocks kept), gzip, one file per stream per checkpoint interval, checkpoints cut to your coins, and a manifest written last. Gaps and conflicting repeated blocks inside the range stop it. It then replays every coin through every checkpoint and records the result. `extract::Archive` is a `Source`; `NodeReplay.from_archive` and `segments_from_archive` open it; `hl-replay check` reads it. A reader refuses a format version it does not know. On the fixture the archive's lines are identical to the input and load to the same events, counts and checkpoints (tests/extract_fixture.rs). Docs: docs/extract.md.
