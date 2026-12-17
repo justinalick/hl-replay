@@ -33,17 +33,32 @@ Usage:
         --json                JSON report; --per-order adds one row per
                               order (oids, prices: keep it private)
       Exit 0 on a report, 2 on a usage, I/O or verification error.
+  hl-replay export hftbacktest <node data dir> --checkpoints <dir>
+          --market <COIN=szDecimals>... [--from <block>] [--to <block>]
+          [--out <dir>] [--feed-latency-ns <ns>] [--json]
+  hl-replay export hftbacktest --oxford <diffs> <statuses> <trades>
+          --market <COIN=szDecimals> [--out <dir>] [--feed-latency-ns <ns>] [--json]
+      Write one hftbacktest L3 (market-by-order) .npy file per market,
+      from data verified against every checkpoint it spans (node) or its
+      order statuses and trades (Oxford). Node ranges are read one
+      checkpoint interval at a time. Repeat --market for several markets,
+      e.g. --market SOL=2 --market xyz:GOLD=4 (szDecimals from the meta
+      info request). Prints what the format could not carry: adds placed
+      in front of a resting order (insertBefore), which hftbacktest
+      appends to the back of their level.
   hl-replay --version
   hl-replay --help
 
 Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md";
+      https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md
+      https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
+        Some("export") => export(&args[1..]),
         Some("--version" | "-V") => {
             println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -356,4 +371,228 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
         print!("{}", report.to_text());
     }
     Ok(())
+}
+
+/// Options of `export hftbacktest`.
+#[derive(Default)]
+struct ExportArgs {
+    dir: Option<String>,
+    checkpoints: Option<String>,
+    oxford: Option<[String; 3]>,
+    markets: Vec<hl_replay::source::Market>,
+    from: Option<u64>,
+    to: Option<u64>,
+    out: String,
+    latency: i64,
+    json: bool,
+}
+
+fn parse_market(s: &str) -> Result<hl_replay::source::Market, String> {
+    let (coin, dec) = s
+        .rsplit_once('=')
+        .ok_or_else(|| format!("--market {s:?}: give COIN=szDecimals, e.g. SOL=2"))?;
+    let dec: u32 = dec
+        .parse()
+        .ok()
+        .filter(|d| *d <= 6)
+        .ok_or_else(|| format!("--market {s:?}: szDecimals must be 0 to 6"))?;
+    if coin.is_empty() {
+        return Err(format!("--market {s:?}: no coin"));
+    }
+    Ok(hl_replay::source::Market::perp(coin, dec))
+}
+
+fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
+    let mut a = ExportArgs {
+        out: ".".into(),
+        ..ExportArgs::default()
+    };
+    let mut it = args.iter();
+    let value = |it: &mut std::slice::Iter<'_, String>, flag: &str| {
+        it.next()
+            .cloned()
+            .ok_or_else(|| format!("{flag} needs a value"))
+    };
+    let num = |v: String, flag: &str| {
+        v.parse::<u64>()
+            .map_err(|_| format!("{flag}: not a block number: {v:?}"))
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" => a.json = true,
+            "--checkpoints" => a.checkpoints = Some(value(&mut it, arg)?),
+            "--market" => a.markets.push(parse_market(&value(&mut it, arg)?)?),
+            "--from" => a.from = Some(num(value(&mut it, arg)?, arg)?),
+            "--to" => a.to = Some(num(value(&mut it, arg)?, arg)?),
+            "--out" => a.out = value(&mut it, arg)?,
+            "--feed-latency-ns" => {
+                let v = value(&mut it, arg)?;
+                a.latency = v
+                    .parse()
+                    .map_err(|_| format!("{arg}: not a whole number of ns: {v:?}"))?;
+            }
+            "--oxford" => {
+                a.oxford = Some([
+                    value(&mut it, "--oxford")?,
+                    value(&mut it, "--oxford")?,
+                    value(&mut it, "--oxford")?,
+                ]);
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option {s:?}")),
+            s if a.dir.is_none() => a.dir = Some(s.to_owned()),
+            s => return Err(format!("unexpected argument {s:?}")),
+        }
+    }
+    if a.markets.is_empty() {
+        return Err("export needs at least one --market COIN=szDecimals".into());
+    }
+    match (&a.dir, &a.oxford) {
+        (Some(_), Some(_)) => Err("give a node data directory or --oxford, not both".into()),
+        (None, None) => Err("export needs a node data directory or --oxford <files>".into()),
+        (Some(_), None) if a.checkpoints.is_none() => Err(
+            "a node directory needs --checkpoints <dir>: the L4 books the replay starts \
+             from and is checked against"
+                .into(),
+        ),
+        (None, Some(_)) if a.markets.len() != 1 || a.from.is_some() || a.to.is_some() => Err(
+            "Oxford files hold one coin and load as a whole hour: one --market, no --from/--to"
+                .into(),
+        ),
+        _ => Ok(a),
+    }
+}
+
+/// `BTC` -> `BTC.npy`, `xyz:GOLD` -> `xyz_GOLD.npy`.
+fn npy_name(coin: &str) -> String {
+    let safe: String = coin
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{safe}.npy")
+}
+
+fn export(args: &[String]) -> ExitCode {
+    use hl_replay::hftbacktest::export_files;
+    use hl_replay::source::{NodeDir, OxfordFiles, Window};
+
+    match args.first().map(String::as_str) {
+        Some("hftbacktest") => {}
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some(other) => {
+            return usage(&format!(
+                "unknown export format {other:?} (try hftbacktest)"
+            ));
+        }
+        None => return usage("export needs a format: hftbacktest"),
+    }
+    if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let a = match parse_export(&args[1..]) {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    let out = std::path::Path::new(&a.out);
+    if let Err(e) = std::fs::create_dir_all(out) {
+        eprintln!("error: {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    let paths: Vec<std::path::PathBuf> = a
+        .markets
+        .iter()
+        .map(|m| out.join(npy_name(&m.coin)))
+        .collect();
+    let result = if let Some([diffs, statuses, trades]) = &a.oxford {
+        let src = OxfordFiles {
+            diffs: diffs.into(),
+            statuses: statuses.into(),
+            trades: trades.into(),
+        };
+        export_files(&src, &a.markets, &[Window::default()], &paths, a.latency)
+    } else {
+        let dir = NodeDir::new(
+            a.dir.as_deref().unwrap_or("."),
+            a.checkpoints.as_deref().unwrap_or("."),
+        );
+        let w = Window {
+            from_block: a.from,
+            to_block: a.to,
+        };
+        match dir.segments(w) {
+            Ok(segs) => export_files(&dir, &a.markets, &segs, &paths, a.latency),
+            Err(e) => Err(hl_replay::hftbacktest::ExportError::Source(e)),
+        }
+    };
+    let reports = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            for p in &paths {
+                let _ = std::fs::remove_file(p);
+            }
+            return ExitCode::from(1);
+        }
+    };
+    print_reports(&a, &paths, &reports)
+}
+
+fn print_reports(
+    a: &ExportArgs,
+    paths: &[std::path::PathBuf],
+    reports: &[hl_replay::hftbacktest::ExportReport],
+) -> ExitCode {
+    if a.json {
+        let rows: Vec<serde_json::Value> = a
+            .markets
+            .iter()
+            .zip(paths)
+            .zip(reports)
+            .map(|((m, p), r)| {
+                serde_json::json!({
+                    "coin": m.coin,
+                    "file": p.display().to_string(),
+                    "report": r,
+                })
+            })
+            .collect();
+        match serde_json::to_string_pretty(&rows) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        for ((m, p), r) in a.markets.iter().zip(paths).zip(reports) {
+            println!(
+                "{}: {} records ({} orders resting at the start, {} events) -> {}",
+                m.coin,
+                r.records,
+                r.seeded_orders,
+                r.events,
+                p.display()
+            );
+            if r.insert_before_adds > 0 {
+                println!(
+                    "  {} adds were placed in front of a resting order (insertBefore); \
+                     hftbacktest appends them to the back of their level, behind {} \
+                     orders they had jumped. Sizes and levels are exact; a backtest \
+                     order resting behind such a jump sees less size ahead of it than \
+                     there was.",
+                    r.insert_before_adds, r.orders_jumped
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
