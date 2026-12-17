@@ -1081,7 +1081,6 @@ impl Observer for State {
             }
         };
         match phase {
-            Class::Lead | Class::Maker => {}
             Class::Cancel => {
                 let alos = self.take_due(b, is(true));
                 for &a in &alos {
@@ -1092,9 +1091,9 @@ impl Observer for State {
                 }
             }
             Class::Taker if b.ts_ns < PRIORITY_FEES_LIVE_NS => self.run_takers(book, b),
-            // From the fee launch, they run after the batch's historical
+            // From the fee launch, takers run after the batch's historical
             // takers instead (`on_batch_end`).
-            Class::Taker => {}
+            Class::Lead | Class::Maker | Class::Taker => {}
         }
     }
 

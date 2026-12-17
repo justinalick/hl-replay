@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from os import PathLike
+import tempfile
 from pathlib import Path
 
 import polars as pl
@@ -218,10 +219,14 @@ class NodeReplay(_Replay):
     Run the node with ``--write-raw-book-diffs --write-fills
     --batch-by-block`` (add ``--write-order-statuses`` for exact order
     types). ``diffs`` and ``fills`` are files from
-    ``node_raw_book_diffs_by_block`` and ``node_fills_by_block``, plain or
-    ``.gz``; decompress ``.zst`` or ``.lz4`` first. ``checkpoints`` are L4
-    books from ``hl-node compute-l4-snapshots`` (named by block height, or
-    give ``heights``) or the info server's ``l4Snapshots``. The first one
+    ``node_raw_book_diffs_by_block`` and ``node_fills_by_block``, plain,
+    ``.gz`` or ``.zst``; give a list of hourly files, in order, to span
+    hours. ``checkpoints`` are L4 books from ``hl-node
+    compute-l4-snapshots`` (named by block height, or give ``heights``),
+    the info server's ``l4Snapshots``, or a ``.parquet`` table with one row
+    per resting order (``block_number``, ``coin``, ``side``, ``oid``,
+    ``px``, ``sz``, queue order within a level), the layout of
+    Hydromancer's ``l4_snapshots`` archive. The first one
     is where the replay starts: the book after its block. Every later one
     inside the files must match the replayed book exactly, queue order
     included, or loading fails with ``RuntimeError``.
@@ -232,14 +237,83 @@ class NodeReplay(_Replay):
 
     def __init__(
         self,
-        diffs: str | PathLike[str],
-        fills: str | PathLike[str],
+        diffs: str | PathLike[str] | list[str | PathLike[str]],
+        fills: str | PathLike[str] | list[str | PathLike[str]],
         checkpoints: list[str | PathLike[str]],
         coin: str,
         sz_decimals: int,
-        statuses: str | PathLike[str] | None = None,
+        statuses: str | PathLike[str] | list[str | PathLike[str]] | None = None,
         heights: list[int] | None = None,
     ) -> None:
+        cks = [Path(c) for c in checkpoints]
+        if any(c.suffix == ".parquet" for c in cks):
+            with tempfile.TemporaryDirectory() as tmp:
+                hs = list(heights) if heights is not None else [None] * len(cks)
+                for i, c in enumerate(cks):
+                    if c.suffix == ".parquet":
+                        cks[i], hs[i] = _parquet_checkpoint(c, coin, Path(tmp) / f"{i}.json")
+                self._session = load_node(
+                    _paths(diffs), _paths(fills), cks, coin, sz_decimals,
+                    _paths(statuses), _heights(hs, cks),
+                )
+            return
         self._session = load_node(
-            diffs, fills, list(checkpoints), coin, sz_decimals, statuses, heights
+            _paths(diffs), _paths(fills), cks, coin, sz_decimals,
+            _paths(statuses), heights,
         )
+
+
+def _paths(p):
+    """One path or a list of paths, as a list (None stays None)."""
+    if p is None:
+        return None
+    if isinstance(p, (str, PathLike)):
+        return [p]
+    return list(p)
+
+
+def _heights(hs, cks):
+    """Heights for every checkpoint, read from names where not given."""
+    if all(h is None for h in hs):
+        return None
+    out = []
+    for h, c in zip(hs, cks):
+        if h is None:
+            digits = [t for t in "".join(ch if ch.isdigit() else " " for ch in c.name).split() if len(t) >= 6]
+            if not digits:
+                raise ValueError(f"{c}: give its block height in heights")
+            h = int(digits[-1])
+        out.append(h)
+    return out
+
+
+def _parquet_checkpoint(path: Path, coin: str, out: Path) -> tuple[Path, int]:
+    """Write one coin of a flat L4 snapshot table as a node checkpoint.
+
+    The table has one row per resting order (columns ``block_number``,
+    ``coin``, ``side``, ``oid``, ``px``, ``sz``; others are ignored), rows
+    of one level in queue order, as Hydromancer's ``l4_snapshots`` files
+    are. Returns the file written and the block height.
+    """
+    import json
+
+    t = pl.read_parquet(path, columns=["block_number", "coin", "side", "oid", "px", "sz"])
+    heights = t["block_number"].unique()
+    if len(heights) != 1:
+        raise ValueError(f"{path}: expected one block_number, found {len(heights)}")
+    t = t.filter(pl.col("coin") == coin).with_row_index("_row")
+    t = t.with_columns(pl.col("px").cast(pl.Float64).alias("_px"))
+    books = []
+    for side, best_first in (("B", True), ("A", False)):
+        s = t.filter(pl.col("side").str.slice(0, 1).str.to_uppercase() == side).sort(
+            ["_px", "_row"], descending=[best_first, False]
+        )
+        books.append(
+            [
+                {"coin": coin, "side": side, "limitPx": px, "sz": sz, "oid": oid,
+                 "isTrigger": False}
+                for px, sz, oid in s.select("px", "sz", "oid").iter_rows()
+            ]
+        )
+    out.write_text(json.dumps([[coin, books]]))
+    return out, int(heights[0])

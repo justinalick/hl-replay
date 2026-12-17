@@ -17,6 +17,7 @@ members = [".", "python"]
 [dependencies]
 flate2 = "1"
 rustc-hash = "2"
+ruzstd = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 

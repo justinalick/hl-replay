@@ -104,3 +104,14 @@ fn simulator_runs_on_verified_node_data() {
     println!("{:?} fills {:?}", s.order(id), s.fills());
     assert_eq!(s.anomalies(), 0);
 }
+
+/// `.zst` files are read directly: 500 synthetic block lines, compressed
+/// by `zstd -19`.
+#[test]
+fn zst_files_decompress() {
+    use std::io::BufRead;
+    let r = hl_replay::node::open("tests/fixtures/blocks_500.jsonl.zst").unwrap();
+    let lines: Vec<String> = r.lines().map(Result::unwrap).collect();
+    assert_eq!(lines.len(), 500);
+    assert_eq!(lines[499], r#"{"block_number":499,"events":[]}"#);
+}

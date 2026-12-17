@@ -93,21 +93,24 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
     }
 }
 
-/// Open a node file for reading: gzip if the name ends in `.gz`, plain
-/// otherwise. Decompress `.zst` or `.lz4` files first (`zstd -d`, `lz4 -d`).
+/// Open a node file for reading: gzip if the name ends in `.gz`, zstd if
+/// it ends in `.zst` (one frame, as `zstd` writes, and as vendor archives
+/// of node output ship it), plain otherwise. Decompress `.lz4` files first
+/// (`lz4 -d`).
 ///
 /// # Errors
 ///
-/// Returns the I/O error if the file cannot be opened.
+/// Returns the I/O error if the file cannot be opened, or a record error
+/// for `.lz4` and for a `.zst` file whose header is not zstd.
 pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
     let path = path.as_ref();
     let f = std::fs::File::open(path)?;
     let name = path.to_string_lossy();
-    if name.ends_with(".zst") || name.ends_with(".lz4") {
+    if name.ends_with(".lz4") {
         return Err(rec(
             "open",
             0,
-            format!("{name}: decompress it first (zstd -d or lz4 -d), or pass a reader"),
+            format!("{name}: decompress it first (lz4 -d), or pass a reader"),
         ));
     }
     Ok(if name.ends_with(".gz") {
@@ -115,9 +118,45 @@ pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
             1 << 20,
             flate2::read::MultiGzDecoder::new(f),
         ))
+    } else if name.ends_with(".zst") {
+        let z = ruzstd::streaming_decoder::StreamingDecoder::new(BufReader::new(f))
+            .map_err(|e| rec("open", 0, format!("{name}: not zstd: {e}")))?;
+        Box::new(BufReader::with_capacity(1 << 20, z))
     } else {
         Box::new(BufReader::with_capacity(1 << 20, f))
     })
+}
+
+/// Open several node files as one stream, in the order given, each as
+/// [`open`] would. For the hourly files a node, or an archive of node
+/// output, writes: pass the hours in order.
+///
+/// # Errors
+///
+/// As [`open`], for the first file that fails.
+pub fn open_many<P: AsRef<Path>>(paths: &[P]) -> Result<Box<dyn BufRead>, NodeError> {
+    let mut parts = Vec::with_capacity(paths.len());
+    for p in paths {
+        parts.push(open(p)?);
+    }
+    parts.reverse();
+    Ok(Box::new(BufReader::with_capacity(1 << 20, Concat(parts))))
+}
+
+/// Readers read one after another (last element first).
+struct Concat(Vec<Box<dyn BufRead>>);
+
+impl std::io::Read for Concat {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while let Some(r) = self.0.last_mut() {
+            let n = r.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            self.0.pop();
+        }
+        Ok(0)
+    }
 }
 
 /// Time in force of a resting order, where the data says.
