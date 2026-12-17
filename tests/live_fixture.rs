@@ -134,15 +134,31 @@ fn feed(w: &Writer, live: &mut Live, from: u64, to: u64, chunk: usize, notes: &m
     }
 }
 
+/// Poll until `done` holds (the reader lists directories and reads
+/// checkpoints on its own clock, so one poll after a write may not see
+/// everything yet). Gives up after 20 s.
 fn poll_until(live: &mut Live, notes: &mut Vec<Note>, done: impl Fn(&[Note]) -> bool) {
-    for _ in 0..2_000 {
+    poll_until_state(live, notes, |_, n| done(n));
+}
+
+fn poll_until_state(live: &mut Live, notes: &mut Vec<Note>, done: impl Fn(&Live, &[Note]) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < end {
         notes.extend(live.poll().unwrap().notes);
-        if done(notes) {
+        if done(live, notes) {
             return;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    panic!("not reached; notes: {notes:?}");
+    panic!(
+        "not reached; health {:?}, head {:?}, notes: {notes:?}",
+        live.health(),
+        live.head()
+    );
+}
+
+fn head_is(b: u64) -> impl Fn(&Live, &[Note]) -> bool {
+    move |l, _| l.head().is_some_and(|h| h.0 == b)
 }
 
 fn batch_book_at_end() -> hl_replay::book::Snapshot {
@@ -197,11 +213,12 @@ fn live_book_follows_the_writer_and_matches_the_checkpoint() {
     )));
     // A restart: the node writes blocks again from an earlier one.
     feed(&w, &mut live, SEED + 5_701, SEED + 6_000, 4_096, &mut notes);
+    feed(&w, &mut live, SEED + 6_001, SEED + 6_001, 4_096, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 6_001));
     assert!(notes.iter().any(|n| matches!(n, Note::Repeat { .. })));
     assert_eq!(live.health(), &Health::Serving { verified: SEED });
-    feed(&w, &mut live, SEED + 6_001, END, 65_536, &mut notes);
-    notes.extend(live.poll().unwrap().notes);
-    assert_eq!(live.head().unwrap().0, END);
+    feed(&w, &mut live, SEED + 6_002, END, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(END));
     w.checkpoint(END);
     poll_until(&mut live, &mut notes, |n| {
         n.iter()
@@ -237,7 +254,7 @@ fn a_gap_stops_serving_until_a_later_checkpoint() {
     }
     notes.extend(live.poll().unwrap().notes);
     feed(&w, &mut live, lost_to + 1, END, 65_536, &mut notes);
-    notes.extend(live.poll().unwrap().notes);
+    poll_until_state(&mut live, &mut notes, head_is(END));
     let stopped = notes
         .iter()
         .find_map(|n| match n {
@@ -278,7 +295,9 @@ fn a_conflicting_copy_stops_serving() {
         1,
     );
     w.append("raw_book_diffs", 16, format!("{bad}\n").as_bytes());
-    notes.extend(live.poll().unwrap().notes);
+    poll_until(&mut live, &mut notes, |n| {
+        n.iter().any(|x| matches!(x, Note::Stopped { .. }))
+    });
     assert!(
         notes
             .iter()
@@ -317,8 +336,7 @@ fn a_stall_is_reported_and_the_book_stays_served() {
     for b in SEED + 101..=SEED + 110 {
         w.append("fills", 16, format!("{}\n", w.line("fills", b)).as_bytes());
     }
-    notes.extend(live.poll().unwrap().notes);
-    assert_eq!(live.head().unwrap().0, SEED + 110);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 110));
     assert_eq!(live.health(), &Health::Serving { verified: SEED });
 }
 
@@ -336,6 +354,7 @@ fn a_book_with_no_recent_checkpoint_is_not_served() {
         n.iter().any(|x| matches!(x, Note::Seeded { .. }))
     });
     feed(&w, &mut live, SEED + 401, SEED + 600, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 600));
     assert!(
         notes
             .iter()
@@ -379,8 +398,8 @@ fn a_hypothetical_order_rests_and_tracks_its_queue() {
     let mut live = Live::open(w.cfg()).unwrap();
     let mut notes = Vec::new();
     feed(&w, &mut live, SEED + 1, SEED + 500, 65_536, &mut notes);
-    poll_until(&mut live, &mut notes, |n| {
-        n.iter().any(|x| matches!(x, Note::Seeded { .. }))
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 500)
     });
     let book = live.book("SOL").unwrap();
     let px = book.best_bid().unwrap();
@@ -391,6 +410,7 @@ fn a_hypothetical_order_rests_and_tracks_its_queue() {
         VirtualState::Pending { at } if at == SEED + 502
     ));
     feed(&w, &mut live, SEED + 501, SEED + 503, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 503));
     let v = live.virtual_order(id).unwrap();
     assert!(
         matches!(
