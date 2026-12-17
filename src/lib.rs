@@ -69,6 +69,7 @@
 pub mod book;
 pub mod clip;
 pub mod event;
+pub mod fidelity;
 pub mod hftbacktest;
 pub mod latency;
 pub mod levels;
