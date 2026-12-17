@@ -36,6 +36,7 @@
 //! Classes matter only where a simulated order goes inside a block. The
 //! recorded events are already in the order the exchange ran them.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
@@ -731,30 +732,11 @@ impl NodeReader {
                 continue;
             }
             for raw in l.events {
-                // `[user, status]` or a bare status.
-                let st: StatusEv = match serde_json::from_str::<(IgnoredAny, StatusEv)>(raw.get()) {
-                    Ok((_, s)) => s,
-                    Err(_) => serde_json::from_str(raw.get()).map_err(|e| rec(F, i + 1, e))?,
-                };
+                let st = status_event(raw, i + 1)?;
                 let Some(&k) = self.index.get(st.order.coin) else {
                     continue;
                 };
-                let cfg = &mut self.coins[k];
-                match st.status {
-                    "open" => {
-                        if let Some(t) = st.order.tif.and_then(Tif::parse) {
-                            cfg.tifs.insert(st.order.oid, t);
-                        }
-                    }
-                    "canceled" => {
-                        cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
-                    }
-                    s if s.ends_with("anceled") => {
-                        cfg.cancels
-                            .insert(st.order.oid, RemoveReason::SystemCancel(0));
-                    }
-                    _ => {}
-                }
+                note_status(&mut self.coins[k], &st);
             }
         }
         Ok(self)
@@ -786,7 +768,7 @@ impl NodeReader {
         let mut states: Vec<State<'_>> = self
             .coins
             .iter()
-            .map(|c| State::new(c, self.has_statuses))
+            .map(|c| State::new(Cow::Borrowed(c), self.has_statuses))
             .collect();
         let n = states.len();
         let mut fills = fills.lines().enumerate().peekable();
@@ -818,12 +800,6 @@ impl NodeReader {
                 break;
             }
             let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", i + 1, e))?;
-            let mut evs: Vec<Vec<&DiffEv>> = vec![Vec::new(); n];
-            for e in &l.events {
-                if let Some(&k) = self.index.get(e.coin) {
-                    evs[k].push(e);
-                }
-            }
             // Bring the fills to block `b`. The fills file has a line for
             // every block (empty `events` when none), so a block with no
             // line means lost fills, and its trades would read as resizes.
@@ -851,17 +827,7 @@ impl NodeReader {
                 pending = None;
                 if fb == b {
                     covered = true;
-                    let fl: Line<(IgnoredAny, FillEv)> =
-                        serde_json::from_str(&fline).map_err(|e| rec("fills", j + 1, e))?;
-                    let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); n];
-                    for (_, f) in &fl.events {
-                        if let Some(&k) = self.index.get(f.coin) {
-                            fs[k].push(f);
-                        }
-                    }
-                    for (k, st) in states.iter_mut().enumerate() {
-                        makers[k] = st.block_fills(&fs[k], j + 1)?;
-                    }
+                    makers = block_fills(&mut states, &self.index, &fline, j + 1)?;
                 }
             }
             if !covered {
@@ -874,9 +840,7 @@ impl NodeReader {
                     ),
                 ));
             }
-            for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
-                st.block(b, ts, e, m, i + 1)?;
-            }
+            block_diffs(&mut states, &self.index, &l, b, ts, makers, i + 1)?;
         }
         Ok(states.into_iter().map(State::finish).collect())
     }
@@ -895,6 +859,157 @@ impl NodeReader {
     }
 }
 
+/// One order status event: `[user, status]` or a bare status.
+fn status_event(raw: &RawValue, line: usize) -> Result<StatusEv<'_>, NodeError> {
+    match serde_json::from_str::<(IgnoredAny, StatusEv)>(raw.get()) {
+        Ok((_, s)) => Ok(s),
+        Err(_) => serde_json::from_str(raw.get()).map_err(|e| rec("statuses", line, e)),
+    }
+}
+
+/// Keep what a status says about an order: its time in force when it
+/// opens, its cancel reason when it is canceled.
+fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
+    match st.status {
+        "open" => {
+            if let Some(t) = st.order.tif.and_then(Tif::parse) {
+                cfg.tifs.insert(st.order.oid, t);
+            }
+        }
+        "canceled" => {
+            cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
+        }
+        s if s.ends_with("anceled") => {
+            cfg.cancels
+                .insert(st.order.oid, RemoveReason::SystemCancel(0));
+        }
+        _ => {}
+    }
+}
+
+/// Parse one block's fills line and split its maker fills by coin.
+fn block_fills(
+    states: &mut [State<'_>],
+    index: &FxHashMap<String, usize>,
+    fline: &str,
+    line: usize,
+) -> Result<Vec<Vec<MakerFill>>, NodeError> {
+    let fl: Line<(IgnoredAny, FillEv)> =
+        serde_json::from_str(fline).map_err(|e| rec("fills", line, e))?;
+    let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); states.len()];
+    for (_, f) in &fl.events {
+        if let Some(&k) = index.get(f.coin) {
+            fs[k].push(f);
+        }
+    }
+    let mut makers = Vec::with_capacity(states.len());
+    for (k, st) in states.iter_mut().enumerate() {
+        makers.push(st.block_fills(&fs[k], line)?);
+    }
+    Ok(makers)
+}
+
+/// Turn one block's diffs into events, coin by coin.
+fn block_diffs(
+    states: &mut [State<'_>],
+    index: &FxHashMap<String, usize>,
+    l: &Line<'_, DiffEv<'_>>,
+    b: u64,
+    ts: u64,
+    makers: Vec<Vec<MakerFill>>,
+    line: usize,
+) -> Result<(), NodeError> {
+    let mut evs: Vec<Vec<&DiffEv>> = vec![Vec::new(); states.len()];
+    for e in &l.events {
+        if let Some(&k) = index.get(e.coin) {
+            evs[k].push(e);
+        }
+    }
+    for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
+        st.block(b, ts, e, m, line)?;
+    }
+    Ok(())
+}
+
+/// What [`LiveDecoder::block`] read from one block's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DecodedBlock {
+    /// Block number.
+    pub(crate) block: u64,
+    /// Block time, ns since the Unix epoch.
+    pub(crate) ts_ns: u64,
+}
+
+/// A [`NodeReader`] that takes one block at a time, for a live tail of a
+/// running node ([`crate::live`]). It reads the same lines the same way;
+/// it owns its statuses, adds them block by block, and forgets an order's
+/// status once the order leaves the book, so it runs for days in bounded
+/// memory.
+pub(crate) struct LiveDecoder {
+    index: FxHashMap<String, usize>,
+    states: Vec<State<'static>>,
+}
+
+impl LiveDecoder {
+    /// A decoder for the coins of `reader` (its block range is ignored).
+    pub(crate) fn new(reader: &NodeReader, has_statuses: bool) -> Self {
+        Self {
+            index: reader.index.clone(),
+            states: reader
+                .coins
+                .iter()
+                .map(|c| State::new(Cow::Owned(c.clone()), has_statuses))
+                .collect(),
+        }
+    }
+
+    /// Note one block's order statuses; give them before its diffs.
+    pub(crate) fn statuses(&mut self, line: &[u8]) -> Result<(), NodeError> {
+        let l: Line<&RawValue> = serde_json::from_slice(line).map_err(|e| rec("statuses", 0, e))?;
+        for raw in l.events {
+            let st = status_event(raw, 0)?;
+            let Some(&k) = self.index.get(st.order.coin) else {
+                continue;
+            };
+            note_status(self.states[k].r.to_mut(), &st);
+        }
+        Ok(())
+    }
+
+    /// Decode one block from its diffs line and its fills line, which must
+    /// be for the same block.
+    pub(crate) fn block(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
+        let s = std::str::from_utf8(diffs).map_err(|e| rec("diffs", 0, e))?;
+        let l: Line<DiffEv> = serde_json::from_str(s).map_err(|e| rec("diffs", 0, e))?;
+        let b = l.block_number;
+        let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
+        let f = std::str::from_utf8(fills).map_err(|e| rec("fills", 0, e))?;
+        let makers = block_fills(&mut self.states, &self.index, f, 0)?;
+        block_diffs(&mut self.states, &self.index, &l, b, ts, makers, 0)?;
+        Ok(DecodedBlock {
+            block: b,
+            ts_ns: ts,
+        })
+    }
+
+    /// Hand out coin `k`'s events decoded so far (their `seq` keeps
+    /// counting across calls), and its unmatched maker fills since the
+    /// last call.
+    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> usize {
+        let st = &mut self.states[k];
+        st.seq_base += st.events.len() as u64;
+        out.clear();
+        std::mem::swap(out, &mut st.events);
+        st.paid_taker_blocks.clear();
+        std::mem::take(&mut st.report.fills_unmatched)
+    }
+
+    /// Counts so far for coin `k`.
+    pub(crate) fn report(&self, k: usize) -> &NodeReport {
+        &self.states[k].report
+    }
+}
+
 /// A maker fill waiting for its `update` diff.
 struct MakerFill {
     oid: u64,
@@ -903,7 +1018,12 @@ struct MakerFill {
 }
 
 struct State<'r> {
-    r: &'r CoinCfg,
+    /// Borrowed for a batch read; owned by a [`LiveDecoder`], which adds
+    /// statuses block by block and forgets an order's once it is removed.
+    r: Cow<'r, CoinCfg>,
+    /// Events already handed out by [`LiveDecoder::take`]: keeps `seq`
+    /// counting across them.
+    seq_base: u64,
     has_statuses: bool,
     paid_block: bool,
     paid_taker_blocks: Vec<u64>,
@@ -918,9 +1038,10 @@ struct State<'r> {
 }
 
 impl<'r> State<'r> {
-    fn new(r: &'r CoinCfg, has_statuses: bool) -> Self {
+    fn new(r: Cow<'r, CoinCfg>, has_statuses: bool) -> Self {
         Self {
             r,
+            seq_base: 0,
             has_statuses,
             paid_block: false,
             paid_taker_blocks: Vec::new(),
@@ -1003,7 +1124,7 @@ impl<'r> State<'r> {
             self.events.push(Event {
                 ts_ns: ts,
                 block: Some(height),
-                seq: self.events.len() as u64,
+                seq: self.seq_base + self.events.len() as u64,
                 oid: e.oid,
                 side,
                 px,
@@ -1023,6 +1144,17 @@ impl<'r> State<'r> {
     }
 
     fn remove_kind(&mut self, oid: u64) -> (EventKind, Class) {
+        let out = self.remove_kind_inner(oid);
+        // A live decoder runs for days: forget what the statuses said about
+        // an order once it leaves the book (oids are never reused).
+        if let Cow::Owned(c) = &mut self.r {
+            c.tifs.remove(&oid);
+            c.cancels.remove(&oid);
+        }
+        out
+    }
+
+    fn remove_kind_inner(&mut self, oid: u64) -> (EventKind, Class) {
         if let Some(class) = self.emptied.remove(&oid) {
             let reason = RemoveReason::Fill;
             return (EventKind::Remove { reason }, class);

@@ -75,6 +75,7 @@ pub mod fidelity;
 pub mod hftbacktest;
 pub mod latency;
 pub mod levels;
+pub mod live;
 pub mod market;
 pub mod multi;
 

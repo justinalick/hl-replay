@@ -1,0 +1,1589 @@
+//! A live L4 book from a running node (ROADMAP M31, `hl-replay live`).
+//!
+//! [`Live`] tails the hourly `--batch-by-block` files a non-validator node
+//! is writing (raw book diffs, fills, and order statuses when present),
+//! decodes each block as [`crate::node::NodeReader`] would, applies it to
+//! one [`Book`] per market, and checks the book against every L4
+//! checkpoint that appears. It is a library with a polling loop, not a
+//! server: call [`Live::poll`] (or [`Live::run`]) and read the books
+//! between calls.
+//!
+//! # What is served, and when
+//!
+//! The book is served ([`Health::Serving`]) only after it was seeded from a
+//! checkpoint and every block since then was read from all streams with no
+//! gap, no conflicting copy, and no book error. Between two checkpoints
+//! the book has passed the book's own checks on every event (an unknown
+//! order, a size that does not match or an `insertBefore` that names an
+//! order not at that level is an error); equality with the exchange's own
+//! state, queue order included, is confirmed at each checkpoint, as in
+//! [`crate::node::verified_replay`]. [`Health::Serving::verified`] says at
+//! which block it was last confirmed.
+//!
+//! Anything else stops serving ([`Health::Resyncing`], and
+//! [`Live::book`] returns `None`), with the reason, until a checkpoint at
+//! or after the bad block arrives; the book is then seeded from it and the
+//! blocks read since are applied. The rules are those of
+//! [`crate::check`]:
+//!
+//! - a block missing from a stream (a writer that stalled and dropped
+//!   blocks, [node #154](https://github.com/hyperliquid-dex/node/issues/154))
+//!   is a gap;
+//! - a block written again (a restart rewinds the by-block output,
+//!   [node #136](https://github.com/hyperliquid-dex/node/issues/136)) is
+//!   compared on its `block_time` and `events`: the same copy is dropped,
+//!   a different one is a conflict, never merged;
+//! - a line cut off at the end of an hour file the node has moved on from
+//!   is dropped (its block then shows up as a gap if no copy follows);
+//! - a checkpoint that differs from the book is a mismatch: the book is
+//!   seeded again from that checkpoint, and said so;
+//! - no checkpoint for [`LiveConfig::max_unverified`] blocks stops serving:
+//!   a book that cannot be checked is not served.
+//!
+//! A stall (one stream behind the others, or no new block, for
+//! [`LiveConfig::stall`]) is reported ([`Note::Stall`]) and the book
+//! stays served: it is still exact as of [`Live::head`], only older.
+//!
+//! # Checkpoints
+//!
+//! Checkpoint files are read from [`LiveConfig::checkpoints`], named by
+//! height, as [`crate::source::NodeDir`] reads them: the output of
+//! `hl-node compute-l4-snapshots` on the node's periodic state, or an info
+//! server `fileSnapshot` with `l4Snapshots`. With
+//! [`LiveConfig::info_server`] set, [`Live`] asks the node's info server
+//! for one every [`LiveConfig::snapshot_every`] and files it there itself.
+//! Checkpoints are read on a background thread, so a large one does not
+//! hold up the book.
+//!
+//! # Hypothetical orders
+//!
+//! [`Live::place`] rests a hypothetical order (it pays no priority fee)
+//! at the back of its level after a latency in blocks, and tracks its
+//! queue place and fills with [`crate::sim::Queue`], the simulator's own
+//! queue model, on every later event. [`Live::queue_ahead`] gives the size
+//! ahead of a real resting order by oid, or by cloid with
+//! [`Live::watch_cloid`] when the node writes order statuses.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::{self, Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::hash::Hasher as _;
+
+use crate::book::Book;
+use crate::check::Stream;
+use crate::event::{Event, Side};
+use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader};
+use crate::num::{Px, Scale, Sz};
+use crate::sim::Queue;
+use crate::source::height_in_name;
+
+/// Settings for [`Live::open`].
+#[derive(Clone, Debug)]
+pub struct LiveConfig {
+    /// The node's data directory (`~/hl/data`).
+    pub root: PathBuf,
+    /// Directory of L4 checkpoint files named by height.
+    pub checkpoints: PathBuf,
+    /// Markets: coin and the scale of its prices and sizes.
+    pub markets: Vec<(String, Scale)>,
+    /// Use the order statuses stream: `None` uses it when the node writes
+    /// it.
+    pub statuses: Option<bool>,
+    /// How long a stream may stay behind the others, or the node write
+    /// nothing, before [`Note::Stall`].
+    pub stall: Duration,
+    /// Blocks the book may run past its last checkpoint before it stops
+    /// being served. A node saves its state every 10,000 blocks.
+    pub max_unverified: u64,
+    /// The node's info server (`127.0.0.1:3001`), to ask for checkpoints.
+    pub info_server: Option<String>,
+    /// How often to ask the info server for a checkpoint.
+    pub snapshot_every: Duration,
+    /// How long [`Live::run`] sleeps when there is nothing new.
+    pub poll_every: Duration,
+}
+
+impl LiveConfig {
+    /// Settings for `root`, checkpoints in `checkpoints`, and the markets
+    /// given; the rest default (stall 5 s, 30,000 unverified blocks, no
+    /// info server, poll every 2 ms).
+    pub fn new(
+        root: impl Into<PathBuf>,
+        checkpoints: impl Into<PathBuf>,
+        markets: &[(&str, Scale)],
+    ) -> Self {
+        Self {
+            root: root.into(),
+            checkpoints: checkpoints.into(),
+            markets: markets.iter().map(|&(c, s)| (c.to_owned(), s)).collect(),
+            statuses: None,
+            stall: Duration::from_secs(5),
+            max_unverified: 30_000,
+            info_server: None,
+            snapshot_every: Duration::from_secs(600),
+            poll_every: Duration::from_millis(2),
+        }
+    }
+}
+
+/// Errors that stop [`Live`] itself (bad data only stops serving).
+#[derive(Debug)]
+pub enum LiveError {
+    /// The configuration cannot work.
+    Config(String),
+    /// Filesystem failure.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for LiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(m) => write!(f, "{m}"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for LiveError {}
+
+impl From<io::Error> for LiveError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Whether the book is served.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// Serving: seeded from a checkpoint and matched at `verified`, the
+    /// last checkpoint, with every block since read cleanly.
+    Serving {
+        /// Height of the last checkpoint the book matched.
+        verified: u64,
+    },
+    /// Not serving until a checkpoint at or after block `need` arrives.
+    Resyncing {
+        /// Why.
+        reason: String,
+        /// The lowest checkpoint height that can seed the book again.
+        need: u64,
+    },
+}
+
+/// Something [`Live::poll`] saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The book was seeded from the checkpoint at `height` and the blocks
+    /// read since were applied: serving.
+    Seeded {
+        /// Checkpoint height.
+        height: u64,
+        /// Blocks applied after it.
+        caught_up: u64,
+    },
+    /// The book matched the checkpoint at `height`, queue order included.
+    Verified {
+        /// Checkpoint height.
+        height: u64,
+    },
+    /// Serving stopped ([`Health::Resyncing`]).
+    Stopped {
+        /// Why.
+        reason: String,
+    },
+    /// A stream started repeating blocks the node had already written,
+    /// with the same content (a restart): dropped. One note per run.
+    Repeat {
+        /// Stream.
+        stream: Stream,
+        /// Block.
+        block: u64,
+    },
+    /// A stream moved to its next hourly file.
+    Rollover {
+        /// Stream.
+        stream: Stream,
+        /// The new file.
+        file: PathBuf,
+    },
+    /// A line cut off at the end of an hourly file was dropped.
+    Truncated {
+        /// Stream.
+        stream: Stream,
+        /// Bytes dropped.
+        bytes: usize,
+    },
+    /// Nothing new for block `block` from `stream` for `waited`.
+    Stall {
+        /// Stream waited for.
+        stream: Stream,
+        /// The block waited for.
+        block: u64,
+        /// How long so far.
+        waited: Duration,
+    },
+    /// A checkpoint file could not be used.
+    BadCheckpoint {
+        /// File.
+        file: PathBuf,
+        /// Why.
+        reason: String,
+    },
+}
+
+/// What one [`Live::poll`] did.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    /// Blocks decoded (applied to the book when serving).
+    pub blocks: u64,
+    /// Notes, in order.
+    pub notes: Vec<Note>,
+}
+
+/// Timings since [`Live::open`], in nanoseconds.
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    /// Blocks decoded.
+    pub blocks: u64,
+    /// Events applied.
+    pub events: u64,
+    /// Per block: from the node writing the block's last line
+    /// (`local_time`) to the book holding it. Only blocks read while the
+    /// node was writing them (not catch-up), at most the last 1,000,000.
+    pub latency_ns: Vec<u64>,
+    /// Per block: time to decode and apply it, once its lines were read.
+    pub cost_ns: Vec<u64>,
+    /// Total time reading, splitting and hashing new lines, over polls that
+    /// found some (divide by `blocks` for a per-block figure).
+    pub read_ns: u64,
+}
+
+impl Stats {
+    /// The `q` quantile (0 to 1) of `v`, or `None` if empty.
+    #[must_use]
+    pub fn quantile(v: &[u64], q: f64) -> Option<u64> {
+        if v.is_empty() {
+            return None;
+        }
+        let mut s = v.to_vec();
+        s.sort_unstable();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let i = ((s.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+        Some(s[i])
+    }
+}
+
+const MAX_SAMPLES: usize = 1_000_000;
+
+/// A hypothetical order's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VirtualState {
+    /// Waiting out its latency: rests at block `at`.
+    Pending {
+        /// First block it rests in.
+        at: u64,
+    },
+    /// Resting.
+    Resting,
+    /// Filled in full.
+    Filled,
+    /// Refused or dropped, and why.
+    Dropped(String),
+}
+
+/// A hypothetical order placed with [`Live::place`].
+#[derive(Clone, Debug)]
+pub struct VirtualOrder {
+    /// Market index ([`Live::markets`]).
+    pub market: usize,
+    /// Side.
+    pub side: Side,
+    /// Price.
+    pub px: Px,
+    /// Size.
+    pub sz: Sz,
+    /// State.
+    pub state: VirtualState,
+    /// Fills: block and size.
+    pub fills: Vec<(u64, Sz)>,
+    queue: Option<Queue>,
+}
+
+impl VirtualOrder {
+    /// Size ahead of it in the queue, once resting.
+    #[must_use]
+    pub fn ahead(&self) -> Option<Sz> {
+        self.queue.as_ref().map(Queue::ahead)
+    }
+
+    /// Size not yet filled.
+    #[must_use]
+    pub fn remaining(&self) -> Sz {
+        self.queue.as_ref().map_or(self.sz, Queue::remaining)
+    }
+}
+
+/// One line read from a stream.
+struct Got {
+    block: u64,
+    line: Vec<u8>,
+    written_ns: u64,
+    /// Read while the node was writing (not catch-up of older lines).
+    fresh: bool,
+}
+
+#[derive(Deserialize)]
+struct Head<'a> {
+    #[serde(default, borrow)]
+    local_time: Option<&'a str>,
+    #[serde(borrow)]
+    block_time: &'a str,
+    block_number: u64,
+    #[serde(borrow)]
+    events: &'a RawValue,
+}
+
+fn head(line: &[u8]) -> Result<(u64, u64, u64), String> {
+    let h: Head<'_> = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+    let mut hasher = FxHasher::default();
+    hasher.write(h.block_time.as_bytes());
+    hasher.write_u8(0);
+    hasher.write(h.events.get().as_bytes());
+    let written = h
+        .local_time
+        .and_then(|t| node::parse_time_ns(t).ok())
+        .unwrap_or(0);
+    Ok((h.block_number, hasher.finish(), written))
+}
+
+/// What a stream's tail found besides lines.
+enum Trouble {
+    Gap { from: u64, to: u64 },
+    Conflict(u64),
+    Malformed(String),
+}
+
+/// Follows one stream's hourly files.
+struct Tail {
+    stream: Stream,
+    dir: PathBuf,
+    path: Option<PathBuf>,
+    src: Option<Box<dyn Read>>,
+    /// Plain files grow; compressed ones are finished hours.
+    growing: bool,
+    buf: Vec<u8>,
+    partial: Vec<u8>,
+    /// Blocks before this are skipped.
+    start: u64,
+    /// Next block expected, once the first is read.
+    next: Option<u64>,
+    /// Copy hashes of blocks `hash_base..next`.
+    hashes: VecDeque<u64>,
+    hash_base: u64,
+    out: VecDeque<Got>,
+    last_line: Instant,
+    last_list: Option<Instant>,
+    caught_up: bool,
+    /// Inside a run of repeated blocks (one note per run).
+    repeating: bool,
+}
+
+const READ_CHUNK: usize = 4 << 20;
+
+impl Tail {
+    fn new(stream: Stream, dir: PathBuf) -> Self {
+        Self {
+            stream,
+            dir,
+            path: None,
+            src: None,
+            growing: false,
+            buf: vec![0; READ_CHUNK],
+            partial: Vec::new(),
+            start: 0,
+            next: None,
+            hashes: VecDeque::new(),
+            hash_base: 0,
+            out: VecDeque::new(),
+            last_line: Instant::now(),
+            last_list: None,
+            caught_up: false,
+            repeating: false,
+        }
+    }
+
+    /// Start reading at the hourly file holding block `from`.
+    fn seek(&mut self, from: u64) -> io::Result<()> {
+        let files = hourly(&self.dir)?;
+        let mut pick = None;
+        for (i, f) in files.iter().enumerate() {
+            match first_block(f)? {
+                Some(b) if b <= from => pick = Some(i),
+                Some(_) => break,
+                None => {}
+            }
+        }
+        let pick = pick.unwrap_or(0);
+        self.start = from;
+        self.next = None;
+        self.hashes.clear();
+        self.out.clear();
+        self.partial.clear();
+        self.caught_up = false;
+        if let Some(p) = files.get(pick) {
+            self.open(p.clone())?;
+        } else {
+            self.path = None;
+            self.src = None;
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, p: PathBuf) -> io::Result<()> {
+        let name = p.to_string_lossy();
+        self.growing = !(name.ends_with(".gz") || name.ends_with(".zst"));
+        self.src = Some(if self.growing {
+            Box::new(File::open(&p)?)
+        } else {
+            node::open(&p).map_err(|e| io::Error::other(e.to_string()))?
+        });
+        self.path = Some(p);
+        Ok(())
+    }
+
+    /// The hourly file after the current one, if the node has started it.
+    fn next_file(&mut self, now: Instant) -> io::Result<Option<PathBuf>> {
+        if self
+            .last_list
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(50))
+        {
+            return Ok(None);
+        }
+        self.last_list = Some(now);
+        let files = hourly(&self.dir)?;
+        Ok(match &self.path {
+            Some(cur) => files
+                .iter()
+                .position(|f| f == cur)
+                .and_then(|i| files.get(i + 1).cloned()),
+            None => files.first().cloned(),
+        })
+    }
+
+    /// Read what is new; returns problems found.
+    fn poll(&mut self, notes: &mut Vec<Note>, trouble: &mut Vec<Trouble>) -> io::Result<()> {
+        let now = Instant::now();
+        for _ in 0..64 {
+            let Some(src) = self.src.as_mut() else {
+                if let Some(p) = self.next_file(now)? {
+                    self.open(p)?;
+                    continue;
+                }
+                return Ok(());
+            };
+            let n = match src.read(&mut self.buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if n > 0 {
+                let mut chunk = std::mem::take(&mut self.buf);
+                self.split(&chunk[..n], notes, trouble);
+                std::mem::swap(&mut self.buf, &mut chunk);
+                continue;
+            }
+            // End of what is there now.
+            self.caught_up = true;
+            if self.growing {
+                let Some(next) = self.next_file(now)? else {
+                    return Ok(());
+                };
+                // Read once more: the node may have finished the line.
+                let src = self.src.as_mut().expect("open");
+                let n = src.read(&mut self.buf)?;
+                if n > 0 {
+                    let mut chunk = std::mem::take(&mut self.buf);
+                    self.split(&chunk[..n], notes, trouble);
+                    std::mem::swap(&mut self.buf, &mut chunk);
+                    continue;
+                }
+                self.finish_file(notes, trouble);
+                self.open(next.clone())?;
+                notes.push(Note::Rollover {
+                    stream: self.stream,
+                    file: next,
+                });
+            } else {
+                self.finish_file(notes, trouble);
+                self.last_list = None;
+                if let Some(next) = self.next_file(Instant::now())? {
+                    self.open(next)?;
+                } else {
+                    self.src = None;
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_file(&mut self, notes: &mut Vec<Note>, trouble: &mut Vec<Trouble>) {
+        if self.partial.is_empty() {
+            return;
+        }
+        let line = std::mem::take(&mut self.partial);
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        // A last line without a newline: whole if it parses, else cut off.
+        if head(&line).is_ok() {
+            self.line(line, trouble);
+        } else {
+            notes.push(Note::Truncated {
+                stream: self.stream,
+                bytes: line.len(),
+            });
+        }
+    }
+
+    fn split(&mut self, chunk: &[u8], _notes: &mut [Note], trouble: &mut Vec<Trouble>) {
+        let mut rest = chunk;
+        while let Some(i) = rest.iter().position(|&c| c == b'\n') {
+            let mut line = std::mem::take(&mut self.partial);
+            line.extend_from_slice(&rest[..i]);
+            rest = &rest[i + 1..];
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                self.line(line, trouble);
+            }
+        }
+        self.partial.extend_from_slice(rest);
+    }
+
+    fn line(&mut self, line: Vec<u8>, trouble: &mut Vec<Trouble>) {
+        let (b, h, written) = match head(&line) {
+            Ok(x) => x,
+            Err(e) => {
+                trouble.push(Trouble::Malformed(format!("{}: {e}", self.stream.name())));
+                return;
+            }
+        };
+        self.last_line = Instant::now();
+        if b < self.start {
+            return;
+        }
+        let next = *self.next.get_or_insert(b);
+        if b < next {
+            // A repeat: compare with the copy kept.
+            let same = b >= self.hash_base
+                && self
+                    .hashes
+                    .get(usize::try_from(b - self.hash_base).unwrap_or(usize::MAX))
+                    == Some(&h);
+            if same {
+                self.out.push_back(Got {
+                    block: b,
+                    line: Vec::new(),
+                    written_ns: 0,
+                    fresh: false,
+                });
+            } else {
+                trouble.push(Trouble::Conflict(b));
+            }
+            return;
+        }
+        if b > next {
+            trouble.push(Trouble::Gap {
+                from: next,
+                to: b - 1,
+            });
+            self.hashes.clear();
+        }
+        if self.hashes.is_empty() {
+            self.hash_base = b;
+        }
+        self.hashes.push_back(h);
+        if self.hashes.len() > crate::check::HASH_MEMORY {
+            self.hashes.pop_front();
+            self.hash_base += 1;
+        }
+        self.next = Some(b + 1);
+        self.out.push_back(Got {
+            block: b,
+            line,
+            written_ns: written,
+            fresh: self.caught_up && self.growing,
+        });
+    }
+}
+
+/// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
+fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    let mut days: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    days.sort();
+    for day in days {
+        let mut hours: Vec<(u32, PathBuf)> = std::fs::read_dir(&day)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter_map(|p| {
+                let stem = p
+                    .file_name()?
+                    .to_string_lossy()
+                    .split('.')
+                    .next()?
+                    .to_owned();
+                Some((stem.parse().ok()?, p))
+            })
+            .collect();
+        hours.sort();
+        out.extend(hours.into_iter().map(|(_, p)| p));
+    }
+    Ok(out)
+}
+
+/// The first block number in a node file, if it has a whole first line.
+fn first_block(p: &Path) -> io::Result<Option<u64>> {
+    let mut r = node::open(p).map_err(|e| io::Error::other(e.to_string()))?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        return Ok(head(&line).ok().map(|h| h.0));
+    }
+}
+
+use std::io::BufRead as _;
+
+/// The stream's directory under the node's data directory.
+fn stream_dir(root: &Path, stream: &str) -> Option<PathBuf> {
+    [format!("node_{stream}_by_block"), format!("node_{stream}")]
+        .into_iter()
+        .map(|n| root.join(n).join("hourly"))
+        .find(|d| d.is_dir())
+}
+
+type Loaded = (u64, PathBuf, Result<Vec<Checkpoint>, String>);
+
+/// A live view of a running node's books.
+pub struct Live {
+    cfg: LiveConfig,
+    decoder: LiveDecoder,
+    tails: Vec<Tail>,
+    has_statuses: bool,
+    books: Vec<Book>,
+    /// Books at the last checkpoint, and the events since, per market.
+    base: Vec<Book>,
+    log: Vec<Vec<Event>>,
+    /// First block in the log.
+    log_from: Option<u64>,
+    base_height: Option<u64>,
+    head: Option<u64>,
+    head_ts: u64,
+    health: Health,
+    /// Checkpoint files by height, not yet used.
+    pending: BTreeMap<u64, PathBuf>,
+    tried: FxHashSet<PathBuf>,
+    loading: Option<Receiver<Loaded>>,
+    last_scan: Option<Instant>,
+    last_snapshot: Option<Instant>,
+    snapshot_job: Option<Receiver<Result<PathBuf, String>>>,
+    stall_noted: Option<(Stream, u64)>,
+    scratch: Vec<Event>,
+    stats: Stats,
+    virtuals: Vec<VirtualOrder>,
+    cloids: FxHashMap<String, Option<u64>>,
+}
+
+impl Live {
+    /// Open a node's data directory and start from the newest checkpoint
+    /// whose next block the files hold (or wait for one).
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::Config`] when a needed stream is missing or no market
+    /// is given; [`LiveError::Io`] when a directory cannot be read.
+    pub fn open(cfg: LiveConfig) -> Result<Self, LiveError> {
+        if cfg.markets.is_empty() {
+            return Err(LiveError::Config("give at least one market".into()));
+        }
+        let mut dirs = Vec::new();
+        for (s, name) in [
+            (Stream::Diffs, "raw_book_diffs"),
+            (Stream::Fills, "fills"),
+            (Stream::Statuses, "order_statuses"),
+        ] {
+            dirs.push((s, stream_dir(&cfg.root, name)));
+        }
+        let has_statuses = match cfg.statuses {
+            Some(false) => false,
+            Some(true) => {
+                if dirs[2].1.is_none() {
+                    return Err(LiveError::Config(format!(
+                        "{}: no node_order_statuses_by_block/hourly",
+                        cfg.root.display()
+                    )));
+                }
+                true
+            }
+            None => dirs[2].1.is_some(),
+        };
+        let mut tails = Vec::new();
+        for (s, d) in dirs.into_iter().take(if has_statuses { 3 } else { 2 }) {
+            let d = d.ok_or_else(|| {
+                LiveError::Config(format!(
+                    "{}: no node_{}_by_block/hourly (run the node with \
+                     --write-raw-book-diffs --write-fills --batch-by-block)",
+                    cfg.root.display(),
+                    match s {
+                        Stream::Diffs => "raw_book_diffs",
+                        Stream::Fills => "fills",
+                        Stream::Statuses => "order_statuses",
+                    }
+                ))
+            })?;
+            tails.push(Tail::new(s, d));
+        }
+        std::fs::create_dir_all(&cfg.checkpoints)?;
+        let coins: Vec<(&str, Scale)> = cfg.markets.iter().map(|(c, s)| (c.as_str(), *s)).collect();
+        let reader = NodeReader::many(&coins);
+        let n = cfg.markets.len();
+        let mut live = Self {
+            decoder: LiveDecoder::new(&reader, has_statuses),
+            tails,
+            has_statuses,
+            books: vec![Book::default(); n],
+            base: vec![Book::default(); n],
+            log: vec![Vec::new(); n],
+            log_from: None,
+            base_height: None,
+            head: None,
+            head_ts: 0,
+            health: Health::Resyncing {
+                reason: "starting: waiting for a checkpoint".into(),
+                need: 0,
+            },
+            pending: BTreeMap::new(),
+            tried: FxHashSet::default(),
+            loading: None,
+            last_scan: None,
+            last_snapshot: None,
+            snapshot_job: None,
+            stall_noted: None,
+            scratch: Vec::new(),
+            stats: Stats::default(),
+            virtuals: Vec::new(),
+            cloids: FxHashMap::default(),
+            cfg,
+        };
+        live.scan_checkpoints(true)?;
+        // Start at the newest checkpoint the files reach.
+        let first_diff = hourly(&live.tails[0].dir)?
+            .first()
+            .map(|p| first_block(p))
+            .transpose()?
+            .flatten();
+        let from = live
+            .pending
+            .keys()
+            .rev()
+            .copied()
+            .find(|&h| first_diff.is_some_and(|f| f <= h + 1))
+            .map_or_else(|| first_diff.unwrap_or(0), |h| h + 1);
+        // Older checkpoints can't seed: the log starts after them.
+        live.pending.retain(|&h, _| h + 1 >= from);
+        for t in &mut live.tails {
+            t.seek(from)?;
+        }
+        Ok(live)
+    }
+
+    /// The markets, in the order given.
+    #[must_use]
+    pub fn markets(&self) -> &[(String, Scale)] {
+        &self.cfg.markets
+    }
+
+    /// Whether the books are served, and why not.
+    #[must_use]
+    pub fn health(&self) -> &Health {
+        &self.health
+    }
+
+    /// Whether the node's order statuses are read.
+    #[must_use]
+    pub fn has_statuses(&self) -> bool {
+        self.has_statuses
+    }
+
+    /// The last block read, and its block time (ns).
+    #[must_use]
+    pub fn head(&self) -> Option<(u64, u64)> {
+        self.head.map(|h| (h, self.head_ts))
+    }
+
+    /// Blocks applied since the book last matched a checkpoint, when
+    /// serving. These blocks passed the book's own checks on every event
+    /// but are not yet confirmed against the exchange's state: treat them
+    /// as unverified until the next checkpoint matches ([`Note::Verified`]).
+    #[must_use]
+    pub fn blocks_since_verified(&self) -> Option<u64> {
+        match self.health {
+            Health::Serving { verified } => {
+                Some(self.head.unwrap_or(verified).saturating_sub(verified))
+            }
+            Health::Resyncing { .. } => None,
+        }
+    }
+
+    /// The book of market `coin` as of [`Self::head`], or `None` when not
+    /// serving ([`Health::Resyncing`]) or the coin is not a market.
+    #[must_use]
+    pub fn book(&self, coin: &str) -> Option<&Book> {
+        let k = self.market(coin)?;
+        matches!(self.health, Health::Serving { .. }).then(|| &self.books[k])
+    }
+
+    /// Index of market `coin`.
+    #[must_use]
+    pub fn market(&self, coin: &str) -> Option<usize> {
+        self.cfg.markets.iter().position(|(c, _)| c == coin)
+    }
+
+    /// Reading counts so far for market `coin` (inferred time in force,
+    /// priority fills, size cuts), as [`crate::node::NodeReport`].
+    #[must_use]
+    pub fn report(&self, coin: &str) -> Option<&node::NodeReport> {
+        Some(self.decoder.report(self.market(coin)?))
+    }
+
+    /// Timings so far.
+    #[must_use]
+    pub fn stats(&self) -> &Stats {
+        &self.stats
+    }
+
+    /// Size resting ahead of the real order `oid` in its level's queue,
+    /// when serving and the order rests.
+    #[must_use]
+    pub fn queue_ahead(&self, coin: &str, oid: u64) -> Option<Sz> {
+        self.book(coin)?.queue_ahead(oid)
+    }
+
+    /// Follow a client order id: once the node's order statuses show it
+    /// open, [`Self::cloid_oid`] gives its oid. Needs order statuses.
+    pub fn watch_cloid(&mut self, cloid: &str) {
+        self.cloids
+            .entry(cloid.to_ascii_lowercase())
+            .or_insert(None);
+    }
+
+    /// The oid of a followed client order id, once seen.
+    #[must_use]
+    pub fn cloid_oid(&self, cloid: &str) -> Option<u64> {
+        self.cloids
+            .get(&cloid.to_ascii_lowercase())
+            .copied()
+            .flatten()
+    }
+
+    /// Place a hypothetical order on market `coin`: it rests at the back of
+    /// its level `latency` blocks after the current head (at least one), and
+    /// pays no priority fee. A price that would cross when it arrives is
+    /// refused there ([`VirtualState::Dropped`]): only resting orders are
+    /// modelled live. Returns its index for [`Self::virtual_order`].
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::Config`] for an unknown market or a zero size.
+    pub fn place(
+        &mut self,
+        coin: &str,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        latency: u64,
+    ) -> Result<usize, LiveError> {
+        let market = self
+            .market(coin)
+            .ok_or_else(|| LiveError::Config(format!("{coin} is not a market of this view")))?;
+        if sz.0 == 0 {
+            return Err(LiveError::Config("size must be above zero".into()));
+        }
+        let at = self.head.unwrap_or(0) + latency.max(1);
+        self.virtuals.push(VirtualOrder {
+            market,
+            side,
+            px,
+            sz,
+            state: VirtualState::Pending { at },
+            fills: Vec::new(),
+            queue: None,
+        });
+        Ok(self.virtuals.len() - 1)
+    }
+
+    /// A hypothetical order by index.
+    #[must_use]
+    pub fn virtual_order(&self, id: usize) -> Option<&VirtualOrder> {
+        self.virtuals.get(id)
+    }
+
+    /// Read what the node wrote since the last call, apply every complete
+    /// block, and check any new checkpoint. Never waits.
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::Io`] when a file cannot be read.
+    pub fn poll(&mut self) -> Result<Progress, LiveError> {
+        let mut p = Progress::default();
+        self.scan_checkpoints(false)?;
+        self.ask_info_server(&mut p.notes);
+        self.receive_checkpoint(&mut p.notes);
+        let mut trouble = Vec::new();
+        let t0 = Instant::now();
+        let before: usize = self.tails.iter().map(|t| t.out.len()).sum();
+        for t in &mut self.tails {
+            t.poll(&mut p.notes, &mut trouble)?;
+        }
+        // Count reading time only for polls that found lines.
+        if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
+            self.stats.read_ns += u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        }
+        self.troubles(trouble, &mut p.notes);
+        self.join(&mut p)?;
+        self.check_stall(&mut p.notes);
+        self.try_checkpoint(&mut p.notes);
+        Ok(p)
+    }
+
+    /// Call [`Self::poll`] until `until` (or forever), sleeping
+    /// [`LiveConfig::poll_every`] when there is nothing new, and hand each
+    /// non-empty result to `f`; stop when `f` returns false.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::poll`].
+    pub fn run(
+        &mut self,
+        until: Option<Instant>,
+        mut f: impl FnMut(&Self, &Progress) -> bool,
+    ) -> Result<(), LiveError> {
+        loop {
+            if until.is_some_and(|u| Instant::now() >= u) {
+                return Ok(());
+            }
+            let p = self.poll()?;
+            if p.blocks == 0 && p.notes.is_empty() {
+                std::thread::sleep(self.cfg.poll_every);
+                continue;
+            }
+            if !f(self, &p) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn stop(&mut self, reason: String, need: u64, notes: &mut Vec<Note>) {
+        if let Health::Resyncing { need: n, .. } = &mut self.health {
+            *n = (*n).max(need);
+            return;
+        }
+        for v in &mut self.virtuals {
+            if matches!(
+                v.state,
+                VirtualState::Resting | VirtualState::Pending { .. }
+            ) {
+                v.state = VirtualState::Dropped(format!("book stopped: {reason}"));
+            }
+        }
+        notes.push(Note::Stopped {
+            reason: reason.clone(),
+        });
+        self.health = Health::Resyncing { reason, need };
+    }
+
+    fn troubles(&mut self, trouble: Vec<Trouble>, notes: &mut Vec<Note>) {
+        for t in trouble {
+            match t {
+                Trouble::Gap { from, to } => self.stop(
+                    format!("blocks {from}..={to} missing from a stream (node writer gap)"),
+                    to,
+                    notes,
+                ),
+                Trouble::Conflict(b) => self.stop(
+                    format!("block {b} written twice with different content; not merged"),
+                    b,
+                    notes,
+                ),
+                Trouble::Malformed(m) => {
+                    let need = self.head.unwrap_or(0) + 1;
+                    self.stop(format!("malformed line in {m}"), need, notes);
+                }
+            }
+        }
+    }
+
+    /// Decode every block all streams have.
+    fn join(&mut self, p: &mut Progress) -> Result<(), LiveError> {
+        loop {
+            // Drop repeats (empty lines) at the fronts.
+            for t in &mut self.tails {
+                while let Some(g) = t.out.front() {
+                    if g.line.is_empty() {
+                        let b = g.block;
+                        t.out.pop_front();
+                        if !t.repeating {
+                            t.repeating = true;
+                            p.notes.push(Note::Repeat {
+                                stream: t.stream,
+                                block: b,
+                            });
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let fronts: Option<Vec<u64>> = self
+                .tails
+                .iter()
+                .map(|t| t.out.front().map(|g| g.block))
+                .collect();
+            let Some(fronts) = fronts else {
+                return Ok(());
+            };
+            let hi = *fronts.iter().max().expect("streams");
+            if fronts.iter().any(|&b| b != hi) {
+                // A gap in one stream: the others' lines before it cannot
+                // be decoded.
+                for t in &mut self.tails {
+                    while t.out.front().is_some_and(|g| g.block < hi) {
+                        t.out.pop_front();
+                    }
+                }
+                self.stop(
+                    format!("streams disagree: block {hi} is the first all of them hold"),
+                    hi - 1,
+                    &mut p.notes,
+                );
+                continue;
+            }
+            let got: Vec<Got> = self
+                .tails
+                .iter_mut()
+                .map(|t| {
+                    t.repeating = false;
+                    t.out.pop_front().expect("front")
+                })
+                .collect();
+            self.block(&got, &mut p.notes);
+            p.blocks += 1;
+        }
+    }
+
+    fn block(&mut self, got: &[Got], notes: &mut Vec<Note>) {
+        let t0 = Instant::now();
+        let b = got[0].block;
+        if self.has_statuses {
+            if !self.cloids.is_empty() {
+                self.note_cloids(&got[2].line);
+            }
+            if let Err(e) = self.decoder.statuses(&got[2].line) {
+                self.stop(format!("block {b}: {e}"), b, notes);
+            }
+        }
+        let decoded = match self.decoder.block(&got[0].line, &got[1].line) {
+            Ok(d) => d,
+            Err(e) => {
+                self.stop(format!("block {b}: {e}"), b, notes);
+                DecodedBlock { block: b, ts_ns: 0 }
+            }
+        };
+        self.head = Some(b);
+        self.head_ts = decoded.ts_ns;
+        self.log_from.get_or_insert(b);
+        let serving = matches!(self.health, Health::Serving { .. });
+        for k in 0..self.books.len() {
+            let unmatched = self.decoder.take(k, &mut self.scratch);
+            if unmatched > 0 {
+                self.stop(
+                    format!("block {b}: {unmatched} maker fills have no update diff"),
+                    b,
+                    notes,
+                );
+            }
+            self.stats.events += self.scratch.len() as u64;
+            if serving && matches!(self.health, Health::Serving { .. }) {
+                if let Err(e) = self.apply(k, b) {
+                    self.stop(format!("block {b}: {e}"), b, notes);
+                }
+            }
+            self.log[k].append(&mut self.scratch);
+        }
+        if serving && matches!(self.health, Health::Serving { .. }) {
+            self.activate_virtuals(b);
+        }
+        // A book that cannot be checked is not served.
+        if let (Health::Serving { verified }, Some(_)) = (&self.health, self.base_height) {
+            let verified = *verified;
+            if b.saturating_sub(verified) > self.cfg.max_unverified {
+                self.stop(
+                    format!(
+                        "no checkpoint since block {verified}, {} blocks back: the book can't \
+                         be verified (give checkpoints, or --info-server)",
+                        b - verified
+                    ),
+                    b,
+                    notes,
+                );
+            }
+        }
+        // Keep the log bounded while waiting for a checkpoint.
+        if !matches!(self.health, Health::Serving { .. }) {
+            self.trim_waiting_log(b);
+        }
+        self.stats.blocks += 1;
+        let done = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        if self.stats.cost_ns.len() < MAX_SAMPLES {
+            self.stats
+                .cost_ns
+                .push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
+        if got.iter().all(|g| g.fresh) {
+            let written = got.iter().map(|g| g.written_ns).max().unwrap_or(0);
+            if written > 0 && self.stats.latency_ns.len() < MAX_SAMPLES {
+                self.stats.latency_ns.push(done.saturating_sub(written));
+            }
+        }
+    }
+
+    /// Apply the scratch events of market `k` to its book, feeding the
+    /// hypothetical orders first.
+    fn apply(&mut self, k: usize, b: u64) -> Result<(), String> {
+        let book = &mut self.books[k];
+        for e in &self.scratch {
+            for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
+                if let (VirtualState::Resting, Some(q)) = (&v.state, v.queue.as_mut()) {
+                    let filled = q.on_event(book, e);
+                    if filled > 0 {
+                        v.fills.push((b, Sz(filled)));
+                        if q.remaining().0 == 0 {
+                            v.state = VirtualState::Filled;
+                        }
+                    }
+                }
+            }
+            book.apply(e).map_err(|err| err.to_string())?;
+        }
+        for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
+            if let Some(q) = v.queue.as_mut() {
+                q.end_block();
+            }
+        }
+        Ok(())
+    }
+
+    fn activate_virtuals(&mut self, b: u64) {
+        let ts = self.head_ts;
+        for v in &mut self.virtuals {
+            let VirtualState::Pending { at } = v.state else {
+                continue;
+            };
+            if b + 1 < at {
+                continue;
+            }
+            let book = &self.books[v.market];
+            let crosses = match v.side {
+                Side::Bid => book.best_ask().is_some_and(|a| v.px >= a),
+                Side::Ask => book.best_bid().is_some_and(|bb| v.px <= bb),
+            };
+            if crosses {
+                v.state = VirtualState::Dropped(
+                    "would cross on arrival: only resting orders are modelled live".into(),
+                );
+                continue;
+            }
+            v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
+            v.state = VirtualState::Resting;
+        }
+    }
+
+    fn note_cloids(&mut self, line: &[u8]) {
+        #[derive(Deserialize)]
+        struct L<'a> {
+            #[serde(borrow)]
+            events: Vec<&'a RawValue>,
+        }
+        #[derive(Deserialize)]
+        struct S {
+            status: String,
+            order: O,
+        }
+        #[derive(Deserialize)]
+        struct O {
+            oid: u64,
+            #[serde(default)]
+            cloid: Option<String>,
+        }
+        let Ok(l) = serde_json::from_slice::<L<'_>>(line) else {
+            return;
+        };
+        for raw in l.events {
+            let s = serde_json::from_str::<(serde::de::IgnoredAny, S)>(raw.get())
+                .map(|x| x.1)
+                .or_else(|_| serde_json::from_str::<S>(raw.get()));
+            if let Ok(s) = s {
+                if let Some(c) = s.order.cloid {
+                    if let Some(slot) = self.cloids.get_mut(&c.to_ascii_lowercase()) {
+                        if s.status == "open" || slot.is_none() {
+                            *slot = Some(s.order.oid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn trim_waiting_log(&mut self, b: u64) {
+        let keep = self.cfg.max_unverified;
+        let Some(from) = self.log_from else { return };
+        if b.saturating_sub(from) <= keep {
+            return;
+        }
+        let cut = b - keep;
+        for l in &mut self.log {
+            let i = l.partition_point(|e| e.block.is_some_and(|x| x < cut));
+            l.drain(..i);
+        }
+        self.log_from = Some(cut);
+        self.pending.retain(|&h, _| h + 1 >= cut);
+    }
+
+    fn check_stall(&mut self, notes: &mut Vec<Note>) {
+        let now = Instant::now();
+        let waiting = self.tails.iter().find(|t| t.out.is_empty());
+        let Some(w) = waiting else {
+            self.stall_noted = None;
+            return;
+        };
+        let others_ahead = self.tails.iter().any(|t| !t.out.is_empty());
+        let block = self.head.map_or(0, |h| h + 1);
+        let waited = now.duration_since(w.last_line);
+        if waited >= self.cfg.stall && self.stall_noted != Some((w.stream, block)) {
+            let _ = others_ahead;
+            self.stall_noted = Some((w.stream, block));
+            notes.push(Note::Stall {
+                stream: w.stream,
+                block,
+                waited,
+            });
+        }
+    }
+
+    /// List the checkpoint directory (at most once a second unless `now`).
+    fn scan_checkpoints(&mut self, now: bool) -> io::Result<()> {
+        let t = Instant::now();
+        if !now
+            && self
+                .last_scan
+                .is_some_and(|s| t.duration_since(s) < Duration::from_secs(1))
+        {
+            return Ok(());
+        }
+        self.last_scan = Some(t);
+        for e in std::fs::read_dir(&self.cfg.checkpoints)?.filter_map(Result::ok) {
+            let p = e.path();
+            let name = p.to_string_lossy();
+            if !p.is_file() || name.ends_with(".tmp") || self.tried.contains(&p) {
+                continue;
+            }
+            if let Some(h) = height_in_name(&p) {
+                let floor = self.base_height.unwrap_or(0);
+                if self.base_height.is_none() || h > floor {
+                    self.pending.entry(h).or_insert_with(|| p.clone());
+                }
+                self.tried.insert(p);
+            }
+        }
+        Ok(())
+    }
+
+    /// Start reading the next usable checkpoint, if any.
+    fn try_checkpoint(&mut self, notes: &mut Vec<Note>) {
+        if self.loading.is_some() {
+            return;
+        }
+        let Some(head) = self.head else { return };
+        let need = match &self.health {
+            Health::Serving { verified } => verified + 1,
+            Health::Resyncing { need, .. } => *need,
+        };
+        if need > head {
+            return;
+        }
+        let from = self.log_from.unwrap_or(u64::MAX);
+        // The lowest checkpoint that is due: at or past `need`, reached by
+        // the head, and whose next block is in the log.
+        let pick = self
+            .pending
+            .range(need..=head)
+            .find(|&(&h, _)| h + 1 >= from)
+            .map(|(&h, p)| (h, p.clone()));
+        // Checkpoints that can never be used again.
+        let stale: Vec<u64> = self.pending.range(..need).map(|(&h, _)| h).collect();
+        for h in stale {
+            self.pending.remove(&h);
+        }
+        let Some((h, path)) = pick else { return };
+        self.pending.remove(&h);
+        let markets = self.cfg.markets.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r: Result<Vec<Checkpoint>, String> = markets
+                .iter()
+                .map(|(c, s)| {
+                    node::read_checkpoint_file(&path, c, *s, Some(h)).map_err(|e| e.to_string())
+                })
+                .collect();
+            let _ = tx.send((h, path, r));
+        });
+        self.loading = Some(rx);
+        let _ = notes;
+    }
+
+    fn receive_checkpoint(&mut self, notes: &mut Vec<Note>) {
+        let Some(rx) = &self.loading else { return };
+        let (h, path, r) = match rx.try_recv() {
+            Ok(x) => x,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.loading = None;
+                return;
+            }
+        };
+        self.loading = None;
+        let cks = match r {
+            Ok(c) => c,
+            Err(reason) => {
+                notes.push(Note::BadCheckpoint { file: path, reason });
+                return;
+            }
+        };
+        match self.health.clone() {
+            Health::Serving { .. } => self.verify(h, &cks, notes),
+            Health::Resyncing { need, .. } => {
+                if h >= need {
+                    self.seed(h, &cks, notes);
+                }
+            }
+        }
+    }
+
+    /// Compare the book at checkpoint height `h` with it.
+    fn verify(&mut self, h: u64, cks: &[Checkpoint], notes: &mut Vec<Note>) {
+        let mut at_h = Vec::with_capacity(cks.len());
+        for (k, ck) in cks.iter().enumerate() {
+            let mut book = self.base[k].clone();
+            for e in self.log[k]
+                .iter()
+                .take_while(|e| e.block.is_some_and(|b| b <= h))
+            {
+                if let Err(err) = book.apply(e) {
+                    // Applied fine to the live book, so this can't happen.
+                    self.stop(format!("re-applying to block {h}: {err}"), h, notes);
+                    return;
+                }
+            }
+            if let Some(d) = book.snapshot().diff(&ck.snapshot()) {
+                let coin = &self.cfg.markets[k].0;
+                notes.push(Note::Stopped {
+                    reason: format!(
+                        "{coin}: book after block {h} differs from the checkpoint: {d}"
+                    ),
+                });
+                self.health = Health::Resyncing {
+                    reason: format!("{coin}: checkpoint {h} mismatch"),
+                    need: h,
+                };
+                self.seed(h, cks, notes);
+                return;
+            }
+            at_h.push(book);
+        }
+        self.base = at_h;
+        self.base_height = Some(h);
+        self.trim_log(h);
+        self.health = Health::Serving { verified: h };
+        notes.push(Note::Verified { height: h });
+    }
+
+    fn trim_log(&mut self, h: u64) {
+        for l in &mut self.log {
+            let i = l.partition_point(|e| e.block.is_some_and(|b| b <= h));
+            l.drain(..i);
+        }
+        self.log_from = Some(h + 1);
+    }
+
+    /// Seed every book from the checkpoints at `h` and apply the log after
+    /// it.
+    fn seed(&mut self, h: u64, cks: &[Checkpoint], notes: &mut Vec<Note>) {
+        let mut books = Vec::with_capacity(cks.len());
+        for ck in cks {
+            match ck.book(ck.len() * 2 + 1024, 4096) {
+                Ok(b) => books.push(b),
+                Err(e) => {
+                    notes.push(Note::BadCheckpoint {
+                        file: PathBuf::new(),
+                        reason: e,
+                    });
+                    return;
+                }
+            }
+        }
+        self.trim_log(h);
+        self.base = books.clone();
+        self.base_height = Some(h);
+        let head = self.head.unwrap_or(h);
+        for (k, book) in books.iter_mut().enumerate() {
+            for e in &self.log[k] {
+                if let Err(err) = book.apply(e) {
+                    self.health = Health::Resyncing {
+                        reason: format!(
+                            "after seeding at {h}: block {}: {err}",
+                            e.block.unwrap_or(0)
+                        ),
+                        need: head,
+                    };
+                    notes.push(Note::Stopped {
+                        reason: format!(
+                            "seeded at {h}, then block {}: {err}",
+                            e.block.unwrap_or(0)
+                        ),
+                    });
+                    return;
+                }
+            }
+        }
+        self.books = books;
+        self.health = Health::Serving { verified: h };
+        notes.push(Note::Seeded {
+            height: h,
+            caught_up: head.saturating_sub(h),
+        });
+    }
+
+    fn ask_info_server(&mut self, notes: &mut Vec<Note>) {
+        let Some(addr) = self.cfg.info_server.clone() else {
+            return;
+        };
+        if let Some(rx) = &self.snapshot_job {
+            match rx.try_recv() {
+                Ok(Ok(_)) => {
+                    self.snapshot_job = None;
+                    self.last_scan = None;
+                }
+                Ok(Err(reason)) => {
+                    self.snapshot_job = None;
+                    notes.push(Note::BadCheckpoint {
+                        file: PathBuf::from(&addr),
+                        reason,
+                    });
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.snapshot_job = None,
+            }
+            return;
+        }
+        let due = self
+            .last_snapshot
+            .is_none_or(|t| t.elapsed() >= self.cfg.snapshot_every);
+        // Ask at once when waiting for a seed.
+        let waiting = matches!(self.health, Health::Resyncing { .. }) && self.head.is_some();
+        let retry = waiting
+            && self
+                .last_snapshot
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(30));
+        if !due && !retry {
+            return;
+        }
+        self.last_snapshot = Some(Instant::now());
+        let dir = self.cfg.checkpoints.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(info_snapshot(&addr, &dir));
+        });
+        self.snapshot_job = Some(rx);
+    }
+}
+
+/// Ask the node's info server for an L4 snapshot with its height, wait
+/// for the file, and name it by height in `dir`.
+///
+/// # Errors
+///
+/// A description of what failed.
+pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
+    #[derive(Deserialize)]
+    struct H {
+        height: u64,
+    }
+    let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join("info_l4_snapshot.json.tmp");
+    let body = serde_json::json!({
+        "type": "fileSnapshot",
+        "request": {"type": "l4Snapshots", "includeUsers": true, "includeTriggerOrders": false},
+        "outPath": tmp,
+        "includeHeightInOutput": true,
+    })
+    .to_string();
+    let mut s = std::net::TcpStream::connect(addr).map_err(|e| format!("{addr}: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(120)))
+        .map_err(|e| e.to_string())?;
+    write!(
+        s,
+        "POST /info HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    if !resp.starts_with("HTTP/1.1 200") && !resp.starts_with("HTTP/1.0 200") {
+        return Err(format!(
+            "info server answered: {}",
+            resp.lines().next().unwrap_or("")
+        ));
+    }
+    let f = File::open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let h: H = serde_json::from_reader(io::BufReader::new(f))
+        .map_err(|e| format!("{}: no height: {e}", tmp.display()))?;
+    let out = dir.join(format!("{}.l4_snapshot.json", h.height));
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    Ok(out)
+}

@@ -113,8 +113,10 @@ pub fn book_at_unverified(
     Ok((r.into_book(), stamp))
 }
 
-/// `v` scaled down by `10^decimals`, without trailing zeros.
-fn decimal(v: i128, decimals: u32) -> String {
+/// `v` scaled down by `10^decimals`, without trailing zeros, as the node
+/// prints prices and sizes.
+#[must_use]
+pub fn decimal(v: i128, decimals: u32) -> String {
     let neg = v < 0;
     let v = v.unsigned_abs();
     let unit = 10_u128.pow(decimals);

@@ -60,13 +60,29 @@ Usage:
       ETH and SOL. --diffs, --fills and --statuses name files directly.
       Exit 0 when written and verified, 1 when verification failed, 2 on
       any other error.
+  hl-replay live <node data dir> --checkpoints <dir> --market <COIN=szDecimals>...
+          [--depth <n>] [--every-ms <ms>] [--for <seconds>] [--json]
+          [--info-server <host:port>] [--snapshot-every <seconds>]
+          [--max-unverified <blocks>] [--no-statuses]
+      Follow a running node's by-block files and keep a verified L4 book
+      per market. Starts from the newest checkpoint the files reach (or
+      waits for one), prints the top --depth levels (default 5) at most
+      every --every-ms (default 1000), and checks the book against every
+      checkpoint that appears in --checkpoints. A gap, a block written
+      twice with different content, or a checkpoint mismatch stops serving
+      until a later checkpoint; it says so and never prints an unverified
+      book. --info-server asks the node's info server for a checkpoint
+      every --snapshot-every seconds (default 600). Stops after --for
+      seconds, then prints latency (node write to book) and per-block
+      cost. Exit 0, or 2 on a usage or I/O error.
   hl-replay --version
   hl-replay --help
 
 Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
       https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md
       https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/extract.md";
+      https://github.com/justinalick/hl-replay/blob/main/docs/extract.md
+      https://github.com/justinalick/hl-replay/blob/main/docs/live.md";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +91,7 @@ fn main() -> ExitCode {
         Some("own-orders") => own_orders(&args[1..]),
         Some("export") => export(&args[1..]),
         Some("extract") => extract(&args[1..]),
+        Some("live") => live(&args[1..]),
         Some("--version" | "-V") => {
             println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -829,4 +846,229 @@ fn extract(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn live(args: &[String]) -> ExitCode {
+    match live_run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => usage(&e),
+    }
+}
+
+/// What `hl-replay live` prints and for how long.
+struct LiveOut {
+    depth: usize,
+    every: std::time::Duration,
+    secs: Option<u64>,
+    json: bool,
+}
+
+fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut), String> {
+    use std::time::Duration;
+    let (mut root, mut checkpoints, mut markets) = (None, None, Vec::new());
+    let mut out = LiveOut {
+        depth: 5,
+        every: Duration::from_secs(1),
+        secs: None,
+        json: false,
+    };
+    let (mut statuses, mut info, mut snap_every, mut max_unverified) = (None, None, 600, None);
+    let mut it = args.iter();
+    let num = |v: Option<&String>, f: &str| -> Result<u64, String> {
+        v.and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("{f} needs a whole number"))
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--checkpoints" => checkpoints = it.next().cloned(),
+            "--market" => markets.push(parse_market(
+                it.next().ok_or("--market needs COIN=szDecimals")?,
+            )?),
+            "--depth" => out.depth = usize::try_from(num(it.next(), "--depth")?).unwrap_or(5),
+            "--every-ms" => out.every = Duration::from_millis(num(it.next(), "--every-ms")?),
+            "--for" => out.secs = Some(num(it.next(), "--for")?),
+            "--json" => out.json = true,
+            "--no-statuses" => statuses = Some(false),
+            "--info-server" => info = it.next().cloned(),
+            "--snapshot-every" => snap_every = num(it.next(), "--snapshot-every")?,
+            "--max-unverified" => max_unverified = Some(num(it.next(), "--max-unverified")?),
+            s if s.starts_with("--") => return Err(format!("live: unknown option {s}")),
+            s => {
+                if root.replace(s.to_owned()).is_some() {
+                    return Err("live: give one node data directory".into());
+                }
+            }
+        }
+    }
+    let root: String = root.ok_or("live: give the node's data directory")?;
+    let checkpoints: String = checkpoints.ok_or("live: give --checkpoints <dir>")?;
+    if markets.is_empty() {
+        return Err("live: give at least one --market COIN=szDecimals".into());
+    }
+    let ms: Vec<(&str, hl_replay::Scale)> =
+        markets.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
+    let mut cfg = hl_replay::live::LiveConfig::new(&root, &checkpoints, &ms);
+    cfg.statuses = statuses;
+    cfg.info_server = info;
+    cfg.snapshot_every = Duration::from_secs(snap_every);
+    if let Some(m) = max_unverified {
+        cfg.max_unverified = m;
+    }
+    Ok((cfg, out))
+}
+
+fn live_note(n: &hl_replay::live::Note) -> String {
+    use hl_replay::live::Note;
+    match n {
+        Note::Seeded { height, caught_up } => {
+            format!("seeded from checkpoint {height}, caught up {caught_up} blocks: serving")
+        }
+        Note::Verified { height } => format!("book matches checkpoint {height}"),
+        Note::Stopped { reason } => format!("STOPPED serving: {reason}"),
+        Note::Repeat { stream, block } => format!(
+            "{} repeats blocks from {block} (same content, dropped)",
+            stream.name()
+        ),
+        Note::Rollover { stream, file } => {
+            format!("{} moved to {}", stream.name(), file.display())
+        }
+        Note::Truncated { stream, bytes } => {
+            format!("{}: dropped a cut-off line of {bytes} bytes", stream.name())
+        }
+        Note::Stall {
+            stream,
+            block,
+            waited,
+        } => format!(
+            "stall: waited {:.1} s for block {block} from {}",
+            waited.as_secs_f64(),
+            stream.name()
+        ),
+        Note::BadCheckpoint { file, reason } => {
+            format!("checkpoint {} unusable: {reason}", file.display())
+        }
+    }
+}
+
+fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
+    use hl_replay::live::Health;
+    use hl_replay::snapshot::{decimal, l2};
+    let (head, ts) = l.head().unwrap_or((0, 0));
+    let verified = match l.health() {
+        Health::Serving { verified } => Some(*verified),
+        Health::Resyncing { .. } => None,
+    };
+    // Blocks applied since the last checkpoint matched: checked by the
+    // book's own rules, not yet against the exchange's state.
+    let unchecked = verified.map(|v| head.saturating_sub(v));
+    for (coin, scale) in l.markets() {
+        let levels: Vec<(&str, String, String, u32)> = l
+            .book(coin)
+            .map(|b| {
+                l2(b, depth)
+                    .into_iter()
+                    .map(|x| {
+                        (
+                            if x.side == hl_replay::Side::Bid {
+                                "bid"
+                            } else {
+                                "ask"
+                            },
+                            decimal(i128::from(x.px.0), scale.px_decimals),
+                            decimal(i128::from(x.sz.0), scale.sz_decimals),
+                            x.orders,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if json {
+            let lv: Vec<serde_json::Value> = levels
+                .iter()
+                .map(|(s, p, z, o)| serde_json::json!({"side": s, "px": p, "sz": z, "orders": o}))
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "coin": coin, "block": head, "block_time_ns": ts,
+                    "serving": verified.is_some(), "verified_at": verified,
+                    "blocks_since_verified": unchecked, "levels": lv,
+                })
+            );
+        } else if let (Some(v), Some(u)) = (verified, unchecked) {
+            let side = |s: &str| {
+                levels
+                    .iter()
+                    .filter(|x| x.0 == s)
+                    .map(|x| format!("{} x {} ({})", x.1, x.2, x.3))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            };
+            println!(
+                "{coin} block {head} (checkpoint {v} matched, {u} blocks since)  bids: {}  |  asks: {}",
+                side("bid"),
+                side("ask")
+            );
+        } else {
+            println!("{coin} block {head}  not serving: {:?}", l.health());
+        }
+    }
+}
+
+fn live_summary(s: &hl_replay::live::Stats, json: bool) {
+    use hl_replay::live::Stats;
+    let q = |v: &[u64], x: f64| Stats::quantile(v, x);
+    if json {
+        let summary = serde_json::json!({
+            "blocks": s.blocks, "events": s.events,
+            "latency_samples": s.latency_ns.len(),
+            "latency_ns_p50": q(&s.latency_ns, 0.5),
+            "latency_ns_p99": q(&s.latency_ns, 0.99),
+            "cost_ns_p50": q(&s.cost_ns, 0.5),
+            "cost_ns_p99": q(&s.cost_ns, 0.99),
+            "read_ns_per_block": s.read_ns.checked_div(s.blocks),
+        });
+        println!("{}", serde_json::json!({ "summary": summary }));
+    } else {
+        let t = |v: Option<u64>| v.map_or("n/a".to_owned(), |n| n.to_string());
+        eprintln!(
+            "{} blocks, {} events; node write to book p50 {} ns, p99 {} ns ({} samples); \
+             decode+apply per block p50 {} ns, p99 {} ns; reading {} ns per block",
+            s.blocks,
+            s.events,
+            t(q(&s.latency_ns, 0.5)),
+            t(q(&s.latency_ns, 0.99)),
+            s.latency_ns.len(),
+            t(q(&s.cost_ns, 0.5)),
+            t(q(&s.cost_ns, 0.99)),
+            t(s.read_ns.checked_div(s.blocks)),
+        );
+    }
+}
+
+fn live_run(args: &[String]) -> Result<(), String> {
+    use std::time::Instant;
+    let (cfg, out) = parse_live(args)?;
+    let mut live = hl_replay::live::Live::open(cfg).map_err(|e| e.to_string())?;
+    let until = out
+        .secs
+        .map(|s| Instant::now() + std::time::Duration::from_secs(s));
+    let mut last_print: Option<Instant> = None;
+    live.run(until, |l, p| {
+        for n in &p.notes {
+            if out.json {
+                println!("{}", serde_json::json!({ "note": live_note(n) }));
+            } else {
+                eprintln!("{}", live_note(n));
+            }
+        }
+        if p.blocks > 0 && last_print.is_none_or(|t| t.elapsed() >= out.every) {
+            last_print = Some(Instant::now());
+            live_print(l, out.depth, out.json);
+        }
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    live_summary(live.stats(), out.json);
+    Ok(())
 }
