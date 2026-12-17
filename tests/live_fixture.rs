@@ -436,3 +436,71 @@ fn a_hypothetical_order_rests_and_tracks_its_queue() {
 fn exists(p: &Path) -> bool {
     p.exists()
 }
+
+/// A follower that copies the book once and then applies only
+/// `events_after` stays equal to the live book, including across the
+/// checkpoint that trims the log; when the log has moved past what it
+/// applied, it is told to start over.
+#[test]
+fn events_after_rebuilds_the_live_book() {
+    struct Follower {
+        book: Option<hl_replay::book::Book>,
+        upto: u64,
+        restarts: u32,
+    }
+    impl Follower {
+        fn step(&mut self, live: &Live) {
+            let Some((head, _)) = live.head() else { return };
+            let Some(live_book) = live.book("SOL") else {
+                self.book = None;
+                return;
+            };
+            let fresh = self.book.is_none()
+                || live
+                    .events_after("SOL", self.upto)
+                    .is_none_or(|(from, _)| from > self.upto + 1);
+            if fresh {
+                self.book = Some(live_book.clone());
+                self.restarts += 1;
+            } else {
+                let (_, evs) = live.events_after("SOL", self.upto).unwrap();
+                let b = self.book.as_mut().unwrap();
+                for e in evs {
+                    b.apply(e).unwrap();
+                }
+            }
+            self.upto = head;
+            assert_eq!(
+                self.book.as_ref().unwrap().snapshot(),
+                live_book.snapshot(),
+                "at block {head}"
+            );
+        }
+    }
+    let w = Writer::new("events-after");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    assert!(live.events_after("SOL", 0).is_none());
+    assert!(live.events_after("BTC", 0).is_none());
+    let mut f = Follower {
+        book: None,
+        upto: 0,
+        restarts: 0,
+    };
+    let mut notes = Vec::new();
+    for to in (SEED + 500..=END).step_by(500) {
+        feed(&w, &mut live, to - 499, to, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, head_is(to));
+        f.step(&live);
+    }
+    w.checkpoint(END);
+    poll_until(&mut live, &mut notes, |n| {
+        n.iter()
+            .any(|x| matches!(x, Note::Verified { height } if *height == END))
+    });
+    // The checkpoint trims the log behind the follower, which carries on.
+    f.step(&live);
+    let (from, evs) = live.events_after("SOL", END).unwrap();
+    assert_eq!((from, evs.len()), (END + 1, 0));
+    assert_eq!(f.restarts, 1, "{notes:?}");
+}

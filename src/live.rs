@@ -1046,6 +1046,28 @@ impl Live {
         }
     }
 
+    /// The events applied to market `coin`'s book in blocks after `after`,
+    /// in the order applied, with the first block the log still holds.
+    /// `None` when not serving or `coin` is not a market.
+    ///
+    /// The log runs from the last matched checkpoint to [`Self::head`], and
+    /// while serving the book equals that checkpoint plus the log. A caller
+    /// that streams these events must check the first block: when it is
+    /// above `after + 1`, a checkpoint dropped blocks it has not seen yet
+    /// (or the book was seeded again), so it must start over from the
+    /// whole book instead.
+    #[must_use]
+    pub fn events_after(&self, coin: &str, after: u64) -> Option<(u64, &[Event])> {
+        let k = self.market(coin)?;
+        if !matches!(self.health, Health::Serving { .. }) {
+            return None;
+        }
+        let from = self.log_from?;
+        let log = &self.log[k];
+        let i = log.partition_point(|e| e.block.is_some_and(|b| b <= after));
+        Some((from, &log[i..]))
+    }
+
     fn stop(&mut self, reason: String, need: u64, notes: &mut Vec<Note>) {
         if let Health::Resyncing { need: n, .. } = &mut self.health {
             *n = (*n).max(need);
