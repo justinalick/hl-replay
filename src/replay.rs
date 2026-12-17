@@ -309,6 +309,12 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// The settings this replay runs with.
+    #[must_use]
+    pub fn config(&self) -> ReplayConfig {
+        self.cfg
+    }
+
     /// The book after the last applied block.
     pub fn book(&self) -> &Book {
         &self.book

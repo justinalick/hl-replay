@@ -179,23 +179,23 @@ pub fn sample(candidates: &[u64], seed: u64, n: usize) -> Vec<u64> {
 }
 
 /// What the data says about one held-out order (first pass).
-struct Truth {
-    side: Side,
-    px: Px,
-    sz: Sz,
-    tif: Tif,
-    add_block: u64,
-    add_ts_ns: u64,
-    end_block: Option<u64>,
-    fate: Fate,
-    ahead_at_add: Sz,
-    ahead_end_of_block: Option<Sz>,
-    filled: u64,
-    first_fill_block: Option<u64>,
+pub(crate) struct Truth {
+    pub(crate) side: Side,
+    pub(crate) px: Px,
+    pub(crate) sz: Sz,
+    pub(crate) tif: Tif,
+    pub(crate) add_block: u64,
+    pub(crate) add_ts_ns: u64,
+    pub(crate) end_block: Option<u64>,
+    pub(crate) fate: Fate,
+    pub(crate) ahead_at_add: Sz,
+    pub(crate) ahead_end_of_block: Option<Sz>,
+    pub(crate) filled: u64,
+    pub(crate) first_fill_block: Option<u64>,
 }
 
 /// Block index of every event, by the replay's rule for blocks.
-fn block_of_events(events: &[Event]) -> Vec<u64> {
+pub(crate) fn block_of_events(events: &[Event]) -> Vec<u64> {
     let mut out = vec![0; events.len()];
     let (mut at, mut index) = (0, 0);
     while let Some(b) = next_block(events, at, index) {
@@ -206,7 +206,7 @@ fn block_of_events(events: &[Event]) -> Vec<u64> {
     out
 }
 
-fn truths(
+pub(crate) fn truths(
     start: &Book,
     events: &[Event],
     blocks: &[u64],
@@ -287,7 +287,7 @@ fn truths(
 /// Fills of a queue at each held-out order's exact place, with the order
 /// hidden: counted up to its cancel, through the end of its last block if
 /// it was filled, or to the end of the data.
-fn exact_place(
+pub(crate) fn exact_place(
     start: &Book,
     events: &[Event],
     blocks: &[u64],
