@@ -1370,7 +1370,9 @@ fn serve_run(args: &[String]) -> Result<(), String> {
         }
         let busy = server.service(&live, &p.notes);
         if p.blocks == 0 && p.notes.is_empty() && !busy {
-            std::thread::sleep(idle);
+            // Wakes at once on a node write; at most `idle` so new clients
+            // and requests are still answered.
+            live.wait(idle);
         }
     }
     live_summary(live.stats(), false);

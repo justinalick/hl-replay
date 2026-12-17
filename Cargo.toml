@@ -50,6 +50,10 @@ must_use_candidate = "allow"
 # the two reachable ones are documented on Simulator::submit and npy_header.
 missing_panics_doc = "allow"
 
+[[example]]
+name = "serve_latency"
+required-features = ["server"]
+
 [[bench]]
 name = "replay"
 harness = false
