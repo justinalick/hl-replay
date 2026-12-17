@@ -9,8 +9,9 @@
 //! Inside a block Hyperliquid sorts the actions of each consensus batch
 //! (see [`Class`]) and the data lists events in execution order. A **batch**
 //! here is a maximal run of a block's events whose class never decreases:
-//! lead events, then makers, then cancels, then takers. Almost every block
-//! is one batch. A block with more holds either several consensus batches
+//! lead events, then makers, then cancels, then takers. On Oxford data
+//! almost every block is one batch; on node data without order statuses
+//! about a quarter are several. A block with more holds either several consensus batches
 //! or an action the join does not recognize; the data cannot say which
 //! (DESIGN.md D3). The phase boundaries are exposed so the simulator can
 //! place hypothetical orders in the right phase.
@@ -40,7 +41,7 @@ pub struct Block {
     pub start: usize,
     /// One past the last event.
     pub end: usize,
-    /// Number of batches (see [`Batch`]): 1 for almost every block.
+    /// Number of batches (see [`Batch`]): 1 for almost every Oxford block.
     pub batches: u32,
 }
 

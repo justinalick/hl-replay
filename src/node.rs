@@ -20,10 +20,10 @@
 //! - an add whose order traded as the aggressor in the same block is a GTC
 //!   or IOC order: [`Class::Taker`];
 //! - with order statuses ([`NodeReader::statuses`]), an add takes its
-//!   order's time in force; without them, any other add is taken as GTC
-//!   ([`Class::Taker`]), which most resting orders are (on the committed
-//!   fixture's first checkpoint, 9,351 of 11,891). [`NodeReport`] counts
-//!   these guesses;
+//!   order's time in force; without them, any other add is taken as
+//!   post-only ([`Class::Maker`]): most resting orders are, and a post-only
+//!   order never trades with a simulated one, so the guess never invents a
+//!   fill. [`NodeReport::adds_tif_guessed`] counts these guesses;
 //! - an `update` matched by a maker fill of the same size in its block is a
 //!   trade ([`EventKind::Fill`]), with the class of the taker (`Lead` for a
 //!   TWAP slice); any other `update` is an [`EventKind::Resize`];
@@ -31,7 +31,11 @@
 //!   [`RemoveReason::Fill`]; any other `remove` is a cancel
 //!   ([`Class::Cancel`]): [`RemoveReason::Cancel`] with statuses that say
 //!   `canceled`, [`RemoveReason::SystemCancel`] for other cancel statuses,
-//!   and [`RemoveReason::Unknown`] without statuses.
+//!   and [`RemoveReason::Unknown`] without statuses. A cancel or
+//!   unexplained remove followed directly by an add from the same user on
+//!   the same side is the first half of a modify, which runs as one action
+//!   sorted by the new order: it takes the add's class
+//!   ([`NodeReport::modify_halves`]).
 //!
 //! Classes matter only where a simulated order goes inside a block. The
 //! recorded events are already in the order the exchange ran them.
@@ -511,6 +515,8 @@ struct Line<'a, T> {
 #[derive(Deserialize)]
 struct DiffEv<'a> {
     oid: u64,
+    #[serde(borrow, default)]
+    user: Option<Cow<'a, str>>,
     #[serde(borrow)]
     coin: &'a str,
     #[serde(borrow)]
@@ -613,6 +619,9 @@ pub struct NodeReport {
     pub priority_fills: usize,
     /// Removes no status explained.
     pub removes_unexplained: usize,
+    /// Removes taken as the first half of a modify: the same user adds on
+    /// the same side right after, so the remove takes that add's class.
+    pub modify_halves: usize,
     /// Checkpoints compared after seeding.
     pub checkpoints_checked: usize,
     /// Height of the last checkpoint compared: the replay ends there
@@ -1112,6 +1121,10 @@ impl<'r> State<'r> {
         self.report.blocks += 1;
         let mut maker: VecDeque<MakerFill> = maker.into();
         let before = self.events.len();
+        // The user and side of the previous event when it was a remove no
+        // status explained as anything but a cancel: if the same user adds
+        // on the same side next, the two are the halves of a modify.
+        let mut prev_remove: Option<(&str, Side)> = None;
         for e in evs {
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
@@ -1127,6 +1140,23 @@ impl<'r> State<'r> {
                         .map_err(|err| bad(&err))?,
                 }
             };
+            let removed = match kind {
+                EventKind::Remove {
+                    reason: RemoveReason::Unknown | RemoveReason::Cancel,
+                } if class == Class::Cancel => e.user.as_deref().map(|u| (u, side)),
+                _ => None,
+            };
+            if matches!(kind, EventKind::Add { .. })
+                && prev_remove.is_some_and(|p| Some(p) == e.user.as_deref().map(|u| (u, side)))
+            {
+                // A modify runs as one action, sorted by its new order's
+                // time in force: both halves take the new order's class.
+                if let Some(r) = self.events.last_mut() {
+                    r.class = class;
+                }
+                self.report.modify_halves += 1;
+            }
+            prev_remove = removed;
             self.events.push(Event {
                 ts_ns: ts,
                 block: Some(height),

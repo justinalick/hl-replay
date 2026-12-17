@@ -33,8 +33,10 @@
 //! were skipped because they paid at least as much. A payer the data never
 //! shows skipping or being skipped stays behind, so this is a lower bound
 //! on what goes ahead; [`Simulator::assume_window_adds_paid`] gives the
-//! upper one. Almost every
-//! block is one batch. In a block with several, the action joins the last
+//! upper one. On Oxford data almost every block is one batch; on node data
+//! about a quarter of blocks are several (2,138 of 8,259 on the public
+//! fixture, which has no order statuses to label events by). In a block
+//! with several, the action joins the last
 //! one, the conservative choice: the data cannot say which batch it would
 //! have been in, so it is never placed ahead of an event it could have been
 //! behind.
