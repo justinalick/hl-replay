@@ -6,7 +6,7 @@ An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and P
 
 **How wrong is it?** On Oxford data (Dec 2025, before priority fees), we hid 2.4 M resting orders (120 coin-hours, preregistered) and placed a copy (a *twin*) of each where the simulator puts any new order. Of the 17,551 that traded, it predicts **61%** of their fill notional (95% CI 55-67%, days bootstrapped). It filled none of the 2.38 M that never traded, but that is a [consistency check](docs/fidelity.md#false-fills-a-consistency-check): 99.7% of twins sit at or behind the real order. [fidelity.md](docs/fidelity.md)
 
-**Data:** your node's output ([flags](docs/usage.md)), any perp, current rules; or the public Oxford L4 research dataset (BTC, ETH, SOL, December 2025). Or follow your node: a verified live L4 book ([live.md](docs/live.md); websocket: [server.md](docs/server.md)).
+**Data:** your node's output ([flags](docs/usage.md)), any perp or HIP-3 market (`xyz:GOLD` fixture included), current rules; or the public Oxford L4 dataset (BTC, ETH, SOL, December 2025). Or follow your node: a verified live L4 book ([live.md](docs/live.md); websocket: [server.md](docs/server.md)).
 
 ## Try it
 
@@ -87,7 +87,7 @@ Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/
 
 ## Correctness
 
-28 reconciliation checks (each tested on a failing input) ran on all 681 study hours; 20 of 23 injected corruption kinds are always caught; an executable spec catches 13 seeded bugs; tests kill 1,085 of 1,095 mutants. [correctness.md](docs/correctness.md); every number we had to correct: [corrections.md](docs/corrections.md).
+28 reconciliation checks ran on 681 hours; 20 of 23 injected corruption kinds are always caught; an executable spec catches 13 seeded bugs; tests kill 1,085 of 1,095 mutants. [correctness.md](docs/correctness.md); every number we had to correct: [corrections.md](docs/corrections.md).
 
 ## Limitations
 
