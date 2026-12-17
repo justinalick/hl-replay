@@ -4,7 +4,7 @@
 
 An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your node's files: it rebuilds the book at any block (L4/L2 export), checks it against the node's checkpoints, tracks exact queue position (including orders that paid to jump the queue), and fills hypothetical orders against real flow with latency in blocks (about 70 ms each). **Would my order have filled, when, and what was ahead of it?**
 
-**How wrong is it?** We hid 2.4 M real resting orders from Oxford replays (120 coin-hours, preregistered): each order's own events were removed and a copy (a *twin*) placed where the simulator puts any new order. Of the 17,551 orders that really traded, it predicts **61%** of their fill notional (95% interval 55-67%, bootstrap over days). Of the 2.38 M that never traded, it filled **none**, including the 64k with nothing queued ahead. Most of the miss (22 of 39 points, exploratory) is fill that left no trace without the order: the taker ran out inside it. [fidelity.md](docs/fidelity.md)
+**How wrong is it?** On Oxford data (Dec 2025, before priority fees), we hid 2.4 M resting orders (120 coin-hours, preregistered) and placed a copy (a *twin*) of each where the simulator puts any new order. Of the 17,551 that traded, it predicts **61%** of their fill notional (95% CI 55-67%, days bootstrapped). It filled none of the 2.38 M that never traded, but that is a [consistency check](docs/fidelity.md#false-fills-a-consistency-check): 99.7% of twins sit at or behind the real order. [fidelity.md](docs/fidelity.md)
 
 **Data:** your node's output ([flags](docs/usage.md)), any perp, current rules; or the public Oxford L4 research dataset (BTC, ETH, SOL, December 2025). Or follow a running node with a verified live L4 book ([live.md](docs/live.md)).
 
@@ -24,19 +24,19 @@ class Bid(hl_replay.Strategy):  # rest 10 SOL 1 cent under the best bid, note th
 b = Bid()
 fills = r.simulate(b, latency=2).fills
 print(f"{b.ahead} SOL ahead at entry")
-print(fills.group_by("block", pl.from_epoch("ts_ns", "ns").alias("time"), "px", maintain_order=True).agg(pl.col("sz").sum().round(2)))
+print(fills.group_by("height", pl.from_epoch("ts_ns", "ns").alias("time"), "px", maintain_order=True).agg(pl.col("sz").sum().round(2)))
 ```
 
 ```text
 548.39 SOL ahead at entry
 shape: (1, 4)
-┌───────┬───────────────────────────────┬────────┬──────┐
-│ block ┆ time                          ┆ px     ┆ sz   │
-│ ---   ┆ ---                           ┆ ---    ┆ ---  │
-│ i64   ┆ datetime[ns]                  ┆ f64    ┆ f64  │
-╞═══════╪═══════════════════════════════╪════════╪══════╡
-│ 293   ┆ 2026-12-16 19:16:55.790008363 ┆ 53.862 ┆ 10.0 │
-└───────┴───────────────────────────────┴────────┴──────┘
+┌────────────┬───────────────────────────────┬────────┬──────┐
+│ height     ┆ time                          ┆ px     ┆ sz   │
+│ ---        ┆ ---                           ┆ ---    ┆ ---  │
+│ i64        ┆ datetime[ns]                  ┆ f64    ┆ f64  │
+╞════════════╪═══════════════════════════════╪════════╪══════╡
+│ 1260150340 ┆ 2026-12-16 19:16:55.790008363 ┆ 53.862 ┆ 10.0 │
+└────────────┴───────────────────────────────┴────────┴──────┘
 ```
 
 CI runs this in a clean environment from the built wheel and fails if the output changes. Rust, rebuilds, strategies, export: [usage.md](docs/usage.md).
@@ -89,6 +89,7 @@ Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/
 - Nobody reacts to your orders (optional impact model aside). Fill sizes run low ([fidelity.md](docs/fidelity.md)).
 - Files load whole: a BTC hour needs 2 GB.
 - Simulated orders pay no priority fee; payers go first (DESIGN.md D7).
+- No held-out fidelity test on node data yet.
 
 ## Status and license
 
