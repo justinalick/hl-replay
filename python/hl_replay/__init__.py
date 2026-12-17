@@ -23,12 +23,14 @@ from pathlib import Path
 import polars as pl
 
 from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files, node_dir_segments
+from ._hl_replay import oids_in_export
 from ._hl_replay import Markets
 
 __all__ = [
     "Context",
     "Markets",
     "NodeReplay",
+    "OwnOrders",
     "OxfordReplay",
     "Simulation",
     "Strategy",
@@ -246,6 +248,67 @@ class _Replay:
         return self._session.save_l4(str(path), coin, block, time_ns)
 
 
+class OwnOrders:
+    """Result of :meth:`NodeReplay.own_orders`.
+
+    ``summary`` has one row per ``k``: ``recall`` (of orders that really
+    traded, the share whose twin traded), ``false_fills`` (of orders that
+    did not, the share whose twin did), ``agreement``, the four counts,
+    ``real_filled``, ``twin_filled``, ``size_error`` and
+    ``first_fill_error_blocks``. ``orders`` has one row per order and
+    ``k`` (oids and prices: keep it private). ``best_k``, ``tied_k``,
+    ``excluded`` (reasons orders were not compared), ``lag_blocks`` and
+    ``lag_heights`` (measured lag, with send times) are as in the Rust
+    ``own::OwnReport``; ``text`` is the CLI's summary, which has no oid.
+    """
+
+    def __init__(self, raw: dict) -> None:
+        self.summary = pl.DataFrame(raw["by_k"], infer_schema_length=None)
+        rows = []
+        for o in raw["orders"]:
+            base = {k: v for k, v in o.items() if k != "twins"}
+            for t in o["twins"]:
+                rows.append({**base, **{f"twin_{k}" if k != "k" else "k": v for k, v in t.items()}})
+        self.orders = pl.DataFrame(rows, infer_schema_length=None) if rows else pl.DataFrame()
+        self.best_k: int | None = raw["best_k"]
+        self.tied_k: list[int] = list(raw["tied_k"])
+        self.given: int = raw["given"]
+        self.compared: int = raw["compared"]
+        self.excluded: dict[str, int] = dict(raw["excluded"])
+        self.cancel_reason_unknown: int = raw["cancel_reason_unknown"]
+        self.real_filled: float = raw["real_filled"]
+        self.exact_filled: float = raw["exact_filled"]
+        self.send_times: bool = raw["send_times"]
+        self.lag_blocks = {int(k): v for k, v in raw["lag_blocks"].items()}
+        self.lag_heights = {int(k): v for k, v in raw["lag_heights"].items()}
+
+
+def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
+    """Send times as ``(oid, sent_ns, cancel_sent_ns)`` rows."""
+    if sent is None:
+        return []
+    if isinstance(sent, (str, PathLike)):
+        out = []
+        for i, line in enumerate(Path(sent).read_text().splitlines()):
+            t = line.strip()
+            if not t or t.startswith("#") or (i == 0 and not t[0].isdigit()):
+                continue
+            f = [x.strip() for x in t.split(",")]
+            out.append((int(f[0]), int(f[1]), int(f[2]) if len(f) > 2 and f[2] else None))
+        return out
+    if isinstance(sent, pl.DataFrame):
+        c = sent["cancel_sent_ns"] if "cancel_sent_ns" in sent.columns else [None] * len(sent)
+        return [(int(o), int(n), None if x is None else int(x))
+                for o, n, x in zip(sent["oid"], sent["sent_ns"], c)]
+    out = []
+    for oid, v in sent.items():
+        if isinstance(v, (tuple, list)):
+            out.append((int(oid), int(v[0]), None if len(v) < 2 or v[1] is None else int(v[1])))
+        else:
+            out.append((int(oid), int(v), None))
+    return out
+
+
 class OxfordReplay(_Replay):
     """One coin's Oxford L4 window, reconciled on load.
 
@@ -302,6 +365,8 @@ class NodeReplay(_Replay):
         heights: list[int] | None = None,
         to_block: int | None = None,
     ) -> None:
+        self._diffs = [str(p) for p in _paths(diffs)]
+        self._coin = coin
         cks = [Path(c) for c in checkpoints]
         if any(c.suffix == ".parquet" for c in cks):
             with tempfile.TemporaryDirectory() as tmp:
@@ -318,6 +383,48 @@ class NodeReplay(_Replay):
             _paths(diffs), _paths(fills), cks, coin, sz_decimals,
             _paths(statuses), heights, to_block,
         )
+
+    def own_orders(
+        self,
+        users: list[str] | None = None,
+        orders: str | PathLike[str] | list | dict | None = None,
+        oids: list[int] | None = None,
+        sent: str | PathLike[str] | dict | pl.DataFrame | None = None,
+        max_k: int = 6,
+    ) -> OwnOrders:
+        """Replay your own orders and compare the simulator with your fills.
+
+        Say whose orders with any of: ``users`` (your addresses, matched in
+        the book diffs; kept out of every result), ``orders`` (a
+        ``userFills`` or ``historicalOrders`` API export: a path to its
+        JSON, or the parsed JSON) or ``oids``. Each order that rested is
+        put through the simulator as a twin with the real order hidden,
+        at latency ``k = 1..max_k`` blocks, and its fills are set beside
+        the real ones (``docs/own-orders.md``).
+
+        ``sent`` gives your send times (ns since the epoch, your clock): a
+        CSV path with ``oid,sent_ns[,cancel_sent_ns]``, a dict
+        ``{oid: sent_ns}`` or ``{oid: (sent_ns, cancel_sent_ns)}``, or a
+        frame with those columns. With it, ``k`` is a latency fitted to
+        your fills and your real lag is measured; without it, ``k = 1`` is
+        the real timing and larger ``k`` delays the twin.
+        """
+        import json
+
+        picked: set[int] = set(oids or [])
+        if users:
+            picked.update(self._session.own_oids_of_users(self._diffs, self._coin, list(users)))
+        if orders is not None:
+            text = (
+                Path(orders).read_text()
+                if isinstance(orders, (str, PathLike))
+                else json.dumps(orders)
+            )
+            picked.update(oids_in_export(text, self._coin))
+        if not picked:
+            raise ValueError("no orders: give users, orders or oids that match this coin")
+        raw = json.loads(self._session.own_orders(sorted(picked), _sent_rows(sent), max_k))
+        return OwnOrders(raw)
 
     @classmethod
     def from_node_dir(

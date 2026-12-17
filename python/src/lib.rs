@@ -186,6 +186,63 @@ fn load_node(
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
+    /// Oids of `coin` placed by `users` in the diff files, within the
+    /// blocks of this session (ROADMAP M29).
+    fn own_oids_of_users(
+        &self,
+        diffs: Vec<PathBuf>,
+        coin: &str,
+        users: Vec<String>,
+    ) -> PyResult<Vec<u64>> {
+        let from = self.events.first().and_then(|e| e.block);
+        let to = self.events.last().and_then(|e| e.block);
+        let r = node::open_many(&diffs).map_err(err)?;
+        let mut v: Vec<u64> = hl_replay::own::oids_of_users(r, coin, &users, from, to)
+            .map_err(err)?
+            .into_iter()
+            .collect();
+        v.sort_unstable();
+        Ok(v)
+    }
+
+    /// Replay `oids` as twins at k = 1..=max_k and compare with their real
+    /// fills; the report as JSON (ROADMAP M29).
+    #[pyo3(signature = (oids, sent, max_k = 6))]
+    fn own_orders(
+        &self,
+        oids: Vec<u64>,
+        sent: Vec<(u64, u64, Option<u64>)>,
+        max_k: u64,
+    ) -> PyResult<String> {
+        let oids: std::collections::HashSet<u64> = oids.into_iter().collect();
+        let sent: std::collections::HashMap<u64, hl_replay::own::Sent> = sent
+            .into_iter()
+            .map(|(oid, place_ns, cancel_ns)| {
+                (
+                    oid,
+                    hl_replay::own::Sent {
+                        place_ns,
+                        cancel_ns,
+                    },
+                )
+            })
+            .collect();
+        let rep = hl_replay::own::own_orders_unverified(
+            &self.seed,
+            &self.events,
+            self.cfg,
+            self.scale,
+            &oids,
+            &sent,
+            self.paid.as_deref().map(Vec::as_slice),
+            hl_replay::own::OwnConfig {
+                max_k: max_k.max(1),
+            },
+        )
+        .map_err(err)?;
+        serde_json::to_string(&rep).map_err(err)
+    }
+
     /// Reconciliation counts.
     fn report<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
@@ -1004,6 +1061,18 @@ fn node_dir_segments(
         .collect())
 }
 
+/// Oids of `coin` in a Hyperliquid API export (`userFills`,
+/// `historicalOrders`, ...), given as JSON text (ROADMAP M29).
+#[pyfunction]
+fn oids_in_export(json: &str, coin: &str) -> PyResult<Vec<u64>> {
+    let mut v: Vec<u64> = hl_replay::own::oids_in_export(json, coin)
+        .map_err(err)?
+        .into_iter()
+        .collect();
+    v.sort_unstable();
+    Ok(v)
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
@@ -1011,6 +1080,7 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_segments, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
+    m.add_function(wrap_pyfunction!(oids_in_export, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;
