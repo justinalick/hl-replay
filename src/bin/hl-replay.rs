@@ -76,8 +76,10 @@ Usage:
       every --every-ms (default 1000), and checks the book against every
       checkpoint that appears in --checkpoints. A gap, a block written
       twice with different content, or a checkpoint mismatch stops serving
-      until a later checkpoint; it says so and never prints an unverified
-      book. --info-server asks the node's info server for a checkpoint
+      until a later checkpoint; it says so and prints no book meanwhile.
+      Books after the last matched checkpoint are printed labeled with the
+      blocks since it, up to --max-unverified (default 30,000) blocks.
+      --info-server asks the node's info server for a checkpoint
       every --snapshot-every seconds (default 600). Stops after --for
       seconds, then prints latency (node write to book) and per-block
       cost. Exit 0, or 2 on a usage or I/O error.
@@ -134,7 +136,11 @@ fn help_for(cmd: Option<&str>) -> String {
     if out.is_empty() {
         return USAGE.to_owned();
     }
-    let doc = if cmd == "export" { "hftbacktest" } else { cmd };
+    let doc = match cmd {
+        "export" => "hftbacktest",
+        "serve" => "server",
+        c => c,
+    };
     let markets = USAGE
         .split_once("Markets:")
         .and_then(|(_, rest)| rest.split_once("\n\n"))

@@ -186,7 +186,8 @@ class Live:
         self, coin: str, side: str, px: float, sz: float, latency: int = 1, tif: str = "alo"
     ) -> int:
         """Place a hypothetical order (no priority fee) that arrives
-        ``latency`` blocks from now, sorted into that block as the
+        ``latency`` chain blocks from now (the offline simulator counts
+        only blocks that touch the coin), sorted into that block as the
         simulator sorts it; returns an id for ``virtual_order``. ``tif``:
         ``"alo"`` (post-only: rejected if it would cross, else rests at the
         back of its level), ``"gtc"`` (takes what crosses from the book,
