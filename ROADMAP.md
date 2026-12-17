@@ -338,10 +338,6 @@ Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark r
 - [ ] Hot path still allocation-free. Benchmark table rerun on a recorded hour, on one toolchain (carries over M23's open benchmark item)
 - [ ] Ship as 0.5.0, checked as a stranger (rule 18). Removes `Simulator::new` (#39)
 
-### M27 and later (v0.6)
-
-The old M24 (fidelity) and M25 (bounded-memory streaming) move to v0.6. Rerun fidelity on 2026 data once M26 ships. Streaming matters more with vendor volumes, so reconsider its priority then. Live streaming (B11) stays in the backlog until the maintainer approves it in an issue (D6, [#45](https://github.com/justinalick/hl-replay/issues/45)). Their criteria, as written on 2026-12-16, are in git history (ROADMAP.md at 746d17d).
-
 ### Rules for v0.4.0 and v0.5
 
 Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
@@ -353,6 +349,97 @@ Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 17. **Users before evidence.** A milestone that adds studies, audits or correctness tooling can't start while a usability or data blocker from the 2026-12-17 review is open, unless the maintainer approves the exception in an issue.
 18. **Test as a stranger.** Every release is checked by installing the published package into a clean environment with no repo checkout and running the README examples word for word. If they fail, the release doesn't ship.
 19. **Act, then report.** The maintainer, 2026-12-17: "why do you keep asking me for permission or asking me to say "go". just do things. stop asking me." Milestone gates, route choices, releases and publishes no longer wait for a written GO: take the recommended option, do it, and report afterward. Only spending money, steps that need the maintainer's own accounts or hands, and the hard rules (secrets, private machine names, trader data) still need asking first. This overrides the stop-and-wait steps above, including rule 13's "the maintainer's written choice sets it".
+
+## Milestones (v0.6, for people who run a node)
+
+Status: requested by the maintainer on 2026-12-17: "i want hl-replay to actually be a functionally useful package for the public", "assume the user can run a node", and "expand the roadmap for other features that would be useful for other users in the public to use the repo". Starts after M26 ships 0.5.0. Ranked by value to that user against effort; under rule 19 each starts without a separate approval issue.
+
+**Who this is for.** Someone who runs a non-validating node with `--write-raw-book-diffs --write-order-statuses --write-fills --batch-by-block` and wants to know whether an order would have filled, when, and what was ahead of it, on current Hyperliquid rules. Every milestone ships a `hl-replay` command-line subcommand and a how-to page in `docs/` that starts from that user's question, and is checked as a stranger (rule 18).
+
+**What already exists, so we don't rebuild it.** Hyperliquid's `order_book_server` keeps a live L4 book from node output, but Hyperliquid's own docs say it "is not actively maintained" and recommend forking it or writing "an implementation from scratch to incorporate details such as ALO priority fees" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency)); it has no license file (DESIGN.md section 1). Vendors (0xArchive, Dwellir, Hydromancer) sell L4 history and streams. hftbacktest has queue-position fill models, but its Hyperliquid collector and converter take `l2Book` and trades only ([PR 174](https://github.com/nkaz001/hftbacktest/pull/174), [PR 217](https://github.com/nkaz001/hftbacktest/pull/217)). None of them simulates a hypothetical order against an exact, reconciled L4 queue under Hyperliquid's block rules; that stays the reason this project exists.
+
+**Budget.** About 8.5 weekends: M27 0.5, M28 1, M29 1.5, M30 1.5, M31 2, M32 1, M33 1. Kill rule: cut from the end (M33, then M32, then M31). Never cut M27.
+
+Not repeated here: bounded-memory streaming (the old M25; M26 already requires streaming ingest), the fidelity rerun on 2026 data (the old M24, owned by the fill-model validation work) and M21's deferred relabel sample (issue 30). Their criteria are in ROADMAP.md at 746d17d. The kill rule below replaces the one rule 13 moved to v0.6.
+
+### M27. Check a node's data before trusting it (`hl-replay check`)
+
+Who: every node operator, before any replay. Why: the node's writers drop or rewind data without an error. A by-block writer stalled silently for 70.6 s and "permanently dropp[ed] 985 blocks, no error logged" ([node #154](https://github.com/hyperliquid-dex/node/issues/154)); crash loops leave "scattered gaps in `node_fills` / `node_order_statuses` / `node_raw_book_diffs`" ([node #160](https://github.com/hyperliquid-dex/node/issues/160)); a low-memory restart makes by-block output start again at an earlier block in the same file ([node #136](https://github.com/hyperliquid-dex/node/issues/136)).
+
+- [ ] `hl-replay check <data dir>` lists, per stream and hour: first and last block, missing blocks, rewinds, duplicate blocks, blocks present in one stream and not another, and the checkpoints found
+- [ ] It prints the replayable windows: gap-free in all three streams and bounded by a checkpoint, with block ranges and times; `--json` gives the same report for scripts
+- [ ] A rewind (an earlier block number after a later one, as in node #136) is reported with both block numbers, and the replay keeps the last complete copy of each block or refuses, per a documented rule; never silently merges
+- [ ] Tests on the public node fixture with injected gaps, rewinds and a truncated last line; each is reported, none panics
+- [ ] Python: `hl_replay.check(path) -> dict`, same report
+
+### M28. Keep only what you replay (`hl-replay extract`), folds in B10
+
+Who: operators who can't keep the node's output. Why: the node README says "the network will generate around 100 GB of logs per day, so it is recommended to archive or delete old files" ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)); one hour of raw book diffs reached 5.15 GB in node #154.
+
+- [ ] `hl-replay extract --coins BTC,ETH --from ... --to ...` streams the all-coin hourly files into a per-coin compressed archive with the checkpoints that bound it, in bounded memory
+- [ ] Replaying the archive gives the same digest as replaying the raw files, in a CI test on the node fixture
+- [ ] Size and speed on one recorded hour are stated in `docs/benchmarks.md` (raw against extracted, bytes and seconds), measured, not estimated
+- [ ] The format is versioned and documented; a reader refuses a version it doesn't know
+
+### M29. Replay your own orders against the simulator
+
+Who: anyone who trades on Hyperliquid and runs a node. Why: it is the test a user trusts most: put the orders you actually sent through the simulator and compare its fills with the fills you got. hftbacktest builds order-latency models from a user's own live logs (`intp_order_latency`, example `logging_order_latency.rs` in [hftbacktest 0.9.4](https://docs.rs/crate/hftbacktest/latest/source/examples/)); backlog B8 was cut in v0.2 because this project placed no orders, which a trading node operator does.
+
+- [ ] Given addresses or cloids in the user's own config (never in the repository, logs or published output), extract their orders, cancels, modifies and fills from the node streams
+- [ ] Re-run those orders as hypothetical orders at latency k = 0 to 5 blocks; report per order whether the simulator's fill matches the real one (filled or not, block, size), and the k that matches best
+- [ ] The match rate and its known causes of disagreement (market impact of the real order, priority fees, invisible orders) are written in `docs/` with the limits stated
+- [ ] Tests use the anonymized fixture: one id is treated as "the user", and real fills come from the fixture itself
+- [ ] `hl-replay own-orders` and `NodeReplay.own_orders(...)`
+
+### M30. Many coins and HIP-3 markets in one run, folds in B5
+
+Who: HIP-3 traders and anyone quoting several coins. Why: the node writes every coin in one file, and fills carry a `deployerFee` for HIP-3 ([node README](https://github.com/hyperliquid-dex/node)); order ids are "not reliably unique across coins" ([Dwellir raw book diffs spec](https://www.dwellir.com/docs/hyperliquid/stream_raw_book_diffs)), so a book keyed by `oid` alone breaks.
+
+- [ ] Books keyed by `(coin, oid)`; one pass over the node files replays a chosen set of coins, HIP-3 names such as `dex:COIN` included
+- [ ] Tick, lot and minimum-notional rules per market come from the node's `meta` and `perpDexs` info responses or a saved copy, not constants; a market without rules is refused
+- [ ] The fee model takes the HIP-3 deployer fee; PnL reports it on its own line
+- [ ] Reconciliation at every checkpoint for every replayed coin; the allocation-free hot path holds with several coins
+- [ ] A HIP-3 market in the public fixture, or a stated reason it can't be included
+
+### M31. A live L4 book from a running node, B11
+
+Who: bot builders who need the book and their queue place now, not after the fact. Why: Hyperliquid's own docs send node operators to an unmaintained, unlicensed example and tell them to write their own with ALO priority fees (above). Hyperliquid's public websocket has no L4 feed (issue [#45](https://github.com/justinalick/hl-replay/issues/45)).
+
+- [ ] Tails the by-block files as the node writes them, seeds from an info-server `fileSnapshot` `l4Snapshots` request or a checkpoint, and applies `insert_before`
+- [ ] Re-checks against a fresh snapshot on a schedule; on mismatch, gap or rewind (M27's rules) it stops serving and resyncs, and says so; it never serves an unverified book
+- [ ] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid
+- [ ] A test replays the fixture as if live (files growing line by line), including a rewind and a stall
+- [ ] No server: a library and a CLI subcommand that prints the book. A websocket server is out of scope
+
+### M32. hftbacktest L3 export from node data
+
+Who: users of hftbacktest, an open-source HFT and market-making backtester. Why: its Hyperliquid support is L2 snapshots and trades (see above), whose third-party adapter states that snapshots omit "individual order priority" ([hftbacktest-hyperliquid](https://github.com/spyrux/hftbacktest-hyperliquid)). This project's export already passes inside the hftbacktest crate on Oxford data (docs/correctness.md).
+
+- [ ] `hl-replay export hftbacktest` takes node data, one coin or several (M30)
+- [ ] The existing crate test runs on the node fixture; every fill-rule difference is listed as it is for Oxford
+- [ ] Where the L3 format can't express an `insert_before` placement, the export says how many orders it affects
+
+### M33. What others pay for priority
+
+Who: makers deciding whether to pay for ALO priority. Why: Hyperliquid's docs say "Gossip priority fees can be read from the `replica_cmds` files recorded by nodes" ([Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)); M26 models priority placement for a hypothetical order but not what fee competing orders paid.
+
+- [ ] Parse priority rates from `replica_cmds` for the replayed coins and report their distribution by level distance and time, in USDC as the docs define it
+- [ ] A hypothetical order's priority rate can be set from that distribution; the queue effect is shown in the `simulate` output
+- [ ] Docs state that fees are deducted whether or not the order fills, per the same page
+
+### Considered for v0.6 and rejected
+
+| Idea | Why not |
+|---|---|
+| A websocket server for L2 or L4 | `order_book_server` and several vendors (Dwellir, 0xArchive) already serve books; it adds operations work and no simulation |
+| Readers for more vendor formats | The maintainer chose node output as the primary input (2026-12-17: "assume the user can run a node"); Hydromancer support is M26's thread |
+| Queue inference for L2-only data (B9) | hftbacktest already ships queue models for L2; a user with a node has L4 |
+| Spot books | No user request found; `order_book_server` doesn't support spot either. Revisit on an issue asking for it |
+| Parameter search or optimizer | A Python loop over `simulate` does it; hftbacktest ships a grid-search example. No library code needed |
+| Market impact with modeled reactions (B14) | Other traders' reactions would be invented; M18's first-order mode stays the limit |
+| Mempool streaming (`split_client_blocks`) | The file has no responses and needs every peer between the node and validators to enable it (node README); it can't be reconciled |
+| Documentation site (B13) | How-to pages in `docs/` per milestone first; revisit past about ten pages |
+| Benchmark gates in CI (B4) | Same reason as v0.2: shared runners are too noisy |
 
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
