@@ -953,7 +953,10 @@ impl Session {
             / (self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64);
         out.set_item("alo_priority_fees", prio_fees)?;
 
-        let p = Pnl::of_fills(fills, |id| sim.order(id).side, fees, self.scale);
+        let mut p = Pnl::of_fills(fills, |id| sim.order(id).side, fees, self.scale);
+        // Post-only priority fees are charged at placement, filled or not:
+        // part of the cost, so in `fees` and `net`.
+        p.fees += prio_fees;
         let mark = strategy::mid(sim.book());
         let marked = match (p.position, mark) {
             (0, _) => Some(p),
@@ -967,6 +970,7 @@ impl Session {
         d.set_item("inventory", marked.map(|m| m.inventory))?;
         d.set_item("gross", marked.map(|m| m.gross()))?;
         d.set_item("fees", p.fees)?;
+        d.set_item("alo_priority_fees", prio_fees)?;
         d.set_item("net", marked.map(|m| m.net()))?;
         d.set_item("maker_notional", p.maker_notional)?;
         d.set_item("taker_notional", p.taker_notional)?;

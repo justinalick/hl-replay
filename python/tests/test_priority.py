@@ -39,6 +39,7 @@ def test_every_priority_placement_paid_more_than_what_it_jumped(replay, rates):
     rep = replay.priority_fees(rates)
     assert rep["insert_before_adds"] > 100
     assert rep["insert_before_unpaid"] == 0
+    assert rep["insert_before_unjoined"] == 0
     assert rep["insert_before_not_outbid"] == 0
     assert 0 < rep["all"]["paid_share"] < 1
     assert {d["distance"] for d in rep["by_distance"]} >= {"at best"}
@@ -63,6 +64,12 @@ def test_a_paid_rate_outbids_and_is_charged(replay, rates):
     assert paid.orders["priority_passed"].sum() == 0
     assert free.orders["priority_passed"].sum() > 0
     assert paid.orders["priority_jumped"].sum() > 0
+    # The fee is a cost whether or not the orders fill: in pnl fees and net.
+    assert paid.pnl["alo_priority_fees"] == pytest.approx(paid.alo_priority_fees)
+    trading = paid.pnl["fees"] - paid.pnl["alo_priority_fees"]
+    assert trading == pytest.approx(0.0, abs=1e-12)  # maker_fee 0 by default
+    if paid.pnl["net"] is not None:
+        assert paid.pnl["net"] == pytest.approx(paid.pnl["gross"] - paid.pnl["fees"])
 
 
 def test_a_rate_needs_the_rates_of_others(replay):

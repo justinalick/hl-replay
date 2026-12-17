@@ -451,8 +451,9 @@ class Simulation:
 
     ``fills`` and ``orders`` are Polars frames; ``pnl`` holds ``position``
     (coins), ``cash``, ``mark`` (the mid at the end), ``inventory``,
-    ``gross``, ``fees``, ``net``, ``maker_notional``, ``taker_notional`` and
-    ``fills``, in quote currency. ``gross``, ``net`` and ``inventory`` are
+    ``gross``, ``fees`` (trading fees plus ``alo_priority_fees``),
+    ``alo_priority_fees``, ``net``, ``maker_notional``, ``taker_notional``
+    and ``fills``, in quote currency. ``gross``, ``net`` and ``inventory`` are
     None when a position is open and the book has no mid. ``anomalies``
     counts trades the queue model could not explain (0 under strict FIFO).
 
@@ -467,7 +468,8 @@ class Simulation:
     fails. Without ``statuses``, adds of unknown type are taken as
     post-only (``report["adds_tif_guessed"]``).
 
-    Simulated orders pay no priority fee. On data from 2026-04-13 on, GTC
+    Without ``alo_rates``, simulated orders pay no priority fee. On data
+    from 2026-04-13 on, GTC
     and IOC orders trade after the real takers of a block where one paid a
     fee (``report["priority_fills"]``), and for 400 ms after a post-only
     order rests, real adds that paid a fee (``insertBefore``) go ahead of
@@ -479,7 +481,8 @@ class Simulation:
     ``priority_jumped`` (size the order went ahead of when placed) and
     ``priority_passed`` (size that went ahead of it afterwards), and
     ``alo_priority_fees`` is the fee charged in USDC, which Hyperliquid
-    takes at placement whether or not the order fills.
+    takes at placement whether or not the order fills; ``pnl["fees"]`` and
+    ``pnl["net"]`` include it.
     """
 
     def __init__(self, raw: dict) -> None:
