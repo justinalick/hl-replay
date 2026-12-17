@@ -1,9 +1,9 @@
 [package]
 name = "hl-replay"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.85"
-description = "Execution simulator for Hyperliquid's L4 order book as of December 2025 (Oxford L4 data, no priority fees): in-block ordering, exact queue position, simulated fills"
+description = "Execution simulator for Hyperliquid's order-by-order (L4) book: replay your own node's files or the Oxford L4 dataset, verified against L4 checkpoints, with exact queue position and simulated fills"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hl-replay"
 readme = "README.md"
@@ -16,10 +16,17 @@ members = [".", "python"]
 
 [dependencies]
 flate2 = "1"
+notify = "8.2"
 rustc-hash = "2"
 ruzstd = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+# Only for `hl-replay serve` (feature "server").
+tungstenite = { version = "0.30", optional = true }
+
+[features]
+# A websocket server for live books: `cargo install hl-replay --features server`.
+server = ["dep:tungstenite"]
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }

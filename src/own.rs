@@ -416,6 +416,17 @@ impl OwnReport {
                     .map_or_else(|| "-".to_owned(), |e| format!("{e:.2} blk")),
             );
         }
+        let _ = writeln!(
+            s,
+            "  (both / real-only / twin-only / neither: orders that the real order and its twin \
+             both, only one, or neither filled; agree = both + neither; docs/own-orders.md)"
+        );
+        if self.by_k.iter().all(|r| r.both_filled + r.real_only == 0) {
+            let _ = writeln!(
+                s,
+                "none of these orders traded in the data, so there is no fill to compare and no best k"
+            );
+        }
         if let Some(k) = self.best_k {
             let _ = write!(s, "\nbest k: {k}");
             if self.tied_k.len() > 1 {

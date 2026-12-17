@@ -86,6 +86,8 @@ pub mod oxford;
 pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod sim;
 pub mod snapshot;
 pub mod source;

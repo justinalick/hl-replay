@@ -24,7 +24,7 @@ You need your node's by-block output (`--write-raw-book-diffs --write-fills --ba
 echo 0xYOUR_ADDRESS > ~/.hl-replay-me     # one address per line; '#' comments
 
 hl-replay own-orders ~/hl/data --checkpoints ~/l4_checkpoints \
-    --coin SOL --users-file ~/.hl-replay-me --from 1260150001 --to 1260160000
+    --market SOL --users-file ~/.hl-replay-me --from 1260150001 --to 1260160000
 ```
 
 There are three ways to say whose orders to use. You can combine them.
@@ -37,7 +37,7 @@ There are three ways to say whose orders to use. You can combine them.
 
 To get an export: `curl -s https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' -d '{"type":"historicalOrders","user":"0x…"}' > export.json`. Limits are in the [info endpoint docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint): `userFills` returns the latest 2,000 fills and `historicalOrders` the latest 2,000 orders.
 
-Other options: `--sent file.csv` (below), `--sz-decimals n` or `--markets dir` for coins other than BTC, ETH and SOL (HIP-3 included, via [`docs/multi-market.md`](multi-market.md)), `--max-k n` (default 6) and `--json`. The text and the default JSON contain no oid, price or address. `--json --per-order` adds one row per order, with oids and prices. Treat that output as private.
+Other options: `--sent file.csv` (below), `--market COIN=szDecimals` (`--market xyz:GOLD=4`) or `--markets dir` for coins other than BTC, ETH and SOL (`--coin` with `--sz-decimals n` still works); checkpoints are read from the data directory unless `--checkpoints` names another (HIP-3 included, via [`docs/multi-market.md`](multi-market.md)), `--max-k n` (default 6) and `--json`. The text and the default JSON contain no oid, price or address. `--json --per-order` adds one row per order, with oids and prices. Treat that output as private.
 
 Python:
 

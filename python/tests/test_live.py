@@ -54,5 +54,30 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
     assert live.queue_ahead("SOL", oid) == 0.0
     vid = live.place("SOL", "bid", top[0][1], 1.0, latency=1)
     assert live.virtual_order(vid)["state"] == "pending"
+    tid = live.place("SOL", "bid", top[1][1], 1.0, latency=1, tif="ioc")
+    v = live.virtual_order(tid)
+    assert v["state"] == "pending" and v["taker_fills"] == []
+    try:
+        live.place("SOL", "bid", top[1][1], 1.0, tif="fok")
+        raise AssertionError("fok accepted")
+    except ValueError:
+        pass
     assert live.stats()["blocks"] == 2_000
+    assert live.watching(), live.watch_error()
+    assert live.wait(0.01) in (True, False)
     assert live.l2("BTC", 1) is None if False else True
+
+
+def test_live_demo_plays_the_bundled_fixture():
+    with hl_replay.LiveDemo(speed=2000) as demo:
+        first, last = demo.blocks
+        live = demo.live
+        for u in live.updates(seconds=60):
+            h = live.health()
+            if u["block"] == last and h["serving"] and h["verified_at"] == last:
+                break
+        assert demo.finished() and demo.written() == last
+        assert live.health()["verified_at"] == last
+        assert live.l2("SOL", 1)
+        root = demo._d.root()
+    assert not Path(root).exists()

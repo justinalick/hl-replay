@@ -167,3 +167,39 @@ fn a_long_range_loads_one_checkpoint_interval_at_a_time() {
     assert_eq!(tail.len(), 1);
     let _ = std::fs::remove_dir_all(data.parent().unwrap());
 }
+
+/// A checkpoint whose name carries no height is an error that names it,
+/// not a file skipped without a word (issue 66).
+#[test]
+fn a_checkpoint_with_no_height_in_its_name_is_an_error() {
+    let ck = std::env::temp_dir().join(format!("hlr-src-noheight-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ck);
+    std::fs::create_dir_all(&ck).unwrap();
+    for (from, to) in [
+        (
+            format!("sol_{SEED}_l4_checkpoint.json.gz"),
+            format!("{SEED}.json.gz"),
+        ),
+        (
+            format!("sol_{END}_l4_checkpoint.json.gz"),
+            "latest.json.gz".to_owned(),
+        ),
+    ] {
+        std::fs::copy(Path::new(NODE).join(from), ck.join(to)).unwrap();
+    }
+    std::fs::write(ck.join("notes.md"), "not a checkpoint").unwrap();
+    let err = NodeDir::new(NODE, &ck)
+        .load(&Market::perp("SOL", 2), Window::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("latest.json.gz") && err.contains("no block height"),
+        "{err}"
+    );
+    std::fs::rename(ck.join("latest.json.gz"), ck.join(format!("{END}.json.gz"))).unwrap();
+    let loaded = NodeDir::new(NODE, &ck)
+        .load(&Market::perp("SOL", 2), Window::default())
+        .unwrap();
+    assert!(loaded.verify(ReplayConfig::default()).is_ok());
+    let _ = std::fs::remove_dir_all(&ck);
+}

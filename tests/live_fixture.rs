@@ -12,7 +12,8 @@ use hl_replay::check::Stream;
 use hl_replay::live::{Health, Live, LiveConfig, Note, VirtualState};
 use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
 use hl_replay::replay::ReplayConfig;
-use hl_replay::{Scale, Side, Sz};
+use hl_replay::sim::{Liquidity, SimConfig, Simulator, Status, Tif};
+use hl_replay::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -432,7 +433,367 @@ fn a_hypothetical_order_rests_and_tracks_its_queue() {
     assert!(live.place("BTC", Side::Bid, px, Sz(1), 1).is_err());
 }
 
+/// Hypothetical orders of every kind (post-only resting and rejected,
+/// GTC filled in full and resting its remainder, IOC expiring) end live
+/// exactly as the offline simulator ends them on the same blocks: same
+/// state, same taker fills level by level, same maker fills, same queue.
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn hypothetical_orders_live_match_the_simulator() {
+    // The simulator counts blocks that touch the coin; live counts chain
+    // blocks. Pick an arrival block that has events and follows one that
+    // has events, so both put the orders in the same block.
+    let d = fixture_data();
+    let heights: std::collections::BTreeSet<u64> =
+        d.events.iter().filter_map(|e| e.block).collect();
+    let at = (SEED + 502..SEED + 3_000)
+        .find(|&h| heights.contains(&(h - 1)) && heights.contains(&h))
+        .unwrap();
+    let head = at - 1;
+    let end = at + 400;
+
+    // Live: run to `head`, read the book, place the orders.
+    let w = Writer::new("taker");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, head, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == head)
+    });
+    let book = live.book("SOL").unwrap();
+    let bid = book.best_bid().unwrap();
+    let deep_bid = book.levels_best_first(Side::Bid).nth(4).unwrap().0;
+    let asks: Vec<(Px, u64)> = book
+        .levels_best_first(Side::Ask)
+        .take(3)
+        .map(|(p, l)| (p, l.total))
+        .collect();
+    let (a1, a3) = (asks[0], asks[2]);
+    let two = asks[0].1 + asks[1].1;
+    let orders = [
+        (Side::Bid, bid, Sz(100), Tif::Alo),  // rests at the best bid
+        (Side::Bid, a1.0, Sz(100), Tif::Alo), // would cross: rejected
+        (Side::Bid, a3.0, Sz(a1.1.min(50)), Tif::Gtc), // fills in full
+        (Side::Bid, asks[1].0, Sz(two + 700), Tif::Gtc), // two levels, rests 700
+        (Side::Bid, asks[1].0, Sz(two + 700), Tif::Ioc), // two levels, 700 expires
+        (Side::Ask, bid, Sz(1), Tif::Ioc),    // sells into the bid
+        (Side::Bid, deep_bid, Sz(100), Tif::Alo), // rests deeper
+    ];
+    let ids: Vec<usize> = orders
+        .iter()
+        .map(|&(side, px, sz, tif)| live.place_order("SOL", side, px, sz, tif, 1).unwrap())
+        .collect();
+    feed(&w, &mut live, head + 1, end, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(end));
+    assert!(live.book("SOL").is_some(), "{notes:?}");
+
+    // Offline: the same orders submitted after `head`, latency 1.
+    let cks = [fixture_checkpoint(SEED), fixture_checkpoint(END)];
+    let (r, _) = verified_replay(&d, &cks, ReplayConfig::default()).unwrap();
+    let mut sim = Simulator::verified(r, SimConfig::default())
+        .with_paid_takers(d.paid_taker_blocks.iter().copied());
+    let sids = simulate(&mut sim, &orders, head, end);
+
+    let mut kinds = Vec::new();
+    for (&id, &sid) in ids.iter().zip(&sids) {
+        let v = live.virtual_order(id).unwrap();
+        let o = sim.order(sid);
+        let state = match v.state {
+            VirtualState::Resting => Status::Resting,
+            VirtualState::Filled => Status::Filled,
+            VirtualState::Expired => Status::Expired,
+            VirtualState::Dropped(_) => Status::Rejected,
+            VirtualState::Pending { .. } => Status::Pending,
+        };
+        assert_eq!(state, o.status, "order {id}: {v:?} vs {o:?}");
+        let taker: Vec<(Px, Sz)> = sim
+            .fills()
+            .iter()
+            .filter(|f| f.id == sid && f.liquidity == Liquidity::Taker)
+            .map(|f| (f.px, f.sz))
+            .collect();
+        let live_taker: Vec<(Px, Sz)> = v.taker_fills.iter().map(|f| (f.1, f.2)).collect();
+        assert_eq!(live_taker, taker, "order {id} taker fills");
+        assert!(v.taker_fills.iter().all(|f| f.0 == at));
+        let maker: u64 = sim
+            .fills()
+            .iter()
+            .filter(|f| f.id == sid && f.liquidity == Liquidity::Maker)
+            .map(|f| f.sz.0)
+            .sum();
+        assert_eq!(
+            v.fills.iter().map(|f| f.1.0).sum::<u64>(),
+            maker,
+            "order {id} maker"
+        );
+        assert_eq!(v.sz.0 - v.remaining().0, o.filled.0, "order {id} filled");
+        assert_eq!(
+            v.ahead(),
+            sim.queue_position(sid).map(|q| q.ahead),
+            "order {id} ahead"
+        );
+        kinds.push(state);
+    }
+    // The cases above are the ones meant (the book could make one moot).
+    assert_eq!(kinds[1], Status::Rejected);
+    assert_eq!(kinds[4], Status::Expired);
+    assert_eq!(kinds[6], Status::Resting);
+    assert_ne!(live.virtual_order(ids[3]).unwrap().taker_fills.len(), 0);
+}
+
+fn fixture_data() -> hl_replay::node::NodeData {
+    let base = format!("{DIR}/sol_{}_{END}", SEED + 1);
+    NodeReader::new("SOL", scale())
+        .read_files(
+            format!("{base}_node_raw_book_diffs.jsonl.gz"),
+            format!("{base}_node_fills.jsonl.gz"),
+        )
+        .unwrap()
+}
+
+fn fixture_checkpoint(h: u64) -> hl_replay::node::Checkpoint {
+    read_checkpoint_file(
+        format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
+        "SOL",
+        scale(),
+        Some(h),
+    )
+    .unwrap()
+}
+
+/// Step `sim` to block height `head`, submit `orders`, step to `end`.
+fn simulate(
+    sim: &mut Simulator<'_>,
+    orders: &[(Side, Px, Sz, Tif)],
+    head: u64,
+    end: u64,
+) -> Vec<hl_replay::sim::OrderId> {
+    let step_to = |h: u64, sim: &mut Simulator<'_>| loop {
+        if sim.step().unwrap().unwrap().height == Some(h) {
+            break;
+        }
+    };
+    step_to(head, sim);
+    let ids = orders
+        .iter()
+        .map(|&(side, px, sz, tif)| sim.submit(side, px, sz, tif))
+        .collect();
+    step_to(end, sim);
+    ids
+}
+
 #[allow(dead_code)]
 fn exists(p: &Path) -> bool {
     p.exists()
+}
+
+/// A follower that copies the book once and then applies only
+/// `events_after` stays equal to the live book, including across the
+/// checkpoint that trims the log; when the log has moved past what it
+/// applied, it is told to start over.
+#[test]
+fn events_after_rebuilds_the_live_book() {
+    struct Follower {
+        book: Option<hl_replay::book::Book>,
+        upto: u64,
+        restarts: u32,
+    }
+    impl Follower {
+        fn step(&mut self, live: &Live) {
+            let Some((head, _)) = live.head() else { return };
+            let Some(live_book) = live.book("SOL") else {
+                self.book = None;
+                return;
+            };
+            let fresh = self.book.is_none()
+                || live
+                    .events_after("SOL", self.upto)
+                    .is_none_or(|(from, _)| from > self.upto + 1);
+            if fresh {
+                self.book = Some(live_book.clone());
+                self.restarts += 1;
+            } else {
+                let (_, evs) = live.events_after("SOL", self.upto).unwrap();
+                let b = self.book.as_mut().unwrap();
+                for e in evs {
+                    b.apply(e).unwrap();
+                }
+            }
+            self.upto = head;
+            assert_eq!(
+                self.book.as_ref().unwrap().snapshot(),
+                live_book.snapshot(),
+                "at block {head}"
+            );
+        }
+    }
+    let w = Writer::new("events-after");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    assert!(live.events_after("SOL", 0).is_none());
+    assert!(live.events_after("BTC", 0).is_none());
+    let mut f = Follower {
+        book: None,
+        upto: 0,
+        restarts: 0,
+    };
+    let mut notes = Vec::new();
+    for to in (SEED + 500..=END).step_by(500) {
+        feed(&w, &mut live, to - 499, to, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, head_is(to));
+        f.step(&live);
+    }
+    w.checkpoint(END);
+    poll_until(&mut live, &mut notes, |n| {
+        n.iter()
+            .any(|x| matches!(x, Note::Verified { height } if *height == END))
+    });
+    // The checkpoint trims the log behind the follower, which carries on.
+    f.step(&live);
+    let (from, evs) = live.events_after("SOL", END).unwrap();
+    assert_eq!((from, evs.len()), (END + 1, 0));
+    assert_eq!(f.restarts, 1, "{notes:?}");
+}
+
+/// With the watch on, a write wakes `wait` long before its timeout; with
+/// it off, `wait` sleeps the poll interval and reports no change.
+#[test]
+fn a_write_wakes_the_watch() {
+    let w = Writer::new("watch");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    assert!(live.watching(), "{:?}", live.watch_error());
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 10, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 10));
+    // Drain wake-ups from the writes above.
+    while live.wait(Duration::from_millis(1)) {}
+    let writer = {
+        let root = w.root.clone();
+        let next = format!("{}\n", w.line("raw_book_diffs", SEED + 11));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(root.join("node_raw_book_diffs_by_block/hourly/20260206/16"))
+                .unwrap();
+            f.write_all(next.as_bytes()).unwrap();
+        })
+    };
+    let mut cfg_wait = Duration::from_secs(10);
+    let t0 = std::time::Instant::now();
+    // `rescan_every` (100 ms) bounds each wait; keep waiting until woken.
+    while !live.wait(cfg_wait) {
+        cfg_wait = cfg_wait.saturating_sub(t0.elapsed());
+        assert!(t0.elapsed() < Duration::from_secs(10), "no wake-up");
+    }
+    writer.join().unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+
+    let mut cfg = w.cfg();
+    cfg.watch = false;
+    let mut polled = Live::open(cfg).unwrap();
+    assert!(!polled.watching());
+    assert!(!polled.wait(Duration::from_secs(10)));
+}
+
+/// No checkpoint on disk and an info server: live asks it for a snapshot
+/// before starting and starts right after its height, skipping into the
+/// hour file (here 3 MB of earlier blocks) instead of reading it all.
+#[test]
+fn with_no_checkpoint_it_asks_the_info_server_first() {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+    let w = Writer::new("snapfirst");
+    // Earlier blocks of the same hour, before the snapshot's height.
+    for stream in ["raw_book_diffs", "fills"] {
+        let mut text = String::new();
+        for b in SEED - 3_000..=SEED {
+            let _ = writeln!(
+                text,
+                "{{\"local_time\":\"2026-12-16T19:10:00.000000000\",\"block_time\":\"2026-12-16T19:10:00.000000000\",\"block_number\":{b},\"events\":[{}]}}",
+                " ".repeat(1_000)
+            );
+        }
+        w.append(stream, 16, text.as_bytes());
+    }
+    feed_files(&w, SEED + 1, SEED + 300);
+    // A fake info server: answers one fileSnapshot with the SEED checkpoint
+    // in the info server's [height, books] shape.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut req = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            req.extend_from_slice(&buf[..n]);
+            if n == 0 || req.ends_with(b"}") {
+                break;
+            }
+        }
+        let req = String::from_utf8(req).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        let out = body["outPath"].as_str().unwrap().to_owned();
+        let books = {
+            let mut t = String::new();
+            open(format!("{DIR}/sol_{SEED}_l4_checkpoint.json.gz"))
+                .unwrap()
+                .read_to_string(&mut t)
+                .unwrap();
+            t
+        };
+        fs::write(out, format!("[{SEED}, {books}]")).unwrap();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
+            .unwrap();
+    });
+    let mut cfg = w.cfg();
+    cfg.info_server = Some(addr);
+    let mut live = Live::open(cfg).unwrap();
+    server.join().unwrap();
+    let mut notes = Vec::new();
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
+    });
+    assert_eq!(live.health(), &Health::Serving { verified: SEED });
+}
+
+/// Append blocks `from..=to` of both streams whole, with no reader.
+fn feed_files(w: &Writer, from: u64, to: u64) {
+    for stream in ["raw_book_diffs", "fills"] {
+        let mut text = String::new();
+        for b in from..=to {
+            text.push_str(w.line(stream, b));
+            text.push('\n');
+        }
+        w.append(stream, hour_of(from), text.as_bytes());
+    }
+}
+
+/// A file in the checkpoint directory with no height in its name is
+/// reported, once, and not used (as node directories refuse it).
+#[test]
+fn a_checkpoint_with_no_height_is_reported() {
+    let w = Writer::new("noheight");
+    w.checkpoint(SEED);
+    fs::write(w.ck.join("latest_snapshot.json"), "[]").unwrap();
+    fs::write(w.ck.join(".partial"), "").unwrap();
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    for _ in 0..3 {
+        notes.extend(live.poll().unwrap().notes);
+    }
+    let bad: Vec<_> = notes
+        .iter()
+        .filter(|n| matches!(n, Note::BadCheckpoint { .. }))
+        .collect();
+    assert_eq!(bad.len(), 1, "{notes:?}");
+    assert!(
+        bad[0].to_string().contains("latest_snapshot.json"),
+        "{}",
+        bad[0]
+    );
 }

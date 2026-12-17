@@ -9,7 +9,7 @@
 ## Install and run
 
 ```text
-cargo install hl-replay          # the command line (from 0.5.0; until then: cargo run --release --bin hl-replay -- check ...)
+cargo install hl-replay          # the command line (Rust 1.85+); not installed by pip
 hl-replay check ~/hl/data        # or any directory, or one file
 hl-replay check ~/hl/data --json # the same report for scripts
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints  # checkpoints kept apart, named by height
@@ -27,7 +27,7 @@ It reads every file whose path names a by-block stream (`node_raw_book_diffs_by_
 
 ## What it reports
 
-On the fixture that ships with the package (`tests/fixtures/node`):
+On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hl-replay`, the directory `hl_replay/fixture/node` inside the installed package, see [usage.md](usage.md#install)):
 
 ```text
 $ hl-replay check tests/fixtures/node

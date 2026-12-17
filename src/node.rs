@@ -345,16 +345,6 @@ fn ck_order(o: &CkOrder, scale: Scale) -> Result<Option<CheckpointOrder>, String
     }))
 }
 
-fn ck_side(orders: &[CkOrder], scale: Scale) -> Result<Vec<CheckpointOrder>, String> {
-    let mut out = Vec::with_capacity(orders.len());
-    for o in orders {
-        if let Some(c) = ck_order(o, scale)? {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
 /// Read one coin's checkpoint.
 ///
 /// `height` is required for `compute-l4-snapshots` output, which does not
@@ -375,56 +365,64 @@ pub fn read_checkpoint(
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
     let first = text.trim_start().as_bytes().first().copied();
-    let (h, bids, asks) = if first == Some(b'{') {
+    // `includeHeightInOutput` makes the info server write `[height, books]`.
+    let height_first = first == Some(b'[')
+        && text
+            .trim_start()
+            .get(1..)
+            .and_then(|t| t.trim_start().bytes().next())
+            .is_some_and(|c| c.is_ascii_digit());
+    let (file_h, books): (Option<u64>, Vec<(&str, &RawValue)>) = if first == Some(b'{') {
         let snap: InfoSnapshot = serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
-        if let Some(h) = height.filter(|&h| h != snap.height) {
-            return Err(rec(
-                F,
-                0,
-                format!("height {h} given, file says {}", snap.height),
-            ));
-        }
-        let raw = snap
-            .books
-            .iter()
-            .find(|(c, _)| *c == coin)
-            .ok_or_else(|| rec(F, 0, format!("no {coin} book")))?
-            .1;
-        let book: InfoBook = serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
-        let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
-            let mut out = Vec::with_capacity(v.len());
-            for o in v {
-                let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
-                if let Some(c) = ck_order(o, scale)? {
-                    out.push(c);
-                }
-            }
-            Ok(out)
-        };
-        let bids = unwrap(&book.book_orders.0).map_err(|e| rec(F, 0, e))?;
-        let asks = unwrap(&book.book_orders.1).map_err(|e| rec(F, 0, e))?;
-        (snap.height, bids, asks)
+        (Some(snap.height), snap.books)
+    } else if height_first {
+        let (h, books): (u64, Vec<(&str, &RawValue)>) =
+            serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
+        (Some(h), books)
     } else {
-        let Some(h) = height else {
+        (None, serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?)
+    };
+    let h = match (file_h, height) {
+        (Some(f), Some(g)) if f != g => {
+            return Err(rec(F, 0, format!("height {g} given, file says {f}")));
+        }
+        (Some(f), _) => f,
+        (None, Some(g)) => g,
+        (None, None) => {
             return Err(rec(
                 F,
                 0,
                 "a compute-l4-snapshots file needs its height (the block it is the book after)",
             ));
-        };
-        let books: Vec<(&str, &RawValue)> =
-            serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
-        let raw = books
-            .iter()
-            .find(|(c, _)| *c == coin)
-            .ok_or_else(|| rec(F, 0, format!("no {coin} book")))?
-            .1;
-        let (b, a): (Vec<CkOrder>, Vec<CkOrder>) =
-            serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
-        let bids = ck_side(&b, scale).map_err(|e| rec(F, 0, e))?;
-        let asks = ck_side(&a, scale).map_err(|e| rec(F, 0, e))?;
-        (h, bids, asks)
+        }
     };
+    let raw = books
+        .iter()
+        .find(|(c, _)| *c == coin)
+        .ok_or_else(|| rec(F, 0, no_book(coin, books.iter().map(|(c, _)| *c))))?
+        .1;
+    // A book is `[bids, asks]` (compute-l4-snapshots, and the info server
+    // as nodes write it) or `{"book_orders": [bids, asks], ..}`; an order
+    // is bare or `[user, order]` (with users).
+    let (b, a): (Vec<InfoOrder<'_>>, Vec<InfoOrder<'_>>) =
+        if raw.get().trim_start().starts_with('{') {
+            let book: InfoBook = serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
+            book.book_orders
+        } else {
+            serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?
+        };
+    let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
+        let mut out = Vec::with_capacity(v.len());
+        for o in v {
+            let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
+            if let Some(c) = ck_order(o, scale)? {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    };
+    let bids = unwrap(&b).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
+    let asks = unwrap(&a).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
     for (want, list) in [(Side::Bid, &bids), (Side::Ask, &asks)] {
         if let Some(o) = list.iter().find(|o| o.side != want) {
             return Err(rec(F, 0, format!("oid {} listed on the wrong side", o.oid)));
@@ -1008,15 +1006,16 @@ impl LiveDecoder {
     }
 
     /// Hand out coin `k`'s events decoded so far (their `seq` keeps
-    /// counting across calls), and its unmatched maker fills since the
-    /// last call.
-    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> usize {
+    /// counting across calls), its unmatched maker fills since the last
+    /// call, and whether a taker of those blocks paid a priority fee.
+    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> (usize, bool) {
         let st = &mut self.states[k];
         st.seq_base += st.events.len() as u64;
         out.clear();
         std::mem::swap(out, &mut st.events);
+        let paid = !st.paid_taker_blocks.is_empty();
         st.paid_taker_blocks.clear();
-        std::mem::take(&mut st.report.fills_unmatched)
+        (std::mem::take(&mut st.report.fills_unmatched), paid)
     }
 
     /// Counts so far for coin `k`.
@@ -1496,9 +1495,53 @@ fn blocks_in(events: &[Event]) -> usize {
     n
 }
 
+/// "No book for this coin", naming the coin meant when only the HIP-3 dex
+/// prefix is missing (`GOLD` for `xyz:GOLD`).
+fn no_book<'a>(coin: &str, coins: impl Iterator<Item = &'a str>) -> String {
+    let suffix = format!(":{coin}");
+    let near: Vec<&str> = coins.filter(|c| c.ends_with(&suffix)).collect();
+    match near.as_slice() {
+        [] => format!("no {coin} book"),
+        [one] => {
+            format!("no {coin} book; did you mean {one}? (HIP-3 coins carry their dex prefix)")
+        }
+        many => format!(
+            "no {coin} book; HIP-3 coins carry their dex prefix: {}",
+            many.join(", ")
+        ),
+    }
+}
+
+/// Add the likely cause to a size or price that has more decimals than the
+/// coin's scale allows: a wrong `szDecimals`.
+fn sz_hint(coin: &str, e: impl std::fmt::Display) -> String {
+    let e = e.to_string();
+    if e.contains("too many decimals") {
+        format!(
+            "{e} (is szDecimals for {coin} right? It comes from the meta info request; \
+             HIP-3 coins need \"dex\" in that request)"
+        )
+    } else {
+        e
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_book_names_the_hip3_coin() {
+        assert_eq!(
+            no_book("GOLD", ["SOL", "xyz:GOLD"].into_iter()),
+            "no GOLD book; did you mean xyz:GOLD? (HIP-3 coins carry their dex prefix)"
+        );
+        assert_eq!(no_book("BTC", ["SOL"].into_iter()), "no BTC book");
+        assert!(
+            sz_hint("SOL", "too many decimals for scale: \"1.234\"").contains("szDecimals for SOL")
+        );
+        assert_eq!(sz_hint("SOL", "other"), "other");
+    }
 
     #[test]
     fn times_parse_exactly() {
@@ -1555,6 +1598,30 @@ mod tests {
             [["0x03",{"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"isTrigger":false,"tif":"Gtc"}]]
           ],"untriggered_orders":[]}]]}"#;
         let a = read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        // The shape the node writes with includeHeightInOutput: [height, books].
+        let arr = info
+            .replacen(r#"{"height":100,"books":"#, "[\n100,\n", 1)
+            .trim_end()
+            .strip_suffix('}')
+            .unwrap()
+            .to_owned()
+            + "]";
+        let c = read_checkpoint(arr.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        assert_eq!(c.height, 100);
+        assert_eq!(c.snapshot(), a.snapshot());
+        // What a mainnet node writes: [height, [[coin, [bids, asks]]]],
+        // multi-line, orders bare or with their user.
+        let node = format!("[\n  100,\n  {CK}\n]");
+        let node_ck = read_checkpoint(node.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        let plain = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
+        assert_eq!(
+            (node_ck.height, node_ck.snapshot()),
+            (100, plain.snapshot())
+        );
+        let users = r#"[100, [["SOL", [[["0xa", {"coin":"SOL","side":"B","limitPx":"10.0","sz":"1.0","oid":1,"isTrigger":false}]], [{"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"isTrigger":false}]]]]]"#;
+        let users_ck = read_checkpoint(users.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        assert_eq!((users_ck.bids[0].oid, users_ck.asks[0].oid), (1, 4));
+        assert!(read_checkpoint(node.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());
         let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
         assert_eq!(a.snapshot(), b.snapshot());
         assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());

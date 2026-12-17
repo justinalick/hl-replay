@@ -1,5 +1,23 @@
 # Usage
 
+## Install
+
+```text
+pip install hl-replay     # Python: NodeReplay, OxfordReplay, Live, check, extract (needs Python 3.9+)
+cargo install hl-replay   # the `hl-replay` command: check, extract, own-orders, export, live (Rust 1.85+)
+```
+
+The two are independent: the Python wheel does not install the command, and the command does not need Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
+
+```text
+FIX=$(python3 -c 'import hl_replay, pathlib; print(pathlib.Path(hl_replay.node_fixture_paths()["diffs"]).parent)')
+hl-replay check "$FIX"
+hl-replay extract "$FIX" --coins SOL --out /tmp/sol
+hl-replay own-orders "$FIX" --checkpoints "$FIX" --coin SOL --user 0x000000000000000000000000000000000000000f
+```
+
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_paths("xyz:GOLD")` in Python, from the release after 0.5.2; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
+
 ## From your node
 
 Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)) with the book diffs and fills written one block per line:
@@ -8,7 +26,7 @@ Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/n
 hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
-It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. Before replaying, run `hl-replay check ~/hl/data` (or `hl_replay.check(path)`): node writers drop and repeat blocks without an error, and it lists the block windows that are safe to replay ([docs/check.md](check.md)). A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too and carries its own height. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails. The replay ends at the last checkpoint checked (`report["verified_to"]`); blocks after it were never checked, so they are left out and counted in `report["blocks_unchecked"]`.
+It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. Before replaying, run `hl-replay check ~/hl/data` (or `hl_replay.check(path)`): node writers drop and repeat blocks without an error, and it lists the block windows that are safe to replay ([docs/check.md](check.md)). A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too; [Making checkpoints](#making-checkpoints) gives both as commands. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails. The replay ends at the last checkpoint checked (`report["verified_to"]`); blocks after it were never checked, so they are left out and counted in `report["blocks_unchecked"]`.
 
 ```python
 import hl_replay
@@ -25,6 +43,25 @@ events = r.events()    # Polars: one row per book event, with its block height
 ```
 
 `sz_decimals` is the coin's `szDecimals` from the `meta` info request; perps only. Files may be plain, `.gz` or `.zst`; pass a list of hourly files, in order, to span hours. A checkpoint may also be a `.parquet` table with one row per resting order (`block_number`, `coin`, `side`, `oid`, `px`, `sz`, queue order within a level), the layout of Hydromancer's `l4_snapshots` archive; its `node_*_by_block` files are node output and read as they are. Without `statuses`, an add with no priority placement and no trade in its block is taken as post-only (`report["adds_tif_guessed"]`): most resting orders are, and a post-only order never trades with a simulated one, so the guess never invents a fill; pass the statuses for exact order types. The fills must have a line for every block of the diffs (the node writes one even when empty), and at least one checkpoint after the first must fall inside the files: otherwise loading fails rather than call an unchecked replay verified. Simulated orders pay no priority fee, and the simulator places them the way Hyperliquid would ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)): on data from 2026-04-13 on, a GTC or IOC order runs after the real takers of a block where one of them paid a fee (fills carry `priorityGas`; `report["priority_fills"]`), and ahead of them elsewhere; for 400 ms after a post-only order rests, any add at its level that paid a fee (it carries `insertBefore`) goes ahead of it, with the younger orders it skipped, which paid too. Payers the data never shows stay behind, so queue places are a lower bound; `Simulator::assume_window_adds_paid` in Rust gives the upper one.
+
+### Making checkpoints
+
+Every command and every replay needs at least two L4 checkpoints: one to start from and one to check against. Two ways to get them from your own node:
+
+```text
+# 1. From the state the node saves every 10,000 blocks (command from hl-node's README; about 20 s each):
+./hl-node --chain Mainnet compute-l4-snapshots \
+    ~/hl/data/periodic_abci_states/20261216/1260150000.rmp ~/l4_checkpoints/1260150000.json
+
+# 2. From a node run with --serve-info, at the height it is at now. The file is [height, books];
+#    write it outside the checkpoint directory, then move it in under its height:
+curl -s -X POST localhost:3001/info -H 'Content-Type: application/json' -d '{"type": "fileSnapshot",
+  "request": {"type": "l4Snapshots", "includeUsers": false, "includeTriggerOrders": false},
+  "outPath": "/tmp/l4_now.json", "includeHeightInOutput": true}'
+mv /tmp/l4_now.json ~/l4_checkpoints/$(head -c 40 /tmp/l4_now.json | grep -o '[0-9]\+' | head -1).json
+```
+
+A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape; it is fixed on main (CHANGELOG, Unreleased). Info-server snapshots with `includeUsers` carry every user's address: keep them private.
 
 Rust:
 
@@ -74,7 +111,7 @@ own = r.own_orders(users=["0x000000000000000000000000000000000000000f"])  # a ps
 print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best k: own.best_k
 ```
 
-CLI: `hl-replay own-orders <data dir> --checkpoints <dir> --coin SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
+CLI: `hl-replay own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
 
 ## From the Oxford dataset
 

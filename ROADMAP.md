@@ -356,7 +356,7 @@ Status: requested by the maintainer on 2026-12-17: "i want hl-replay to actually
 
 **Who this is for.** Someone who runs a non-validating node with `--write-raw-book-diffs --write-order-statuses --write-fills --batch-by-block` and wants to know whether an order would have filled, when, and what was ahead of it, on current Hyperliquid rules. Every milestone ships a `hl-replay` command-line subcommand and a how-to page in `docs/` that starts from that user's question, and is checked as a stranger (rule 18).
 
-**What already exists, so we don't rebuild it.** Hyperliquid's `order_book_server` keeps a live L4 book from node output, but Hyperliquid's own docs say it "is not actively maintained" and recommend forking it or writing "an implementation from scratch to incorporate details such as ALO priority fees" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency)); it has no license file (DESIGN.md section 1). Vendors (0xArchive, Dwellir, Hydromancer) sell L4 history and streams. hftbacktest has queue-position fill models, but its Hyperliquid collector and converter take `l2Book` and trades only ([PR 174](https://github.com/nkaz001/hftbacktest/pull/174), [PR 217](https://github.com/nkaz001/hftbacktest/pull/217)). None of them simulates a hypothetical order against an exact, reconciled L4 queue under Hyperliquid's block rules; that stays the reason this project exists.
+**What already exists, so we don't rebuild it.** Hyperliquid's `order_book_server` keeps a live L4 book from node output, but Hyperliquid's own docs say it "is not actively maintained" and recommend forking it or writing "an implementation from scratch to incorporate details such as ALO priority fees" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency)); it has no license file (DESIGN.md section 1). Its repository did add `insertBefore` handling for ALO priority placements on 2026-07-15 ([PR 12](https://github.com/hyperliquid-dex/order_book_server/pull/12)); the docs page, last updated 2026-11-12, still calls it not actively maintained. It compares its book with a node snapshot and exits on a difference. Vendors (0xArchive, Dwellir, Hydromancer) sell L4 history and streams. hftbacktest has queue-position fill models, but its Hyperliquid collector and converter take `l2Book` and trades only ([PR 174](https://github.com/nkaz001/hftbacktest/pull/174), [PR 217](https://github.com/nkaz001/hftbacktest/pull/217)). None of them simulates a hypothetical order against an exact, reconciled L4 queue under Hyperliquid's block rules; that stays the reason this project exists.
 
 **Budget.** About 8.5 weekends: M27 0.5, M28 1, M29 1.5, M30 1.5, M31 2, M32 1, M33 1. Kill rule: cut from the end (M33, then M32, then M31). Never cut M27.
 
@@ -409,7 +409,7 @@ Who: bot builders who need the book and their queue place now, not after the fac
 - [x] Re-checks against a fresh snapshot on a schedule; on mismatch, gap or rewind (M27's rules) it stops serving and resyncs, and says so; it never serves an unverified book. Done as: every checkpoint that appears is compared (background read); blocks since the last match are reported as `blocks_since_verified`, not as verified; no checkpoint for 30,000 blocks stops serving
 - [x] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid. Done as: `hl_replay.Live.updates()`, `queue_ahead`, `watch_cloid`/`cloid_oid`, and hypothetical resting orders (`place`)
 - [x] A test replays the fixture as if live (files growing line by line), including a rewind and a stall. Done as: tests/live_fixture.rs (partial lines, hour rollover, restart rewind, stall, gap, conflicting copy, mismatch, no-checkpoint limit) and python/tests/test_live.py
-- [x] No server: a library and a CLI subcommand that prints the book. A websocket server is out of scope
+- [x] No server: a library and a CLI subcommand that prints the book. A websocket server was out of scope here; M34 added one at the maintainer's request
 
 ### M32. hftbacktest L3 export from node data
 
@@ -427,11 +427,23 @@ Who: makers deciding whether to pay for ALO priority. Why: Hyperliquid's docs sa
 - [ ] A hypothetical order's priority rate can be set from that distribution; the queue effect is shown in the `simulate` output
 - [ ] Docs state that fees are deducted whether or not the order fills, per the same page
 
+### M34. Serve the live books over a websocket
+
+Status: requested by the maintainer on 2026-12-17: "Do items 1-4, and websocket server". This overrides the rejection of a websocket server in the table below. Under rule 19 it starts without an approval issue.
+
+Who: bot builders who run a node and want the book in another process or language without linking Rust or Python. Why: `order_book_server` is the only server that reads node output, and it stops on a mismatch instead of serving again from the next checkpoint. Its messages also don't say how far the book is from the last check (see "What already exists" above).
+
+- [x] `hl-replay serve`, behind the cargo feature `server` (`cargo install hl-replay --features server`), so the library and the default build gain no dependency. Done as: `server::Server` in src/server.rs, one thread, non-blocking sockets serviced after each `Live::poll`
+- [x] `l2Book` and `l4Book` (one `Snapshot`, then `Updates` per block) in `order_book_server`'s request and message format, so its clients need few changes. No user addresses and no order statuses are sent. Every book message carries `verified` and `blocksSinceVerified`. Done as: docs/server.md lists each difference
+- [x] A `status` channel (serving or not, why, the checkpoint needed) and an `orderQueue` channel (size ahead of one resting order). A stop is sent to book subscribers as an `error`; `l4Book` starts again with a fresh `Snapshot` once a checkpoint matches, including after a mismatch that reseeds within one poll
+- [x] Tests: a websocket client rebuilds the book from the stream alone and ends equal to the batch replay verified at the closing checkpoint; a checkpoint mismatch stops the stream and a later checkpoint restarts it with a snapshot (tests/server_fixture.rs, run in CI with `--features server`)
+- [ ] Measured: node write to client receive, p50 and p99, on a real node
+
 ### Considered for v0.6 and rejected
 
 | Idea | Why not |
 |---|---|
-| A websocket server for L2 or L4 | `order_book_server` and several vendors (Dwellir, 0xArchive) already serve books; it adds operations work and no simulation |
+| A websocket server for L2 or L4 | `order_book_server` and several vendors (Dwellir, 0xArchive) already serve books; it adds operations work and no simulation. Overridden by the maintainer on 2026-12-17: built as M34 |
 | Readers for more vendor formats | The maintainer chose node output as the primary input (2026-12-17: "assume the user can run a node"); Hydromancer support is M26's thread |
 | Queue inference for L2-only data (B9) | hftbacktest already ships queue models for L2; a user with a node has L4 |
 | Spot books | No user request found; `order_book_server` doesn't support spot either. Revisit on an issue asking for it |

@@ -8,7 +8,7 @@ A node writes every coin into one file per stream per hour, and the node's READM
 cargo install hl-replay        # 0.5.1 or later
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints           # first: which windows are clean
 hl-replay extract ~/hl/data --checkpoints ~/l4_checkpoints \
-    --coins BTC,ETH --from 1260150001 --to 1260190000 --out ~/archive/btc-eth-0412
+    --market BTC --market ETH --from 1260150001 --to 1260190000 --out ~/archive/btc-eth-0412
 ```
 
 From Python (`pip install hl-replay`), the same, returning the manifest:
@@ -22,7 +22,7 @@ for seg in hl_replay.NodeReplay.segments_from_archive("/path/to/archive", "ETH")
     ...                                                             # one checkpoint interval at a time
 ```
 
-On the fixture that ships with the package:
+On the SOL fixture (`tests/fixtures/node` in a clone, or `hl_replay/fixture/node` inside the installed Python package, see [usage.md](usage.md#install)):
 
 ```text
 $ hl-replay extract tests/fixtures/node --coins SOL --out /tmp/sol
@@ -43,7 +43,7 @@ wrote /tmp/sol: SOL from block 1260150001 to 1260160000 (10000 blocks, 1 checkpo
 
 Exit code: 0 written and verified, 1 written but a checkpoint did not match, 2 any other error (bad arguments, a gap, an output directory that is not empty).
 
-Verifying needs each coin's `szDecimals`. BTC, ETH and SOL are built in; for others, pass `--info <dir>` with the `meta.json` and `perpDexs.json` your node's info server returns (`scripts/fetch_markets.sh` saves them), or `--sz-decimals xyz:GOLD=4`. The archive records them, so readers don't need them again.
+Verifying needs each coin's `szDecimals`. BTC, ETH and SOL are built in; for others, pass `--market xyz:GOLD=4`, or `--market xyz:GOLD` with `--markets <dir>` holding the `meta.json` and `perpDexs.json` your node's info server returns (`scripts/fetch_markets.sh` saves them), as for every command. The older `--coins A,B`, `--sz-decimals A=N` and `--info <dir>` still work. The archive records them, so readers don't need them again.
 
 `.parquet` checkpoints (Hydromancer's `l4_snapshots` layout) are read by the Python `extract`, which converts them first; the command line reads JSON checkpoints.
 

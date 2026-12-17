@@ -205,16 +205,12 @@ fn export_usage_errors_exit_2() {
         (&["export", "parquet"][..], "unknown export format"),
         (&["export", "hftbacktest", "d"][..], "at least one --market"),
         (
-            &["export", "hftbacktest", "d", "--market", "SOL"][..],
-            "COIN=szDecimals",
+            &["export", "hftbacktest", "d", "--market", "ZZZ"][..],
+            "szDecimals not known",
         ),
         (
             &["export", "hftbacktest", "d", "--market", "SOL=7"][..],
             "0 to 6",
-        ),
-        (
-            &["export", "hftbacktest", "d", "--market", "SOL=2"][..],
-            "--checkpoints",
         ),
         (
             &["export", "hftbacktest", "--market", "SOL=2"][..],
@@ -225,4 +221,24 @@ fn export_usage_errors_exit_2() {
         assert_eq!(code, 2, "{args:?}");
         assert!(stderr.contains(msg), "{args:?}: {stderr}");
     }
+}
+
+/// Without `--checkpoints`, checkpoints are read from the data directory
+/// (the flat fixture keeps them there).
+#[test]
+fn export_reads_checkpoints_from_the_data_dir_by_default() {
+    let out = tmp("default-ck");
+    let o = out.to_str().unwrap();
+    let (code, _, stderr) = run(&[
+        "export",
+        "hftbacktest",
+        NODE,
+        "--market",
+        "SOL=2",
+        "--out",
+        o,
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(out.join("SOL.npy").is_file());
+    let _ = std::fs::remove_dir_all(&out);
 }

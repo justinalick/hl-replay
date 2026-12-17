@@ -57,18 +57,26 @@
 //!
 //! # Hypothetical orders
 //!
-//! [`Live::place`] rests a hypothetical order (it pays no priority fee)
-//! at the back of its level after a latency in blocks, and tracks its
-//! queue place and fills with [`crate::sim::Queue`], the simulator's own
-//! queue model, on every later event. [`Live::queue_ahead`] gives the size
+//! [`Live::place_order`] places a hypothetical order (it pays no priority
+//! fee) after a latency in blocks, sorted into its block as the offline
+//! simulator sorts it: a post-only order rests at the back of its level
+//! or is rejected if it would cross; a GTC or IOC order takes what
+//! crosses, level by level, from the book as it stands there (no impact:
+//! the real book is not changed), and a GTC remainder rests. A resting one
+//! is tracked with [`crate::sim::Queue`], the simulator's own queue model,
+//! on every later event. On the node fixture they end exactly as the
+//! simulator ends the same orders (`tests/live_fixture.rs`). [`Live::queue_ahead`] gives the size
 //! ahead of a real resting order by oid, or by cloid with
 //! [`Live::watch_cloid`] when the node writes order statuses.
 
+pub mod demo;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write as _};
+use std::io::{self, Read, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -78,10 +86,10 @@ use std::hash::Hasher as _;
 
 use crate::book::Book;
 use crate::check::Stream;
-use crate::event::{Event, Side};
+use crate::event::{Class, Event, Side};
 use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader};
 use crate::num::{Px, Scale, Sz};
-use crate::sim::Queue;
+use crate::sim::{PRIORITY_FEES_LIVE_NS, Queue, Tif};
 use crate::source::height_in_name;
 
 /// Settings for [`Live::open`].
@@ -106,14 +114,25 @@ pub struct LiveConfig {
     pub info_server: Option<String>,
     /// How often to ask the info server for a checkpoint.
     pub snapshot_every: Duration,
-    /// How long [`Live::run`] sleeps when there is nothing new.
+    /// Watch the stream and checkpoint directories for changes (inotify
+    /// on Linux, through the `notify` crate), so [`Live::wait`] and
+    /// [`Live::run`] wake as soon as the node writes. If the watch can't be
+    /// set up, live mode polls instead ([`Live::watch_error`]).
+    pub watch: bool,
+    /// While watching: the longest [`Live::wait`] waits with no change
+    /// seen before it returns anyway, so a missed notification costs at
+    /// most this.
+    pub rescan_every: Duration,
+    /// When not watching: how long [`Live::run`] sleeps when there is
+    /// nothing new.
     pub poll_every: Duration,
 }
 
 impl LiveConfig {
     /// Settings for `root`, checkpoints in `checkpoints`, and the markets
     /// given; the rest default (stall 5 s, 30,000 unverified blocks, no
-    /// info server, poll every 2 ms).
+    /// info server, watch for changes and look anyway every 100 ms; with no
+    /// watch, poll every 2 ms).
     pub fn new(
         root: impl Into<PathBuf>,
         checkpoints: impl Into<PathBuf>,
@@ -128,6 +147,8 @@ impl LiveConfig {
             max_unverified: 30_000,
             info_server: None,
             snapshot_every: Duration::from_secs(600),
+            watch: true,
+            rescan_every: Duration::from_millis(100),
             poll_every: Duration::from_millis(2),
         }
     }
@@ -333,6 +354,9 @@ pub enum VirtualState {
     Resting,
     /// Filled in full.
     Filled,
+    /// An IOC order whose unfilled part expired when it arrived (its
+    /// taker fills, if any, are in [`VirtualOrder::taker_fills`]).
+    Expired,
     /// Refused or dropped, and why.
     Dropped(String),
 }
@@ -348,24 +372,35 @@ pub struct VirtualOrder {
     pub px: Px,
     /// Size.
     pub sz: Sz,
+    /// Time in force.
+    pub tif: Tif,
     /// State.
     pub state: VirtualState,
-    /// Fills: block and size.
+    /// Fills while resting (maker), at its price: block and size.
     pub fills: Vec<(u64, Sz)>,
+    /// Fills on arrival (taker): block, price of the level taken, size.
+    pub taker_fills: Vec<(u64, Px, Sz)>,
     queue: Option<Queue>,
 }
 
 impl VirtualOrder {
-    /// Size ahead of it in the queue, once resting.
+    /// Size ahead of it in the queue, while resting.
     #[must_use]
     pub fn ahead(&self) -> Option<Sz> {
+        if self.state != VirtualState::Resting {
+            return None;
+        }
         self.queue.as_ref().map(Queue::ahead)
     }
 
-    /// Size not yet filled.
+    /// Size not yet filled (for an expired IOC order, the part that
+    /// expired).
     #[must_use]
     pub fn remaining(&self) -> Sz {
-        self.queue.as_ref().map_or(self.sz, Queue::remaining)
+        let taken: u64 = self.taker_fills.iter().map(|f| f.2.0).sum();
+        self.queue
+            .as_ref()
+            .map_or(Sz(self.sz.0 - taken), Queue::remaining)
     }
 }
 
@@ -478,6 +513,14 @@ impl Tail {
         self.caught_up = false;
         if let Some(p) = files.get(pick) {
             self.open(p.clone())?;
+            if self.growing {
+                // Skip to near `from` instead of reading the hour from its
+                // top (an all-coin hour of diffs is gigabytes).
+                let mut f = File::open(p)?;
+                let at = line_before(&mut f, from)?;
+                f.seek(io::SeekFrom::Start(at))?;
+                self.src = Some(Box::new(f));
+            }
         } else {
             self.path = None;
             self.src = None;
@@ -663,6 +706,29 @@ impl Tail {
 }
 
 /// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
+/// Where hypothetical orders arrive in one block's events of one market,
+/// as indexes to insert before: post-only orders after the post-only adds
+/// of the block's last batch, GTC and IOC orders after its cancels, or
+/// after its takers too when `takers_first` (a taker of the block paid a
+/// priority fee, and hypothetical orders pay none). The data cannot say
+/// which batch an order would have been in, so it joins the last one,
+/// never ahead of an event it could have been behind.
+fn arrival_points(events: &[Event], takers_first: bool) -> (usize, usize) {
+    let last = events
+        .windows(2)
+        .rposition(|w| w[1].class < w[0].class)
+        .map_or(0, |i| i + 1);
+    let tail = &events[last..];
+    let after = |c: Class| last + tail.iter().position(|e| e.class > c).unwrap_or(tail.len());
+    let alo = after(Class::Maker);
+    let taker = if takers_first {
+        events.len()
+    } else {
+        after(Class::Cancel)
+    };
+    (alo, taker)
+}
+
 fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !dir.is_dir() {
@@ -694,6 +760,70 @@ fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Read the `block_number` of the line starting at `at`, if it is there.
+fn block_at(f: &mut File, at: u64) -> io::Result<Option<u64>> {
+    let mut head = [0u8; 256];
+    f.seek(io::SeekFrom::Start(at))?;
+    let n = f.read(&mut head)?;
+    let head = &head[..n];
+    let key = b"\"block_number\":";
+    let Some(i) = head.windows(key.len()).position(|w| w == key) else {
+        return Ok(None);
+    };
+    let digits: Vec<u8> = head[i + key.len()..]
+        .iter()
+        .copied()
+        .skip_while(u8::is_ascii_whitespace)
+        .take_while(u8::is_ascii_digit)
+        .collect();
+    if i + key.len() + digits.len() >= n {
+        return Ok(None); // cut off
+    }
+    Ok(std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|d| d.parse().ok()))
+}
+
+/// The start of the first line at or after `from_byte`, before `end`.
+fn next_line_start(f: &mut File, from_byte: u64, end: u64) -> io::Result<Option<u64>> {
+    if from_byte == 0 {
+        return Ok(Some(0));
+    }
+    f.seek(io::SeekFrom::Start(from_byte - 1))?;
+    let mut buf = vec![0u8; 1 << 16];
+    let mut pos = from_byte - 1;
+    while pos < end {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+            let s = pos + i as u64 + 1;
+            return Ok((s < end).then_some(s));
+        }
+        pos += n as u64;
+    }
+    Ok(None)
+}
+
+/// A line start in a by-block file at or before the first line of block
+/// `from` (within about 1 MB of it), found by bisection on the file's
+/// ascending block numbers; 0 when none can be read.
+fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
+    let (mut lo, mut hi) = (0u64, f.metadata()?.len());
+    while hi - lo > 1 << 20 {
+        let mid = lo + (hi - lo) / 2;
+        match next_line_start(f, mid, hi)? {
+            Some(s) => match block_at(f, s)? {
+                Some(b) if b < from => lo = s,
+                _ => hi = mid,
+            },
+            None => hi = mid,
+        }
+    }
+    Ok(lo)
+}
+
 /// The first block number in a node file, if it has a whole first line.
 fn first_block(p: &Path) -> io::Result<Option<u64>> {
     let mut r = node::open(p).map_err(|e| io::Error::other(e.to_string()))?;
@@ -722,6 +852,67 @@ fn stream_dir(root: &Path, stream: &str) -> Option<PathBuf> {
 
 type Loaded = (u64, PathBuf, Result<Vec<Checkpoint>, String>);
 
+/// Waits as [`Live::wait`] does; from [`Live::waiter`].
+#[derive(Clone, Debug)]
+pub struct Waiter {
+    woken: Option<Arc<Mutex<Receiver<()>>>>,
+    rescan_every: Duration,
+    poll_every: Duration,
+}
+
+impl Waiter {
+    /// As [`Live::wait`].
+    #[must_use]
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let Some(rx) = &self.woken else {
+            std::thread::sleep(self.poll_every.min(timeout));
+            return false;
+        };
+        let Ok(rx) = rx.lock() else {
+            std::thread::sleep(self.poll_every.min(timeout));
+            return false;
+        };
+        let woken = match rx.recv_timeout(self.rescan_every.min(timeout)) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
+        };
+        while rx.try_recv().is_ok() {}
+        woken
+    }
+}
+
+/// A watch on the directories live mode reads: every change, and every
+/// finished background job, sends a wake-up.
+struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    wake: Sender<()>,
+    woken: Arc<Mutex<Receiver<()>>>,
+}
+
+impl Watch {
+    fn new(streams: &[&Path], checkpoints: &Path) -> notify::Result<Self> {
+        use notify::{EventKind, RecursiveMode, Watcher as _};
+        let (wake, woken) = std::sync::mpsc::channel();
+        let tx = wake.clone();
+        let mut watcher = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+            // Opening and reading a file is no news; anything else (data
+            // written, a file or hour directory made, an error) is.
+            if !matches!(&r, Ok(e) if matches!(e.kind, EventKind::Access(_))) {
+                let _ = tx.send(());
+            }
+        })?;
+        for d in streams {
+            watcher.watch(d, RecursiveMode::Recursive)?;
+        }
+        watcher.watch(checkpoints, RecursiveMode::NonRecursive)?;
+        Ok(Self {
+            _watcher: watcher,
+            wake,
+            woken: Arc::new(Mutex::new(woken)),
+        })
+    }
+}
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
@@ -742,6 +933,10 @@ pub struct Live {
     pending: BTreeMap<u64, PathBuf>,
     tried: FxHashSet<PathBuf>,
     loading: Option<Receiver<Loaded>>,
+    watch: Option<Watch>,
+    watch_error: Option<String>,
+    /// Notes found outside a poll, handed out by the next one.
+    queued: Vec<Note>,
     last_scan: Option<Instant>,
     last_snapshot: Option<Instant>,
     snapshot_job: Option<Receiver<Result<PathBuf, String>>>,
@@ -831,28 +1026,62 @@ impl Live {
             stats: Stats::default(),
             virtuals: Vec::new(),
             cloids: FxHashMap::default(),
+            watch: None,
+            watch_error: None,
+            queued: Vec::new(),
             cfg,
         };
+        live.start_watch();
         live.scan_checkpoints(true)?;
-        // Start at the newest checkpoint the files reach.
-        let first_diff = hourly(&live.tails[0].dir)?
-            .first()
-            .map(|p| first_block(p))
-            .transpose()?
-            .flatten();
+        live.snapshot_first()?;
+        // Start at the newest checkpoint the files reach; with none, at the
+        // newest hour (a checkpoint taken from now on can seed it).
+        let files = hourly(&live.tails[0].dir)?;
+        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        let mut newest = None;
+        for p in files.iter().rev() {
+            if let Some(b) = first_block(p)? {
+                newest = Some(b);
+                break;
+            }
+        }
         let from = live
             .pending
             .keys()
             .rev()
             .copied()
             .find(|&h| first_diff.is_some_and(|f| f <= h + 1))
-            .map_or_else(|| first_diff.unwrap_or(0), |h| h + 1);
+            .map_or_else(|| newest.unwrap_or(0), |h| h + 1);
         // Older checkpoints can't seed: the log starts after them.
         live.pending.retain(|&h, _| h + 1 >= from);
         for t in &mut live.tails {
             t.seek(from)?;
         }
         Ok(live)
+    }
+
+    /// With an info server and no checkpoint the files reach, ask it for
+    /// one now and start right after it, instead of at the top of the
+    /// newest hour (minutes of catch-up on mainnet). On failure, start as
+    /// without; [`Self::poll`] asks again on its schedule and says why.
+    fn snapshot_first(&mut self) -> io::Result<()> {
+        let Some(addr) = self.cfg.info_server.clone() else {
+            return Ok(());
+        };
+        let files = hourly(&self.tails[0].dir)?;
+        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        if self
+            .pending
+            .keys()
+            .any(|&h| first_diff.is_some_and(|f| f <= h + 1))
+        {
+            return Ok(());
+        }
+        if info_snapshot(&addr, &self.cfg.checkpoints).is_ok() {
+            self.last_snapshot = Some(Instant::now());
+            self.scan_checkpoints(true)?;
+        }
+        Ok(())
     }
 
     /// The markets, in the order given.
@@ -944,21 +1173,49 @@ impl Live {
             .flatten()
     }
 
-    /// Place a hypothetical order on market `coin`: it rests at the back of
-    /// its level `latency` blocks after the current head (at least one), and
-    /// pays no priority fee. A price that would cross when it arrives is
-    /// refused there ([`VirtualState::Dropped`]): only resting orders are
-    /// modelled live. Returns its index for [`Self::virtual_order`].
+    /// Place a hypothetical post-only order on market `coin`:
+    /// [`Self::place_order`] with [`Tif::Alo`]. A price that would cross
+    /// when it arrives is rejected there ([`VirtualState::Dropped`]), as
+    /// Hyperliquid rejects it.
     ///
     /// # Errors
     ///
-    /// [`LiveError::Config`] for an unknown market or a zero size.
+    /// As [`Self::place_order`].
     pub fn place(
         &mut self,
         coin: &str,
         side: Side,
         px: Px,
         sz: Sz,
+        latency: u64,
+    ) -> Result<usize, LiveError> {
+        self.place_order(coin, side, px, sz, Tif::Alo, latency)
+    }
+
+    /// Place a hypothetical order on market `coin`. It arrives in the
+    /// block `latency` blocks after the current head (at least one), pays
+    /// no priority fee, and is sorted into that block as the simulator
+    /// sorts it ([`crate::sim`]): into the block's last batch, a post-only
+    /// ([`Tif::Alo`]) order after the batch's post-only adds, a GTC or IOC
+    /// order after its cancels and before its takers, or after its takers
+    /// when one of them paid a priority fee. A post-only order that would
+    /// cross is rejected. A GTC or IOC order takes what crosses, level by
+    /// level, from the book as it stands there ([`VirtualOrder::taker_fills`];
+    /// the real book is not changed, so later events still trade the size
+    /// it took: no impact). A GTC remainder rests at the back of its level
+    /// and is tracked as a post-only one is; an IOC remainder expires.
+    /// Returns its index for [`Self::virtual_order`].
+    ///
+    /// # Errors
+    ///
+    /// [`LiveError::Config`] for an unknown market or a zero size.
+    pub fn place_order(
+        &mut self,
+        coin: &str,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        tif: Tif,
         latency: u64,
     ) -> Result<usize, LiveError> {
         let market = self
@@ -973,8 +1230,10 @@ impl Live {
             side,
             px,
             sz,
+            tif,
             state: VirtualState::Pending { at },
             fills: Vec::new(),
+            taker_fills: Vec::new(),
             queue: None,
         });
         Ok(self.virtuals.len() - 1)
@@ -995,6 +1254,7 @@ impl Live {
     pub fn poll(&mut self) -> Result<Progress, LiveError> {
         let mut p = Progress::default();
         self.scan_checkpoints(false)?;
+        p.notes.append(&mut self.queued);
         self.ask_info_server(&mut p.notes);
         self.receive_checkpoint(&mut p.notes);
         let mut trouble = Vec::new();
@@ -1014,9 +1274,9 @@ impl Live {
         Ok(p)
     }
 
-    /// Call [`Self::poll`] until `until` (or forever), sleeping
-    /// [`LiveConfig::poll_every`] when there is nothing new, and hand each
-    /// non-empty result to `f`; stop when `f` returns false.
+    /// Call [`Self::poll`] until `until` (or forever), waiting
+    /// ([`Self::wait`]) when there is nothing new, and hand each non-empty
+    /// result to `f`; stop when `f` returns false.
     ///
     /// # Errors
     ///
@@ -1032,13 +1292,87 @@ impl Live {
             }
             let p = self.poll()?;
             if p.blocks == 0 && p.notes.is_empty() {
-                std::thread::sleep(self.cfg.poll_every);
+                let left = until.map_or(Duration::MAX, |u| {
+                    u.saturating_duration_since(Instant::now())
+                });
+                self.wait(left);
                 continue;
             }
             if !f(self, &p) {
                 return Ok(());
             }
         }
+    }
+
+    /// The events applied to market `coin`'s book in blocks after `after`,
+    /// in the order applied, with the first block the log still holds.
+    /// `None` when not serving or `coin` is not a market.
+    ///
+    /// The log runs from the last matched checkpoint to [`Self::head`], and
+    /// while serving the book equals that checkpoint plus the log. A caller
+    /// that streams these events must start over from the whole book when
+    /// the first block is above `after + 1` (a checkpoint dropped blocks it
+    /// has not seen yet) and after every [`Note::Seeded`]: a checkpoint
+    /// mismatch reseeds the book within one poll, with no gap in the log.
+    #[must_use]
+    pub fn events_after(&self, coin: &str, after: u64) -> Option<(u64, &[Event])> {
+        let k = self.market(coin)?;
+        if !matches!(self.health, Health::Serving { .. }) {
+            return None;
+        }
+        let from = self.log_from?;
+        let log = &self.log[k];
+        let i = log.partition_point(|e| e.block.is_some_and(|b| b <= after));
+        Some((from, &log[i..]))
+    }
+
+    /// Wait until something may be new: while watching, until a watched
+    /// directory changes or a background checkpoint job finishes, at most
+    /// `timeout` and [`LiveConfig::rescan_every`]; otherwise sleep
+    /// [`LiveConfig::poll_every`] (at most `timeout`). Returns true if woken
+    /// by a change. Changes seen during a [`Self::poll`] are kept, so a
+    /// write between a poll and this call is never slept through.
+    pub fn wait(&mut self, timeout: Duration) -> bool {
+        self.waiter().wait(timeout)
+    }
+
+    /// A handle that does what [`Self::wait`] does and can be sent to
+    /// another thread (to wait without holding a lock on the [`Live`]).
+    #[must_use]
+    pub fn waiter(&self) -> Waiter {
+        Waiter {
+            woken: self.watch.as_ref().map(|w| Arc::clone(&w.woken)),
+            rescan_every: self.cfg.rescan_every,
+            poll_every: self.cfg.poll_every,
+        }
+    }
+
+    /// True when watching the directories for changes
+    /// ([`LiveConfig::watch`]).
+    #[must_use]
+    pub fn watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Why the watch asked for could not be set up (live mode then polls).
+    #[must_use]
+    pub fn watch_error(&self) -> Option<&str> {
+        self.watch_error.as_deref()
+    }
+
+    fn start_watch(&mut self) {
+        if !self.cfg.watch {
+            return;
+        }
+        let streams: Vec<&Path> = self.tails.iter().map(|t| t.dir.as_path()).collect();
+        match Watch::new(&streams, &self.cfg.checkpoints) {
+            Ok(w) => self.watch = Some(w),
+            Err(e) => self.watch_error = Some(e.to_string()),
+        }
+    }
+
+    fn waker(&self) -> Option<Sender<()>> {
+        self.watch.as_ref().map(|w| w.wake.clone())
     }
 
     fn stop(&mut self, reason: String, need: u64, notes: &mut Vec<Note>) {
@@ -1162,7 +1496,7 @@ impl Live {
         self.log_from.get_or_insert(b);
         let serving = matches!(self.health, Health::Serving { .. });
         for k in 0..self.books.len() {
-            let unmatched = self.decoder.take(k, &mut self.scratch);
+            let (unmatched, paid) = self.decoder.take(k, &mut self.scratch);
             if unmatched > 0 {
                 self.stop(
                     format!("block {b}: {unmatched} maker fills have no update diff"),
@@ -1172,14 +1506,11 @@ impl Live {
             }
             self.stats.events += self.scratch.len() as u64;
             if serving && matches!(self.health, Health::Serving { .. }) {
-                if let Err(e) = self.apply(k, b) {
+                if let Err(e) = self.apply(k, b, paid) {
                     self.stop(format!("block {b}: {e}"), b, notes);
                 }
             }
             self.log[k].append(&mut self.scratch);
-        }
-        if serving && matches!(self.health, Health::Serving { .. }) {
-            self.activate_virtuals(b);
         }
         // A book that cannot be checked is not served.
         if let (Health::Serving { verified }, Some(_)) = (&self.health, self.base_height) {
@@ -1217,14 +1548,28 @@ impl Live {
         }
     }
 
-    /// Apply the scratch events of market `k` to its book, feeding the
-    /// hypothetical orders first.
-    fn apply(&mut self, k: usize, b: u64) -> Result<(), String> {
-        let book = &mut self.books[k];
-        for e in &self.scratch {
+    /// Apply the scratch events of market `k` (one block) to its book,
+    /// feeding the hypothetical orders first, and bring in those that
+    /// arrive in this block at their place in its sort.
+    fn apply(&mut self, k: usize, b: u64, paid: bool) -> Result<(), String> {
+        let ts = self.head_ts;
+        let (alo_at, taker_at) = arrival_points(&self.scratch, paid && ts >= PRIORITY_FEES_LIVE_NS);
+        let n = self.scratch.len();
+        for i in 0..=n {
+            if i == alo_at {
+                self.arrive(k, b, true);
+            }
+            if i == taker_at {
+                self.arrive(k, b, false);
+            }
+            if i == n {
+                break;
+            }
+            let e = self.scratch[i];
+            let book = &mut self.books[k];
             for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
                 if let (VirtualState::Resting, Some(q)) = (&v.state, v.queue.as_mut()) {
-                    let filled = q.on_event(book, e);
+                    let filled = q.on_event(book, &e);
                     if filled > 0 {
                         v.fills.push((b, Sz(filled)));
                         if q.remaining().0 == 0 {
@@ -1233,7 +1578,7 @@ impl Live {
                     }
                 }
             }
-            book.apply(e).map_err(|err| err.to_string())?;
+            book.apply(&e).map_err(|err| err.to_string())?;
         }
         for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
             if let Some(q) = v.queue.as_mut() {
@@ -1243,28 +1588,63 @@ impl Live {
         Ok(())
     }
 
-    fn activate_virtuals(&mut self, b: u64) {
+    /// Bring in the pending hypothetical orders of market `k` due by block
+    /// `b`: the post-only ones (`alo`) or the GTC and IOC ones, in the
+    /// order they were placed.
+    fn arrive(&mut self, k: usize, b: u64, alo: bool) {
         let ts = self.head_ts;
+        let book = &self.books[k];
         for v in &mut self.virtuals {
             let VirtualState::Pending { at } = v.state else {
                 continue;
             };
-            if b + 1 < at {
+            if v.market != k || at > b || (v.tif == Tif::Alo) != alo {
                 continue;
             }
-            let book = &self.books[v.market];
-            let crosses = match v.side {
-                Side::Bid => book.best_ask().is_some_and(|a| v.px >= a),
-                Side::Ask => book.best_bid().is_some_and(|bb| v.px <= bb),
+            let crosses = |px: Px| match v.side {
+                Side::Bid => px <= v.px,
+                Side::Ask => px >= v.px,
             };
-            if crosses {
-                v.state = VirtualState::Dropped(
-                    "would cross on arrival: only resting orders are modelled live".into(),
-                );
+            let opp = match v.side {
+                Side::Bid => Side::Ask,
+                Side::Ask => Side::Bid,
+            };
+            if v.tif == Tif::Alo {
+                if book
+                    .levels_best_first(opp)
+                    .next()
+                    .is_some_and(|(px, _)| crosses(px))
+                {
+                    v.state = VirtualState::Dropped(
+                        "post-only order would cross on arrival: Hyperliquid rejects it".into(),
+                    );
+                    continue;
+                }
+                v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
+                v.state = VirtualState::Resting;
                 continue;
             }
-            v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
-            v.state = VirtualState::Resting;
+            let mut left = v.sz.0;
+            for (px, l) in book.levels_best_first(opp) {
+                if left == 0 || !crosses(px) {
+                    break;
+                }
+                let f = left.min(l.total);
+                if f == 0 {
+                    continue;
+                }
+                left -= f;
+                v.taker_fills.push((b, px, Sz(f)));
+            }
+            v.state = if left == 0 {
+                VirtualState::Filled
+            } else if v.tif == Tif::Gtc {
+                v.queue =
+                    Some(Queue::join_back(book, v.side, v.px, Sz(left)).placed_without_fee(ts));
+                VirtualState::Resting
+            } else {
+                VirtualState::Expired
+            };
         }
     }
 
@@ -1363,6 +1743,15 @@ impl Live {
                     self.pending.entry(h).or_insert_with(|| p.clone());
                 }
                 self.tried.insert(p);
+            } else if !e.file_name().to_string_lossy().starts_with('.') {
+                // As node directories treat it: never guess a height.
+                self.queued.push(Note::BadCheckpoint {
+                    file: p.clone(),
+                    reason: "no block height in its name (name checkpoints by height, \
+                             e.g. 1260150000.json): not used"
+                        .into(),
+                });
+                self.tried.insert(p);
             }
         }
         Ok(())
@@ -1398,6 +1787,7 @@ impl Live {
         self.pending.remove(&h);
         let markets = self.cfg.markets.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.waker();
         std::thread::spawn(move || {
             let r: Result<Vec<Checkpoint>, String> = markets
                 .iter()
@@ -1406,6 +1796,9 @@ impl Live {
                 })
                 .collect();
             let _ = tx.send((h, path, r));
+            if let Some(w) = wake {
+                let _ = w.send(());
+            }
         });
         self.loading = Some(rx);
         let _ = notes;
@@ -1563,15 +1956,19 @@ impl Live {
         let retry = waiting
             && self
                 .last_snapshot
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(30));
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(120));
         if !due && !retry {
             return;
         }
         self.last_snapshot = Some(Instant::now());
         let dir = self.cfg.checkpoints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.waker();
         std::thread::spawn(move || {
             let _ = tx.send(info_snapshot(&addr, &dir));
+            if let Some(w) = wake {
+                let _ = w.send(());
+            }
         });
         self.snapshot_job = Some(rx);
     }
@@ -1584,10 +1981,6 @@ impl Live {
 ///
 /// A description of what failed.
 pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
-    #[derive(Deserialize)]
-    struct H {
-        height: u64,
-    }
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join("info_l4_snapshot.json.tmp");
     let body = serde_json::json!({
@@ -1615,10 +2008,145 @@ pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
             resp.lines().next().unwrap_or("")
         ));
     }
-    let f = File::open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let h: H = serde_json::from_reader(io::BufReader::new(f))
-        .map_err(|e| format!("{}: no height: {e}", tmp.display()))?;
-    let out = dir.join(format!("{}.l4_snapshot.json", h.height));
+    let height = match snapshot_height(&tmp) {
+        Ok(h) => h,
+        Err(e) => {
+            // Don't leave a large unusable file behind.
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    let out = dir.join(format!("{height}.l4_snapshot.json"));
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The height of an info-server snapshot file: `[height, books]` (what
+/// `includeHeightInOutput` writes) or `{"height": ..}`. Reads only the
+/// first bytes.
+fn snapshot_height(p: &Path) -> Result<u64, String> {
+    let mut head = vec![0; 4096];
+    let n = File::open(p)
+        .and_then(|mut f| f.read(&mut head))
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    let text = String::from_utf8_lossy(&head[..n]);
+    let t = text.trim_start();
+    let digits = if let Some(rest) = t.strip_prefix('[') {
+        rest.trim_start()
+    } else if let Some(i) = t.find("\"height\"") {
+        t[i + 8..].trim_start().trim_start_matches(':').trim_start()
+    } else {
+        ""
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end]
+        .parse()
+        .map_err(|_| format!("{}: no height at the start of the snapshot", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_height_reads_both_shapes() {
+        let dir = std::env::temp_dir().join(format!("hl-live-h-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.json");
+        for (text, h) in [
+            (
+                "[\n  1260150000,\n  [\n    [\"SOL\", {}]]]",
+                Some(1_260_150_000),
+            ),
+            ("{\"height\": 42, \"books\": []}", Some(42)),
+            ("[[\"SOL\", {}]]", None),
+        ] {
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(snapshot_height(&p).ok(), h, "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::event::EventKind;
+
+    fn ev(class: Class) -> Event {
+        Event {
+            ts_ns: 1,
+            block: Some(1),
+            seq: 0,
+            oid: 1,
+            side: Side::Bid,
+            px: Px(1),
+            kind: EventKind::Remove {
+                reason: crate::event::RemoveReason::Cancel,
+            },
+            class,
+        }
+    }
+
+    #[test]
+    fn arrivals_join_the_last_batch() {
+        use Class::{Cancel, Lead, Maker, Taker};
+        let evs: Vec<Event> = [
+            Lead, Maker, Cancel, Taker, Maker, Maker, Cancel, Taker, Taker,
+        ]
+        .into_iter()
+        .map(ev)
+        .collect();
+        // Last batch starts at 4: post-only after its adds (6), takers
+        // after its cancel (7), or after every taker when one paid (9).
+        assert_eq!(arrival_points(&evs, false), (6, 7));
+        assert_eq!(arrival_points(&evs, true), (6, 9));
+        assert_eq!(arrival_points(&[], false), (0, 0));
+        let only_takers: Vec<Event> = [Taker, Taker].into_iter().map(ev).collect();
+        assert_eq!(arrival_points(&only_takers, false), (0, 0));
+        let lead: Vec<Event> = [Lead, Taker].into_iter().map(ev).collect();
+        assert_eq!(arrival_points(&lead, false), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+
+    #[test]
+    fn line_before_lands_just_before_the_block() {
+        use std::fmt::Write as _;
+        let p = std::env::temp_dir().join(format!("hl-replay-seek-{}", std::process::id()));
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        for b in 1_000..6_000u64 {
+            starts.push((b, text.len() as u64));
+            // Lines of uneven length, as blocks are.
+            let pad = " ".repeat(usize::try_from(b % 7).unwrap() * 150);
+            let _ = writeln!(
+                text,
+                "{{\"local_time\":\"2026-12-16T19:16:31.215075875\",\"block_time\":\"2026-12-16T19:16:30.966113088\",\"block_number\":{b},\"events\":[{pad}]}}"
+            );
+        }
+        std::fs::write(&p, &text).unwrap();
+        let mut f = File::open(&p).unwrap();
+        for from in [500, 1_000, 1_001, 3_333, 5_999, 6_000, 9_000] {
+            let at = line_before(&mut f, from).unwrap();
+            let (b, s) = *starts.iter().rev().find(|(_, s)| *s <= at).unwrap();
+            assert_eq!(s, at, "not a line start");
+            assert!(b < from || at == 0, "{from}: landed on {b}");
+            let target = starts
+                .iter()
+                .find(|(x, _)| *x >= from)
+                .map_or(text.len() as u64, |t| t.1);
+            assert!(
+                target - at <= 1 << 21,
+                "{from}: {} bytes short",
+                target - at
+            );
+        }
+        let _ = std::fs::remove_file(&p);
+    }
 }

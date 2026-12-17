@@ -26,11 +26,13 @@ from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node,
 from ._hl_replay import oids_in_export
 from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
+from ._hl_replay import NativeDemo as _NativeDemo
 from ._hl_replay import NativeLive as _NativeLive
 
 __all__ = [
     "Context",
     "Live",
+    "LiveDemo",
     "Markets",
     "NodeReplay",
     "OwnOrders",
@@ -41,9 +43,10 @@ __all__ = [
     "export_hftbacktest",
     "extract",
     "fixture_paths",
+    "node_fixture_dir",
     "node_fixture_paths",
 ]
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 _FIXTURE = Path(__file__).parent / "fixture"
 
@@ -78,6 +81,7 @@ class Live:
         snapshot_every_s: float = 600.0,
         max_unverified: int = 30_000,
         stall_s: float = 5.0,
+        watch: bool = True,
     ) -> None:
         self._n = _NativeLive(
             str(Path(root).expanduser()),
@@ -88,6 +92,7 @@ class Live:
             snapshot_every_s,
             max_unverified,
             stall_s,
+            watch,
         )
 
     def poll(self) -> dict:
@@ -98,7 +103,9 @@ class Live:
     def updates(self, seconds: float | None = None, every_ms: float = 0.0, idle_ms: float = 2.0) -> Iterator[dict]:
         """Poll until ``seconds`` pass (or forever) and yield, at most every
         ``every_ms``, ``{"block", "block_time_ns", "blocks", "notes",
-        "health"}`` whenever blocks were applied or something was noted."""
+        "health"}`` whenever blocks were applied or something was noted.
+        With nothing new it waits for the node to write (``wait``), or,
+        when not watching, sleeps ``idle_ms``."""
         import time
 
         end = None if seconds is None else time.monotonic() + seconds
@@ -121,7 +128,27 @@ class Live:
                 }
                 blocks, notes = 0, []
             elif not b and not n:
-                time.sleep(idle_ms / 1000)
+                left = 0.1 if end is None else max(0.0, end - time.monotonic())
+                if self._n.watching():
+                    self._n.wait(min(0.1, left))
+                else:
+                    time.sleep(min(idle_ms / 1000, left))
+
+    def wait(self, timeout_s: float = 0.1) -> bool:
+        """Wait up to ``timeout_s`` for the node to write (at most 100 ms
+        while watching, the poll interval otherwise); True if woken by a
+        change. Use between ``poll`` calls in your own loop."""
+        return self._n.wait(timeout_s)
+
+    def watching(self) -> bool:
+        """True when the node's directories are watched for changes
+        (inotify on Linux); False when polling (``watch=False``, or the
+        watch failed: see ``watch_error``)."""
+        return self._n.watching()
+
+    def watch_error(self) -> str | None:
+        """Why the directory watch could not be set up, if it could not."""
+        return self._n.watch_error()
 
     def health(self) -> dict:
         """``serving``, ``verified_at`` and ``blocks_since_verified``, or
@@ -155,16 +182,24 @@ class Live:
         """The oid of a followed cloid, once the node shows it open."""
         return self._n.cloid_oid(cloid)
 
-    def place(self, coin: str, side: str, px: float, sz: float, latency: int = 1) -> int:
-        """Rest a hypothetical order (no priority fee) at the back of its
-        level ``latency`` blocks from now; returns an id for
-        ``virtual_order``. A price that would cross on arrival is dropped:
-        only resting orders are modelled live."""
-        return self._n.place(coin, side, px, sz, latency)
+    def place(
+        self, coin: str, side: str, px: float, sz: float, latency: int = 1, tif: str = "alo"
+    ) -> int:
+        """Place a hypothetical order (no priority fee) that arrives
+        ``latency`` chain blocks from now (the offline simulator counts
+        only blocks that touch the coin), sorted into that block as the
+        simulator sorts it; returns an id for ``virtual_order``. ``tif``:
+        ``"alo"`` (post-only: rejected if it would cross, else rests at the
+        back of its level), ``"gtc"`` (takes what crosses from the book,
+        rests the rest) or ``"ioc"`` (takes what crosses, the rest
+        expires). Taking does not change the real book (no impact)."""
+        return self._n.place(coin, side, px, sz, latency, tif)
 
     def virtual_order(self, id: int) -> dict:
-        """``state`` (pending, resting, filled, dropped), ``ahead``,
-        ``remaining``, ``fills`` as (block, size)."""
+        """``state`` (pending, resting, filled, expired, dropped),
+        ``reason`` (for dropped), ``ahead`` (while resting), ``remaining``,
+        ``fills`` while resting as (block, size), ``taker_fills`` on
+        arrival as (block, price, size)."""
         return self._n.virtual_order(id)
 
     def stats(self) -> dict:
@@ -293,27 +328,97 @@ def fixture_paths() -> tuple[str, str, str]:
     )
 
 
-def node_fixture_paths() -> dict:
-    """Keyword arguments for :class:`NodeReplay` on the bundled node fixture.
+def node_fixture_dir(market: str = "SOL") -> str:
+    """The directory of a bundled node fixture (``"SOL"`` or
+    ``"xyz:GOLD"``, see :func:`node_fixture_paths`), e.g. for
+    ``hl-replay live --demo``."""
+    return str(Path(node_fixture_paths(market)["diffs"]).parent)
 
-    Ten thousand mainnet blocks of SOL (2026-12-16 19:16 to 19:28 UTC,
-    blocks 1260150001 to 1260160000) recorded by our own non-validator
-    node, with the two node checkpoints that bound them. Every user address
-    is replaced by a pseudonym; ``node/README.md`` next to the files says
-    what else was changed. Use it as ``NodeReplay(**node_fixture_paths())``.
+
+class LiveDemo:
+    """A fake node for trying :class:`Live` without one: plays a recorded
+    node fixture (by default the bundled one of ``market``) into a temporary
+    directory as a node writes it, block by block at the recorded pace
+    times ``speed``, stamping each line's ``local_time`` as it is written.
+    The first checkpoint is there from the start and the closing one lands
+    when its block is written. ``live`` follows it::
+
+        with hl_replay.LiveDemo(speed=20) as demo:
+            for u in demo.live.updates(seconds=30, every_ms=1000):
+                print(u["block"], demo.live.l2("SOL", 1))
+
+    ``market`` is ``"SOL"`` or ``"xyz:GOLD"``. The directory is removed by
+    ``close()`` (or leaving the ``with`` block).
     """
-    d = _FIXTURE / "node"
-    base = "sol_1260150001_1260160000"
-    return {
+
+    def __init__(
+        self,
+        speed: float = 1.0,
+        market: str = "SOL",
+        **live_options,
+    ) -> None:
+        sz = node_fixture_paths(market)["sz_decimals"]
+        self._d = _NativeDemo(node_fixture_dir(market), speed)
+        self.live = Live(self._d.root(), self._d.checkpoints(), {market: sz}, **live_options)
+
+    @property
+    def blocks(self) -> tuple[int, int]:
+        """First and last block of the recording."""
+        return self._d.blocks()
+
+    def written(self) -> int:
+        """Last block written so far."""
+        return self._d.written()
+
+    def finished(self) -> bool:
+        """True once every block is written."""
+        return self._d.finished()
+
+    def close(self) -> None:
+        """Stop writing and remove the directory."""
+        self._d.close()
+
+    def __enter__(self) -> "LiveDemo":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def node_fixture_paths(market: str = "SOL") -> dict:
+    """Keyword arguments for :class:`NodeReplay` on a bundled node fixture.
+
+    ``"SOL"`` (default): ten thousand mainnet blocks of SOL (2026-12-16
+    19:16 to 19:28 UTC, blocks 1260150001 to 1260160000), diffs and fills.
+    ``"xyz:GOLD"``: ten thousand blocks of a HIP-3 perp on the ``xyz`` dex
+    (2026-12-17 03:43 to 03:54 UTC, blocks 1260580001 to 1260590000), with
+    order statuses too. Both were recorded by our own non-validator node,
+    with the two node checkpoints that bound them. Every user address is
+    replaced by a pseudonym; the ``README.md`` next to the files says what
+    else was changed. Use it as ``NodeReplay(**node_fixture_paths())``.
+    """
+    fixtures = {
+        "SOL": ("node", "sol", 1_260_150_000, 1_260_160_000, 2, False),
+        "xyz:GOLD": ("node_hip3", "xyzGOLD", 1_260_580_000, 1_260_590_000, 4, True),
+    }
+    if market not in fixtures:
+        raise ValueError(f"no bundled node fixture for {market!r}: choose from {sorted(fixtures)}")
+    sub, prefix, seed, end, sz_decimals, statuses = fixtures[market]
+    d = _FIXTURE / sub
+    base = f"{prefix}_{seed + 1}_{end}"
+    out = {
         "diffs": str(d / f"{base}_node_raw_book_diffs.jsonl.gz"),
         "fills": str(d / f"{base}_node_fills.jsonl.gz"),
         "checkpoints": [
-            str(d / "sol_1260150000_l4_checkpoint.json.gz"),
-            str(d / "sol_1260160000_l4_checkpoint.json.gz"),
+            str(d / f"{prefix}_{seed}_l4_checkpoint.json.gz"),
+            str(d / f"{prefix}_{end}_l4_checkpoint.json.gz"),
         ],
-        "coin": "SOL",
-        "sz_decimals": 2,
+        "coin": market,
+        "sz_decimals": sz_decimals,
     }
+    if statuses:
+        out["statuses"] = str(d / f"{base}_node_order_statuses.jsonl.gz")
+    return out
 
 
 class Strategy:
