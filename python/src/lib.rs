@@ -2,6 +2,8 @@
 //! Hyperliquid node's own files, then read events and per-block book state
 //! as columns for Polars, and simulate hypothetical orders.
 
+mod multi;
+
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -798,5 +800,6 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;
+    m.add_class::<multi::Markets>()?;
     Ok(())
 }

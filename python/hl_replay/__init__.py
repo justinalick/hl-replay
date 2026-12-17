@@ -23,9 +23,11 @@ from pathlib import Path
 import polars as pl
 
 from ._hl_replay import Context, load_node, load_oxford
+from ._hl_replay import Markets
 
 __all__ = [
     "Context",
+    "Markets",
     "NodeReplay",
     "OxfordReplay",
     "Simulation",

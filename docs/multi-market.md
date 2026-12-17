@@ -84,3 +84,15 @@ files in which oids 1, 2 and 5 rest in both SOL and a HIP-3 market.
   interest caps.
 - Test on a real HIP-3 recording: the public fixtures have none yet, so the
   HIP-3 tests use synthetic data.
+
+## Python
+
+```python
+import hl_replay
+
+m = hl_replay.Markets("markets/")          # saved by scripts/fetch_markets.sh
+m.get("xyz:TSLA")                          # sz_decimals, asset, dex, fee scale...
+f = m.fees("xyz:TSLA", maker=0.00015, taker=0.00045)
+# Load each coin with NodeReplay(coin=..., sz_decimals=m.get(coin)["sz_decimals"]),
+# and pass f["maker"], f["taker"] to simulate(maker_fee=..., taker_fee=...).
+```
