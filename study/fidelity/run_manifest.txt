@@ -1,0 +1,8 @@
+{
+ "binary_sha256": "f5a52d651d7526e86df5e2bda125874a65b65061bfd8c180bf4b2acd467fe0ee",
+ "dirty": false,
+ "example": "holdout_sums",
+ "git_commit": "3bc153962c87c2d91d23c3de40ccbb9ae42449cb",
+ "git_tree": "2f257b3dc782ffbaf40b7419a8f80a250b0a6d34",
+ "mirror_manifest_sha256": "bc380efff25d3a771175d1d83788a355b2280d136910b6b0a5764b9bbe037066"
+}
