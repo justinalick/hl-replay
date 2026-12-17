@@ -123,6 +123,13 @@ impl AloRates {
     }
 }
 
+/// Whether a file is `replica_cmds` (its path names it), so that a
+/// directory scan for checkpoints, which takes any file with a block
+/// height in its name, leaves it out.
+pub fn is_replica_cmds(path: &std::path::Path) -> bool {
+    path.to_string_lossy().contains("replica_cmds")
+}
+
 /// Error reading `replica_cmds`.
 #[derive(Debug)]
 pub enum PriorityError {
@@ -640,7 +647,7 @@ impl Bucket {
     }
 
     fn row(&self, label: &str) -> String {
-        let q = |x: Option<f64>| x.map_or_else(|| "-".to_owned(), |v| format!("{v:.2}"));
+        let q = |x: Option<f64>| x.map_or_else(|| "-".to_owned(), |v| format!("{v:.4}"));
         format!(
             "{label:<20} {:>9} {:>8} {:>6.1}% {:>7} {:>7} {:>7} {:>7} {:>12.2}\n",
             self.adds,

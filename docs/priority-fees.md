@@ -18,11 +18,11 @@ From [Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-develop
 You need your node's by-block output and checkpoints (as for every command; run [`hl-replay check`](check.md) first), and the node's `replica_cmds` files for the same blocks (written by default, under `~/hl/data/replica_cmds/`). Hyperliquid also archives them in the requester-pays bucket `s3://hl-mainnet-node-data/replica_cmds/<start>/<date>/<height>.lz4`, about 2 GB per 10,000 blocks in December 2026 (about $0.18 in transfer each); decompress them first (`lz4 -d`, or `zstd -dc --format=lz4`).
 
 ```sh
-hl-replay priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --coin BTC \
+hl-replay priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --market BTC \
     --replica ~/hl/data/replica_cmds/2026-12-12T08:03:58Z/20261216/1260130000 ...
 ```
 
-`--asset`, `--markets` or `--sz-decimals` for coins other than BTC (asset 0), ETH (1) and SOL (5); HIP-3 asset ids are `100000 + 10000 * dex index + coin index` (see [multi-market.md](multi-market.md)). `--json` for scripts. Only orders that rested are read: their oid is in the response's `resting` status. Only verified blocks are reported.
+`--market COIN=szDecimals` with `--asset`, or `--markets <dir>`, for coins other than BTC (asset 0), ETH (1) and SOL (5); HIP-3 asset ids are `100000 + 10000 * dex index + coin index` (see [multi-market.md](multi-market.md)). `--json` for scripts. Only orders that rested are read: their oid is in the response's `resting` status. Only verified blocks are reported.
 
 In Python:
 

@@ -101,16 +101,15 @@ Usage:
       --speed (default 1), and follows it as above until the last block,
       checking each checkpoint as it lands. --market defaults to the
       bundled fixtures' coin (SOL=2, xyz:GOLD=4).
-  hl-replay priority-fees <node data dir> --checkpoints <dir> --coin <COIN>
-          --replica <file>... [--asset <id>] [--markets <dir>]
-          [--sz-decimals <n>] [--from <block>] [--to <block>] [--json]
+  hl-replay priority-fees <node data dir> [--checkpoints <dir>] --market <COIN[=N]>
+          --replica <file>... [--asset <id>] [--from <block>] [--to <block>] [--json]
       What other makers paid for post-only (ALO) priority: read the
       rates of the coin's post-only orders from the node's replica_cmds
       files (plain, .gz or .zst; decompress Hyperliquid's .lz4 archive
       first), replay the verified window and report the share that paid
       and the rates (bp of resting notional) and USDC fees, by distance
-      from the best price and by hour. The asset id comes from --markets
-      (saved meta/perpDexs info), --asset, or is built in for BTC (0),
+      from the best price and by hour. The asset id (as orders name the
+      market) comes from --asset, --markets, or is built in for BTC (0),
       ETH (1) and SOL (5). Fees are charged at placement whether or not
       the order fills. Exit 0 on a report, 2 on a usage, I/O or
       verification error.
@@ -171,7 +170,17 @@ fn help_for(cmd: Option<&str>) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(c) = args.first() {
-        if ["check", "own-orders", "export", "extract", "live", "serve", "priority-fees"].contains(&c.as_str()) {
+        if [
+            "check",
+            "own-orders",
+            "export",
+            "extract",
+            "live",
+            "serve",
+            "priority-fees",
+        ]
+        .contains(&c.as_str())
+        {
             let _ = COMMAND.set(c.clone());
         }
     }
@@ -1409,11 +1418,10 @@ fn builtin_asset(coin: &str) -> Option<u32> {
 struct PrioArgs {
     dir: Option<String>,
     cks: Option<String>,
-    coin: Option<String>,
+    market: Option<MarketArg>,
     replica: Vec<String>,
     asset: Option<u32>,
     markets: Option<String>,
-    sz_dec: Option<u32>,
     window: hl_replay::source::Window,
     json: bool,
 }
@@ -1436,14 +1444,10 @@ fn parse_prio(args: &[String]) -> Result<Option<PrioArgs>, String> {
             "--help" | "-h" => return Ok(None),
             "--json" => o.json = true,
             "--checkpoints" => o.cks = Some(val()?),
-            "--coin" => o.coin = Some(val()?),
+            "--market" => o.market = Some(parse_market(&val()?)?),
             "--markets" => o.markets = Some(val()?),
             "--asset" => {
                 o.asset = Some(u32::try_from(num(val()?)?).map_err(|e| e.to_string())?);
-            }
-            "--sz-decimals" => {
-                let d = u32::try_from(num(val()?)?).ok().filter(|&d| d <= 6);
-                o.sz_dec = Some(d.ok_or("--sz-decimals must be 0 to 6")?);
             }
             "--from" => o.window.from_block = Some(num(val()?)?),
             "--to" => o.window.to_block = Some(num(val()?)?),
@@ -1458,8 +1462,8 @@ fn parse_prio(args: &[String]) -> Result<Option<PrioArgs>, String> {
             s => return Err(format!("unexpected argument {s:?}")),
         }
     }
-    if o.dir.is_none() || o.cks.is_none() || o.coin.is_none() {
-        return Err("priority-fees needs a node data directory, --checkpoints and --coin".into());
+    if o.dir.is_none() || o.market.is_none() {
+        return Err("priority-fees needs a node data directory and --market".into());
     }
     if o.replica.is_empty() {
         return Err("priority-fees needs --replica <replica_cmds file>...".into());
@@ -1485,35 +1489,41 @@ fn priority_fees(args: &[String]) -> ExitCode {
     }
 }
 
-fn prio_market(o: &PrioArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
-    if let Some(m) = &o.markets {
-        return hl_replay::Markets::from_info_dir(m)
-            .and_then(|ms| ms.get(coin).cloned())
-            .map_err(|e| OwnErr::Fail(format!("{m}: {e}")));
-    }
-    let d = o
-        .sz_dec
-        .or_else(|| hl_replay::Scale::for_coin(coin).map(|s| s.sz_decimals))
-        .ok_or_else(|| OwnErr::Usage(format!("give --sz-decimals or --markets for {coin:?}")))?;
-    let a = o
+fn prio_market(o: &PrioArgs, m: &MarketArg) -> Result<hl_replay::Market, OwnErr> {
+    let mut market = resolve_markets(std::slice::from_ref(m), o.markets.as_deref())
+        .map_err(OwnErr::Usage)?
+        .remove(0);
+    let saved = o
+        .markets
+        .as_deref()
+        .and_then(|d| hl_replay::Markets::from_info_dir(d).ok())
+        .and_then(|ms| ms.get(&m.coin).ok().map(|x| x.asset));
+    market.asset = o
         .asset
-        .or_else(|| builtin_asset(coin))
-        .ok_or_else(|| OwnErr::Usage(format!("give --asset or --markets for {coin:?}")))?;
-    let mut m = hl_replay::Market::perp(coin, d);
-    m.asset = a;
-    Ok(m)
+        .or(saved)
+        .or_else(|| builtin_asset(&m.coin))
+        .ok_or_else(|| {
+            OwnErr::Usage(format!(
+                "--market {}: give --asset (as orders name the market) or --markets <dir>",
+                m.coin
+            ))
+        })?;
+    Ok(market)
 }
 
 fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
     use hl_replay::source::Source;
 
     let fail = |m: String| OwnErr::Fail(m);
-    let (dir, cks, coin) = (
-        o.dir.as_deref().unwrap_or_default(),
-        o.cks.as_deref().unwrap_or_default(),
-        o.coin.as_deref().unwrap_or_default(),
-    );
-    let market = prio_market(o, coin)?;
+    let dir = o.dir.as_deref().unwrap_or_default();
+    // Checkpoints default to the data directory, as in `own-orders`.
+    let cks = o.cks.as_deref().unwrap_or(dir);
+    let arg = o
+        .market
+        .as_ref()
+        .ok_or_else(|| OwnErr::Usage("--market".into()))?;
+    let market = prio_market(o, arg)?;
+    let coin = market.coin.clone();
     let rates = hl_replay::node::open_many(&o.replica)
         .map_err(|e| e.to_string())
         .and_then(|r| {

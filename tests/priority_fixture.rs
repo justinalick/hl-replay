@@ -59,7 +59,10 @@ fn data() -> (node::NodeData, Vec<node::Checkpoint>) {
 fn every_priority_placement_in_the_gold_blocks_paid_more_than_what_it_jumped() {
     let rates = rates();
     assert!(rates.orders.values().any(|o| o.rate > 0));
-    assert!(rates.orders.values().any(|o| o.modify), "batch modifies read");
+    assert!(
+        rates.orders.values().any(|o| o.modify),
+        "batch modifies read"
+    );
     let (data, cks) = data();
     let (r, _) = node::verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
     let d = priority::distribution(r.into_replay(), &rates).unwrap();

@@ -331,7 +331,11 @@ impl NodeDir {
         let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.is_file() && crate::check::Stream::of_path(p).is_none())
+            .filter(|p| {
+                p.is_file()
+                    && crate::check::Stream::of_path(p).is_none()
+                    && !crate::priority::is_replica_cmds(p)
+            })
             .collect();
         // A checkpoint's height comes from its name. One with no height in
         // its name (an info-server snapshot saved as `latest.json`) would

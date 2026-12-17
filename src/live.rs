@@ -1734,7 +1734,11 @@ impl Live {
         for e in std::fs::read_dir(&self.cfg.checkpoints)?.filter_map(Result::ok) {
             let p = e.path();
             let name = p.to_string_lossy();
-            if !p.is_file() || name.ends_with(".tmp") || self.tried.contains(&p) {
+            if !p.is_file()
+                || name.ends_with(".tmp")
+                || crate::priority::is_replica_cmds(&p)
+                || self.tried.contains(&p)
+            {
                 continue;
             }
             if let Some(h) = height_in_name(&p) {
