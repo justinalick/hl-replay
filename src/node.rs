@@ -629,13 +629,20 @@ pub struct NodeData {
 /// ```
 #[derive(Debug, Clone)]
 pub struct NodeReader {
-    coin: String,
-    scale: Scale,
+    coins: Vec<CoinCfg>,
+    index: FxHashMap<String, usize>,
     from: Option<u64>,
     to: Option<u64>,
+    has_statuses: bool,
+}
+
+/// One coin a [`NodeReader`] keeps, and what the statuses said about it.
+#[derive(Debug, Clone)]
+struct CoinCfg {
+    coin: String,
+    scale: Scale,
     tifs: FxHashMap<u64, Tif>,
     cancels: FxHashMap<u64, RemoveReason>,
-    has_statuses: bool,
 }
 
 impl NodeReader {
@@ -643,15 +650,34 @@ impl NodeReader {
     /// ([`Scale::perp`] with the coin's `szDecimals`).
     #[must_use]
     pub fn new(coin: &str, scale: Scale) -> Self {
-        Self {
-            coin: coin.to_owned(),
-            scale,
+        Self::many(&[(coin, scale)])
+    }
+
+    /// A reader for several coins at once, each with its scale: every line
+    /// is parsed once and its events split by coin ([`Self::read_many`]).
+    /// A coin listed twice is read once.
+    #[must_use]
+    pub fn many(coins: &[(&str, Scale)]) -> Self {
+        let mut r = Self {
+            coins: Vec::with_capacity(coins.len()),
+            index: FxHashMap::default(),
             from: None,
             to: None,
-            tifs: FxHashMap::default(),
-            cancels: FxHashMap::default(),
             has_statuses: false,
+        };
+        for &(coin, scale) in coins {
+            if r.index.contains_key(coin) {
+                continue;
+            }
+            r.index.insert(coin.to_owned(), r.coins.len());
+            r.coins.push(CoinCfg {
+                coin: coin.to_owned(),
+                scale,
+                tifs: FxHashMap::default(),
+                cancels: FxHashMap::default(),
+            });
         }
+        r
     }
 
     /// Keep only blocks `from..=to`. To replay from a checkpoint at height
@@ -689,20 +715,21 @@ impl NodeReader {
                     Ok((_, s)) => s,
                     Err(_) => serde_json::from_str(raw.get()).map_err(|e| rec(F, i + 1, e))?,
                 };
-                if st.order.coin != self.coin {
+                let Some(&k) = self.index.get(st.order.coin) else {
                     continue;
-                }
+                };
+                let cfg = &mut self.coins[k];
                 match st.status {
                     "open" => {
                         if let Some(t) = st.order.tif.and_then(Tif::parse) {
-                            self.tifs.insert(st.order.oid, t);
+                            cfg.tifs.insert(st.order.oid, t);
                         }
                     }
                     "canceled" => {
-                        self.cancels.insert(st.order.oid, RemoveReason::Cancel);
+                        cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
                     }
                     s if s.ends_with("anceled") => {
-                        self.cancels
+                        cfg.cancels
                             .insert(st.order.oid, RemoveReason::SystemCancel(0));
                     }
                     _ => {}
@@ -720,10 +747,31 @@ impl NodeReader {
     /// Returns [`NodeError`] on a malformed line, a block number that does
     /// not increase by one, or a value that does not parse at the scale.
     pub fn read(&self, diffs: impl BufRead, fills: impl BufRead) -> Result<NodeData, NodeError> {
-        let mut st = State::new(self);
+        let mut all = self.read_many(diffs, fills)?;
+        Ok(all.swap_remove(0))
+    }
+
+    /// [`Self::read`] for every coin of [`Self::many`], in the order given
+    /// (repeats dropped), from one pass over the files.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn read_many(
+        &self,
+        diffs: impl BufRead,
+        fills: impl BufRead,
+    ) -> Result<Vec<NodeData>, NodeError> {
+        let mut states: Vec<State<'_>> = self
+            .coins
+            .iter()
+            .map(|c| State::new(c, self.has_statuses))
+            .collect();
+        let n = states.len();
         let mut fills = fills.lines().enumerate().peekable();
         let mut fline = String::new();
         let mut pending: Option<(usize, u64)> = None;
+        let mut prev_block: Option<u64> = None;
         for (i, line) in diffs.lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
@@ -732,7 +780,7 @@ impl NodeReader {
             let l: Line<DiffEv> =
                 serde_json::from_str(&line).map_err(|e| rec("diffs", i + 1, e))?;
             let b = l.block_number;
-            if let Some((_, prev)) = st.prev_block {
+            if let Some(prev) = prev_block {
                 if b != prev + 1 {
                     return Err(rec(
                         "diffs",
@@ -741,15 +789,22 @@ impl NodeReader {
                     ));
                 }
             }
-            st.prev_block = Some((i + 1, b));
+            prev_block = Some(b);
             if self.from.is_some_and(|f| b < f) {
                 continue;
             }
             if self.to.is_some_and(|t| b > t) {
                 break;
             }
+            let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", i + 1, e))?;
+            let mut evs: Vec<Vec<&DiffEv>> = vec![Vec::new(); n];
+            for e in &l.events {
+                if let Some(&k) = self.index.get(e.coin) {
+                    evs[k].push(e);
+                }
+            }
             // Bring the fills to block `b`.
-            let mut maker: Vec<MakerFill> = Vec::new();
+            let mut makers: Vec<Vec<MakerFill>> = (0..n).map(|_| Vec::new()).collect();
             loop {
                 if pending.is_none() {
                     match fills.next() {
@@ -773,12 +828,22 @@ impl NodeReader {
                 if fb == b {
                     let fl: Line<(IgnoredAny, FillEv)> =
                         serde_json::from_str(&fline).map_err(|e| rec("fills", j + 1, e))?;
-                    maker = st.block_fills(&fl.events, j + 1)?;
+                    let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); n];
+                    for (_, f) in &fl.events {
+                        if let Some(&k) = self.index.get(f.coin) {
+                            fs[k].push(f);
+                        }
+                    }
+                    for (k, st) in states.iter_mut().enumerate() {
+                        makers[k] = st.block_fills(&fs[k], j + 1)?;
+                    }
                 }
             }
-            st.block(&l, maker, i + 1)?;
+            for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
+                st.block(b, ts, e, m, i + 1)?;
+            }
         }
-        Ok(st.finish())
+        Ok(states.into_iter().map(State::finish).collect())
     }
 
     /// Read diff and fill files by path (see [`open`]).
@@ -803,8 +868,8 @@ struct MakerFill {
 }
 
 struct State<'r> {
-    r: &'r NodeReader,
-    prev_block: Option<(usize, u64)>,
+    r: &'r CoinCfg,
+    has_statuses: bool,
     first: Option<u64>,
     last: Option<u64>,
     events: Vec<Event>,
@@ -816,10 +881,10 @@ struct State<'r> {
 }
 
 impl<'r> State<'r> {
-    fn new(r: &'r NodeReader) -> Self {
+    fn new(r: &'r CoinCfg, has_statuses: bool) -> Self {
         Self {
             r,
-            prev_block: None,
+            has_statuses,
             first: None,
             last: None,
             events: Vec::new(),
@@ -829,15 +894,11 @@ impl<'r> State<'r> {
         }
     }
 
-    fn block_fills(
-        &mut self,
-        fills: &[(IgnoredAny, FillEv)],
-        line: usize,
-    ) -> Result<Vec<MakerFill>, NodeError> {
+    fn block_fills(&mut self, fills: &[&FillEv], line: usize) -> Result<Vec<MakerFill>, NodeError> {
         self.takers.clear();
         let mut taker_class: FxHashMap<u64, Class> = FxHashMap::default();
-        for (_, f) in fills {
-            if f.coin == self.r.coin && f.crossed {
+        for f in fills {
+            if f.crossed {
                 self.takers.insert(f.oid);
                 let c = if f.twap_id.is_some() {
                     Class::Lead
@@ -848,8 +909,8 @@ impl<'r> State<'r> {
             }
         }
         let mut out = Vec::new();
-        for (_, f) in fills {
-            if f.coin != self.r.coin || f.crossed {
+        for f in fills {
+            if f.crossed {
                 continue;
             }
             let sz = self
@@ -869,22 +930,19 @@ impl<'r> State<'r> {
 
     fn block(
         &mut self,
-        l: &Line<DiffEv>,
+        height: u64,
+        ts: u64,
+        evs: &[&DiffEv],
         maker: Vec<MakerFill>,
         line: usize,
     ) -> Result<(), NodeError> {
         const F: &str = "diffs";
-        let height = l.block_number;
         self.first.get_or_insert(height);
         self.last = Some(height);
         self.report.blocks += 1;
-        let ts = parse_time_ns(l.block_time).map_err(|e| rec(F, line, e))?;
         let mut maker: VecDeque<MakerFill> = maker.into();
         let before = self.events.len();
-        for e in &l.events {
-            if e.coin != self.r.coin {
-                continue;
-            }
+        for e in evs {
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
             let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
@@ -926,7 +984,7 @@ impl<'r> State<'r> {
         let reason = if let Some(&r) = self.r.cancels.get(&oid) {
             r
         } else {
-            self.report.removes_unexplained += usize::from(self.r.has_statuses);
+            self.report.removes_unexplained += usize::from(self.has_statuses);
             RemoveReason::Unknown
         };
         let class = match reason {
@@ -1275,6 +1333,42 @@ mod tests {
                 .unwrap_err()
                 .check,
             "seed"
+        );
+    }
+
+    /// One pass over files with several coins gives each coin what reading
+    /// it alone gives; coins not asked for are skipped.
+    #[test]
+    fn many_coins_in_one_pass() {
+        let diffs = [
+            line(
+                101,
+                r#"{"user":"u","oid":5,"coin":"SOL","side":"B","px":"10.0","raw_book_diff":{"new":{"sz":"1.5"}}},
+                   {"user":"u","oid":9,"coin":"ETH","side":"A","px":"2000.0","raw_book_diff":{"new":{"sz":"0.25"}}},
+                   {"user":"u","oid":7,"coin":"BTC","side":"A","px":"90000","raw_book_diff":{"new":{"sz":"0.001"}}}"#,
+            ),
+            line(
+                102,
+                r#"{"user":"u","oid":9,"coin":"ETH","side":"A","px":"2000.0","raw_book_diff":"remove"}"#,
+            ),
+        ];
+        let (d, f) = (diffs.join("\n"), String::new());
+        let both = NodeReader::many(&[("ETH", Scale::perp(4)), ("SOL", Scale::perp(2))])
+            .read_many(d.as_bytes(), f.as_bytes())
+            .unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(
+            (both[0].coin.as_str(), both[1].coin.as_str()),
+            ("ETH", "SOL")
+        );
+        let sol = NodeReader::new("SOL", Scale::perp(2))
+            .read(d.as_bytes(), f.as_bytes())
+            .unwrap();
+        assert_eq!(both[1].events, sol.events);
+        assert_eq!(both[0].events.len(), 2);
+        assert_eq!(
+            (both[0].report.blocks, both[1].report.blocks_with_events),
+            (2, 1)
         );
     }
 
