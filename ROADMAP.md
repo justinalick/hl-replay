@@ -376,10 +376,10 @@ Who: every node operator, before any replay. Why: the node's writers drop or rew
 
 Who: operators who can't keep the node's output. Why: the node README says "the network will generate around 100 GB of logs per day, so it is recommended to archive or delete old files" ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)); one hour of raw book diffs reached 5.15 GB in node #154.
 
-- [ ] `hl-replay extract --coins BTC,ETH --from ... --to ...` streams the all-coin hourly files into a per-coin compressed archive with the checkpoints that bound it, in bounded memory
-- [ ] Replaying the archive gives the same digest as replaying the raw files, in a CI test on the node fixture
+- [x] `hl-replay extract --coins BTC,ETH --from ... --to ...` streams the all-coin hourly files into a per-coin compressed archive with the checkpoints that bound it, in bounded memory. Done as: one archive holding the coins named (run once per coin for per-coin archives), one gzip file per stream per checkpoint interval, verified against every checkpoint after writing; Python `hl_replay.extract`, `NodeReplay.from_archive`; docs/extract.md
+- [x] Replaying the archive gives the same digest as replaying the raw files, in a CI test on the node fixture. Done as: the same events, counts, priority-fee blocks and checkpoints, and byte-identical lines (tests/extract_fixture.rs, python/tests/test_extract.py)
 - [ ] Size and speed on one recorded hour are stated in `docs/benchmarks.md` (raw against extracted, bytes and seconds), measured, not estimated
-- [ ] The format is versioned and documented; a reader refuses a version it doesn't know
+- [x] The format is versioned and documented; a reader refuses a version it doesn't know (docs/extract.md; tested)
 
 ### M29. Replay your own orders against the simulator
 

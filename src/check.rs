@@ -783,6 +783,81 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// The files [`check_with`] reads under `root` (or the one file `root`
+/// names) and `checkpoints`: each stream's by-block files in hour order,
+/// and the checkpoint files with their height and kind
+/// ([`CheckpointFile::kind`]), lowest height first.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// Diff files, in hour order.
+    pub diffs: Vec<PathBuf>,
+    /// Fill files, in hour order.
+    pub fills: Vec<PathBuf>,
+    /// Order status files, in hour order.
+    pub statuses: Vec<PathBuf>,
+    /// `(height from the name, kind, path)`, by height.
+    pub checkpoints: Vec<(Option<u64>, &'static str, PathBuf)>,
+}
+
+impl Found {
+    /// The files of one stream.
+    #[must_use]
+    pub fn stream(&self, s: Stream) -> &[PathBuf] {
+        match s {
+            Stream::Diffs => &self.diffs,
+            Stream::Fills => &self.fills,
+            Stream::Statuses => &self.statuses,
+        }
+    }
+}
+
+/// List the files [`check_with`] would read, without reading them.
+///
+/// # Errors
+///
+/// Returns the I/O error if a directory cannot be listed.
+pub fn find(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Result<Found> {
+    let root = root.as_ref();
+    let mut paths = Vec::new();
+    if root.is_file() {
+        paths.push(root.to_path_buf());
+    } else {
+        walk(root, &mut paths)?;
+    }
+    let mut extra = Vec::new();
+    if let Some(dir) = checkpoints {
+        walk(dir, &mut extra)?;
+    }
+    let mut found = Found::default();
+    let mut by_stream: [Vec<(u32, u32, PathBuf)>; 3] = Default::default();
+    for p in paths {
+        if let Some(kind) = checkpoint_kind(&p) {
+            found.checkpoints.push((height_in_name(&p), kind, p));
+        } else if let Some(s) = Stream::of_path(&p) {
+            let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
+            by_stream[s as usize].push((d, h, p));
+        }
+    }
+    for p in extra {
+        if !found.checkpoints.iter().any(|c| c.2 == p) {
+            let kind = checkpoint_kind(&p).unwrap_or("l4");
+            found.checkpoints.push((height_in_name(&p), kind, p));
+        }
+    }
+    found
+        .checkpoints
+        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let [mut d, mut f, mut s] = by_stream;
+    for v in [&mut d, &mut f, &mut s] {
+        v.sort();
+    }
+    let paths = |v: Vec<(u32, u32, PathBuf)>| v.into_iter().map(|x| x.2).collect();
+    found.diffs = paths(d);
+    found.fills = paths(f);
+    found.statuses = paths(s);
+    Ok(found)
+}
+
 /// Check every by-block node file and checkpoint under `root` (or the one
 /// file `root` names).
 ///

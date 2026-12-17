@@ -24,6 +24,7 @@ import polars as pl
 
 from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
 from ._hl_replay import oids_in_export
+from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "Strategy",
     "check",
     "export_hftbacktest",
+    "extract",
     "fixture_paths",
     "node_fixture_paths",
 ]
@@ -92,6 +94,60 @@ def export_hftbacktest(
     reports = export_hftbacktest_node(str(data_dir), str(checkpoints_dir), [(c, markets[c]) for c in coins], paths,
                                       from_block, to_block, feed_latency_ns)
     return {c: {"file": p, **r} for c, p, r in zip(coins, paths, reports)}
+
+
+def extract(
+    data: str | PathLike | list[str | PathLike] | None,
+    out: str | PathLike,
+    coins: list[str],
+    from_block: int | None = None,
+    to_block: int | None = None,
+    checkpoints: str | PathLike | None = None,
+    sz_decimals: dict[str, int] | None = None,
+    diffs: list[str | PathLike] | None = None,
+    fills: list[str | PathLike] | None = None,
+    statuses: list[str | PathLike] | None = None,
+    verify: bool = True,
+) -> dict:
+    """Keep only the coins and blocks you replay; same as ``hl-replay extract``.
+
+    Reads node files once (``data``: a node data directory or any directory
+    ``check`` reads, or files named in ``diffs``, ``fills`` and
+    ``statuses``) and writes a new archive directory ``out``: the lines of
+    every block from the checkpoint before ``from_block`` to the last
+    checkpoint at or before ``to_block``, with other coins' events removed,
+    gzip-compressed, one file per stream per checkpoint interval, and the
+    checkpoints cut to ``coins``. With ``verify`` it then replays every coin
+    through every interval and requires the book to equal each checkpoint
+    exactly, which needs each coin's ``szDecimals`` (``sz_decimals``; BTC,
+    ETH and SOL are built in). ``.parquet`` checkpoints (Hydromancer's
+    ``l4_snapshots`` layout) in ``checkpoints`` are converted first.
+    Returns the manifest. Open the archive with
+    :meth:`NodeReplay.from_archive`. See ``docs/extract.md``.
+    """
+    import json
+
+    data_list = [] if data is None else [str(p) for p in _paths(data)]
+    cks = None if checkpoints is None else Path(checkpoints)
+    with tempfile.TemporaryDirectory() as tmp:
+        if cks is not None and cks.is_dir() and any(cks.rglob("*.parquet")):
+            conv = Path(tmp) / "checkpoints"
+            conv.mkdir()
+            for p in sorted(cks.rglob("*.parquet")):
+                _parquet_checkpoint_many(p, list(coins), conv)
+            for p in cks.rglob("*"):
+                if p.is_file() and p.suffix != ".parquet":
+                    (conv / p.name).symlink_to(p.resolve())
+            cks = conv
+        text = extract_json(
+            data_list, str(out), list(coins), from_block, to_block,
+            None if cks is None else str(cks), sz_decimals,
+            None if diffs is None else [str(p) for p in diffs],
+            None if fills is None else [str(p) for p in fills],
+            None if statuses is None else [str(p) for p in statuses],
+            verify,
+        )
+    return json.loads(text)
 
 
 def fixture_paths() -> tuple[str, str, str]:
@@ -497,6 +553,41 @@ class NodeReplay(_Replay):
                    to_block=f["to_block"])
 
     @classmethod
+    def from_archive(
+        cls,
+        archive: str | PathLike[str],
+        coin: str,
+        sz_decimals: int | None = None,
+        from_block: int | None = None,
+        to_block: int | None = None,
+    ) -> NodeReplay:
+        """Open an archive written by :func:`extract` (or ``hl-replay
+        extract``) and replay one of its coins, from the checkpoint before
+        ``from_block`` to ``to_block`` (default: all of it). ``sz_decimals``
+        defaults to the one the archive recorded.
+        """
+        f = archive_files(str(archive), from_block, to_block)
+        if coin not in f["coins"]:
+            raise ValueError(f"{coin} is not in this archive (it has {', '.join(f['coins'])})")
+        if sz_decimals is None:
+            if coin not in f["sz_decimals"]:
+                raise ValueError(f"the archive does not record {coin}'s szDecimals: pass sz_decimals")
+            sz_decimals = f["sz_decimals"][coin]
+        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
+                   heights=f["heights"], to_block=f["to_block"])
+
+    @classmethod
+    def segments_from_archive(
+        cls,
+        archive: str | PathLike[str],
+        coin: str,
+        sz_decimals: int | None = None,
+    ) -> Iterator[NodeReplay]:
+        """Like :meth:`from_archive`, one checkpoint interval at a time."""
+        for lo, hi in archive_segments(str(archive)):
+            yield cls.from_archive(archive, coin, sz_decimals, lo, hi)
+
+    @classmethod
     def segments_from_node_dir(
         cls,
         data_dir: str | PathLike[str],
@@ -572,3 +663,20 @@ def _parquet_checkpoint(path: Path, coin: str, out: Path) -> tuple[Path, int]:
         )
     out.write_text(json.dumps([[coin, books]]))
     return out, int(heights[0])
+
+
+def _parquet_checkpoint_many(path: Path, coins: list[str], out_dir: Path) -> Path:
+    """Write ``coins`` of a flat L4 snapshot table (see
+    :func:`_parquet_checkpoint`) as one node checkpoint in ``out_dir``,
+    named by its height."""
+    import json
+
+    parts = []
+    height = None
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, coin in enumerate(coins):
+            p, height = _parquet_checkpoint(path, coin, Path(tmp) / f"{i}.json")
+            parts.append(json.loads(p.read_text())[0])
+    dest = out_dir / f"{height}_l4_checkpoint.json"
+    dest.write_text(json.dumps(parts))
+    return dest

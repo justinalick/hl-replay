@@ -1146,6 +1146,128 @@ fn export_hftbacktest_node<'py>(
     reports.iter().map(|r| report_dict(py, r)).collect()
 }
 
+/// Extract coins and a block range from node files into a new archive
+/// directory (`hl-replay extract`); returns the manifest as JSON.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+#[allow(clippy::needless_pass_by_value)] // pyo3 hands over owned values
+#[pyo3(signature = (inputs, out, coins, from_block = None, to_block = None, checkpoints = None, sz_decimals = None, diffs = None, fills = None, statuses = None, verify = true))]
+fn extract_json(
+    inputs: Vec<PathBuf>,
+    out: PathBuf,
+    coins: Vec<String>,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+    checkpoints: Option<PathBuf>,
+    sz_decimals: Option<std::collections::BTreeMap<String, u32>>,
+    diffs: Option<Vec<PathBuf>>,
+    fills: Option<Vec<PathBuf>>,
+    statuses: Option<Vec<PathBuf>>,
+    verify: bool,
+) -> PyResult<String> {
+    use hl_replay::extract::{Archive, Input, Options};
+    let mut input = Input::default();
+    for (i, p) in inputs.iter().enumerate() {
+        let ck = if i == 0 { checkpoints.as_deref() } else { None };
+        let f = Input::find(p, ck).map_err(|e| err(format!("{}: {e}", p.display())))?;
+        input.diffs.extend(f.diffs);
+        input.fills.extend(f.fills);
+        input.statuses.extend(f.statuses);
+        input.checkpoints.extend(f.checkpoints);
+    }
+    if inputs.is_empty() {
+        if let Some(d) = &checkpoints {
+            input.checkpoints = Input::find(d, None).map_err(err)?.checkpoints;
+        }
+    }
+    input.diffs.extend(diffs.unwrap_or_default());
+    input.fills.extend(fills.unwrap_or_default());
+    input.statuses.extend(statuses.unwrap_or_default());
+    let mut sz = sz_decimals.unwrap_or_default();
+    for c in &coins {
+        if !sz.contains_key(c) {
+            if let Some(s) = Scale::for_coin(c) {
+                sz.insert(c.clone(), s.sz_decimals);
+            } else if verify {
+                return Err(PyValueError::new_err(format!(
+                    "no szDecimals for {c}: pass sz_decimals={{\"{c}\": n}} or verify=False"
+                )));
+            }
+        }
+    }
+    let opts = Options {
+        coins,
+        from_block,
+        to_block,
+        sz_decimals: sz,
+    };
+    let m = hl_replay::extract::extract(&input, &opts, &out).map_err(err)?;
+    let m = if verify {
+        let mut a = Archive::open(&out).map_err(err)?;
+        let v = a.verify(None).map_err(err)?;
+        a.record(v).map_err(err)?;
+        a.manifest
+    } else {
+        m
+    };
+    serde_json::to_string(&m).map_err(err)
+}
+
+/// An archive's files for a block range, shaped like `node_dir_files`,
+/// plus its manifest's `szDecimals`.
+#[pyfunction]
+#[pyo3(signature = (path, from_block = None, to_block = None))]
+fn archive_files(
+    py: Python<'_>,
+    path: PathBuf,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let a = hl_replay::extract::Archive::open(&path).map_err(err)?;
+    let m = &a.manifest;
+    let w = hl_replay::source::Window {
+        from_block: from_block.or(Some(m.from_block)),
+        to_block: to_block.or(Some(m.to_block)),
+    };
+    let f = a.files(w);
+    let seed = m
+        .checkpoints
+        .iter()
+        .rposition(|c| c.height < w.from_block.unwrap_or(m.from_block))
+        .ok_or_else(|| PyValueError::new_err("no checkpoint before the first block asked for"))?;
+    let end = w.to_block.unwrap_or(m.to_block);
+    let picked: Vec<&hl_replay::extract::CheckpointEntry> = m.checkpoints[seed..]
+        .iter()
+        .filter(|c| c.height <= end)
+        .collect();
+    let d = PyDict::new(py);
+    d.set_item("diffs", f.diffs)?;
+    d.set_item("fills", f.fills)?;
+    d.set_item("statuses", (!f.statuses.is_empty()).then_some(f.statuses))?;
+    d.set_item(
+        "checkpoints",
+        picked
+            .iter()
+            .map(|c| a.dir.join(&c.path))
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "heights",
+        picked.iter().map(|c| c.height).collect::<Vec<_>>(),
+    )?;
+    d.set_item("to_block", end)?;
+    d.set_item("sz_decimals", m.sz_decimals.clone())?;
+    d.set_item("coins", m.coins.clone())?;
+    Ok(d)
+}
+
+/// An archive's checkpoint intervals as `(from_block, to_block)`.
+#[pyfunction]
+fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
+    let a = hl_replay::extract::Archive::open(&path).map_err(err)?;
+    Ok(a.manifest.segments.iter().map(|s| (s.from, s.to)).collect())
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
@@ -1155,6 +1277,9 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_function(wrap_pyfunction!(oids_in_export, m)?)?;
     m.add_function(wrap_pyfunction!(export_hftbacktest_node, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_json, m)?)?;
+    m.add_function(wrap_pyfunction!(archive_files, m)?)?;
+    m.add_function(wrap_pyfunction!(archive_segments, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;

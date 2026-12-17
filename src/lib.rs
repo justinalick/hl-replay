@@ -70,6 +70,7 @@ pub mod book;
 pub mod check;
 pub mod clip;
 pub mod event;
+pub mod extract;
 pub mod fidelity;
 pub mod hftbacktest;
 pub mod latency;

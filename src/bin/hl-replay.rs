@@ -1,5 +1,5 @@
 //! The `hl-replay` command line. One subcommand per job; each lives in its
-//! own function so later ones (`extract`, ROADMAP M28) slot in beside it.
+//! own function.
 
 use std::process::ExitCode;
 
@@ -46,12 +46,27 @@ Usage:
       info request). Prints what the format could not carry: adds placed
       in front of a resting order (insertBefore), which hftbacktest
       appends to the back of their level.
+  hl-replay extract <dir or file>... --coins <A,B> --out <dir>
+          [--from <block>] [--to <block>] [--checkpoints <dir>]
+          [--info <dir>] [--sz-decimals <COIN=N,...>] [--no-verify] [--json]
+      Keep only the coins and blocks you replay: write a new directory
+      archive (gzip, one file per stream per checkpoint interval, the
+      checkpoints cut to your coins) that replays to the same events and
+      books. It starts after the last checkpoint before --from and ends at
+      the last checkpoint at or before --to (or the last one the data
+      reaches). Then it replays the archive and checks every checkpoint,
+      which needs each coin's szDecimals: from --info (a directory with
+      meta.json and perpDexs.json), --sz-decimals, or built in for BTC,
+      ETH and SOL. --diffs, --fills and --statuses name files directly.
+      Exit 0 when written and verified, 1 when verification failed, 2 on
+      any other error.
   hl-replay --version
   hl-replay --help
 
 Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
       https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md";
+      https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md
+      https://github.com/justinalick/hl-replay/blob/main/docs/extract.md";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +74,7 @@ fn main() -> ExitCode {
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
         Some("export") => export(&args[1..]),
+        Some("extract") => extract(&args[1..]),
         Some("--version" | "-V") => {
             println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -595,4 +611,220 @@ fn print_reports(
         }
     }
     ExitCode::SUCCESS
+}
+
+/// A comma-separated list.
+fn list(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)] // one flat argument loop
+fn extract(args: &[String]) -> ExitCode {
+    use hl_replay::extract::{Archive, Input, Options};
+    use std::path::PathBuf;
+
+    let mut opts = Options::default();
+    let mut inputs: Vec<String> = Vec::new();
+    let mut out = None;
+    let mut checkpoints = None;
+    let mut info = None;
+    let mut files: [Vec<PathBuf>; 3] = Default::default();
+    let mut verify = true;
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--help" || a == "-h" {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        let mut value = |what: &str| -> Result<String, ExitCode> {
+            it.next()
+                .cloned()
+                .ok_or_else(|| usage(&format!("{a} needs {what}")))
+        };
+        let r: Result<(), ExitCode> = (|| {
+            match a.as_str() {
+                "--coins" => opts.coins = list(&value("a list of coins")?),
+                "--out" | "-o" => out = Some(value("a directory")?),
+                "--from" | "--to" => {
+                    let v = value("a block number")?;
+                    let b: u64 = v
+                        .parse()
+                        .map_err(|_| usage(&format!("{a}: not a block number: {v:?}")))?;
+                    if a == "--from" {
+                        opts.from_block = Some(b);
+                    } else {
+                        opts.to_block = Some(b);
+                    }
+                }
+                "--checkpoints" => checkpoints = Some(value("a directory")?),
+                "--info" => info = Some(value("a directory")?),
+                "--sz-decimals" => {
+                    for kv in list(&value("COIN=N pairs")?) {
+                        let Some((c, n)) = kv.rsplit_once('=') else {
+                            return Err(usage(&format!("--sz-decimals: {kv:?} is not COIN=N")));
+                        };
+                        let n: u32 = n.parse().ok().filter(|&n| n <= 6).ok_or_else(|| {
+                            usage(&format!("--sz-decimals: {kv:?}: N must be 0 to 6"))
+                        })?;
+                        opts.sz_decimals.insert(c.to_owned(), n);
+                    }
+                }
+                "--diffs" => files[0].extend(list(&value("files")?).into_iter().map(PathBuf::from)),
+                "--fills" => files[1].extend(list(&value("files")?).into_iter().map(PathBuf::from)),
+                "--statuses" => {
+                    files[2].extend(list(&value("files")?).into_iter().map(PathBuf::from));
+                }
+                "--no-verify" => verify = false,
+                "--json" => json = true,
+                s if s.starts_with('-') => return Err(usage(&format!("unknown option {s:?}"))),
+                s => inputs.push(s.to_owned()),
+            }
+            Ok(())
+        })();
+        if let Err(code) = r {
+            return code;
+        }
+    }
+    let Some(out) = out else {
+        return usage("extract needs --out <dir>");
+    };
+    if opts.coins.is_empty() {
+        return usage("extract needs --coins");
+    }
+    let fail = |e: &dyn std::fmt::Display| {
+        eprintln!("error: {e}");
+        ExitCode::from(2)
+    };
+
+    // Find the files: directories as `check` reads them, plus named files.
+    let mut input = Input::default();
+    let ck_dir = checkpoints.as_deref().map(std::path::Path::new);
+    if inputs.is_empty() && files[0].is_empty() {
+        return usage("extract needs a node data directory or --diffs and --fills");
+    }
+    for (i, p) in inputs.iter().enumerate() {
+        let found = match Input::find(p, if i == 0 { ck_dir } else { None }) {
+            Ok(f) => f,
+            Err(e) => return fail(&format!("{p}: {e}")),
+        };
+        input.diffs.extend(found.diffs);
+        input.fills.extend(found.fills);
+        input.statuses.extend(found.statuses);
+        input.checkpoints.extend(found.checkpoints);
+    }
+    if inputs.is_empty() {
+        if let Some(d) = ck_dir {
+            match Input::find(d, None) {
+                Ok(f) => input.checkpoints.extend(f.checkpoints),
+                Err(e) => return fail(&format!("{}: {e}", d.display())),
+            }
+        }
+    }
+    let [named_diffs, named_fills, named_statuses] = files;
+    input.diffs.extend(named_diffs);
+    input.fills.extend(named_fills);
+    input.statuses.extend(named_statuses);
+
+    // szDecimals: --sz-decimals, then --info, then the built-in coins.
+    let markets = match info.as_deref().map(hl_replay::Markets::from_info_dir) {
+        Some(Ok(m)) => Some(m),
+        Some(Err(e)) => return fail(&format!("--info: {e}")),
+        None => None,
+    };
+    let mut missing = Vec::new();
+    for c in &opts.coins {
+        if opts.sz_decimals.contains_key(c) {
+            continue;
+        }
+        let d = markets
+            .as_ref()
+            .and_then(|m| m.get(c).ok())
+            .map(|m| m.scale.sz_decimals)
+            .or_else(|| hl_replay::Scale::for_coin(c).map(|s| s.sz_decimals));
+        match d {
+            Some(d) => {
+                opts.sz_decimals.insert(c.clone(), d);
+            }
+            None => missing.push(c.clone()),
+        }
+    }
+    if verify && !missing.is_empty() {
+        return usage(&format!(
+            "no szDecimals for {}: give --info or --sz-decimals (or --no-verify)",
+            missing.join(", ")
+        ));
+    }
+
+    let started = std::time::Instant::now();
+    let m = match hl_replay::extract::extract(&input, &opts, &out) {
+        Ok(m) => m,
+        Err(e) => return fail(&e),
+    };
+    let wrote = started.elapsed();
+    let mut verified = Ok(());
+    if verify {
+        match Archive::open(&out) {
+            Ok(mut a) => match a.verify(None) {
+                Ok(v) => {
+                    if let Err(e) = a.record(v) {
+                        return fail(&e);
+                    }
+                }
+                Err(e) => verified = Err(e.to_string()),
+            },
+            Err(e) => return fail(&e),
+        }
+    }
+    let m = match Archive::open(&out) {
+        Ok(a) => a.manifest,
+        Err(_) => m,
+    };
+    if json {
+        match serde_json::to_string_pretty(&m) {
+            Ok(s) => println!("{s}"),
+            Err(e) => return fail(&e),
+        }
+    } else {
+        println!(
+            "wrote {out}: {} from block {} to {} ({} blocks, {} checkpoint interval(s)) in {:.1} s",
+            m.coins.join(","),
+            m.from_block,
+            m.to_block,
+            m.to_block - m.from_block + 1,
+            m.segments.len(),
+            wrote.as_secs_f64()
+        );
+        for (name, t) in &m.totals {
+            println!(
+                "  {name:<9} {:>12} events read, {:>10} kept, {:>14} bytes read, {:>12} bytes written",
+                t.events_read, t.events_kept, t.bytes_read, t.bytes_written
+            );
+        }
+        if m.asked.to_block.is_some_and(|t| t != m.to_block)
+            || m.asked.from_block.is_some_and(|f| f != m.from_block)
+        {
+            println!("  note: the range is cut to the checkpoints that bound it");
+        }
+        for v in &m.verified {
+            println!(
+                "  verified {}: {} events, book equal to {} checkpoint(s)",
+                v.coin, v.events, v.checkpoints_matched
+            );
+        }
+        if !verify {
+            println!("  not verified (--no-verify)");
+        }
+    }
+    match verified {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: the archive does not replay to its checkpoints: {e}");
+            ExitCode::from(1)
+        }
+    }
 }
