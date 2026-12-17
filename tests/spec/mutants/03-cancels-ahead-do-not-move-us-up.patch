@@ -1,9 +1,9 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index f44bcb6..14be18c 100644
+index a88123b..29372ab 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -310,7 +310,7 @@ impl Queue {
-                 self.behind.retain(|&o| o != e.oid);
+@@ -342,7 +342,7 @@ impl Queue {
+                 }
              }
              if self.ahead_oids.contains(&e.oid) {
 -                self.ahead = self.ahead.saturating_sub(left);
