@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml)
 
-An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your node's files: it rebuilds the book at any block (L4/L2 export), checks it against the node's checkpoints, tracks exact queue position (including orders that paid to jump the queue), and fills hypothetical orders against real flow with latency in blocks (about 70 ms each). **Would my order have filled, when, and what was ahead of it?**
+An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your node's files: it rebuilds the book at any block (L4/L2 export), checks it against the node's checkpoints, tracks exact queue position (priority-fee jumps included), and fills hypothetical orders against real flow with latency in blocks (about 70 ms each). **Would my order have filled, when, and what was ahead of it?**
 
 **How wrong is it?** On Oxford data (Dec 2025, before priority fees), we hid 2.4 M resting orders (120 coin-hours, preregistered) and placed a copy (a *twin*) of each where the simulator puts any new order. Of the 17,551 that traded, it predicts **61%** of their fill notional (95% CI 55-67%, days bootstrapped). It filled none of the 2.38 M that never traded, but that is a [consistency check](docs/fidelity.md#false-fills-a-consistency-check): 99.7% of twins sit at or behind the real order. [fidelity.md](docs/fidelity.md)
 
@@ -79,9 +79,9 @@ flowchart LR
     D --> H["Python, hftbacktest"]
 ```
 
-1. **Checks** against node checkpoints or 28 Oxford cross-checks; any violation stops the run.
+1. **Checks**: node checkpoints or 28 Oxford cross-checks; any failure stops the run.
 2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer book, O(1).
-3. **Hypothetical orders** never change history; they fill when trades consume the queue ahead or cross their price.
+3. **Hypothetical orders** fill when trades consume the queue ahead or cross their price.
 
 Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/projects/hl-replay/viewer/).
 
@@ -93,8 +93,7 @@ Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/
 
 - Nobody reacts to your orders (optional impact model aside). Fill sizes run low ([fidelity.md](docs/fidelity.md)).
 - Files load whole: a BTC hour needs 2 GB.
-- Simulated orders pay no priority fee; payers go first (DESIGN.md D7).
-- No held-out fidelity test on node data yet.
+- Simulated orders pay no priority fee (DESIGN.md D7). The held-out fill test on node data covers two hours (60.5% recall, [fidelity-node.md](docs/fidelity-node.md)); orders that pay one (23% of maker fills there) are untested.
 
 ## Status and license
 
