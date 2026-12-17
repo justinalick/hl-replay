@@ -35,6 +35,7 @@ report = replay.priority_fees(rates)                      # same as --json
 sim = replay.simulate(MyStrategy(), alo_rate_bps=0.08, alo_rates=rates)
 sim.orders.select("priority_jumped", "priority_passed")   # size outbid / size that outbid you
 sim.alo_priority_fees                                     # USDC, charged filled or not
+sim.pnl["fees"], sim.pnl["net"]                           # both include it
 ```
 
 ## How the simulator uses the rates
@@ -45,15 +46,15 @@ With `with_alo_priority(own_rate, rates)` the simulator knows what every real po
 2. while its own 400 ms window is open, falls behind any later add at its level that paid more (`priority_passed`); an equal rate keeps time order;
 3. is fixed in place once its window closes.
 
-An oid missing from `rates` counts as unpaid, so `rates` must cover the replayed blocks. Without rates, the simulator falls back to the bounds it had before: adds the data shows jumping (`insertBefore`) go ahead (a lower bound), or every add in the window does (`assume_window_adds_paid`, the upper one).
+An oid missing from `rates` counts as unpaid, so `rates` must cover the replayed blocks; the exception is an add the data shows jumping (`insertBefore`), which did pay something, so it is placed as it would be without rates (the lower bound below) rather than as unpaid. Without rates, the simulator falls back to the bounds it had before: adds the data shows jumping (`insertBefore`) go ahead (a lower bound), or every add in the window does (`assume_window_adds_paid`, the upper one).
 
 ## Results: BTC, ETH and SOL, 2026-12-16 19:00 to 21:00 UTC
 
 Our own node's recording (blocks 1260135890 to 1260238002, verified against every checkpoint), and Hyperliquid's archived `replica_cmds` for the same blocks (11 objects, 23.8 GB). The data is private: it carries trader addresses. Only these aggregates are published.
 
-**Check against the node's own placements.** Every add the node placed in front of a resting order (`insertBefore`) had paid a rate, and every time the order it went in front of had a known rate, that rate was lower:
+**Check against the node's own placements.** Every add the node placed in front of a resting order (`insertBefore`) whose order was read from `replica_cmds` had paid a rate, and every time the order it went in front of had a known rate, that rate was lower. How many `insertBefore` adds had no order read was not counted in this run; the report now gives it (`insert_before_unjoined`), and it is 0 of 372 on the GOLD fixture:
 
-| | adds with `insertBefore` | of which unpaid | anchor's rate known | of which anchor paid as much or more |
+| | adds with `insertBefore`, order read | of which unpaid | anchor's rate known | of which anchor paid as much or more |
 |---|---:|---:|---:|---:|
 | BTC | 502,775 | 0 | 500,311 | 0 |
 | ETH | 214,397 | 0 | 213,488 | 0 |

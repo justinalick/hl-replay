@@ -93,7 +93,7 @@ Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/
 
 - Nobody reacts to your orders (optional impact model aside). Fill sizes run low ([fidelity.md](docs/fidelity.md)).
 - Files load whole: a BTC hour needs 2 GB.
-- Simulated orders pay no priority fee (DESIGN.md D7). The held-out fill test on node data covers two hours (60.5% recall, [fidelity-node.md](docs/fidelity-node.md)); orders that pay one (23% of maker fills there) are untested.
+- Simulated orders pay no priority fee without `replica_cmds` rates ([priority-fees.md](docs/priority-fees.md)). The held-out node fill test covers two hours (60.5% recall, [fidelity-node.md](docs/fidelity-node.md)); orders that pay one (23% of maker fills there) are untested.
 
 ## Status and license
 

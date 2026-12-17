@@ -118,4 +118,4 @@ The server's own hop is the book-to-client column: under 0.4 ms at the median an
 - Aggregate `l2Book` levels (`nSigFigs`, `mantissa`).
 - Place hypothetical orders over the websocket (use `Live::place` in Rust or Python).
 - TLS, authentication or compression.
-- Give a benchmark-grade node-write-to-client figure: the one real-node run below was on a node fed in batches by one slow peer.
+- Give a benchmark-grade node-write-to-client figure: the one real-node run above was on a node fed in batches by one slow peer.

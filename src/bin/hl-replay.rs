@@ -1478,7 +1478,7 @@ fn parse_prio(args: &[String]) -> Result<Option<PrioArgs>, String> {
 fn priority_fees(args: &[String]) -> ExitCode {
     match parse_prio(args) {
         Ok(None) => {
-            println!("{USAGE}");
+            println!("{}", help_for(Some("priority-fees")));
             ExitCode::SUCCESS
         }
         Err(m) => usage(&m),
