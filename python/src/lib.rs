@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hl_replay::check::WindowReader;
 use hl_replay::node::{self, NodeReader};
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
@@ -100,7 +101,8 @@ fn height_from_name(path: &std::path::Path) -> Option<u64> {
 /// Load a node's files for one coin and reconcile them against the node's
 /// checkpoints. Raises on any difference.
 #[pyfunction]
-#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None))]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None, to_block = None))]
 fn load_node(
     diffs: Vec<PathBuf>,
     fills: Vec<PathBuf>,
@@ -109,6 +111,7 @@ fn load_node(
     sz_decimals: u32,
     statuses: Option<Vec<PathBuf>>,
     heights: Option<Vec<u64>>,
+    to_block: Option<u64>,
 ) -> PyResult<Session> {
     if sz_decimals > 6 {
         return Err(PyValueError::new_err("sz_decimals must be 0 to 6 (perps)"));
@@ -133,18 +136,21 @@ fn load_node(
             .or_else(|| height_from_name(path));
         cks.push(node::read_checkpoint_file(path, coin, scale, h).map_err(err)?);
     }
-    let mut reader = NodeReader::new(coin, scale).blocks(Some(cks[0].height + 1), None);
+    let from = cks[0].height + 1;
+    let mut reader = NodeReader::new(coin, scale).blocks(Some(from), to_block);
+    // With an end block, read through check::WindowReader: each block of
+    // the window once and in order, so a restarted node's repeated blocks
+    // load; without one, files are read as given.
+    let open = |files: &[PathBuf]| -> PyResult<Box<dyn std::io::BufRead>> {
+        Ok(match to_block {
+            Some(to) => Box::new(WindowReader::new(files, from, to).into_buf_read()),
+            None => node::open_many(files).map_err(err)?,
+        })
+    };
     if let Some(st) = statuses {
-        reader = reader
-            .statuses(node::open_many(&st).map_err(err)?)
-            .map_err(err)?;
+        reader = reader.statuses(open(&st)?).map_err(err)?;
     }
-    let data = reader
-        .read(
-            node::open_many(&diffs).map_err(err)?,
-            node::open_many(&fills).map_err(err)?,
-        )
-        .map_err(err)?;
+    let data = reader.read(open(&diffs)?, open(&fills)?).map_err(err)?;
     let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
     let replay = window.into_replay();
     let seed = replay.book().clone();
@@ -966,7 +972,13 @@ fn node_dir_files(
         "statuses",
         (!files.statuses.is_empty()).then_some(files.statuses),
     )?;
+    let end = to_block.or_else(|| {
+        picked
+            .last()
+            .and_then(|p| hl_replay::source::height_in_name(p))
+    });
     d.set_item("checkpoints", picked)?;
+    d.set_item("to_block", end)?;
     Ok(d)
 }
 

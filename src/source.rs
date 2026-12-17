@@ -22,6 +22,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::check::WindowReader;
 use crate::event::Event;
 use crate::node::{self, Checkpoint, NodeData, NodeError, NodeReader};
 use crate::num::Scale;
@@ -232,13 +233,23 @@ impl Source for NodeFiles {
                 "the markets' seeding checkpoints are at different heights: load them apart",
             ));
         }
+        // Read to the asked end, or to the last checkpoint: blocks after it
+        // could not be verified anyway. `WindowReader` passes each block of
+        // the window once, in order, so a node that restarted and rewrote
+        // blocks (node issue 136) still loads; differing copies or a gap
+        // are errors.
+        let to = w
+            .to_block
+            .or_else(|| cks.iter().filter_map(|c| c.last().map(|c| c.height)).max())
+            .unwrap_or(0);
+        let from = start.unwrap_or(0);
+        let window = |files: &[PathBuf]| WindowReader::new(files, from, to).into_buf_read();
         let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
-        let mut reader = NodeReader::many(&coins).blocks(start, w.to_block);
+        let mut reader = NodeReader::many(&coins).blocks(start, Some(to));
         if !self.statuses.is_empty() {
-            reader = reader.statuses(node::open_many(&self.statuses)?)?;
+            reader = reader.statuses(window(&self.statuses))?;
         }
-        let data =
-            reader.read_many(node::open_many(&self.diffs)?, node::open_many(&self.fills)?)?;
+        let data = reader.read_many(window(&self.diffs), window(&self.fills))?;
         Ok(data
             .into_iter()
             .zip(cks)

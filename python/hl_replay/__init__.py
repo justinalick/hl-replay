@@ -286,7 +286,9 @@ class NodeReplay(_Replay):
     included, or loading fails with ``RuntimeError``.
 
     ``sz_decimals`` is the coin's ``szDecimals`` from the exchange's
-    ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only.
+    ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only. With
+    ``to_block``, only blocks up to it are read, and a block the node wrote
+    twice after a restart is read once (differing copies or a gap raise).
     """
 
     def __init__(
@@ -298,6 +300,7 @@ class NodeReplay(_Replay):
         sz_decimals: int,
         statuses: str | PathLike[str] | list[str | PathLike[str]] | None = None,
         heights: list[int] | None = None,
+        to_block: int | None = None,
     ) -> None:
         cks = [Path(c) for c in checkpoints]
         if any(c.suffix == ".parquet" for c in cks):
@@ -308,12 +311,12 @@ class NodeReplay(_Replay):
                         cks[i], hs[i] = _parquet_checkpoint(c, coin, Path(tmp) / f"{i}.json")
                 self._session = load_node(
                     _paths(diffs), _paths(fills), cks, coin, sz_decimals,
-                    _paths(statuses), _heights(hs, cks),
+                    _paths(statuses), _heights(hs, cks), to_block,
                 )
             return
         self._session = load_node(
             _paths(diffs), _paths(fills), cks, coin, sz_decimals,
-            _paths(statuses), heights,
+            _paths(statuses), heights, to_block,
         )
 
     @classmethod
@@ -337,7 +340,8 @@ class NodeReplay(_Replay):
         that cover the range; checkpoints up to ``to_block`` are checked.
         """
         f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
-        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"])
+        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
+                   to_block=f["to_block"])
 
 
 def _paths(p):

@@ -119,3 +119,22 @@ def test_from_node_dir(paths, tmp_path):
     assert r.report["checkpoints_checked"] == 1
     with pytest.raises(ValueError):
         hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first)
+
+
+def test_from_node_dir_reads_a_restarted_nodes_repeated_blocks(paths, tmp_path):
+    """A node that restarts rewrites recent blocks (node issue 136): the
+    hour file then holds some blocks twice. Loading by range reads each once."""
+    import shutil
+    first = int(str(paths["checkpoints"][0]).split("_")[-3])
+    data, cks = tmp_path / "data", tmp_path / "cks"
+    for stream, src in (("raw_book_diffs", paths["diffs"]), ("fills", paths["fills"])):
+        with gzip.open(src, "rt") as f:
+            lines = f.readlines()
+        d = data / f"node_{stream}_by_block" / "hourly" / "20261216"
+        d.mkdir(parents=True)
+        (d / "19").write_text("".join(lines[:5000] + lines[4990:]))
+    cks.mkdir()
+    for c in paths["checkpoints"]:
+        shutil.copy(c, cks / Path(c).name)
+    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    assert r.report["blocks"] == 10_000 and r.report["checkpoints_checked"] == 1
