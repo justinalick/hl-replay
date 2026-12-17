@@ -834,19 +834,24 @@ impl Live {
             cfg,
         };
         live.scan_checkpoints(true)?;
-        // Start at the newest checkpoint the files reach.
-        let first_diff = hourly(&live.tails[0].dir)?
-            .first()
-            .map(|p| first_block(p))
-            .transpose()?
-            .flatten();
+        // Start at the newest checkpoint the files reach; with none, at the
+        // newest hour (a checkpoint taken from now on can seed it).
+        let files = hourly(&live.tails[0].dir)?;
+        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        let mut newest = None;
+        for p in files.iter().rev() {
+            if let Some(b) = first_block(p)? {
+                newest = Some(b);
+                break;
+            }
+        }
         let from = live
             .pending
             .keys()
             .rev()
             .copied()
             .find(|&h| first_diff.is_some_and(|f| f <= h + 1))
-            .map_or_else(|| first_diff.unwrap_or(0), |h| h + 1);
+            .map_or_else(|| newest.unwrap_or(0), |h| h + 1);
         // Older checkpoints can't seed: the log starts after them.
         live.pending.retain(|&h, _| h + 1 >= from);
         for t in &mut live.tails {
