@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hl-replay/actions/workflows/ci.yml)
 
-An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your own node's files: it rebuilds the full book at any block (L4/L2 export), checks it against the node's own checkpoints, tracks exact queue position (priority placements included), and fills hypothetical orders against real flow with latency in blocks. **Would my order have filled, when, and what was ahead of it?**
+An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your own node's files: it rebuilds the full book at any block (L4/L2 export), checks it against the node's own checkpoints, tracks exact queue position (including orders that paid to jump the queue), and fills hypothetical orders against real flow with latency in blocks (about 70 ms each). **Would my order have filled, when, and what was ahead of it?**
 
-**Data:** your node's output (`--write-raw-book-diffs --write-fills --batch-by-block`), any perp, current rules; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025).
+**Data:** your node's output (`--write-raw-book-diffs --write-fills --batch-by-block`), any perp, current rules; or the public Oxford L4 research dataset (BTC, ETH, SOL, December 2025).
 
-**How wrong is it?** Tested on 2.4 M real resting orders hidden from the replay (120 coin-hours, plan committed first), it predicts **61%** [55, 67] of their real fill notional and gave a fill to **0** of the 2.38 M that got none. It under-fills, most at the front of a new price level (35%), where a taker that stops inside the order leaves no trace to fill on. Orders older than an Oxford window move the queue it reports, never its fills. [fidelity.md](docs/fidelity.md)
+**How wrong is it?** We hid 2.4 M real resting orders from Oxford replays (120 coin-hours; analysis plan committed before the run): the simulator never saw an order's own events, and a hypothetical copy of it (a *twin*) was placed where the simulator puts any new order. Of the 17,551 orders that really traded, it predicts **61%** of their fill notional (95% interval 55-67%, bootstrap over days). Of the 2.38 M that never traded, it filled **none**, including the 64k with nothing queued ahead. It misses most at the front of a price level (35% recovered): when a taker's size runs out inside your order, no other trade shows it, so there is nothing to fill on. [fidelity.md](docs/fidelity.md)
 
 ## Try it
 
@@ -48,7 +48,7 @@ Oxford: two BTC hours (2025-12-01). Node: 10,000 SOL blocks (2026-12-16). CI che
 | | |
 |---|---|
 | **Correct on node data** | Replayed book equals the node's next checkpoint **exactly** (11,939 orders, queue order in all 9,255 levels); twins of 781 traded orders reproduce **931 of 931** fills, priority placements included ([DESIGN.md 10.1](DESIGN.md#101-the-node-route-measured-2026-12-16)). |
-| **Correct on Oxford data** | Every replayed fill is Oxford's next trade: **141,934 of 141,934**. Twins at the exact places of 106,740 traded orders, reading their trades, fill as they did: **0 mismatches**, a consistency check, not a prediction ([details](docs/correctness.md)). |
+| **Consistent on Oxford data** | Every replayed fill is Oxford's next trade: **141,934 of 141,934**. Twins at the exact places of 106,740 traded orders, reading their trades, fill as they did: **0 mismatches**, a consistency check, not a prediction ([details](docs/correctness.md)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 | **Fast** | **78 ns p50, 327 ns p99** per book update over an hour (5.0 M updates); **18.7 M updates/s**; **zero heap allocations** in the replay ([benchmarks.md](docs/benchmarks.md)). |
 
