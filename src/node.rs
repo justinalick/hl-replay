@@ -375,8 +375,21 @@ pub fn read_checkpoint(
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
     let first = text.trim_start().as_bytes().first().copied();
-    let (h, bids, asks) = if first == Some(b'{') {
-        let snap: InfoSnapshot = serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
+    // `includeHeightInOutput` makes the info server write `[height, books]`.
+    let height_first = first == Some(b'[')
+        && text
+            .trim_start()
+            .get(1..)
+            .and_then(|t| t.trim_start().bytes().next())
+            .is_some_and(|c| c.is_ascii_digit());
+    let (h, bids, asks) = if first == Some(b'{') || height_first {
+        let snap: InfoSnapshot = if height_first {
+            let (height, books): (u64, Vec<(&str, &RawValue)>) =
+                serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
+            InfoSnapshot { height, books }
+        } else {
+            serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?
+        };
         if let Some(h) = height.filter(|&h| h != snap.height) {
             return Err(rec(
                 F,
@@ -1555,6 +1568,17 @@ mod tests {
             [["0x03",{"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"isTrigger":false,"tif":"Gtc"}]]
           ],"untriggered_orders":[]}]]}"#;
         let a = read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        // The shape the node writes with includeHeightInOutput: [height, books].
+        let arr = info
+            .replacen(r#"{"height":100,"books":"#, "[\n100,\n", 1)
+            .trim_end()
+            .strip_suffix('}')
+            .unwrap()
+            .to_owned()
+            + "]";
+        let c = read_checkpoint(arr.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        assert_eq!(c.height, 100);
+        assert_eq!(c.snapshot(), a.snapshot());
         let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
         assert_eq!(a.snapshot(), b.snapshot());
         assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());

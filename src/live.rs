@@ -1563,7 +1563,7 @@ impl Live {
         let retry = waiting
             && self
                 .last_snapshot
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(30));
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(120));
         if !due && !retry {
             return;
         }
@@ -1584,10 +1584,6 @@ impl Live {
 ///
 /// A description of what failed.
 pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
-    #[derive(Deserialize)]
-    struct H {
-        height: u64,
-    }
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join("info_l4_snapshot.json.tmp");
     let body = serde_json::json!({
@@ -1615,10 +1611,64 @@ pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
             resp.lines().next().unwrap_or("")
         ));
     }
-    let f = File::open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let h: H = serde_json::from_reader(io::BufReader::new(f))
-        .map_err(|e| format!("{}: no height: {e}", tmp.display()))?;
-    let out = dir.join(format!("{}.l4_snapshot.json", h.height));
+    let height = match snapshot_height(&tmp) {
+        Ok(h) => h,
+        Err(e) => {
+            // Don't leave a large unusable file behind.
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    let out = dir.join(format!("{height}.l4_snapshot.json"));
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The height of an info-server snapshot file: `[height, books]` (what
+/// `includeHeightInOutput` writes) or `{"height": ..}`. Reads only the
+/// first bytes.
+fn snapshot_height(p: &Path) -> Result<u64, String> {
+    let mut head = vec![0; 4096];
+    let n = File::open(p)
+        .and_then(|mut f| f.read(&mut head))
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    let text = String::from_utf8_lossy(&head[..n]);
+    let t = text.trim_start();
+    let digits = if let Some(rest) = t.strip_prefix('[') {
+        rest.trim_start()
+    } else if let Some(i) = t.find("\"height\"") {
+        t[i + 8..].trim_start().trim_start_matches(':').trim_start()
+    } else {
+        ""
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end]
+        .parse()
+        .map_err(|_| format!("{}: no height at the start of the snapshot", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_height_reads_both_shapes() {
+        let dir = std::env::temp_dir().join(format!("hl-live-h-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.json");
+        for (text, h) in [
+            (
+                "[\n  1260150000,\n  [\n    [\"SOL\", {}]]]",
+                Some(1_260_150_000),
+            ),
+            ("{\"height\": 42, \"books\": []}", Some(42)),
+            ("[[\"SOL\", {}]]", None),
+        ] {
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(snapshot_height(&p).ok(), h, "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
