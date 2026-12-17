@@ -1,0 +1,1373 @@
+//! Check a node's output before trusting it (ROADMAP M27, `hl-replay check`).
+//!
+//! A non-validator node's writers can lose or repeat data without an error:
+//! a writer that stalls drops the blocks it missed
+//! ([node #154](https://github.com/hyperliquid-dex/node/issues/154)), a crash
+//! loop leaves scattered gaps
+//! ([node #160](https://github.com/hyperliquid-dex/node/issues/160)), and a
+//! restart reloads the node's last saved state and writes the blocks after
+//! it again, in the same hourly file
+//! ([node #136](https://github.com/hyperliquid-dex/node/issues/136)).
+//!
+//! [`check`] reads every `--batch-by-block` file under a directory (book
+//! diffs, fills, order statuses) once, in hour order, and reports per file
+//! and per stream: first and last block, missing blocks, rewinds, repeated
+//! blocks, malformed lines, and blocks that one stream has and another
+//! lacks. It lists the checkpoints it finds and the replayable windows:
+//! block ranges present in every stream, with no conflicting copies, that
+//! start right after a checkpoint.
+//!
+//! # The rewind rule
+//!
+//! A block that appears more than once (after a rewind, or repeated in
+//! place) is compared copy by copy on its `block_time` and its `events`,
+//! byte for byte; `local_time`, the time the node wrote the line, is
+//! ignored because a rewritten copy has a new one.
+//!
+//! - Every copy the same: the block is usable. [`WindowReader`] passes the
+//!   first copy and drops the rest.
+//! - Two copies differ: the block is a conflict. No window contains it,
+//!   and [`WindowReader`] fails on it. Nothing is merged.
+//! - A repeat whose earlier copy is more than [`HASH_MEMORY`] blocks back
+//!   is not compared, and counts as a conflict.
+//!
+//! A malformed line that is the last line of its file is a truncated tail
+//! (normal for a file the node is still writing) and is skipped. A
+//! malformed line anywhere else makes every block of its file unusable.
+//!
+//! # Limits
+//!
+//! Checkpoint heights come from file names (the number in the name of a
+//! `compute-l4-snapshots` output or an `l4_snapshots` `.parquet` table, or
+//! a `periodic_abci_states` file's name);
+//! their contents are not read here. [`crate::node::verified_replay`]
+//! checks the book against them. A window is listed in blocks; whether it
+//! replays exactly is only known once it is replayed.
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::hash::Hasher;
+use std::io::{self, BufRead, Read};
+use std::path::{Path, PathBuf};
+
+use rustc_hash::{FxHashMap, FxHasher};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::node::{self, NodeError};
+
+/// How many recent blocks per stream keep a copy hash for comparing
+/// repeats. A restart rewinds to the node's last saved state, about 10,000
+/// blocks back; this covers twenty times that.
+pub const HASH_MEMORY: usize = 200_000;
+
+/// At most this many items are listed in each list of the report; counts
+/// are always complete.
+pub const LIST_LIMIT: usize = 50;
+
+/// One of the node's by-block output streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stream {
+    /// `node_raw_book_diffs_by_block` (`--write-raw-book-diffs`).
+    Diffs,
+    /// `node_fills_by_block` (`--write-fills`).
+    Fills,
+    /// `node_order_statuses_by_block` (`--write-order-statuses`).
+    Statuses,
+}
+
+impl Stream {
+    /// All streams, in report order.
+    pub const ALL: [Self; 3] = [Self::Diffs, Self::Fills, Self::Statuses];
+
+    /// The stream's name in the report.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Diffs => "diffs",
+            Self::Fills => "fills",
+            Self::Statuses => "statuses",
+        }
+    }
+
+    /// Which stream a node file belongs to, from its path.
+    #[must_use]
+    pub fn of_path(path: &Path) -> Option<Self> {
+        let p = path.to_string_lossy();
+        if p.contains("raw_book_diffs") {
+            Some(Self::Diffs)
+        } else if p.contains("order_statuses") {
+            Some(Self::Statuses)
+        } else if p.contains("node_fills") {
+            Some(Self::Fills)
+        } else {
+            None
+        }
+    }
+}
+
+/// An inclusive block range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Range {
+    /// First block.
+    pub from: u64,
+    /// Last block.
+    pub to: u64,
+}
+
+impl Range {
+    /// Number of blocks.
+    #[must_use]
+    pub fn len(self) -> u64 {
+        self.to - self.from + 1
+    }
+
+    /// Always false: a range holds at least one block.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        false
+    }
+}
+
+/// A block number lower than or equal to one already read in the stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Rewind {
+    /// File where the earlier block number appeared.
+    pub file: String,
+    /// One-based line in that file.
+    pub line: usize,
+    /// Highest block read before it.
+    pub after: u64,
+    /// The block that followed.
+    pub block: u64,
+}
+
+/// A line that is not a by-block JSON line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Malformed {
+    /// File.
+    pub file: String,
+    /// One-based line.
+    pub line: usize,
+    /// The parse error.
+    pub error: String,
+}
+
+/// One file of one stream (with the node's layout, one hour).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct FileReport {
+    /// Path as found under the checked directory.
+    pub path: String,
+    /// `{date}/{hour}` when the path ends that way.
+    pub hour: Option<String>,
+    /// Non-empty lines.
+    pub lines: usize,
+    /// First block number in the file.
+    pub first_block: Option<u64>,
+    /// Last block number in the file.
+    pub last_block: Option<u64>,
+    /// Block time of the first line, UTC.
+    pub first_time: Option<String>,
+    /// Block time of the last line, UTC.
+    pub last_time: Option<String>,
+    /// Blocks skipped between consecutive lines of this file.
+    pub missing_inside: u64,
+    /// Lines whose block number is not higher than every earlier one.
+    pub repeats: u64,
+    /// Rewinds that start in this file.
+    pub rewinds: usize,
+    /// Malformed lines other than a truncated tail.
+    pub malformed: usize,
+    /// The last line is malformed (cut off mid-write).
+    pub truncated_tail: bool,
+    /// The file could not be read to its end.
+    pub error: Option<String>,
+}
+
+/// One stream across all its files.
+#[derive(Clone, Debug, Serialize)]
+pub struct StreamReport {
+    /// Which stream.
+    pub stream: Stream,
+    /// Files in the order read.
+    pub files: Vec<FileReport>,
+    /// Lowest block present.
+    pub first_block: Option<u64>,
+    /// Highest block present.
+    pub last_block: Option<u64>,
+    /// Distinct blocks present.
+    pub blocks: u64,
+    /// Ranges between `first_block` and `last_block` that no file has.
+    pub missing: Vec<Range>,
+    /// Blocks in `missing`, all of them.
+    pub missing_blocks: u64,
+    /// Rewinds, in file order.
+    pub rewinds: Vec<Rewind>,
+    /// All rewinds.
+    pub rewind_count: usize,
+    /// Lines repeating a block already read.
+    pub repeats: u64,
+    /// Repeated blocks whose copies differ (or could not be compared).
+    pub conflicts: Vec<u64>,
+    /// All conflicting blocks.
+    pub conflict_count: u64,
+    /// Malformed lines other than truncated tails.
+    pub malformed: Vec<Malformed>,
+    /// All malformed lines other than truncated tails.
+    pub malformed_count: usize,
+    /// Present blocks, merged.
+    pub present: Vec<Range>,
+}
+
+/// A checkpoint file found under the directory.
+#[derive(Clone, Debug, Serialize)]
+pub struct CheckpointFile {
+    /// Path.
+    pub path: String,
+    /// Height from the file name: the book after this block.
+    pub height: Option<u64>,
+    /// `l4` (an L4 book, `compute-l4-snapshots` output) or `abci_state`
+    /// (the node's saved state; turn it into an L4 book with
+    /// `hl-node compute-l4-snapshots` first).
+    pub kind: &'static str,
+}
+
+/// A block range that every stream has in full, with no conflicting copy,
+/// starting right after a checkpoint.
+#[derive(Clone, Debug, Serialize)]
+pub struct Window {
+    /// First block (`checkpoint + 1`).
+    pub from: u64,
+    /// Last block.
+    pub to: u64,
+    /// Number of blocks.
+    pub blocks: u64,
+    /// Block time of `from`, UTC.
+    pub from_time: Option<String>,
+    /// Block time of `to`, UTC.
+    pub to_time: Option<String>,
+    /// Height of the checkpoint the window starts from.
+    pub checkpoint: u64,
+    /// Its file.
+    pub checkpoint_path: String,
+    /// Its kind (see [`CheckpointFile::kind`]).
+    pub checkpoint_kind: &'static str,
+    /// Later checkpoints inside the window, which a replay can be checked
+    /// against.
+    pub verify_at: Vec<u64>,
+}
+
+/// Blocks that some streams have and others lack.
+#[derive(Clone, Debug, Serialize)]
+pub struct Mismatch {
+    /// The blocks.
+    pub range: Range,
+    /// Streams that have them.
+    pub present_in: Vec<Stream>,
+    /// Streams that lack them.
+    pub missing_in: Vec<Stream>,
+}
+
+/// The whole report.
+#[derive(Clone, Debug, Serialize)]
+pub struct CheckReport {
+    /// The directory checked.
+    pub root: String,
+    /// One entry per stream found.
+    pub streams: Vec<StreamReport>,
+    /// Streams required for a window: diffs and fills, and statuses if any
+    /// status file was found.
+    pub required: Vec<Stream>,
+    /// Ranges present in some streams and not others (within the span of
+    /// all of them).
+    pub mismatches: Vec<Mismatch>,
+    /// All such ranges.
+    pub mismatch_count: usize,
+    /// Checkpoints, by height.
+    pub checkpoints: Vec<CheckpointFile>,
+    /// Usable ranges: in every required stream, no conflicts. Not yet
+    /// bounded by a checkpoint.
+    pub usable: Vec<Range>,
+    /// Replayable windows.
+    pub windows: Vec<Window>,
+    /// Usable blocks no window covers, because no checkpoint precedes them
+    /// in the same usable range.
+    pub unanchored_blocks: u64,
+    /// Problems: gaps, conflicts, malformed lines, mismatches, unreadable
+    /// files, a missing stream or no window. Zero means clean.
+    pub problems: usize,
+    /// Notes worth reading even when clean (rewinds that were harmless,
+    /// truncated tails).
+    pub notes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Head<'a> {
+    #[serde(borrow)]
+    block_time: &'a str,
+    block_number: u64,
+    #[serde(borrow)]
+    events: &'a RawValue,
+}
+
+/// Parse one by-block line: its block number and a hash of its content
+/// (block time and events, not the write time).
+fn parse_line(line: &[u8]) -> Result<(u64, u64, &str), String> {
+    let h: Head<'_> = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+    let mut hasher = FxHasher::default();
+    hasher.write(h.block_time.as_bytes());
+    hasher.write_u8(0);
+    hasher.write(h.events.get().as_bytes());
+    Ok((h.block_number, hasher.finish(), h.block_time))
+}
+
+fn is_blank(line: &[u8]) -> bool {
+    line.iter().all(u8::is_ascii_whitespace)
+}
+
+/// Reads lines one ahead, so the last line of a file is known as last.
+struct Lines<R> {
+    r: R,
+    cur: Vec<u8>,
+    next: Vec<u8>,
+    has_next: bool,
+    line_no: usize,
+    next_no: usize,
+}
+
+impl<R: BufRead> Lines<R> {
+    fn new(r: R) -> Self {
+        Self {
+            r,
+            cur: Vec::new(),
+            next: Vec::new(),
+            has_next: false,
+            line_no: 0,
+            next_no: 0,
+        }
+    }
+
+    fn fill(&mut self) -> io::Result<()> {
+        loop {
+            self.next.clear();
+            let n = self.r.read_until(b'\n', &mut self.next)?;
+            if n == 0 {
+                self.has_next = false;
+                return Ok(());
+            }
+            self.next_no += 1;
+            if !is_blank(&self.next) {
+                self.has_next = true;
+                return Ok(());
+            }
+        }
+    }
+
+    /// Next non-blank line, its one-based number, and whether it is the
+    /// file's last.
+    fn advance(&mut self) -> io::Result<Option<(usize, bool)>> {
+        if self.line_no == 0 && !self.has_next {
+            self.fill()?;
+        }
+        if !self.has_next {
+            return Ok(None);
+        }
+        std::mem::swap(&mut self.cur, &mut self.next);
+        self.line_no = self.next_no;
+        self.fill()?;
+        Ok(Some((self.line_no, !self.has_next)))
+    }
+}
+
+/// Copy hashes of the last [`HASH_MEMORY`] blocks.
+#[derive(Default)]
+struct Recent {
+    map: FxHashMap<u64, u64>,
+    order: VecDeque<u64>,
+}
+
+impl Recent {
+    fn get(&self, b: u64) -> Option<u64> {
+        self.map.get(&b).copied()
+    }
+
+    fn insert(&mut self, b: u64, h: u64) {
+        if self.map.insert(b, h).is_none() {
+            self.order.push_back(b);
+            if self.order.len() > HASH_MEMORY {
+                let old = self.order.pop_front().expect("non-empty");
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// Block times, kept densely from the first block seen.
+#[derive(Default)]
+struct Times {
+    base: Option<u64>,
+    ns: Vec<u64>,
+}
+
+impl Times {
+    /// Further than this past the first block, times are not kept (a
+    /// garbage block number must not allocate gigabytes).
+    const SPAN: u64 = 50_000_000;
+
+    fn set(&mut self, b: u64, text: &str) {
+        let base = *self.base.get_or_insert(b);
+        let Some(i) = b.checked_sub(base).filter(|&i| i < Self::SPAN) else {
+            return;
+        };
+        let i = usize::try_from(i).expect("below SPAN");
+        if i >= self.ns.len() {
+            self.ns.resize(i + 1, 0);
+        }
+        if self.ns[i] == 0 {
+            self.ns[i] = node::parse_time_ns(text).unwrap_or(0);
+        }
+    }
+
+    fn get(&self, b: u64) -> Option<String> {
+        let i = usize::try_from(b.checked_sub(self.base?)?).ok()?;
+        self.ns.get(i).copied().filter(|&t| t != 0).map(fmt_ns)
+    }
+}
+
+/// `2026-12-16T19:16:30.966Z` from nanoseconds since the epoch.
+fn fmt_ns(ns: u64) -> String {
+    let secs = ns / 1_000_000_000;
+    let ms = (ns / 1_000_000) % 1000;
+    let days = i64::try_from(secs / 86_400).expect("u64 seconds / 86400 fits");
+    let rem = secs % 86_400;
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        rem / 3600,
+        (rem / 60) % 60,
+        rem % 60
+    )
+}
+
+/// State while reading one stream.
+struct StreamScan {
+    stream: Stream,
+    files: Vec<FileReport>,
+    runs: Vec<Range>,
+    max: Option<u64>,
+    prev: Option<u64>,
+    recent: Recent,
+    rewinds: Vec<Rewind>,
+    rewind_count: usize,
+    repeats: u64,
+    conflicts: Vec<u64>,
+    conflict_count: u64,
+    last_conflict: Option<u64>,
+    malformed: Vec<Malformed>,
+    malformed_count: usize,
+    /// Ranges no window may use (conflicts, files with bad lines).
+    bad: Vec<Range>,
+}
+
+impl StreamScan {
+    fn new(stream: Stream) -> Self {
+        Self {
+            stream,
+            files: Vec::new(),
+            runs: Vec::new(),
+            max: None,
+            prev: None,
+            recent: Recent::default(),
+            rewinds: Vec::new(),
+            rewind_count: 0,
+            repeats: 0,
+            conflicts: Vec::new(),
+            conflict_count: 0,
+            last_conflict: None,
+            malformed: Vec::new(),
+            malformed_count: 0,
+            bad: Vec::new(),
+        }
+    }
+
+    fn file(&mut self, path: &Path, shown: &str, hour: Option<String>, times: &mut Times) {
+        let mut fr = FileReport {
+            path: shown.to_owned(),
+            hour,
+            ..FileReport::default()
+        };
+        let mut prev: Option<u64> = None;
+        let result = (|| -> Result<(), NodeError> {
+            let mut lines = Lines::new(node::open(path)?);
+            while let Some((no, last)) = lines.advance()? {
+                fr.lines += 1;
+                let (b, h, t) = match parse_line(&lines.cur) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        if last {
+                            fr.truncated_tail = true;
+                        } else {
+                            fr.malformed += 1;
+                            self.malformed_count += 1;
+                            if self.malformed.len() < LIST_LIMIT {
+                                self.malformed.push(Malformed {
+                                    file: shown.to_owned(),
+                                    line: no,
+                                    error: e,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                };
+                times.set(b, t);
+                if fr.first_block.is_none() {
+                    fr.first_block = Some(b);
+                    fr.first_time = Some(t.to_owned());
+                }
+                fr.last_block = Some(b);
+                fr.last_time = Some(t.to_owned());
+                if let Some(p) = prev {
+                    if b > p + 1 {
+                        fr.missing_inside += b - p - 1;
+                    }
+                }
+                prev = Some(b);
+                self.line(b, h, shown, no, &mut fr);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            fr.error = Some(e.to_string());
+        }
+        if fr.malformed > 0 || fr.error.is_some() {
+            // Which blocks a bad line held is unknown: the whole file's
+            // span is unusable.
+            if let (Some(a), Some(z)) = (fr.first_block, fr.last_block) {
+                self.bad.push(Range {
+                    from: a.min(z),
+                    to: a.max(z),
+                });
+            }
+        }
+        self.files.push(fr);
+    }
+
+    fn line(&mut self, b: u64, h: u64, file: &str, no: usize, fr: &mut FileReport) {
+        self.line_inner(b, h, file, no, fr);
+        self.prev = Some(b);
+    }
+
+    fn line_inner(&mut self, b: u64, h: u64, file: &str, no: usize, fr: &mut FileReport) {
+        match self.max {
+            Some(m) if b <= m => {
+                // A repeat; a rewind if the previous line was at the top.
+                self.repeats += 1;
+                fr.repeats += 1;
+                if self.prev == Some(m) {
+                    self.rewind_count += 1;
+                    fr.rewinds += 1;
+                    if self.rewinds.len() < LIST_LIMIT {
+                        self.rewinds.push(Rewind {
+                            file: file.to_owned(),
+                            line: no,
+                            after: m,
+                            block: b,
+                        });
+                    }
+                }
+                match self.recent.get(b) {
+                    Some(old) if old == h => {}
+                    Some(_) => self.conflict(b),
+                    None => {
+                        // Not seen (a gap filled by the repeat) or too
+                        // old to compare.
+                        if self.runs.iter().any(|r| r.from <= b && b <= r.to) {
+                            self.conflict(b);
+                        } else {
+                            self.recent.insert(b, h);
+                        }
+                    }
+                }
+                self.push_run(b);
+            }
+            _ => {
+                self.max = Some(b);
+                self.recent.insert(b, h);
+                self.push_run(b);
+            }
+        }
+    }
+
+    fn conflict(&mut self, b: u64) {
+        if self.last_conflict == Some(b) {
+            return;
+        }
+        self.last_conflict = Some(b);
+        self.conflict_count += 1;
+        if self.conflicts.len() < LIST_LIMIT {
+            self.conflicts.push(b);
+        }
+        self.bad.push(Range { from: b, to: b });
+    }
+
+    fn push_run(&mut self, b: u64) {
+        match self.runs.last_mut() {
+            Some(r) if r.to + 1 == b => r.to = b,
+            Some(r) if r.from <= b && b <= r.to => {}
+            _ => self.runs.push(Range { from: b, to: b }),
+        }
+    }
+
+    fn finish(self) -> (StreamReport, Vec<Range>) {
+        let present = merge(self.runs);
+        let first = present.first().map(|r| r.from);
+        let last = present.last().map(|r| r.to);
+        let mut missing: Vec<Range> = Vec::new();
+        for w in present.windows(2) {
+            missing.push(Range {
+                from: w[0].to + 1,
+                to: w[1].from - 1,
+            });
+        }
+        let missing_blocks = missing.iter().map(|r| r.len()).sum();
+        let blocks = present.iter().map(|r| r.len()).sum();
+        let bad = merge(self.bad);
+        missing.truncate(LIST_LIMIT);
+        (
+            StreamReport {
+                stream: self.stream,
+                files: self.files,
+                first_block: first,
+                last_block: last,
+                blocks,
+                missing,
+                missing_blocks,
+                rewinds: self.rewinds,
+                rewind_count: self.rewind_count,
+                repeats: self.repeats,
+                conflicts: self.conflicts,
+                conflict_count: self.conflict_count,
+                malformed: self.malformed,
+                malformed_count: self.malformed_count,
+                present,
+            },
+            bad,
+        )
+    }
+}
+
+/// Sort and merge touching or overlapping ranges.
+fn merge(mut v: Vec<Range>) -> Vec<Range> {
+    v.sort_by_key(|r| (r.from, r.to));
+    let mut out: Vec<Range> = Vec::with_capacity(v.len());
+    for r in v {
+        match out.last_mut() {
+            Some(l) if r.from <= l.to.saturating_add(1) => l.to = l.to.max(r.to),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+fn intersect(a: &[Range], b: &[Range]) -> Vec<Range> {
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        let from = a[i].from.max(b[j].from);
+        let to = a[i].to.min(b[j].to);
+        if from <= to {
+            out.push(Range { from, to });
+        }
+        if a[i].to < b[j].to {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+fn subtract(a: &[Range], bad: &[Range]) -> Vec<Range> {
+    let mut out = Vec::new();
+    for &r in a {
+        let mut from = r.from;
+        for x in bad {
+            if x.to < from || x.from > r.to {
+                continue;
+            }
+            if x.from > from {
+                out.push(Range {
+                    from,
+                    to: x.from - 1,
+                });
+            }
+            from = x.to.saturating_add(1);
+            if from > r.to {
+                break;
+            }
+        }
+        if from <= r.to {
+            out.push(Range { from, to: r.to });
+        }
+    }
+    out
+}
+
+fn contains(v: &[Range], b: u64) -> bool {
+    let i = v.partition_point(|r| r.to < b);
+    v.get(i).is_some_and(|r| r.from <= b)
+}
+
+/// `{date}/{hour}` from a node path ending `.../20261216/19` (any
+/// extension on the hour).
+fn hour_of(path: &Path) -> Option<(u32, u32, String)> {
+    let hour = path.file_name()?.to_str()?;
+    let hour = hour.split('.').next()?;
+    let date = path.parent()?.file_name()?.to_str()?;
+    if date.len() != 8 || !date.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let h: u32 = hour.parse().ok().filter(|&h| h < 24)?;
+    Some((date.parse().ok()?, h, format!("{date}/{hour}")))
+}
+
+/// The last run of at least six digits in a file name.
+fn height_in_name(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    name.rsplit(|c: char| !c.is_ascii_digit())
+        .rfind(|s| s.len() >= 6)?
+        .parse()
+        .ok()
+}
+
+fn checkpoint_kind(path: &Path) -> Option<&'static str> {
+    let p = path.to_string_lossy();
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    let ext = |e: &str| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+    if p.contains("periodic_abci_states") || ext("rmp") {
+        Some("abci_state")
+    } else if name.contains("checkpoint")
+        || name.contains("l4_snapshot")
+        || name.contains("l4snapshot")
+        || (ext("parquet") && p.contains("l4_snapshot"))
+    {
+        Some("l4")
+    } else {
+        None
+    }
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        let path = entry.path();
+        if ft.is_dir() {
+            walk(&path, out)?;
+        } else if ft.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Check every by-block node file and checkpoint under `root` (or the one
+/// file `root` names).
+///
+/// # Errors
+///
+/// Returns the I/O error if `root` cannot be listed. Unreadable or
+/// malformed files are reported, not returned as errors.
+pub fn check(root: impl AsRef<Path>) -> io::Result<CheckReport> {
+    let root = root.as_ref();
+    let mut paths = Vec::new();
+    if root.is_file() {
+        paths.push(root.to_path_buf());
+    } else {
+        walk(root, &mut paths)?;
+    }
+    let shown = |p: &Path| -> String {
+        p.strip_prefix(root)
+            .ok()
+            .filter(|s| !s.as_os_str().is_empty())
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    let mut checkpoints = Vec::new();
+    let mut by_stream: [Vec<(u32, u32, String, PathBuf)>; 3] = Default::default();
+    for p in paths {
+        if let Some(kind) = checkpoint_kind(&p) {
+            checkpoints.push(CheckpointFile {
+                path: shown(&p),
+                height: height_in_name(&p),
+                kind,
+            });
+        } else if let Some(s) = Stream::of_path(&p) {
+            let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
+            by_stream[s as usize].push((d, h, shown(&p), p));
+        }
+    }
+    checkpoints.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.path.cmp(&b.path)));
+
+    let mut times = Times::default();
+    let mut streams = Vec::new();
+    let mut bad_all = Vec::new();
+    for s in Stream::ALL {
+        let files = &mut by_stream[s as usize];
+        if files.is_empty() {
+            continue;
+        }
+        files.sort();
+        let mut scan = StreamScan::new(s);
+        for (_, _, name, p) in files.iter() {
+            scan.file(p, name, hour_of(p).map(|h| h.2), &mut times);
+        }
+        let (rep, bad) = scan.finish();
+        bad_all.extend(bad);
+        streams.push(rep);
+    }
+    Ok(assemble(root, streams, &bad_all, checkpoints, &times))
+}
+
+/// Ranges, within the span every stream covers, that some streams have and
+/// others lack; the first [`LIST_LIMIT`] and the count.
+fn mismatches(streams: &[StreamReport], found: &[Stream]) -> (Vec<Mismatch>, usize) {
+    let mut mismatches: Vec<Mismatch> = Vec::new();
+    let mut mismatch_count = 0;
+    // Mismatches: within the overall span, ranges some streams have and
+    // others lack.
+    if streams.len() > 1 {
+        let lo = streams.iter().filter_map(|s| s.first_block).max();
+        let hi = streams.iter().filter_map(|s| s.last_block).min();
+        if let (Some(lo), Some(hi)) = (lo, hi) {
+            let mut cuts: Vec<u64> = vec![lo, hi + 1];
+            for s in streams {
+                for r in &s.present {
+                    for c in [r.from, r.to + 1] {
+                        if c > lo && c <= hi {
+                            cuts.push(c);
+                        }
+                    }
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            for w in cuts.windows(2) {
+                let (a, z) = (w[0], w[1] - 1);
+                let present_in: Vec<Stream> = streams
+                    .iter()
+                    .filter(|s| contains(&s.present, a))
+                    .map(|s| s.stream)
+                    .collect();
+                if present_in.is_empty() || present_in.len() == streams.len() {
+                    continue;
+                }
+                let missing_in = found
+                    .iter()
+                    .copied()
+                    .filter(|s| !present_in.contains(s))
+                    .collect();
+                // Merge with the previous entry when the same streams.
+                if let Some(last) = mismatches.last_mut() {
+                    let last: &mut Mismatch = last;
+                    if last.range.to + 1 == a && last.present_in == present_in {
+                        last.range.to = z;
+                        continue;
+                    }
+                }
+                mismatch_count += 1;
+                mismatches.push(Mismatch {
+                    range: Range { from: a, to: z },
+                    present_in,
+                    missing_in,
+                });
+            }
+        }
+    }
+    mismatches.truncate(LIST_LIMIT);
+    (mismatches, mismatch_count)
+}
+
+/// A window per usable range that has a checkpoint in it, and the usable
+/// blocks no window covers.
+fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (Vec<Window>, u64) {
+    let mut windows = Vec::new();
+    let mut unanchored = 0;
+    for r in usable {
+        let start = checkpoints
+            .iter()
+            .filter(|c| c.height.is_some_and(|h| h + 1 >= r.from && h < r.to))
+            .min_by_key(|c| (c.height, c.kind != "l4"));
+        let Some(c) = start else {
+            unanchored += r.len();
+            continue;
+        };
+        let h = c.height.expect("filtered");
+        unanchored += (h + 1).saturating_sub(r.from);
+        let mut verify_at: Vec<u64> = checkpoints
+            .iter()
+            .filter_map(|c| c.height)
+            .filter(|&v| v > h && v <= r.to)
+            .collect();
+        verify_at.dedup();
+        windows.push(Window {
+            from: h + 1,
+            to: r.to,
+            blocks: r.to - h,
+            from_time: times.get(h + 1),
+            to_time: times.get(r.to),
+            checkpoint: h,
+            checkpoint_path: c.path.clone(),
+            checkpoint_kind: c.kind,
+            verify_at,
+        });
+    }
+    (windows, unanchored)
+}
+
+fn assemble(
+    root: &Path,
+    streams: Vec<StreamReport>,
+    bad: &[Range],
+    checkpoints: Vec<CheckpointFile>,
+    times: &Times,
+) -> CheckReport {
+    let found: Vec<Stream> = streams.iter().map(|s| s.stream).collect();
+    let mut required = vec![Stream::Diffs, Stream::Fills];
+    if found.contains(&Stream::Statuses) {
+        required.push(Stream::Statuses);
+    }
+    let mut problems = 0;
+    let mut notes = Vec::new();
+    for r in &required {
+        if !found.contains(r) {
+            problems += 1;
+            notes.push(format!(
+                "no {} files found: no window is possible",
+                r.name()
+            ));
+        }
+    }
+    if !found.contains(&Stream::Statuses) {
+        notes.push(
+            "no order status files: windows use diffs and fills only (times in force are guessed)"
+                .to_owned(),
+        );
+    }
+
+    // Usable: in every required stream, minus bad ranges.
+    let bad = merge(bad.to_vec());
+    let mut usable: Option<Vec<Range>> = None;
+    for s in &streams {
+        if required.contains(&s.stream) {
+            usable = Some(match usable {
+                None => s.present.clone(),
+                Some(u) => intersect(&u, &s.present),
+            });
+        }
+    }
+    let usable = if required.iter().all(|r| found.contains(r)) {
+        subtract(&usable.unwrap_or_default(), &bad)
+    } else {
+        Vec::new()
+    };
+
+    let (mismatches, mismatch_count) = mismatches(&streams, &found);
+
+    let (windows, unanchored) = windows(&usable, &checkpoints, times);
+
+    for s in &streams {
+        problems += s.missing.len().max(usize::from(s.missing_blocks > 0));
+        problems += usize::try_from(s.conflict_count).unwrap_or(usize::MAX);
+        problems += s.malformed_count;
+        problems += s.files.iter().filter(|f| f.error.is_some()).count();
+        if s.rewind_count > 0 && s.conflict_count == 0 {
+            notes.push(format!(
+                "{}: {} rewind(s); every repeated block matched its earlier copy",
+                s.stream.name(),
+                s.rewind_count
+            ));
+        }
+        let tails = s.files.iter().filter(|f| f.truncated_tail).count();
+        if tails > 0 {
+            notes.push(format!(
+                "{}: {tails} file(s) end in a cut-off line (normal while the node is writing); skipped",
+                s.stream.name()
+            ));
+        }
+    }
+    problems += mismatch_count;
+    if windows.is_empty() {
+        problems += 1;
+        if checkpoints.iter().all(|c| c.height.is_none()) {
+            notes.push(
+                "no checkpoint with a height in its file name: no window can start".to_owned(),
+            );
+        }
+    }
+    for c in &checkpoints {
+        if c.height.is_none() {
+            notes.push(format!(
+                "{}: no height in the file name; name it by its height",
+                c.path
+            ));
+        }
+    }
+
+    CheckReport {
+        root: root.to_string_lossy().into_owned(),
+        streams,
+        required,
+        mismatches,
+        mismatch_count,
+        checkpoints,
+        usable,
+        windows,
+        unanchored_blocks: unanchored,
+        problems,
+        notes,
+    }
+}
+
+impl CheckReport {
+    /// The report as plain text, for a terminal.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut o = String::new();
+        let _ = writeln!(o, "hl-replay check {}", self.root);
+        for s in &self.streams {
+            let span = match (s.first_block, s.last_block) {
+                (Some(a), Some(z)) => format!("blocks {a}..={z}"),
+                _ => "no readable lines".to_owned(),
+            };
+            let _ = writeln!(
+                o,
+                "\n{} ({} file(s), {span}, {} present)",
+                s.stream.name(),
+                s.files.len(),
+                s.blocks
+            );
+            for f in &s.files {
+                let label = f.hour.as_deref().unwrap_or(&f.path);
+                let span = match (f.first_block, f.last_block) {
+                    (Some(a), Some(z)) => format!("{a}..{z}"),
+                    _ => "-".to_owned(),
+                };
+                let mut flags = Vec::new();
+                if f.missing_inside > 0 {
+                    flags.push(format!("{} skipped", f.missing_inside));
+                }
+                if f.rewinds > 0 {
+                    flags.push(format!("{} rewind(s), {} repeated", f.rewinds, f.repeats));
+                } else if f.repeats > 0 {
+                    flags.push(format!("{} repeated", f.repeats));
+                }
+                if f.malformed > 0 {
+                    flags.push(format!("{} malformed", f.malformed));
+                }
+                if f.truncated_tail {
+                    flags.push("cut-off last line".to_owned());
+                }
+                if let Some(e) = &f.error {
+                    flags.push(format!("unreadable: {e}"));
+                }
+                let flags = if flags.is_empty() {
+                    "ok".to_owned()
+                } else {
+                    flags.join(", ")
+                };
+                let _ = writeln!(o, "  {label:<16} {:>7} lines  {span:<23} {flags}", f.lines);
+            }
+            for m in &s.missing {
+                let _ = writeln!(o, "  MISSING  {}..={} ({} blocks)", m.from, m.to, m.len());
+            }
+            for r in &s.rewinds {
+                let _ = writeln!(
+                    o,
+                    "  REWIND   {} line {}: block {} after {}",
+                    r.file, r.line, r.block, r.after
+                );
+            }
+            for b in &s.conflicts {
+                let _ = writeln!(
+                    o,
+                    "  CONFLICT block {b}: copies differ or could not be compared"
+                );
+            }
+            for m in &s.malformed {
+                let _ = writeln!(o, "  MALFORMED {} line {}: {}", m.file, m.line, m.error);
+            }
+        }
+        self.tail_text(&mut o);
+        o
+    }
+
+    fn tail_text(&self, o: &mut String) {
+        if !self.mismatches.is_empty() {
+            let _ = writeln!(o, "\nstreams disagree:");
+            for m in &self.mismatches {
+                let names = |v: &[Stream]| v.iter().map(|s| s.name()).collect::<Vec<_>>().join(",");
+                let _ = writeln!(
+                    o,
+                    "  {}..={} ({} blocks) in {} but not {}",
+                    m.range.from,
+                    m.range.to,
+                    m.range.len(),
+                    names(&m.present_in),
+                    names(&m.missing_in)
+                );
+            }
+        }
+        let _ = writeln!(o, "\ncheckpoints:");
+        if self.checkpoints.is_empty() {
+            let _ = writeln!(o, "  none found");
+        }
+        for c in &self.checkpoints {
+            let h = c.height.map_or("?".to_owned(), |h| h.to_string());
+            let _ = writeln!(o, "  {h:>12}  {:<10} {}", c.kind, c.path);
+        }
+        let _ = writeln!(o, "\nreplayable windows:");
+        if self.windows.is_empty() {
+            let _ = writeln!(o, "  none");
+        }
+        for w in &self.windows {
+            let _ = writeln!(
+                o,
+                "  blocks {}..={} ({} blocks, {} to {}) from checkpoint {}{}",
+                w.from,
+                w.to,
+                w.blocks,
+                w.from_time.as_deref().unwrap_or("?"),
+                w.to_time.as_deref().unwrap_or("?"),
+                w.checkpoint,
+                if w.verify_at.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", verify at {}",
+                        w.verify_at
+                            .iter()
+                            .map(u64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            );
+        }
+        if self.unanchored_blocks > 0 {
+            let _ = writeln!(
+                o,
+                "  ({} usable blocks have no checkpoint before them)",
+                self.unanchored_blocks
+            );
+        }
+        for n in &self.notes {
+            let _ = writeln!(o, "note: {n}");
+        }
+        let _ = writeln!(
+            o,
+            "\n{}",
+            if self.problems == 0 {
+                "clean".to_owned()
+            } else {
+                format!("{} problem(s)", self.problems)
+            }
+        );
+    }
+}
+
+/// The lines of one stream for blocks `from..=to`, read from `files` in
+/// order, each block exactly once and in order: the input that
+/// [`crate::node::NodeReader`] needs, from files with rewinds, repeats or
+/// gaps outside the window.
+///
+/// It applies the module's rewind rule: the first copy of a block is
+/// passed, a later copy must equal it, and a block with two different
+/// copies is an error. A cut-off last line of a file is skipped; any other
+/// malformed line is an error. Blocks missing from the window are an
+/// error at the end. Nothing is merged or invented.
+///
+/// ```no_run
+/// use hl_replay::check::WindowReader;
+/// use hl_replay::node::NodeReader;
+/// use hl_replay::Scale;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let (from, to) = (885_820_001, 885_830_000);
+/// let diffs = WindowReader::new(
+///     ["node_raw_book_diffs_by_block/hourly/20260206/16"], from, to);
+/// let fills = WindowReader::new(
+///     ["node_fills_by_block/hourly/20260206/16"], from, to);
+/// let data = NodeReader::new("SOL", Scale::perp(2))
+///     .blocks(Some(from), Some(to))
+///     .read(diffs.into_buf_read(), fills.into_buf_read())?;
+/// # Ok(()) }
+/// ```
+pub struct WindowReader {
+    files: VecDeque<PathBuf>,
+    lines: Option<Lines<Box<dyn BufRead>>>,
+    file: String,
+    from: u64,
+    to: u64,
+    next: u64,
+    seen: FxHashMap<u64, (u64, bool)>,
+    out: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl WindowReader {
+    /// Lines of blocks `from..=to` from `files`, in the order given.
+    pub fn new<P: AsRef<Path>>(files: impl IntoIterator<Item = P>, from: u64, to: u64) -> Self {
+        Self {
+            files: files
+                .into_iter()
+                .map(|p| p.as_ref().to_path_buf())
+                .collect(),
+            lines: None,
+            file: String::new(),
+            from,
+            to,
+            next: from,
+            seen: FxHashMap::default(),
+            out: Vec::new(),
+            pos: 0,
+            done: from > to,
+        }
+    }
+
+    /// Wrap in a buffered reader.
+    #[must_use]
+    pub fn into_buf_read(self) -> io::BufReader<Self> {
+        io::BufReader::with_capacity(1 << 20, self)
+    }
+
+    fn err(&self, msg: impl std::fmt::Display) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, format!("{}: {msg}", self.file))
+    }
+
+    /// Put the next line of the window in `out`; false at the end.
+    fn pull(&mut self) -> io::Result<bool> {
+        while !self.done {
+            if self.lines.is_none() {
+                let Some(p) = self.files.pop_front() else {
+                    if self.next <= self.to {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            format!(
+                                "blocks {}..={} are not in the files (run `hl-replay check`)",
+                                self.next, self.to
+                            ),
+                        ));
+                    }
+                    return Ok(false);
+                };
+                self.file = p.to_string_lossy().into_owned();
+                self.lines = Some(Lines::new(
+                    node::open(&p).map_err(|e| io::Error::other(e.to_string()))?,
+                ));
+            }
+            let lines = self.lines.as_mut().expect("set above");
+            let Some((no, last)) = lines.advance()? else {
+                self.lines = None;
+                continue;
+            };
+            let (b, h) = match parse_line(&lines.cur) {
+                Ok((b, h, _)) => (b, h),
+                Err(_) if last => continue,
+                Err(e) => return Err(self.err(format!("line {no}: {e}"))),
+            };
+            if b < self.from || b > self.to {
+                continue;
+            }
+            let entry = self.seen.entry(b).or_insert((h, false));
+            if entry.0 != h {
+                return Err(self.err(format!(
+                    "line {no}: block {b} has two different copies; not merged"
+                )));
+            }
+            if b == self.next && !entry.1 {
+                entry.1 = true;
+                self.next += 1;
+                let lines = self.lines.as_mut().expect("set above");
+                self.out.clear();
+                self.out.extend_from_slice(&lines.cur);
+                if self.out.last() != Some(&b'\n') {
+                    self.out.push(b'\n');
+                }
+                self.pos = 0;
+                if self.next > self.to {
+                    self.done = true;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl Read for WindowReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.out.len() && !self.pull()? {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.out.len() - self.pos);
+        buf[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_time() {
+        assert_eq!(fmt_ns(0), "1970-01-01T00:00:00.000Z");
+        let ns = node::parse_time_ns("2026-12-16T19:16:30.966113088").unwrap();
+        assert_eq!(fmt_ns(ns), "2026-12-16T19:16:30.966Z");
+        let ns = node::parse_time_ns("2024-02-29T23:59:59.999").unwrap();
+        assert_eq!(fmt_ns(ns), "2024-02-29T23:59:59.999Z");
+    }
+
+    #[test]
+    fn range_ops() {
+        let r = |a, b| Range { from: a, to: b };
+        assert_eq!(merge(vec![r(5, 6), r(1, 3), r(4, 4)]), vec![r(1, 6)]);
+        assert_eq!(
+            intersect(&[r(1, 10)], &[r(3, 4), r(8, 12)]),
+            vec![r(3, 4), r(8, 10)]
+        );
+        assert_eq!(
+            subtract(&[r(1, 10)], &[r(3, 4), r(10, 10)]),
+            vec![r(1, 2), r(5, 9)]
+        );
+        assert!(contains(&[r(1, 2), r(5, 9)], 7));
+        assert!(!contains(&[r(1, 2), r(5, 9)], 3));
+    }
+
+    #[test]
+    fn names() {
+        let p = Path::new("data/node_raw_book_diffs_by_block/hourly/20261216/9");
+        assert_eq!(Stream::of_path(p), Some(Stream::Diffs));
+        assert_eq!(hour_of(p).unwrap().2, "20261216/9");
+        let c = Path::new("sol_1260150000_l4_checkpoint.json.gz");
+        assert_eq!(height_in_name(c), Some(1_260_150_000));
+        assert_eq!(checkpoint_kind(c), Some("l4"));
+        let a = Path::new("periodic_abci_states/20261216/1260150000.rmp");
+        assert_eq!(checkpoint_kind(a), Some("abci_state"));
+        assert_eq!(height_in_name(a), Some(1_260_150_000));
+    }
+}
