@@ -335,7 +335,7 @@ Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark r
 - [x] Public 2026 fixture: a few minutes of one coin cut from the 2026-12-16 recording, with addresses replaced by numeric ids, plus the checkpoints that bound it. It is the only node data ever committed (maintainer's choice above). CI replays it and reconciles at every checkpoint in it
 - [x] Hypothetical orders: priority-fee placement (ALO 400 ms tail, IOC buckets at 8 bps and above, per DESIGN.md section 10) is modeled or explicitly refused. The cutover date is a cited constant. Earlier data stays plain FIFO
 - [x] Python: `hl_replay.NodeReplay(...)`, with the same frames and the same `simulate` as `OxfordReplay`. The invisible-queue caveat is dropped for node data only
-- [x] Hot path still allocation-free (node fixture in `tests/alloc.rs`). Benchmark on node data, one toolchain: the public node fixture ([benchmarks.md](docs/benchmarks.md#node-data-050)). Cut under rule 13's order: the rerun on a full recorded hour, because the 2026-12-16 recording holds trader addresses and stays off the benchmark machine; moved to v0.6
+- [x] Hot path still allocation-free (node fixture in `tests/alloc.rs`). Benchmark on node data, one toolchain: the public node fixture ([benchmarks.md](docs/benchmarks.md#node-data-050)). and two recorded hours of BTC, ETH and SOL from our own node, timed on the machine that holds the recording (only timings published)
 - [ ] Ship as 0.5.0, checked as a stranger (rule 18). Removes `Simulator::new` (#39)
 
 ### Rules for v0.4.0 and v0.5

@@ -27,7 +27,23 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 | Compressed files to verified events | 0.24 s | |
 | Heap allocations in the replay | 0 (`tests/alloc.rs`) | 0 |
 
-Node updates cost more than Oxford ones: a priority add walks to its anchor inside the level, and SOL's book on node data holds every resting order, including those Oxford never shows. Not yet measured: a full recorded hour on node data; the 2026-12-16 recording holds trader addresses and stays off the benchmark machine (ROADMAP M26, cut to v0.6).
+Node updates cost more than Oxford ones: a priority add walks to its anchor inside the level, and SOL's book on node data holds every resting order, including those Oxford never shows. ### Two recorded hours of node data
+
+Our own node's recording of 2026-12-16, 19:00 to 21:00 UTC (blocks 1,260,135,890 to 1,260,238,002), filtered to BTC, ETH and SOL. The recording holds trader addresses, so it stays private and only the timings are published. Each run seeds from the checkpoint at 1,260,140,000 and must equal all 9 later checkpoints exactly before anything is timed (`HL_REPLAY_NODE_DIR=...`, see the bench's header). Three runs per coin, median run with the range in brackets, ns per update with the timer included.
+
+**Machine:** shared 8-vCPU cloud VM (Broadwell class), one core pinned, `nice 19`, other workloads running on other cores; rustc 1.100.1; 2026-12-17. Indicative only.
+
+| | BTC | ETH | SOL |
+|---|---:|---:|---:|
+| Book updates | 6,873,114 | 2,874,117 | 2,290,470 |
+| p50 | 181 [180, 190] | 148 [146, 167] | 155 [155, 165] |
+| p90 | 322 [318, 346] | 213 [206, 256] | 242 [239, 277] |
+| p99 | 595 [590, 632] | 478 [463, 533] | 491 [482, 556] |
+| p99.9 | 1,961 [1,956, 2,085] | 860 [800, 1,090] | 1,014 [1,007, 1,403] |
+| Replay driver, M updates/s | 7.6 [7.6, 7.7] | 10.0 [8.8, 10.1] | 9.3 [9.1, 9.5] |
+| Compressed files to verified events | 30 s [27, 30] | 28 s [25, 30] | 26 s [24, 27] |
+
+Ingest takes about the same for every coin because it is mostly decompressing and parsing the three-coin hourly files. These latencies are higher than the fixture's above: a slower, shared machine, and a fuller book (BTC rests every order, priority adds walk to their anchor).
 
 ## Per-update latency
 
