@@ -267,6 +267,23 @@ pub fn height_in_name(p: &Path) -> Option<u64> {
         .and_then(|d| d.parse().ok())
 }
 
+/// A file in a checkpoint directory that is probably meant as one: an L4
+/// book's extensions, and not this crate's archive manifest or saved market
+/// metadata.
+fn looks_like_checkpoint(p: &Path) -> bool {
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let ext_ok = [".json", ".json.gz", ".json.zst", ".parquet", ".rmp"]
+        .iter()
+        .any(|e| name.ends_with(e));
+    let other = name.starts_with("hl-replay-archive")
+        || name.starts_with("meta")
+        || name.starts_with("perpdexs");
+    ext_ok && !other
+}
+
 /// Your node's data directory (`~/hl/data`), run with
 /// `--write-raw-book-diffs --write-fills --batch-by-block` (and
 /// `--write-order-statuses` for exact order types), plus a directory of
@@ -311,14 +328,28 @@ impl NodeDir {
     ///
     /// [`SourceError`] when a stream is missing or a file cannot be read.
     pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
-        let mut checkpoints: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
+        let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && height_in_name(p).is_some()
-                    && crate::check::Stream::of_path(p).is_none()
-            })
+            .filter(|p| p.is_file() && crate::check::Stream::of_path(p).is_none())
+            .collect();
+        // A checkpoint's height comes from its name. One with no height in
+        // its name (an info-server snapshot saved as `latest.json`) would
+        // otherwise be skipped without a word.
+        if let Some(p) = listed
+            .iter()
+            .find(|p| height_in_name(p).is_none() && looks_like_checkpoint(p))
+        {
+            return Err(missing(format!(
+                "{}: no block height in the file name, so it can't be used as a checkpoint; \
+                 rename it to its height (e.g. 1260160000.json), or move it out of {}",
+                p.display(),
+                self.checkpoints.display()
+            )));
+        }
+        let mut checkpoints: Vec<PathBuf> = listed
+            .into_iter()
+            .filter(|p| height_in_name(p).is_some())
             .collect();
         checkpoints.sort_by_key(|p| height_in_name(p));
         let mut diffs = self.hours("raw_book_diffs")?;
