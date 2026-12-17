@@ -34,6 +34,7 @@ rustc-ice-*.txt
 !study/m15/m15_sums.tar.gz
 !study/m16/m16_sums.tar.gz
 !study/m17/m17_sums.tar.gz
+!study/fidelity-node/node_sums.json.gz
 
 # Python
 __pycache__/
