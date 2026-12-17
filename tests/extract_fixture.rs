@@ -483,3 +483,65 @@ fn command_line_extracts_and_verifies() {
     let _ = std::fs::remove_dir_all(&out);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// Files named on the command line, with checkpoints in a directory under
+/// names that carry only their height; and a layout made of symlinks.
+#[test]
+fn command_line_named_files_and_symlinks() {
+    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let run = |args: &[&str]| std::process::Command::new(bin).args(args).output().unwrap();
+    let cks = tmp("cli-cks");
+    std::fs::create_dir_all(&cks).unwrap();
+    for h in [SEED, END] {
+        std::fs::copy(ck(h), cks.join(format!("l4_{h}.json.gz"))).unwrap();
+    }
+    let out = tmp("cli-named");
+    let o = run(&[
+        "extract",
+        "--diffs",
+        raw("raw_book_diffs").to_str().unwrap(),
+        "--fills",
+        raw("fills").to_str().unwrap(),
+        "--checkpoints",
+        cks.to_str().unwrap(),
+        "--coins",
+        "SOL",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+
+    #[cfg(unix)]
+    {
+        let links = tmp("cli-links");
+        std::fs::create_dir_all(&links).unwrap();
+        for p in [raw("raw_book_diffs"), raw("fills"), ck(SEED), ck(END)] {
+            std::os::unix::fs::symlink(&p, links.join(p.file_name().unwrap())).unwrap();
+        }
+        let linked = tmp("cli-linked");
+        let o = run(&[
+            "extract",
+            links.to_str().unwrap(),
+            "--coins",
+            "SOL",
+            "--out",
+            linked.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&links);
+        let _ = std::fs::remove_dir_all(&linked);
+    }
+    for d in [&cks, &out] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

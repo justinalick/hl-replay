@@ -719,7 +719,9 @@ fn extract(args: &[String]) -> ExitCode {
     }
     if inputs.is_empty() {
         if let Some(d) = ck_dir {
-            match Input::find(d, None) {
+            // Every file with a height in its name is a checkpoint here, as
+            // with `check --checkpoints`, whatever else it is called.
+            match Input::find(d, Some(d)) {
                 Ok(f) => input.checkpoints.extend(f.checkpoints),
                 Err(e) => return fail(&format!("{}: {e}", d.display())),
             }

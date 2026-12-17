@@ -5,7 +5,7 @@ A node writes every coin into one file per stream per hour, and the node's READM
 ## Run it
 
 ```text
-cargo install hl-replay        # extract ships after 0.5.0; until then: cargo run --release --bin hl-replay -- extract ...
+cargo install hl-replay        # 0.5.1 or later
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints           # first: which windows are clean
 hl-replay extract ~/hl/data --checkpoints ~/l4_checkpoints \
     --coins BTC,ETH --from 1260150001 --to 1260190000 --out ~/archive/btc-eth-0412
@@ -34,7 +34,7 @@ wrote /tmp/sol: SOL from block 1260150001 to 1260160000 (10000 blocks, 1 checkpo
 
 ## What it does
 
-1. Finds the files the way `hl-replay check` does: every `node_raw_book_diffs_by_block`, `node_fills_by_block` and `node_order_statuses_by_block` file under the directory (plain, `.gz` or `.zst`), in hour order, and every checkpoint whose name carries its height. `--diffs`, `--fills` and `--statuses` name files directly (a vendor's copies of node output, for instance).
+1. Finds the files the way `hl-replay check` does (symlinked files included): every `node_raw_book_diffs_by_block`, `node_fills_by_block` and `node_order_statuses_by_block` file under the directory (plain, `.gz` or `.zst`), in hour order, and every checkpoint whose name carries its height. `--diffs`, `--fills` and `--statuses` name files directly (a vendor's copies of node output, for instance); then every file in `--checkpoints` whose name carries a height of six or more digits is taken as a checkpoint.
 2. Picks the range. A replay can only start from a book and is only verified where it reaches one, so the archive runs from right after the last checkpoint before `--from` to the last checkpoint at or before `--to`. Without `--to` it ends at the last checkpoint every stream reaches. It says so when this moves the range you asked for.
 3. Reads each stream once, through the same reader the loaders use (`check::WindowReader`): a block the node wrote twice after a restart is kept once if both copies match, and a missing block or two differing copies inside the range stop the extract with the block number. Nothing is skipped or merged in silence.
 4. Keeps, in every block line, the events of your coins and nothing else. The line keeps its `local_time`, `block_time` and `block_number`, and each kept event keeps its bytes. Blocks with none of your events stay as empty lines, so the archive has no gaps and `check` reads it clean.
@@ -64,10 +64,11 @@ The manifest (`hl-replay-archive.json`) holds `format` (`"hl-replay-archive"`), 
 
 ## Size and speed
 
-Measured on the fixture above (12 minutes of SOL, one coin in the input, so this shows the compression and the cost of the round trip, not the filtering): 41.4 MB of uncompressed lines in, 2.9 MB of data files out; 1.0 s to write and 1.4 s with the verifying replay (release build, one cloud vCPU per stream).
+Measured on the fixture above (12 minutes of SOL, one coin in the input, so this shows the compression and the cost of the round trip, not the filtering): 41.4 MB of uncompressed lines in, 2.9 MB of data files out; 1.0 s to write and 1.4 s with the verifying replay (release build, one cloud vCPU per stream). On 50,000 recorded mainnet blocks with diffs, fills and order statuses (7.35 GB of lines, three coins in the input), keeping SOL took 151 s to write and 167 s with the verifying replay, in 108 MiB of memory, and gave an 87 MB archive; details in [benchmarks.md](benchmarks.md#extract-m28). Order statuses are most of the input and set the time.
 
 ## Limits
 
+- Files are gzip at the default level, about half the ratio of `zstd -19`. Kept whole, an archive is larger than zstd-compressed node files: the saving comes from dropping coins and blocks.
 - `.parquet` checkpoints are read only from Python.
 
 - One archive holds the coins you name, all with the same block range. For one archive per coin, run it once per coin (each run reads the files again).

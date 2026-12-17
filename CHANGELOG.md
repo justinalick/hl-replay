@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`extract` and `check` follow symlinked files**, and `extract --checkpoints` with files named on the command line takes every file whose name carries a height as a checkpoint (both found on a real recording). docs/benchmarks.md gains extract's size and speed on 50,000 recorded blocks.
+
 ## 0.5.1 (2026-12-17)
 
 Fixes a queue-position bug in 0.5.0 and adds three command-line tools for node operators.

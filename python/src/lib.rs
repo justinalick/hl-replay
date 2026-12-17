@@ -1177,7 +1177,7 @@ fn extract_json(
     }
     if inputs.is_empty() {
         if let Some(d) = &checkpoints {
-            input.checkpoints = Input::find(d, None).map_err(err)?.checkpoints;
+            input.checkpoints = Input::find(d, Some(d)).map_err(err)?.checkpoints;
         }
     }
     input.diffs.extend(diffs.unwrap_or_default());

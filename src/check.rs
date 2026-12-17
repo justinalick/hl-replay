@@ -776,7 +776,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
         let path = entry.path();
         if ft.is_dir() {
             walk(&path, out)?;
-        } else if ft.is_file() {
+        } else if ft.is_file() || (ft.is_symlink() && path.is_file()) {
+            // Symlinked files count (layouts that link to the node's own
+            // files); symlinked directories are not followed, so a link
+            // loop cannot recurse.
             out.push(path);
         }
     }

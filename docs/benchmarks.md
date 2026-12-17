@@ -27,7 +27,9 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 | Compressed files to verified events | 0.24 s | |
 | Heap allocations in the replay | 0 (`tests/alloc.rs`) | 0 |
 
-Node updates cost more than Oxford ones: a priority add walks to its anchor inside the level, and SOL's book on node data holds every resting order, including those Oxford never shows. ### Two recorded hours of node data
+Node updates cost more than Oxford ones: a priority add walks to its anchor inside the level, and SOL's book on node data holds every resting order, including those Oxford never shows.
+
+### Two recorded hours of node data
 
 Our own node's recording of 2026-12-16, 19:00 to 21:00 UTC (blocks 1,260,135,890 to 1,260,238,002), filtered to BTC, ETH and SOL. The recording holds trader addresses, so it stays private and only the timings are published. Each run seeds from the checkpoint at 1,260,140,000 and must equal all 9 later checkpoints exactly before anything is timed (`HL_REPLAY_NODE_DIR=...`, see the bench's header). Three runs per coin, median run with the range in brackets, ns per update with the timer included.
 
@@ -44,6 +46,21 @@ Our own node's recording of 2026-12-16, 19:00 to 21:00 UTC (blocks 1,260,135,890
 | Compressed files to verified events | 30 s [27, 30] | 28 s [25, 30] | 26 s [24, 27] |
 
 Ingest takes about the same for every coin because it is mostly decompressing and parsing the three-coin hourly files. These latencies are higher than the fixture's above: a slower, shared machine, and a fuller book (BTC rests every order, priority adds walk to their anchor).
+
+### Extract (M28)
+
+`hl-replay extract` on the same recording, release build of 2f31dc6, same machine, rustc 1.100.1, 2026-12-17, one run each. The recording was cut to BTC, ETH and SOL when it was saved, so the input holds three coins, not the node's every coin: this measures the cost of reading, cutting and verifying, and the size of what is kept, not the saving on a full node's output. Input: 50,000 blocks (1,260,180,001 to 1,260,230,000, five checkpoint intervals) of diffs, fills and order statuses, 7,353,472,613 bytes of JSON lines (statuses 6,373,039,541, diffs 941,970,282, fills 38,462,790). On disk, the node's hourly files compress about 24 to 1 with zstd -19 (the 20:00 hour: 313,585,753 bytes for 7,454,079,210).
+
+| Coins kept | Events kept (diffs, fills, statuses) | Archive | Write | Write and verify | Peak memory |
+|---|---:|---:|---:|---:|---:|
+| SOL | 1,187,766, 5,902, 1,531,096 | 87,255,798 B | 151 s | 167 s | 108 MiB |
+| BTC, ETH, SOL (everything) | 6,393,818, 76,520, 13,156,983 | 661,311,771 B | 266 s | 401 s | 274 MiB |
+
+Every coin matched all 5 checkpoints after writing. What this shows:
+
+- Order statuses are 87% of the bytes and set the time: each stream is read on its own thread, so the run takes as long as the statuses, about 45 MB of JSON per second on one core.
+- Kept as gzip, everything is about twice the size of the zstd -19 input: extract saves space by dropping coins and blocks, not by compressing better. SOL alone is 87 MB, about 3.5 times smaller than the three-coin zstd files for the same blocks and 84 times smaller than their uncompressed lines.
+- Memory stays flat while writing (one line per stream); verifying holds one checkpoint interval of one coin.
 
 ## Per-update latency
 
