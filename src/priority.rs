@@ -154,23 +154,33 @@ struct Line<'a> {
 #[derive(Deserialize)]
 struct Abci<'a> {
     time: &'a str,
-    signed_action_bundles: Vec<(IgnoredAny, Bundle)>,
+    #[serde(borrow)]
+    signed_action_bundles: Vec<(IgnoredAny, Bundle<'a>)>,
 }
 
 #[derive(Deserialize)]
-struct Bundle {
-    signed_actions: Vec<Signed>,
+struct Bundle<'a> {
+    #[serde(borrow)]
+    signed_actions: Vec<Signed<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Signed {
-    action: Action,
+struct Signed<'a> {
+    #[serde(borrow)]
+    action: &'a RawValue,
+}
+
+/// The action's type alone: every action has one, and only orders are
+/// parsed further, so an action of a shape this file does not know never
+/// stops the read.
+#[derive(Deserialize)]
+struct ActionType<'a> {
+    #[serde(rename = "type")]
+    ty: &'a str,
 }
 
 #[derive(Deserialize)]
 struct Action {
-    #[serde(rename = "type")]
-    ty: String,
     #[serde(default)]
     orders: Vec<OrderReq>,
     #[serde(default)]
@@ -297,8 +307,14 @@ pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, Priorit
                 return Err(err("actions and responses differ in number".into()));
             }
             for (sa, resp) in b.signed_actions.iter().zip(rs) {
-                let a = &sa.action;
-                if a.ty != "order" || !a.orders.iter().any(|o| assets.contains(&o.a)) {
+                let ty: ActionType<'_> =
+                    serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
+                if ty.ty != "order" {
+                    continue;
+                }
+                let a: Action =
+                    serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
+                if !a.orders.iter().any(|o| assets.contains(&o.a)) {
                     continue;
                 }
                 let rate = grouping_rate(a.grouping.as_ref());
@@ -670,20 +686,22 @@ mod tests {
     use super::*;
 
     /// One block: a paid post-only order on asset 5, an unpaid one, a
-    /// post-only order that did not rest, a priced IOC, and an order on
-    /// another asset.
+    /// post-only order that did not rest, a priced IOC, an order on
+    /// another asset, a cancel, and an action of a shape not known here.
     const LINE: &str = r#"{"abci_block":{"time":"2026-12-16T19:00:00.5","signed_action_bundles":[["h0",{"signed_actions":[
         {"action":{"type":"order","orders":[{"a":5,"b":true,"p":"100.5","s":"2","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":{"p":20000}}},
         {"action":{"type":"order","orders":[{"a":5,"b":false,"p":"101","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}},{"a":5,"b":false,"p":"99","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":"na"}},
         {"action":{"type":"order","orders":[{"a":5,"b":true,"p":"102","s":"1","r":false,"t":{"limit":{"tif":"Ioc"}}}],"grouping":{"p":80000}}},
         {"action":{"type":"order","orders":[{"a":0,"b":true,"p":"1","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}],"grouping":{"p":1}}},
-        {"action":{"type":"cancel","cancels":[{"a":5,"o":1}]}}
+        {"action":{"type":"cancel","cancels":[{"a":5,"o":1}]}},
+        {"action":{"type":"someNewAction","orders":"not a list"}}
     ]}]]},"resps":{"Full":[["h0",[
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":11}}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":12}},{"error":"Post only order would have immediately matched"}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"filled":{"totalSz":"1","avgPx":"102","oid":13}}]}}}},
         {"res":{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":14}}]}}}},
-        {"res":{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}}
+        {"res":{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}},
+        {"res":{"status":"err","response":"unknown"}}
     ]]]}}"#;
 
     fn one_line() -> String {
