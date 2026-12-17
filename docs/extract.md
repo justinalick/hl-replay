@@ -69,6 +69,7 @@ Measured on the fixture above (12 minutes of SOL, one coin in the input, so this
 ## Limits
 
 - Files are gzip at the default level, about half the ratio of `zstd -19`. Kept whole, an archive is larger than zstd-compressed node files: the saving comes from dropping coins and blocks.
+  zstd was measured as the alternative on the fixture's diffs (39.5 MB of lines; gzip 2.84 MB): level 9 gives 2.31 MB at a speed the parse can keep up with, level 19 gives 1.83 MB but runs at about 1.4 MB/s, too slow for a 6 GB statuses stream. A 19% gain did not justify a C library in the wheel and a format change, so the format stays gzip. To store an archive smaller, compress the whole directory (`tar -I 'zstd -19'`).
 - `.parquet` checkpoints are read only from Python.
 
 - One archive holds the coins you name, all with the same block range. For one archive per coin, run it once per coin (each run reads the files again).
