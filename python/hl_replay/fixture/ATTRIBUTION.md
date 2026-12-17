@@ -35,3 +35,7 @@ The script streams the archives over HTTP (range requests on the two uncompresse
 ## Seed state
 
 The window does not start from an empty book. 1,982 BTC orders are removed or updated in the window without a preceding `new` diff: they were resting before the dataset begins. See `DESIGN.md`, section "Seeding", for how the replay handles them.
+
+## User ids
+
+The fixture keeps the dataset's numeric user ids as published. It is not anonymized.

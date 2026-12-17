@@ -1,0 +1,2772 @@
+{
+ "S5_first_fill_delay_blocks": {
+  "median": 0,
+  "orders": 11102,
+  "p90": 0,
+  "share_earlier": 0.0003602954422626554,
+  "share_same_block": 0.9385696270942172
+ },
+ "by_coin": {
+  "BTC": {
+   "S4_placement": {
+    "mean_extra_ahead_usd": 119824.66047114156,
+    "orders": 799991.0,
+    "share_equal": 0.42659354917742826,
+    "share_less_ahead": 0.0021687743987119854,
+    "share_more_ahead": 0.5712376764238598
+   },
+   "all": {
+    "P1_fill_recall_usd": {
+     "hi": 0.7069308703581438,
+     "leave_one_day_out": [
+      0.5954074863201386,
+      0.6425712997723053
+     ],
+     "lo": 0.5153524679868156,
+     "se": 0.04266094323625438,
+     "value": 0.6111416691724797
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.002100671543744143,
+     "leave_one_day_out": [
+      0.0016972410804564496,
+      0.0018555761730685897
+     ],
+     "lo": 0.0015043645066163606,
+     "se": 0.00013863330489453276,
+     "value": 0.001802518025180252
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.7977050060301457,
+     "leave_one_day_out": [
+      0.775084175084175,
+      0.7843999348640287
+     ],
+     "lo": 0.7623255050301135,
+     "se": 0.007781223518521453,
+     "value": 0.7800152555301296
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7798021274716324,
+     "leave_one_day_out": [
+      0.6680746070492001,
+      0.7250628596226322
+     ],
+     "lo": 0.5902230703195107,
+     "se": 0.04630053653000044,
+     "value": 0.6850125988955715
+    },
+    "orders": 799992.0,
+    "orders_filled": 6555.0,
+    "predicted_fill_rate": 0.006391313913139131,
+    "real_fill_rate": 0.008193831938319383
+   },
+   "by_fate": {
+    "canceled": {
+     "P1_fill_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.001377929134017976,
+      "leave_one_day_out": [
+       0.001082638605123366,
+       0.001191191922370247
+      ],
+      "lo": 0.0009356945696257919,
+      "se": 0.00010005816824754712,
+      "value": 0.0011568118518218839
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 790967.0,
+     "orders_filled": 915.0,
+     "predicted_fill_rate": 0.0,
+     "real_fill_rate": 0.0011568118518218839
+    },
+    "filled": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7901507224222994,
+      "leave_one_day_out": [
+       0.684199404239327,
+       0.7356622727180795
+      ],
+      "lo": 0.6115339805066891,
+      "se": 0.04203447093563989,
+      "value": 0.7008423514644943
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.10679306086541823,
+      "leave_one_day_out": [
+       0.08938869665513265,
+       0.09583660644147683
+      ],
+      "lo": 0.07912143265950639,
+      "se": 0.005800357931059854,
+      "value": 0.09295724676246231
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": null
+     },
+     "S1_recall_orders": {
+      "hi": 0.9204766676068797,
+      "leave_one_day_out": [
+       0.9041633935585232,
+       0.9106113033448674
+      ],
+      "lo": 0.8936088388681956,
+      "se": 0.00580035793105991,
+      "value": 0.9070427532375377
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8754259979691262,
+      "leave_one_day_out": [
+       0.7677032261645325,
+       0.8301045990732325
+      ],
+      "lo": 0.6956854637737456,
+      "se": 0.04786229791017244,
+      "value": 0.7855557308714359
+     },
+     "orders": 5637.0,
+     "orders_filled": 5637.0,
+     "predicted_fill_rate": 0.9070427532375377,
+     "real_fill_rate": 1.0
+    },
+    "live": {
+     "P1_fill_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0019366783559790213,
+      "leave_one_day_out": [
+       0.0006445375443119562,
+       0.0010053619302949062
+      ],
+      "lo": -0.00016572203956815928,
+      "se": 0.00045000703754425193,
+      "value": 0.0008854781582054309
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 3388.0,
+     "orders_filled": 3.0,
+     "predicted_fill_rate": 0.0,
+     "real_fill_rate": 0.0008854781582054309
+    }
+   },
+   "by_queue_ahead_usd": {
+    "(0, 10k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.6443625542711996,
+      "leave_one_day_out": [
+       0.4500972272001046,
+       0.5510214497184772
+      ],
+      "lo": 0.37338969924184295,
+      "se": 0.07127073765743265,
+      "value": 0.5088761267565213
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0015551881441735452,
+      "leave_one_day_out": [
+       0.001084213274541657,
+       0.0012579890091486568
+      ],
+      "lo": 0.0008055983776348986,
+      "se": 0.00016221537635661962,
+      "value": 0.001180393260904222
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.765476264084419,
+      "leave_one_day_out": [
+       0.7369706840390879,
+       0.7479270315091211
+      ],
+      "lo": 0.719730836507297,
+      "se": 0.009846404347660948,
+      "value": 0.742603550295858
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7031165181939969,
+      "leave_one_day_out": [
+       0.5025220948974373,
+       0.6072795734099354
+      ],
+      "lo": 0.4045527129102586,
+      "se": 0.07441405061875427,
+      "value": 0.5538346155521278
+     },
+     "orders": 294817.0,
+     "orders_filled": 1352.0,
+     "predicted_fill_rate": 0.0034055023964018358,
+     "real_fill_rate": 0.004585895657306057
+    },
+    "(10k, 50k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.8184446979658401,
+      "leave_one_day_out": [
+       0.6532150691437429,
+       0.7150134713509432
+      ],
+      "lo": 0.5484142987469754,
+      "se": 0.059494918378884584,
+      "value": 0.6834294983564078
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.005172261194209746,
+      "leave_one_day_out": [
+       0.003703365867007206,
+       0.004297657956987305
+      ],
+      "lo": 0.003084766918240052,
+      "se": 0.0005046691060264495,
+      "value": 0.0041285140562248995
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8135249399231008,
+      "leave_one_day_out": [
+       0.7638888888888888,
+       0.7854122621564482
+      ],
+      "lo": 0.7291796864114188,
+      "se": 0.019109099275536764,
+      "value": 0.7713523131672598
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8708473796941585,
+      "leave_one_day_out": [
+       0.7187379580011497,
+       0.7731481410408112
+      ],
+      "lo": 0.6169500080329076,
+      "se": 0.05493978596188828,
+      "value": 0.743898693863533
+     },
+     "orders": 62250.0,
+     "orders_filled": 1124.0,
+     "predicted_fill_rate": 0.013927710843373494,
+     "real_fill_rate": 0.018056224899598395
+    },
+    "(250k, 1M]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7671821272039241,
+      "leave_one_day_out": [
+       0.6561722841613642,
+       0.6992914718627737
+      ],
+      "lo": 0.5842999239818811,
+      "se": 0.03980277490200012,
+      "value": 0.6757410255929026
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0015373559240912178,
+      "leave_one_day_out": [
+       0.0012047049203069442,
+       0.0013235116166505324
+      ],
+      "lo": 0.0009752238604483114,
+      "se": 0.00012607131545770817,
+      "value": 0.0012562898922697646
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8833169808366704,
+      "leave_one_day_out": [
+       0.8451327433628318,
+       0.8611111111111112
+      ],
+      "lo": 0.8246892985981805,
+      "se": 0.013138327072191697,
+      "value": 0.8540031397174255
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8298273992476219,
+      "leave_one_day_out": [
+       0.7279463838093169,
+       0.7668590379617072
+      ],
+      "lo": 0.6692751443122169,
+      "se": 0.03567422882978273,
+      "value": 0.7495512717799194
+     },
+     "orders": 148055.0,
+     "orders_filled": 1274.0,
+     "predicted_fill_rate": 0.007348620445104859,
+     "real_fill_rate": 0.008604910337374625
+    },
+    "(50k, 250k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.6612281951517707,
+      "leave_one_day_out": [
+       0.5202209527457659,
+       0.5756977266630733
+      ],
+      "lo": 0.43698233676812953,
+      "se": 0.0481562341170553,
+      "value": 0.5491052659599501
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0022657820684181835,
+      "leave_one_day_out": [
+       0.00189623786407767,
+       0.0020253423706010952
+      ],
+      "lo": 0.0016396405115436889,
+      "se": 0.00013466848432159688,
+      "value": 0.0019527112899809362
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8780127577182166,
+      "leave_one_day_out": [
+       0.8454241071428571,
+       0.8579913606911447
+      ],
+      "lo": 0.8223427526931597,
+      "se": 0.01210584145804502,
+      "value": 0.8501777552056882
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7573844066766393,
+      "leave_one_day_out": [
+       0.6191894983151162,
+       0.6901945054798089
+      ],
+      "lo": 0.5296138462399189,
+      "se": 0.05493059847945168,
+      "value": 0.6434991264582791
+     },
+     "orders": 151072.0,
+     "orders_filled": 1969.0,
+     "predicted_fill_rate": 0.011080809150603686,
+     "real_fill_rate": 0.013033520440584622
+    },
+    "0": {
+     "P1_fill_recall_usd": {
+      "hi": 0.5418717897324479,
+      "leave_one_day_out": [
+       0.3646938307467678,
+       0.4403027240042431
+      ],
+      "lo": 0.29792379535182495,
+      "se": 0.0616647303417778,
+      "value": 0.41989779254213644
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.010888416482854235,
+      "leave_one_day_out": [
+       0.00921397689418102,
+       0.010131822638631658
+      ],
+      "lo": 0.008069520594255928,
+      "se": 0.0007242974196214773,
+      "value": 0.009478968538555082
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.5275504637974663,
+      "leave_one_day_out": [
+       0.43013100436681223,
+       0.4708249496981891
+      ],
+      "lo": 0.386735250488248,
+      "se": 0.03309676833118402,
+      "value": 0.45714285714285713
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.6513915978632909,
+      "leave_one_day_out": [
+       0.46703741619730155,
+       0.5466173991829824
+      ],
+      "lo": 0.4002880067380259,
+      "se": 0.06444459083936821,
+      "value": 0.5258398023006584
+     },
+     "orders": 32071.0,
+     "orders_filled": 560.0,
+     "predicted_fill_rate": 0.007982289295625332,
+     "real_fill_rate": 0.017461257834180413
+    },
+    "> 1M": {
+     "P1_fill_recall_usd": {
+      "hi": 0.9248178200252188,
+      "leave_one_day_out": [
+       0.7548386619394052,
+       0.8417799660638249
+      ],
+      "lo": 0.6646985553488947,
+      "se": 0.06314933041414258,
+      "value": 0.7947581876870567
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0006341012721279407,
+      "leave_one_day_out": [
+       0.00040592652729855896,
+       0.0004979624190811069
+      ],
+      "lo": 0.00029673907980131537,
+      "se": 7.480978745828718e-05,
+      "value": 0.00046542017596462804
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8936085280411938,
+      "leave_one_day_out": [
+       0.7918367346938775,
+       0.8353909465020576
+      ],
+      "lo": 0.7295798777559077,
+      "se": 0.03636037319979153,
+      "value": 0.8115942028985508
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.966371393657606,
+      "leave_one_day_out": [
+       0.8364445573343193,
+       0.8991976284743426
+      ],
+      "lo": 0.7686769579663767,
+      "se": 0.04655198942423048,
+      "value": 0.8675241758119914
+     },
+     "orders": 111727.0,
+     "orders_filled": 276.0,
+     "predicted_fill_rate": 0.0020048869118476286,
+     "real_fill_rate": 0.0024703070878122567
+    }
+   },
+   "by_tif": {
+    "alo": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7238534966541134,
+      "leave_one_day_out": [
+       0.6167911413747456,
+       0.669277213415485
+      ],
+      "lo": 0.5374865369261156,
+      "se": 0.04545584634289933,
+      "value": 0.6306700167901145
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0021188412880090526,
+      "leave_one_day_out": [
+       0.0016998429937550167,
+       0.0018623945960905245
+      ],
+      "lo": 0.0014991551956235786,
+      "se": 0.00014401359624454716,
+      "value": 0.0018089982418163155
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.7908618107484167,
+      "leave_one_day_out": [
+       0.766837546402687,
+       0.7763337893296853
+      ],
+      "lo": 0.752947255405676,
+      "se": 0.008057817027312252,
+      "value": 0.7719045330770463
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8037337941688967,
+      "leave_one_day_out": [
+       0.694244538020373,
+       0.7574367697127218
+      ],
+      "lo": 0.6140345836733769,
+      "se": 0.051524436648969954,
+      "value": 0.7088841889211368
+     },
+     "orders": 787176.0,
+     "orders_filled": 6243.0,
+     "predicted_fill_rate": 0.006121883797270242,
+     "real_fill_rate": 0.007930882039086557
+    },
+    "gtc": {
+     "P1_fill_recall_usd": {
+      "hi": 0.43367189689849217,
+      "leave_one_day_out": [
+       0.2538956020563981,
+       0.33816011952693825
+      ],
+      "lo": 0.12432561119379174,
+      "se": 0.07166700534536104,
+      "value": 0.27899875404614194
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.002273475947827657,
+      "leave_one_day_out": [
+       0.001218875152359394,
+       0.0015542699248769537
+      ],
+      "lo": 0.0005355128162172866,
+      "se": 0.0003772529968191249,
+      "value": 0.0014044943820224719
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.9729590555705218,
+      "leave_one_day_out": [
+       0.9363957597173145,
+       0.948339483394834
+      ],
+      "lo": 0.9116563290448628,
+      "se": 0.013036952334060515,
+      "value": 0.9423076923076923
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.4334394091998689,
+      "leave_one_day_out": [
+       0.2538956020563981,
+       0.33816011952693825
+      ],
+      "lo": 0.12455809889241501,
+      "se": 0.07166700534536104,
+      "value": 0.27899875404614194
+     },
+     "orders": 12816.0,
+     "orders_filled": 312.0,
+     "predicted_fill_rate": 0.02294007490636704,
+     "real_fill_rate": 0.024344569288389514
+    }
+   },
+   "invisible_queue": {
+    "orders": 388149.0,
+    "orders_with_different_fills": 0.0,
+    "orders_with_different_status": 0.0,
+    "share_of_queue_seen_by_window_30_min_later": {
+     "hi": 0.9993722252330911,
+     "leave_one_day_out": [
+      0.9988363561433855,
+      0.9990171136261871
+     ],
+     "lo": 0.9984837377954164,
+     "se": 0.00019081145346005196,
+     "value": 0.9989279815142538
+    }
+   },
+   "one_block_orders": {
+    "orders": 3501213.0,
+    "share_of_maker_fills_usd": {
+     "hi": 0.09285720069743862,
+     "leave_one_day_out": [
+      0.05534756864168573,
+      0.07268667386271044
+     ],
+     "lo": 0.04510272770029909,
+     "se": 0.013816877599008905,
+     "value": 0.06897996419886886
+    },
+    "traded_orders": 9338.0
+   },
+   "sampling": {
+    "candidates": 35601674.0,
+    "excluded_crossed": 8.0,
+    "sampled": 800000.0
+   }
+  },
+  "ETH": {
+   "S4_placement": {
+    "mean_extra_ahead_usd": 127004.18117514037,
+    "orders": 799984.0,
+    "share_equal": 0.4761532730654613,
+    "share_less_ahead": 0.006682633652673053,
+    "share_more_ahead": 0.5171640932818656
+   },
+   "all": {
+    "P1_fill_recall_usd": {
+     "hi": 0.6936956458153257,
+     "leave_one_day_out": [
+      0.5691254530908858,
+      0.6184294381846497
+     ],
+     "lo": 0.5107897256350521,
+     "se": 0.04184827847183066,
+     "value": 0.6022426857251889
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.0030366431882667463,
+     "leave_one_day_out": [
+      0.0027875503307698613,
+      0.002876448814905866
+     ],
+     "lo": 0.0026184699139952987,
+     "se": 9.051981049375529e-05,
+     "value": 0.0028275565511310225
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.6072822542014936,
+     "leave_one_day_out": [
+      0.5577346848832084,
+      0.5761282159426402
+     ],
+     "lo": 0.5243876114415006,
+     "se": 0.017745776104081384,
+     "value": 0.5658349328214971
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7506572864179122,
+     "leave_one_day_out": [
+      0.6371611528410112,
+      0.6823087366684211
+     ],
+     "lo": 0.5789949718253,
+     "se": 0.03803769288689249,
+     "value": 0.6648261291216061
+    },
+    "orders": 799984.0,
+    "orders_filled": 5210.0,
+    "predicted_fill_rate": 0.0036850737014740296,
+    "real_fill_rate": 0.0065126302526050525
+   },
+   "by_fate": {
+    "canceled": {
+     "P1_fill_recall_usd": {
+      "hi": 0.0004147489925517394,
+      "leave_one_day_out": [
+       0.0,
+       0.00019181268426666462
+      ],
+      "lo": -0.00010990888421856697,
+      "se": 0.00015547074335154167,
+      "value": 0.00015242005416658624
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0020713926049886547,
+      "leave_one_day_out": [
+       0.0019053529606685724,
+       0.0019639966700499634
+      ],
+      "lo": 0.0017972308624704353,
+      "se": 6.0120127861538015e-05,
+      "value": 0.001934311733729545
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.0016934937994116347,
+      "leave_one_day_out": [
+       0.0,
+       0.0007363770250368188
+      ],
+      "lo": -0.000388010770691008,
+      "se": 0.0006526788257859308,
+      "value": 0.0006527415143603133
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 791496.0,
+     "orders_filled": 1532.0,
+     "predicted_fill_rate": 1.2634302637031646e-06,
+     "real_fill_rate": 0.0019355751639932482
+    },
+    "filled": {
+     "P1_fill_recall_usd": {
+      "hi": 0.8046993629579285,
+      "leave_one_day_out": [
+       0.675495626024513,
+       0.7270976219309738
+      ],
+      "lo": 0.608594821138149,
+      "se": 0.043646923288258234,
+      "value": 0.7066470920480388
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.22660080228687204,
+      "leave_one_day_out": [
+       0.19120287253141832,
+       0.20320690718470552
+      ],
+      "lo": 0.17046202066662267,
+      "se": 0.012266118125011737,
+      "value": 0.19853141147674735
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": null
+     },
+     "S1_recall_orders": {
+      "hi": 0.8297191419964958,
+      "leave_one_day_out": [
+       0.7967930928152945,
+       0.8087971274685817
+      ],
+      "lo": 0.7732180350500095,
+      "se": 0.012266118125011768,
+      "value": 0.8014685885232526
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8696225030053726,
+      "leave_one_day_out": [
+       0.7562828710784104,
+       0.8069405360485891
+      ],
+      "lo": 0.6905957693718459,
+      "se": 0.04016647829495133,
+      "value": 0.7801091361886092
+     },
+     "orders": 3677.0,
+     "orders_filled": 3677.0,
+     "predicted_fill_rate": 0.8014685885232526,
+     "real_fill_rate": 1.0
+    },
+    "live": {
+     "P1_fill_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0005458964936922364,
+      "leave_one_day_out": [
+       0.0,
+       0.00024319066147859923
+      ],
+      "lo": -0.00013018250491651415,
+      "se": 0.00020774588719735062,
+      "value": 0.00020785699438786114
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 4811.0,
+     "orders_filled": 1.0,
+     "predicted_fill_rate": 0.0,
+     "real_fill_rate": 0.00020785699438786114
+    }
+   },
+   "by_queue_ahead_usd": {
+    "(0, 10k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.5585739969489529,
+      "leave_one_day_out": [
+       0.3771567465226413,
+       0.4564390012172209
+      ],
+      "lo": 0.2635877484506009,
+      "se": 0.0649630327409409,
+      "value": 0.41108087269977694
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.014727312991527873,
+      "leave_one_day_out": [
+       0.01222537207654146,
+       0.013100087866443007
+      ],
+      "lo": 0.0104983906728375,
+      "se": 0.0009244455711743159,
+      "value": 0.012612851832182687
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.4388735523784629,
+      "leave_one_day_out": [
+       0.3660377358490566,
+       0.3968531468531469
+      ],
+      "lo": 0.33333969479439657,
+      "se": 0.024857328266807383,
+      "value": 0.3861066235864297
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.6234246916700447,
+      "leave_one_day_out": [
+       0.44101137232879345,
+       0.5229217596642515
+      ],
+      "lo": 0.3232257837922503,
+      "se": 0.06913838343083281,
+      "value": 0.4733252377311475
+     },
+     "orders": 30128.0,
+     "orders_filled": 619.0,
+     "predicted_fill_rate": 0.007932819968135954,
+     "real_fill_rate": 0.02054567180031864
+    },
+    "(10k, 50k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.6179825886280806,
+      "leave_one_day_out": [
+       0.4325530686396317,
+       0.515916962572009
+      ],
+      "lo": 0.36493738142973764,
+      "se": 0.06493219305576685,
+      "value": 0.49145998502890914
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.009043980924322502,
+      "leave_one_day_out": [
+       0.007644404668680315,
+       0.008262552724331195
+      ],
+      "lo": 0.006780917601084681,
+      "se": 0.000502643721528215,
+      "value": 0.007912449262703592
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.536056968092059,
+      "leave_one_day_out": [
+       0.45901639344262296,
+       0.487468671679198
+      ],
+      "lo": 0.41274849265879415,
+      "se": 0.026547521531189458,
+      "value": 0.47440273037542663
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7405466024449017,
+      "leave_one_day_out": [
+       0.5427207941414791,
+       0.6347704674505439
+      ],
+      "lo": 0.45039232509499194,
+      "se": 0.06887530576720201,
+      "value": 0.5954694637699468
+     },
+     "orders": 58389.0,
+     "orders_filled": 879.0,
+     "predicted_fill_rate": 0.007141756152699995,
+     "real_fill_rate": 0.015054205415403586
+    },
+    "(250k, 1M]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.8013410375100282,
+      "leave_one_day_out": [
+       0.6426324608891113,
+       0.7137845271874755
+      ],
+      "lo": 0.5602432561588006,
+      "se": 0.05548429088042169,
+      "value": 0.6807921468344144
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0012525378852993481,
+      "leave_one_day_out": [
+       0.001078172581969845,
+       0.0011390733021117458
+      ],
+      "lo": 0.0009677381690234058,
+      "se": 6.092161040919725e-05,
+      "value": 0.001110138027161377
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.778177346512034,
+      "leave_one_day_out": [
+       0.7269010629599346,
+       0.7473769168684423
+      ],
+      "lo": 0.6935761384476139,
+      "se": 0.01833922952239625,
+      "value": 0.7358767424798239
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8290001688026485,
+      "leave_one_day_out": [
+       0.6945489137938785,
+       0.7508403592849153
+      ],
+      "lo": 0.6254337660894749,
+      "se": 0.04594901367390782,
+      "value": 0.7272169674460617
+     },
+     "orders": 324284.0,
+     "orders_filled": 1363.0,
+     "predicted_fill_rate": 0.003092967892341281,
+     "real_fill_rate": 0.004203105919502658
+    },
+    "(50k, 250k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7941773137595658,
+      "leave_one_day_out": [
+       0.6191527359680881,
+       0.679380660133269
+      ],
+      "lo": 0.5070426979221123,
+      "se": 0.06122583649827813,
+      "value": 0.6506100058408391
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0029139852844677645,
+      "leave_one_day_out": [
+       0.002400318746780949,
+       0.0025765088305346254
+      ],
+      "lo": 0.0020958126389044943,
+      "se": 0.0001754234913458992,
+      "value": 0.0025048989616861294
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.7143076162958103,
+      "leave_one_day_out": [
+       0.6444444444444445,
+       0.6693440428380187
+      ],
+      "lo": 0.5937144290195603,
+      "se": 0.026154036159459992,
+      "value": 0.6540110226576853
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8356321246617776,
+      "leave_one_day_out": [
+       0.6828971859674254,
+       0.7345912609676617
+      ],
+      "lo": 0.578868436357428,
+      "se": 0.05529382940646251,
+      "value": 0.7072502805096028
+     },
+     "orders": 225558.0,
+     "orders_filled": 1633.0,
+     "predicted_fill_rate": 0.004734924055010241,
+     "real_fill_rate": 0.007239823016696371
+    },
+    "0": {
+     "P1_fill_recall_usd": {
+      "hi": 0.5877784792688341,
+      "leave_one_day_out": [
+       0.26624178624557754,
+       0.40327531741388345
+      ],
+      "lo": 0.1341102827686065,
+      "se": 0.11267003022953177,
+      "value": 0.3609443810187203
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.028167013031518383,
+      "leave_one_day_out": [
+       0.022065362383281457,
+       0.023967240756353127
+      ],
+      "lo": 0.017832778352647675,
+      "se": 0.002241211510616354,
+      "value": 0.02299989569208303
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.20837005226440505,
+      "leave_one_day_out": [
+       0.12026726057906459,
+       0.15086206896551724
+      ],
+      "lo": 0.07567664034259883,
+      "se": 0.030236236597844794,
+      "value": 0.14202334630350194
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7710075927564524,
+      "leave_one_day_out": [
+       0.47397210591685957,
+       0.5986966580626926
+      ],
+      "lo": 0.30641391751854424,
+      "se": 0.10237867242429889,
+      "value": 0.5387107551374983
+     },
+     "orders": 19174.0,
+     "orders_filled": 514.0,
+     "predicted_fill_rate": 0.00380723896943778,
+     "real_fill_rate": 0.02680713466152081
+    },
+    "> 1M": {
+     "P1_fill_recall_usd": {
+      "hi": 0.8982998693446085,
+      "leave_one_day_out": [
+       0.45280282289339835,
+       0.7335314109677363
+      ],
+      "lo": 0.1279418082400104,
+      "se": 0.22292760134055326,
+      "value": 0.5131208387923094
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0005243092833011253,
+      "leave_one_day_out": [
+       0.00034848062447727905,
+       0.00042023346303501945
+      ],
+      "lo": 0.00023384615260315056,
+      "se": 6.375143517446513e-05,
+      "value": 0.0003790777179521379
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8207961176409122,
+      "leave_one_day_out": [
+       0.711864406779661,
+       0.7540106951871658
+      ],
+      "lo": 0.6445504170125531,
+      "se": 0.037746846424135914,
+      "value": 0.7326732673267327
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.9623751338847277,
+      "leave_one_day_out": [
+       0.48237385264334365,
+       0.783390588014853
+      ],
+      "lo": 0.12948888374415018,
+      "se": 0.23923878083651076,
+      "value": 0.5459320088144389
+     },
+     "orders": 142451.0,
+     "orders_filled": 202.0,
+     "predicted_fill_rate": 0.001038953745498452,
+     "real_fill_rate": 0.0014180314634505901
+    }
+   },
+   "by_tif": {
+    "alo": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7349130316201765,
+      "leave_one_day_out": [
+       0.6182622426608438,
+       0.6679306042978673
+      ],
+      "lo": 0.5564241345066913,
+      "se": 0.04030341245657143,
+      "value": 0.6456685830634339
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0030064822261192817,
+      "leave_one_day_out": [
+       0.0027620474642830054,
+       0.0028609659377435473
+      ],
+      "lo": 0.002606375006976723,
+      "se": 8.946312068826707e-05,
+      "value": 0.0028064286165480025
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.5853115182357304,
+      "leave_one_day_out": [
+       0.5340747752011358,
+       0.5527406725011516
+      ],
+      "lo": 0.49902076357289216,
+      "se": 0.01876781456925167,
+      "value": 0.5421661409043113
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.793803945907799,
+      "leave_one_day_out": [
+       0.6935570716786793,
+       0.730736572190746
+      ],
+      "lo": 0.6349190088299148,
+      "se": 0.03461066015212776,
+      "value": 0.7143614773688569
+     },
+     "orders": 775719.0,
+     "orders_filled": 4755.0,
+     "predicted_fill_rate": 0.0033233683846856914,
+     "real_fill_rate": 0.006129797001233694
+    },
+    "gtc": {
+     "P1_fill_recall_usd": {
+      "hi": 0.3368376613556867,
+      "leave_one_day_out": [
+       0.10667733182987109,
+       0.20962869860705913
+      ],
+      "lo": -0.02570591805912842,
+      "se": 0.08124820926019538,
+      "value": 0.15556587164827915
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.005011032806843804,
+      "leave_one_day_out": [
+       0.0031762342939885093,
+       0.003910114476845527
+      ],
+      "lo": 0.001994942878299407,
+      "se": 0.0006684956788196759,
+      "value": 0.0035029878425716053
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8666442722426148,
+      "leave_one_day_out": [
+       0.8014888337468983,
+       0.83
+      ],
+      "lo": 0.7597293541310116,
+      "se": 0.023949432456370445,
+      "value": 0.8131868131868132
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.3337168067539521,
+      "leave_one_day_out": [
+       0.10639414625550954,
+       0.20926360694325158
+      ],
+      "lo": -0.02310124759977855,
+      "se": 0.08129384611516462,
+      "value": 0.15530777957708677
+     },
+     "orders": 24265.0,
+     "orders_filled": 455.0,
+     "predicted_fill_rate": 0.015248300020605812,
+     "real_fill_rate": 0.018751287863177417
+    }
+   },
+   "invisible_queue": {
+    "orders": 385065.0,
+    "orders_with_different_fills": 0.0,
+    "orders_with_different_status": 0.0,
+    "share_of_queue_seen_by_window_30_min_later": {
+     "hi": 0.9991365526306012,
+     "leave_one_day_out": [
+      0.998352812287837,
+      0.9986287981198239
+     ],
+     "lo": 0.9977969822453695,
+     "se": 0.0002916952277256938,
+     "value": 0.9984667674379853
+    }
+   },
+   "one_block_orders": {
+    "orders": 1908661.0,
+    "share_of_maker_fills_usd": {
+     "hi": 0.07696573728249297,
+     "leave_one_day_out": [
+      0.055091550601229056,
+      0.06417991196891853
+     ],
+     "lo": 0.04563925799515947,
+     "se": 0.007465235972285459,
+     "value": 0.06130249763882622
+    },
+    "traded_orders": 5608.0
+   },
+   "sampling": {
+    "candidates": 20785425.0,
+    "excluded_crossed": 16.0,
+    "sampled": 800000.0
+   }
+  },
+  "SOL": {
+   "S4_placement": {
+    "mean_extra_ahead_usd": 48869.85032646818,
+    "orders": 799986.0,
+    "share_equal": 0.565162390341831,
+    "share_less_ahead": 0.000338755928228744,
+    "share_more_ahead": 0.4344988537299403
+   },
+   "all": {
+    "P1_fill_recall_usd": {
+     "hi": 0.6909028029557692,
+     "leave_one_day_out": [
+      0.6224381596448273,
+      0.6530056532929029
+     ],
+     "lo": 0.5726380870042201,
+     "se": 0.027807451191111842,
+     "value": 0.6317704449799947
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.0038949855096768364,
+     "leave_one_day_out": [
+      0.003340338089437726,
+      0.0035306242065817946
+     ],
+     "lo": 0.0029676345861748407,
+     "se": 0.00020083313948213326,
+     "value": 0.0034313100479258386
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.5579371090546329,
+     "leave_one_day_out": [
+      0.5192532088681447,
+      0.5325838414634146
+     ],
+     "lo": 0.49322085845314445,
+     "se": 0.01416209069424591,
+     "value": 0.5255789837538887
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7313363935078481,
+     "leave_one_day_out": [
+      0.6698269389558432,
+      0.6962882947815193
+     ],
+     "lo": 0.6242469660400216,
+     "se": 0.02420565008504175,
+     "value": 0.6777916797739348
+    },
+    "orders": 799986.0,
+    "orders_filled": 5786.0,
+    "predicted_fill_rate": 0.003801316523039153,
+    "real_fill_rate": 0.007232626570964992
+   },
+   "by_fate": {
+    "canceled": {
+     "P1_fill_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.002842312544708754,
+      "leave_one_day_out": [
+       0.002483306738160474,
+       0.0026035131304266144
+      ],
+      "lo": 0.0022456157397306655,
+      "se": 0.00012711488763563554,
+      "value": 0.0025439641422197097
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 792464.0,
+     "orders_filled": 2016.0,
+     "predicted_fill_rate": 0.0,
+     "real_fill_rate": 0.0025439641422197097
+    },
+    "filled": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7948472599078612,
+      "leave_one_day_out": [
+       0.7329884471925637,
+       0.7589043183056629
+      ],
+      "lo": 0.6893643474255421,
+      "se": 0.02326517216280314,
+      "value": 0.7421058036667016
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.2176011515761449,
+      "leave_one_day_out": [
+       0.18797210923881463,
+       0.1977417486971627
+      ],
+      "lo": 0.16742274645890554,
+      "se": 0.010821738437626257,
+      "value": 0.19251194901752522
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": null
+     },
+     "S1_recall_orders": {
+      "hi": 0.8329831956697843,
+      "leave_one_day_out": [
+       0.8022582513028373,
+       0.8120278907611853
+      ],
+      "lo": 0.7819929062951653,
+      "se": 0.010821738437626221,
+      "value": 0.8074880509824748
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8397788899420221,
+      "leave_one_day_out": [
+       0.7875251127540432,
+       0.8092061546952067
+      ],
+      "lo": 0.7525499163007813,
+      "se": 0.019662385709879673,
+      "value": 0.7961644031214017
+     },
+     "orders": 3766.0,
+     "orders_filled": 3766.0,
+     "predicted_fill_rate": 0.8074880509824748,
+     "real_fill_rate": 1.0
+    },
+    "live": {
+     "P1_fill_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0020203447862028844,
+      "leave_one_day_out": [
+       0.0008846947803007962,
+       0.0012213740458015267
+      ],
+      "lo": 0.00010958066640627442,
+      "se": 0.0004004039423695867,
+      "value": 0.0010649627263045794
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "orders": 3756.0,
+     "orders_filled": 4.0,
+     "predicted_fill_rate": 0.0,
+     "real_fill_rate": 0.0010649627263045794
+    }
+   },
+   "by_queue_ahead_usd": {
+    "(0, 10k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.46604818528606184,
+      "leave_one_day_out": [
+       0.36422416197750856,
+       0.40581216817836563
+      ],
+      "lo": 0.30610724830201075,
+      "se": 0.035044607097421465,
+      "value": 0.3860777167940363
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.025649122085110124,
+      "leave_one_day_out": [
+       0.022287655719139297,
+       0.02355469778050706
+      ],
+      "lo": 0.01983443999596233,
+      "se": 0.0012848413750008406,
+      "value": 0.022741781040536226
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.42974036904685653,
+      "leave_one_day_out": [
+       0.3824561403508772,
+       0.3997599039615846
+      ],
+      "lo": 0.3536107515507956,
+      "se": 0.01621934710982792,
+      "value": 0.39167556029882605
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.5464427038312133,
+      "leave_one_day_out": [
+       0.42406236559569355,
+       0.4640314985490024
+      ],
+      "lo": 0.34701244886661364,
+      "se": 0.04324773907049738,
+      "value": 0.44672757634891347
+     },
+     "orders": 25064.0,
+     "orders_filled": 937.0,
+     "predicted_fill_rate": 0.01464251516118736,
+     "real_fill_rate": 0.03738429620172359
+    },
+    "(10k, 50k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.6477994170728791,
+      "leave_one_day_out": [
+       0.504515677962015,
+       0.5785746245482054
+      ],
+      "lo": 0.4114970392683126,
+      "se": 0.05707783232744367,
+      "value": 0.5296482281705959
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.008736778186151433,
+      "leave_one_day_out": [
+       0.0073501475874565275,
+       0.007842381474782814
+      ],
+      "lo": 0.006459106261810578,
+      "se": 0.000502845762584594,
+      "value": 0.0075979422239810055
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.5466776083249695,
+      "leave_one_day_out": [
+       0.4985808893093661,
+       0.519193857965451
+      ],
+      "lo": 0.47373055494033667,
+      "se": 0.016300027708848957,
+      "value": 0.5102040816326531
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.6868277593447389,
+      "leave_one_day_out": [
+       0.5616183464048107,
+       0.6311068936007164
+      ],
+      "lo": 0.4802595831126397,
+      "se": 0.05337472949965184,
+      "value": 0.5835436712286893
+     },
+     "orders": 75810.0,
+     "orders_filled": 1176.0,
+     "predicted_fill_rate": 0.007914523149980214,
+     "real_fill_rate": 0.01551246537396122
+    },
+    "(250k, 1M]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.8322576149094771,
+      "leave_one_day_out": [
+       0.7404538660831891,
+       0.784564440292611
+      ],
+      "lo": 0.6878649012406028,
+      "se": 0.033646856819763184,
+      "value": 0.76006125807504
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.001366719280304162,
+      "leave_one_day_out": [
+       0.0010789498221730849,
+       0.0011961241556770665
+      ],
+      "lo": 0.0009113484877275518,
+      "se": 0.00010256983977871709,
+      "value": 0.0011390338840158568
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.7206445416737252,
+      "leave_one_day_out": [
+       0.6672879776328052,
+       0.6943396226415094
+      ],
+      "lo": 0.6384807737173598,
+      "se": 0.01986734138084338,
+      "value": 0.6795626576955425
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.8672804123034066,
+      "leave_one_day_out": [
+       0.770188629995588,
+       0.8159987972409783
+      ],
+      "lo": 0.7197160539766598,
+      "se": 0.03450023469612597,
+      "value": 0.7934982331400332
+     },
+     "orders": 334494.0,
+     "orders_filled": 1189.0,
+     "predicted_fill_rate": 0.0024155889193827095,
+     "real_fill_rate": 0.0035546228033985663
+    },
+    "(50k, 250k]": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7466972978254904,
+      "leave_one_day_out": [
+       0.6720801057513971,
+       0.7009968347762977
+      ],
+      "lo": 0.6245057718213238,
+      "se": 0.026550056839609024,
+      "value": 0.6856015348234071
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0025483170823847406,
+      "leave_one_day_out": [
+       0.002261380528987743,
+       0.0023804856190662894
+      ],
+      "lo": 0.0020579019477714017,
+      "se": 0.00010960801065698236,
+      "value": 0.002303109515078071
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.6549509247881359,
+      "leave_one_day_out": [
+       0.6125356125356125,
+       0.6268656716417911
+      ],
+      "lo": 0.5860318248198099,
+      "se": 0.014846522948744985,
+      "value": 0.6204913748039729
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7734834576962093,
+      "leave_one_day_out": [
+       0.7109365169078995,
+       0.7352802992885259
+      ],
+      "lo": 0.6714082974006943,
+      "se": 0.022221219817109714,
+      "value": 0.7224458775484518
+     },
+     "orders": 315226.0,
+     "orders_filled": 1913.0,
+     "predicted_fill_rate": 0.0037655523338810883,
+     "real_fill_rate": 0.006068661848959159
+    },
+    "0": {
+     "P1_fill_recall_usd": {
+      "hi": 0.25415400184974657,
+      "leave_one_day_out": [
+       0.12762594863724477,
+       0.17598166521869565
+      ],
+      "lo": 0.04624203352248096,
+      "se": 0.044751034168754235,
+      "value": 0.15019801768611377
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.03964295472066506,
+      "leave_one_day_out": [
+       0.02872237517672446,
+       0.03280699064847463
+      ],
+      "lo": 0.0221720088575227,
+      "se": 0.0038350856331943826,
+      "value": 0.03090748178909388
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.10411055977499756,
+      "leave_one_day_out": [
+       0.06265060240963856,
+       0.07655502392344497
+      ],
+      "lo": 0.03523370252008439,
+      "se": 0.01476940128891848,
+      "value": 0.06967213114754098
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.4817754936038971,
+      "leave_one_day_out": [
+       0.3008237628321961,
+       0.3620812829032283
+      ],
+      "lo": 0.1927047819453705,
+      "se": 0.06233599489808034,
+      "value": 0.3372401377746338
+     },
+     "orders": 14689.0,
+     "orders_filled": 488.0,
+     "predicted_fill_rate": 0.0023146572264960176,
+     "real_fill_rate": 0.033222139015589895
+    },
+    "> 1M": {
+     "P1_fill_recall_usd": {
+      "hi": 1.0031770459775218,
+      "leave_one_day_out": [
+       0.5353193134784664,
+       0.7591198978691007
+      ],
+      "lo": 0.2864165426300048,
+      "se": 0.16672374244383947,
+      "value": 0.6447967943037634
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.0016913174985640005,
+      "leave_one_day_out": [
+       0.0009767532721234617,
+       0.0012326856327245597
+      ],
+      "lo": 0.0004986948922955793,
+      "se": 0.00026134539564652565,
+      "value": 0.00109500619542979
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.6542377194175197,
+      "leave_one_day_out": [
+       0.52,
+       0.5641025641025641
+      ],
+      "lo": 0.43009962998007056,
+      "se": 0.04740744025950899,
+      "value": 0.5421686746987951
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 1.0242778995061723,
+      "leave_one_day_out": [
+       0.622204964998608,
+       0.8287249236090113
+      ],
+      "lo": 0.39980802664840953,
+      "se": 0.1503812728269097,
+      "value": 0.7120429630772909
+     },
+     "orders": 34703.0,
+     "orders_filled": 83.0,
+     "predicted_fill_rate": 0.0012967178630089618,
+     "real_fill_rate": 0.0023917240584387517
+    }
+   },
+   "by_tif": {
+    "alo": {
+     "P1_fill_recall_usd": {
+      "hi": 0.7294938149184255,
+      "leave_one_day_out": [
+       0.649486923606326,
+       0.6891562916145166
+      ],
+      "lo": 0.5994133524815556,
+      "se": 0.031178274026705845,
+      "value": 0.6644535836999905
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.003744692825796539,
+      "leave_one_day_out": [
+       0.0032213652519633047,
+       0.003400004492161179
+      ],
+      "lo": 0.002875848294108817,
+      "se": 0.00018446473106132645,
+      "value": 0.003310270559952678
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.5332167924096763,
+      "leave_one_day_out": [
+       0.4911714039621016,
+       0.5066190376129439
+      ],
+      "lo": 0.46563641859949806,
+      "se": 0.014791189009838111,
+      "value": 0.4994266055045872
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.7690488901310325,
+      "leave_one_day_out": [
+       0.7021287638506867,
+       0.7354944899176507
+      ],
+      "lo": 0.6580046605238251,
+      "se": 0.026700922891628485,
+      "value": 0.7135267753274288
+     },
+     "orders": 791174.0,
+     "orders_filled": 5232.0,
+     "predicted_fill_rate": 0.0033026868931486627,
+     "real_fill_rate": 0.00661295745310134
+    },
+    "gtc": {
+     "P1_fill_recall_usd": {
+      "hi": 0.2710261511566088,
+      "leave_one_day_out": [
+       0.09443730414029275,
+       0.16792689922278461
+      ],
+      "lo": 0.00343202044147084,
+      "se": 0.060377369179172705,
+      "value": 0.1372290857990398
+     },
+     "S1_disagreement_brier": {
+      "hi": 0.020787553145703755,
+      "leave_one_day_out": [
+       0.012916717923483824,
+       0.015719151165837046
+      ],
+      "lo": 0.007809814080805551,
+      "se": 0.0028413246640838098,
+      "value": 0.014298683613254653
+     },
+     "S1_false_fill_rate": {
+      "hi": null,
+      "leave_one_day_out": null,
+      "lo": null,
+      "se": null,
+      "status": "no inference: zero or undefined standard error",
+      "value": 0.0
+     },
+     "S1_recall_orders": {
+      "hi": 0.8351941774433331,
+      "leave_one_day_out": [
+       0.759656652360515,
+       0.7852760736196319
+      ],
+      "lo": 0.7099321763472806,
+      "se": 0.02686225444392668,
+      "value": 0.7725631768953068
+     },
+     "S3_exact_place_recall_usd": {
+      "hi": 0.2688488875851776,
+      "leave_one_day_out": [
+       0.0942608788787968,
+       0.1677203404407817
+      ],
+      "lo": 0.005291047762201184,
+      "se": 0.06034736412379223,
+      "value": 0.1370699676736894
+     },
+     "orders": 8812.0,
+     "orders_filled": 554.0,
+     "predicted_fill_rate": 0.04857013163867453,
+     "real_fill_rate": 0.0628688152519292
+    }
+   },
+   "invisible_queue": {
+    "orders": 382043.0,
+    "orders_with_different_fills": 0.0,
+    "orders_with_different_status": 0.0,
+    "share_of_queue_seen_by_window_30_min_later": {
+     "hi": 0.9973596346352172,
+     "leave_one_day_out": [
+      0.9938958767065773,
+      0.9956014774462684
+     ],
+     "lo": 0.991220140702247,
+     "se": 0.0015350196256510337,
+     "value": 0.994289887668732
+    }
+   },
+   "one_block_orders": {
+    "orders": 1372428.0,
+    "share_of_maker_fills_usd": {
+     "hi": 0.053996494811711815,
+     "leave_one_day_out": [
+      0.035929404213196715,
+      0.04310399317046972
+     ],
+     "lo": 0.028911046849706776,
+     "se": 0.006304631845664656,
+     "value": 0.041453770830709294
+    },
+    "traded_orders": 2233.0
+   },
+   "sampling": {
+    "candidates": 11573309.0,
+    "excluded_crossed": 14.0,
+    "sampled": 800000.0
+   }
+  }
+ },
+ "days": [
+  "20251202",
+  "20251209",
+  "20251211",
+  "20251212",
+  "20251214",
+  "20251218",
+  "20251221",
+  "20251226",
+  "20251230",
+  "20251231"
+ ],
+ "hours": 120,
+ "pooled": {
+  "S4_placement": {
+   "mean_extra_ahead_usd": 98566.25124802133,
+   "orders": 2399961.0,
+   "share_equal": 0.4893029511729566,
+   "share_less_ahead": 0.0030633831133089246,
+   "share_more_ahead": 0.5076336657137345
+  },
+  "all": {
+   "P1_fill_recall_usd": {
+    "hi": 0.670519041136451,
+    "leave_one_day_out": [
+     0.60208184800466,
+     0.6309049989641877
+    ],
+    "lo": 0.5532008660712684,
+    "se": 0.026507255279516046,
+    "value": 0.6118599536038597
+   },
+   "S1_disagreement_brier": {
+    "hi": 0.002951163603788298,
+    "leave_one_day_out": [
+     0.002625037674151805,
+     0.002742175332551839
+    ],
+    "lo": 0.0024230881551978857,
+    "se": 0.00011300833731862374,
+    "value": 0.002687125879493092
+   },
+   "S1_false_fill_rate": {
+    "hi": null,
+    "leave_one_day_out": null,
+    "lo": null,
+    "se": null,
+    "status": "no inference: zero or undefined standard error",
+    "value": 0.0
+   },
+   "S1_recall_orders": {
+    "hi": 0.6482954362667455,
+    "leave_one_day_out": [
+     0.6297505550476687,
+     0.6377749842866122
+    ],
+    "lo": 0.6168176627019744,
+    "se": 0.006981617161428403,
+    "value": 0.6325565494843599
+   },
+   "S3_exact_place_recall_usd": {
+    "hi": 0.7350439495171567,
+    "leave_one_day_out": [
+     0.6676946633561092,
+     0.6965545350045106
+    ],
+    "lo": 0.6169419070741856,
+    "se": 0.02693806795205019,
+    "value": 0.6759929282956711
+   },
+   "orders": 2399962.0,
+   "orders_filled": 17551.0,
+   "predicted_fill_rate": 0.004625906576854134,
+   "real_fill_rate": 0.007313032456347225
+  },
+  "by_fate": {
+   "canceled": {
+    "P1_fill_recall_usd": {
+     "hi": 0.0001608315457982765,
+     "leave_one_day_out": [
+      0.0,
+      7.12702590238279e-05
+     ],
+     "lo": -3.893470249290716e-05,
+     "se": 6.13415718316327e-05,
+     "value": 6.094842165268467e-05
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.00203508232036221,
+     "leave_one_day_out": [
+      0.00184006972895815,
+      0.0019096888404839063
+     ],
+     "lo": 0.0017225068602736578,
+     "se": 6.690986583050055e-05,
+     "value": 0.001878794590317934
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.0005875914776472007,
+     "leave_one_day_out": [
+      0.0,
+      0.00025342118601115053
+     ],
+     "lo": -0.0001394624164775838,
+     "se": 0.0002236868555643405,
+     "value": 0.00022406453058480843
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "orders": 2374927.0,
+    "orders_filled": 4463.0,
+    "predicted_fill_rate": 4.210655738050054e-07,
+    "real_fill_rate": 0.001879215655891739
+   },
+   "filled": {
+    "P1_fill_recall_usd": {
+     "hi": 0.7716954914511309,
+     "leave_one_day_out": [
+      0.7021139124242579,
+      0.7314153434078873
+     ],
+     "lo": 0.6504126373936012,
+     "se": 0.027456341123263846,
+     "value": 0.7110540644223661
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.16171544890231165,
+     "leave_one_day_out": [
+      0.14739495798319327,
+      0.15328467153284672
+     ],
+     "lo": 0.14088393947689326,
+     "se": 0.004846598563583356,
+     "value": 0.15129969418960246
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": null
+    },
+    "S1_recall_orders": {
+     "hi": 0.8591395823600871,
+     "leave_one_day_out": [
+      0.8467153284671532,
+      0.8526050420168068
+     ],
+     "lo": 0.838261029260708,
+     "se": 0.004846598563583329,
+     "value": 0.8487003058103976
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.8444884539603881,
+     "leave_one_day_out": [
+      0.777932000564373,
+      0.8075360876248866
+     ],
+     "lo": 0.7267017327489134,
+     "se": 0.027465100218660964,
+     "value": 0.7855950933546507
+    },
+    "orders": 13080.0,
+    "orders_filled": 13080.0,
+    "predicted_fill_rate": 0.8487003058103976,
+    "real_fill_rate": 1.0
+   },
+   "live": {
+    "P1_fill_recall_usd": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.00098590508390058,
+     "leave_one_day_out": [
+      0.0005788712011577424,
+      0.0007465472191116088
+     ],
+     "lo": 0.00035244707000991755,
+     "se": 0.00014222366968650945,
+     "value": 0.0006691760769552489
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "orders": 11955.0,
+    "orders_filled": 8.0,
+    "predicted_fill_rate": 0.0,
+    "real_fill_rate": 0.0006691760769552489
+   }
+  },
+  "by_queue_ahead_usd": {
+   "(0, 10k]": {
+    "P1_fill_recall_usd": {
+     "hi": 0.5551710905091387,
+     "leave_one_day_out": [
+      0.4329557749665124,
+      0.4912037357243647
+     ],
+     "lo": 0.38022084119111055,
+     "se": 0.0432520110987042,
+     "value": 0.46769596585012463
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.004535321966805756,
+     "leave_one_day_out": [
+      0.0034885153026664203,
+      0.00389143071136656
+     ],
+     "lo": 0.0028816301687107594,
+     "se": 0.0003547362457454933,
+     "value": 0.003708476067758258
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.5778942131012053,
+     "leave_one_day_out": [
+      0.5489826676714393,
+      0.5588123334602207
+     ],
+     "lo": 0.5293960207364838,
+     "se": 0.010432575057882271,
+     "value": 0.5536451169188445
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.612012264764702,
+     "leave_one_day_out": [
+      0.48735144644468303,
+      0.5509626556597814
+     ],
+     "lo": 0.426124056885241,
+     "se": 0.045567022338267135,
+     "value": 0.5190681608249715
+    },
+    "orders": 350009.0,
+    "orders_filled": 2908.0,
+    "predicted_fill_rate": 0.004599881717327269,
+    "real_fill_rate": 0.008308357785085527
+   },
+   "(10k, 50k]": {
+    "P1_fill_recall_usd": {
+     "hi": 0.6710053407713445,
+     "leave_one_day_out": [
+      0.5487100230965896,
+      0.6049318301808435
+     ],
+     "lo": 0.49829145350268056,
+     "se": 0.04271427253933309,
+     "value": 0.5846483971370126
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.007265758535797437,
+     "leave_one_day_out": [
+      0.006388444464474841,
+      0.006792117957586238
+     ],
+     "lo": 0.005918324864983427,
+     "se": 0.0003058792892121576,
+     "value": 0.006592041700390432
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.6138942821529156,
+     "leave_one_day_out": [
+      0.5884177869700103,
+      0.5977296913799219
+     ],
+     "lo": 0.5713841072777228,
+     "se": 0.009017037229337686,
+     "value": 0.5926391947153192
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7430387278307341,
+     "leave_one_day_out": [
+      0.6257287236472413,
+      0.6800963615854878
+     ],
+     "lo": 0.5725168267849617,
+     "se": 0.04049049268103506,
+     "value": 0.6577777773078479
+    },
+    "orders": 196449.0,
+    "orders_filled": 3179.0,
+    "predicted_fill_rate": 0.00959027533863751,
+    "real_fill_rate": 0.016182317039027942
+   },
+   "(250k, 1M]": {
+    "P1_fill_recall_usd": {
+     "hi": 0.7742851458321033,
+     "leave_one_day_out": [
+      0.6734013582917995,
+      0.7084512470552947
+     ],
+     "lo": 0.6111375175940686,
+     "se": 0.03492872306063002,
+     "value": 0.692711331713086
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.001298721274999173,
+     "leave_one_day_out": [
+      0.0011111111111111111,
+      0.0011748650418494083
+     ],
+     "lo": 0.0009991520147646317,
+     "se": 6.664732369119825e-05,
+     "value": 0.0011489366448819024
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.7799571005412929,
+     "leave_one_day_out": [
+      0.7532808398950132,
+      0.7676767676767676
+     ],
+     "lo": 0.7354637044770029,
+     "se": 0.011322660822284227,
+     "value": 0.7577104025091479
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.8179006681259514,
+     "leave_one_day_out": [
+      0.7291718244038714,
+      0.7590341634650749
+     ],
+     "lo": 0.6733942875996369,
+     "se": 0.03155989059611649,
+     "value": 0.7456474778627942
+    },
+    "orders": 806833.0,
+    "orders_filled": 3826.0,
+    "predicted_fill_rate": 0.003593060769700793,
+    "real_fill_rate": 0.004741997414582696
+   },
+   "(50k, 250k]": {
+    "P1_fill_recall_usd": {
+     "hi": 0.700352770184832,
+     "leave_one_day_out": [
+      0.604416118251043,
+      0.6469714421129854
+     ],
+     "lo": 0.5384158384319486,
+     "se": 0.03735050426102791,
+     "value": 0.6193843043083903
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.002479893792051255,
+     "leave_one_day_out": [
+      0.002249832587403828,
+      0.0023344167707819736
+     ],
+     "lo": 0.0021048752928450242,
+     "se": 7.940224363694879e-05,
+     "value": 0.0022923845424481395
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.7308408584293069,
+     "leave_one_day_out": [
+      0.7072765072765073,
+      0.7183827922724557
+     ],
+     "lo": 0.6940004833657973,
+     "se": 0.008433214911067202,
+     "value": 0.7124206708975521
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7658367980710182,
+     "leave_one_day_out": [
+      0.6735440172655068,
+      0.7159583493342041
+     ],
+     "lo": 0.6060313957108733,
+     "se": 0.03741271526571066,
+     "value": 0.6859340968909458
+    },
+    "orders": 691856.0,
+    "orders_filled": 5515.0,
+    "predicted_fill_rate": 0.005678927406859231,
+    "real_fill_rate": 0.00797131194930737
+   },
+   "0": {
+    "P1_fill_recall_usd": {
+     "hi": 0.4643936422837993,
+     "leave_one_day_out": [
+      0.3116530151385499,
+      0.3697688258556068
+     ],
+     "lo": 0.23641377623662063,
+     "se": 0.05123755745466972,
+     "value": 0.35040370926021
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.01990882905118908,
+     "leave_one_day_out": [
+      0.017720188533609234,
+      0.018468195586326265
+     ],
+     "lo": 0.016460873985180622,
+     "se": 0.0007647851002257843,
+     "value": 0.01818485151818485
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.27836725730164547,
+     "leave_one_day_out": [
+      0.20953101361573373,
+      0.2393103448275862
+     ],
+     "lo": 0.1864214750927207,
+     "se": 0.024524634400699456,
+     "value": 0.2323943661971831
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.6114765782191737,
+     "leave_one_day_out": [
+      0.46966550228427545,
+      0.5217220652750062
+     ],
+     "lo": 0.3898608907925206,
+     "se": 0.04949696949101451,
+     "value": 0.5006687345058471
+    },
+    "orders": 65934.0,
+    "orders_filled": 1562.0,
+    "predicted_fill_rate": 0.0055055055055055055,
+    "real_fill_rate": 0.023690357023690357
+   },
+   "> 1M": {
+    "P1_fill_recall_usd": {
+     "hi": 0.8843271231371664,
+     "leave_one_day_out": [
+      0.6549286881719467,
+      0.7720977323280366
+     ],
+     "lo": 0.512211233994121,
+     "se": 0.08939787567160219,
+     "value": 0.6982691785656437
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.0006332145130513426,
+     "leave_one_day_out": [
+      0.00047252150753886586,
+      0.0005355583583972058
+     ],
+     "lo": 0.0003637357882838092,
+     "se": 5.83647221431906e-05,
+     "value": 0.0004984751506675759
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.8164038328713445,
+     "leave_one_day_out": [
+      0.7212121212121212,
+      0.7578740157480315
+     ],
+     "lo": 0.6702271831714361,
+     "se": 0.03297767990708484,
+     "value": 0.7433155080213903
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.9238620383660853,
+     "leave_one_day_out": [
+      0.7190233516625765,
+      0.8312721540133932
+     ],
+     "lo": 0.5929316737157891,
+     "se": 0.08359687096066858,
+     "value": 0.7583968560409372
+    },
+    "orders": 288881.0,
+    "orders_filled": 561.0,
+    "predicted_fill_rate": 0.001443500957141522,
+    "real_fill_rate": 0.0019419761078090978
+   }
+  },
+  "by_tif": {
+   "alo": {
+    "P1_fill_recall_usd": {
+     "hi": 0.7047223042445977,
+     "leave_one_day_out": [
+      0.6326603149139712,
+      0.6646066646263317
+     ],
+     "lo": 0.5810954256608217,
+     "se": 0.028117119801452,
+     "value": 0.6429088649527097
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.002901424911496392,
+     "leave_one_day_out": [
+      0.0025782666180509794,
+      0.00269397747104104
+     ],
+     "lo": 0.0023830421113478833,
+     "se": 0.00011176159081892378,
+     "value": 0.0026422335114221376
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.6326307288581714,
+     "leave_one_day_out": [
+      0.6138208512740877,
+      0.6219661016949153
+     ],
+     "lo": 0.6008874473587109,
+     "se": 0.007186155723997518,
+     "value": 0.6167590881084412
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.7741606728249435,
+     "leave_one_day_out": [
+      0.7022103009870141,
+      0.735247952097927
+     ],
+     "lo": 0.6494889740006207,
+     "se": 0.028840987007127457,
+     "value": 0.7118248234127821
+    },
+    "orders": 2354069.0,
+    "orders_filled": 16230.0,
+    "predicted_fill_rate": 0.004252211808574855,
+    "real_fill_rate": 0.006894445319996992
+   },
+   "gtc": {
+    "P1_fill_recall_usd": {
+     "hi": 0.30365418865459043,
+     "leave_one_day_out": [
+      0.16616533020583793,
+      0.2426063094347042
+     ],
+     "lo": 0.08544477675529939,
+     "se": 0.05571481111335155,
+     "value": 0.1945494827049449
+    },
+    "S1_disagreement_brier": {
+     "hi": 0.006903167601883912,
+     "leave_one_day_out": [
+      0.004593691657659428,
+      0.005483911355953424
+     ],
+     "lo": 0.003076567869756643,
+     "se": 0.0008341278180812588,
+     "value": 0.004989867735820277
+    },
+    "S1_false_fill_rate": {
+     "hi": null,
+     "leave_one_day_out": null,
+     "lo": null,
+     "se": null,
+     "status": "no inference: zero or undefined standard error",
+     "value": 0.0
+    },
+    "S1_recall_orders": {
+     "hi": 0.8699981699153476,
+     "leave_one_day_out": [
+      0.8196994991652755,
+      0.8387931034482758
+     ],
+     "lo": 0.7832947899635321,
+     "se": 0.018613633701756407,
+     "value": 0.8266464799394398
+    },
+    "S3_exact_place_recall_usd": {
+     "hi": 0.30291085359543923,
+     "leave_one_day_out": [
+      0.16598846391305674,
+      0.24240637590460762
+     ],
+     "lo": 0.08588342075217352,
+     "se": 0.05571001131513995,
+     "value": 0.19439713717380638
+    },
+    "orders": 45893.0,
+    "orders_filled": 1321.0,
+    "predicted_fill_rate": 0.02379447846076744,
+    "real_fill_rate": 0.028784346196587714
+   }
+  },
+  "invisible_queue": {
+   "orders": 1155257.0,
+   "orders_with_different_fills": 0.0,
+   "orders_with_different_status": 0.0,
+   "share_of_queue_seen_by_window_30_min_later": {
+    "hi": 0.9985319193163651,
+    "leave_one_day_out": [
+     0.9974969059226224,
+     0.9979366897796234
+    ],
+    "lo": 0.9967630269775434,
+    "se": 0.00039962011017792527,
+    "value": 0.9976474731469542
+   }
+  },
+  "one_block_orders": {
+   "orders": 6782302.0,
+   "share_of_maker_fills_usd": {
+    "hi": 0.08284862895259715,
+    "leave_one_day_out": [
+     0.05349818625367584,
+     0.06645567203287096
+    ],
+    "lo": 0.045777903950269046,
+    "se": 0.01088986965132607,
+    "value": 0.0643132664514331
+   },
+   "traded_orders": 17179.0
+  },
+  "sampling": {
+   "candidates": 67960408.0,
+   "excluded_crossed": 38.0,
+   "sampled": 2400000.0
+  }
+ }
+}
