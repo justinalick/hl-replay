@@ -9,12 +9,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hl_replay::check::WindowReader;
+use hl_replay::hftbacktest;
 use hl_replay::node::{self, NodeReader};
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
 use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
 use hl_replay::snapshot::{self, At, Stamp};
+use hl_replay::source::{Market, NodeDir, Window};
 use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
 use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -497,6 +499,24 @@ impl Session {
             snapshot::write_l4(&mut w, &book, coin, self.scale).map_err(err)?;
         }
         Ok(stamp.and_then(|s| s.height))
+    }
+
+    /// Write the whole replay as an hftbacktest L3 (market-by-order) `.npy`
+    /// feed. Returns the export report.
+    #[pyo3(signature = (path, feed_latency_ns = 0))]
+    fn save_hftbacktest<'py>(
+        &self,
+        py: Python<'py>,
+        path: PathBuf,
+        feed_latency_ns: i64,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mut c = hftbacktest::Converter::new(&self.seed, self.scale, feed_latency_ns);
+        let mut out = Vec::new();
+        c.push(&self.events, &mut out).map_err(err)?;
+        let r = c.finish(&mut out);
+        let f = std::fs::File::create(&path).map_err(err)?;
+        hftbacktest::write_npy(&mut std::io::BufWriter::new(f), &out).map_err(err)?;
+        report_dict(py, &r)
     }
 
     /// Iterate the replay block by block; each item is up to `chunk` rows,
@@ -1073,6 +1093,59 @@ fn oids_in_export(json: &str, coin: &str) -> PyResult<Vec<u64>> {
     Ok(v)
 }
 
+fn report_dict<'py>(
+    py: Python<'py>,
+    r: &hftbacktest::ExportReport,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("records", r.records)?;
+    d.set_item("seeded_orders", r.seeded_orders)?;
+    d.set_item("events", r.events)?;
+    d.set_item("insert_before_adds", r.insert_before_adds)?;
+    d.set_item("orders_jumped", r.orders_jumped)?;
+    Ok(d)
+}
+
+/// Export markets of a node data directory to one hftbacktest `.npy` file
+/// each, one checkpoint interval at a time. `markets` is a list of
+/// `(coin, sz_decimals)`; `paths` one output path per market. Returns one
+/// report per market.
+#[pyfunction]
+#[pyo3(signature = (data_dir, checkpoints_dir, markets, paths, from_block = None, to_block = None, feed_latency_ns = 0))]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+fn export_hftbacktest_node<'py>(
+    py: Python<'py>,
+    data_dir: PathBuf,
+    checkpoints_dir: PathBuf,
+    markets: Vec<(String, u32)>,
+    paths: Vec<PathBuf>,
+    from_block: Option<u64>,
+    to_block: Option<u64>,
+    feed_latency_ns: i64,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    if markets.len() != paths.len() {
+        return Err(PyValueError::new_err("give one path per market"));
+    }
+    if markets.iter().any(|(_, d)| *d > 6) {
+        return Err(PyValueError::new_err("sz_decimals must be 0 to 6 (perps)"));
+    }
+    let ms: Vec<Market> = markets.iter().map(|(c, d)| Market::perp(c, *d)).collect();
+    let dir = NodeDir::new(data_dir, checkpoints_dir);
+    let w = Window {
+        from_block,
+        to_block,
+    };
+    let segs = dir.segments(w).map_err(err)?;
+    let reports =
+        hftbacktest::export_files(&dir, &ms, &segs, &paths, feed_latency_ns).map_err(|e| {
+            for p in &paths {
+                let _ = std::fs::remove_file(p);
+            }
+            err(e)
+        })?;
+    reports.iter().map(|r| report_dict(py, r)).collect()
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
@@ -1081,6 +1154,7 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_dir_segments, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_function(wrap_pyfunction!(oids_in_export, m)?)?;
+    m.add_function(wrap_pyfunction!(export_hftbacktest_node, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<ReplayIter>()?;
     m.add_class::<Context>()?;

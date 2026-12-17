@@ -22,7 +22,7 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, check_json, load_node, load_oxford, node_dir_files, node_dir_segments
+from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
 from ._hl_replay import oids_in_export
 from ._hl_replay import Markets
 
@@ -35,6 +35,7 @@ __all__ = [
     "Simulation",
     "Strategy",
     "check",
+    "export_hftbacktest",
     "fixture_paths",
     "node_fixture_paths",
 ]
@@ -61,6 +62,36 @@ def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> di
 
     cks = None if checkpoints is None else str(checkpoints)
     return json.loads(check_json(str(path), cks))
+
+
+def export_hftbacktest(
+    data_dir: str | PathLike[str],
+    checkpoints_dir: str | PathLike[str],
+    markets: dict[str, int],
+    out_dir: str | PathLike[str] = ".",
+    from_block: int | None = None,
+    to_block: int | None = None,
+    feed_latency_ns: int = 0,
+) -> dict[str, dict]:
+    """Export your node's data to hftbacktest, one ``.npy`` per market;
+    same as ``hl-replay export hftbacktest``.
+
+    ``markets`` maps coin to ``szDecimals``, e.g. ``{"SOL": 2,
+    "xyz:GOLD": 4}``. The range is read one checkpoint interval at a time,
+    each verified against the node's checkpoint before it is written, so
+    memory stays at one interval. Files are named after the coin
+    (``xyz:GOLD`` -> ``xyz_GOLD.npy``). Returns, per coin, the file and
+    the export report (see :meth:`NodeReplay.save_hftbacktest`). On any
+    failure nothing is left behind.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    coins = list(markets)
+    paths = [str(out / ("".join(c if c.isascii() and (c.isalnum() or c == "-") else "_" for c in coin) + ".npy"))
+             for coin in coins]
+    reports = export_hftbacktest_node(str(data_dir), str(checkpoints_dir), [(c, markets[c]) for c in coins], paths,
+                                      from_block, to_block, feed_latency_ns)
+    return {c: {"file": p, **r} for c, p, r in zip(coins, paths, reports)}
 
 
 def fixture_paths() -> tuple[str, str, str]:
@@ -246,6 +277,21 @@ class _Replay:
         ``.gz``), so it can seed a later replay. Returns the block height,
         when the data has heights."""
         return self._session.save_l4(str(path), coin, block, time_ns)
+
+    def save_hftbacktest(self, path: str | PathLike[str], feed_latency_ns: int = 0) -> dict[str, int]:
+        """Write the replay as an hftbacktest L3 (market-by-order) feed, a
+        ``.npy`` file its ``L3AssetBuilder`` reads, and return the export
+        report: ``records``, ``seeded_orders``, ``events``,
+        ``insert_before_adds`` and ``orders_jumped``.
+
+        hftbacktest's feed cannot say where an add goes in its queue: it
+        appends every add. Adds placed in front of resting orders
+        (``insertBefore``, priority fees, node data only) therefore sit
+        behind the ``orders_jumped`` orders they went ahead of. Sizes and
+        levels are exact. ``feed_latency_ns`` is added to the exchange
+        time to get ``local_ts``. See ``docs/hftbacktest.md``.
+        """
+        return self._session.save_hftbacktest(str(path), feed_latency_ns)
 
 
 class OwnOrders:
