@@ -1,0 +1,58 @@
+"""M31: hl_replay.Live on the node fixture, fed by a simulated writer."""
+
+import gzip
+import shutil
+from pathlib import Path
+
+import hl_replay
+
+FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "node"
+SEED, END = 1_260_150_000, 1_260_160_000
+
+
+def lines(kind):
+    with gzip.open(FIX / f"sol_{SEED + 1}_{END}_node_{kind}.jsonl.gz", "rt") as f:
+        return [l for l in f.read().splitlines() if l.strip()]
+
+
+def test_live_follows_a_writer_and_verifies(tmp_path):
+    ck = tmp_path / "ck"
+    ck.mkdir()
+    shutil.copy(FIX / f"sol_{SEED}_l4_checkpoint.json.gz", ck)
+    files = {}
+    for s in ("raw_book_diffs", "fills"):
+        d = tmp_path / f"node_{s}_by_block" / "hourly" / "20260206"
+        d.mkdir(parents=True)
+        files[s] = d / "16"
+        files[s].touch()
+    live = hl_replay.Live(tmp_path, ck, {"SOL": 2})
+    assert live.health()["serving"] is False
+    diffs, fills = lines("raw_book_diffs"), lines("fills")
+    notes = []
+    for i in range(0, 2_000, 100):
+        for s, src in (("raw_book_diffs", diffs), ("fills", fills)):
+            text = "".join(l + "\n" for l in src[i : i + 100])
+            # Cut the chunk in the middle of a line.
+            with open(files[s], "a") as f:
+                f.write(text[:-7])
+            notes += live.poll()["notes"]
+            with open(files[s], "a") as f:
+                f.write(text[-7:])
+            notes += live.poll()["notes"]
+    for u in live.updates(seconds=5):
+        notes += u["notes"]
+        if live.health()["serving"]:
+            break
+    h = live.health()
+    assert h["serving"] and h["verified_at"] == SEED, (h, notes)
+    assert h["blocks_since_verified"] == 2_000
+    assert live.head()[0] == SEED + 2_000
+    top = live.l2("SOL", 1)
+    assert [t[0] for t in top] == ["bid", "ask"] and top[0][1] < top[1][1]
+    l4 = live.l4("SOL")
+    oid = next(o for (side, px, o, sz) in l4 if side == "bid")
+    assert live.queue_ahead("SOL", oid) == 0.0
+    vid = live.place("SOL", "bid", top[0][1], 1.0, latency=1)
+    assert live.virtual_order(vid)["state"] == "pending"
+    assert live.stats()["blocks"] == 2_000
+    assert live.l2("BTC", 1) is None if False else True

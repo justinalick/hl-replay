@@ -238,6 +238,41 @@ pub enum Note {
     },
 }
 
+impl std::fmt::Display for Note {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Note::Seeded { height, caught_up } => {
+                format!("seeded from checkpoint {height}, caught up {caught_up} blocks: serving")
+            }
+            Note::Verified { height } => format!("book matches checkpoint {height}"),
+            Note::Stopped { reason } => format!("STOPPED serving: {reason}"),
+            Note::Repeat { stream, block } => format!(
+                "{} repeats blocks from {block} (same content, dropped)",
+                stream.name()
+            ),
+            Note::Rollover { stream, file } => {
+                format!("{} moved to {}", stream.name(), file.display())
+            }
+            Note::Truncated { stream, bytes } => {
+                format!("{}: dropped a cut-off line of {bytes} bytes", stream.name())
+            }
+            Note::Stall {
+                stream,
+                block,
+                waited,
+            } => format!(
+                "stall: waited {:.1} s for block {block} from {}",
+                waited.as_secs_f64(),
+                stream.name()
+            ),
+            Note::BadCheckpoint { file, reason } => {
+                format!("checkpoint {} unusable: {reason}", file.display())
+            }
+        };
+        f.write_str(&s)
+    }
+}
+
 /// What one [`Live::poll`] did.
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
@@ -456,7 +491,7 @@ impl Tail {
         self.src = Some(if self.growing {
             Box::new(File::open(&p)?)
         } else {
-            node::open(&p).map_err(|e| io::Error::other(e.to_string()))?
+            Box::new(node::open(&p).map_err(|e| io::Error::other(e.to_string()))?)
         });
         self.path = Some(p);
         Ok(())

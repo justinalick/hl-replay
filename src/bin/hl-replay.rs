@@ -917,39 +917,6 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     Ok((cfg, out))
 }
 
-fn live_note(n: &hl_replay::live::Note) -> String {
-    use hl_replay::live::Note;
-    match n {
-        Note::Seeded { height, caught_up } => {
-            format!("seeded from checkpoint {height}, caught up {caught_up} blocks: serving")
-        }
-        Note::Verified { height } => format!("book matches checkpoint {height}"),
-        Note::Stopped { reason } => format!("STOPPED serving: {reason}"),
-        Note::Repeat { stream, block } => format!(
-            "{} repeats blocks from {block} (same content, dropped)",
-            stream.name()
-        ),
-        Note::Rollover { stream, file } => {
-            format!("{} moved to {}", stream.name(), file.display())
-        }
-        Note::Truncated { stream, bytes } => {
-            format!("{}: dropped a cut-off line of {bytes} bytes", stream.name())
-        }
-        Note::Stall {
-            stream,
-            block,
-            waited,
-        } => format!(
-            "stall: waited {:.1} s for block {block} from {}",
-            waited.as_secs_f64(),
-            stream.name()
-        ),
-        Note::BadCheckpoint { file, reason } => {
-            format!("checkpoint {} unusable: {reason}", file.display())
-        }
-    }
-}
-
 fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
     use hl_replay::live::Health;
     use hl_replay::snapshot::{decimal, l2};
@@ -1057,9 +1024,9 @@ fn live_run(args: &[String]) -> Result<(), String> {
     live.run(until, |l, p| {
         for n in &p.notes {
             if out.json {
-                println!("{}", serde_json::json!({ "note": live_note(n) }));
+                println!("{}", serde_json::json!({ "note": n.to_string() }));
             } else {
-                eprintln!("{}", live_note(n));
+                eprintln!("{n}");
             }
         }
         if p.blocks > 0 && last_print.is_none_or(|t| t.elapsed() >= out.every) {

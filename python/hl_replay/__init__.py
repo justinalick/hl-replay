@@ -26,9 +26,11 @@ from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node,
 from ._hl_replay import oids_in_export
 from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
+from ._hl_replay import NativeLive as _NativeLive
 
 __all__ = [
     "Context",
+    "Live",
     "Markets",
     "NodeReplay",
     "OwnOrders",
@@ -44,6 +46,131 @@ __all__ = [
 __version__ = "0.5.1"
 
 _FIXTURE = Path(__file__).parent / "fixture"
+
+
+class Live:
+    """A verified L4 book from a running node, kept up to date as the node
+    writes its ``--batch-by-block`` files (see ``docs/live.md``).
+
+    ``markets`` maps coin to ``szDecimals``, e.g. ``{"SOL": 2,
+    "xyz:GOLD": 4}``. ``checkpoints`` is a directory of L4 checkpoints named
+    by height (``hl-node compute-l4-snapshots`` output, or info-server
+    snapshots: give ``info_server="127.0.0.1:3001"`` to have them taken
+    every ``snapshot_every_s``). Books are served only while seeded from a
+    checkpoint and read with no gap or conflicting copy since; between
+    checkpoints, ``health()["blocks_since_verified"]`` counts the blocks not
+    yet confirmed against the exchange's state.
+
+    ::
+
+        live = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
+        for u in live.updates(seconds=60):
+            print(u["block"], live.l2("SOL", 1))
+    """
+
+    def __init__(
+        self,
+        root: str | PathLike[str],
+        checkpoints: str | PathLike[str],
+        markets: dict[str, int],
+        statuses: bool | None = None,
+        info_server: str | None = None,
+        snapshot_every_s: float = 600.0,
+        max_unverified: int = 30_000,
+        stall_s: float = 5.0,
+    ) -> None:
+        self._n = _NativeLive(
+            str(Path(root).expanduser()),
+            str(Path(checkpoints).expanduser()),
+            list(markets.items()),
+            statuses,
+            info_server,
+            snapshot_every_s,
+            max_unverified,
+            stall_s,
+        )
+
+    def poll(self) -> dict:
+        """Read what is new without waiting: ``{"blocks", "notes"}``."""
+        blocks, notes = self._n.poll()
+        return {"blocks": blocks, "notes": notes}
+
+    def updates(self, seconds: float | None = None, every_ms: float = 0.0, idle_ms: float = 2.0) -> Iterator[dict]:
+        """Poll until ``seconds`` pass (or forever) and yield, at most every
+        ``every_ms``, ``{"block", "block_time_ns", "blocks", "notes",
+        "health"}`` whenever blocks were applied or something was noted."""
+        import time
+
+        end = None if seconds is None else time.monotonic() + seconds
+        last = 0.0
+        blocks, notes = 0, []
+        while end is None or time.monotonic() < end:
+            b, n = self._n.poll()
+            blocks += b
+            notes += n
+            now = time.monotonic()
+            if (blocks or notes) and (now - last) * 1000 >= every_ms:
+                last = now
+                head = self._n.head()
+                yield {
+                    "block": None if head is None else head[0],
+                    "block_time_ns": None if head is None else head[1],
+                    "blocks": blocks,
+                    "notes": notes,
+                    "health": self._n.health(),
+                }
+                blocks, notes = 0, []
+            elif not b and not n:
+                time.sleep(idle_ms / 1000)
+
+    def health(self) -> dict:
+        """``serving``, ``verified_at`` and ``blocks_since_verified``, or
+        ``reason`` and ``need`` (the lowest checkpoint height that can seed
+        the book again)."""
+        return self._n.health()
+
+    def head(self) -> tuple[int, int] | None:
+        """(block, block time ns) of the last block read."""
+        return self._n.head()
+
+    def l2(self, coin: str, depth: int = 5) -> list[tuple[str, float, float, int]] | None:
+        """(side, px, sz, orders), bids then asks, best first; None when not
+        serving."""
+        return self._n.l2(coin, depth)
+
+    def l4(self, coin: str) -> list[tuple[str, float, int, float]] | None:
+        """Every resting order as (side, px, oid, sz), best level first and
+        queue order within a level; None when not serving."""
+        return self._n.l4(coin)
+
+    def queue_ahead(self, coin: str, oid: int) -> float | None:
+        """Size resting ahead of your order ``oid`` at its level."""
+        return self._n.queue_ahead(coin, oid)
+
+    def watch_cloid(self, cloid: str) -> None:
+        """Follow a client order id; needs the node's order statuses."""
+        self._n.watch_cloid(cloid)
+
+    def cloid_oid(self, cloid: str) -> int | None:
+        """The oid of a followed cloid, once the node shows it open."""
+        return self._n.cloid_oid(cloid)
+
+    def place(self, coin: str, side: str, px: float, sz: float, latency: int = 1) -> int:
+        """Rest a hypothetical order (no priority fee) at the back of its
+        level ``latency`` blocks from now; returns an id for
+        ``virtual_order``. A price that would cross on arrival is dropped:
+        only resting orders are modelled live."""
+        return self._n.place(coin, side, px, sz, latency)
+
+    def virtual_order(self, id: int) -> dict:
+        """``state`` (pending, resting, filled, dropped), ``ahead``,
+        ``remaining``, ``fills`` as (block, size)."""
+        return self._n.virtual_order(id)
+
+    def stats(self) -> dict:
+        """Blocks, events, latency (node write to book) and per-block cost
+        quantiles in ns."""
+        return self._n.stats()
 
 
 def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> dict:

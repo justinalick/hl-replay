@@ -405,11 +405,11 @@ Who: HIP-3 traders and anyone quoting several coins. Why: the node writes every 
 
 Who: bot builders who need the book and their queue place now, not after the fact. Why: Hyperliquid's own docs send node operators to an unmaintained, unlicensed example and tell them to write their own with ALO priority fees (above). Hyperliquid's public websocket has no L4 feed (issue [#45](https://github.com/justinalick/hl-replay/issues/45)).
 
-- [ ] Tails the by-block files as the node writes them, seeds from an info-server `fileSnapshot` `l4Snapshots` request or a checkpoint, and applies `insert_before`
-- [ ] Re-checks against a fresh snapshot on a schedule; on mismatch, gap or rewind (M27's rules) it stops serving and resyncs, and says so; it never serves an unverified book
-- [ ] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid
-- [ ] A test replays the fixture as if live (files growing line by line), including a rewind and a stall
-- [ ] No server: a library and a CLI subcommand that prints the book. A websocket server is out of scope
+- [x] Tails the by-block files as the node writes them, seeds from an info-server `fileSnapshot` `l4Snapshots` request or a checkpoint, and applies `insert_before`. Done as: `live::Live`, `hl-replay live`, `--info-server` asks for snapshots and files them by height; docs/live.md
+- [x] Re-checks against a fresh snapshot on a schedule; on mismatch, gap or rewind (M27's rules) it stops serving and resyncs, and says so; it never serves an unverified book. Done as: every checkpoint that appears is compared (background read); blocks since the last match are reported as `blocks_since_verified`, not as verified; no checkpoint for 30,000 blocks stops serving
+- [x] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid. Done as: `hl_replay.Live.updates()`, `queue_ahead`, `watch_cloid`/`cloid_oid`, and hypothetical resting orders (`place`)
+- [x] A test replays the fixture as if live (files growing line by line), including a rewind and a stall. Done as: tests/live_fixture.rs (partial lines, hour rollover, restart rewind, stall, gap, conflicting copy, mismatch, no-checkpoint limit) and python/tests/test_live.py
+- [x] No server: a library and a CLI subcommand that prints the book. A websocket server is out of scope
 
 ### M32. hftbacktest L3 export from node data
 

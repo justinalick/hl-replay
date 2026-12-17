@@ -1,0 +1,224 @@
+//! `hl_replay.Live`: a verified L4 book from a running node (M31).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use hl_replay::live::{Health, Live as RsLive, LiveConfig, VirtualState};
+use hl_replay::{Px, Scale, Side, Sz};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+fn err(e: impl std::fmt::Display) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
+}
+
+fn pow10(d: u32) -> f64 {
+    10f64.powi(i32::try_from(d).unwrap_or(0))
+}
+
+/// (side, px, sz, orders).
+type L2Row = (&'static str, f64, f64, u32);
+/// (side, px, oid, sz).
+type L4Row = (&'static str, f64, u64, f64);
+
+/// Native live view; use it through `hl_replay.Live`.
+#[pyclass(unsendable)]
+pub(crate) struct NativeLive {
+    inner: RsLive,
+}
+
+impl NativeLive {
+    fn scale(&self, coin: &str) -> PyResult<Scale> {
+        let k = self
+            .inner
+            .market(coin)
+            .ok_or_else(|| PyValueError::new_err(format!("{coin} is not a market of this view")))?;
+        Ok(self.inner.markets()[k].1)
+    }
+}
+
+#[pymethods]
+impl NativeLive {
+    #[new]
+    #[pyo3(signature = (root, checkpoints, markets, statuses=None, info_server=None,
+                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        root: PathBuf,
+        checkpoints: PathBuf,
+        markets: Vec<(String, u32)>,
+        statuses: Option<bool>,
+        info_server: Option<String>,
+        snapshot_every_s: f64,
+        max_unverified: u64,
+        stall_s: f64,
+    ) -> PyResult<Self> {
+        let ms: Vec<(&str, Scale)> = markets
+            .iter()
+            .map(|(c, d)| (c.as_str(), Scale::perp(*d)))
+            .collect();
+        let mut cfg = LiveConfig::new(root, checkpoints, &ms);
+        cfg.statuses = statuses;
+        cfg.info_server = info_server;
+        cfg.snapshot_every = Duration::from_secs_f64(snapshot_every_s.max(1.0));
+        cfg.max_unverified = max_unverified;
+        cfg.stall = Duration::from_secs_f64(stall_s.max(0.0));
+        Ok(Self {
+            inner: RsLive::open(cfg).map_err(err)?,
+        })
+    }
+
+    /// Read what the node wrote since the last call: (blocks, notes).
+    fn poll(&mut self) -> PyResult<(u64, Vec<String>)> {
+        let p = self.inner.poll().map_err(err)?;
+        Ok((p.blocks, p.notes.iter().map(ToString::to_string).collect()))
+    }
+
+    /// Health as a dict.
+    fn health<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        match self.inner.health() {
+            Health::Serving { verified } => {
+                d.set_item("serving", true)?;
+                d.set_item("verified_at", *verified)?;
+                d.set_item("blocks_since_verified", self.inner.blocks_since_verified())?;
+            }
+            Health::Resyncing { reason, need } => {
+                d.set_item("serving", false)?;
+                d.set_item("reason", reason)?;
+                d.set_item("need", *need)?;
+            }
+        }
+        d.set_item("statuses", self.inner.has_statuses())?;
+        Ok(d)
+    }
+
+    /// (block, block time ns) of the last block read, or None.
+    fn head(&self) -> Option<(u64, u64)> {
+        self.inner.head()
+    }
+
+    /// Top `depth` levels per side: (side, px, sz, orders), bids then asks,
+    /// best first; None when not serving.
+    fn l2(&self, coin: &str, depth: usize) -> PyResult<Option<Vec<L2Row>>> {
+        let s = self.scale(coin)?;
+        let (pd, sd) = (pow10(s.px_decimals), pow10(s.sz_decimals));
+        #[allow(clippy::cast_precision_loss)]
+        Ok(self.inner.book(coin).map(|b| {
+            hl_replay::snapshot::l2(b, depth)
+                .into_iter()
+                .map(|l| {
+                    (
+                        if l.side == Side::Bid { "bid" } else { "ask" },
+                        l.px.0 as f64 / pd,
+                        l.sz.0 as f64 / sd,
+                        l.orders,
+                    )
+                })
+                .collect()
+        }))
+    }
+
+    /// Every resting order, as (side, px, oid, sz) in queue order; None
+    /// when not serving.
+    fn l4(&self, coin: &str) -> PyResult<Option<Vec<L4Row>>> {
+        let s = self.scale(coin)?;
+        let (pd, sd) = (pow10(s.px_decimals), pow10(s.sz_decimals));
+        let Some(b) = self.inner.book(coin) else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(b.len());
+        for side in [Side::Bid, Side::Ask] {
+            let name = if side == Side::Bid { "bid" } else { "ask" };
+            for (px, _) in b.levels_best_first(side) {
+                for (oid, sz) in b.level_orders(side, px) {
+                    #[allow(clippy::cast_precision_loss)]
+                    out.push((name, px.0 as f64 / pd, oid, sz.0 as f64 / sd));
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Size ahead of a resting order in its queue, or None.
+    fn queue_ahead(&self, coin: &str, oid: u64) -> PyResult<Option<f64>> {
+        let s = self.scale(coin)?;
+        #[allow(clippy::cast_precision_loss)]
+        Ok(self
+            .inner
+            .queue_ahead(coin, oid)
+            .map(|a| a.0 as f64 / pow10(s.sz_decimals)))
+    }
+
+    /// Follow a client order id (needs order statuses).
+    fn watch_cloid(&mut self, cloid: &str) {
+        self.inner.watch_cloid(cloid);
+    }
+
+    /// The oid of a followed cloid, once seen open.
+    fn cloid_oid(&self, cloid: &str) -> Option<u64> {
+        self.inner.cloid_oid(cloid)
+    }
+
+    /// Place a hypothetical resting order; returns its id.
+    #[pyo3(signature = (coin, side, px, sz, latency=1))]
+    fn place(&mut self, coin: &str, side: &str, px: f64, sz: f64, latency: u64) -> PyResult<usize> {
+        let s = self.scale(coin)?;
+        let side = match side {
+            "bid" | "buy" | "B" => Side::Bid,
+            "ask" | "sell" | "A" => Side::Ask,
+            o => return Err(PyValueError::new_err(format!("side {o:?}: bid or ask"))),
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (p, z) = (
+            Px((px * pow10(s.px_decimals)).round() as i64),
+            Sz((sz * pow10(s.sz_decimals)).round().max(0.0) as u64),
+        );
+        self.inner.place(coin, side, p, z, latency).map_err(err)
+    }
+
+    /// A hypothetical order as a dict: state, ahead, remaining, fills.
+    fn virtual_order<'py>(&self, py: Python<'py>, id: usize) -> PyResult<Bound<'py, PyDict>> {
+        let v = self
+            .inner
+            .virtual_order(id)
+            .ok_or_else(|| PyValueError::new_err(format!("no order {id}")))?;
+        let s = self.inner.markets()[v.market].1;
+        let sd = pow10(s.sz_decimals);
+        let d = PyDict::new(py);
+        let (state, why) = match &v.state {
+            VirtualState::Pending { .. } => ("pending", None),
+            VirtualState::Resting => ("resting", None),
+            VirtualState::Filled => ("filled", None),
+            VirtualState::Dropped(w) => ("dropped", Some(w.clone())),
+        };
+        d.set_item("state", state)?;
+        d.set_item("reason", why)?;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            d.set_item("ahead", v.ahead().map(|a| a.0 as f64 / sd))?;
+            d.set_item("remaining", v.remaining().0 as f64 / sd)?;
+            let fills: Vec<(u64, f64)> =
+                v.fills.iter().map(|(b, z)| (*b, z.0 as f64 / sd)).collect();
+            d.set_item("fills", fills)?;
+        }
+        Ok(d)
+    }
+
+    /// Timings: blocks, events, latency and per-block cost quantiles (ns).
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        use hl_replay::live::Stats;
+        let s = self.inner.stats();
+        let d = PyDict::new(py);
+        d.set_item("blocks", s.blocks)?;
+        d.set_item("events", s.events)?;
+        d.set_item("latency_samples", s.latency_ns.len())?;
+        for (name, v) in [("latency_ns", &s.latency_ns), ("cost_ns", &s.cost_ns)] {
+            d.set_item(format!("{name}_p50"), Stats::quantile(v, 0.5))?;
+            d.set_item(format!("{name}_p99"), Stats::quantile(v, 0.99))?;
+        }
+        d.set_item("read_ns_per_block", s.read_ns.checked_div(s.blocks))?;
+        Ok(d)
+    }
+}

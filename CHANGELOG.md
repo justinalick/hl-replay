@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Live mode (`hl-replay live`, `hl_replay.Live`, `live::Live`; ROADMAP M31).** Follows a running node's by-block files as they are written (partial lines, hour rollover, restart rewinds) and keeps a verified L4 book per market: seeded from a checkpoint, compared with every checkpoint that appears (or that it asks the info server for with `--info-server`), and not served after a gap, a conflicting rewrite, a book error, a mismatch or 30,000 blocks with no checkpoint, until a later checkpoint seeds it again. Blocks since the last matched checkpoint are reported as such, not as verified. L2/L4 reads, queue place of your own orders by oid or cloid, and hypothetical resting orders tracked with the simulator's queue model. Prints node-write-to-book latency and per-block cost. docs/live.md. Still can't do: hypothetical takers or fee-paying orders live, tail compressed files, or serve a book between a stop and the next checkpoint.
 - **`extract` and `check` follow symlinked files**, and `extract --checkpoints` with files named on the command line takes every file whose name carries a height as a checkpoint (both found on a real recording). docs/benchmarks.md gains extract's size and speed on 50,000 recorded blocks.
 
 ## 0.5.1 (2026-12-17)
