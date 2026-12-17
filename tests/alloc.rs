@@ -10,6 +10,7 @@
 use hl_replay::replay::{Digest, Replay, ReplayConfig};
 use hl_replay::sim::{SimConfig, Simulator};
 use hl_replay::strategy::{NoOp, Runner};
+use hl_replay::{Market, MultiReplay};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -51,4 +52,26 @@ fn replay_hot_path_does_not_allocate() {
     let after = dhat::HeapStats::get().total_blocks;
     assert!(blocks.unwrap() > 0);
     assert_eq!(after - before, 0, "runner: {} allocations", after - before);
+
+    // Several markets in one replay (ROADMAP.md M30): the fixture three
+    // times under three names, so every oid rests in three books at once.
+    let parts = ["BTC", "xyz:BTC", "abc:BTC"]
+        .into_iter()
+        .map(|c| {
+            let r = Replay::new(seeded.clone(), &joined.events, ReplayConfig::default());
+            (Market::perp(c, 5), r)
+        })
+        .collect();
+    let mut m = MultiReplay::new(parts).unwrap();
+    let mut d = Digest::default();
+    let before = dhat::HeapStats::get().total_blocks;
+    let blocks = m.run(|_, book, b| d.write_block(book, &joined.events, &b.block, 5));
+    let after = dhat::HeapStats::get().total_blocks;
+    assert!(blocks.unwrap() > 0);
+    assert_eq!(
+        after - before,
+        0,
+        "multi-market: {} allocations",
+        after - before
+    );
 }
