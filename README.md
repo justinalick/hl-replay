@@ -4,7 +4,9 @@
 
 An execution simulator for Hyperliquid's order-by-order (L4) book, in Rust and Python. Point it at your own node's files: it rebuilds the full book at any block (L4/L2 export), checks it against the node's own checkpoints, tracks exact queue position (priority placements included), and fills hypothetical orders against real flow with latency in blocks. **Would my order have filled, when, and what was ahead of it?**
 
-**Data:** your node's output (`--write-raw-book-diffs --write-fills --batch-by-block`), any perp, current rules; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025), where resting orders that never traded or got cancelled are invisible, so fill rates are an upper bound.
+**Data:** your node's output (`--write-raw-book-diffs --write-fills --batch-by-block`), any perp, current rules; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025).
+
+**How wrong is it?** Tested on 2.4 M real resting orders hidden from the replay (120 coin-hours, plan committed first), it predicts **61%** [55, 67] of their real fill notional and gave a fill to **0** of the 2.38 M that got none. It under-fills, most at the front of a new price level (35%), where a taker that stops inside the order leaves no trace to fill on. Orders older than an Oxford window move the queue it reports, never its fills. [fidelity.md](docs/fidelity.md)
 
 ## Try it
 
@@ -41,14 +43,14 @@ CI runs this in a clean environment from the built wheel and fails if the output
 
 ## Results
 
-Oxford: two hours of BTC (2025-12-01 00:00-02:00 UTC). Node: 10,000 blocks of SOL (2026-12-16). CI checks the node fixture and three Oxford minutes.
+Oxford: two BTC hours (2025-12-01). Node: 10,000 SOL blocks (2026-12-16). CI checks both fixtures.
 
 | | |
 |---|---|
 | **Correct on node data** | Replayed book equals the node's next checkpoint **exactly** (11,939 orders, queue order in all 9,255 levels); twins of 781 traded orders reproduce **931 of 931** fills, priority placements included ([DESIGN.md 10.1](DESIGN.md#101-the-node-route-measured-2026-12-16)). |
-| **Correct on Oxford data** | Every replayed fill is Oxford's next trade: **141,934 of 141,934**. A twin at the queue position of each of 106,740 traded orders fills exactly as the real one: **0 mismatches** (resized orders excluded: 1.3% here, 6-29% per coin in the study, [details](docs/correctness.md)). |
+| **Correct on Oxford data** | Every replayed fill is Oxford's next trade: **141,934 of 141,934**. Twins at the exact places of 106,740 traded orders, reading their trades, fill as they did: **0 mismatches**, a consistency check, not a prediction ([details](docs/correctness.md)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
-| **Fast** | **78 ns p50, 327 ns p99** per book update over an hour (5.0 M updates); **18.7 M updates/s**; **zero heap allocations** in the replay. |
+| **Fast** | **78 ns p50, 327 ns p99** per book update over an hour (5.0 M updates); **18.7 M updates/s**; **zero heap allocations** in the replay ([benchmarks.md](docs/benchmarks.md)). |
 
 Studies on 681 coin-hours of BTC, ETH and SOL (plans committed first, day-clustered bootstrap, Holm; before fees):
 
@@ -72,36 +74,19 @@ flowchart LR
     D --> H["Python, hftbacktest"]
 ```
 
-1. **Node files** must equal every node checkpoint exactly; **Oxford files** are joined and cross-checked (28 checks). Any violation stops the run.
+1. **Node files** must equal every node checkpoint; **Oxford files** pass 28 cross-checks. Any violation stops the run.
 2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer book, O(1) add, fill and cancel, no allocation on the hot path.
-3. **Hypothetical orders** never change historical flow; they fill when trades consume the queue ahead or cross their price, `k` blocks after submission. Strategies in Rust or Python; P&L net of fees.
+3. **Hypothetical orders** never change history; they fill when trades consume the queue ahead or cross their price, `k` blocks after submission.
 
 Design: [DESIGN.md](DESIGN.md). [Watch it in a browser](https://justinalick.com/projects/hl-replay/viewer/).
 
-## Benchmarks
-
-| Measure | Fixture (173,367 updates) | Hour (5,008,093 updates) |
-|---|---:|---:|
-| Per-update latency, p50 / p99 | 66 / 187 ns | 78 / 327 ns |
-| Replay throughput | 25.3 M updates/s | 18.7 M updates/s |
-| Heap allocations in the replay | 0 | 0 |
-| Compressed files to verified replay | 0.15 s | 6.96 s |
-
-Medians on a shared 4-vCPU VM after reconciling; the last row on rustc 1.97, the rest 1.100.1 ([benchmarks.md](docs/benchmarks.md)).
-
 ## Correctness
 
-- 28 reconciliation checks, each unit-tested with a failing input, ran on all 681 study hours (1.03 B events).
-- Fault injection: 20 of 23 corruption kinds always caught.
-- An executable spec from the design notes must match the engine every block; 13 seeded bugs fail it.
-- Mutation testing: tests kill 1,085 of 1,095 building mutants.
-- A second reconstructor (oxarchive) agrees at every fixture block.
-
-Full list: [correctness.md](docs/correctness.md).
+28 reconciliation checks (each tested on a failing input) ran on all 681 study hours; 20 of 23 injected corruption kinds are always caught; an executable spec catches 13 seeded bugs; tests kill 1,085 of 1,095 mutants. [correctness.md](docs/correctness.md); every number we had to correct: [corrections.md](docs/corrections.md).
 
 ## Limitations
 
-- No market impact unless opted in; nobody reacts.
+- No market impact unless opted in; nobody reacts. Fill sizes run low ([fidelity.md](docs/fidelity.md)).
 - Files load whole: a BTC hour needs 2 GB.
 - Simulated orders pay no priority fee; payers go first (DESIGN.md D7).
 
