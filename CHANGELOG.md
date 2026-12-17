@@ -6,7 +6,7 @@ Reads your own node's output (ROADMAP M26). **Breaking:** `Simulator::new` is re
 
 **Still can't do:**
 - Follow a live node: files are read after they are written.
-- Replay several coins in one pass, spot, or HIP-3 markets: one perp coin at a time.
+- Replay spot markets: perps only, main dex and HIP-3.
 - Hold less than one coin's events for the window in memory (the files themselves are streamed).
 - Order a hypothetical taker among the takers of a block where one paid a priority fee: it goes after all of them (a bound); in other blocks it goes ahead of them, as before the fees, since arrival order is not in the data. A fee-paying add that jumped nobody carries no `insertBefore`, so it is not seen to pass a hypothetical order: queue places on 2026 data are slightly optimistic.
 - Know an order's type without the order-status files: such adds are taken as post-only (`adds_tif_guessed`), right for most resting orders; a GTC order taken as post-only that rests across a simulated order's price is not counted as filling it.
@@ -21,6 +21,7 @@ Reads your own node's output (ROADMAP M26). **Breaking:** `Simulator::new` is re
 - **Vendor archives of node output.** Hydromancer's `node_*_by_block` files are node output and read as they are; its `l4_snapshots` parquet files are accepted as checkpoints. No vendor data is in the repository.
 - **Docs start from "I run a node":** README, docs/usage.md and the PyPI page; Oxford moves to its own section.
 
+- **Several markets and HIP-3 in one replay (M30, part).** `market::Markets` reads saved `perpDexs` and `meta` responses (`scripts/fetch_markets.sh`): size decimals, HIP-3 `dex:COIN` names and asset ids, growth mode, deployer fee scale. A coin not in them is refused. `multi::MultiReplay` steps one verified replay per market in block order, so the same oid in two coins never collides; allocation-free. `Market::fees` applies Hyperliquid's documented HIP-3 deployer-fee rule; `Pnl::of_fills_on` reports the deployer's share in the new field `Pnl::deployer_fees` (**breaking** for code that builds `Pnl` with a struct literal). docs/multi-market.md. Still can't do: simulate several markets in one `Simulator`, model shared margin or liquidations, or test on a real HIP-3 recording.
 - **MCP server and Claude Code plugin (B17, issue 34).** `mcp/` is a separate Python package, `hl-replay-mcp`, with four read-only tools on the bindings: `load_window` (reconciles or refuses), `book`, `simulate_order` and `queue_position`. Tool descriptions and results state the model's limits. `plugin/` and `.claude-plugin/marketplace.json` install it in Claude Code with two skills. The crate and the `hl-replay` wheel are unchanged. Still can't do: install the server from PyPI (it installs from this repository with `uvx`), or use it on any data but Oxford L4 (BTC, ETH, SOL, December 2025).
 
 ## 0.4.1 (2026-12-17)

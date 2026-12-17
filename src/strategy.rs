@@ -17,6 +17,7 @@
 
 use crate::book::Book;
 use crate::event::Side;
+use crate::market::Market;
 use crate::num::{Px, Scale, Sz};
 use crate::replay::{Block, ReplayError};
 use crate::sim::{Liquidity, OrderId, QueuePosition, SimFill, SimOrder, Simulator, Tif};
@@ -63,8 +64,13 @@ pub struct Pnl {
     pub cash: f64,
     /// Value of `position` at the mark.
     pub inventory: f64,
-    /// Fees paid; negative when rebates exceed fees.
+    /// Fees paid; negative when rebates exceed fees. On a HIP-3 market
+    /// this includes the deployer's share ([`Self::deployer_fees`]).
     pub fees: f64,
+    /// The part of [`Self::fees`] that goes to a HIP-3 market's deployer
+    /// ([`Market::fees`]); zero on the main dex and in
+    /// [`Self::of_fills`].
+    pub deployer_fees: f64,
     /// Notional filled as maker.
     pub maker_notional: f64,
     /// Notional filled as taker.
@@ -121,6 +127,34 @@ impl Pnl {
             }
             p.fills += 1;
         }
+        p
+    }
+
+    /// Profit of `fills` on `market`, for a user whose normal fee rates are
+    /// `base`: the market's HIP-3 deployer share is added to the fees and
+    /// also reported on its own in [`Self::deployer_fees`]
+    /// ([`Market::fees`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the position leaves the `i64` range.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn of_fills_on<'f>(
+        fills: impl IntoIterator<Item = &'f SimFill> + Clone,
+        side_of: impl Fn(OrderId) -> Side,
+        base: Fees,
+        market: &Market,
+    ) -> Self {
+        let split = market.fees(base);
+        let mut p = Self::of_fills(fills.clone(), side_of, split.total, market.scale);
+        let px_div = pow10(market.scale.px_decimals);
+        let sz_div = pow10(market.scale.sz_decimals);
+        p.deployer_fees = fills
+            .into_iter()
+            .map(|f| {
+                f.px.0 as f64 / px_div * (f.sz.0 as f64 / sz_div) * split.deployer.rate(f.liquidity)
+            })
+            .sum();
         p
     }
 
@@ -364,6 +398,33 @@ mod tests {
         let gross = Pnl::of_fills(&fills, side, Fees::ZERO, scale);
         assert!(close(gross.inventory, 0.0) && close(gross.gross(), -56.0));
         assert!(close(gross.net(), gross.gross()));
+    }
+
+    #[test]
+    fn hip3_pnl_reports_the_deployer_share_on_its_own_line() {
+        let fills = [
+            fill(0, 1000, 100_000, Liquidity::Maker),
+            fill(1, 1100, 40_000, Liquidity::Taker),
+        ];
+        let side = |id: OrderId| if id.0 == 0 { Side::Bid } else { Side::Ask };
+        let base = Fees {
+            maker: 0.00015,
+            taker: 0.00045,
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        // Main dex: the same as of_fills, nothing to a deployer.
+        let main = Market::perp("BTC", 5);
+        let p = Pnl::of_fills_on(&fills, side, base, &main);
+        assert_eq!(p, Pnl::of_fills(&fills, side, base, main.scale));
+        assert!(close(p.deployer_fees, 0.0));
+        // HIP-3 at scale 1: the user pays twice the normal fee, half to the
+        // deployer. Notional 100 maker and 44 taker.
+        let mut hip3 = Market::perp("xyz:BTC", 5);
+        hip3.rules.deployer_fee_scale = 1.0;
+        let p = Pnl::of_fills_on(&fills, side, base, &hip3);
+        let normal = 100.0 * 0.00015 + 44.0 * 0.00045;
+        assert!(close(p.fees, 2.0 * normal), "{p:?}");
+        assert!(close(p.deployer_fees, normal), "{p:?}");
     }
 
     #[test]
