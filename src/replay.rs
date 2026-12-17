@@ -264,6 +264,11 @@ pub struct ReplayConfig {
     pub max_time_gap_ns: u64,
     /// Fail on the first gap (default) instead of recording it.
     pub fail_on_gap: bool,
+    /// Treat skipped block heights as a gap (default). Node data holds an
+    /// event only for blocks that touch the coin; its reader has already
+    /// checked that the files hold every block, so
+    /// [`crate::node::verified_replay`] turns this off.
+    pub check_heights: bool,
 }
 
 impl Default for ReplayConfig {
@@ -271,6 +276,7 @@ impl Default for ReplayConfig {
         Self {
             max_time_gap_ns: 10_000_000_000,
             fail_on_gap: true,
+            check_heights: true,
         }
     }
 }
@@ -421,14 +427,16 @@ impl<'a> Replay<'a> {
             if next < prev {
                 return Some(Gap::BlockReversal { seq, prev, next });
             }
-            if next > prev + 1 {
+            if next > prev + 1 && self.cfg.check_heights {
                 return Some(Gap::MissingBlocks { seq, prev, next });
             }
         }
         if ts < prev_ts {
             return Some(Gap::TimeReversal { seq, prev_ts, ts });
         }
-        if ts - prev_ts > self.cfg.max_time_gap_ns {
+        // Node data: heights were checked when the files were read, and
+        // the time between blocks that touch a coin can be long.
+        if self.cfg.check_heights && ts - prev_ts > self.cfg.max_time_gap_ns {
             return Some(Gap::TimeJump { seq, prev_ts, ts });
         }
         None

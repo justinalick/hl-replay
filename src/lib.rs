@@ -72,6 +72,7 @@ pub mod event;
 pub mod hftbacktest;
 pub mod latency;
 pub mod levels;
+pub mod node;
 pub mod num;
 pub mod oxford;
 pub mod queue_value;

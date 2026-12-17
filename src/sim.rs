@@ -56,6 +56,8 @@ pub struct Queue {
     remaining: u64,
     ahead: u64,
     ahead_oids: FxHashSet<u64>,
+    /// The historical order a twin stands in for ([`Self::in_place_of`]).
+    own: Option<u64>,
     owed: u64,
     anomalies: u64,
 }
@@ -75,7 +77,9 @@ impl Queue {
             .level_orders(side, px)
             .into_iter()
             .take_while(|&(o, _)| o != oid);
-        Some((side, Self::from_orders(side, px, sz, ahead)))
+        let mut q = Self::from_orders(side, px, sz, ahead);
+        q.own = Some(oid);
+        Some((side, q))
     }
 
     fn from_orders(side: Side, px: Px, sz: Sz, ahead: impl Iterator<Item = (u64, Sz)>) -> Self {
@@ -85,6 +89,7 @@ impl Queue {
             remaining: sz.0,
             ahead: 0,
             ahead_oids: FxHashSet::default(),
+            own: None,
             owed: 0,
             anomalies: 0,
         };
@@ -185,7 +190,15 @@ impl Queue {
                 _ => 0,
             };
         }
-        if matches!(e.kind, EventKind::Add { .. }) {
+        if let EventKind::Add { sz, insert_before } = e.kind {
+            // A post-only order placed by priority directly in front of an
+            // order ahead of this one is ahead of this one too
+            // (`insertBefore`, node data only).
+            let ahead_of_us = |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a);
+            if e.px == self.px && insert_before.is_some_and(ahead_of_us) {
+                self.ahead += sz.0;
+                self.ahead_oids.insert(e.oid);
+            }
             return 0;
         }
         if e.px == self.px {

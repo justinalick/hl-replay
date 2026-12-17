@@ -280,6 +280,11 @@ pub struct Reconciled<'a> {
 }
 
 impl<'a> Reconciled<'a> {
+    /// Wrap a replay whose window passed reconciliation (crate only).
+    pub(crate) fn new(replay: Replay<'a>, report: Report) -> Self {
+        Self { replay, report }
+    }
+
     /// The reconciliation counts of the window.
     #[must_use]
     pub fn report(&self) -> &Report {

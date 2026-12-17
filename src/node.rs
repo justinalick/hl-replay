@@ -1,0 +1,1248 @@
+//! Hyperliquid node output ingest (ROADMAP M26, DESIGN.md section 10.1).
+//!
+//! Reads the files a non-validator node writes with
+//! `--write-raw-book-diffs --write-fills --batch-by-block`: one JSON line per
+//! block, `{"local_time", "block_time", "block_number", "events"}`. A replay
+//! starts from an L4 checkpoint, either the output of
+//! `hl-node compute-l4-snapshots` (`[[coin, [bids, asks]], ...]`) or an info
+//! server `fileSnapshot` with `l4Snapshots` (`{"height", "books"}`).
+//!
+//! A checkpoint at height `H` is the book after block `H`, so the diffs that
+//! follow it start at block `H + 1`. [`verified_replay`] seeds the book from
+//! the first checkpoint, applies every diff, and requires the book to equal
+//! every later checkpoint exactly: the same orders with the same side, price
+//! and size, in the same queue order within each level. Any difference is
+//! fatal.
+//!
+//! What each event's [`Class`] is comes from the data where it can:
+//!
+//! - an add with `insertBefore` is a post-only (ALO) order: [`Class::Maker`];
+//! - an add whose order traded as the aggressor in the same block is a GTC
+//!   or IOC order: [`Class::Taker`];
+//! - with order statuses ([`NodeReader::statuses`]), an add takes its
+//!   order's time in force; without them, any other add is taken as GTC
+//!   ([`Class::Taker`]), which most resting orders are (on the committed
+//!   fixture's first checkpoint, 9,351 of 11,891). [`NodeReport`] counts
+//!   these guesses;
+//! - an `update` matched by a maker fill of the same size in its block is a
+//!   trade ([`EventKind::Fill`]), with the class of the taker (`Lead` for a
+//!   TWAP slice); any other `update` is an [`EventKind::Resize`];
+//! - a `remove` right after a fill that emptied the order is
+//!   [`RemoveReason::Fill`]; any other `remove` is a cancel
+//!   ([`Class::Cancel`]): [`RemoveReason::Cancel`] with statuses that say
+//!   `canceled`, [`RemoveReason::SystemCancel`] for other cancel statuses,
+//!   and [`RemoveReason::Unknown`] without statuses.
+//!
+//! Classes matter only where a simulated order goes inside a block. The
+//! recorded events are already in the order the exchange ran them.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
+
+use crate::book::{Book, Snapshot};
+use crate::event::{Class, Event, EventKind, RemoveReason, Side};
+use crate::num::{NumError, Px, Scale, Sz};
+use crate::reconcile::{Reconciled, Violation};
+use crate::replay::{Replay, ReplayConfig};
+
+/// Errors from node ingest.
+#[derive(Debug)]
+pub enum NodeError {
+    /// Filesystem or decompression failure.
+    Io(std::io::Error),
+    /// A malformed line or record.
+    Record {
+        /// Which file.
+        file: &'static str,
+        /// One-based line number (0 for a checkpoint).
+        line: usize,
+        /// What was wrong.
+        msg: String,
+    },
+}
+
+impl fmt::Display for NodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "io: {e}"),
+            Self::Record { file, line, msg } => write!(f, "{file} line {line}: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for NodeError {}
+
+impl From<std::io::Error> for NodeError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
+    NodeError::Record {
+        file,
+        line,
+        msg: msg.to_string(),
+    }
+}
+
+/// Open a node file for reading: gzip if the name ends in `.gz`, plain
+/// otherwise. Decompress `.zst` or `.lz4` files first (`zstd -d`, `lz4 -d`).
+///
+/// # Errors
+///
+/// Returns the I/O error if the file cannot be opened.
+pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
+    let path = path.as_ref();
+    let f = std::fs::File::open(path)?;
+    let name = path.to_string_lossy();
+    if name.ends_with(".zst") || name.ends_with(".lz4") {
+        return Err(rec(
+            "open",
+            0,
+            format!("{name}: decompress it first (zstd -d or lz4 -d), or pass a reader"),
+        ));
+    }
+    Ok(if name.ends_with(".gz") {
+        Box::new(BufReader::with_capacity(
+            1 << 20,
+            flate2::read::MultiGzDecoder::new(f),
+        ))
+    } else {
+        Box::new(BufReader::with_capacity(1 << 20, f))
+    })
+}
+
+/// Time in force of a resting order, where the data says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tif {
+    /// Post-only.
+    Alo,
+    /// Good till canceled.
+    Gtc,
+    /// Immediate or cancel.
+    Ioc,
+}
+
+impl Tif {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "Alo" => Some(Self::Alo),
+            "Gtc" => Some(Self::Gtc),
+            "Ioc" => Some(Self::Ioc),
+            _ => None,
+        }
+    }
+}
+
+/// One resting order in a checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckpointOrder {
+    /// Order id.
+    pub oid: u64,
+    /// Side.
+    pub side: Side,
+    /// Limit price.
+    pub px: Px,
+    /// Resting size.
+    pub sz: Sz,
+    /// Time in force, if the checkpoint gives it.
+    pub tif: Option<Tif>,
+    /// Placement time in ms, if the checkpoint gives it.
+    pub ts_ms: Option<u64>,
+}
+
+/// One coin's book at the end of a block, from the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// The block this is the book after.
+    pub height: u64,
+    /// Bids, best price first, each level in queue order.
+    pub bids: Vec<CheckpointOrder>,
+    /// Asks, best price first, each level in queue order.
+    pub asks: Vec<CheckpointOrder>,
+}
+
+impl Checkpoint {
+    /// Resting orders.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bids.len() + self.asks.len()
+    }
+
+    /// True if no order rests.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The checkpoint as a [`Snapshot`], to compare with [`Book::snapshot`].
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        fn levels(orders: &[CheckpointOrder]) -> Vec<(Px, Vec<(u64, Sz)>)> {
+            let mut out: Vec<(Px, Vec<(u64, Sz)>)> = Vec::new();
+            for o in orders {
+                match out.last_mut() {
+                    Some((px, v)) if *px == o.px => v.push((o.oid, o.sz)),
+                    _ => out.push((o.px, vec![(o.oid, o.sz)])),
+                }
+            }
+            out
+        }
+        Snapshot {
+            bids: levels(&self.bids),
+            asks: levels(&self.asks),
+        }
+    }
+
+    /// A book holding these orders, with room for `orders` live orders and
+    /// `levels` levels per side.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description if an oid repeats or a side is not sorted
+    /// best price first.
+    pub fn book(&self, orders: usize, levels: usize) -> Result<Book, String> {
+        let mut book = Book::with_capacity(orders.max(self.len()), levels);
+        for (side, list) in [(Side::Bid, &self.bids), (Side::Ask, &self.asks)] {
+            for w in list.windows(2) {
+                let ok = match side {
+                    Side::Bid => w[0].px >= w[1].px,
+                    Side::Ask => w[0].px <= w[1].px,
+                };
+                if !ok {
+                    return Err(format!(
+                        "checkpoint {}: {side:?} side not sorted best first at oid {}",
+                        self.height, w[1].oid
+                    ));
+                }
+            }
+            for o in list {
+                book.add(o.oid, side, o.px, o.sz, None)
+                    .map_err(|e| format!("checkpoint {}: {e}", self.height))?;
+            }
+        }
+        Ok(book)
+    }
+}
+
+#[derive(Deserialize)]
+struct CkOrder<'a> {
+    #[serde(borrow)]
+    side: &'a str,
+    #[serde(rename = "limitPx", borrow)]
+    limit_px: &'a str,
+    #[serde(borrow)]
+    sz: &'a str,
+    oid: u64,
+    #[serde(default)]
+    timestamp: Option<u64>,
+    #[serde(rename = "isTrigger", default)]
+    is_trigger: bool,
+    #[serde(default, borrow)]
+    tif: Option<&'a str>,
+}
+
+/// An info-server order: `[user, order]`, or the bare order.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InfoOrder<'a> {
+    WithUser(IgnoredAny, #[serde(borrow)] CkOrder<'a>),
+    Bare(#[serde(borrow)] CkOrder<'a>),
+}
+
+#[derive(Deserialize)]
+struct InfoBook<'a> {
+    #[serde(borrow)]
+    book_orders: (Vec<InfoOrder<'a>>, Vec<InfoOrder<'a>>),
+}
+
+#[derive(Deserialize)]
+struct InfoSnapshot<'a> {
+    height: u64,
+    #[serde(borrow)]
+    books: Vec<(&'a str, &'a RawValue)>,
+}
+
+fn parse_side(s: &str) -> Option<Side> {
+    match s {
+        "B" | "Bid" => Some(Side::Bid),
+        "A" | "Ask" => Some(Side::Ask),
+        _ => None,
+    }
+}
+
+fn ck_order(o: &CkOrder, scale: Scale) -> Result<Option<CheckpointOrder>, String> {
+    if o.is_trigger {
+        // Untriggered stop and take-profit orders do not rest on the book.
+        return Ok(None);
+    }
+    let side = parse_side(o.side).ok_or_else(|| format!("oid {}: side {:?}", o.oid, o.side))?;
+    let px = scale
+        .parse_px(o.limit_px)
+        .map_err(|e| format!("oid {}: {e}", o.oid))?;
+    let sz = scale
+        .parse_sz(o.sz)
+        .map_err(|e| format!("oid {}: {e}", o.oid))?;
+    Ok(Some(CheckpointOrder {
+        oid: o.oid,
+        side,
+        px,
+        sz,
+        tif: o.tif.and_then(Tif::parse),
+        ts_ms: o.timestamp,
+    }))
+}
+
+fn ck_side(orders: &[CkOrder], scale: Scale) -> Result<Vec<CheckpointOrder>, String> {
+    let mut out = Vec::with_capacity(orders.len());
+    for o in orders {
+        if let Some(c) = ck_order(o, scale)? {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// Read one coin's checkpoint.
+///
+/// `height` is required for `compute-l4-snapshots` output, which does not
+/// say its block (the node names the file by it); an info-server snapshot
+/// carries its own, and a `height` given for one must agree.
+///
+/// # Errors
+///
+/// Returns [`NodeError`] if the input is not one of the two formats, the
+/// coin is missing, or a value does not parse at `scale`.
+pub fn read_checkpoint(
+    mut reader: impl Read,
+    coin: &str,
+    scale: Scale,
+    height: Option<u64>,
+) -> Result<Checkpoint, NodeError> {
+    const F: &str = "checkpoint";
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    let first = text.trim_start().as_bytes().first().copied();
+    let (h, bids, asks) = if first == Some(b'{') {
+        let snap: InfoSnapshot = serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
+        if let Some(h) = height.filter(|&h| h != snap.height) {
+            return Err(rec(
+                F,
+                0,
+                format!("height {h} given, file says {}", snap.height),
+            ));
+        }
+        let raw = snap
+            .books
+            .iter()
+            .find(|(c, _)| *c == coin)
+            .ok_or_else(|| rec(F, 0, format!("no {coin} book")))?
+            .1;
+        let book: InfoBook = serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
+        let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
+            let mut out = Vec::with_capacity(v.len());
+            for o in v {
+                let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
+                if let Some(c) = ck_order(o, scale)? {
+                    out.push(c);
+                }
+            }
+            Ok(out)
+        };
+        let bids = unwrap(&book.book_orders.0).map_err(|e| rec(F, 0, e))?;
+        let asks = unwrap(&book.book_orders.1).map_err(|e| rec(F, 0, e))?;
+        (snap.height, bids, asks)
+    } else {
+        let Some(h) = height else {
+            return Err(rec(
+                F,
+                0,
+                "a compute-l4-snapshots file needs its height (the block it is the book after)",
+            ));
+        };
+        let books: Vec<(&str, &RawValue)> =
+            serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
+        let raw = books
+            .iter()
+            .find(|(c, _)| *c == coin)
+            .ok_or_else(|| rec(F, 0, format!("no {coin} book")))?
+            .1;
+        let (b, a): (Vec<CkOrder>, Vec<CkOrder>) =
+            serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
+        let bids = ck_side(&b, scale).map_err(|e| rec(F, 0, e))?;
+        let asks = ck_side(&a, scale).map_err(|e| rec(F, 0, e))?;
+        (h, bids, asks)
+    };
+    for (want, list) in [(Side::Bid, &bids), (Side::Ask, &asks)] {
+        if let Some(o) = list.iter().find(|o| o.side != want) {
+            return Err(rec(F, 0, format!("oid {} listed on the wrong side", o.oid)));
+        }
+    }
+    Ok(Checkpoint {
+        height: h,
+        bids,
+        asks,
+    })
+}
+
+/// Read a checkpoint file (see [`read_checkpoint`] and [`open`]).
+///
+/// # Errors
+///
+/// As [`read_checkpoint`].
+pub fn read_checkpoint_file(
+    path: impl AsRef<Path>,
+    coin: &str,
+    scale: Scale,
+    height: Option<u64>,
+) -> Result<Checkpoint, NodeError> {
+    read_checkpoint(open(path)?, coin, scale, height)
+}
+
+/// Nanoseconds since the Unix epoch of a node time such as
+/// `2026-12-16T19:16:30.966113088` (UTC, up to 9 fraction digits).
+///
+/// # Errors
+///
+/// Returns a description if the text is not in that form.
+pub fn parse_time_ns(text: &str) -> Result<u64, String> {
+    let bad = || format!("bad time {text:?}");
+    let bytes = text.as_bytes();
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+    {
+        return Err(bad());
+    }
+    let num = |r: std::ops::Range<usize>| -> Result<i64, String> {
+        text.get(r)
+            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|t| t.parse().ok())
+            .ok_or_else(bad)
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+        return Err(bad());
+    }
+    let mut frac = 0_i64;
+    if bytes.len() > 19 {
+        let f = text
+            .get(20..)
+            .filter(|_| bytes[19] == b'.')
+            .ok_or_else(bad)?;
+        let f = f.strip_suffix('Z').unwrap_or(f);
+        if f.is_empty() || f.len() > 9 || !f.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let digits = u32::try_from(f.len()).map_err(|_| bad())?;
+        frac = f.parse::<i64>().map_err(|_| bad())? * 10_i64.pow(9 - digits);
+    }
+    // Days from civil (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3_600 + mm * 60 + ss;
+    u64::try_from(secs * 1_000_000_000 + frac).map_err(|_| bad())
+}
+
+#[derive(Deserialize)]
+struct Line<'a, T> {
+    #[serde(borrow)]
+    block_time: &'a str,
+    block_number: u64,
+    events: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct DiffEv<'a> {
+    oid: u64,
+    #[serde(borrow)]
+    coin: &'a str,
+    #[serde(borrow)]
+    side: &'a str,
+    #[serde(borrow)]
+    px: &'a str,
+    #[serde(borrow)]
+    raw_book_diff: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+struct NewBody<'a> {
+    #[serde(borrow)]
+    sz: &'a str,
+    #[serde(rename = "insertBefore", default)]
+    insert_before: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct UpdateBody<'a> {
+    #[serde(rename = "origSz", borrow)]
+    orig_sz: &'a str,
+    #[serde(rename = "newSz", borrow)]
+    new_sz: &'a str,
+}
+
+#[derive(Deserialize)]
+enum DiffBody<'a> {
+    #[serde(rename = "new", borrow)]
+    New(NewBody<'a>),
+    #[serde(rename = "update", borrow)]
+    Update(UpdateBody<'a>),
+}
+
+#[derive(Deserialize)]
+struct FillEv<'a> {
+    #[serde(borrow)]
+    coin: &'a str,
+    #[serde(borrow)]
+    sz: &'a str,
+    oid: u64,
+    crossed: bool,
+    tid: u64,
+    #[serde(rename = "twapId", default)]
+    twap_id: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct StatusEv<'a> {
+    #[serde(borrow)]
+    status: &'a str,
+    #[serde(borrow)]
+    order: StatusOrder<'a>,
+}
+
+#[derive(Deserialize)]
+struct StatusOrder<'a> {
+    #[serde(borrow)]
+    coin: &'a str,
+    oid: u64,
+    #[serde(default, borrow)]
+    tif: Option<&'a str>,
+}
+
+/// Counts from reading node files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeReport {
+    /// Block lines read from the diffs.
+    pub blocks: usize,
+    /// Blocks with at least one event for the coin.
+    pub blocks_with_events: usize,
+    /// Events kept.
+    pub events: usize,
+    /// Adds placed with `insertBefore`.
+    pub insert_before: usize,
+    /// `update` diffs matched to a maker fill: trades.
+    pub fills: usize,
+    /// `update` diffs with no maker fill: size cuts.
+    pub resizes: usize,
+    /// Maker fills with no `update` diff in their block.
+    pub fills_unmatched: usize,
+    /// Adds whose time in force no data gave, taken as GTC.
+    pub adds_tif_guessed: usize,
+    /// Removes no status explained.
+    pub removes_unexplained: usize,
+    /// Checkpoints compared after seeding.
+    pub checkpoints_checked: usize,
+    /// Orders in the seeding checkpoint.
+    pub seeds: usize,
+}
+
+/// Node files for one coin, read into events.
+#[derive(Debug)]
+pub struct NodeData {
+    /// Coin.
+    pub coin: String,
+    /// Scale the prices and sizes were read at.
+    pub scale: Scale,
+    /// First and last block read.
+    pub blocks: Option<(u64, u64)>,
+    /// Events in execution order.
+    pub events: Vec<Event>,
+    /// Counts.
+    pub report: NodeReport,
+}
+
+/// Reads node files for one coin.
+///
+/// ```no_run
+/// use hl_replay::node::{NodeReader, open};
+/// use hl_replay::Scale;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let data = NodeReader::new("SOL", Scale::perp(2))
+///     .read(open("node_raw_book_diffs/hourly/20261216/19")?,
+///           open("node_fills_by_block/hourly/20261216/19")?)?;
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone)]
+pub struct NodeReader {
+    coin: String,
+    scale: Scale,
+    from: Option<u64>,
+    to: Option<u64>,
+    tifs: FxHashMap<u64, Tif>,
+    cancels: FxHashMap<u64, RemoveReason>,
+    has_statuses: bool,
+}
+
+impl NodeReader {
+    /// A reader for `coin`, whose prices and sizes have `scale`
+    /// ([`Scale::perp`] with the coin's `szDecimals`).
+    #[must_use]
+    pub fn new(coin: &str, scale: Scale) -> Self {
+        Self {
+            coin: coin.to_owned(),
+            scale,
+            from: None,
+            to: None,
+            tifs: FxHashMap::default(),
+            cancels: FxHashMap::default(),
+            has_statuses: false,
+        }
+    }
+
+    /// Keep only blocks `from..=to`. To replay from a checkpoint at height
+    /// `H`, start at `H + 1`.
+    #[must_use]
+    pub fn blocks(mut self, from: Option<u64>, to: Option<u64>) -> Self {
+        self.from = from;
+        self.to = to;
+        self
+    }
+
+    /// Read the node's order statuses (`--write-order-statuses`, by block)
+    /// for exact times in force and cancel reasons. Optional.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NodeError`] on a malformed line.
+    pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
+        const F: &str = "statuses";
+        self.has_statuses = true;
+        for (i, line) in r.lines().enumerate() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let l: Line<&RawValue> = serde_json::from_str(&line).map_err(|e| rec(F, i + 1, e))?;
+            if self.from.is_some_and(|f| l.block_number < f)
+                || self.to.is_some_and(|t| l.block_number > t)
+            {
+                continue;
+            }
+            for raw in l.events {
+                // `[user, status]` or a bare status.
+                let st: StatusEv = match serde_json::from_str::<(IgnoredAny, StatusEv)>(raw.get()) {
+                    Ok((_, s)) => s,
+                    Err(_) => serde_json::from_str(raw.get()).map_err(|e| rec(F, i + 1, e))?,
+                };
+                if st.order.coin != self.coin {
+                    continue;
+                }
+                match st.status {
+                    "open" => {
+                        if let Some(t) = st.order.tif.and_then(Tif::parse) {
+                            self.tifs.insert(st.order.oid, t);
+                        }
+                    }
+                    "canceled" => {
+                        self.cancels.insert(st.order.oid, RemoveReason::Cancel);
+                    }
+                    s if s.ends_with("anceled") => {
+                        self.cancels
+                            .insert(st.order.oid, RemoveReason::SystemCancel(0));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(self)
+    }
+
+    /// Read diffs and fills (both `--batch-by-block`). Lines are matched
+    /// on `block_number`; a block missing from the fills has no fills.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NodeError`] on a malformed line, a block number that does
+    /// not increase by one, or a value that does not parse at the scale.
+    pub fn read(&self, diffs: impl BufRead, fills: impl BufRead) -> Result<NodeData, NodeError> {
+        let mut st = State::new(self);
+        let mut fills = fills.lines().enumerate().peekable();
+        let mut fline = String::new();
+        let mut pending: Option<(usize, u64)> = None;
+        for (i, line) in diffs.lines().enumerate() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let l: Line<DiffEv> =
+                serde_json::from_str(&line).map_err(|e| rec("diffs", i + 1, e))?;
+            let b = l.block_number;
+            if let Some((_, prev)) = st.prev_block {
+                if b != prev + 1 {
+                    return Err(rec(
+                        "diffs",
+                        i + 1,
+                        format!("block {b} follows {prev}: missing or repeated blocks"),
+                    ));
+                }
+            }
+            st.prev_block = Some((i + 1, b));
+            if self.from.is_some_and(|f| b < f) {
+                continue;
+            }
+            if self.to.is_some_and(|t| b > t) {
+                break;
+            }
+            // Bring the fills to block `b`.
+            let mut maker: Vec<MakerFill> = Vec::new();
+            loop {
+                if pending.is_none() {
+                    match fills.next() {
+                        Some((j, fl)) => {
+                            fline = fl?;
+                            if fline.trim().is_empty() {
+                                continue;
+                            }
+                            let fb: Line<&RawValue> =
+                                serde_json::from_str(&fline).map_err(|e| rec("fills", j + 1, e))?;
+                            pending = Some((j, fb.block_number));
+                        }
+                        None => break,
+                    }
+                }
+                let (j, fb) = pending.expect("set above");
+                if fb > b {
+                    break;
+                }
+                pending = None;
+                if fb == b {
+                    let fl: Line<(IgnoredAny, FillEv)> =
+                        serde_json::from_str(&fline).map_err(|e| rec("fills", j + 1, e))?;
+                    maker = st.block_fills(&fl.events, j + 1)?;
+                }
+            }
+            st.block(&l, maker, i + 1)?;
+        }
+        Ok(st.finish())
+    }
+
+    /// Read diff and fill files by path (see [`open`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`NodeReader::read`].
+    pub fn read_files(
+        &self,
+        diffs: impl AsRef<Path>,
+        fills: impl AsRef<Path>,
+    ) -> Result<NodeData, NodeError> {
+        self.read(open(diffs)?, open(fills)?)
+    }
+}
+
+/// A maker fill waiting for its `update` diff.
+struct MakerFill {
+    oid: u64,
+    sz: Sz,
+    class: Class,
+}
+
+struct State<'r> {
+    r: &'r NodeReader,
+    prev_block: Option<(usize, u64)>,
+    first: Option<u64>,
+    last: Option<u64>,
+    events: Vec<Event>,
+    report: NodeReport,
+    /// Oids that traded as the aggressor in the current block.
+    takers: FxHashSet<u64>,
+    /// Orders emptied by a fill: their remove is a fill's.
+    emptied: FxHashMap<u64, Class>,
+}
+
+impl<'r> State<'r> {
+    fn new(r: &'r NodeReader) -> Self {
+        Self {
+            r,
+            prev_block: None,
+            first: None,
+            last: None,
+            events: Vec::new(),
+            report: NodeReport::default(),
+            takers: FxHashSet::default(),
+            emptied: FxHashMap::default(),
+        }
+    }
+
+    fn block_fills(
+        &mut self,
+        fills: &[(IgnoredAny, FillEv)],
+        line: usize,
+    ) -> Result<Vec<MakerFill>, NodeError> {
+        self.takers.clear();
+        let mut taker_class: FxHashMap<u64, Class> = FxHashMap::default();
+        for (_, f) in fills {
+            if f.coin == self.r.coin && f.crossed {
+                self.takers.insert(f.oid);
+                let c = if f.twap_id.is_some() {
+                    Class::Lead
+                } else {
+                    Class::Taker
+                };
+                taker_class.insert(f.tid, c);
+            }
+        }
+        let mut out = Vec::new();
+        for (_, f) in fills {
+            if f.coin != self.r.coin || f.crossed {
+                continue;
+            }
+            let sz = self
+                .r
+                .scale
+                .parse_sz(f.sz)
+                .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
+            let class = taker_class.get(&f.tid).copied().unwrap_or(Class::Taker);
+            out.push(MakerFill {
+                oid: f.oid,
+                sz,
+                class,
+            });
+        }
+        Ok(out)
+    }
+
+    fn block(
+        &mut self,
+        l: &Line<DiffEv>,
+        maker: Vec<MakerFill>,
+        line: usize,
+    ) -> Result<(), NodeError> {
+        const F: &str = "diffs";
+        let height = l.block_number;
+        self.first.get_or_insert(height);
+        self.last = Some(height);
+        self.report.blocks += 1;
+        let ts = parse_time_ns(l.block_time).map_err(|e| rec(F, line, e))?;
+        let mut maker: VecDeque<MakerFill> = maker.into();
+        let before = self.events.len();
+        for e in &l.events {
+            if e.coin != self.r.coin {
+                continue;
+            }
+            let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
+            let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
+            let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
+            let raw = e.raw_book_diff.get();
+            let (kind, class) = if raw == "\"remove\"" {
+                self.remove_kind(e.oid)
+            } else {
+                match serde_json::from_str(raw).map_err(|err| bad(&err))? {
+                    DiffBody::New(n) => self.new_kind(e.oid, &n).map_err(|err| bad(&err))?,
+                    DiffBody::Update(u) => self
+                        .update_kind(e.oid, &u, &mut maker)
+                        .map_err(|err| bad(&err))?,
+                }
+            };
+            self.events.push(Event {
+                ts_ns: ts,
+                block: Some(height),
+                seq: self.events.len() as u64,
+                oid: e.oid,
+                side,
+                px,
+                kind,
+                class,
+            });
+        }
+        self.report.fills_unmatched += maker.len();
+        if self.events.len() > before {
+            self.report.blocks_with_events += 1;
+        }
+        self.takers.clear();
+        Ok(())
+    }
+
+    fn remove_kind(&mut self, oid: u64) -> (EventKind, Class) {
+        if let Some(class) = self.emptied.remove(&oid) {
+            let reason = RemoveReason::Fill;
+            return (EventKind::Remove { reason }, class);
+        }
+        let reason = if let Some(&r) = self.r.cancels.get(&oid) {
+            r
+        } else {
+            self.report.removes_unexplained += usize::from(self.r.has_statuses);
+            RemoveReason::Unknown
+        };
+        let class = match reason {
+            RemoveReason::SystemCancel(_) => Class::Taker,
+            _ => Class::Cancel,
+        };
+        (EventKind::Remove { reason }, class)
+    }
+
+    fn new_kind(&mut self, oid: u64, n: &NewBody) -> Result<(EventKind, Class), NumError> {
+        let sz = self.r.scale.parse_sz(n.sz)?;
+        let class = if n.insert_before.is_some() {
+            self.report.insert_before += 1;
+            Class::Maker
+        } else if self.takers.contains(&oid) {
+            Class::Taker
+        } else {
+            match self.r.tifs.get(&oid) {
+                Some(Tif::Alo) => Class::Maker,
+                Some(_) => Class::Taker,
+                None => {
+                    self.report.adds_tif_guessed += 1;
+                    Class::Taker
+                }
+            }
+        };
+        let insert_before = n.insert_before;
+        Ok((EventKind::Add { sz, insert_before }, class))
+    }
+
+    fn update_kind(
+        &mut self,
+        oid: u64,
+        u: &UpdateBody,
+        maker: &mut VecDeque<MakerFill>,
+    ) -> Result<(EventKind, Class), NumError> {
+        let before = self.r.scale.parse_sz(u.orig_sz)?;
+        let after = self.r.scale.parse_sz(u.new_sz)?;
+        let cut = before.0.checked_sub(after.0);
+        let hit = maker
+            .iter()
+            .position(|m| m.oid == oid && Some(m.sz.0) == cut);
+        Ok(if let Some(m) = hit.and_then(|k| maker.remove(k)) {
+            self.report.fills += 1;
+            if after.0 == 0 {
+                self.emptied.insert(oid, m.class);
+            }
+            (EventKind::Fill { before, after }, m.class)
+        } else {
+            self.report.resizes += 1;
+            (EventKind::Resize { before, after }, Class::Taker)
+        })
+    }
+
+    fn finish(self) -> NodeData {
+        let mut report = self.report;
+        report.events = self.events.len();
+        NodeData {
+            coin: self.r.coin.clone(),
+            scale: self.r.scale,
+            blocks: self.first.zip(self.last),
+            events: self.events,
+            report,
+        }
+    }
+}
+
+fn violation(check: &'static str, seq: Option<u64>, oid: Option<u64>, detail: String) -> Violation {
+    Violation {
+        check,
+        seq,
+        oid,
+        detail,
+        context: String::new(),
+    }
+}
+
+/// The most orders resting at once, and the most distinct levels per side,
+/// over the replay: room to pre-size the book so the hot path does not
+/// allocate.
+fn peaks(seed: &Checkpoint, events: &[Event]) -> (usize, usize) {
+    let mut live = seed.len();
+    let mut peak = live;
+    let mut levels: FxHashSet<(bool, i64)> =
+        FxHashSet::with_capacity_and_hasher(seed.len(), FxBuildHasher);
+    for o in seed.bids.iter().chain(&seed.asks) {
+        levels.insert((o.side == Side::Bid, o.px.0));
+    }
+    for e in events {
+        match e.kind {
+            EventKind::Add { .. } => {
+                live += 1;
+                peak = peak.max(live);
+                levels.insert((e.side == Side::Bid, e.px.0));
+            }
+            EventKind::Remove { .. } => live = live.saturating_sub(1),
+            _ => {}
+        }
+    }
+    (peak, levels.len())
+}
+
+/// Reconcile node data against checkpoints, then return a fresh replay of
+/// it and the reading counts.
+///
+/// `checkpoints[0]` seeds the book and must be the book after the block
+/// before `data`'s first block. Every later checkpoint inside the data must
+/// equal the replayed book exactly after its block: the same orders, sizes
+/// and queue order. A checkpoint past the data is ignored.
+///
+/// # Errors
+///
+/// Returns the first [`Violation`]: a seeding problem, a book error (a
+/// remove or update of an unknown order, a size that does not match, an
+/// `insertBefore` naming an order not at that level), a broken book
+/// invariant, or a checkpoint mismatch.
+pub fn verified_replay<'a>(
+    data: &'a NodeData,
+    checkpoints: &[Checkpoint],
+    cfg: ReplayConfig,
+) -> Result<(Reconciled<'a>, NodeReport), Violation> {
+    let cfg = ReplayConfig {
+        check_heights: false,
+        ..cfg
+    };
+    let Some(seed) = checkpoints.first() else {
+        return Err(violation(
+            "seed",
+            None,
+            None,
+            "no checkpoint: node data needs one to start from".into(),
+        ));
+    };
+    if let Some((first, _)) = data.blocks {
+        if first != seed.height + 1 {
+            return Err(violation(
+                "seed",
+                None,
+                None,
+                format!(
+                    "checkpoint is the book after block {}, so the data must start at block {}, \
+                     not {first}",
+                    seed.height,
+                    seed.height + 1
+                ),
+            ));
+        }
+    }
+    let (orders, levels) = peaks(seed, &data.events);
+    let book = seed
+        .book(orders, levels)
+        .map_err(|e| violation("seed", None, None, e))?;
+    let start = book.clone();
+    let mut later: Vec<&Checkpoint> = checkpoints[1..].iter().collect();
+    later.sort_by_key(|c| c.height);
+    let mut later = later.into_iter().peekable();
+    let mut checked = 0;
+    let last_block = data.blocks.map_or(seed.height, |(_, l)| l);
+    let mut book = book;
+    let mut i = 0;
+    let events = &data.events;
+    // Walk block by block, including checkpoints at blocks with no events.
+    while let Some(c) = later.peek() {
+        if c.height > last_block {
+            break;
+        }
+        while i < events.len() && events[i].block.is_some_and(|b| b <= c.height) {
+            let e = &events[i];
+            book.apply(e)
+                .map_err(|err| violation("book", Some(e.seq), Some(e.oid), err.to_string()))?;
+            i += 1;
+        }
+        book.check_structure()
+            .map_err(|err| violation("structure", None, None, err))?;
+        if let Some(d) = book.snapshot().diff(&c.snapshot()) {
+            return Err(violation(
+                "checkpoint",
+                None,
+                None,
+                format!(
+                    "book after block {} differs from the node's checkpoint: {d}",
+                    c.height
+                ),
+            ));
+        }
+        checked += 1;
+        later.next();
+    }
+    for e in &events[i..] {
+        book.apply(e)
+            .map_err(|err| violation("book", Some(e.seq), Some(e.oid), err.to_string()))?;
+    }
+    book.check_structure()
+        .map_err(|err| violation("structure", None, None, err))?;
+    let mut report = data.report.clone();
+    report.checkpoints_checked = checked;
+    report.seeds = seed.len();
+    let rec_report = crate::reconcile::Report {
+        events: events.len(),
+        blocks: report.blocks_with_events,
+        seeds: seed.len(),
+        ..Default::default()
+    };
+    Ok((
+        Reconciled::new(Replay::new(start, events, cfg), rec_report),
+        report,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_parse_exactly() {
+        assert_eq!(parse_time_ns("1970-01-01T00:00:00").unwrap(), 0);
+        assert_eq!(
+            parse_time_ns("2026-12-16T19:16:30.966113088").unwrap(),
+            1_797_448_590_966_113_088
+        );
+        assert_eq!(
+            parse_time_ns("2024-07-26T08:26:25.899").unwrap(),
+            1_721_982_385_899_000_000
+        );
+        assert!(parse_time_ns("2024-13-01T00:00:00").is_err());
+        assert!(parse_time_ns("2024-07-26 08:26:25").is_err());
+    }
+
+    const CK: &str = r#"[["SOL",[[
+        {"coin":"SOL","side":"B","limitPx":"10.0","sz":"1.0","oid":1,"timestamp":5,"isTrigger":false,"tif":"Alo"},
+        {"coin":"SOL","side":"B","limitPx":"10.0","sz":"2.0","oid":2,"timestamp":6,"isTrigger":false,"tif":"Gtc"},
+        {"coin":"SOL","side":"B","limitPx":"9.0","sz":"1.0","oid":3,"timestamp":7,"isTrigger":true,"tif":null}
+      ],[
+        {"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"timestamp":8,"isTrigger":false,"tif":"Gtc"}
+      ]]]]"#;
+
+    fn line(b: u64, events: &str) -> String {
+        format!(
+            r#"{{"local_time":"x","block_time":"2026-12-16T00:00:{:02}.5","block_number":{b},"events":[{}]}}"#,
+            b % 60,
+            events.replace('\n', " ")
+        )
+    }
+
+    fn data(diffs: &[String], fills: &[String]) -> NodeData {
+        NodeReader::new("SOL", Scale::perp(2))
+            .read(diffs.join("\n").as_bytes(), fills.join("\n").as_bytes())
+            .unwrap()
+    }
+
+    #[test]
+    fn checkpoint_skips_trigger_orders_and_keeps_queue_order() {
+        let c = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
+        assert_eq!(c.bids.iter().map(|o| o.oid).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(c.asks.len(), 1);
+        assert_eq!(c.bids[0].tif, Some(Tif::Alo));
+        assert!(read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), None).is_err());
+        assert!(read_checkpoint(CK.as_bytes(), "BTC", Scale::perp(2), Some(1)).is_err());
+    }
+
+    #[test]
+    fn info_server_snapshot_reads_the_same() {
+        let info = r#"{"height":100,"books":[["SOL",{"book_orders":[
+            [["0x01",{"coin":"SOL","side":"B","limitPx":"10.0","sz":"1.0","oid":1,"isTrigger":false,"tif":"Alo"}],
+             ["0x02",{"coin":"SOL","side":"B","limitPx":"10.0","sz":"2.0","oid":2,"isTrigger":false,"tif":"Gtc"}]],
+            [["0x03",{"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"isTrigger":false,"tif":"Gtc"}]]
+          ],"untriggered_orders":[]}]]}"#;
+        let a = read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), None).unwrap();
+        let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
+        assert_eq!(a.snapshot(), b.snapshot());
+        assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());
+    }
+
+    #[test]
+    fn events_classes_and_checkpoint_equality() {
+        let seed = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
+        let diffs = [
+            // ALO jumps the queue at 10.0; a cancel; a taker fills oid 4.
+            line(
+                101,
+                r#"{"user":"u","oid":5,"coin":"SOL","side":"B","px":"10.0","raw_book_diff":{"new":{"sz":"1.5","insertBefore":2}}},
+                   {"user":"u","oid":1,"coin":"SOL","side":"B","px":"10.0","raw_book_diff":"remove"},
+                   {"user":"u","oid":9,"coin":"ETH","side":"B","px":"1.0","raw_book_diff":"remove"},
+                   {"user":"u","oid":4,"coin":"SOL","side":"A","px":"11.0","raw_book_diff":{"update":{"origSz":"3.0","newSz":"0.0"}}},
+                   {"user":"u","oid":4,"coin":"SOL","side":"A","px":"11.0","raw_book_diff":"remove"},
+                   {"user":"u","oid":6,"coin":"SOL","side":"B","px":"11.0","raw_book_diff":{"new":{"sz":"1.0"}}}"#,
+            ),
+            line(102, ""),
+        ];
+        let fills = [line(
+            101,
+            r#"["u",{"coin":"SOL","px":"11.0","sz":"3.0","side":"B","time":1,"oid":6,"crossed":true,"tid":7,"twapId":null}],
+               ["v",{"coin":"SOL","px":"11.0","sz":"3.0","side":"A","time":1,"oid":4,"crossed":false,"tid":7,"twapId":null}]"#,
+        )];
+        let d = data(&diffs, &fills);
+        let classes: Vec<_> = d.events.iter().map(|e| e.class).collect();
+        assert_eq!(
+            classes,
+            [
+                Class::Maker,
+                Class::Cancel,
+                Class::Taker,
+                Class::Taker,
+                Class::Taker
+            ]
+        );
+        assert!(matches!(d.events[2].kind, EventKind::Fill { .. }));
+        assert!(matches!(
+            d.events[3].kind,
+            EventKind::Remove {
+                reason: RemoveReason::Fill
+            }
+        ));
+        assert_eq!(d.report.fills, 1);
+        assert_eq!(d.report.insert_before, 1);
+        assert_eq!(d.blocks, Some((101, 102)));
+
+        // The book after block 101: bids 11.0 [6], 10.0 [5, 2]; no asks.
+        let after = read_checkpoint(
+            r#"[["SOL",[[
+              {"coin":"SOL","side":"B","limitPx":"11.0","sz":"1.0","oid":6,"isTrigger":false},
+              {"coin":"SOL","side":"B","limitPx":"10.0","sz":"1.5","oid":5,"isTrigger":false},
+              {"coin":"SOL","side":"B","limitPx":"10.0","sz":"2.0","oid":2,"isTrigger":false}],[]]]]"#
+                .as_bytes(),
+            "SOL",
+            Scale::perp(2),
+            Some(101),
+        )
+        .unwrap();
+        let (r, rep) =
+            verified_replay(&d, &[seed.clone(), after.clone()], ReplayConfig::default()).unwrap();
+        assert_eq!(rep.checkpoints_checked, 1);
+        assert_eq!(r.report().events, 5);
+
+        // Queue order matters: the same orders in FIFO order are a mismatch.
+        let mut fifo = after;
+        fifo.bids.swap(1, 2);
+        let err = verified_replay(&d, &[seed.clone(), fifo], ReplayConfig::default()).unwrap_err();
+        assert_eq!(err.check, "checkpoint");
+
+        // A seed at the wrong height is refused.
+        let mut wrong = seed;
+        wrong.height = 99;
+        assert_eq!(
+            verified_replay(&d, &[wrong], ReplayConfig::default())
+                .unwrap_err()
+                .check,
+            "seed"
+        );
+    }
+
+    #[test]
+    fn missing_block_is_an_error() {
+        let diffs = [line(101, ""), line(103, "")];
+        let r = NodeReader::new("SOL", Scale::perp(2)).read(diffs.join("\n").as_bytes(), &b""[..]);
+        assert!(r.is_err());
+    }
+}

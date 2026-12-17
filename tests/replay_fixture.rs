@@ -121,6 +121,7 @@ fn removing_a_stretch_of_events_is_reported() {
     let cfg = ReplayConfig {
         max_time_gap_ns: 5_000_000_000,
         fail_on_gap: false,
+        ..ReplayConfig::default()
     };
     let mut r = Replay::new(j.seeded_book().unwrap(), &events, cfg);
     // Removing events breaks the book too, so stop at the first book error;
