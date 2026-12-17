@@ -399,7 +399,7 @@ pub fn read_checkpoint(
     let raw = books
         .iter()
         .find(|(c, _)| *c == coin)
-        .ok_or_else(|| rec(F, 0, format!("no {coin} book")))?
+        .ok_or_else(|| rec(F, 0, no_book(coin, books.iter().map(|(c, _)| *c))))?
         .1;
     // A book is `[bids, asks]` (compute-l4-snapshots, and the info server
     // as nodes write it) or `{"book_orders": [bids, asks], ..}`; an order
@@ -421,8 +421,8 @@ pub fn read_checkpoint(
         }
         Ok(out)
     };
-    let bids = unwrap(&b).map_err(|e| rec(F, 0, e))?;
-    let asks = unwrap(&a).map_err(|e| rec(F, 0, e))?;
+    let bids = unwrap(&b).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
+    let asks = unwrap(&a).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
     for (want, list) in [(Side::Bid, &bids), (Side::Ask, &asks)] {
         if let Some(o) = list.iter().find(|o| o.side != want) {
             return Err(rec(F, 0, format!("oid {} listed on the wrong side", o.oid)));
@@ -1494,9 +1494,53 @@ fn blocks_in(events: &[Event]) -> usize {
     n
 }
 
+/// "No book for this coin", naming the coin meant when only the HIP-3 dex
+/// prefix is missing (`GOLD` for `xyz:GOLD`).
+fn no_book<'a>(coin: &str, coins: impl Iterator<Item = &'a str>) -> String {
+    let suffix = format!(":{coin}");
+    let near: Vec<&str> = coins.filter(|c| c.ends_with(&suffix)).collect();
+    match near.as_slice() {
+        [] => format!("no {coin} book"),
+        [one] => {
+            format!("no {coin} book; did you mean {one}? (HIP-3 coins carry their dex prefix)")
+        }
+        many => format!(
+            "no {coin} book; HIP-3 coins carry their dex prefix: {}",
+            many.join(", ")
+        ),
+    }
+}
+
+/// Add the likely cause to a size or price that has more decimals than the
+/// coin's scale allows: a wrong `szDecimals`.
+fn sz_hint(coin: &str, e: impl std::fmt::Display) -> String {
+    let e = e.to_string();
+    if e.contains("too many decimals") {
+        format!(
+            "{e} (is szDecimals for {coin} right? It comes from the meta info request; \
+             HIP-3 coins need \"dex\" in that request)"
+        )
+    } else {
+        e
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_book_names_the_hip3_coin() {
+        assert_eq!(
+            no_book("GOLD", ["SOL", "xyz:GOLD"].into_iter()),
+            "no GOLD book; did you mean xyz:GOLD? (HIP-3 coins carry their dex prefix)"
+        );
+        assert_eq!(no_book("BTC", ["SOL"].into_iter()), "no BTC book");
+        assert!(
+            sz_hint("SOL", "too many decimals for scale: \"1.234\"").contains("szDecimals for SOL")
+        );
+        assert_eq!(sz_hint("SOL", "other"), "other");
+    }
 
     #[test]
     fn times_parse_exactly() {

@@ -13,9 +13,10 @@ Usage:
       block windows that are safe to replay. --checkpoints names a
       directory of L4 checkpoints named by height, if they are kept apart. Exit 0 when clean, 1 when
       problems were found, 2 on a usage or I/O error.
-  hl-replay own-orders <dir> --checkpoints <dir> --coin <COIN> <whose orders> [options]
+  hl-replay own-orders <dir> [--checkpoints <dir>] --coin <COIN> <whose orders> [options]
   hl-replay own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --coin <COIN> ...
-      Replay your own orders as hypothetical twins, each with the real
+      Checkpoints are read from the data directory unless
+      --checkpoints names another. Replay your own orders as hypothetical twins, each with the real
       order hidden, and compare the twins' fills with the fills you got,
       at latency k = 1..--max-k blocks. Whose orders (one or more):
         --user <address>      your address (repeatable)
@@ -33,7 +34,7 @@ Usage:
         --json                JSON report; --per-order adds one row per
                               order (oids, prices: keep it private)
       Exit 0 on a report, 2 on a usage, I/O or verification error.
-  hl-replay export hftbacktest <node data dir> --checkpoints <dir>
+  hl-replay export hftbacktest <node data dir> [--checkpoints <dir>]
           --market <COIN=szDecimals>... [--from <block>] [--to <block>]
           [--out <dir>] [--feed-latency-ns <ns>] [--json]
   hl-replay export hftbacktest --oxford <diffs> <statuses> <trades>
@@ -84,8 +85,46 @@ Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
       https://github.com/justinalick/hl-replay/blob/main/docs/extract.md
       https://github.com/justinalick/hl-replay/blob/main/docs/live.md";
 
+/// The command being run, so a usage error shows only its section.
+static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The lines of `USAGE` for one command, and where to read more; all of
+/// `USAGE` for no command or an unknown one.
+fn help_for(cmd: Option<&str>) -> String {
+    let Some(cmd) = cmd else {
+        return USAGE.to_owned();
+    };
+    let head = format!("  hl-replay {cmd}");
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in USAGE.lines() {
+        if line.starts_with("  hl-replay ") {
+            inside = line.starts_with(&head);
+        } else if line.is_empty() {
+            inside = false;
+        }
+        if inside {
+            out.push(line);
+        }
+    }
+    if out.is_empty() {
+        return USAGE.to_owned();
+    }
+    let doc = if cmd == "export" { "hftbacktest" } else { cmd };
+    format!(
+        "Usage:\n{}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
+         All commands: hl-replay --help",
+        out.join("\n")
+    )
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(c) = args.first() {
+        if ["check", "own-orders", "export", "extract", "live"].contains(&c.as_str()) {
+            let _ = COMMAND.set(c.clone());
+        }
+    }
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
@@ -106,7 +145,10 @@ fn main() -> ExitCode {
 }
 
 fn usage(msg: &str) -> ExitCode {
-    eprintln!("error: {msg}\n\n{USAGE}");
+    eprintln!(
+        "error: {msg}\n\n{}",
+        help_for(COMMAND.get().map(String::as_str))
+    );
     ExitCode::from(2)
 }
 
@@ -123,7 +165,7 @@ fn check(args: &[String]) -> ExitCode {
                 None => return usage("--checkpoints needs a directory"),
             },
             "--help" | "-h" => {
-                println!("{USAGE}");
+                println!("{}", help_for(COMMAND.get().map(String::as_str)));
                 return ExitCode::SUCCESS;
             }
             s if s.starts_with('-') => return usage(&format!("unknown option {s:?}")),
@@ -242,7 +284,7 @@ enum OwnErr {
 
 fn own_orders(args: &[String]) -> ExitCode {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{USAGE}");
+        println!("{}", help_for(COMMAND.get().map(String::as_str)));
         return ExitCode::SUCCESS;
     }
     match own_orders_run(args) {
@@ -278,9 +320,9 @@ fn own_files(
     use hl_replay::source::{NodeDir, NodeFiles};
     match (&o.dir, o.diffs.is_empty()) {
         (Some(dir), true) => {
-            let cks = o.checkpoints_dir.as_ref().ok_or_else(|| {
-                OwnErr::Usage("a node data directory needs --checkpoints <dir>".into())
-            })?;
+            // Checkpoints default to the data directory (the bundled
+            // fixture and `extract` archives keep them there).
+            let cks = o.checkpoints_dir.as_deref().unwrap_or(dir);
             NodeDir::new(dir, cks)
                 .files(w)
                 .map_err(|e| OwnErr::Fail(format!("{dir}: {e}")))
@@ -482,11 +524,6 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
     match (&a.dir, &a.oxford) {
         (Some(_), Some(_)) => Err("give a node data directory or --oxford, not both".into()),
         (None, None) => Err("export needs a node data directory or --oxford <files>".into()),
-        (Some(_), None) if a.checkpoints.is_none() => Err(
-            "a node directory needs --checkpoints <dir>: the L4 books the replay starts \
-             from and is checked against"
-                .into(),
-        ),
         (None, Some(_)) if a.markets.len() != 1 || a.from.is_some() || a.to.is_some() => Err(
             "Oxford files hold one coin and load as a whole hour: one --market, no --from/--to"
                 .into(),
@@ -517,7 +554,7 @@ fn export(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("hftbacktest") => {}
         Some("--help" | "-h") => {
-            println!("{USAGE}");
+            println!("{}", help_for(COMMAND.get().map(String::as_str)));
             return ExitCode::SUCCESS;
         }
         Some(other) => {
@@ -528,7 +565,7 @@ fn export(args: &[String]) -> ExitCode {
         None => return usage("export needs a format: hftbacktest"),
     }
     if args[1..].iter().any(|a| a == "--help" || a == "-h") {
-        println!("{USAGE}");
+        println!("{}", help_for(COMMAND.get().map(String::as_str)));
         return ExitCode::SUCCESS;
     }
     let a = match parse_export(&args[1..]) {
@@ -555,7 +592,7 @@ fn export(args: &[String]) -> ExitCode {
     } else {
         let dir = NodeDir::new(
             a.dir.as_deref().unwrap_or("."),
-            a.checkpoints.as_deref().unwrap_or("."),
+            a.checkpoints.as_deref().or(a.dir.as_deref()).unwrap_or("."),
         );
         let w = Window {
             from_block: a.from,
@@ -655,7 +692,7 @@ fn extract(args: &[String]) -> ExitCode {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--help" || a == "-h" {
-            println!("{USAGE}");
+            println!("{}", help_for(COMMAND.get().map(String::as_str)));
             return ExitCode::SUCCESS;
         }
         let mut value = |what: &str| -> Result<String, ExitCode> {
@@ -977,11 +1014,20 @@ fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
                 side("ask")
             );
         } else {
-            println!("{coin} block {head}  not serving: {:?}", l.health());
+            match l.health() {
+                Health::Resyncing { reason, need } if *need > 0 => println!(
+                    "{coin} block {head}  not serving: {reason} (needs a checkpoint at or after block {need})"
+                ),
+                Health::Resyncing { reason, .. } => {
+                    println!("{coin} block {head}  not serving: {reason}");
+                }
+                Health::Serving { .. } => {}
+            }
         }
     }
 }
 
+#[allow(clippy::cast_precision_loss)] // durations far below 2^52 ns, shown to 2 digits
 fn live_summary(s: &hl_replay::live::Stats, json: bool) {
     use hl_replay::live::Stats;
     let q = |v: &[u64], x: f64| Stats::quantile(v, x);
@@ -997,18 +1043,33 @@ fn live_summary(s: &hl_replay::live::Stats, json: bool) {
         });
         println!("{}", serde_json::json!({ "summary": summary }));
     } else {
-        let t = |v: Option<u64>| v.map_or("n/a".to_owned(), |n| n.to_string());
+        let us =
+            |v: Option<u64>| v.map_or("n/a".to_owned(), |n| format!("{:.1} µs", n as f64 / 1e3));
+        let ms =
+            |v: Option<u64>| v.map_or("n/a".to_owned(), |n| format!("{:.2} ms", n as f64 / 1e6));
+        let p50 = q(&s.latency_ns, 0.5);
+        // A write time minutes old means the files were not being written
+        // as they were read (replayed files): no latency was measured.
+        let latency = match p50 {
+            Some(n) if n > 60_000_000_000 => format!(
+                "node write to book not measured (the lines were written {:.1} h before they were read: \
+                 replayed files, not a running node)",
+                n as f64 / 3.6e12
+            ),
+            _ => format!(
+                "node write to book p50 {}, p99 {} ({} samples)",
+                ms(p50),
+                ms(q(&s.latency_ns, 0.99)),
+                s.latency_ns.len()
+            ),
+        };
         eprintln!(
-            "{} blocks, {} events; node write to book p50 {} ns, p99 {} ns ({} samples); \
-             decode+apply per block p50 {} ns, p99 {} ns; reading {} ns per block",
+            "{} blocks, {} events; {latency}; decode+apply per block p50 {}, p99 {}; reading {} per block",
             s.blocks,
             s.events,
-            t(q(&s.latency_ns, 0.5)),
-            t(q(&s.latency_ns, 0.99)),
-            s.latency_ns.len(),
-            t(q(&s.cost_ns, 0.5)),
-            t(q(&s.cost_ns, 0.99)),
-            t(s.read_ns.checked_div(s.blocks)),
+            us(q(&s.cost_ns, 0.5)),
+            us(q(&s.cost_ns, 0.99)),
+            us(s.read_ns.checked_div(s.blocks)),
         );
     }
 }
