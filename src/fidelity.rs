@@ -498,6 +498,74 @@ pub fn drop_untouched(book: &Book, events: &[Event]) -> Result<Book, BookError> 
     Ok(out)
 }
 
+/// How much of each order's real fill size left a trace in the rest of the
+/// book: a fill, in the same block and on the same side, of another order
+/// at a worse price or of an order added later at the same price. Flow
+/// that stopped inside the order leaves no such trace, so no simulator
+/// that sees the market without the order can credit it. An exploratory
+/// diagnostic, not part of the preregistered plan.
+///
+/// # Errors
+/// If the book rejects an event.
+pub fn visible_fills(
+    start: &Book,
+    events: &[Event],
+    oids: &[u64],
+) -> Result<FxHashMap<u64, u64>, BookError> {
+    let set: FxHashSet<u64> = oids.iter().copied().collect();
+    let blocks = block_of_events(events);
+    let mut added: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut book = start.clone();
+    let mut fills: Vec<(usize, u64)> = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        if let EventKind::Add { .. } = e.kind {
+            added.entry(e.oid).or_insert(i);
+        }
+        let t = match e.kind {
+            EventKind::Fill { before, after } => before.0.saturating_sub(after.0),
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            } => book.size_of(e.oid).map_or(0, |s| s.0),
+            _ => 0,
+        };
+        if t > 0 {
+            fills.push((i, t));
+        }
+        book.apply(e)?;
+    }
+    let mut out: FxHashMap<u64, u64> = oids.iter().map(|&o| (o, 0)).collect();
+    let mut at = 0;
+    while at < fills.len() {
+        let blk = blocks[fills[at].0];
+        let end = at
+            + fills[at..]
+                .iter()
+                .take_while(|f| blocks[f.0] == blk)
+                .count();
+        for &(i, t) in &fills[at..end] {
+            let e = &events[i];
+            if !set.contains(&e.oid) {
+                continue;
+            }
+            let mine = added.get(&e.oid).copied().unwrap_or(0);
+            let seen = fills[at..end].iter().any(|&(k, _)| {
+                let o = &events[k];
+                o.oid != e.oid
+                    && o.side == e.side
+                    && (match e.side {
+                        Side::Bid => o.px < e.px,
+                        Side::Ask => o.px > e.px,
+                    } || (o.px == e.px && added.get(&o.oid).copied().unwrap_or(0) > mine))
+            });
+            if seen {
+                *out.entry(e.oid).or_default() += t;
+            }
+        }
+        at = end;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +702,22 @@ mod tests {
         let d = drop_untouched(&b, &later).unwrap();
         assert_eq!(d.len(), 2);
         assert_eq!(d.queue_ahead(3), Some(Sz(1)), "2 is gone, 1 is still ahead");
+    }
+    #[test]
+    fn a_fill_is_visible_only_when_the_taker_went_on_past_the_order() {
+        let ev = numbered(vec![
+            add(10, 1, 100, 2),
+            add(10, 2, 100, 3),
+            add(10, 3, 99, 4),
+            fill(20, 1, 100, 2, 1), // stops in 1: nothing behind it trades
+            gone(30, 1, 100, RemoveReason::Fill),
+            fill(30, 2, 100, 3, 2), // 2 is behind 1 at the same price
+            fill(40, 2, 100, 2, 1), // stops in 2
+            gone(50, 2, 100, RemoveReason::Fill),
+            fill(50, 3, 99, 4, 3), // through 2's price
+        ]);
+        let v = visible_fills(&Book::default(), &ev, &[1, 2]).unwrap();
+        assert_eq!(v[&1], 1, "only the block-30 fill shows behind order 1");
+        assert_eq!(v[&2], 1, "only the block-50 fill goes through order 2");
     }
 }

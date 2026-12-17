@@ -16,10 +16,13 @@ set -euo pipefail
 mirror=$(realpath "$1"); out=$(realpath -m "$2"); jobs=${3:-4}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out/manifests" "$out/logs" "$out/tmp"
-cargo build --release --example holdout_sums --manifest-path "$repo/Cargo.toml" >/dev/null
-bin="$repo/target/release/examples/holdout_sums"
+# HLR_FIDELITY_EXAMPLE=holdout_visibility runs the exploratory follow-up
+# (docs/fidelity.md) on the same orders instead.
+ex=${HLR_FIDELITY_EXAMPLE:-holdout_sums}
+cargo build --release --example "$ex" --manifest-path "$repo/Cargo.toml" >/dev/null
+bin="$repo/target/release/examples/$ex"
 . "$repo/scripts/run_manifest.sh"
-claim_out_dir "$out" "$repo" "$bin" "$mirror" holdout_sums
+claim_out_dir "$out" "$repo" "$bin" "$mirror" "$ex"
 
 # The sample, as fixed in docs/fidelity-plan.md section 2.
 hours=(
