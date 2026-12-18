@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..49b6fd8 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -202,7 +202,7 @@ impl Queue {
+     /// Whether orders behind this one are still worth tracking: only
+     /// while its priority window is open.
+     fn tracks_behind(&mut self, ts_ns: u64) -> bool {
+-        let open = self.tail_until.is_some_and(|t| ts_ns < t);
++        let open = self.tail_until.is_some();
+         if !open && !self.behind.is_empty() {
+             self.behind = Vec::new();
+         }

@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..432a79f 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -438,7 +438,7 @@ impl Queue {
+                 let skipped = insert_before
+                     .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
+                     .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
+-                let moved: Vec<_> = self.behind.drain(..skipped).collect();
++                let moved: Vec<_> = self.behind.drain(..skipped.min(0)).collect();
+                 for (o, s) in moved {
+                     self.go_ahead(o, s);
+                     self.passed += s;

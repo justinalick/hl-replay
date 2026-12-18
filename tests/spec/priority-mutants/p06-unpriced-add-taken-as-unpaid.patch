@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..92feeca 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -419,7 +419,7 @@ impl Queue {
+             // not read (blocks the rates don't cover, or an action the
+             // reader skips) paid something unknown: placed as without
+             // rates below, the lower bound, not as unpaid.
+-            .filter(|(_, rate)| rate.is_some() || insert_before.is_none())
++            .filter(|(_, _rate)| true || insert_before.is_none())
+             .map(|(own, rate)| (own, rate.unwrap_or(0)))
+         {
+             // Rates known: inside this order's window the tail is

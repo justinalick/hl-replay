@@ -62,6 +62,8 @@ jobs:
   spec-mutants:
     # Each patch in tests/spec/mutants seeds one bug into the simulator's
     # priority or queue handling; the executable spec must fail on each.
+    # Each in tests/spec/priority-mutants breaks a post-only priority-fee
+    # rule, which the spec does not model; the targeted tests must fail.
     name: spec catches seeded bugs
     runs-on: ubuntu-latest
     steps:

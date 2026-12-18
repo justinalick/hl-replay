@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..b5dc97b 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -1145,7 +1145,7 @@ impl State {
+             .collect();
+         let keep = level
+             .iter()
+-            .rposition(|(o, _)| !young.contains(o) || rates.get(o).copied().unwrap_or(0) >= own)
++            .rposition(|(o, _)| !young.contains(o) || rates.get(o).copied().unwrap_or(0) > own)
+             .map_or(0, |i| i + 1);
+         level[keep..].to_vec()
+     }

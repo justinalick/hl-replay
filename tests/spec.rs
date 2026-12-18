@@ -11,6 +11,13 @@
 //!
 //! `scripts/spec_mutants.sh` seeds bugs into the engine's priority and
 //! queue handling and checks that this test fails on each.
+//!
+//! Not modeled here: post-only priority fees (the 400 ms window after a
+//! fee-free order rests, `insertBefore` adds, known rates, takers after
+//! the fee launch). Every generated add has no `insertBefore` and every
+//! block time is before the launch. Targeted tests in `src/sim.rs` and
+//! `tests/audit_0_5_4.rs` cover those rules, and the script's
+//! `tests/spec/priority-mutants/` check that they catch a broken rule.
 
 #[path = "spec/reference.rs"]
 mod reference;

@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..22aa2f1 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -408,7 +408,7 @@ impl Queue {
+         // is the upper one.
+         let ahead_of_us =
+             |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a);
+-        if insert_before.is_some_and(ahead_of_us) {
++        if insert_before.is_some_and(ahead_of_us) && false {
+             self.go_ahead(e.oid, sz);
+             self.passed += sz;
+         } else if let Some((own, rate)) = self

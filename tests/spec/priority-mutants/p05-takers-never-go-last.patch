@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index 1ba757e..8cf7643 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -691,7 +691,7 @@ impl State {
+     /// historical takers: from the fees' launch, in a block where a taker
+     /// paid one, or in every block when the data does not say.
+     fn takers_go_last(&self, b: &Batch) -> bool {
+-        b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
++        false && b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+     }
+ }
+ 
