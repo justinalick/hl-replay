@@ -435,7 +435,7 @@ mod tests {
         assert!(close(p.deployer_fees, normal), "{p:?}");
     }
 
-    /// The runner's PnL counts post-only priority fees, charged at
+    /// The runner's profit and loss counts post-only priority fees, charged at
     /// placement whether or not the order fills (issue 82).
     #[test]
     fn runner_pnl_counts_post_only_priority_fees() {
