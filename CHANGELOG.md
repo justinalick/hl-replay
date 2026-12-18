@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Fixes from the independent review of 0.5.4 (issues 77, 78, 79, 81, 82; README fixes for 80 are on main).
+
+**Still can't do:**
+- Everything 0.5.4 lists, still.
+- Check the post-only priority rules with the generated spec: it still makes no `insertBefore` add and no block after the fee launch. Targeted tests and eight seeded bugs cover those rules instead.
+- Say what Hyperliquid does when a modify's replacement would cross: its docs say the new order is post-only by default, which this follows, but whether the original is canceled or kept is not documented; the simulator cancels it.
+
+- **Fix: `cargo install hl-replay` failed on Rust 1.85** (issue 77). Without `--locked`, cargo picks `notify` 8.2.2 and `notify-types` 2.3.1, which need Rust 1.88 and 1.91. The docs now say `cargo install --locked hl-replay`, and the Rust 1.85 CI job checks the command and every feature (`--lib --bins --all-features --locked`), not only the library.
+- **Fix: live mode took orders Hyperliquid rejects** (issue 78). `Live::place_order` now rejects what `Simulator::with_order_rules` rejects: a price or size that is not positive, a non-integer price with more than five significant figures, and an order under $10. Python `Live.place` raises `ValueError` on those and on a price or size with more decimals than the market allows, instead of rounding it.
+- **Change: a modify places a post-only order** (issue 82). Hyperliquid's modify, with its default `always_place` off, only places an order that would rest (exchange endpoint docs); the simulator kept the original order's time in force, so a modified GTC could take liquidity. A replacement that would cross is now rejected and the original stays canceled.
+- **Fix: Rust `Runner::pnl` left out post-only priority fees** (issue 82), as Python `simulate` did before 0.5.4. Live mode's `arrival_points` flag is renamed for what it does, and an underflow in impact mode's size bookkeeping now saturates.
+- **Tests** (issue 79): eight seeded bugs in the post-only priority rules (the 400 ms window, `insertBefore` adds, known rates, takers after the fee launch) run in CI with the spec's thirteen, and each fails a targeted test; two new tests catch the two that passed before (an equal rate jumping a young order, and an add in front of an order ahead of ours).
+
 ## 0.5.4 (2026-12-17)
 
 What makers pay for post-only priority, read from the node's `replica_cmds`, and a simulated post-only order that can pay a rate of its own; the held-out fill test rerun on node data; a 4-hour mainnet soak of live mode; and fixes from the release audit.
