@@ -25,7 +25,7 @@ hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's outpu
 
 ```text
 pip install hl-replay     # Python 3.9+
-cargo install hl-replay   # the hl-replay command, Rust 1.85+
+cargo install --locked hl-replay   # the hl-replay command, Rust 1.85+
 ```
 
 ```python
@@ -57,7 +57,7 @@ shape: (1, 4)
 └────────────┴───────────────────────────────┴────────┴──────┘
 ```
 
-CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`, `serve`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
+CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
 
 ## What the rules are worth
 
