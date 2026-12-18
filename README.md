@@ -4,7 +4,7 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (about 70 ms each). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
+hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (offline, blocks that touch the coin: about 86 ms each for SOL; live, chain blocks: about 71 ms; [details](docs/live.md)). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
 
 ## Evidence
 
@@ -25,7 +25,7 @@ hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's outpu
 
 ```text
 pip install hl-replay     # Python 3.9+
-cargo install hl-replay   # the hl-replay command, Rust 1.85+
+cargo install --locked hl-replay   # the hl-replay command, Rust 1.85+
 ```
 
 ```python
@@ -57,7 +57,7 @@ shape: (1, 4)
 └────────────┴───────────────────────────────┴────────┴──────┘
 ```
 
-CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`, `serve`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
+CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
 
 ## What the rules are worth
 
@@ -85,7 +85,7 @@ flowchart LR
 2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer prices, O(1) book updates.
 3. **Simulate:** a hypothetical order fills when trades consume the queue ahead of it or cross its price.
 
-Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs, 1,085 of 1,095 mutants killed ([correctness.md](docs/correctness.md)). Every number we had to correct: [corrections.md](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](docs/correctness.md)). Every number we had to correct: [corrections.md](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
 
 ## Status and license
 
