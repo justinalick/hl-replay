@@ -2186,6 +2186,30 @@ mod tests {
         assert_eq!(q.ahead(), Sz(2));
     }
 
+    /// A post-only add placed by priority directly in front of an order
+    /// ahead of us is ahead of us too, with or without our own window.
+    #[test]
+    fn a_priority_add_in_front_of_an_order_ahead_of_us_is_ahead_of_us() {
+        let t = 1_000_000_000;
+        let mut e = Ev(Vec::new());
+        e.add(t - 50, 1, BID, 100, 2); // A, ahead of us
+        let k = EventKind::Add {
+            sz: Sz(4),
+            insert_before: Some(1),
+        };
+        e.push(t + ALO_PRIORITY_WINDOW_NS, 2, BID, 100, k, Class::Maker);
+        for windowed in [false, true] {
+            let mut book = Book::default();
+            book.apply(&e.0[0]).unwrap();
+            let mut q = Queue::join_back(&book, BID, Px(100), Sz(1));
+            if windowed {
+                q = q.placed_without_fee(t);
+            }
+            feed(&mut q, &mut book, &e.0[1]);
+            assert_eq!(q.ahead(), Sz(2 + 4), "windowed: {windowed}");
+        }
+    }
+
     /// With the rates orders paid (`replica_cmds`), a hypothetical
     /// post-only order that pays a rate goes ahead of the young tail of
     /// its level that paid less, and while its window is open an add that
