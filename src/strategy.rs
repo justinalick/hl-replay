@@ -337,9 +337,17 @@ impl<'a, S: Strategy> Runner<'a, S> {
     }
 
     /// Profit of every fill so far, marked at the current mid ([`mid`]).
-    /// `None` when the book has no mid and the position is open.
+    /// `None` when the book has no mid and the position is open. `fees`
+    /// includes the post-only priority fees the simulator's orders paid
+    /// ([`Simulator::alo_priority_fees`], charged at placement, filled or
+    /// not), as Python's `simulate` reports them.
+    #[allow(clippy::cast_precision_loss)]
     pub fn pnl(&self, fees: Fees, scale: Scale) -> Option<Pnl> {
-        let p = Pnl::of_fills(self.sim.fills(), |id| self.sim.order(id).side, fees, scale);
+        let mut p = Pnl::of_fills(self.sim.fills(), |id| self.sim.order(id).side, fees, scale);
+        p.fees += self.sim.alo_priority_fees() as f64
+            / (pow10(scale.px_decimals)
+                * pow10(scale.sz_decimals)
+                * crate::priority::RATE_DENOM as f64);
         if p.position == 0 {
             return Some(p);
         }
@@ -425,6 +433,45 @@ mod tests {
         let normal = 100.0 * 0.00015 + 44.0 * 0.00045;
         assert!(close(p.fees, 2.0 * normal), "{p:?}");
         assert!(close(p.deployer_fees, normal), "{p:?}");
+    }
+
+    /// The runner's PnL counts post-only priority fees, charged at
+    /// placement whether or not the order fills (issue 82).
+    #[test]
+    fn runner_pnl_counts_post_only_priority_fees() {
+        struct Rest;
+        impl Strategy for Rest {
+            fn on_start(&mut self, ctx: &mut Ctx<'_, '_>) {
+                ctx.submit(Side::Bid, Px(1000), Sz(100_000), Tif::Alo);
+            }
+            fn on_block(&mut self, _ctx: &mut Ctx<'_, '_>) {}
+        }
+        let add = |ts, oid, side, px| Event {
+            ts_ns: ts,
+            block: None,
+            seq: oid,
+            oid,
+            side,
+            px: Px(px),
+            kind: EventKind::Add {
+                sz: Sz(1),
+                insert_before: None,
+            },
+            class: Class::Maker,
+        };
+        let ev = [add(10, 1, Side::Ask, 1100), add(20, 2, Side::Bid, 900)];
+        let scale = Scale::perp(5);
+        let sim = Simulator::unverified(
+            Replay::new(Book::default(), &ev, ReplayConfig::default()),
+            SimConfig::default(),
+        )
+        .with_alo_priority(1_000_000, rustc_hash::FxHashMap::default()); // 1% of resting notional
+        let mut r = Runner::new(sim, Rest);
+        r.run().unwrap();
+        let p = r.pnl(Fees::ZERO, scale).unwrap();
+        assert_eq!(p.fills, 0);
+        // 1 BTC resting at 100: 1% is 1.
+        assert!((p.fees - 1.0).abs() < 1e-12, "{p:?}");
     }
 
     #[test]

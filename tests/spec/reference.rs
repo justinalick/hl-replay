@@ -170,7 +170,9 @@ impl Reference {
 
     pub fn modify(&mut self, old: OrderId, px: Px, sz: Sz) -> OrderId {
         let o = self.orders[old.0 as usize];
-        let new = self.new_order(o.side, px, sz, o.tif, Some(old));
+        // Hyperliquid's default modify places a post-only order (a GTC one
+        // is overridden to ALO; one that would execute is rejected).
+        let new = self.new_order(o.side, px, sz, Tif::Alo, Some(old));
         self.pending.push((self.due(), Action::Modify { old, new }));
         new
     }

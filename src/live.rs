@@ -711,15 +711,14 @@ impl Tail {
     }
 }
 
-/// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
 /// Where hypothetical orders arrive in one block's events of one market,
 /// as indexes to insert before: post-only orders after the post-only adds
 /// of the block's last batch, GTC and IOC orders after its cancels, or
-/// after its takers too when `takers_first` (a taker of the block paid a
+/// after its takers too when `takers_last` (a taker of the block paid a
 /// priority fee, and hypothetical orders pay none). The data cannot say
 /// which batch an order would have been in, so it joins the last one,
 /// never ahead of an event it could have been behind.
-fn arrival_points(events: &[Event], takers_first: bool) -> (usize, usize) {
+fn arrival_points(events: &[Event], takers_last: bool) -> (usize, usize) {
     let last = events
         .windows(2)
         .rposition(|w| w[1].class < w[0].class)
@@ -727,7 +726,7 @@ fn arrival_points(events: &[Event], takers_first: bool) -> (usize, usize) {
     let tail = &events[last..];
     let after = |c: Class| last + tail.iter().position(|e| e.class > c).unwrap_or(tail.len());
     let alo = after(Class::Maker);
-    let taker = if takers_first {
+    let taker = if takers_last {
         events.len()
     } else {
         after(Class::Cancel)
@@ -735,6 +734,7 @@ fn arrival_points(events: &[Event], takers_first: bool) -> (usize, usize) {
     (alo, taker)
 }
 
+/// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
 fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     if !dir.is_dir() {
@@ -1238,9 +1238,9 @@ impl Live {
             .market(coin)
             .ok_or_else(|| LiveError::Config(format!("{coin} is not a market of this view")))?;
         let scale = self.cfg.markets[market].1;
-        scale
-            .check_order(px, sz)
-            .map_err(|e| LiveError::Config(format!("{coin}: Hyperliquid rejects this order: {e}")))?;
+        scale.check_order(px, sz).map_err(|e| {
+            LiveError::Config(format!("{coin}: Hyperliquid rejects this order: {e}"))
+        })?;
         let at = self.head.unwrap_or(0) + latency.max(1);
         self.virtuals.push(VirtualOrder {
             market,

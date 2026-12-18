@@ -268,7 +268,8 @@ impl NativeLive {
         // input raises instead of being rounded.
         let p = crate::units(px, pow10(s.px_decimals), "price")?;
         let z = crate::units(sz, pow10(s.sz_decimals), "size")?;
-        let p = Px(i64::try_from(p).map_err(|_| PyValueError::new_err(format!("price {px} is too large")))?);
+        let p = Px(i64::try_from(p)
+            .map_err(|_| PyValueError::new_err(format!("price {px} is too large")))?);
         self.inner
             .place_order(coin, side, p, Sz(z), tif, latency)
             .map_err(|e| PyValueError::new_err(e.to_string()))

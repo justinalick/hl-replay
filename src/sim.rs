@@ -904,12 +904,23 @@ impl<'a> Simulator<'a> {
     }
 
     /// Request a modify: cancel `id` and place a replacement of the same
-    /// side and time in force at `px` for `sz`, as one action. Returns the
-    /// replacement's id; [`SimOrder::replaces`] links it back.
+    /// side at `px` for `sz`, as one action. Returns the replacement's id;
+    /// [`SimOrder::replaces`] links it back.
+    ///
+    /// The replacement is post-only ([`Tif::Alo`]) whatever `id`'s time in
+    /// force: Hyperliquid's default modify (`always_place` false, the
+    /// exchange endpoint doc, "Modify an order") requires an ALO order or a
+    /// GTC order that would not execute, and overrides the GTC to ALO. So a
+    /// replacement that would cross is rejected ([`Status::Rejected`]), and
+    /// the original is canceled all the same: the modify cancels before it
+    /// places. A replacement whose price or size breaks the order rules
+    /// ([`Self::with_order_rules`]) is refused before anything runs and the
+    /// original stays. `always_place` true, which lets a modify take
+    /// liquidity, is not modeled; submit a cancel and a new order instead.
     ///
     /// It takes effect in [`Self::effective_block`] and runs where a new
-    /// order of that time in force runs (DESIGN.md S2 sorts a modify by the
-    /// order it places), also under [`CancelTiming::AfterTakers`]. The
+    /// post-only order runs (DESIGN.md S2 sorts a modify by the order it
+    /// places), also under [`CancelTiming::AfterTakers`]. The
     /// replacement joins the back of its level, like an observed modify,
     /// which the data shows as a cancel and a new order (DESIGN.md section
     /// 7): a modify keeps no queue priority, even at the same price. If `id`
@@ -928,7 +939,7 @@ impl<'a> Simulator<'a> {
             side: old.side,
             px,
             sz,
-            tif: old.tif,
+            tif: Tif::Alo,
             live_block: due,
             status: Status::Pending,
             filled: Sz(0),
@@ -1261,7 +1272,7 @@ impl State {
             EventKind::Add { .. } => (0, 0),
             EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
                 let eff_before = before.0 - t;
-                let eff_after = eff_before.saturating_sub(before.0 - after.0);
+                let eff_after = eff_before.saturating_sub(before.0.saturating_sub(after.0));
                 let t = after.0 - eff_after;
                 if t == 0 {
                     self.taken.remove(&e.oid);
@@ -2534,37 +2545,46 @@ mod tests {
     }
 
     /// A modify of an order that is no longer resting changes nothing: the
-    /// replacement is never placed. A GTC replacement that crosses takes.
+    /// replacement is never placed. Hyperliquid's default modify places a
+    /// post-only order: a GTC replacement is overridden to ALO, and one
+    /// that would execute is rejected after the original is canceled
+    /// (exchange endpoint doc, "Modify an order", `always_place`).
     #[test]
-    fn a_modify_needs_a_resting_order_and_keeps_the_time_in_force() {
+    fn a_modify_needs_a_resting_order_and_places_a_post_only_order() {
         let mut e = Ev(Vec::new());
         e.add(10, 1, ASK, 101, 2); // block 0
         e.add(20, 2, ASK, 105, 1); // block 1
         e.add(30, 3, ASK, 105, 1); // block 2
+        e.add(40, 4, ASK, 106, 1); // block 3
         let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
         step(&mut s);
         let ioc = s.submit(BID, Px(100), Sz(1), Tif::Ioc); // expires in block 1
         let gtc = s.submit(BID, Px(100), Sz(3), Tif::Gtc); // rests in block 1
+        let gtc2 = s.submit(BID, Px(99), Sz(3), Tif::Gtc); // rests in block 1
         step(&mut s);
         let late = s.modify(ioc, Px(101), Sz(1));
-        let up = s.modify(gtc, Px(101), Sz(3));
-        // Open: the resting GTC order, then both pending replacements.
-        assert_eq!(s.open_orders().collect::<Vec<_>>(), [gtc, late, up]);
+        let up = s.modify(gtc, Px(101), Sz(3)); // would take the ask at 101
+        let down = s.modify(gtc2, Px(98), Sz(3)); // would not execute
+        // Open: the resting GTC orders, then the pending replacements.
+        assert_eq!(
+            s.open_orders().collect::<Vec<_>>(),
+            [gtc, gtc2, late, up, down]
+        );
         step(&mut s);
-        assert_eq!(s.open_orders().collect::<Vec<_>>(), [up]);
+        assert_eq!(s.open_orders().collect::<Vec<_>>(), [down]);
         assert_eq!(s.order(ioc).status, Status::Expired);
         assert!(s.order(ioc).cancel_missed);
         assert_eq!(s.order(late).status, Status::NotModified);
         assert_eq!(s.order(gtc).status, Status::Canceled);
-        let o = *s.order(up);
         assert_eq!(
-            (o.tif, o.status, o.filled),
-            (Tif::Gtc, Status::Resting, Sz(2))
+            (s.order(up).tif, s.order(up).status, s.order(up).filled),
+            (Tif::Alo, Status::Rejected, Sz(0))
         );
-        let f = s.fills().last().unwrap();
+        assert_eq!(s.order(gtc2).status, Status::Canceled);
         assert_eq!(
-            (f.id, f.px, f.sz, f.liquidity),
-            (up, Px(101), Sz(2), Liquidity::Taker)
+            (s.order(down).tif, s.order(down).status),
+            (Tif::Alo, Status::Resting)
         );
+        assert!(s.fills().is_empty(), "a modify never takes liquidity");
     }
 }
