@@ -1220,7 +1220,11 @@ impl Live {
     ///
     /// # Errors
     ///
-    /// [`LiveError::Config`] for an unknown market or a zero size.
+    /// [`LiveError::Config`] for an unknown market, or for a price or size
+    /// Hyperliquid rejects ([`Scale::check_order`]: positive, at most 5
+    /// significant figures for a fractional price, an order value of at
+    /// least $10), as [`crate::sim::Simulator::with_order_rules`] rejects
+    /// it offline.
     pub fn place_order(
         &mut self,
         coin: &str,
@@ -1233,9 +1237,10 @@ impl Live {
         let market = self
             .market(coin)
             .ok_or_else(|| LiveError::Config(format!("{coin} is not a market of this view")))?;
-        if sz.0 == 0 {
-            return Err(LiveError::Config("size must be above zero".into()));
-        }
+        let scale = self.cfg.markets[market].1;
+        scale
+            .check_order(px, sz)
+            .map_err(|e| LiveError::Config(format!("{coin}: Hyperliquid rejects this order: {e}")))?;
         let at = self.head.unwrap_or(0) + latency.max(1);
         self.virtuals.push(VirtualOrder {
             market,

@@ -474,10 +474,10 @@ fn hypothetical_orders_live_match_the_simulator() {
     let orders = [
         (Side::Bid, bid, Sz(100), Tif::Alo),  // rests at the best bid
         (Side::Bid, a1.0, Sz(100), Tif::Alo), // would cross: rejected
-        (Side::Bid, a3.0, Sz(a1.1.min(50)), Tif::Gtc), // fills in full
+        (Side::Bid, a3.0, Sz(a1.1.clamp(20, 50)), Tif::Gtc), // fills in full
         (Side::Bid, asks[1].0, Sz(two + 700), Tif::Gtc), // two levels, rests 700
         (Side::Bid, asks[1].0, Sz(two + 700), Tif::Ioc), // two levels, 700 expires
-        (Side::Ask, bid, Sz(1), Tif::Ioc),    // sells into the bid
+        (Side::Ask, bid, Sz(20), Tif::Ioc),   // sells into the bid
         (Side::Bid, deep_bid, Sz(100), Tif::Alo), // rests deeper
     ];
     let ids: Vec<usize> = orders
@@ -492,6 +492,7 @@ fn hypothetical_orders_live_match_the_simulator() {
     let cks = [fixture_checkpoint(SEED), fixture_checkpoint(END)];
     let (r, _) = verified_replay(&d, &cks, ReplayConfig::default()).unwrap();
     let mut sim = Simulator::verified(r, SimConfig::default())
+        .with_order_rules(scale())
         .with_paid_takers(d.paid_taker_blocks.iter().copied());
     let sids = simulate(&mut sim, &orders, head, end);
 

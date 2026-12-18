@@ -597,7 +597,7 @@ fn status_name(s: Status) -> &'static str {
 
 /// A price or size in coin units, as an exact count of units of
 /// `1 / div`. Raises unless it is on that grid.
-fn units(v: f64, div: f64, what: &str) -> PyResult<u64> {
+pub(crate) fn units(v: f64, div: f64, what: &str) -> PyResult<u64> {
     let x = v * div;
     let r = x.round();
     if !x.is_finite() || r <= 0.0 || (x - r).abs() > 1e-6 || r >= 9.0e15 {

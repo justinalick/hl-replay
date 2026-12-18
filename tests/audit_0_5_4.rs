@@ -1,7 +1,5 @@
 //! Independent review of 0.5.4 (main 8bbfec8, 2026-12-18): tests for the
-//! findings filed as issues with label `audit-0.5.4`. A test that shows a
-//! bug still present is `#[ignore]`d with its issue, so CI stays green;
-//! run them with `cargo test --test audit_0_5_4 -- --ignored`.
+//! findings filed as issues with label `audit-0.5.4`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -53,14 +51,10 @@ impl Drop for Dir {
     }
 }
 
-/// Live mode takes orders Hyperliquid rejects. The offline simulator
-/// rejects them with `with_order_rules` (always on in Python's
-/// `simulate`), but `Live::place_order` checks only that the size is
-/// above zero: 0.01 SOL at $54 (a $0.54 order, under the $10 minimum),
-/// a price of zero, and a 6-significant-figure price all go through and
-/// can rest and fill.
+/// Live mode rejects orders Hyperliquid rejects, as the offline
+/// simulator does with `with_order_rules` (issue 78; through 0.5.4 it
+/// checked only that the size was above zero).
 #[test]
-#[ignore = "audit-0.5.4: live mode skips Hyperliquid's order rules"]
 fn live_rejects_orders_hyperliquid_rejects() {
     let d = Dir::new("rules");
     let mut live = d.live();

@@ -264,14 +264,14 @@ impl NativeLive {
             "ioc" => Tif::Ioc,
             o => return Err(PyValueError::new_err(format!("tif {o:?}: alo, gtc or ioc"))),
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (p, z) = (
-            Px((px * pow10(s.px_decimals)).round() as i64),
-            Sz((sz * pow10(s.sz_decimals)).round().max(0.0) as u64),
-        );
+        // Exact units, as `simulate` reads them: off-grid, zero or negative
+        // input raises instead of being rounded.
+        let p = crate::units(px, pow10(s.px_decimals), "price")?;
+        let z = crate::units(sz, pow10(s.sz_decimals), "size")?;
+        let p = Px(i64::try_from(p).map_err(|_| PyValueError::new_err(format!("price {px} is too large")))?);
         self.inner
-            .place_order(coin, side, p, z, tif, latency)
-            .map_err(err)
+            .place_order(coin, side, p, Sz(z), tif, latency)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// A hypothetical order as a dict: state, ahead, remaining, fills,

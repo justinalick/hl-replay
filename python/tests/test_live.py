@@ -62,6 +62,18 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
         raise AssertionError("fok accepted")
     except ValueError:
         pass
+    # Hyperliquid's order rules and exact units, as in simulate (issue 78).
+    for px, sz, what in [
+        (-5.0, 1.0, "negative price"),
+        (top[0][1], 0.006, "size off the 0.01 grid"),
+        (top[0][1], 0.01, "order under $10"),
+        (53.8621, 1.0, "six significant figures"),
+    ]:
+        try:
+            live.place("SOL", "bid", px, sz)
+            raise AssertionError(f"{what} accepted")
+        except ValueError:
+            pass
     assert live.stats()["blocks"] == 2_000
     assert live.watching(), live.watch_error()
     assert live.wait(0.01) in (True, False)
