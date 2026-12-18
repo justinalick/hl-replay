@@ -1341,7 +1341,7 @@ fn serve(args: &[String]) -> ExitCode {
     }
     usage(
         "serve: this build has no server; install with \
-         `cargo install hl-replay --features server`",
+         `cargo install --locked hl-replay --features server`",
     )
 }
 

@@ -71,14 +71,17 @@ jobs:
       - run: scripts/spec_mutants.sh
 
   msrv:
-    # The library and the bindings build on `rust-version`. The tests need a
-    # newer compiler (README, Status), so this job only checks the libraries.
-    name: MSRV (Rust 1.85, libraries)
+    # The library, the bindings and the `hl-replay` command build on
+    # `rust-version` with the lock file (`cargo install --locked`). The tests
+    # need a newer compiler (CONTRIBUTING.md), so this job only checks those.
+    # Without `--locked`, `cargo install` picks dependency versions that need
+    # a newer Rust (issue 77).
+    name: MSRV (Rust 1.85, libraries and command)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85.0
-      - run: cargo check --workspace --lib --locked
+      - run: cargo check --workspace --lib --bins --all-features --locked
 
   python:
     name: python bindings (ubuntu-latest)

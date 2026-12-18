@@ -4,7 +4,7 @@
 
 ```text
 pip install hl-replay     # Python: NodeReplay, OxfordReplay, Live, check, extract (needs Python 3.9+)
-cargo install hl-replay   # the `hl-replay` command: check, extract, own-orders, export, live (Rust 1.85+)
+cargo install --locked hl-replay   # the `hl-replay` command: check, extract, own-orders, export, live, serve (Rust 1.85+)
 ```
 
 The two are independent: the Python wheel does not install the command, and the command does not need Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:

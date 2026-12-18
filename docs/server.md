@@ -3,7 +3,7 @@
 `hl-replay serve` runs [live mode](live.md) and serves its books over a websocket. Use it when a bot in another process or language needs a node's L4 or L2 book and how much has been checked. It needs a build with the `server` feature:
 
 ```
-cargo install hl-replay --features server
+cargo install --locked hl-replay --features server
 hl-replay serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
     --info-server 127.0.0.1:3001 --listen 127.0.0.1:8000
 ```
