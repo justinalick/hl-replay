@@ -14,6 +14,18 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 **Machine:** Intel Xeon @ 2.30 GHz (cloud VM, 4 vCPU), Linux, rustc 1.100.1, `--release` (bench profile).
 **Date:** 2026-12-13.
 
+## Rechecked on 0.5.4 (2026-12-18)
+
+The hour's numbers below were taken on the code of 2026-12-13 and 14. To check that later releases did not slow the replay, the hour was extracted again from Zenodo (the same 5,008,093 updates) and `HL_REPLAY_DATA=data/oxford_h0 cargo bench --bench latency` was run for 0.3.0 (tag v0.3.0) and 0.5.4 (8bbfec8), alternating, three runs each, on one shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz), rustc 1.100.1:
+
+| | 0.3.0 | 0.5.4 |
+|---|---:|---:|
+| p50, ns per update | 102 [101, 103] | 102 [102, 102] |
+| p99 | 366 [350, 375] | 366 [361, 369] |
+| Replay driver, best pass | 14.3 M updates/s [13.9, 14.3] | 14.2 M updates/s [13.8, 14.2] |
+
+Median run, range in brackets. The two releases are the same speed. This VM was in a slow phase (timer pair 29 ns, not 22), which the note above says makes every figure about 30 percent worse; that matches the gap to the tables below (78 ns and 18.7 M updates/s). The tables below stay the reference figures, and these runs say they still describe the current code on that kind of machine.
+
 ## Node data (0.5.0)
 
 `HL_REPLAY_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 6% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
