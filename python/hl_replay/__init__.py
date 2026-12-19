@@ -30,7 +30,10 @@ from ._hl_replay import NativeDemo as _NativeDemo
 from ._hl_replay import NativeLive as _NativeLive
 from ._hl_replay import AloRates, read_replica as _read_replica
 
+from .execution import cost, review, benchmark, request as _cost_request
+
 __all__ = [
+    "cost", "review", "benchmark",
     "AloRates",
     "Context",
     "Live",
@@ -590,6 +593,13 @@ class _Replay:
 
         return json.loads(self._session.priority_fees(alo_rates))
 
+    def cost(self, side: str, *, block=None, time_ns=None, **kwargs) -> dict:
+        """Walk the reconstructed book at a block or timestamp. No simulation or mutation."""
+        import json
+        result = json.loads(self._session.cost_json(_cost_request(side, **kwargs), block, time_ns))
+        result["market"] = self._coin
+        return result
+
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
         """All blocks from :meth:`blocks` in one frame."""
         return pl.concat(list(self.blocks(depth)))
@@ -713,6 +723,7 @@ class OxfordReplay(_Replay):
         trades: str | PathLike[str],
         coin: str = "BTC",
     ) -> None:
+        self._coin = coin
         self._session = load_oxford(diffs, statuses, trades, coin)
 
 
@@ -752,6 +763,7 @@ class NodeReplay(_Replay):
         heights: list[int] | None = None,
         to_block: int | None = None,
     ) -> None:
+        self._unknown_is_cancel = statuses is None
         self._diffs = [str(p) for p in _paths(diffs)]
         self._coin = coin
         cks = [Path(c) for c in checkpoints]

@@ -1,0 +1,139 @@
+# Local execution tools
+
+Use a checkout of this branch. Run `cargo build --release --locked --bin hl-replay` and put `target/release` on PATH. In a Python environment run `python -m pip install ./python`. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1. Keep account files and traces private.
+
+## P0 • 01 • How much can I trade?
+
+```sh
+hl-replay cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3 --json
+```
+
+The synthetic SOL example fills 499.49, spends 49,999.898 before fees, leaves 0.102 and stops at lot rounding. The estimated fee is 14.9999694 in quote units. If fees must fit inside the cash balance, reserve them separately. Check stop and residual before interpreting VWAP.
+
+```python
+import hl_replay as hl
+
+book = {"market":"X","sz_decimals":0,"bids":[["99","2"]],
+        "asks":[["101","2"],["102","3"]]}
+print(hl.cost("buy", book=book, size=4, fee_bps=3))
+r = hl.OxfordReplay(*hl.fixture_paths())
+print(r.cost("buy", time_ns=1764547207612373282, size="0.002"))
+```
+
+Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned decimal string. Each price level occurs once per side. The replay method takes exactly one source timestamp or node block height. A request after the tape can return the last available snapshot. Check the returned timestamp. Oxford has incomplete initial visibility.
+
+- Supply exactly one of `--size` and buy-only `--quote-budget`. An absolute `--limit` or integer `--limit-bps` from mid protects price. The request uses exact decimal strings on the perpetual price and size grids. Quote budgets have six decimals. Invalid grids fail. This calculation does not validate submission rules such as minimum order value.
+- The Rust walk reads levels in price order, using widened tick-lot products, doubled mid and integer division for affordable lots. It never changes the book. Capacity bands measure all displayed liquidity within 1, 5, 10 and 25 bp of mid independently of the requested order.
+- Cost in bp is 10,000 times signed VWAP deviation divided by reference. Buy sign is +1 and sell sign is −1. Fee estimates and ratios use floating point. One-sided books lack mid metrics. Empty walks lack VWAP. Hidden liquidity, arrival delay and reactions are outside the snapshot.
+
+**Acceptance.** In the example book, four units cost 406 at 101.5, or 150 bp over mid. Fees are 0.1218. Limit 101 leaves two units. Budget 250 leaves 48. The tests mirror sells and reject ambiguous, zero and fractional whole-lot requests.
+
+## P0 • 02 • What did execution actually cost?
+
+```sh
+printf '%s\n' '[{"coin":"X","side":"B","parent":"a","oid":1,"tid":2,"px":"101","sz":"6","fee":"0.60","feeToken":"USDC","crossed":true}]' > fills.json
+printf '%s\n' 'coin,side,parent,target,decision_px,deadline_px,quote' 'X,buy,a,10,100,103,USDC' > intent.csv
+hl-replay review --fills fills.json --intent intent.csv --json
+```
+
+Use `hl.review("fills.json", intent="intent.csv")` or lists of dictionaries. Each file accepts a JSON array or headered CSV. Monetary inputs are decimal strings. Use one account per invocation. Side is B/buy or A/sell. A negative fee is a rebate. Optional crossed is true for takers and false for makers. Absent liquidity flags are counted as unknown.
+
+Identity is (coin, tid, oid). Exact duplicate rows are counted once. A changed duplicate, invalid row, ambiguous intent, unmatched parent or overfill aborts the report. Fix the source and rerun. Fill-only input groups by coin and side. Parent analysis requires the same explicit parent on both files. Never infer parent intent from adjacent executions. An intent without fills is retained. One-based row references replace raw IDs. The report omits addresses and orders but includes market, execution amounts and fee assets. Inspect stdout before sharing.
+
+Signed execution cost is signed gross less signed decision value of executed quantity. Residual cost is signed unfilled quantity times deadline minus decision price. Shortfall includes both plus quote fees. Divide by intended decision notional for bp. Nonzero fees in other assets disable quote totals. Missing deadline on an incomplete order disables total shortfall. Largest positive cost component is reported when all components are known. No opening inventory or realized PnL is inferred.
+
+**Acceptance.** Execution costs 6, residual costs 12, fees cost 0.60, and the total is 18.60 or 186 bp. Remove the deadline to get partial cost 6.60 and null total. A full fill needs no deadline.
+
+For time-aligned diagnostics, use `hl.review(fills, replay=r, horizon_ms=1000, tolerance_ms=500)` on a single matching coin with exchange `time` in milliseconds. The pre-fill mid strictly precedes the recorded millisecond. The forward mid is the first at or after the target. Stale or unavailable marks are null. Effective spread is twice signed fill deviation from the pre-fill mid, in bp. Markout uses signed future-mid change relative to fill price. Neither identifies exact arrival.
+
+```sh
+# Use an archive made by hl-replay extract, with fills for its market
+printf '%s\n' '{"kind":"archive","archive":"local-archive","coin":"SOL"}' > source.json
+python -m hl_replay review --source source.json --options '{"fills":"sol.json"}'
+```
+
+## P0 • 03 • Verify a benchmark
+
+```sh
+hl-replay benchmark --html > benchmark.html
+hl-replay benchmark --csv > hours.csv
+hl-replay benchmark --inputs > inventory.csv
+hl-replay benchmark --verify extracts
+python -m hl_replay score-hour --extracts extracts --options '{"label":"BTC_20251202_06"}'
+```
+
+Open the HTML locally. Its volume tab uses published sums at e6e2f1b. The markout tab uses three short bundled fixtures. Price times simulated size divided by price times actual size can exceed 100% with excess fills. It is different from matched recall. [Oxford dataset](https://doi.org/10.5281/zenodo.18184441) by Albers, Cucuringu, Howison and Shestopaloff, CC BY 4.0. See [fixture provenance](../tests/fixtures/oxford/ATTRIBUTION.md) and [node notes](../tests/fixtures/node/README.md).
+
+- `hl.benchmark("html")`, `hl.benchmark("csv")` and `hl.benchmark("inputs")` return text. `hl.benchmark("verify", directory="extracts")` returns complete labels, missing files and mismatches. CLI verification exits 1 on incomplete or damaged inventory, 2 on invalid input. Inventory hashes bind the compressed bytes of local flat files. Recompression can change them.
+- Run `python scripts/public_inventory.py` from the checkout to rebuild both CSVs from the committed study sums and hour index. Expect 120 labels, 200 distinct source members and 360 extracts. The HTML is a frozen publication. Rebuilding the CSVs does not refresh it.
+- `hl_replay.selection.score_hour(directory, label)` verifies the three pinned files before loading. It reuses the original FNV-1a label seed and native 20,000-order sample. Compare actual and predicted quote totals within 0.00001. CLI exits 1 if the baseline differs. The included three-minute BTC excerpt is outside this 120-hour catalog. A successful single-hour comparison covers one hour only.
+
+## P1 • Replay research
+
+The Python CLI accepts `--fixture BTC`, `SOL` or `xyz:GOLD`. Alternatively `--source FILE` accepts JSON with kind node, oxford or archive and the matching constructor keywords. Options map directly to Python function keywords. These tools materialize a window in memory. Split long tapes at verified boundaries.
+
+```sh
+python -m hl_replay survival --fixture BTC --options '{"time_ns":1764547207612373282,"limit":90300,"side":"buy","size":"0.002"}'
+python -m hl_replay explain-order --fixture BTC --options '{"oid":253900105335}'
+python -m hl_replay audit --fixture SOL --options '{"count":1000000,"horizons":[1000],"breakdown_ms":1000}'
+python -m hl_replay tables --fixture BTC --options '{"output":"new-study"}'
+python -m hl_replay compare --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"start":30,"deadline":60}'
+python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"windows":[[30,60],[31,61]]}'
+```
+
+**04 • Depth.** `research.survival` freezes executable order identities at the cap. Size increases count as new depth. Reductions consume new quantity first. Departures preserve event reasons. Recovery is elapsed time from observation to first return after falling below 50% or 90% at timestamp end. Absent thresholds never broke. Null means unrecovered. Censored observations stop at tape end. Executing 20, canceling 50 and adding 70 against 100 leaves only 30 original.
+
+**05 • Cancel races.** `research.explain_order` traces one exchange ID, phase, sequence, remaining quantity and queue ahead at the end of touched timestamps. Optional cancel_ns must already be on the exchange clock. A send before a print cannot establish arrival. Resolve replacement IDs separately. Ambiguous generations fail.
+
+**06 • Selection.** `selection.audit` uses the native masked holdout. The observer records credited twin fills under the existing terminal cutoffs. Allocate min(actual, predicted) within each order FIFO or use allocation proportional. Actual equals captured plus missed. Predicted equals simulated matched plus excess. Actual cohorts use actual clocks. Simulated fills use their own clocks. Exact-position sensitivity uses model exact and has no simulated clock. Clock after uses the first observed midpoint at or after target, asof uses the last at or before. Both censor beyond tape end. Sparse labels can be far from target.
+
+Positive gross maker dollars are favorable. Negative dollars are adverse. Gross bp divides by marked fill notional. Entry, within-block and subsequent drift use only prints with all three marks. Gross error splits into matched timing, excess and omission when uncensored. Fee bp is a flat assumption on marked volume. Distributions by side, TIF and initial queue use breakdown_ms. Optional include_trace contains private order IDs and raw ticks and lots. Actual tuples end in sequence, predicted tuples in simulator block index. Marks are twice midpoint in ticks. The trace can be large.
+
+### Fixture sensitivity at one second
+
+Seed 0, FIFO, after clock, before fees. Repeat audit with count 20,000 and 1,000,000 to cover the smaller sample and every eligible order respectively. Values below are independently computed for each market. Profit and loss shares divide missed gross dollars of each sign by all marked actual gross dollars of that sign.
+
+| Market | Eligible | Sample missed bp | All captured bp | All missed bp | Profit missed | Loss missed |
+|---|---:|---:|---:|---:|---:|---:|
+| BTC | 75,452 | +0.091 | −1.304 | −0.032 | 79.9% | 18.8% |
+| SOL | 106,361 | +0.332 | +0.859 | −0.086 | 46.0% | 84.6% |
+| xyz:GOLD | 14,340 | +0.078 | +0.133 | +0.078 | 70.4% | 97.7% |
+
+BTC has 15,440.2937 of unmarked actual quote volume. Both node fixtures have zero at this horizon. SOL lacks statuses and treats unknown removals as cancels. GOLD already fits within the smaller sample. BTC and SOL reverse the sign of the missed cohort when expanding the sample. These short windows establish sensitivity. They cannot establish a systematic bias across days or certify behavior for actual priority payers.
+
+**07 • Tables.** `research.tables` returns Polars frames and optionally writes features.parquet and labels.parquet in a new directory. Join on market, block and ts_ns within a run. Features are available at block end on the source clock. Signed taker flow is positive for buys. Imbalance is bid minus ask size divided by their sum. Labels join forward with tolerance. Null means no valid observation. Keep overlapping horizons together when splitting train and test.
+
+**08 • Policies.** `policies.compare` resets the simulator between capped IOC, equal IOC slices, passive then cancel and cross, and passive-only. Use grid-valid slices. Start and deadline are coin-active indices. Latency is at least one block. The fallback waits for cancellation. First-order impact defaults on. It consumes liquidity without modeling other traders reacting. Every arm marks residuals at the same deadline. In the BTC example passive fills zero and incurs 0.029 of opportunity cost. `policies.paired` returns nearest-rank summaries, incomplete shares and worst window indices.
+
+## P2 • Priority, HIP-3 and reproducibility
+
+**09 • Priority.** Supply verified replica rates to rerun passive attempts and an unpaid repost control. GTC and modify replacements now use zero own rate for rank and billing. Fees are charged at placement even without fills. The break-even rate holds the measured fill outcome fixed. Recompute every rate because ranks jump. The following paths assume a checkout.
+
+```sh
+python -m hl_replay priority --fixture xyz:GOLD --options '{"side":"buy","size":0.02,"limit":6000,"start":20,"deadline":60,"asset":110003,"priority_bps":[0.1,1],"replica":"tests/fixtures/node_hip3/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz"}'
+python -m hl_replay quality --fixture xyz:GOLD --options '{"budget":50000,"samples":5}'
+```
+
+**10 • Quality.** `research.quality` reports time-weighted spread, stale and invalid durations and fixed-clock buy walks. Supply an ordered reference list with ts_ns, px and optional closed. Basis uses the latest eligible past price times multiplier. Closed, stale or missing reference disables basis. Normalize currency before comparison. Check capacity and residuals alongside cost.
+
+**11 • Shadow.** Use a dedicated reader thread for polling and capture. This records unsigned, hypothetical orders with zero priority and no impact. Never supply keys. The local journal uses exclusive creation and mode 0600 on Unix.
+
+```python
+from hl_replay.shadow import Journal, parity
+
+# live is a serving hl.Live reader and replay covers the same node interval
+with Journal(live, "probe.jsonl", coin="SOL", side="bid", px=80, sz=1) as journal:
+    for update in live.updates(seconds=10):
+        journal.capture()
+print(parity(replay, "probe.jsonl"))
+```
+
+Run `python -m hl_replay parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
+
+**12 • Rules.** [Matching vectors](../src/public_data/matching-v1.json) describe a single hypothetical bid under seven hand-calculated scenarios. The native simulator and an independent Python reader check them, including the 400 ms cutoff. The Python test also corrupts an expectation to demonstrate detection.
+
+## Review and release gates
+
+Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
+
+Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, day-clustered uncertainty and extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Expand the portable matching cases to multi-order phase races and exchange cancellations before using them as an exchange conformance suite.
