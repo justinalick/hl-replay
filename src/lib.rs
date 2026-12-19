@@ -66,10 +66,12 @@
 //!
 //! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
+pub mod benchmark;
 pub mod book;
 pub mod check;
 pub mod clip;
 pub mod event;
+pub mod execution_cost;
 pub mod extract;
 pub mod fidelity;
 pub mod hftbacktest;
@@ -87,6 +89,7 @@ pub mod priority;
 pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
+pub mod review;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod sim;

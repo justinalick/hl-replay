@@ -4,6 +4,7 @@
 
 mod live;
 mod multi;
+mod tools;
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -198,6 +199,20 @@ fn load_node(
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
+    fn cost_json(
+        &self,
+        options: &str,
+        block: Option<u64>,
+        time_ns: Option<u64>,
+    ) -> PyResult<String> {
+        let (book, stamp) = self.rebuilt(block, time_ns)?;
+        let mut value = hl_replay::execution_cost::walk(&book, self.scale, &tools::parse(options)?)
+            .map_err(PyValueError::new_err)?;
+        value["time_ns"] = serde_json::json!(stamp.as_ref().map(|s| s.ts_ns.to_string()));
+        value["block"] = serde_json::json!(stamp.and_then(|s| s.height));
+        Ok(value.to_string())
+    }
+
     /// Oids of `coin` placed by `users` in the diff files, within the
     /// blocks of this session (ROADMAP M29).
     fn own_oids_of_users(
@@ -1389,6 +1404,7 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
 
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    tools::register(m)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;

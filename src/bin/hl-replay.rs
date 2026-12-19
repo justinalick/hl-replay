@@ -1,6 +1,7 @@
 //! The `hl-replay` command line. One subcommand per job; each lives in its
 //! own function.
 
+mod commands;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -114,6 +115,13 @@ Usage:
       ETH (1) and SOL (5). Fees are charged at placement whether or not
       the order fills. Exit 0 on a report, 2 on a usage, I/O or
       verification error.
+  hl-replay cost (--demo SOL | --book FILE) --side buy|sell (--size BASE | --quote-budget QUOTE)
+          [--limit PRICE | --limit-bps BPS] [--fee-bps BPS] [--json]
+      Snapshot walk only. Quote budgets are buy-only and exclude fees.
+  hl-replay review --fills FILE [--intent FILE] [--json]
+      Local JSON or CSV fills. Optional parent instructions enable shortfall.
+  hl-replay benchmark --html | --csv | --inputs | --verify DIR
+      Write offline explorer, historical rows, input inventory or coverage to stdout.
   hl-replay --version
   hl-replay --help
 
@@ -151,6 +159,7 @@ fn help_for(cmd: Option<&str>) -> String {
         return USAGE.to_owned();
     }
     let doc = match cmd {
+        "cost" | "review" | "benchmark" => "execution-tools",
         "export" => "hftbacktest",
         "serve" => "server",
         c => c,
@@ -172,6 +181,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(c) = args.first() {
         if [
+            "cost",
+            "review",
+            "benchmark",
             "check",
             "own-orders",
             "export",
@@ -186,6 +198,7 @@ fn main() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
+        Some(cmd @ ("cost" | "review" | "benchmark")) => commands::command(cmd, &args[1..]),
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
         Some("export") => export(&args[1..]),
