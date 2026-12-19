@@ -1206,7 +1206,10 @@ mod tests {
         events.insert(4, add(4, 10, 4, Side::Bid, 980, 100_000));
         events[5].seq = 5;
         events.push(cancel(6, 20, 4, Side::Bid, 980));
-        let iocs = [ioc(10, Side::Ask, 990, 50_000), ioc(20, Side::Ask, 980, 50_000)];
+        let iocs = [
+            ioc(10, Side::Ask, 990, 50_000),
+            ioc(20, Side::Ask, 980, 50_000),
+        ];
         for (policy, expected) in [
             (SplitIoc::First, 99.0),
             (SplitIoc::Last, 98.5),

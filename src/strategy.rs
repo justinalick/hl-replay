@@ -549,8 +549,8 @@ mod tests {
 
     impl Strategy for Probe {
         fn on_start(&mut self, ctx: &mut Ctx<'_, '_>) {
-            assert!(ctx.events().is_empty());
-            assert!(ctx.orders().is_empty());
+            assert_eq!(ctx.events(), &[]);
+            assert_eq!(ctx.orders(), &[]);
             self.calls.push((None, ctx.new_fills().len()));
             self.id = Some(ctx.submit(Side::Bid, Px(100), Sz(3), Tif::Alo));
         }

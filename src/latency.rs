@@ -270,8 +270,8 @@ impl Quoter {
             Side::Bid => limit.saturating_add_signed(self.position.saturating_neg()),
             Side::Ask => limit.saturating_add_signed(self.position),
         };
-        let size = Sz(self.q.min(room));
-        self.scale.check_order(px, size).ok().map(|()| size)
+        let lots = Sz(self.q.min(room));
+        self.scale.check_order(px, lots).ok().map(|()| lots)
     }
 
     /// Quote size in lots (zero before the first book with a mid).
@@ -342,8 +342,8 @@ impl Quoter {
             let target = self.target(ctx.book(), side);
             match (self.orders[s], target) {
                 (None, Some(px)) => {
-                    if let Some(size) = self.quote_size(side, px) {
-                        self.orders[s] = Some(ctx.submit(side, px, size, Tif::Alo));
+                    if let Some(lots) = self.quote_size(side, px) {
+                        self.orders[s] = Some(ctx.submit(side, px, lots, Tif::Alo));
                     }
                 }
                 (Some(id), None) => {
