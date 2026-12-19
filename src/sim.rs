@@ -2239,10 +2239,8 @@ mod tests {
         }
     }
 
-    /// With the rates orders paid (`replica_cmds`), a hypothetical
-    /// post-only order that pays a rate goes ahead of the young tail of
-    /// its level that paid less, and while its window is open an add that
-    /// paid more goes ahead of it; after the window nothing passes it.
+    /// Only a fresh post-only order buys priority: a GTC order and a
+    /// modify replacement rank and pay as unpaid (modifies carry no rate).
     #[test]
     fn only_fresh_alo_can_buy_priority() {
         for tif in [Tif::Gtc, Tif::Alo] {
@@ -2272,6 +2270,10 @@ mod tests {
         }
     }
 
+    /// With the rates orders paid (`replica_cmds`), a hypothetical
+    /// post-only order that pays a rate goes ahead of the young tail of
+    /// its level that paid less, and while its window is open an add that
+    /// paid more goes ahead of it; after the window nothing passes it.
     #[test]
     fn known_rates_place_a_paying_order_in_the_sorted_tail() {
         let t = 1_000_000_000;

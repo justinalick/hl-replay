@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Fix paid queue priority.** A resting GTC and a modify replacement now use zero own ALO priority for both queue rank and fees. Previously a GTC could jump for free and a replacement could jump and pay. The published M33 probe submits fresh ALO orders only (`examples/priority_effect.rs`). Its queue results and the historical placement counts are unaffected.
+- **Fix paid queue priority.** A resting GTC and a modify replacement now use zero own ALO priority for both queue rank and fees. Previously a GTC could jump for free and a replacement could jump and pay. A strategy that pays for priority and reprices with `modify` now loses its paid place and pays nothing for the replacement, as on Hyperliquid; to keep paying, cancel and submit a new post-only order. The published M33 probe submits fresh ALO orders only (`examples/priority_effect.rs`). Its queue results and the historical placement counts are unaffected.
 
 ### Replay and study safeguards
 
