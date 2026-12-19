@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fix paid queue priority.** A resting GTC and a modify replacement now use zero own ALO priority for both queue rank and fees. Previously a GTC could jump for free and a replacement could jump and pay. The published M33 probe submits fresh ALO orders only (`examples/priority_effect.rs`). Its queue results and the historical placement counts are unaffected.
+
 ### Replay and study safeguards
 
 - **Rust API migration.** Strategy callbacks now use `ctx.events()` (the applied prefix), `ctx.orders()` and `ctx.open_orders()` in place of `ctx.sim()`. Use `Runner::sim()` outside the callback for the complete replay. A strategy can still read data provided separately by its caller. Oxford seeds remain window-dependent.
