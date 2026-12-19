@@ -86,9 +86,9 @@ fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
         return Err("unknown option".into());
     }
     if compact {
-        println!("{report}")
+        println!("{report}");
     } else {
-        println!("{report:#}")
+        println!("{report:#}");
     }
     Ok(true)
 }

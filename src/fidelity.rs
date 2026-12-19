@@ -394,6 +394,21 @@ pub fn holdout_with(
     oids: &[u64],
     opts: &HoldoutOpts,
 ) -> Result<Vec<HeldOut>, ReplayError> {
+    holdout_observed(start, events, oids, opts, |_, _| {})
+}
+
+/// Run the same holdout and observe every credited twin print before aggregation.
+/// The callback receives the original order id and the simulated execution.
+///
+/// # Errors
+/// As for [`holdout_with`].
+pub fn holdout_observed(
+    start: &Book,
+    events: &[Event],
+    oids: &[u64],
+    opts: &HoldoutOpts,
+    observe: impl FnMut(u64, &crate::sim::SimFill),
+) -> Result<Vec<HeldOut>, ReplayError> {
     let blocks = block_of_events(events);
     let set: FxHashSet<u64> = oids.iter().copied().collect();
     let truth = truths(start, events, &blocks, &set)
@@ -461,7 +476,15 @@ pub fn holdout_with(
             }
         }
     }
-    Ok(collect(&sim, oids, &truth, &twin, &twin_ahead, &exact))
+    Ok(collect(
+        &sim,
+        oids,
+        &truth,
+        &twin,
+        &twin_ahead,
+        &exact,
+        observe,
+    ))
 }
 
 /// Set each twin's fills, cut off at its order's end, beside the truth.
@@ -472,9 +495,10 @@ fn collect(
     twin: &FxHashMap<u64, OrderId>,
     twin_ahead: &FxHashMap<u64, Sz>,
     exact: &FxHashMap<u64, u64>,
+    mut observe: impl FnMut(u64, &crate::sim::SimFill),
 ) -> Vec<HeldOut> {
     let mut filled: FxHashMap<OrderId, (u64, Option<u64>, bool)> = FxHashMap::default();
-    let cutoff: FxHashMap<OrderId, (u64, bool)> = oids
+    let cutoff: FxHashMap<OrderId, (u64, (u64, bool))> = oids
         .iter()
         .filter_map(|oid| {
             let t = truth.get(oid)?;
@@ -484,11 +508,11 @@ fn collect(
                 (Fate::Canceled, Some(b)) => (b, false),
                 _ => (u64::MAX, true),
             };
-            Some((id, c))
+            Some((id, (*oid, c)))
         })
         .collect();
     for f in sim.fills() {
-        let Some(&(last, inclusive)) = cutoff.get(&f.id) else {
+        let Some(&(oid, (last, inclusive))) = cutoff.get(&f.id) else {
             continue;
         };
         let e = filled.entry(f.id).or_insert((0, None, false));
@@ -496,6 +520,7 @@ fn collect(
             e.2 = true;
         }
         if f.block < last || (inclusive && f.block == last) {
+            observe(oid, f);
             e.0 += f.sz.0;
             e.1.get_or_insert(f.block);
         }

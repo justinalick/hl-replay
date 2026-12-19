@@ -1,0 +1,213 @@
+"""Quantity and economics of the Rust masked holdout. No wallet lookups."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from pathlib import Path
+from math import isclose
+from .execution import benchmark
+
+
+def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
+    times = [p[0] for p in trace["marks"]]
+    mids = [p[1] for p in trace["marks"]]
+    div = trace["divisor"]
+    groups = defaultdict(Counter)
+    attempts = {o["oid"]: o for o in trace["orders"] if not o["excluded"]}
+    if (
+        allocation not in ("fifo", "proportional")
+        or clock not in ("after", "asof")
+        or model not in ("exact", "predicted")
+        or horizon_ms <= 0
+    ):
+        raise ValueError("invalid scoring options")
+
+    def credit(bucket, q, p, sign, t):
+        if not q:
+            return
+        acc = groups[bucket]
+        acc["lots"] += q
+        acc["quote"] += p * q / div
+        target = t + horizon_ms * 1_000_000
+        j = (
+            bisect_left(times, target)
+            if clock == "after"
+            else bisect_right(times, target) - 1
+        )
+        if target > times[-1] or j < 0 or mids[j] is None:
+            acc["missing_quote"] += p * q / div
+            return
+        pnl = sign * (mids[j] / 2 - p) * q / div
+        acc["marked"] += q * p / div
+        acc["gross"] += pnl
+        acc["fees"] += q * p / div * fee_bps / 10000
+        acc["profit"] += max(0, pnl)
+        acc["loss"] += max(0, -pnl)
+        i = bisect_left(times, t)
+        if i and mids[i - 1] and mids[i]:
+            acc["entry"] += sign * (mids[i - 1] / 2 - p) * q / div
+            acc["within"] += sign * (mids[i] - mids[i - 1]) * q / (2 * div)
+            acc["drift"] += sign * (mids[j] - mids[i]) * q / (2 * div)
+            acc["decomposed_quote"] += q * p / div
+
+    for source in ("actual", "predicted"):
+        seen = Counter()
+        for oid, t, p, q, _ in trace[source]:
+            if oid not in attempts:
+                continue
+            o = attempts[oid]
+            if source == "actual" or model == "predicted":
+                cap = min(o["actual"], o[model])
+                matched = (
+                    min(q, max(0, cap - seen[oid]))
+                    if allocation == "fifo"
+                    else q * cap / o[source]
+                )
+                credit(source, q, p, o["sign"], t)
+                credit(
+                    "captured" if source == "actual" else "sim_matched",
+                    matched,
+                    p,
+                    o["sign"],
+                    t,
+                )
+                credit(
+                    "missed" if source == "actual" else "excess",
+                    q - matched,
+                    p,
+                    o["sign"],
+                    t,
+                )
+            seen[oid] += q
+        if any(seen[i] != o[source] for i, o in attempts.items()):
+            raise ValueError("print totals disagree with native holdout")
+    result = {}
+    for name in ["actual", "captured", "missed"] + (
+        ["predicted", "sim_matched", "excess"] if model == "predicted" else []
+    ):
+        g = groups[name]
+        result[name] = {
+            k: g[k]
+            for k in ("lots", "quote", "marked", "missing_quote", "decomposed_quote")
+        }
+        result[name].update(
+            {
+                k: g[k] if g["marked"] else None
+                for k in ("gross", "fees", "profit", "loss")
+            }
+        )
+        result[name].update(
+            {
+                k: g[k] if g["decomposed_quote"] else None
+                for k in ("entry", "within", "drift")
+            }
+        )
+        result[name]["gross_bps"] = (
+            10000 * g["gross"] / g["marked"] if g["marked"] else None
+        )
+    for key in ("profit", "loss"):
+        result["missed_" + key + "_share"] = (
+            groups["missed"][key] / groups["actual"][key]
+            if groups["actual"][key]
+            else None
+        )
+    if model == "predicted" and not any(g["missing_quote"] for g in groups.values()):
+        result["gross_error"] = dict(
+            timing=groups["sim_matched"]["gross"] - groups["captured"]["gross"],
+            excess=groups["excess"]["gross"],
+            omission=-groups["missed"]["gross"],
+        )
+    return result
+
+
+def audit(
+    replay,
+    *,
+    count=20000,
+    seed=0,
+    horizons=(100, 500, 1000, 5000, 10000, 60000),
+    allocation="fifo",
+    clock="after",
+    model="predicted",
+    fee_bps=0,
+    include_trace=False,
+):
+    """Signed maker markouts in quote units. Exact-position arm has no simulated clock."""
+    if count <= 0 or not horizons:
+        raise ValueError("need a positive sample and horizons")
+    data = json.loads(
+        replay._session.holdout_json(
+            seed, count, getattr(replay, "_unknown_is_cancel", False)
+        )
+    )
+    rows = data["orders"]
+    if len(rows) != min(count, data["eligible"]):
+        raise ValueError("incomplete sample")
+    result = dict(
+        schema=1,
+        market=replay._coin,
+        eligible=data["eligible"],
+        same_block=data["same_block"],
+        sampled=len(rows),
+        seed=seed,
+        model=model,
+        clock=clock,
+        allocation=allocation,
+        fee_bps=fee_bps,
+        coverage=Counter(o["excluded"] or "included" for o in rows),
+        states=Counter(o["status"] for o in rows),
+        horizons_ms={
+            str(h): _score(data, h, allocation, clock, model, fee_bps) for h in horizons
+        },
+    )
+    if include_trace:
+        result["trace"] = data
+    return result
+
+
+def score_hour(directory, label):
+    """Only score a pinned Oxford triple. Return deviations from published volumes."""
+    from . import OxfordReplay
+    import hashlib
+
+    entries = [
+        r
+        for r in csv.DictReader(io.StringIO(benchmark("inputs")))
+        if r["label"] == label
+    ]
+    if len(entries) != 3:
+        raise ValueError("unknown hour")
+    files = []
+    for row in entries:
+        path = Path(directory) / row["extract"]
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1048576), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != row["sha256_of_extract"]:
+            raise ValueError("extract digest mismatch")
+        files.append(path)
+    seed = 0xCBF29CE484222325
+    for c in f"hl-replay-fidelity:{label}".encode():
+        seed = ((seed ^ c) * 0x100000001B3) % (1 << 64)
+    base = next(
+        r for r in csv.DictReader(io.StringIO(benchmark())) if r["label"] == label
+    )
+    result = audit(OxfordReplay(*files, coin=base["coin"]), seed=seed)
+    fields = ("actual", "predicted")
+    values = {k: result["horizons_ms"]["1000"][k]["quote"] for k in fields}
+    return dict(
+        label=label,
+        hours_scored=1,
+        expected={k: float(base[k]) for k in fields},
+        reproduces=result["sampled"] == 20000
+        and all(
+            isclose(values[k], float(base[k]), abs_tol=0.00001, rel_tol=0)
+            for k in fields
+        ),
+        result=result,
+    )

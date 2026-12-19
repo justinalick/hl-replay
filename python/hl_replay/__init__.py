@@ -761,6 +761,7 @@ class NodeReplay(_Replay):
         heights: list[int] | None = None,
         to_block: int | None = None,
     ) -> None:
+        self._unknown_is_cancel = statuses is None
         self._diffs = [str(p) for p in _paths(diffs)]
         self._coin = coin
         cks = [Path(c) for c in checkpoints]
