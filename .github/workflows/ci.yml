@@ -58,6 +58,11 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --features server --test server_fixture
         if: ${{ !cancelled() }}
+      # Fill review and benchmark verification (feature "tools") are off by default.
+      - run: cargo clippy --features tools --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --features tools --lib --test execution_cli
+        if: ${{ !cancelled() }}
 
   spec-mutants:
     # Each patch in tests/spec/mutants seeds one bug into the simulator's

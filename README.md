@@ -6,10 +6,6 @@
 
 hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (offline, blocks that touch the coin: about 86 ms each for SOL; live, chain blocks: about 71 ms; [details](docs/live.md)). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
 
-## Try the execution tools offline
-
-Run `hl-replay cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3` for a synthetic depth walk, or `hl-replay benchmark --html > benchmark.html` for the offline explorer. The [execution tools guide](docs/execution-tools.md) covers local fill reviews, adverse selection, policy comparisons and research exports from this checkout.
-
 ## Evidence
 
 | | |
@@ -62,6 +58,10 @@ shape: (1, 4)
 ```
 
 CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
+
+## Try the execution tools offline
+
+`hl-replay cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3` walks a synthetic book (made-up depth, not market data). `hl-replay benchmark --html > benchmark.html` writes an offline explorer of the published fill-test hours; it and `hl-replay review` need `cargo install --locked hl-replay --features tools` (the Python wheel includes them). The [execution tools guide](docs/execution-tools.md) covers fill reviews, missed-fill markouts, policy comparisons and research exports.
 
 ## What the rules are worth
 

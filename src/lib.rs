@@ -66,6 +66,7 @@
 //!
 //! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
+#[cfg(feature = "tools")]
 pub mod benchmark;
 pub mod book;
 pub mod check;
@@ -89,6 +90,7 @@ pub mod priority;
 pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
+#[cfg(feature = "tools")]
 pub mod review;
 #[cfg(feature = "server")]
 pub mod server;

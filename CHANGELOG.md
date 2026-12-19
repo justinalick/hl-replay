@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Execution tools (PR 85)
+
+Twelve offline tools for traders, market makers and researchers, documented in [docs/execution-tools.md](docs/execution-tools.md). Added on the maintainer's call outside the milestone order (ROADMAP.md, "Execution tools").
+
+- Command line: `hl-replay cost` (depth walk on a book file or the synthetic `--demo SOL`), `hl-replay review` (execution cost and shortfall from your fills) and `hl-replay benchmark` (offline explorer and inventory check of the published fill-test hours). `review` and `benchmark` need the new cargo feature `tools`, off by default, which carries `csv`, `rust_decimal` and `sha2`; the Python wheel turns it on.
+- Python: `hl_replay.cost`, `review`, `benchmark`, and the `research`, `selection`, `policies` and `shadow` modules (depth survival, order timelines, missed-fill audit, feature and label tables, take/post/split comparison, priority and market-quality reports, a virtual-order journal for live mode), plus `python -m hl_replay <tool>`.
+- `src/public_data/matching-v1.json`: seven hand-calculated matching cases, checked by the Rust simulator and by an independent Python reader.
+
+**Still can't do:** reproduce a full Oxford hour without the three pinned files; validate the orders that really paid for priority; replay an order that arrived in a block the coin did not touch (live shadow parity withholds a result); trace an order without its exchange ID. The missed-fill markouts on the bundled fixtures change sign with sample size, so no direction of bias is claimed.
+
 - **Fix paid queue priority.** A resting GTC and a modify replacement now use zero own ALO priority for both queue rank and fees. Previously a GTC could jump for free and a replacement could jump and pay. A strategy that pays for priority and reprices with `modify` now loses its paid place and pays nothing for the replacement, as on Hyperliquid; to keep paying, cancel and submit a new post-only order. The published M33 probe submits fresh ALO orders only (`examples/priority_effect.rs`). Its queue results and the historical placement counts are unaffected.
 
 ### Replay and study safeguards

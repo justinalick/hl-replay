@@ -1,6 +1,6 @@
 # Local execution tools
 
-Use a checkout of this branch. Run `cargo build --release --locked --bin hl-replay` and put `target/release` on PATH. In a Python environment run `python -m pip install ./python`. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1. Keep account files and traces private.
+Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for the command line (`cost` works without the feature; `review` and `benchmark` need it). Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1. Keep account files and traces private.
 
 ## P0 • 01 • How much can I trade?
 
@@ -89,17 +89,9 @@ python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.002,"
 
 Positive gross maker dollars are favorable. Negative dollars are adverse. Gross bp divides by marked fill notional. Entry, within-block and subsequent drift use only prints with all three marks. Gross error splits into matched timing, excess and omission when uncensored. Fee bp is a flat assumption on marked volume. Distributions by side, TIF and initial queue use breakdown_ms. Optional include_trace contains private order IDs and raw ticks and lots. Actual tuples end in sequence, predicted tuples in simulator block index. Marks are twice midpoint in ticks. The trace can be large.
 
-### Fixture sensitivity at one second
+### Fixture sensitivity
 
-Seed 0, FIFO, after clock, before fees. Repeat audit with count 20,000 and 1,000,000 to cover the smaller sample and every eligible order respectively. Values below are independently computed for each market. Profit and loss shares divide missed gross dollars of each sign by all marked actual gross dollars of that sign.
-
-| Market | Eligible | Sample missed bp | All captured bp | All missed bp | Profit missed | Loss missed |
-|---|---:|---:|---:|---:|---:|---:|
-| BTC | 75,452 | +0.091 | −1.304 | −0.032 | 79.9% | 18.8% |
-| SOL | 106,361 | +0.332 | +0.859 | −0.086 | 46.0% | 84.6% |
-| xyz:GOLD | 14,340 | +0.078 | +0.133 | +0.078 | 70.4% | 97.7% |
-
-BTC has 15,440.2937 of unmarked actual quote volume. Both node fixtures have zero at this horizon. SOL lacks statuses and treats unknown removals as cancels. GOLD already fits within the smaller sample. BTC and SOL reverse the sign of the missed cohort when expanding the sample. These short windows establish sensitivity. They cannot establish a systematic bias across days or certify behavior for actual priority payers.
+On the three bundled fixtures the sign of the missed-fill markout changes between the 20,000-order sample and the full set of eligible orders (BTC and SOL). These windows are minutes long, so they say nothing about the direction of any bias. Run `audit` on your own data, over several days, before drawing a conclusion.
 
 **07 • Tables.** `research.tables` returns Polars frames and optionally writes features.parquet and labels.parquet in a new directory. Join on market, block and ts_ns within a run. Features are available at block end on the source clock. Signed taker flow is positive for buys. Imbalance is bid minus ask size divided by their sum. Labels join forward with tolerance. Null means no valid observation. Keep overlapping horizons together when splitting train and test.
 

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import hl_replay as h
@@ -180,7 +181,8 @@ def test_journal(tmp_path, market):
     with Journal(reader, path, coin=market, side="bid", px=10, sz=1) as j:
         reader.height += 1
         j.capture()
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":  # Windows has no POSIX permission bits
+        assert path.stat().st_mode & 0o777 == 0o600
     report = parity(r, path)
     assert (
         report["state"] == "inactive_arrival"

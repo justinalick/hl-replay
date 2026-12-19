@@ -464,6 +464,27 @@ Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.co
 - [x] `plugin/`: Claude Code plugin (server config and two skills, simulate-fills and fetch-oxford) and `.claude-plugin/marketplace.json`; `claude plugin validate` passes on both
 - [ ] Publishing `hl-replay-mcp` to PyPI is a separate decision; until then the plugin installs the server from this repository with `uvx`
 
+## Execution tools (maintainer override, 2026-12-19)
+
+Added outside the milestone order on the maintainer's call: "I want to add the 12 tools to the repo. Fuck the roadmap" (2026-12-19). Shipped in PR 85, which superseded the proposal in PR 87. Guide: [docs/execution-tools.md](docs/execution-tools.md). The Rust library carries their extra dependencies only with the `tools` feature.
+
+| ID | Question | Acceptance check in the tests |
+|---|---|---|
+| P0.1 | How much displayed size can I cross? | Exact lot and budget limits, partial walks, one-sided books, a read-only replay walk |
+| P0.2 | What did my execution cost? | Duplicate IDs, signed fees, missed quantity, unknown benchmarks |
+| P0.3 | Can I verify a published benchmark offline? | Historical volume kept apart from short fixture marks, pinned triple verified, damage rejected |
+| P1.4 | How much depth survived? | Original identities tracked apart from additions; unfinished observations censored |
+| P1.5 | What happened before a cancel? | Phase, ID, queue and clock uncertainty in a local timeline |
+| P1.6 | Which fills did the model miss? | Lots conserved, both clocks compared, coverage reported; no bias claimed without day-level uncertainty |
+| P1.7 | Can I reproduce an event study? | Past features apart from future labels, bounded joins, missing marks |
+| P1.8 | Should I take, post or split? | Each arm reset, one cap and deadline, residual opportunity cost charged |
+| P2.9 | What does paying for priority buy? | Against a zero rate and a repost, with placement cost on unfilled orders; fresh-ALO rule (PR 86) |
+| P2.10 | Is this HIP-3 market usable at my size? | Common notionals, clock coverage, valid references including closures |
+| P2.11 | Can I reproduce a live shadow quote? | Gaps detected, chain and coin-active heights kept apart, first divergence reported, nothing signed |
+| P2.12 | Can other engines check the matching rules? | Hand-calculated cases shared by Rust and an independent reader, with a negative control |
+
+Open work: a verified full-hour extract run, day-clustered uncertainty for P1.6, validation against orders that really paid for priority, and multi-order matching cases before P2.12 is used as a conformance suite.
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.

@@ -1,11 +1,9 @@
 //! Shared report entry points. All input is local.
-use hl_replay::{
-    benchmark,
-    execution_cost::{self, Request},
-    review,
-};
+use hl_replay::execution_cost::{self, Request};
+#[cfg(feature = "tools")]
+use hl_replay::{benchmark, review};
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path, process::ExitCode};
+use std::{collections::BTreeMap, fs, process::ExitCode};
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
 fn take_file(flags: &mut Flags, key: &str) -> Result<Option<String>, String> {
     flags
@@ -43,21 +41,53 @@ fn cost(f: &mut Flags) -> Result<Value, String> {
     Ok(report)
 }
 
+/// `review` and `benchmark` need the optional dependencies of feature "tools".
+#[cfg(not(feature = "tools"))]
+fn needs_tools(cmd: &str) -> String {
+    format!(
+        "`{cmd}` needs the tools feature: cargo install --locked hl-replay --features tools \
+         (the Python wheel includes it)"
+    )
+}
+
+#[cfg(feature = "tools")]
+fn benchmark(args: &[String]) -> Result<bool, String> {
+    match args {
+        [s] if s == "--html" => print!("{}", benchmark::HTML),
+        [s] if s == "--csv" => print!("{}", benchmark::HOURS),
+        [s] if s == "--inputs" => print!("{}", benchmark::INPUTS),
+        [s, p] if s == "--verify" => {
+            let v = benchmark::verify(std::path::Path::new(p))?;
+            println!("{v}");
+            return Ok(
+                v["mismatches"] == serde_json::json!([]) && v["missing"] == serde_json::json!([])
+            );
+        }
+        _ => return Err("choose --html, --csv, --inputs or --verify DIR".into()),
+    }
+    Ok(true)
+}
+
+#[cfg(not(feature = "tools"))]
+fn benchmark(_: &[String]) -> Result<bool, String> {
+    Err(needs_tools("benchmark"))
+}
+
+#[cfg(feature = "tools")]
+fn review(flags: &mut Flags) -> Result<Value, String> {
+    let fills = take_file(flags, "--fills")?.ok_or("missing --fills")?;
+    let intents = take_file(flags, "--intent")?;
+    review::review(&fills, intents.as_deref())
+}
+
+#[cfg(not(feature = "tools"))]
+fn review(_: &mut Flags) -> Result<Value, String> {
+    Err(needs_tools("review"))
+}
+
 fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
     if cmd == "benchmark" {
-        match args {
-            [s] if s == "--html" => print!("{}", benchmark::HTML),
-            [s] if s == "--csv" => print!("{}", benchmark::HOURS),
-            [s] if s == "--inputs" => print!("{}", benchmark::INPUTS),
-            [s, p] if s == "--verify" => {
-                let v = benchmark::verify(Path::new(p))?;
-                println!("{v}");
-                return Ok(v["mismatches"] == serde_json::json!([])
-                    && v["missing"] == serde_json::json!([]));
-            }
-            _ => return Err("choose --html, --csv, --inputs or --verify DIR".into()),
-        }
-        return Ok(true);
+        return benchmark(args);
     }
     let mut flags = Flags::new();
     let mut compact = false;
@@ -78,9 +108,7 @@ fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
     let report = if cmd == "cost" {
         cost(&mut flags)?
     } else {
-        let fills = take_file(&mut flags, "--fills")?.ok_or("missing --fills")?;
-        let intents = take_file(&mut flags, "--intent")?;
-        review::review(&fills, intents.as_deref())?
+        review(&mut flags)?
     };
     if !flags.is_empty() {
         return Err("unknown option".into());
