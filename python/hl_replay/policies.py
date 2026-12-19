@@ -20,6 +20,8 @@ def compare(
     maker_bps=0,
     taker_bps=0,
     impact=True,
+    rates=None,
+    priority_bps=(),
 ):
     """Decision and deadline are zero-based coin-active block indices."""
     b = replay.top_of_book()
@@ -30,11 +32,14 @@ def compare(
         or slices < 1
         or start < 0
         or deadline >= len(b)
-        or deadline - start < max(3 * latency, latency + slices - 1)
+        or deadline - start
+        < max((4 if priority_bps else 3) * latency, latency + slices - 1)
     ):
         raise ValueError(
             "invalid intent or insufficient time for cancellation and fallback"
         )
+    if priority_bps and rates is None:
+        raise ValueError("priority requires verified replica rates")
     sign = 1 if side == "buy" else -1
     direction = "bid" if sign == 1 else "ask"
 
@@ -80,10 +85,12 @@ def compare(
             cancel = (
                 deadline - latency if self.arm == "passive" else deadline - 2 * latency
             )
-            if i == cancel:
+            if self.arm == "repost":
+                cancel = deadline - 3 * latency
+            if i == cancel or (self.arm == "repost" and i == deadline - latency):
                 for oid in ctx.open:
                     ctx.cancel(oid)
-            if i == start:
+            if i == start or (self.arm == "repost" and i == deadline - 2 * latency):
                 touch = ctx.best_bid if sign == 1 else ctx.best_ask
                 if touch and not ctx.open:
                     px = min(limit, touch) if sign == 1 else max(limit, touch)
@@ -98,7 +105,11 @@ def compare(
                     self.dust += 1
 
     arms = [("ioc", 0), ("slices", 0), ("fallback", 0), ("passive", 0)]
+    if priority_bps:
+        arms += [("repost", 0)] + [("passive", v) for v in priority_bps]
     for arm, rate in arms:
+        if not isfinite(rate) or rate < 0 or round(rate, 4) != rate:
+            raise ValueError("invalid priority rate")
         strategy = Policy(arm)
         sim = replay.simulate(
             strategy,
@@ -106,6 +117,8 @@ def compare(
             impact=impact,
             maker_fee=maker_bps / 10000,
             taker_fee=taker_bps / 10000,
+            alo_rates=rates,
+            alo_rate_bps=rate,
         )
         fills = [x for x in sim.fills.to_dicts() if x["block"] <= deadline]
         if any(sign * (x["px"] - limit) > 0 for x in fills):
@@ -140,9 +153,13 @@ def compare(
                 "opportunity": opportunity,
                 "shortfall": total,
                 "shortfall_bps": 10000 * total / (initial * size),
+                "jumped": sum(v or 0 for v in sim.orders["priority_jumped"]),
+                "passed": sum(v or 0 for v in sim.orders["priority_passed"]),
                 "dust_skips": strategy.dust,
                 "submitted": sim.orders.height,
                 "terminal_states": Counter(sim.orders["status"]),
+                "paid_without_jump": placement > 0
+                and not any(sim.orders["priority_jumped"]),
                 "deadline_markout": sign * (float(filled) * final - gross),
             }
         )
@@ -151,6 +168,11 @@ def compare(
         benefit = baseline["shortfall"] - row["shortfall"]
         row["benefit_vs_passive_per_million"] = benefit * 1e6 / (initial * size)
         row["extra_size"] = row["filled"] - baseline["filled"]
+        row["conditional_break_even_bps"] = (
+            (benefit + row["placement"]) * row["rate_bps"] / row["placement"]
+            if row["placement"]
+            else None
+        )
     return {
         "market": replay._coin,
         "side": side,
