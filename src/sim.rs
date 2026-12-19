@@ -808,15 +808,14 @@ impl<'a> Simulator<'a> {
     /// placement whether or not the order fills. Zero without
     /// [`Self::with_alo_priority`].
     pub fn alo_priority_fees(&self) -> u128 {
-        let Some((own, _)) = &self.st.prio else {
-            return 0;
-        };
         self.st
             .orders
             .iter()
             .zip(&self.st.queues)
-            .filter(|(o, q)| o.tif == Tif::Alo && q.is_some())
-            .map(|(o, _)| u128::from(o.px.0.unsigned_abs()) * u128::from(o.sz.0) * u128::from(*own))
+            .filter_map(|(o, q)| {
+                let (rate, _) = q.as_ref()?.prio.as_ref()?;
+                Some(u128::from(o.px.0.unsigned_abs()) * u128::from(o.sz.0) * u128::from(*rate))
+            })
             .sum()
     }
 
@@ -1093,6 +1092,12 @@ impl State {
         .placed_without_fee(ts_ns);
         let q = if let Some((own, rates)) = &self.prio {
             let mut q = q;
+            // Only a fresh post-only submission can pay to jump.
+            let own = if o.tif == Tif::Alo && o.replaces.is_none() {
+                own
+            } else {
+                &0
+            };
             q.prio = Some((*own, Arc::clone(rates)));
             if *own > 0 {
                 let moved = self.outbid(book, &q, ts_ns, *own, rates);
@@ -2214,6 +2219,35 @@ mod tests {
     /// post-only order that pays a rate goes ahead of the young tail of
     /// its level that paid less, and while its window is open an add that
     /// paid more goes ahead of it; after the window nothing passes it.
+    #[test]
+    fn only_fresh_alo_can_buy_priority() {
+        for tif in [Tif::Gtc, Tif::Alo] {
+            let mut e = Ev(Vec::new());
+            e.add(1, 1, BID, 100, 5);
+            e.add(2, 2, ASK, 200, 2);
+            e.add(3, 3, ASK, 201, 2);
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers)
+                .with_alo_priority(100, FxHashMap::default());
+            step(&mut s);
+            let id = s.submit(BID, Px(100), Sz(2), tif);
+            step(&mut s);
+            let check = if tif == Tif::Alo {
+                assert_eq!(s.alo_priority_fees(), 20_000);
+                let new = s.modify(id, Px(100), Sz(1));
+                step(&mut s);
+                new
+            } else {
+                id
+            };
+            assert_eq!(s.queue_position(check).unwrap().ahead, Sz(5));
+            assert_eq!(s.priority_effect(check).unwrap().0, Sz(0));
+            assert_eq!(
+                s.alo_priority_fees(),
+                if tif == Tif::Alo { 20_000 } else { 0 }
+            );
+        }
+    }
+
     #[test]
     fn known_rates_place_a_paying_order_in_the_sorted_tail() {
         let t = 1_000_000_000;
