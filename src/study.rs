@@ -368,6 +368,8 @@ pub struct Report {
     pub post_only: Arm,
     /// Unfilled IOC takers given to the study.
     pub unfilled_iocs: u64,
+    /// Unfilled IOCs whose block contains multiple batches, before exclusions.
+    pub ambiguous_iocs: u64,
     /// Of those, the ones in a batch that had twins: the only ones that
     /// can add a fill.
     pub unfilled_iocs_with_twins: u64,
@@ -545,8 +547,23 @@ struct Twin {
     key: u64,
 }
 
+/// Where to place unfilled IOCs when block time alone cannot identify
+/// their batch. These are sensitivity scenarios, not execution bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitIoc {
+    /// Historical study convention.
+    #[default]
+    First,
+    /// Wait until the final batch at this timestamp.
+    Last,
+    /// Ignore IOCs in multi-batch blocks only.
+    Exclude,
+}
+
 #[derive(Default)]
 struct State {
+    split_ioc: SplitIoc,
+    ambiguous_iocs: u64,
     batch: Option<Batch>,
     pos: usize,
     twins: Vec<Twin>,
@@ -593,8 +610,7 @@ impl State {
     /// Run the unfilled IOCs of this batch's block against its twins,
     /// after every taker that printed: each IOC fills the twins it
     /// crosses, best price first and then queue order, up to what the
-    /// joint arm has left them. The IOCs of a block go with its first
-    /// batch that ends, and only once.
+    /// joint arm has left them. Consume each IOC at most once.
     fn fill_iocs(&mut self, b: &Batch) {
         while self
             .iocs
@@ -602,6 +618,17 @@ impl State {
             .is_some_and(|x| x.ts_ns < b.ts_ns)
         {
             self.next_ioc += 1;
+        }
+        if b.nth == 0 && !b.last {
+            let count = self.iocs[self.next_ioc..].partition_point(|x| x.ts_ns == b.ts_ns);
+            self.ambiguous_iocs += count as u64;
+            if self.split_ioc == SplitIoc::Exclude {
+                self.next_ioc += count;
+                return;
+            }
+        }
+        if self.split_ioc == SplitIoc::Last && !b.last {
+            return;
         }
         while let Some(&ioc) = self.iocs.get(self.next_ioc).filter(|x| x.ts_ns == b.ts_ns) {
             self.next_ioc += 1;
@@ -900,8 +927,8 @@ pub fn cancels_before_takers_with_iocs(
 ///
 /// This is a sensitivity, not a forecast of a longer block: in a merged
 /// batch, cancels and post-only orders of a later block would also run
-/// before the takers of an earlier one, which history cannot show, so both
-/// arms count less than a merged batch would give.
+/// before the takers of an earlier one. The data cannot determine the
+/// direction of the resulting change in allocation.
 ///
 /// # Errors
 ///
@@ -914,8 +941,29 @@ pub fn priority_rules(
     iocs: &[UnfilledIoc],
     window: u64,
 ) -> Result<Report, ReplayError> {
+    let policy = SplitIoc::First;
+    priority_rules_with_ioc_policy(book, events, scale, horizons_ns, iocs, window, policy)
+}
+
+/// Run [`priority_rules`] with an explicit split-block IOC policy.
+/// Single-batch blocks are the same under every policy. Supply IOCs in
+/// timestamp order, as returned by [`unfilled_iocs`].
+///
+/// # Errors
+///
+/// As [`priority_rules`].
+pub fn priority_rules_with_ioc_policy(
+    book: Book,
+    events: &[Event],
+    scale: Scale,
+    horizons_ns: &[u64],
+    iocs: &[UnfilledIoc],
+    window: u64,
+    split_ioc: SplitIoc,
+) -> Result<Report, ReplayError> {
     let mut replay = Replay::new(book, events, ReplayConfig::default());
     let mut st = State {
+        split_ioc,
         iocs: iocs.to_vec(),
         window,
         ..State::default()
@@ -934,6 +982,7 @@ pub fn priority_rules(
         cancels: st.cancels,
         cancels_with_takers: st.cancels_with_takers,
         unfilled_iocs: iocs.len() as u64,
+        ambiguous_iocs: st.ambiguous_iocs,
         unfilled_iocs_with_twins: st.iocs_with_twins,
         anomalies: st.anomalies,
         ..Report::default()
@@ -1148,6 +1197,37 @@ mod tests {
     fn run_iocs(events: &[Event], iocs: &[UnfilledIoc]) -> Report {
         let scale = Scale::perp(5);
         cancels_before_takers_with_iocs(Book::default(), events, scale, &[0], iocs).unwrap()
+    }
+
+    #[test]
+    fn split_ioc_moves_once_and_does_not_affect_later_blocks() {
+        let mut events = two_bids_canceled();
+        // Maker after cancel starts a second batch at the same timestamp.
+        events.insert(4, add(4, 10, 4, Side::Bid, 980, 100_000));
+        events[5].seq = 5;
+        events.push(cancel(6, 20, 4, Side::Bid, 980));
+        let iocs = [ioc(10, Side::Ask, 990, 50_000), ioc(20, Side::Ask, 980, 50_000)];
+        for (policy, expected) in [
+            (SplitIoc::First, 99.0),
+            (SplitIoc::Last, 98.5),
+            (SplitIoc::Exclude, 49.0),
+        ] {
+            let report = priority_rules_with_ioc_policy(
+                Book::default(),
+                &events,
+                Scale::perp(5),
+                &[0],
+                &iocs,
+                1,
+                policy,
+            )
+            .unwrap();
+            assert_eq!(report.ambiguous_iocs, 1);
+            assert!(close(report.joint_ioc.notional, expected));
+            if policy == SplitIoc::First {
+                assert_eq!(report, run_iocs(&events, &iocs));
+            }
+        }
     }
 
     #[test]

@@ -104,3 +104,49 @@ fn impact_mode_leaves_a_one_order_per_side_quoter_unchanged() {
     assert_ne!(off.len(), 0);
     assert_eq!(off, fills(true));
 }
+
+#[test]
+fn capped_quoter_reserves_pending_and_canceling_orders() {
+    let joined = common::load().reconciled();
+    let scale = Scale::perp(5);
+    let limit = 800;
+    for latency in [1, 3, 6] {
+        let replay = Replay::new(
+            joined.seeded_book().unwrap(),
+            &joined.events,
+            ReplayConfig::default(),
+        );
+        let cfg = SimConfig {
+            latency: NonZeroU64::new(latency).unwrap(),
+            ..SimConfig::default()
+        };
+        let sim = Simulator::unverified(replay, cfg).with_order_rules(scale);
+        let mut runner = Runner::new(sim, Quoter::new(scale).with_inventory_limit(limit));
+        let mut position = 0_i128;
+        let mut seen = 0;
+        while let Some(block) = runner.step() {
+            block.unwrap();
+            let sim = runner.sim();
+            for fill in &sim.fills()[seen..] {
+                let lots = i128::from(fill.sz.0);
+                match sim.order(fill.id).side {
+                    Side::Bid => position += lots,
+                    Side::Ask => position -= lots,
+                }
+                assert!(position.abs() <= i128::from(limit));
+            }
+            seen = sim.fills().len();
+            let (mut low, mut high) = (position, position);
+            for id in sim.open_orders() {
+                let order = sim.order(id);
+                let remaining = i128::from(order.sz.0 - order.filled.0);
+                match order.side {
+                    Side::Bid => high += remaining,
+                    Side::Ask => low -= remaining,
+                }
+            }
+            assert!(low >= -i128::from(limit) && high <= i128::from(limit));
+        }
+        assert!(seen > 0);
+    }
+}

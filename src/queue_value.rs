@@ -120,7 +120,7 @@ struct State<'c> {
     live: Vec<Live>,
     /// Index of the first twin whose last mid is not yet recorded.
     open: usize,
-    next_instant: u64,
+    next_instant: Option<u64>,
     block_ts: u64,
 }
 
@@ -138,9 +138,12 @@ impl Observer for State<'_> {
             l.q.end_block();
         }
         self.block_ts = block.ts_ns.saturating_sub(self.cfg.start_ns);
-        while self.next_instant <= self.cfg.last_ns && self.block_ts >= self.next_instant {
-            self.place(book, self.next_instant);
-            self.next_instant += self.cfg.every_ns;
+        while let Some(instant) = self.next_instant {
+            if instant > self.cfg.last_ns || instant > self.block_ts {
+                break;
+            }
+            self.place(book, instant);
+            self.next_instant = instant.checked_add(self.cfg.every_ns);
         }
         // After placing: a block that comes more than a horizon after an
         // instant is that horizon's block too.
@@ -227,20 +230,35 @@ impl State<'_> {
 /// Run the twins over a replay of `events` from `book`.
 ///
 /// Twins still open when the data ends keep the mids they have; a twin
-/// whose horizon was not reached has fewer mids than horizons.
+/// whose horizon was not reached has `None` at that index.
 ///
 /// # Errors
 ///
-/// Returns the replay's first error (a gap, or an event the book rejects);
+/// Rejects zero cadence, empty or non-increasing horizons and timestamps
+/// outside the nanosecond range. Otherwise returns the first replay error;
 /// reconcile the data first.
 pub fn run(book: Book, events: &[Event], cfg: &Config) -> Result<Vec<Twin>, ReplayError> {
+    if cfg.every_ns == 0 {
+        return Err(ReplayError::InvalidSchedule("zero sampling interval"));
+    }
+    let Some(&last) = cfg.horizons_ns.last() else {
+        return Err(ReplayError::InvalidSchedule("missing horizons"));
+    };
+    if cfg.horizons_ns.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ReplayError::InvalidSchedule("horizons must increase"));
+    }
+    let final_sample = cfg.last_ns - cfg.last_ns % cfg.every_ns;
+    cfg.start_ns
+        .checked_add(final_sample)
+        .and_then(|t| t.checked_add(last))
+        .ok_or(ReplayError::InvalidSchedule("timestamp overflow"))?;
     let mut replay = Replay::new(book, events, ReplayConfig::default());
     let mut st = State {
         cfg,
         twins: Vec::new(),
         live: Vec::new(),
         open: 0,
-        next_instant: 0,
+        next_instant: Some(0),
         block_ts: 0,
     };
     while let Some(b) = replay.step_observed(&mut st) {
@@ -253,4 +271,28 @@ pub fn run(book: Book, events: &[Event], cfg: &Config) -> Result<Vec<Twin>, Repl
         t.mids.resize(cfg.horizons_ns.len(), None);
     }
     Ok(st.twins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedules_are_validated_even_without_events() {
+        let mut cfg = Config::plan(0);
+        let check = |cfg: &Config| run(Book::default(), &[], cfg);
+        cfg.every_ns = 0;
+        assert!(check(&cfg).is_err());
+        cfg.every_ns = 10;
+        for horizons in [vec![], vec![2, 1], vec![1, 1]] {
+            cfg.horizons_ns = horizons;
+            assert!(check(&cfg).is_err());
+        }
+        cfg.last_ns = 19;
+        cfg.start_ns = u64::MAX - 12;
+        cfg.horizons_ns = vec![0, 2];
+        assert!(check(&cfg).is_ok());
+        cfg.horizons_ns.push(3);
+        assert!(check(&cfg).is_err());
+    }
 }

@@ -30,15 +30,14 @@ fn sim(j: &Joined, latency: u64, cancel_timing: CancelTiming) -> Simulator<'_> {
 }
 
 /// Writes the digest and never acts.
-struct Digester<'e> {
-    events: &'e [hl_replay::Event],
+struct Digester {
     d: Digest,
 }
 
-impl Strategy for Digester<'_> {
+impl Strategy for Digester {
     fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
         let b = *ctx.block().unwrap();
-        self.d.write_block(ctx.book(), self.events, &b, 5);
+        self.d.write_block(ctx.book(), ctx.events(), &b, 5);
     }
 }
 
@@ -46,7 +45,6 @@ impl Strategy for Digester<'_> {
 fn a_strategy_that_does_nothing_reproduces_the_golden_digest() {
     let j = joined();
     let s = Digester {
-        events: &j.events,
         d: Digest::default(),
     };
     let mut r = Runner::new(sim(&j, 1, CancelTiming::BeforeTakers), s);

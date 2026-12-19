@@ -9,5 +9,5 @@ index 1703f49..1d630ad 100644
 -            (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
 +            (o.side == Side::Ask, self.rested_at[id.0 as usize], px)
          });
-         for id in order {
+         for &id in &order {
              let queue = self.queues[id.0 as usize]

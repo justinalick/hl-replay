@@ -167,6 +167,17 @@ impl Pnl {
         self.inventory = self.position as f64 / sz_div * (mark.0 as f64 / px_div);
         self
     }
+
+    /// Value open inventory at the unrounded mid. Flat positions need no mid.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn marked_at_mid(mut self, book: &Book, scale: Scale) -> Option<Self> {
+        self.inventory = if self.position == 0 {
+            0.0
+        } else {
+            self.position as f64 / pow10(scale.sz_decimals) * mid_price(book, scale)?
+        };
+        Some(self)
+    }
 }
 
 fn pow10(decimals: u32) -> f64 {
@@ -180,6 +191,14 @@ pub fn mid(book: &Book) -> Option<Px> {
     Some(Px(b.0 + (a.0 - b.0) / 2))
 }
 
+/// Midpoint in quote currency, retaining half price units for valuation.
+#[allow(clippy::cast_precision_loss)]
+pub fn mid_price(book: &Book, scale: Scale) -> Option<f64> {
+    let bid = book.best_bid()?.0 as f64;
+    let ask = book.best_ask()?.0 as f64;
+    Some(f64::midpoint(bid, ask) / pow10(scale.px_decimals))
+}
+
 /// What a strategy sees and does, once per call.
 pub struct Ctx<'s, 'a> {
     sim: &'s mut Simulator<'a>,
@@ -187,7 +206,7 @@ pub struct Ctx<'s, 'a> {
     new_from: usize,
 }
 
-impl<'a> Ctx<'_, 'a> {
+impl Ctx<'_, '_> {
     /// The historical book after the block (before the first block: the
     /// seeded book).
     pub fn book(&self) -> &Book {
@@ -243,9 +262,28 @@ impl<'a> Ctx<'_, 'a> {
         self.sim.modify(id, px, sz)
     }
 
-    /// The simulator, read only.
-    pub fn sim(&self) -> &Simulator<'a> {
-        self.sim
+    /// The event prefix applied so far, including the current block.
+    /// The full replay is accessible outside callbacks via [`Runner::sim`].
+    ///
+    /// ```compile_fail
+    /// use hl_replay::strategy::Ctx;
+    /// fn peek(ctx: &Ctx<'_, '_>) {
+    ///     let _ = ctx.sim().replay().events();
+    /// }
+    /// ```
+    pub fn events(&self) -> &[crate::event::Event] {
+        let replay = self.sim.replay();
+        &replay.events()[..replay.position()]
+    }
+
+    /// All hypothetical orders submitted so far.
+    pub fn orders(&self) -> &[SimOrder] {
+        self.sim.orders()
+    }
+
+    /// Resting and pending orders, as in [`Simulator::open_orders`].
+    pub fn open_orders(&self) -> impl Iterator<Item = OrderId> + '_ {
+        self.sim.open_orders()
     }
 }
 
@@ -336,7 +374,7 @@ impl<'a, S: Strategy> Runner<'a, S> {
         &self.strategy
     }
 
-    /// Profit of every fill so far, marked at the current mid ([`mid`]).
+    /// Profit of every fill so far, marked at [`mid_price`].
     /// `None` when the book has no mid and the position is open. `fees`
     /// includes the post-only priority fees the simulator's orders paid
     /// ([`Simulator::alo_priority_fees`], charged at placement, filled or
@@ -348,10 +386,7 @@ impl<'a, S: Strategy> Runner<'a, S> {
             / (pow10(scale.px_decimals)
                 * pow10(scale.sz_decimals)
                 * crate::priority::RATE_DENOM as f64);
-        if p.position == 0 {
-            return Some(p);
-        }
-        Some(p.marked(mid(self.sim.book())?, scale))
+        p.marked_at_mid(self.sim.book(), scale)
     }
 
     /// Take the simulator and the strategy back.
@@ -494,6 +529,15 @@ mod tests {
         assert_eq!(mid(&book), None);
         book.apply(&add(2, Side::Ask, 103)).unwrap();
         assert_eq!(mid(&book), Some(Px(101)));
+        let scale = Scale::perp(5);
+        for (position, value) in [(100_000, 10.15), (-100_000, -10.15)] {
+            let pnl = Pnl {
+                position,
+                ..Pnl::default()
+            };
+            let marked = pnl.marked_at_mid(&book, scale).unwrap();
+            assert!((marked.inventory - value).abs() < 1e-12);
+        }
     }
 
     /// Records every call, and quotes once.
@@ -505,11 +549,17 @@ mod tests {
 
     impl Strategy for Probe {
         fn on_start(&mut self, ctx: &mut Ctx<'_, '_>) {
+            assert!(ctx.events().is_empty());
+            assert!(ctx.orders().is_empty());
             self.calls.push((None, ctx.new_fills().len()));
             self.id = Some(ctx.submit(Side::Bid, Px(100), Sz(3), Tif::Alo));
         }
         fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
-            let b = ctx.block().unwrap().index;
+            let block = ctx.block().unwrap();
+            let b = block.index;
+            assert_eq!(ctx.events().len(), block.end);
+            assert_eq!(ctx.events().last().unwrap().ts_ns, block.ts_ns);
+            assert_eq!(ctx.orders().len(), 1);
             self.calls.push((Some(b), ctx.new_fills().len()));
             assert_eq!(ctx.effective_block(), b + 1);
         }

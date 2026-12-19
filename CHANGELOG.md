@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Replay and study safeguards
+
+- **Rust API migration.** Strategy callbacks now use `ctx.events()` (the applied prefix), `ctx.orders()` and `ctx.open_orders()` in place of `ctx.sim()`. Use `Runner::sim()` outside the callback for the complete replay. A strategy can still read data provided separately by its caller. Oxford seeds remain window-dependent.
+- Rust and Python value inventory at the unrounded historical midpoint. The integer helper `strategy::mid` still rounds down. Use `strategy::mid_price` for the mark in quote currency. Python rejects nonfinite fee rates. Previously archived latency results retain their original valuation convention.
+- `latency::Quoter::with_inventory_limit(lots)` caps exposure for a quoter starting flat. It clips new orders, skips invalid residuals and waits for cancellation before repricing. This changes the time spent quoting. The original M15 strategy still uses its 3Q threshold by default.
+- `study::Report` gains `ambiguous_iocs`, also emitted in new study summaries. Use `priority_rules_with_ioc_policy` to compare `SplitIoc::First` (default), `Last` and `Exclude` on blocks with multiple batches. Add the new field to explicit report literals.
+- `ReplayError::InvalidSchedule` reports invalid queue-value sampling settings. Update exhaustive error matches. Replay also rejects impossible Oxford trade dates and avoids overflow in height checks and order scheduling. Impact replay reuses its price-time ordering buffer.
+
 Fixes from the independent review of 0.5.4 (issues 77, 78, 79, 81, 82; README fixes for 80 are on main).
 
 **Still can't do:**

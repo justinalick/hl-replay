@@ -87,6 +87,7 @@ fn run(
         )?;
         windows.push(json!({
             "blocks": n,
+            "ambiguous_iocs": r.ambiguous_iocs,
             "anomalies": r.anomalies,
             "cancel": arm(&r.joint_ioc),
             "post_only": arm(&r.post_only),

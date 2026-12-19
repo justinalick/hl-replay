@@ -92,6 +92,15 @@ class OneBid(hl_replay.Strategy):
         self.seen.extend(ctx.fills)
 
 
+@pytest.mark.parametrize("name", ["maker_fee", "taker_fee"])
+@pytest.mark.parametrize("rate", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_fees_rejected_before_callbacks(replay, name, rate):
+    strategy = OneBid()
+    with pytest.raises(ValueError, match="finite"):
+        replay.simulate(strategy, **{name: rate})
+    assert not hasattr(strategy, "id")
+
+
 def test_simulate_one_order(replay):
     s = OneBid()
     sim = replay.simulate(s, latency=2, maker_fee=0.00015)

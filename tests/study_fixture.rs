@@ -161,6 +161,7 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
     assert_eq!(r.after_all_joint, plain.after_all_joint);
     assert_eq!(r.baseline, plain.baseline);
     assert_eq!((r.unfilled_iocs, r.unfilled_iocs_with_twins), (2134, 82));
+    assert_eq!(r.ambiguous_iocs, 8);
     let a = &r.joint_ioc;
     assert_eq!((a.orders, a.fills), (187, 547));
     assert!(close(a.size, 27.387_9, 1e-4), "{a:#?}");

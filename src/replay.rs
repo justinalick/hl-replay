@@ -236,6 +236,8 @@ impl fmt::Display for Gap {
 /// Replay failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayError {
+    /// Invalid queue-value sampling schedule, rejected before replay.
+    InvalidSchedule(&'static str),
     /// A gap with `fail_on_gap` set.
     Gap(Gap),
     /// The book rejected an event.
@@ -250,6 +252,7 @@ pub enum ReplayError {
 impl fmt::Display for ReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSchedule(reason) => write!(f, "invalid sampling schedule: {reason}"),
             Self::Gap(g) => write!(f, "gap: {g}"),
             Self::Book { seq, err } => write!(f, "event {seq}: {err}"),
         }
@@ -434,7 +437,7 @@ impl<'a> Replay<'a> {
             if next < prev {
                 return Some(Gap::BlockReversal { seq, prev, next });
             }
-            if next > prev + 1 && self.cfg.check_heights {
+            if self.cfg.check_heights && next - prev > 1 {
                 return Some(Gap::MissingBlocks { seq, prev, next });
             }
         }
@@ -608,6 +611,17 @@ mod tests {
         // the book as the last block left it.
         assert_eq!(r.events(), &v[..]);
         assert_eq!(r.into_book().len(), 4);
+    }
+
+    #[test]
+    fn maximum_height_does_not_wrap() {
+        let mut replay = Replay::new(Book::default(), &[], ReplayConfig::default());
+        replay.prev = Some((10, Some(u64::MAX)));
+        assert_eq!(replay.gap(1, 11, Some(u64::MAX)), None);
+        assert!(matches!(
+            replay.gap(1, 11, Some(0)),
+            Some(Gap::BlockReversal { .. })
+        ));
     }
 
     #[test]

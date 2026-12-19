@@ -659,6 +659,8 @@ struct State {
     orders: Vec<SimOrder>,
     queues: Vec<Option<Queue>>,
     resting: Vec<OrderId>,
+    /// Reused ordering buffer, independent of swap removals during matching.
+    impact_order: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
     fills: Vec<SimFill>,
     block: u64,
@@ -830,10 +832,13 @@ impl<'a> Simulator<'a> {
         self.replay.book()
     }
 
-    /// Block in which an action submitted now takes effect.
+    /// Block in which an action submitted now takes effect. An arrival
+    /// beyond the representable replay range stays pending at `u64::MAX`.
     pub fn effective_block(&self) -> u64 {
         // Submitted after block t = done - 1, effective at t + k.
-        self.replay.blocks_done() + self.st.cfg.latency.get() - 1
+        self.replay
+            .blocks_done()
+            .saturating_add(self.st.cfg.latency.get() - 1)
     }
 
     /// Submit an order. It reaches the book in [`Self::effective_block`].
@@ -1325,8 +1330,10 @@ impl State {
             EventKind::Add { sz, .. } => sz.0,
             _ => traded,
         };
-        let mut order = self.resting.clone();
-        order.sort_by_key(|id| {
+        let mut order = std::mem::take(&mut self.impact_order);
+        order.clone_from(&self.resting);
+        // Each resting order has a unique arrival index, so ties are impossible.
+        order.sort_unstable_by_key(|id| {
             let o = &self.orders[id.0 as usize];
             let px = match o.side {
                 Side::Bid => -o.px.0,
@@ -1334,7 +1341,7 @@ impl State {
             };
             (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
         });
-        for id in order {
+        for &id in &order {
             let queue = self.queues[id.0 as usize]
                 .as_mut()
                 .expect("resting orders have a queue");
@@ -1344,6 +1351,7 @@ impl State {
                 self.record_fill(slot, filled, e);
             }
         }
+        self.impact_order = order;
     }
 
     fn apply_cancel(&mut self, id: OrderId) {
@@ -1660,6 +1668,22 @@ mod tests {
 
     fn step(s: &mut Simulator<'_>) -> Block {
         s.step().unwrap().unwrap()
+    }
+
+    #[test]
+    fn extreme_latency_keeps_the_order_pending() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2);
+        e.add(20, 2, BID, 100, 1);
+        e.add(30, 3, BID, 100, 5);
+        let mut s = sim(&e.0, u64::MAX, CancelTiming::BeforeTakers);
+        assert_eq!(s.effective_block(), u64::MAX - 1);
+        step(&mut s);
+        step(&mut s);
+        let id = s.submit(BID, Px(99), Sz(1), Tif::Alo);
+        assert_eq!(s.order(id).live_block, u64::MAX);
+        step(&mut s);
+        assert_eq!(s.order(id).status, Status::Pending);
     }
 
     #[test]

@@ -117,7 +117,14 @@ fn parse_time_ns(s: &str) -> Option<u64> {
     };
     let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    let in_range = (1..=12).contains(&month) && (1..=31).contains(&day);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + u64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    let in_range = (1..=days).contains(&day);
     if year < 1970 || !in_range || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
@@ -168,6 +175,9 @@ mod tests {
             "2025-00-01T00:00:00",
             "2025-12-00T00:00:00",
             "2025-12-32T00:00:00",
+            "2025-04-31T00:00:00",
+            "2025-02-29T00:00:00",
+            "2100-02-29T00:00:00",
             "2025-12-01T24:00:00",
             "2025-12-01T00:60:00",
             "2025-12-01T00:00:60",

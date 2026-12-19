@@ -559,7 +559,9 @@ class _Replay:
         ``latency`` is in blocks (at least 1). ``cancel_timing`` is
         ``"before_takers"`` (Hyperliquid's rule) or ``"after_takers"`` (the
         counterfactual). Fees are fractions of notional, so ``0.00015`` is
-        1.5 bp; a negative maker fee is a rebate. By default hypothetical
+        1.5 bp. Both rates must be finite. A negative maker fee is a rebate.
+        Inventory is marked at the unrounded historical midpoint, including
+        half price units. By default hypothetical
         orders never change the historical book. ``impact=True`` turns on
         market-impact mode (DESIGN.md section 7): hypothetical takers take
         size from the orders they hit, and hypothetical resting orders take

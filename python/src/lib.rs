@@ -357,6 +357,9 @@ impl Session {
         alo_rate: u64,
         alo_rates: Option<PyRef<'py, AloRates>>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        if !maker_fee.is_finite() || !taker_fee.is_finite() {
+            return Err(PyValueError::new_err("fee rates must be finite"));
+        }
         if alo_rate > 0 && alo_rates.is_none() {
             return Err(PyValueError::new_err(
                 "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
@@ -740,10 +743,10 @@ impl PyStrategy<'_> {
         let (bid, ask) = (top(Side::Bid), top(Side::Ask));
         let px = |p: Px| p.0 as f64 / self.px_div;
         let sz = |s: u64| s as f64 / self.sz_div;
-        let n = u32::try_from(ctx.sim().orders().len()).map_err(err)?;
+        let n = u32::try_from(ctx.orders().len()).map_err(err)?;
         let mut resting = std::collections::BTreeMap::new();
         let mut open = std::collections::BTreeMap::new();
-        for id in ctx.sim().open_orders() {
+        for id in ctx.open_orders() {
             let o = ctx.order(id);
             open.insert(id.0, status_name(o.status));
             if let (Status::Resting, Some(q)) = (o.status, ctx.queue_position(id)) {
@@ -957,16 +960,12 @@ impl Session {
         // Post-only priority fees are charged at placement, filled or not:
         // part of the cost, so in `fees` and `net`.
         p.fees += prio_fees;
-        let mark = strategy::mid(sim.book());
-        let marked = match (p.position, mark) {
-            (0, _) => Some(p),
-            (_, Some(m)) => Some(p.marked(m, self.scale)),
-            (_, None) => None,
-        };
+        let mark = strategy::mid_price(sim.book(), self.scale);
+        let marked = p.marked_at_mid(sim.book(), self.scale);
         let d = PyDict::new(py);
         d.set_item("position", p.position as f64 / self.sz_div)?;
         d.set_item("cash", p.cash)?;
-        d.set_item("mark", mark.map(px))?;
+        d.set_item("mark", mark)?;
         d.set_item("inventory", marked.map(|m| m.inventory))?;
         d.set_item("gross", marked.map(|m| m.gross()))?;
         d.set_item("fees", p.fees)?;

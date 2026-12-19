@@ -100,6 +100,7 @@ fn run(
             "cancels": r.cancels,
             "cancels_with_takers": r.cancels_with_takers,
             "unfilled_iocs": r.unfilled_iocs,
+            "ambiguous_iocs": r.ambiguous_iocs,
             "unfilled_iocs_with_twins": r.unfilled_iocs_with_twins,
             "anomalies": r.anomalies,
             "mid_first_last": [r.mid_first_last.0, r.mid_first_last.1],

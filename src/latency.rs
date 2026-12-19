@@ -224,6 +224,7 @@ pub struct Quoter {
     scale: Scale,
     q: u64,
     position: i64,
+    hard_limit: Option<u64>,
     orders: [Option<OrderId>; 2],
     canceling: [bool; 2],
     /// Mid after every block: `(block time, mid in price units)`.
@@ -242,10 +243,35 @@ impl Quoter {
             scale,
             q: 0,
             position: 0,
+            hard_limit: None,
             orders: [None; 2],
             canceling: [false; 2],
             mids: Vec::new(),
         }
+    }
+
+    /// Limit the absolute position in lots, including the remaining size of
+    /// the order on each side. Zero disables quoting. Start with a flat book
+    /// and no other strategy orders. The default study has no hard limit.
+    ///
+    /// In this mode repricing waits for a cancel acknowledgment before sizing
+    /// the replacement. An outstanding order can still fill during that wait.
+    #[must_use]
+    pub fn with_inventory_limit(mut self, lots: u64) -> Self {
+        self.hard_limit = Some(lots);
+        self
+    }
+
+    fn quote_size(&self, side: Side, px: Px) -> Option<Sz> {
+        let Some(limit) = self.hard_limit else {
+            return Some(Sz(self.q));
+        };
+        let room = match side {
+            Side::Bid => limit.saturating_add_signed(self.position.saturating_neg()),
+            Side::Ask => limit.saturating_add_signed(self.position),
+        };
+        let size = Sz(self.q.min(room));
+        self.scale.check_order(px, size).ok().map(|()| size)
     }
 
     /// Quote size in lots (zero before the first book with a mid).
@@ -316,7 +342,9 @@ impl Quoter {
             let target = self.target(ctx.book(), side);
             match (self.orders[s], target) {
                 (None, Some(px)) => {
-                    self.orders[s] = Some(ctx.submit(side, px, Sz(self.q), Tif::Alo));
+                    if let Some(size) = self.quote_size(side, px) {
+                        self.orders[s] = Some(ctx.submit(side, px, size, Tif::Alo));
+                    }
                 }
                 (Some(id), None) => {
                     if ctx.order(id).status == Status::Resting && !self.canceling[s] {
@@ -327,7 +355,12 @@ impl Quoter {
                 (Some(id), Some(px)) => {
                     let o = *ctx.order(id);
                     if o.status == Status::Resting && o.px != px && !self.canceling[s] {
-                        self.orders[s] = Some(ctx.modify(id, px, Sz(self.q)));
+                        if self.hard_limit.is_some() {
+                            ctx.cancel(id);
+                            self.canceling[s] = true;
+                        } else {
+                            self.orders[s] = Some(ctx.modify(id, px, Sz(self.q)));
+                        }
                     }
                 }
                 (None, None) => {}
@@ -383,4 +416,24 @@ pub fn markout_sums(
         out[si(side)].1 += edge * sz;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_clips_both_sides_and_skips_dust() {
+        let mut quoter = Quoter::new(Scale::perp(5)).with_inventory_limit(3_000);
+        quoter.q = 1_000;
+        let px = Px(900_000);
+        for (side, sign) in [(Side::Bid, 1), (Side::Ask, -1)] {
+            quoter.position = sign * 2_900;
+            assert_eq!(quoter.quote_size(side, px), Some(Sz(100)));
+            quoter.position = sign * 2_999;
+            assert_eq!(quoter.quote_size(side, px), None);
+            quoter.position = -sign * 3_000;
+            assert_eq!(quoter.quote_size(side, px), Some(Sz(1_000)));
+        }
+    }
 }
