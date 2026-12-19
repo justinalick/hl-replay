@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import NodeReplay, OxfordReplay, fixture_paths, node_fixture_paths, read_replica
 from .execution import review
-from .policies import compare
+from .policies import compare, paired
 from .research import explain_order, quality, survival, tables
 from .selection import audit, score_hour
 from .shadow import parity
@@ -25,6 +25,7 @@ def main():
             "tables",
             "quality",
             "compare",
+            "paired",
             "priority",
             "parity",
         ],
@@ -82,6 +83,7 @@ def main():
                     kw["rates"] = read_replica(kw.pop("replica"), kw.pop("asset"))
                 out = {
                     "compare": compare,
+                    "paired": paired,
                     "priority": compare,
                     "quality": quality,
                     "audit": audit,

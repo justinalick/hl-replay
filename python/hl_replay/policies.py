@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from decimal import Decimal
 from math import isfinite
 
@@ -156,6 +157,10 @@ def compare(
                 "passed": sum(v or 0 for v in sim.orders["priority_passed"]),
                 "dust_skips": strategy.dust,
                 "submitted": sim.orders.height,
+                "terminal_states": Counter(sim.orders["status"]),
+                "paid_without_jump": placement > 0
+                and not any(sim.orders["priority_jumped"]),
+                "deadline_markout": sign * (float(filled) * final - gross),
             }
         )
     baseline = rows[3]
@@ -181,3 +186,29 @@ def compare(
         "impact": impact,
         "rows": rows,
     }
+
+
+def paired(replay, windows, **options):
+    """Repeat the same arms on matched decision/deadline pairs. Nearest-rank quantiles."""
+    from math import ceil
+
+    if not windows:
+        raise ValueError("no windows")
+    runs = [compare(replay, start=a, deadline=b, **options) for a, b in windows]
+    summary = []
+    for arm in zip(*(run["rows"] for run in runs)):
+        worst = sorted(
+            range(len(arm)), key=lambda i: arm[i]["shortfall_bps"], reverse=True
+        )
+        values = sorted(x["shortfall_bps"] for x in arm)
+        summary.append(
+            {
+                "policy": arm[0]["policy"],
+                "rate_bps": arm[0]["rate_bps"],
+                "median_bps": values[ceil(len(values) * 0.5) - 1],
+                "p95_bps": values[ceil(len(values) * 0.95) - 1],
+                "incomplete_share": sum(x["residual"] > 0 for x in arm) / len(arm),
+                "worst_window_indices": worst[:5],
+            }
+        )
+    return {"runs": runs, "summary": summary}

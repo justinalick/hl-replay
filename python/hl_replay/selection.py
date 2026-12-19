@@ -136,6 +136,7 @@ def audit(
     model="predicted",
     fee_bps=0,
     include_trace=False,
+    breakdown_ms=None,
 ):
     """Signed maker markouts in quote units. Exact-position arm has no simulated clock."""
     if count <= 0 or not horizons:
@@ -165,6 +166,28 @@ def audit(
             str(h): _score(data, h, allocation, clock, model, fee_bps) for h in horizons
         },
     }
+    if breakdown_ms is not None:
+        strata = defaultdict(list)
+        for o in rows:
+            side = "bid" if o["sign"] == 1 else "ask"
+            position = "front" if o["ahead"] == 0 else "behind"
+            strata[f"{side}/{o['tif']}/{position}"].append(o)
+        result["breakdown_ms"] = breakdown_ms
+        result["strata"] = {
+            key: {
+                "sampled": len(items),
+                "excluded": sum(bool(o["excluded"]) for o in items),
+                "score": _score(
+                    dict(data, orders=items),
+                    breakdown_ms,
+                    allocation,
+                    clock,
+                    model,
+                    fee_bps,
+                ),
+            }
+            for key, items in sorted(strata.items())
+        }
     if include_trace:
         result["trace"] = data
     return result

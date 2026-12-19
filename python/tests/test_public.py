@@ -212,3 +212,16 @@ def test_book_review(btc):
         h.review([dict(fill, time=0)], replay=btc)["groups"][0]["marks"][0]["pre_mid"]
         is None
     )
+
+
+def test_paired_and_strata(btc):
+    from hl_replay.policies import paired
+
+    study = paired(btc, [(30, 60), (31, 61)], side="buy", size=0.002, limit=90500)
+    assert all(x["p95_bps"] >= x["median_bps"] for x in study["summary"])
+    result = audit(btc, count=500, horizons=[1000], breakdown_ms=1000)
+    assert sum(x["sampled"] for x in result["strata"].values()) == 500
+    assert (
+        sum(x["score"]["actual"]["lots"] for x in result["strata"].values())
+        == result["horizons_ms"]["1000"]["actual"]["lots"]
+    )
