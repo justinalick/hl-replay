@@ -464,6 +464,27 @@ Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.co
 - [x] `plugin/`: Claude Code plugin (server config and two skills, simulate-fills and fetch-oxford) and `.claude-plugin/marketplace.json`; `claude plugin validate` passes on both
 - [ ] Publishing `hl-replay-mcp` to PyPI is a separate decision; until then the plugin installs the server from this repository with `uvx`
 
+## Proposed public tools track
+
+These proposals need individual review under the milestone and backlog rules above. They do not advance the current milestone. Each row is a separate change with a release gate. Accept only tools that answer a question using reconciled replay, or help verify those answers. Keep analytics optional for Rust users. Installed examples should start with recorded data and show coverage and assumptions. Never publish account exports.
+
+| ID | Question | Minimum acceptance check |
+|---|---|---|
+| P0.1 | How much displayed size can I cross? | Exact lot and budget limits, partial walks, one-sided books and a read-only replay test |
+| P0.2 | What cost did my execution incur? | Reconcile duplicate IDs, signed fees, missed quantity and unknown benchmarks |
+| P0.3 | Can I verify a public benchmark offline? | Distinguish historical volume from short fixture marks, verify a pinned triple and reject damage |
+| P1.4 | How much depth survived? | Track original identities separately from additions and censor unfinished observations |
+| P1.5 | What happened before cancellation? | Preserve phase, ID, queue and clock uncertainty in a local timeline |
+| P1.6 | Which fills did the model miss? | Conserve lots, compare both clocks and publish coverage. Require day-level uncertainty before claiming systematic bias |
+| P1.7 | Can I reproduce an event study? | Separate past features from future labels with bounded joins and missing marks |
+| P1.8 | Should I take, post or split? | Reset each arm, enforce one cap and deadline, charge residual opportunity cost |
+| P2.9 | What does paying for priority buy? | Compare against zero rate and repost, including placement cost on unfilled orders. Require the fresh-ALO eligibility correction first |
+| P2.10 | Is this HIP-3 market usable at my size? | Compare common notionals, clock coverage and valid references, including closures |
+| P2.11 | Can I reproduce a live shadow quote? | Detect gaps, distinguish chain from active heights and report first divergence without signing |
+| P2.12 | Can other engines check matching rules? | Hand-calculated cases shared across Rust and an independent reader with a negative control |
+
+Keep the default Rust library free of new report dependencies and bundled dashboards. Review one row at a time. A draft or a short fixture run does not satisfy a release gate by itself.
+
 ## Backlog (locked until v0.1 and maintainer approval)
 
 Each item lists why it matters and what it depends on. Effort is in weekends.
