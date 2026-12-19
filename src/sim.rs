@@ -2244,6 +2244,35 @@ mod tests {
     /// its level that paid less, and while its window is open an add that
     /// paid more goes ahead of it; after the window nothing passes it.
     #[test]
+    fn public_matching_vectors() {
+        let suite: serde_json::Value =
+            serde_json::from_str(include_str!("public_data/matching-v1.json")).unwrap();
+        for v in suite["cases"].as_array().unwrap() {
+            let mut e = Ev(Vec::new());
+            e.add(0, 1, BID, 100, 5);
+            e.add(v["age_ns"].as_u64().unwrap(), 2, ASK, 101, 1);
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers)
+                .with_alo_priority(v["rate"].as_u64().unwrap(), FxHashMap::default());
+            step(&mut s);
+            let tif = match v["tif"].as_str().unwrap() {
+                "Alo" => Tif::Alo,
+                "Gtc" => Tif::Gtc,
+                "Ioc" => Tif::Ioc,
+                _ => panic!(),
+            };
+            let id = s.submit(BID, Px(v["px"].as_i64().unwrap()), Sz(2), tif);
+            step(&mut s);
+            assert_eq!(v["status"], format!("{:?}", s.order(id).status), "{v}");
+            assert_eq!(v["filled"], s.order(id).filled.0);
+            assert_eq!(
+                v["ahead"],
+                serde_json::json!(s.queue_position(id).map(|q| q.ahead.0))
+            );
+            assert_eq!(v["fee"], serde_json::json!(s.alo_priority_fees()));
+        }
+    }
+
+    #[test]
     fn only_fresh_alo_can_buy_priority() {
         for tif in [Tif::Gtc, Tif::Alo] {
             let mut e = Ev(Vec::new());

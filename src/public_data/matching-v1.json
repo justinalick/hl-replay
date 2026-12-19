@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "source": "Hand-calculated synthetic examples. Price-time plus ALO priority. No trading fees, no competitors paying. Not exchange certification.",
+  "setup": "At t=0 add bid 5 at 100. Submit hypothetical bid for 2. At age_ns add ask 1 at 101 and process the submission. Fee units are ticks times lots times rate in 0.0001 bp.",
+  "cases": [
+    {"tif":"Alo","px":100,"age_ns":1,"rate":0,"status":"Resting","filled":0,"ahead":5,"fee":0},
+    {"tif":"Alo","px":100,"age_ns":399999999,"rate":1,"status":"Resting","filled":0,"ahead":0,"fee":200},
+    {"tif":"Alo","px":100,"age_ns":400000000,"rate":1,"status":"Resting","filled":0,"ahead":5,"fee":200},
+    {"tif":"Gtc","px":100,"age_ns":1,"rate":1,"status":"Resting","filled":0,"ahead":5,"fee":0},
+    {"tif":"Alo","px":101,"age_ns":1,"rate":1,"status":"Rejected","filled":0,"ahead":null,"fee":0},
+    {"tif":"Ioc","px":101,"age_ns":1,"rate":1,"status":"Expired","filled":1,"ahead":null,"fee":0},
+    {"tif":"Gtc","px":101,"age_ns":1,"rate":1,"status":"Resting","filled":1,"ahead":0,"fee":0}
+  ]
+}
