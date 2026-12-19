@@ -4,6 +4,7 @@
 
 mod live;
 mod multi;
+mod selection;
 mod tools;
 
 use std::num::NonZeroU64;
@@ -199,6 +200,10 @@ fn load_node(
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
+    fn holdout_json(&self, seed: u64, count: usize, unknown_is_cancel: bool) -> PyResult<String> {
+        selection::trace(self, seed, count, unknown_is_cancel)
+    }
+
     fn cost_json(
         &self,
         options: &str,
