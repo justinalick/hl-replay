@@ -31,7 +31,8 @@ def compare(
         or slices < 1
         or start < 0
         or deadline >= len(b)
-        or deadline - start < max(3 * latency, latency + slices - 1)
+        or deadline - start
+        < max((4 if priority_bps else 3) * latency, latency + slices - 1)
     ):
         raise ValueError(
             "invalid intent or insufficient time for cancellation and fallback"
@@ -83,10 +84,12 @@ def compare(
             cancel = (
                 deadline - latency if self.arm == "passive" else deadline - 2 * latency
             )
-            if i == cancel:
+            if self.arm == "repost":
+                cancel = deadline - 3 * latency
+            if i == cancel or (self.arm == "repost" and i == deadline - latency):
                 for oid in ctx.open:
                     ctx.cancel(oid)
-            if i == start or (self.arm == "repost" and i == deadline - latency):
+            if i == start or (self.arm == "repost" and i == deadline - 2 * latency):
                 touch = ctx.best_bid if sign == 1 else ctx.best_ask
                 if touch and not ctx.open:
                     px = min(limit, touch) if sign == 1 else max(limit, touch)
@@ -136,24 +139,24 @@ def compare(
         opportunity = sign * residual * (final - initial)
         total = execution + fees + placement + opportunity
         rows.append(
-            dict(
-                policy=arm,
-                rate_bps=rate,
-                filled=float(filled),
-                residual=residual,
-                vwap=gross / float(filled) if filled else None,
-                completion_block=fills[-1]["block"] if not residual else None,
-                execution=execution,
-                trading_fees=fees,
-                placement=placement,
-                opportunity=opportunity,
-                shortfall=total,
-                shortfall_bps=10000 * total / (initial * size),
-                jumped=sum(v or 0 for v in sim.orders["priority_jumped"]),
-                passed=sum(v or 0 for v in sim.orders["priority_passed"]),
-                dust_skips=strategy.dust,
-                submitted=sim.orders.height,
-            )
+            {
+                "policy": arm,
+                "rate_bps": rate,
+                "filled": float(filled),
+                "residual": residual,
+                "vwap": gross / float(filled) if filled else None,
+                "completion_block": fills[-1]["block"] if not residual else None,
+                "execution": execution,
+                "trading_fees": fees,
+                "placement": placement,
+                "opportunity": opportunity,
+                "shortfall": total,
+                "shortfall_bps": 10000 * total / (initial * size),
+                "jumped": sum(v or 0 for v in sim.orders["priority_jumped"]),
+                "passed": sum(v or 0 for v in sim.orders["priority_passed"]),
+                "dust_skips": strategy.dust,
+                "submitted": sim.orders.height,
+            }
         )
     baseline = rows[3]
     for row in rows:
@@ -165,16 +168,16 @@ def compare(
             if row["placement"]
             else None
         )
-    return dict(
-        market=replay._coin,
-        side=side,
-        size=size,
-        limit=limit,
-        decision_mid=initial,
-        deadline_mid=final,
-        start=start,
-        deadline=deadline,
-        latency=latency,
-        impact=impact,
-        rows=rows,
-    )
+    return {
+        "market": replay._coin,
+        "side": side,
+        "size": size,
+        "limit": limit,
+        "decision_mid": initial,
+        "deadline_mid": final,
+        "start": start,
+        "deadline": deadline,
+        "latency": latency,
+        "impact": impact,
+        "rows": rows,
+    }

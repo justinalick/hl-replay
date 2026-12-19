@@ -40,14 +40,14 @@ def _cohort(initial, events, start, end):
             elif pct in low:
                 recovery.setdefault(pct, t - start)
     retained = sum(original.values())
-    return dict(
-        initial=total,
-        remaining=retained,
-        new_depth=sum(live.values()) - retained,
-        departed=dict(departed),
-        survival=retained / total if total else None,
-        recovery_ns={str(p): recovery.get(p) for p in sorted(low)},
-    )
+    return {
+        "initial": total,
+        "remaining": retained,
+        "new_depth": sum(live.values()) - retained,
+        "departed": dict(departed),
+        "survival": retained / total if total else None,
+        "recovery_ns": {str(p): recovery.get(p) for p in sorted(low)},
+    }
 
 
 def survival(replay, *, time_ns, side, limit, horizon_ms=1000, size=None):
@@ -84,7 +84,7 @@ def explain_order(replay, oid, *, cancel_ns=None):
     events = replay.events()
     rows = events.filter(pl.col("oid") == oid).to_dicts()
     if not rows:
-        return dict(market=replay._coin, matched=False)
+        return {"market": replay._coin, "matched": False}
     if sum(r["kind"] == "add" for r in rows) > 1:
         raise ValueError("ambiguous order generation")
     first = rows[0]
@@ -110,17 +110,17 @@ def explain_order(replay, oid, *, cancel_ns=None):
         qty = after
         q = replay.book_at(time_ns=e["ts_ns"]).filter(pl.col("oid") == oid)
         e["ahead_end_of_timestamp"] = q["size_ahead"][0] if len(q) else None
-    return dict(
-        market=replay._coin,
-        matched=True,
-        events=rows,
-        filled=filled,
-        remaining=qty,
-        cancel_effective_ns=next(
+    return {
+        "market": replay._coin,
+        "matched": True,
+        "events": rows,
+        "filled": filled,
+        "remaining": qty,
+        "cancel_effective_ns": next(
             (x["ts_ns"] for x in rows if x["remove_reason"] == "cancel"), None
         ),
-        causal_claim=None,
-    )
+        "causal_claim": None,
+    }
 
 
 def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
@@ -209,7 +209,7 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
     first, last = rows[0]["ts_ns"], rows[-1]["ts_ns"]
     durations = Counter()
     spread = 0
-    for a, b in zip(rows, rows[1:]):
+    for a, b in zip(rows, rows[1:]):  # noqa: RUF007 - Python 3.9
         dt = b["ts_ns"] - a["ts_ns"]
         x, y = a["bid_px_0"], a["ask_px_0"]
         if x and y and y > x:
@@ -243,20 +243,20 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
             else None
         )
         observations.append(
-            dict(
-                time_ns=t,
-                reference_state=status,
-                reference_age_ns=age,
-                basis_bps=basis,
-                cost=cost,
-            )
+            {
+                "time_ns": t,
+                "reference_state": status,
+                "reference_age_ns": age,
+                "basis_bps": basis,
+                "cost": cost,
+            }
         )
-    return dict(
-        market=replay._coin,
-        budget=budget,
-        multiplier=multiplier,
-        duration_ns=last - first,
-        coverage_ns=dict(durations),
-        spread_bps=spread / durations["valid"] if durations["valid"] else None,
-        observations=observations,
-    )
+    return {
+        "market": replay._coin,
+        "budget": budget,
+        "multiplier": multiplier,
+        "duration_ns": last - first,
+        "coverage_ns": dict(durations),
+        "spread_bps": spread / durations["valid"] if durations["valid"] else None,
+        "observations": observations,
+    }

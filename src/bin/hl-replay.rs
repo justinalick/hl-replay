@@ -168,7 +168,7 @@ fn help_for(cmd: Option<&str>) -> String {
         .split_once("Markets:")
         .and_then(|(_, rest)| rest.split_once("\n\n"))
         .map(|(m, _)| format!("\n\nMarkets:{m}"))
-        .filter(|_| cmd != "check")
+        .filter(|_| !matches!(cmd, "check" | "cost" | "review" | "benchmark"))
         .unwrap_or_default();
     format!(
         "Usage:\n{}{markets}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\

@@ -1,8 +1,10 @@
 """Local-only entry points. All monetary arithmetic lives in Rust."""
 
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 from . import _hl_replay as native
 
 
@@ -35,11 +37,68 @@ def _read(value):
     return Path(value).read_text(encoding="utf-8")
 
 
-def review(fills, *, intent=None) -> dict:
+def review(
+    fills, *, intent=None, replay=None, horizon_ms=1000, tolerance_ms=500
+) -> dict:
     """Review one account locally. Inputs are paths or lists of dicts."""
-    return json.loads(
-        native.review_json(_read(fills), None if intent is None else _read(intent))
+    raw = _read(fills)
+    report = json.loads(
+        native.review_json(raw, None if intent is None else _read(intent))
     )
+    if replay is None:
+        return report
+    import csv
+    import io
+    from bisect import bisect_left
+
+    if tolerance_ms < 0 or horizon_ms <= 0:
+        raise ValueError("invalid clock constraints")
+    records = (
+        json.loads(raw)
+        if raw.lstrip().startswith("[")
+        else list(csv.DictReader(io.StringIO(raw), skipinitialspace=True))
+    )
+    b = replay.top_of_book()
+    times = b["ts_ns"].to_list()
+
+    def mark(i, target):
+        if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ms * 1000000:
+            return None
+        bid, ask = b["bid_px_0"][i], b["ask_px_0"][i]
+        return (bid + ask) / 2 if bid and ask and ask > bid else None
+
+    for group in report["groups"]:
+        if group["market"] != replay._coin:
+            raise ValueError("market mismatch")
+        sign = 1 if group["side"] == "buy" else -1
+        group["marks"] = []
+        for index in group["rows"]:
+            fill = records[index - 1]
+            px = float(fill["px"])
+            # Exchange userFills time has only millisecond precision. Exclude the whole tick.
+            t = int(fill["time"]) * 1000000 if fill.get("time") is not None else None
+            before = after = None
+            if t is not None and times and times[0] <= t <= times[-1]:
+                before = mark(bisect_left(times, t) - 1, t)
+                target = t + horizon_ms * 1000000
+                after = mark(bisect_left(times, target), target)
+            group["marks"].append(
+                {
+                    "row": index,
+                    "pre_mid": before,
+                    "future_mid": after,
+                    "effective_spread_bps": 20000 * sign * (px / before - 1)
+                    if before
+                    else None,
+                    "markout_bps": 10000 * sign * (after / px - 1) if after else None,
+                }
+            )
+    report["clock"] = {
+        "source": "exchange_ms",
+        "horizon_ms": horizon_ms,
+        "tolerance_ms": tolerance_ms,
+    }
+    return report
 
 
 def benchmark(kind="csv", *, directory=None):

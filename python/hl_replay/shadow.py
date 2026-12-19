@@ -1,9 +1,10 @@
 """Local, unsigned virtual order recorder. Only a Live reader can place a probe."""
 
 from __future__ import annotations
-from bisect import bisect_right
+
 import json
 import os
+from bisect import bisect_right
 from time import time_ns
 
 
@@ -17,7 +18,14 @@ class Journal:
             raise ValueError("unverified session")
         if depth <= 0:
             raise ValueError("positive depth required")
-        self.intent = dict(coin=coin, side=side, px=px, sz=sz, latency=latency, tif=tif)
+        self.intent = {
+            "coin": coin,
+            "side": side,
+            "px": px,
+            "sz": sz,
+            "latency": latency,
+            "tif": tif,
+        }
         self.depth = depth
         self.live = live
         self.invalid = False
@@ -35,15 +43,15 @@ class Journal:
         h = self.live.health()
         head = self.live.head()
         self.invalid |= not h["serving"] or not head
-        row = dict(
-            schema=1,
-            intent=self.intent,
-            depth=self.depth,
-            observed_ns=time_ns(),
-            head=head,
-            verified_at=h.get("verified_at"),
-            valid=not self.invalid,
-        )
+        row = {
+            "schema": 1,
+            "intent": self.intent,
+            "depth": self.depth,
+            "observed_ns": time_ns(),
+            "head": head,
+            "verified_at": h.get("verified_at"),
+            "valid": not self.invalid,
+        }
         if not self.invalid:
             row.update(
                 book=self.live.l2(self.intent["coin"], self.depth),
@@ -86,22 +94,22 @@ def parity(replay, path):
             or not r["head"]
             or r["head"][0] < prev
         ):
-            return dict(state="invalid", row=i)
+            return {"state": "invalid", "row": i}
         prev = r["head"][0]
         if prev < heights[0] or prev > heights[-1]:
-            return dict(state="outside_active_window", row=i)
+            return {"state": "outside_active_window", "row": i}
         book = [list(x) for x in replay.l2_at(block=prev, depth=r["depth"]).iter_rows()]
         if book != r["book"]:
-            return dict(state="book_divergence", row=i, height=prev)
+            return {"state": "book_divergence", "row": i, "height": prev}
     start = rows[0]["head"][0]
     pos = bisect_right(heights, start)
     arrival = start + order["latency"]
     active = pos + order["latency"] - 1
-    info = dict(
-        chain_arrival=arrival,
-        active_arrival=heights[active] if active < len(heights) else None,
-        observations=len(rows),
-    )
+    info = {
+        "chain_arrival": arrival,
+        "active_arrival": heights[active] if active < len(heights) else None,
+        "observations": len(rows),
+    }
     if prev < arrival:
         return dict(state="pending", **info)
     if arrival not in heights:

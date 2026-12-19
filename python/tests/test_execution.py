@@ -1,34 +1,35 @@
 import csv
 import io
+
 import pytest
 from hl_replay import benchmark, cost, review
 
-BOOK = dict(
-    market="X",
-    sz_decimals=0,
-    bids=[["99", "2"], ["98", "3"]],
-    asks=[["101", "2"], ["102", "3"]],
-)
-FILL = dict(
-    coin="X",
-    side="B",
-    parent="alpha",
-    tid=1,
-    oid=2,
-    px="101",
-    sz="6",
-    fee="0.60",
-    feeToken="USDC",
-)
-INTENT = dict(
-    coin="X",
-    side="buy",
-    parent="alpha",
-    target="10",
-    decision_px="100",
-    deadline_px="103",
-    quote="USDC",
-)
+BOOK = {
+    "market": "X",
+    "sz_decimals": 0,
+    "bids": [["99", "2"], ["98", "3"]],
+    "asks": [["101", "2"], ["102", "3"]],
+}
+FILL = {
+    "coin": "X",
+    "side": "B",
+    "parent": "alpha",
+    "tid": 1,
+    "oid": 2,
+    "px": "101",
+    "sz": "6",
+    "fee": "0.60",
+    "feeToken": "USDC",
+}
+INTENT = {
+    "coin": "X",
+    "side": "buy",
+    "parent": "alpha",
+    "target": "10",
+    "decision_px": "100",
+    "deadline_px": "103",
+    "quote": "USDC",
+}
 
 
 def test_cost():
@@ -42,7 +43,7 @@ def test_cost():
     assert cost("sell", book=BOOK, size=4)["cost_mid_bps"] == pytest.approx(150)
     assert cost("buy", book=dict(BOOK, bids=[]), size=4)["mid"] is None
     assert cost("buy", book=dict(BOOK, asks=[]), size=4)["vwap"] is None
-    for args in [dict(size="0.5"), dict(size=0), dict(size=2, quote_budget=1)]:
+    for args in [{"size": "0.5"}, {"size": 0}, {"size": 2, "quote_budget": 1}]:
         with pytest.raises(ValueError):
             cost("buy", book=BOOK, **args)
 

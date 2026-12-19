@@ -7,8 +7,9 @@ import io
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from pathlib import Path
 from math import isclose
+from pathlib import Path
+
 from .execution import benchmark
 
 
@@ -116,11 +117,11 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
             else None
         )
     if model == "predicted" and not any(g["missing_quote"] for g in groups.values()):
-        result["gross_error"] = dict(
-            timing=groups["sim_matched"]["gross"] - groups["captured"]["gross"],
-            excess=groups["excess"]["gross"],
-            omission=-groups["missed"]["gross"],
-        )
+        result["gross_error"] = {
+            "timing": groups["sim_matched"]["gross"] - groups["captured"]["gross"],
+            "excess": groups["excess"]["gross"],
+            "omission": -groups["missed"]["gross"],
+        }
     return result
 
 
@@ -147,23 +148,23 @@ def audit(
     rows = data["orders"]
     if len(rows) != min(count, data["eligible"]):
         raise ValueError("incomplete sample")
-    result = dict(
-        schema=1,
-        market=replay._coin,
-        eligible=data["eligible"],
-        same_block=data["same_block"],
-        sampled=len(rows),
-        seed=seed,
-        model=model,
-        clock=clock,
-        allocation=allocation,
-        fee_bps=fee_bps,
-        coverage=Counter(o["excluded"] or "included" for o in rows),
-        states=Counter(o["status"] for o in rows),
-        horizons_ms={
+    result = {
+        "schema": 1,
+        "market": replay._coin,
+        "eligible": data["eligible"],
+        "same_block": data["same_block"],
+        "sampled": len(rows),
+        "seed": seed,
+        "model": model,
+        "clock": clock,
+        "allocation": allocation,
+        "fee_bps": fee_bps,
+        "coverage": Counter(o["excluded"] or "included" for o in rows),
+        "states": Counter(o["status"] for o in rows),
+        "horizons_ms": {
             str(h): _score(data, h, allocation, clock, model, fee_bps) for h in horizons
         },
-    )
+    }
     if include_trace:
         result["trace"] = data
     return result
@@ -171,8 +172,9 @@ def audit(
 
 def score_hour(directory, label):
     """Only score a pinned Oxford triple. Return deviations from published volumes."""
-    from . import OxfordReplay
     import hashlib
+
+    from . import OxfordReplay
 
     entries = [
         r
@@ -200,14 +202,14 @@ def score_hour(directory, label):
     result = audit(OxfordReplay(*files, coin=base["coin"]), seed=seed)
     fields = ("actual", "predicted")
     values = {k: result["horizons_ms"]["1000"][k]["quote"] for k in fields}
-    return dict(
-        label=label,
-        hours_scored=1,
-        expected={k: float(base[k]) for k in fields},
-        reproduces=result["sampled"] == 20000
+    return {
+        "label": label,
+        "hours_scored": 1,
+        "expected": {k: float(base[k]) for k in fields},
+        "reproduces": result["sampled"] == 20000
         and all(
             isclose(values[k], float(base[k]), abs_tol=0.00001, rel_tol=0)
             for k in fields
         ),
-        result=result,
-    )
+        "result": result,
+    }

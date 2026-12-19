@@ -3,9 +3,11 @@
 import argparse
 import json
 from pathlib import Path
+
 from . import NodeReplay, OxfordReplay, fixture_paths, node_fixture_paths, read_replica
-from .research import explain_order, survival, tables, quality
+from .execution import review
 from .policies import compare
+from .research import explain_order, quality, survival, tables
 from .selection import audit, score_hour
 from .shadow import parity
 
@@ -16,6 +18,7 @@ def main():
         "command",
         choices=[
             "audit",
+            "review",
             "score-hour",
             "survival",
             "explain-order",
@@ -48,7 +51,11 @@ def main():
             if args.source:
                 config = json.loads(args.source.read_text())
                 kind = config.pop("kind")
-                replay = {"node": NodeReplay, "oxford": OxfordReplay}[kind](**config)
+                replay = {
+                    "node": NodeReplay,
+                    "oxford": OxfordReplay,
+                    "archive": NodeReplay.from_archive,
+                }[kind](**config)
             elif args.fixture:
                 replay = (
                     OxfordReplay(*fixture_paths())
@@ -57,13 +64,17 @@ def main():
                 )
             else:
                 p.error("choose --source or --fixture")
-            if args.command == "tables":
+            if args.command == "review":
+                out = review(replay=replay, **kw)
+            elif args.command == "tables":
                 if not kw.get("output"):
                     p.error("supply an output directory")
                 f, l = tables(replay, **kw)
-                out = dict(
-                    features=len(f), labels=len(l), marked=l["future_mid"].count()
-                )
+                out = {
+                    "features": len(f),
+                    "labels": len(l),
+                    "marked": l["future_mid"].count(),
+                }
             else:
                 if args.command == "priority":
                     if not kw.get("priority_bps"):

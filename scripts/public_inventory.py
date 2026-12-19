@@ -12,7 +12,8 @@ def require(ok, msg):
 
 
 base = Path("study/fidelity/fidelity_sums.json.gz")
-hours = json.load(gzip.open(base))["hours"]
+with gzip.open(base) as published:
+    hours = json.load(published)["hours"]
 with open("docs/m9-hours.tsv") as f:
     index = {
         (r["coin"], r["date"], int(r["hour"])): r
@@ -28,7 +29,7 @@ for label, cell in sorted(hours.items()):
     ref = index[coin, date, n]
     require(ref["status"] == "ok" and cell[coin + "|sampled"] == 20000, label)
 
-    def total(k, tif=None):
+    def total(k, tif=None, cell=cell):
         return sum(
             v
             for name, v in cell.items()
@@ -36,18 +37,18 @@ for label, cell in sorted(hours.items()):
             and (tif is None or name.split("|")[2] == str(tif))
         )
 
-    row = dict(
-        label=label,
-        coin=coin,
-        date=date,
-        hour=n,
-        orders=int(total("n")),
-        traded=int(total("n_act")),
-        both=int(total("n_both")),
-        actual=total("act_usd"),
-        predicted=total("pred_usd"),
-        exact=total("exact_usd"),
-    )
+    row = {
+        "label": label,
+        "coin": coin,
+        "date": date,
+        "hour": n,
+        "orders": int(total("n")),
+        "traded": int(total("n_act")),
+        "both": int(total("n_both")),
+        "actual": total("act_usd"),
+        "predicted": total("pred_usd"),
+        "exact": total("exact_usd"),
+    }
     for tif, t in enumerate(["alo", "gtc"]):
         for k in ["act_usd", "pred_usd"]:
             row[t + "_" + k] = total(k, tif)
@@ -64,12 +65,12 @@ for label, cell in sorted(hours.items()):
     ]:
         files[rel] = 1
         manifest.append(
-            dict(
-                label=label,
-                member=rel,
-                extract=stem + "_" + suffix,
-                sha256_of_extract=ref[typ + "_sha256"],
-            )
+            {
+                "label": label,
+                "member": rel,
+                "extract": stem + "_" + suffix,
+                "sha256_of_extract": ref[typ + "_sha256"],
+            }
         )
 require(len(files) == 200 and len(manifest) == 360, "wrong file count")
 for name, items in [("hourly.csv", rows), ("inputs.csv", manifest)]:
