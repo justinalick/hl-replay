@@ -173,7 +173,7 @@ fn help_for(cmd: Option<&str>) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(feature = "analytics")]
-    if let Some(cmd @ "cost") = args.first().map(String::as_str) {
+    if let Some(cmd @ ("cost" | "review")) = args.first().map(String::as_str) {
         return commands::command(cmd, &args[1..]);
     }
     if let Some(c) = args.first() {

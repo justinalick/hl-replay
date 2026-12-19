@@ -1404,6 +1404,7 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tools::cost_json, m)?)?;
+    m.add_function(wrap_pyfunction!(tools::review_json, m)?)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;

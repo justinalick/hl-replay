@@ -89,6 +89,8 @@ pub mod priority;
 pub mod queue_value;
 pub mod reconcile;
 pub mod replay;
+#[cfg(feature = "analytics")]
+pub mod review;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod sim;

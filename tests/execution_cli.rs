@@ -32,3 +32,13 @@ fn cli_depth() {
         Some(2)
     );
 }
+
+#[test]
+fn review_csv() {
+    let r = hl_replay::review::review(
+        "coin,side,oid,tid,px,sz,fee,feeToken,crossed,parent\nX,B,1,3,101,6,0.60,USDC,true,a\n",
+        Some("coin,side,parent,target,decision_px,deadline_px,quote\nX,buy,a,10,100,103,USDC\n"),
+    )
+    .unwrap();
+    assert_eq!(r["groups"][0]["costs"]["shortfall_bps"], "186");
+}

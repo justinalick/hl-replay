@@ -30,10 +30,10 @@ from ._hl_replay import NativeDemo as _NativeDemo
 from ._hl_replay import NativeLive as _NativeLive
 from ._hl_replay import AloRates, read_replica as _read_replica
 
-from .execution import cost, request as _cost_request
+from .execution import cost, review, request as _cost_request
 
 __all__ = [
-    "cost",
+    "cost", "review",
     "AloRates",
     "Context",
     "Live",

@@ -12,3 +12,9 @@ pub(super) fn cost_json(input: Option<&str>, options: &str) -> PyResult<String> 
     v["synthetic"] = input.is_none().into();
     Ok(v.to_string())
 }
+#[pyfunction]
+pub(super) fn review_json(input: &str, intents: Option<&str>) -> PyResult<String> {
+    Ok(hl_replay::review::review(input, intents)
+        .map_err(PyValueError::new_err)?
+        .to_string())
+}

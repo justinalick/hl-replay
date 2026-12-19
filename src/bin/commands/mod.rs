@@ -39,8 +39,8 @@ fn cost(f: &mut Flags) -> Result<Value, String> {
     Ok(report)
 }
 
-pub(super) const HELP: &str = "hl-replay cost (--book FILE | --demo SOL) --side buy|sell (--size BASE | --quote-budget QUOTE) [--limit PRICE | --limit-bps BPS] [--fee-bps BPS] [--json]";
-fn run(_cmd: &str, args: &[String]) -> Result<(), String> {
+pub(super) const HELP: &str = "hl-replay cost (--book FILE | --demo SOL) --side buy|sell (--size BASE | --quote-budget QUOTE) [--limit PRICE | --limit-bps BPS] [--fee-bps BPS] [--json]\nhl-replay review --fills FILE [--intent FILE] [--json]";
+fn run(cmd: &str, args: &[String]) -> Result<(), String> {
     let mut flags = Flags::new();
     let mut compact = false;
     let mut it = args.iter().map(String::as_str);
@@ -57,7 +57,14 @@ fn run(_cmd: &str, args: &[String]) -> Result<(), String> {
             return Err("duplicate flag".into());
         }
     }
-    let report = cost(&mut flags)?;
+    let report = if cmd == "cost" {
+        cost(&mut flags)?
+    } else {
+        let fills = take_file(&mut flags, "--fills")?.ok_or("missing --fills")?;
+        let intents = take_file(&mut flags, "--intent")?;
+        hl_replay::review::review(&fills, intents.as_deref())?
+    };
+
     if !flags.is_empty() {
         return Err("unknown option".into());
     }
