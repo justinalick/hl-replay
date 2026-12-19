@@ -70,6 +70,8 @@ pub mod book;
 pub mod check;
 pub mod clip;
 pub mod event;
+#[cfg(feature = "analytics")]
+pub mod execution_cost;
 pub mod extract;
 pub mod fidelity;
 pub mod hftbacktest;

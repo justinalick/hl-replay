@@ -25,6 +25,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 tungstenite = { version = "0.30", optional = true }
 
 [features]
+analytics = []
 # A websocket server for live books: `cargo install --locked hl-replay --features server`.
 server = ["dep:tungstenite"]
 
