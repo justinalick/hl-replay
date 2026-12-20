@@ -138,7 +138,8 @@ def compare(
         execution = sign * (gross - float(filled) * initial)
         residual = float(parent - filled)
         opportunity = sign * residual * (final - initial)
-        total = execution + fees + placement + opportunity
+        before_placement = execution + fees + opportunity
+        total = before_placement + placement
         rows.append(
             {
                 "policy": arm,
@@ -152,6 +153,7 @@ def compare(
                 "placement": placement,
                 "opportunity": opportunity,
                 "shortfall": total,
+                "shortfall_before_placement": before_placement,
                 "shortfall_bps": 10000 * total / (initial * size),
                 "jumped": sum(v or 0 for v in sim.orders["priority_jumped"]),
                 "passed": sum(v or 0 for v in sim.orders["priority_passed"]),
@@ -168,10 +170,11 @@ def compare(
         benefit = baseline["shortfall"] - row["shortfall"]
         row["benefit_vs_passive_per_million"] = benefit * 1e6 / (initial * size)
         row["extra_size"] = row["filled"] - baseline["filled"]
+        # The rate at which the fee eats the gain before fees, holding this
+        # run's fills fixed. Same fills as the unpaid arm give exactly 0.
+        gain = baseline["shortfall"] - row["shortfall_before_placement"]
         row["conditional_break_even_bps"] = (
-            (benefit + row["placement"]) * row["rate_bps"] / row["placement"]
-            if row["placement"]
-            else None
+            gain * row["rate_bps"] / row["placement"] if row["placement"] else None
         )
     return {
         "market": replay._coin,

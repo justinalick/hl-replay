@@ -115,6 +115,9 @@ def test_priority():
         priority_bps=[1],
     )["rows"]
     assert rows[-1]["placement"] > 0 and rows[3]["placement"] == 0
+    # Paying changed no fill here, so the fee buys nothing: break-even is 0.
+    assert rows[-1]["filled"] == rows[3]["filled"]
+    assert rows[-1]["conditional_break_even_bps"] == 0
 
 
 def test_matching_independent():
