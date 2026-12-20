@@ -493,6 +493,21 @@ class Simulation:
     None when a position is open and the book has no mid. ``anomalies``
     counts trades the queue model could not explain (0 under strict FIFO).
 
+    Pass the Python bool ``risk=True`` to ``simulate`` for a ``risk`` dict
+    with ``blocks`` equal to the replayed coin block count and ``mark="mid"``.
+    ``risk["peak_abs_position"]`` samples absolute inventory in coins after each
+    fill. ``max_drawdown`` measures the largest drop in net P&L from the
+    initial zero or an earlier block end, in quote currency. It uses the
+    historical midpoint and includes placement fees. ``peak_block`` and
+    ``trough_block`` are the earliest zero-based coin block indices on ties.
+    The seed peak has index None. Both indices are None for zero drawdown.
+    If any open position cannot be marked, those three fields are None.
+    ``observed_drawdown`` uses only valued blocks and the seed, without
+    filling gaps. Flat blocks always count towards ``marked_blocks``.
+    ``unmarked_blocks`` counts missing valuations. ``final_net`` equals
+    ``pnl["net"]``. Block sampling misses intrablock losses and the midpoint
+    does not account for liquidation costs.
+
     On Oxford data fills are an upper bound: the queue ahead counts only
     orders the data shows. Resting orders that never traded or got
     cancelled in the window are invisible, so real queues were longer and
@@ -525,6 +540,8 @@ class Simulation:
         self.fills = pl.DataFrame(raw["fills"])
         self.orders = pl.DataFrame(raw["orders"])
         self.pnl: dict = dict(raw["pnl"])
+        if "risk" in raw:
+            self.risk: dict = dict(raw["risk"])
         self.anomalies: int = raw["anomalies"]
         self.blocks: int = raw["blocks"]
         self.alo_priority_fees: float = raw["alo_priority_fees"]
@@ -604,6 +621,8 @@ class _Replay:
         impact: bool = False,
         alo_rate_bps: float = 0.0,
         alo_rates: AloRates | None = None,
+        *,
+        risk: bool = False,
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
@@ -623,12 +642,22 @@ class _Replay:
         blocks) models post-only priority from the rates real orders paid,
         and ``alo_rate_bps`` is the rate every simulated post-only order
         pays (in bp of resting notional, in steps of 0.0001 bp).
+
+        Set ``risk=True`` to add a streaming risk summary to the result.
+        See :class:`Simulation` for mark coverage and sampling rules.
         """
+        if not isinstance(risk, bool):
+            raise TypeError("risk must be a bool")
         if alo_rate_bps < 0:
             raise ValueError("alo_rate_bps must not be negative")
-        rate = round(alo_rate_bps * 10_000)
+        try:
+            rate = round(alo_rate_bps * 10_000)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("alo_rate_bps must be finite and representable") from exc
+        if rate > 2**64 - 1:
+            raise ValueError("alo_rate_bps exceeds the unsigned rate range")
         raw = self._session.simulate(
-            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates
+            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk
         )
         return Simulation(raw)
 

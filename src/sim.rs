@@ -676,6 +676,8 @@ struct State {
     all_paid: bool,
     /// [`Simulator::with_alo_priority`]: own rate, historical rates.
     prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
+    /// Cumulative raw placement fees. Overflow is permanent for this replay.
+    placement_fees: Option<u128>,
     /// With `prio`: historical adds of the last
     /// [`ALO_PRIORITY_WINDOW_NS`], (block time, oid), oldest first.
     young: VecDeque<(u64, u64)>,
@@ -722,6 +724,7 @@ impl<'a> Simulator<'a> {
             replay,
             st: State {
                 cfg,
+                placement_fees: Some(0),
                 ..State::default()
             },
         }
@@ -804,21 +807,32 @@ impl<'a> Simulator<'a> {
 
     /// Post-only priority fees owed by the hypothetical orders, in price
     /// times size units of the replay's scale times the rate: the sum over
-    /// every post-only order that rested of `px * sz * own_rate / 10^8`,
-    /// as raw `px.0 * sz.0 * own_rate` (divide by the scale's price and
+    /// every fresh post-only order that rested of `|px| * sz * own_rate / 10^8`,
+    /// as raw `|px.0| * sz.0 * own_rate` (divide by the scale's price and
     /// size divisors and by 10^8 for USDC). Hyperliquid charges it at
     /// placement whether or not the order fills. Zero without
     /// [`Self::with_alo_priority`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cumulative raw fees exceed `u128::MAX`. Use
+    /// [`Self::try_alo_priority_fees`] to handle that error.
     pub fn alo_priority_fees(&self) -> u128 {
+        self.try_alo_priority_fees()
+            .expect("ALO priority fee overflow")
+    }
+
+    /// Return [`Self::alo_priority_fees`] in constant time, with no rounding.
+    /// Cancellations and replacements leave fees already charged intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error from the first placement that overflows the raw
+    /// fee total onwards. The simulated orders and fills remain available.
+    pub fn try_alo_priority_fees(&self) -> Result<u128, &'static str> {
         self.st
-            .orders
-            .iter()
-            .zip(&self.st.queues)
-            .filter_map(|(o, q)| {
-                let (rate, _) = q.as_ref()?.prio.as_ref()?;
-                Some(u128::from(o.px.0.unsigned_abs()) * u128::from(o.sz.0) * u128::from(*rate))
-            })
-            .sum()
+            .placement_fees
+            .ok_or("raw ALO placement fees exceed u128::MAX")
     }
 
     /// The underlying replay.
@@ -1105,6 +1119,14 @@ impl State {
             };
             q.prio = Some((*own, Arc::clone(rates)));
             if *own > 0 {
+                // Charge the original resting size once, at the rate that
+                // determined this order's priority, even if it never fills.
+                self.placement_fees = self.placement_fees.and_then(|total| {
+                    let raw = u128::from(o.px.0.unsigned_abs())
+                        .checked_mul(u128::from(o.sz.0))?
+                        .checked_mul(u128::from(*own))?;
+                    total.checked_add(raw)
+                });
                 let moved = self.outbid(book, &q, ts_ns, *own, rates);
                 q.jump(moved);
             }
@@ -2237,6 +2259,76 @@ mod tests {
             feed(&mut q, &mut book, &e.0[1]);
             assert_eq!(q.ahead(), Sz(2 + 4), "windowed: {windowed}");
         }
+    }
+
+    #[test]
+    fn placement_fees_survive_cancel_and_replacement_at_a_new_rate() {
+        let mut e = Ev(Vec::new());
+        for t in 1..=4 {
+            e.add(t, t, ASK, 200, 1);
+        }
+        let mut s =
+            sim(&e.0, 1, CancelTiming::BeforeTakers).with_alo_priority(3, FxHashMap::default());
+        step(&mut s);
+        let first = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+        let crossing = s.submit(BID, Px(200), Sz(3), Tif::Alo);
+        assert_eq!(s.try_alo_priority_fees(), Ok(0));
+        step(&mut s);
+        assert_eq!(s.order(crossing).status, Status::Rejected);
+        assert_eq!(s.try_alo_priority_fees(), Ok(600));
+
+        let mut s = s.with_alo_priority(5, FxHashMap::default());
+        let replacement = s.modify(first, Px(101), Sz(4));
+        let fresh = s.submit(BID, Px(99), Sz(1), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(replacement).status, Status::Resting);
+        assert_eq!(s.try_alo_priority_fees(), Ok(600 + 495));
+        s.cancel(fresh);
+        s.cancel(replacement);
+        step(&mut s);
+        assert_eq!(s.order(fresh).status, Status::Canceled);
+        assert_eq!(s.order(replacement).status, Status::Canceled);
+        assert_eq!(s.fills(), []);
+        assert_eq!(s.alo_priority_fees(), 600 + 495);
+    }
+
+    #[test]
+    fn placement_fee_product_and_sum_overflows_stay_errors() {
+        let mut e = Ev(Vec::new());
+        for t in 1..=3 {
+            e.add(t, t, BID, 100, 1);
+        }
+        for rate in [8, 4] {
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers)
+                .with_alo_priority(rate, FxHashMap::default());
+            let large = s.submit(BID, Px(1 << 62), Sz(u64::MAX), Tif::Alo);
+            step(&mut s);
+            assert_eq!(s.order(large).status, Status::Resting);
+            if rate == 4 {
+                // The first product fits. Adding another 2^64 reaches 2^128.
+                assert_eq!(s.try_alo_priority_fees(), Ok(u128::from(u64::MAX) << 64));
+                s.submit(BID, Px(1 << 62), Sz(1), Tif::Alo);
+                step(&mut s);
+            }
+            assert!(s.try_alo_priority_fees().is_err());
+            s.cancel(large);
+            let small = s.submit(BID, Px(1), Sz(1), Tif::Alo);
+            step(&mut s);
+            assert_eq!(s.order(small).status, Status::Resting);
+            assert!(s.try_alo_priority_fees().is_err());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "ALO priority fee overflow")]
+    fn legacy_placement_fee_query_panics_on_overflow() {
+        let mut e = Ev(Vec::new());
+        e.add(1, 1, BID, 100, 1);
+        let mut s =
+            sim(&e.0, 1, CancelTiming::BeforeTakers).with_alo_priority(8, FxHashMap::default());
+        s.submit(BID, Px(1 << 62), Sz(u64::MAX), Tif::Alo);
+        step(&mut s);
+        s.alo_priority_fees();
     }
 
     /// Only a fresh post-only order buys priority: a GTC order and a

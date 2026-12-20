@@ -182,6 +182,32 @@ print(sim.fills, sim.orders)   # Polars frames
 print(sim.pnl["gross"], sim.pnl["net"])
 ```
 
+To see losses that recovered before the final mark, request a risk summary
+on the same run.
+
+```python
+sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045, risk=True)
+risk = sim.risk
+assert risk["final_net"] == sim.pnl["net"]
+print(risk["peak_abs_position"], risk["max_drawdown"])
+print(risk["marked_blocks"], risk["unmarked_blocks"])
+```
+
+The peak position is the largest absolute inventory in coins after any fill,
+including positions closed within a block. Drawdown samples net P&L in quote
+currency at each coin block end, starting from zero before the first block.
+It includes rebates and priority fees on orders that rested, even without
+fills. The mark uses the historical midpoint, including half ticks. This
+measure excludes intrablock losses, funding and the cost of liquidating inventory.
+
+`peak_block` and `trough_block` locate the first worst decline using zero-based
+block indices, even when timestamps tie. The earliest equal peak wins.
+The opening peak has index `None`. Both indices are `None` for zero drawdown.
+An open position with a missing midpoint makes the full `max_drawdown` and
+both indices unavailable. Flat blocks need no midpoint. `observed_drawdown`
+uses only the seed and valued observations and can understate losses in gaps.
+A nonfinite fee or valuation raises `ValueError`.
+
 Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 (market-by-order) feed, verified first, one file per market ([docs/hftbacktest.md](hftbacktest.md)):
 
 ```text

@@ -92,42 +92,116 @@ impl Pnl {
 
     /// Profit of `fills`, with the open position not yet valued
     /// (`inventory` is zero until [`Self::marked`]). `side_of` gives the side
-    /// of each fill's order.
+    /// of each fill's order. This retains floating-point propagation of
+    /// nonfinite fees. Use [`Self::try_of_fills`] for checked reporting.
     ///
     /// # Panics
     ///
     /// Panics if the position leaves the `i64` range.
-    #[allow(clippy::cast_precision_loss)]
     pub fn of_fills<'f>(
         fills: impl IntoIterator<Item = &'f SimFill>,
         side_of: impl Fn(OrderId) -> Side,
         fees: Fees,
         scale: Scale,
     ) -> Self {
-        let px_div = pow10(scale.px_decimals);
-        let sz_div = pow10(scale.sz_decimals);
+        let divisors = (pow10(scale.px_decimals), pow10(scale.sz_decimals));
         let mut p = Self::default();
         for f in fills {
-            let lots = i64::try_from(f.sz.0).expect("fill size fits i64");
-            let notional = f.px.0 as f64 / px_div * (f.sz.0 as f64 / sz_div);
-            match side_of(f.id) {
-                Side::Bid => {
-                    p.position = p.position.checked_add(lots).expect("position fits i64");
-                    p.cash -= notional;
-                }
-                Side::Ask => {
-                    p.position = p.position.checked_sub(lots).expect("position fits i64");
-                    p.cash += notional;
-                }
-            }
-            p.fees += notional * fees.rate(f.liquidity);
-            match f.liquidity {
-                Liquidity::Maker => p.maker_notional += notional,
-                Liquidity::Taker => p.taker_notional += notional,
-            }
-            p.fills += 1;
+            p = p
+                .with_fill(f, side_of(f.id), fees, divisors)
+                .expect("fill count and position fit");
         }
         p
+    }
+
+    /// Checked version of [`Self::of_fills`], including checks at each
+    /// intermediate fill. Placement fees and inventory marks are separate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for nonfinite rates, scale divisors or accounting
+    /// totals, or a position outside the signed lot range.
+    pub fn try_of_fills<'f>(
+        fills: impl IntoIterator<Item = &'f SimFill>,
+        side_of: impl Fn(OrderId) -> Side,
+        fees: Fees,
+        scale: Scale,
+    ) -> Result<Self, &'static str> {
+        let divisors = checked_divisors(fees, scale)?;
+        let mut p = Self::default();
+        for f in fills {
+            p = p.with_fill(f, side_of(f.id), fees, divisors)?.checked()?;
+        }
+        Ok(p)
+    }
+
+    /// Append a fill to an unmarked accumulator started with [`Self::default`].
+    /// Use the same scale throughout. Mark a copy for each observation.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_of_fills`]. Also rejects a nonzero inventory mark or
+    /// fill count overflow. On error the accumulator is unchanged.
+    pub fn try_add_fill(
+        &mut self,
+        fill: &SimFill,
+        side: Side,
+        fees: Fees,
+        scale: Scale,
+    ) -> Result<(), &'static str> {
+        if self.inventory != 0.0 {
+            return Err("expected unmarked inventory");
+        }
+        let divisors = checked_divisors(fees, scale)?;
+        *self = self.with_fill(fill, side, fees, divisors)?.checked()?;
+        Ok(())
+    }
+
+    // Work on a copy so a failure after computing cash or fees is atomic.
+    #[allow(clippy::cast_precision_loss)]
+    fn with_fill(
+        mut self,
+        fill: &SimFill,
+        side: Side,
+        fees: Fees,
+        (px_div, sz_div): (f64, f64),
+    ) -> Result<Self, &'static str> {
+        let lots = i128::from(fill.sz.0);
+        let notional = fill.px.0 as f64 / px_div * (fill.sz.0 as f64 / sz_div);
+        let delta = match side {
+            Side::Bid => {
+                self.cash -= notional;
+                lots
+            }
+            Side::Ask => {
+                self.cash += notional;
+                -lots
+            }
+        };
+        self.position = i64::try_from(i128::from(self.position) + delta)
+            .map_err(|_| "position exceeds signed lot range")?;
+        self.fees += notional * fees.rate(fill.liquidity);
+        match fill.liquidity {
+            Liquidity::Maker => self.maker_notional += notional,
+            Liquidity::Taker => self.taker_notional += notional,
+        }
+        self.fills = self.fills.checked_add(1).ok_or("fill count overflow")?;
+        Ok(self)
+    }
+
+    fn checked(self) -> Result<Self, &'static str> {
+        // A nonfinite product necessarily leaves a nonfinite running total.
+        if !self.fees.is_finite() || !self.deployer_fees.is_finite() {
+            return Err("nonfinite fee total");
+        }
+        if !self.cash.is_finite()
+            || !self.maker_notional.is_finite()
+            || !self.taker_notional.is_finite()
+            || !self.net().is_finite()
+        {
+            return Err("nonfinite fill accounting");
+        }
+        Ok(self)
     }
 
     /// Profit of `fills` on `market`, for a user whose normal fee rates are
@@ -180,6 +254,16 @@ impl Pnl {
     }
 }
 
+fn checked_divisors(fees: Fees, scale: Scale) -> Result<(f64, f64), &'static str> {
+    if !fees.maker.is_finite() || !fees.taker.is_finite() {
+        return Err("fee rates must be finite");
+    }
+    if i64::from(scale.px_decimals.max(scale.sz_decimals)) > i64::from(f64::MAX_10_EXP) {
+        return Err("nonfinite scale divisor");
+    }
+    Ok((pow10(scale.px_decimals), pow10(scale.sz_decimals)))
+}
+
 fn pow10(decimals: u32) -> f64 {
     10f64.powi(i32::try_from(decimals).expect("a scale has few decimals"))
 }
@@ -188,15 +272,19 @@ fn pow10(decimals: u32) -> f64 {
 /// sides have an order.
 pub fn mid(book: &Book) -> Option<Px> {
     let (b, a) = (book.best_bid()?, book.best_ask()?);
-    Some(Px(b.0 + (a.0 - b.0) / 2))
+    let ticks = (i128::from(b.0) + i128::from(a.0)).div_euclid(2);
+    Some(Px(
+        i64::try_from(ticks).expect("midpoint between i64 prices")
+    ))
 }
 
 /// Midpoint in quote currency, retaining half price units for valuation.
 #[allow(clippy::cast_precision_loss)]
 pub fn mid_price(book: &Book, scale: Scale) -> Option<f64> {
-    let bid = book.best_bid()?.0 as f64;
-    let ask = book.best_ask()?.0 as f64;
-    Some(f64::midpoint(bid, ask) / pow10(scale.px_decimals))
+    // Cancel opposite signs before conversion so the small remainder
+    // survives even when neither operand fits exactly in a float.
+    let twice_mid = i128::from(book.best_bid()?.0) + i128::from(book.best_ask()?.0);
+    Some(twice_mid as f64 / 2.0 / pow10(scale.px_decimals))
 }
 
 /// What a strategy sees and does, once per call.
@@ -379,6 +467,12 @@ impl<'a, S: Strategy> Runner<'a, S> {
     /// includes the post-only priority fees the simulator's orders paid
     /// ([`Simulator::alo_priority_fees`], charged at placement, filled or
     /// not), as Python's `simulate` reports them.
+    ///
+    /// # Panics
+    ///
+    /// If a position leaves the signed lot range or raw priority fees
+    /// overflow. For checked accounting, use [`Pnl::try_of_fills`] and
+    /// [`Simulator::try_alo_priority_fees`].
     #[allow(clippy::cast_precision_loss)]
     pub fn pnl(&self, fees: Fees, scale: Scale) -> Option<Pnl> {
         let mut p = Pnl::of_fills(self.sim.fills(), |id| self.sim.order(id).side, fees, scale);
@@ -441,6 +535,136 @@ mod tests {
         let gross = Pnl::of_fills(&fills, side, Fees::ZERO, scale);
         assert!(close(gross.inventory, 0.0) && close(gross.gross(), -56.0));
         assert!(close(gross.net(), gross.gross()));
+    }
+
+    #[test]
+    fn checked_prefixes_match_terminal_accounting_with_rebates() {
+        let fills = [
+            fill(0, 1234, 49_999, Liquidity::Maker),
+            fill(1, 1235, 78_901, Liquidity::Taker),
+            fill(0, 1234, 28_902, Liquidity::Maker),
+        ];
+        let side = |id: OrderId| if id.0 == 0 { Side::Bid } else { Side::Ask };
+        let fees = Fees {
+            maker: -0.0001,
+            taker: 0.0005,
+        };
+        let scale = Scale::perp(5);
+        let mut running = Pnl::default();
+        for (i, f) in fills.iter().enumerate() {
+            running.try_add_fill(f, side(f.id), fees, scale).unwrap();
+            let expected = Pnl::of_fills(&fills[..=i], side, fees, scale);
+            assert_eq!(running, expected);
+            assert_eq!(
+                Pnl::try_of_fills(&fills[..=i], side, fees, scale),
+                Ok(expected)
+            );
+        }
+        assert_eq!(running.position, 0);
+    }
+
+    #[test]
+    fn checked_fees_reject_nonfinite_products_and_sums_atomically() {
+        let scale = Scale::perp(5);
+        let f = fill(0, 1000, 100_000, Liquidity::Maker); // 100 quote
+        let side = |_| Side::Bid;
+        for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let fees = Fees {
+                maker: 0.,
+                taker: rate,
+            };
+            assert!(Pnl::try_of_fills([], side, fees, scale).is_err());
+        }
+        for sign in [-1., 1.] {
+            let fees = Fees {
+                maker: sign * 1e308,
+                taker: 0.,
+            };
+            assert!(Pnl::of_fills([&f], side, fees, scale).fees.is_infinite());
+            assert!(Pnl::try_of_fills([&f], side, fees, scale).is_err());
+            let fees = Fees {
+                maker: sign * 1e306,
+                taker: 0.,
+            };
+            let first = Pnl::try_of_fills([&f], side, fees, scale).unwrap();
+            let mut running = first;
+            assert!(running.try_add_fill(&f, Side::Ask, fees, scale).is_err());
+            assert_eq!(running, first);
+            assert!(Pnl::try_of_fills([&f, &f], side, fees, scale).is_err());
+        }
+    }
+
+    #[test]
+    fn checked_position_bounds_apply_to_the_result_not_the_fill() {
+        let scale = Scale::perp(0);
+        let mut p = Pnl::default();
+        let add = |p: &mut Pnl, lots, side| {
+            p.try_add_fill(&fill(0, 1, lots, Liquidity::Maker), side, Fees::ZERO, scale)
+        };
+        add(&mut p, 1 << 63, Side::Ask).unwrap();
+        assert_eq!(p.position, i64::MIN);
+        let low = p;
+        assert!(add(&mut p, 1, Side::Ask).is_err());
+        assert_eq!(p, low);
+        add(&mut p, u64::MAX, Side::Bid).unwrap();
+        assert_eq!(p.position, i64::MAX);
+        let high = p;
+        assert!(add(&mut p, 1, Side::Bid).is_err());
+        assert_eq!(p, high);
+    }
+
+    #[test]
+    fn checked_accounting_rejects_invalid_state_and_scale() {
+        let f = fill(0, 1000, 1, Liquidity::Taker);
+        let scale = Scale::perp(5);
+        for mut p in [
+            Pnl {
+                fills: u64::MAX,
+                ..Pnl::default()
+            },
+            Pnl {
+                inventory: 1.,
+                ..Pnl::default()
+            },
+            Pnl {
+                cash: f64::MAX,
+                fees: -f64::MAX,
+                ..Pnl::default()
+            },
+        ] {
+            let before = p;
+            assert!(p.try_add_fill(&f, Side::Bid, Fees::ZERO, scale).is_err());
+            assert_eq!(p, before);
+        }
+        let invalid = Scale {
+            px_decimals: u32::MAX,
+            ..scale
+        };
+        assert!(Pnl::try_of_fills([&f], |_| Side::Bid, Fees::ZERO, invalid).is_err());
+    }
+
+    #[test]
+    fn valuation_preserves_a_half_tick_across_signed_extremes() {
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(i64::MIN), Sz(1), None).unwrap();
+        book.add(2, Side::Ask, Px(i64::MAX), Sz(1), None).unwrap();
+        assert_eq!(mid_price(&book, Scale::perp(6)), Some(-0.5));
+    }
+
+    #[test]
+    fn mid_floors_without_overflow_even_when_crossed() {
+        for (bid, ask, expected) in [
+            (i64::MIN, i64::MAX, -1),
+            (i64::MAX, i64::MIN, -1),
+            (2, 1, 1),
+            (-3, -2, -3),
+            (i64::MAX, i64::MAX, i64::MAX),
+        ] {
+            let mut book = Book::default();
+            book.add(1, Side::Bid, Px(bid), Sz(1), None).unwrap();
+            book.add(2, Side::Ask, Px(ask), Sz(1), None).unwrap();
+            assert_eq!(mid(&book), Some(Px(expected)));
+        }
     }
 
     #[test]

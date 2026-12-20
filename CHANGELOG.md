@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Strategy risk
+
+- Python `simulate(..., risk=True)` reports peak absolute inventory, block-end drawdown and mark coverage. Default results keep their existing fields.
+- Added checked Rust fill accounting and `Simulator::try_alo_priority_fees`. The legacy fee accessor panics on overflow. Python rejects unrepresentable fees or valuations.
+- Fixed `strategy::mid` for extreme signed prices and crossed books, following its documented floor rule.
+
 ### Viewer clips and order book
 
 - Added read-only `viewer_clip --verify` with first-difference diagnostics. See [usage](docs/usage.md#verify-a-browser-replay-clip).
