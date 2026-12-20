@@ -1,0 +1,147 @@
+//! Chronological, fixed-horizon maker fill backtest on verified node data.
+mod metrics;
+mod model;
+mod rows;
+
+use hl_replay::node::verified_replay;
+use hl_replay::replay::ReplayConfig;
+use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+use serde_json::{Value, json};
+
+const HORIZON: u64 = 20;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    height: u64,
+    x: [f64; 8],
+    filled: bool,
+}
+
+fn predict(train: &[Row], test: &[Row], features: usize) -> Vec<f64> {
+    let model = model::fit(train, features);
+    test.iter().map(|r| model.predict(&r.x)).collect()
+}
+
+fn shuffled_control(train: &[Row], test: &[Row]) -> Vec<f64> {
+    // Fixed-seed Fisher-Yates on training labels only. Preserve prevalence.
+    let mut rows = train.to_vec();
+    let mut seed = 42_u64;
+    for i in (1..rows.len()).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let j = usize::try_from(seed % (i as u64 + 1)).expect("bounded by i");
+        let (left, right) = rows.split_at_mut(i);
+        if j < i {
+            std::mem::swap(&mut left[j].filled, &mut right[0].filled);
+        }
+    }
+    predict(&rows, test, 8)
+}
+
+fn cohort(rows: &[Row]) -> Value {
+    json!({"orders":rows.len(), "positives":rows.iter().filter(|r|r.filled).count()})
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, String> {
+    let span = end.checked_sub(seed).ok_or("invalid verified range")?;
+    let split = seed + span / 10 * 7 + (span % 10) * 7 / 10;
+    if split - seed <= HORIZON || end - split <= HORIZON {
+        return Err("verified window too short for 20-block forecasts".into());
+    }
+    let train = &rows[..rows.partition_point(|r| r.height <= split - HORIZON)];
+    let start = rows.partition_point(|r| r.height <= split);
+    let stop = rows.partition_point(|r| r.height <= end - HORIZON);
+    let test = &rows[start..stop];
+    if train.is_empty() || test.is_empty() {
+        return Err("need newly resting orders in both forecast periods".into());
+    }
+
+    let base =
+        (train.iter().filter(|r| r.filled).count() as f64 + 0.5) / (train.len() as f64 + 1.0);
+    let queue = predict(train, test, 2);
+    let full = predict(train, test, 8);
+    let lift = metrics::lift(test, &queue, &full, split + 1, end - HORIZON);
+    let mut report = json!({
+        "horizon_blocks": HORIZON,
+        "window":{"seed_height":seed, "train_through":split,"verified_to":end},
+        "train":cohort(train), "test":cohort(test),
+        "purged": start-train.len(), "incomplete":rows.len()-stop,
+        "constant":metrics::score(test,&vec![base;test.len()]),
+        "queue":metrics::score(test,&queue),
+        "full":metrics::score(test,&full),
+        "shuffled":metrics::score(test,&shuffled_control(train,test)),
+        "queue_minus_full_log_loss":lift
+    });
+    if details {
+        report["rows"] = Value::Array(test.iter().zip(queue).zip(full).map(|((r,q),p)| {
+            json!({"height":r.height, "queue":q, "full":p, "filled":r.filled})
+        }).collect());
+    }
+    Ok(report)
+}
+
+pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    let [dir, coin, decimals, rest @ ..] = args else {
+        return Err("expected forecast DIR COIN SZ_DECIMALS [--rows]".into());
+    };
+    let details = match rest {
+        [] => false,
+        [flag] if flag == "--rows" => true,
+        _ => return Err("expected only --rows after SZ_DECIMALS".into()),
+    };
+    let decimals = decimals
+        .parse::<u32>()
+        .ok()
+        .filter(|&d| d <= 6)
+        .ok_or("szDecimals must be 0 through 6")?;
+    let Loaded::Node { data, checkpoints } = NodeDir::new(dir, dir)
+        .load(&Market::perp(coin, decimals), Window::default())
+        .map_err(|e| e.to_string())?
+    else {
+        return Err("expected node recording".into());
+    };
+    let (verified, report) = verified_replay(&data, &checkpoints, ReplayConfig::default())
+        .map_err(|_| "node recording failed checkpoint verification")?;
+    let replay = verified.into_replay();
+    let rows = rows::extract(replay.book(), replay.events(), HORIZON)?;
+    let mut result = evaluate(&rows, checkpoints[0].height, report.verified_to, details)?;
+    result["coin"] = json!(coin);
+    println!("{result}");
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_excludes_both_incomplete_windows_and_test_labels_cannot_change_probabilities() {
+        let mut rows: Vec<_> = (1..=100)
+            .map(|height| Row {
+                height,
+                x: [f64::from(height % 2 == 0); 8],
+                filled: height % 3 == 0,
+            })
+            .collect();
+        let report = evaluate(&rows, 0, 100, true).unwrap();
+        assert_eq!(report["train"]["orders"], 50);
+        assert_eq!(report["purged"], 20);
+        assert_eq!(report["test"]["orders"], 10);
+        assert_eq!(report["incomplete"], 20);
+        assert_eq!(report["rows"][0]["height"], 71);
+        assert_eq!(report["rows"][9]["height"], 80);
+        for r in &mut rows[50..] {
+            r.filled = !r.filled;
+        }
+        let altered = evaluate(&rows, 0, 100, true).unwrap();
+        for i in 0..10 {
+            for key in ["queue", "full"] {
+                assert_eq!(report["rows"][i][key], altered["rows"][i][key]);
+            }
+        }
+        assert!(evaluate(&rows, 0, 50, false).is_err());
+        assert!(evaluate(&[], 0, 100, false).is_err());
+    }
+}
