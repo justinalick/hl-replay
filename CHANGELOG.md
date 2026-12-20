@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Execution validation
+
+- Compare order state after each block with `matching --trace` and `--verify-trace`. Use `--seed` for repeatable batches and the Python comparison script to check several seeds.
+- Score held-out resting orders against checkpoint-verified recordings with `hl-replay holdout`.
+- Report paired day-cluster bootstrap intervals for historical fill volume ratios with `benchmark --uncertainty` and Python `benchmark("uncertainty")`.
+
 ### Portable matching checks
 
 - `hl-replay matching` exports nine bid scenarios by default and twelve ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12--compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.

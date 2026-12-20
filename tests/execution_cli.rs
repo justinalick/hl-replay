@@ -9,6 +9,11 @@ fn cli_depth_and_benchmark() {
             .output()
             .unwrap()
     };
+    let summary = cli(&["benchmark", "--uncertainty"]);
+    assert!(summary.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert_eq!(report["overall"]["days"], 10);
+    assert_eq!(report["overall"]["hours"], 120);
     let result = cli(&[
         "cost", "--demo", "SOL", "--side", "buy", "--size", "100", "--json",
     ]);

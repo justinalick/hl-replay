@@ -710,6 +710,12 @@ mod tests {
         assert_eq!(c.eligible, vec![1, 2, 3, 4, 5]);
         assert_eq!(c.within_one_block, Vec::<u64>::new());
         let r = holdout(&Book::default(), &ev, &[2, 3, 5]).unwrap();
+        // Each twin sees the historical book independently, even when
+        // two twins draw on the same swept level in one block.
+        for row in &r {
+            let alone = holdout(&Book::default(), &ev, &[row.oid]).unwrap();
+            assert_eq!(row, &alone[0]);
+        }
         let by = |oid| r.iter().find(|h| h.oid == oid).unwrap();
         // R1: ahead 2 (A). Its own fills are hidden; the 70 sweep goes on
         // to R2 and D, all behind the twin of R1, so the twin fills 3 there.

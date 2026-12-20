@@ -1,4 +1,5 @@
-//! Portable multi-order checks. Only the embedded scenarios are executed.
+//! Portable multi-order checks. Only embedded and locally generated cases are executed.
+mod trace;
 use std::{collections::BTreeMap, fmt, fs, marker::PhantomData};
 
 use hl_replay::book::Book;
@@ -24,6 +25,7 @@ struct Case {
     impact: bool,
     cancel_timing: String,
     blocks: Vec<Block>,
+    #[serde(default)]
     expected: Vec<Row>,
 }
 
@@ -78,9 +80,15 @@ fn event(row: &[Value], ts_ns: u64, seq: u64) -> Result<Event, String> {
 }
 
 fn simulate(schema: u32, case: &Case) -> Result<Vec<Row>, String> {
+    frames(schema, case)?
+        .pop()
+        .ok_or_else(|| "empty scenario".into())
+}
+
+fn frames(schema: u32, case: &Case) -> Result<Vec<Vec<Row>>, String> {
     let side = match (schema, case.side.as_deref()) {
-        (2, None | Some("bid")) => Side::Bid,
-        (3, Some("ask")) => Side::Ask,
+        (2, None | Some("bid")) | (4, Some("bid")) => Side::Bid,
+        (3 | 4, Some("ask")) => Side::Ask,
         _ => return Err(format!("invalid order side for schema {schema}")),
     };
     let mut events = Vec::new();
@@ -101,6 +109,7 @@ fn simulate(schema: u32, case: &Case) -> Result<Vec<Row>, String> {
     let replay = Replay::new(Book::default(), &events, ReplayConfig::default());
     let mut sim = Simulator::unverified(replay, cfg);
     let mut ids = Vec::new();
+    let mut history = Vec::new();
     for block in &case.blocks {
         sim.step()
             .ok_or("empty block")?
@@ -138,23 +147,25 @@ fn simulate(schema: u32, case: &Case) -> Result<Vec<Row>, String> {
                 _ => return Err("invalid action".into()),
             }
         }
+        history.push(
+            ids.iter()
+                .map(|&id| {
+                    let order = sim.order(id);
+                    Row(BTreeMap::from([
+                        ("status".into(), format!("{:?}", order.status).into()),
+                        ("filled".into(), order.filled.0.into()),
+                        ("remaining".into(), (order.sz.0 - order.filled.0).into()),
+                        (
+                            "ahead".into(),
+                            sim.queue_position(id).map(|q| q.ahead.0).into(),
+                        ),
+                        ("cancel_missed".into(), order.cancel_missed.into()),
+                    ]))
+                })
+                .collect(),
+        );
     }
-    Ok(ids
-        .into_iter()
-        .map(|id| {
-            let order = sim.order(id);
-            Row(BTreeMap::from([
-                ("status".into(), format!("{:?}", order.status).into()),
-                ("filled".into(), order.filled.0.into()),
-                ("remaining".into(), (order.sz.0 - order.filled.0).into()),
-                (
-                    "ahead".into(),
-                    sim.queue_position(id).map(|q| q.ahead.0).into(),
-                ),
-                ("cancel_missed".into(), order.cancel_missed.into()),
-            ]))
-        })
-        .collect())
+    Ok(history)
 }
 
 // A normal JSON map would silently keep the last copy of a conflicting
@@ -272,6 +283,11 @@ fn compare(suite: &Suite, results: &Results) -> (bool, Value) {
 }
 
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    if let [flag, seed, rest @ ..] = args {
+        if flag == "--seed" {
+            return trace::seeded(seed.parse().map_err(|_| "expected unsigned seed")?, rest);
+        }
+    }
     let (vectors, args) = match args {
         [flag, version, rest @ ..] if flag == "--suite" => match version.as_str() {
             "v2" => (VECTORS, rest),
@@ -318,7 +334,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             println!("{report}");
             Ok(ok)
         }
-        _ => Err("choose --vectors, --json or --verify FILE".into()),
+        _ => trace::run(&suite, &format!("v{}", suite.schema), args),
     }
 }
 

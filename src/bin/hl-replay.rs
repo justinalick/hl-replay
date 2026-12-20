@@ -120,9 +120,14 @@ Usage:
       Snapshot walk only. Quote budgets are buy-only and exclude fees.
   hl-replay review --fills FILE [--intent FILE] [--json]
       Local JSON or CSV fills. Optional parent instructions enable shortfall.
-  hl-replay benchmark --html | --csv | --inputs | --verify DIR
+  hl-replay benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
       Write offline explorer, historical rows, input inventory or coverage to stdout.
+      Use --uncertainty for day-clustered fill notional intervals.
+  hl-replay holdout DIR COIN SZ_DECIMALS
+      Compare recorded fills with simulated orders on a verified node window.
   hl-replay matching [--suite v2|v3] --vectors | --json | --verify FILE
+  hl-replay matching [--suite v2|v3 | --seed N] --trace | --verify-trace FILE
+  hl-replay matching --seed N --vectors
       Export cases, run the simulator or verify results. Default v2 covers bids.
       Use v3 for asks, modifications and field-level diagnostics.
       Exit 0 for agreement, 1 for differences, 2 for invalid input or usage.
@@ -163,7 +168,7 @@ fn help_for(cmd: Option<&str>) -> String {
         return USAGE.to_owned();
     }
     let doc = match cmd {
-        "cost" | "review" | "benchmark" | "matching" => "execution-tools",
+        "cost" | "review" | "benchmark" | "matching" | "holdout" => "execution-tools",
         "export" => "hftbacktest",
         "serve" => "server",
         c => c,
@@ -172,7 +177,12 @@ fn help_for(cmd: Option<&str>) -> String {
         .split_once("Markets:")
         .and_then(|(_, rest)| rest.split_once("\n\n"))
         .map(|(m, _)| format!("\n\nMarkets:{m}"))
-        .filter(|_| !matches!(cmd, "check" | "cost" | "review" | "benchmark" | "matching"))
+        .filter(|_| {
+            !matches!(
+                cmd,
+                "check" | "cost" | "review" | "benchmark" | "matching" | "holdout"
+            )
+        })
         .unwrap_or_default();
     format!(
         "Usage:\n{}{markets}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
@@ -189,6 +199,7 @@ fn main() -> ExitCode {
             "review",
             "benchmark",
             "matching",
+            "holdout",
             "check",
             "own-orders",
             "export",
@@ -203,7 +214,7 @@ fn main() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        Some(cmd @ ("cost" | "review" | "benchmark" | "matching")) => {
+        Some(cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout")) => {
             commands::command(cmd, &args[1..])
         }
         Some("check") => check(&args[1..]),
