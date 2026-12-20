@@ -61,8 +61,9 @@ function player(meta) {
   position.id = "position";
   button("save", "Export visible JSON", () => {
     if (state.index < 0 || !tape.length) return;
-    const visible = tape
-      .slice(0, state.index + 1)
+    const prefix = tape.slice(0, state.index + 1);
+    const visible = prefix
+      .slice(Math.max(0, gapIndex(prefix)))
       .filter((e) => e.recv >= state.time - 1000 * el("window").value);
     const ids = new Set(visible.map((e) => e.seq));
     const body = JSON.stringify({

@@ -105,3 +105,34 @@ def test_config_failure_does_not_reconnect(monkeypatch, tmp_path):
         assert [r["kind"] for r in store.read(db)] == ["gap", "gap"]
     with pytest.raises(feed.SubscriptionError):
         feed.decode({"channel": "error", "data": "unknown coin"}, 1, ["SOL"])
+
+
+def test_bad_market_or_frame_does_not_expand_capture(monkeypatch):
+    monkeypatch.setattr(feed, "info", lambda _: pytest.fail("unexpected discovery"))
+    with pytest.raises(ValueError):
+        feed.markets("")
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [("time", 2**63), ("time", 1.5), ("tid", True), ("sz", "1e-999"), ("px", "1_000")],
+)
+def test_reject_lossy_trade_fields(key, value):
+    row = {"coin": "BTC", "time": 123, "tid": 1, "side": "B", "px": "10", "sz": "1"}
+    row[key] = value
+    with pytest.raises(ValueError):
+        feed.decode({"channel": "trades", "data": [row]}, 124, ["BTC"])
+
+
+def test_snapshot_preserves_receipt_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(feed, "now", lambda: 10)
+    monkeypatch.setattr(
+        feed, "info", lambda _: {"coin": "BTC", "levels": [[], []], "time": 10}
+    )
+    with closing(store.open_db(tmp_path / "snap", True)) as db:
+        store.append(db, [("BTC", "gap", 20, None, {})])
+        feed.snapshot(db, ["BTC"])
+        assert [e["recv"] for e in store.read(db)] == [20, 20, 20]
+        with pytest.raises(ValueError, match="mismatch"):
+            feed.snapshot(db, ["ETH", "BTC"])
+        assert len(store.read(db)) == 3

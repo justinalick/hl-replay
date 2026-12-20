@@ -174,3 +174,33 @@ def test_clock_and_catchup(tmp_path):
             ],
         )
         assert markout(db, alerts[1], 38) is None
+
+
+def test_forward_skips_late_exchange_books(tmp_path):
+    from hl_market.scanner import markout
+
+    with closing(open_db(tmp_path / "late", True)) as db:
+        append(
+            db,
+            [
+                ("BTC", "book", 1, 0, {"bids": [[99, 1]], "asks": [[101, 1]]}),
+                ("BTC", "trade", 2, 2000, {"side": "A", "tid": 1, "px": 100, "sz": 1}),
+                ("BTC", "book", 3, 1000, {"bids": [[110, 1]], "asks": [[112, 1]]}),
+                ("BTC", "book", 4, 3000, {"bids": [[100, 1]], "asks": [[102, 1]]}),
+            ],
+        )
+        alert = next(scan(db, clock="exchange"))
+        assert round(markout(db, alert, 1)) == 100
+
+
+def test_invalid_depth_cannot_trigger_alert():
+    s = Scanner()
+    assert not s.step(
+        {
+            "coin": "X",
+            "seq": 1,
+            "kind": "book",
+            "recv": 1,
+            "data": {"bids": [[99, 1], [100, 1]], "asks": [[101, 1]]},
+        }
+    )
