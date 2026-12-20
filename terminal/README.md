@@ -150,44 +150,123 @@ and book age before interpreting a snapshot. It may be historical or stale.
   Prices beyond the endpoint's recorded depth are excluded and reported
   as unobserved share. Replacement orders can produce 100% overlap.
   Neither order identity nor cancellation intent can be inferred.
-- **Toxicity** ranks markets by ascending USD-weighted net maker markout at
-  each horizon. An aggressor sell fills a maker bid, earning
-  `10000 * (future_mid / fill_px - 1) - fee_bps`. Reverse the price term
-  for maker asks. Negative fees represent rebates. Side results are weighted
-  by fill notional. The arithmetic mean and negative fraction count prints
-  equally. Compare coverage and sample sizes before ranking markets. Public
-  prints and native maker fills may have different granularity. These are
-  realized tape markouts, without a model of your queue position or hedges.
-- **Execute** consumes recorded levels in price order, optionally through
-  `--limit` inclusive. Cost is signed slippage versus the initial mid plus
-  the specified fee in bp on executed size. Positive cost is worse. A partial
-  fill leaves unfilled quantity explicit. Without a sequence the decision is
-  at the last observation of that coin. The latest book must be in session and
-  within tolerance on tape time. Equal-sized scheduled slices use distinct
-  later snapshots in their scheduled slots. Missing slices are skipped, with
-  no catch-up. Gaps and invalid books stop the schedule. Later snapshots
-  can contain liquidity already consumed in the simulation. No orders are
-  sent. This estimate omits feedback, latency, passive fills and lot rounding.
-- **Investigate** returns a sequence-ordered window bounded by session breaks.
-  Radius counts same-market events per side. Signed flow counts aggressor
-  buys positively. Archive change counts distinguish executions from removal
-  records such as `remove_fill`. Live node books report visible order counts.
-  HTML is offline and refuses to overwrite an existing path. Review trade
-  identifiers and event details before sharing. This window includes future
-  observations and is intended for retrospective analysis.
 
-Liquidity and toxicity emit JSON lines by market and horizon. Omit `--coin`
-to include every market. `--follow` first summarizes the existing tape,
-then emits updated cumulative batches as new rows arrive. Completed samples
-survive session changes. Pending samples never cross gaps or invalid books.
-`--clock auto` uses public receipt time and native exchange time. Monitors
-skip bootstrap prints and out-of-order or untimed observations. For each
-sample, the first valid book at or after the target must arrive within
-`--tolerance-ms` (default 500). Inspect mean delay, pending, interrupted and
-expired counts. A null estimate means no usable denominator. Sparse books
-can make short horizons unusable. Counts advance on observed market events,
-even if the recorder later stops. Pending memory scales with event rate and
-the requested horizons.
+### Timing and inference
+
+The defaults changed to **as-of** pricing and **conservative** depletion.
+For a sensitivity check, repeat the same request with a different policy.
+
+```sh
+hl-market toxicity markets.db --horizons 100,1000 --mark-policy asof --max-quote-age-ms 100
+hl-market toxicity markets.db --horizons 100,1000 --mark-policy next --tolerance-ms 100
+hl-market toxicity node.db --mark-policy block --horizons 1,5,10
+hl-market execute markets.db --coin BTC --at-seq 1657 --side buy --quantity 5 --slices 10 --interval-ms 1000 --latency-ms 25 --execution-policy asof --depletion conservative
+```
+
+Liquidity and toxicity emit JSON lines. Omit `--coin` to include every market.
+`--follow` warms up on the existing tape and emits cumulative batches as rows
+arrive. Completed samples survive session changes. Pending samples cannot
+cross a gap or invalid book. Auto clock uses receipt time for public tapes
+and exchange time for native tapes. Exchange mode preserves native nanoseconds
+where present. Sequence breaks timestamp ties. Bootstrap prints are excluded.
+
+- `asof` uses the most recent valid quote at or before the horizon. A book
+  exactly at the target wins when observed. Otherwise a later timestamp
+  releases the prior quote before applying the later event. A trade needs
+  a book observation after its sequence, including its own native block close.
+  The pre-trade midpoint alone cannot mature a trade. Quotes older than
+  `--max-quote-age-ms` expire. The default is the tolerance, initially 500 ms.
+- `next` uses the first book at or after the target within `--tolerance-ms`.
+  A label becomes available only when that book arrives. Do not backdate it.
+- `block` interprets horizons as counts of subsequent recorded native closes.
+  A trade's own close is zero. Archives may omit empty heights. A block count
+  does not imply a fixed time or an uninterrupted range of chain heights.
+- `realized_ms` gives the median, P95 and P99 elapsed time from fill to quote.
+  These are exact through 8,192 samples and use deterministic reservoir
+  sampling thereafter. Negative mean delay means an earlier endpoint.
+  Pending entries remain pending at tape end. Pending memory grows with rate
+  and horizon.
+
+### Toxicity and ranking
+
+The maker bid sign is +1 and the maker ask sign is −1. Net markout in bp is
+`sign * (endpoint - fill) * 10000 / fill - fee_bps`. Breakevens are neutral.
+Negative fees model rebates. Side and combined means use fill USD weights.
+The arithmetic mean and sign fractions weight each print equally.
+
+The spread component uses the latest fresh, previously observed midpoint.
+Movement uses the signed change from that reference to the endpoint.
+A native reference is a previous block close proxy. No later close is used
+to infer the midpoint immediately before an execution. On the paired sample,
+`spread_capture_bps + price_movement_bps - maker_fee_bps = paired_net_bps`.
+Negative movement means adverse selection even if spread capture offsets it.
+A missing pre-trade quote leaves the decomposition unavailable and does not
+remove an otherwise valid net markout.
+
+Eligible markets rank from lowest to highest weighted net bp at each horizon.
+Defaults are `--min-matured 500 --min-count-coverage 0.8 --min-notional-coverage 0.8`.
+These are configurable screening choices, not calibrated significance tests.
+Unranked rows keep their diagnostics. Coverage denominators include all
+non-bootstrap prints, even late, untimed, expired, interrupted and pending
+prints. Compare both USD and count coverage by maker side, size (below $1k,
+$1k to below $10k, $10k and above) and trailing volatility. High volatility
+means at least 5 bp root sum of squared consecutive mid returns ending in
+the trailing second. Long quote gaps are excluded and missing regimes
+are labeled unknown. Censoring may still be nonrandom.
+
+`weighted_net_ci95_bps` is a deterministic percentile interval from a streaming
+Poisson time-block bootstrap. All matured fills in a session and trade-time
+bucket share a weight. The ratio of weighted net dollars to traded dollars
+is recomputed per replicate. Defaults are `--block-ms 60000 --bootstrap-reps 400`.
+Use blocks longer than the dependence horizon and check sensitivity. Fewer
+than ten populated buckets or zero replicates yield null. The interval
+conditions on observed fills and cannot correct missing outcomes.
+
+### Execution assumptions
+
+Select a book close on native tapes. Untimed and bootstrap decisions are
+rejected. Quote age at decision must pass both receipt and selected clock
+checks. The default decision is the last observation of the requested coin.
+This is tape time, not a wall-clock freshness guarantee.
+
+Equal base-quantity slices are scheduled from the decision at
+`--interval-ms` spacing. Each arrives after `--latency-ms` (default zero).
+The default `--execution-policy asof` walks the last visible book at arrival.
+`next` waits for the first subsequent close, subject to tolerance and the
+next slot boundary. Each slice reports timing in nanoseconds as strings,
+quote age, realized latency and unfilled quantity. Missed slots are listed
+separately. Gaps, invalid books and tape end stop execution. There is no
+catch-up. The original arrival mid is the benchmark for all legs. Positive
+cost is worse. Total bp equals signed slippage dollars plus fees charged on
+executed notional, divided by filled size times benchmark mid, times 10,000.
+
+Each simulation reports three scenarios. `--depletion` selects the headline.
+
+- **Conservative** carries prior consumption forward by price on L2. Native
+  multi-slice replay tracks known order IDs, size reductions, removals and
+  replacements. Live queues use observed priority. Archive changes are
+  replayed from the start in recorded order, which can be expensive. When
+  initial checkpoint orders are unidentified their residual size is grouped
+  ahead of known adds and inventory is labeled `mixed`. This cannot recover
+  missing queue positions or priority insertions. Single sweeps use levels.
+- **Replenishment** credits observed regrowth after shrinkage or disappearance
+  within visible depth. Prices outside recorded depth are not presumed gone.
+- **Optimistic** independently sweeps every snapshot and can consume the
+  same displayed size repeatedly.
+
+`filled_range` and `cost_range_bps` span the scenarios. Costs exclude zero-fill
+scenarios and can refer to different filled sizes. These are sensitivity
+ranges, not guaranteed bounds on real trading. No orders are sent. There is
+no endogenous price response, passive fill model or exchange lot rounding.
+
+### Event reports
+
+`investigate` returns a sequence-ordered window bounded by session breaks.
+Radius counts same-market events per side. Signed flow counts aggressor
+buys positively. Archive change counts distinguish executions from removals
+such as `remove_fill`. HTML is offline and refuses to overwrite an existing
+path. Review trade identifiers before sharing. This report includes future
+observations and is intended for retrospective analysis.
 
 ### Python
 

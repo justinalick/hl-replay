@@ -600,7 +600,7 @@ el("sweep").onsubmit = async (event) => {
         panel,
         "div",
         r.horizon_ms / 1000 +
-          "s · maker " +
+          "s · as-of maker " +
           fmt(r.weighted_net_bps) +
           " bp (" +
           r.matured +
@@ -608,7 +608,19 @@ el("sweep").onsubmit = async (event) => {
           r.pending +
           " pending, " +
           r.expired +
-          " expired) · bid / ask overlap " +
+          " expired · " +
+          fmt(100 * (r.count_coverage ?? NaN), 1) +
+          "% prints / " +
+          fmt(100 * (r.notional_coverage ?? NaN), 1) +
+          "% USD" +
+          (r.eligible ? "" : " · unranked") +
+          ") · spread / movement " +
+          fmt(r.spread_capture_bps) +
+          " / " +
+          fmt(r.price_movement_bps) +
+          " bp (" +
+          r.paired_prints +
+          " paired) · bid / ask overlap " +
           fmt((l.bids_overlap ?? NaN) * 100) +
           "% / " +
           fmt((l.asks_overlap ?? NaN) * 100) +
