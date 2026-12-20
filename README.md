@@ -73,7 +73,7 @@ Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap
 
 Twelve offline tools ([guide](docs/execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them; for the command, `cargo install --locked hl-replay --features tools`.
 
-From a checkout, `cargo run -- matching --json` runs nine bid cases. Add `--suite v3` before `--json` for 12 ask and replacement cases. Compare [per-block traces](docs/execution-tools.md#locate-the-first-differing-block), run seeded scenarios, or [score recorded orders](docs/execution-tools.md#check-recorded-orders). Use [matching verification](docs/execution-tools.md#12--compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
+From a checkout, `cargo run -- matching --json` runs nine bid cases. Add `--suite v3` before `--json` for 12 ask and replacement cases. Compare [per-block traces](docs/execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](docs/execution-tools.md#check-recorded-orders), or [reconstruct historical fills](docs/execution-tools.md#reconstruct-historical-fills). Use [matching verification](docs/execution-tools.md#12--compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
 
 ## How it works
 

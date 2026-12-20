@@ -236,6 +236,35 @@ The report keeps `by_tif.alo` and `by_tif.gtc` separate. Use the post-only cohor
 
 These data cover about twelve minutes. The 14,293 orders with no fill on either side can mask the missed fills in an overall agreement rate.
 
+#### Reconstruct historical fills
+
+Use `--reconstruct` to estimate which post-only orders received historical flow. The original `by_tif` holdout stays unchanged. Start with the recorded trades, then optionally add submitted orders from the node's replica commands.
+
+```sh
+cargo build --release --locked
+dir=tests/fixtures/node_hip3
+target/release/hl-replay holdout "$dir" xyz:GOLD 4 --reconstruct
+target/release/hl-replay holdout "$dir" xyz:GOLD 4 --reconstruct \
+    --replica "$dir/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz" --asset 110003
+```
+
+Use the actual exchange asset ID for the market. Reconstruction requires a matching opening status with an explicit time in force for every resting add. The command reader cannot verify the mapping from an asset ID to a symbol. The two estimates are separate and must never be added together.
+
+| Evidence used on the GOLD fixture | Filled orders recovered out of 47 | False positives | Matched lots out of 39,066 | First fill in the right block |
+|---|---:|---:|---:|---:|
+| Existing hidden-order replay | 5 | 0 | 10,926 | 3 |
+| Submitted orders | 16 | 0 | 30,974 | 14 |
+| Observed crossed trades | 47 | 0 | 39,066 | 47 |
+
+These are different historical questions. The last row measures allocation given executed prices and sizes. Its agreement on this short recording does not establish predictive accuracy. The first row uses the simulator's existing placement and lifetime rules. Compare all three over the same 14,302 scored post-only orders.
+
+- `reconstruction.crossed_tape` groups the aggressor leg of each trade by block, phase, side and price, dropping maker identity and the split across makers. Each group consumes only its reported price level. The 87 prints include 66 scheduled TWAP slices.
+- `reconstruction.submitted` uses limit price, size and direction from signed IOC, GTC and FrontendMarket orders in recorded bundle order. It ignores responses and walks marketable prices best first. It cannot determine acceptance, enforce account constraints, reconstruct modifies or infer scheduled TWAP slices. Of the 10,000 heights, 4,920 have command records. The report counts skipped actions across all assets, including 819 batch modifications here. The file includes five zero-price, zero-size messages counted separately within the request totals. Absent heights supply no demand. The score still includes orders at those heights.
+- Each block starts with the historical book rebuilt through the previous block. Scheduled prints consume that opening queue after any cancels marked as leading events. A user cancel can be scheduled without a distinct status. At each scheduled trade price, the reader tries both applying and deferring those cancels. It skips the block when the recipients or quantities differ. The regular phase applies recorded post-only adds and user cancels before matching, preserving priority insertion. This approximates a single batch and can miss interleaved actions. Same-block maker fills and size reductions never choose a recipient. If the passive changes cannot be applied or a taker-phase add, modify, resize or exchange cancellation can affect a regular trade at a reachable level, the entire block is counted in `abstained_blocks` and contributes no credits.
+- `all_queues` includes seed orders and other ineligible orders. Unassigned lots include unmarketable demand. In `alo`, reconstructed lots are capped at each order's original resting size because historical queues reset between blocks. `capped` reports discarded excess. `matched` sums the smaller of recorded and reconstructed lots for each order. Timing uses chain heights.
+
+The normal node replay still needs the original recording, including maker fills, to validate checkpoints, rebuild prior book states and score the results. The separation applies to allocation within a block. This tool cannot recover missing source files.
+
 ## Review and release gates
 
 Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.

@@ -1,5 +1,21 @@
 //! Score hypothetical twins against recorded resting orders in a verified window.
-use std::collections::HashSet;
+mod allocate;
+mod passive;
+mod reconstruct;
+mod requests;
+mod tape;
+
+use hl_replay::{Px, Side, Sz};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, Clone, Copy)]
+struct Flow {
+    side: Side,
+    px: Px,
+    sz: Sz,
+    lead: bool,
+}
+type Flows = BTreeMap<u64, Vec<Flow>>;
 
 use hl_replay::EventKind;
 use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
@@ -60,10 +76,27 @@ fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
     }))
 }
 
+fn parse_replica(rest: &[String]) -> Result<Option<(&str, u32)>, String> {
+    match rest {
+        [] => Ok(None),
+        [flag] if flag == "--reconstruct" => Ok(None),
+        [flag, arg, path, key, asset]
+            if flag == "--reconstruct" && arg == "--replica" && key == "--asset" =>
+        {
+            Ok(Some((
+                path,
+                asset.parse().map_err(|_| "expected numeric asset id")?,
+            )))
+        }
+        _ => Err("expected --reconstruct [--replica FILE --asset ID]".into()),
+    }
+}
+
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
-    let [dir, coin, decimals] = args else {
+    let [dir, coin, decimals, rest @ ..] = args else {
         return Err("expected holdout DIR COIN SZ_DECIMALS".into());
     };
+    let replica = parse_replica(rest)?;
     let decimals = decimals
         .parse::<u32>()
         .ok()
@@ -114,7 +147,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .iter()
         .filter(|row| row.tif == Tif::Alo && row.excluded.is_none() && visible[&row.oid] > 0)
         .count();
-    let result = json!({
+    let mut result = json!({
         "schema": 1, "coin": coin, "sz_decimals": decimals,
         "window": {"seed_height": checkpoints[0].height, "verified_to": report.verified_to,
                    "checkpoints_checked": report.checkpoints_checked, "blocks": report.blocks,
@@ -126,6 +159,29 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         "visibility": {"alo_orders_with_same_block_flow":trace_orders},
         "scope": "Recorded lifetimes, maker lots and coin-active first-fill blocks. Live orders stop at window end. GTC arrival trades remain in history. Visibility is a post-hoc diagnostic. Results describe this window only."
     });
+    if !rest.is_empty() {
+        let from = checkpoints[0]
+            .height
+            .checked_add(1)
+            .ok_or("invalid seed height")?;
+        let to = report.verified_to;
+        passive::check(
+            hl_replay::check::WindowReader::new(&files.statuses, from, to).into_buf_read(),
+            coin,
+            events,
+        )?;
+        let tape = tape::read(&files.fills, coin, data.scale, from, to)?;
+        let mut detail = json!({
+            "scope":"Historical FIFO allocation only. Each block starts from its recorded opening book. Crossed tape uses observed execution prices and sizes. Submitted orders may be rejected or missing. Neither measure is a forecast.",
+            "crossed_tape":reconstruct::report(replay.book(),events,&rows,tape,true)?
+        });
+        if let Some((path, asset)) = replica {
+            let requests = requests::read(path, asset, data.scale, from, to)?;
+            detail["submitted"] =
+                reconstruct::report(replay.book(), events, &rows, requests, false)?;
+        }
+        result["reconstruction"] = detail;
+    }
     println!("{result}");
     Ok(true)
 }
