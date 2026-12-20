@@ -121,7 +121,19 @@ On the three bundled fixtures the sign of the missed-fill markout changes betwee
 
 **07 • Tables.** `research.tables` returns Polars frames and optionally writes features.parquet and labels.parquet in a new directory. Join on market, block and ts_ns within a run. Features are available at block end on the source clock. Signed taker flow is positive for buys. Imbalance is bid minus ask size divided by their sum. Labels join forward with tolerance. Null means no valid observation. Keep overlapping horizons together when splitting train and test.
 
-**08 • Policies.** `policies.compare` resets the simulator between capped IOC, equal IOC slices, passive then cancel and cross, and passive-only. Use grid-valid slices. Start and deadline are coin-active indices. Latency is at least one block. The fallback waits for cancellation. First-order impact defaults on. It consumes liquidity without modeling other traders reacting. Every arm marks residuals at the same deadline. In the BTC example passive fills zero and incurs 0.029 of opportunity cost. `policies.paired` returns nearest-rank summaries, incomplete shares and worst window indices.
+**08 • Policies.** `policies.compare` resets the simulator between capped IOC, equal IOC slices, passive then cancel and cross, and passive-only. Use grid-valid slices. The reported size and shortfall use the simulator’s accepted whole lots, including when a decimal input falls within its rounding tolerance. The requested limit remains a strict price cap for buys or floor for sells. Start and deadline are coin-active indices. Latency is at least one block. The fallback waits for cancellation. First-order impact defaults on. It consumes liquidity without modeling other traders reacting. Every arm marks residuals at the same deadline. In the BTC example passive fills zero and incurs 0.029 of opportunity cost. `policies.paired` returns nearest-rank summaries, incomplete shares and worst window indices.
+
+To compare each policy with a single immediate-or-cancel (IOC) order in the same window, pass `contrasts=True` to `policies.paired` or enable it in the CLI options.
+
+```sh
+python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.003,"limit":90500,"taker_bps":3,"windows":[[30,60],[31,61]],"contrasts":true}'
+```
+
+The default report contains `runs` and `summary`. Enabling `contrasts` adds one entry per alternative in row order. Use `arm_index` to look up the original zero-based row in each run, even when two rows share a `policy` and `rate_bps`.
+
+Each value in `deltas_bps` is IOC shortfall minus the alternative's shortfall, in basis points, in input window order. Positive values favor the alternative. For `wins`, `ties` and `losses`, a difference with absolute value at most 1e-9 basis points counts as a tie. The raw differences remain unchanged, including when computing `mean_bps` and nearest-rank `median_bps`. For two windows the median is the smaller difference.
+
+**A policy can win without filling.** In the first window above the passive arm fills nothing and still beats IOC by about 3.61 basis points. Shortfall values unfilled size at the deadline mid, and the passive arm avoids the taker fee. Check `ioc_incomplete` and `alternative_incomplete` for the number of windows where each arm had residual size. Of the alternative's wins, `wins_when_incomplete` counts those where the alternative had residual size. These results describe the windows you selected. The two windows above share events, so their outcomes cannot be treated as independent evidence.
 
 ## P2 • Priority, HIP-3 and reproducibility
 

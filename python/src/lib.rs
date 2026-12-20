@@ -224,6 +224,11 @@ impl Session {
         tools::trace(self, seed, count, unknown_is_cancel)
     }
 
+    /// Use exactly the same grid and tolerance as strategy submission.
+    fn size_units(&self, size: f64) -> PyResult<(u64, u32)> {
+        Ok((units(size, self.sz_div, "size")?, self.scale.sz_decimals))
+    }
+
     fn cost_json(
         &self,
         options: &str,
@@ -701,6 +706,9 @@ struct Context {
     /// Fills since the last call: (order_id, px, sz, "maker" or "taker").
     #[pyo3(get)]
     fills: Vec<(u32, f64, f64, &'static str)>,
+    /// Total lots filled in this callback, before conversion to coin units.
+    #[pyo3(get)]
+    _filled_lots: u128,
     /// Resting orders: order_id to (side, px, remaining, size ahead).
     #[pyo3(get)]
     resting: std::collections::BTreeMap<u32, (&'static str, f64, f64, f64)>,
@@ -824,6 +832,7 @@ impl PyStrategy<'_> {
             best_ask: ask.map(|(p, _)| px(p)),
             bid_size: bid.map(|(_, l)| sz(l.total)),
             ask_size: ask.map(|(_, l)| sz(l.total)),
+            _filled_lots: ctx.new_fills().iter().map(|f| u128::from(f.sz.0)).sum(),
             fills: ctx
                 .new_fills()
                 .iter()
