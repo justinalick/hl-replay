@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Replay integrity
+
+- Raw node ingest rejects repeated or rewound fills in the selected blocks. A second line could replace the maker fills and turn a trade into a resize. A repeated seed or older checkpoint no longer counts as verification.
+- Window reads check for conflicting copies through the end of the supplied files before releasing the last requested line. Narrow reads from long files can take longer.
+- Live readers can advance to the next hour when retention unlinks the open file.
+- MCP keeps distinct windows accessible even when a filename already uses a generated ID. The server accepts the 0.6.x bindings, so installing it alongside the checkout no longer downgrades them.
+
 ### Live block stream (PRs 106, 107)
 
 - Rust: `Live::poll_block()` returns each applied chain block once (`LiveBlock`: height, timestamp, books and that block's events, `executions()`), empty blocks and checkpoint catch-up included. `Live::stream_counts()` gives per-stream received, missing and duplicate heights.

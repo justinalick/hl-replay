@@ -1316,7 +1316,8 @@ impl CheckReport {
 /// passed, a later copy must equal it, and a block with two different
 /// copies is an error. A cut-off last line of a file is skipped; any other
 /// malformed line is an error. Blocks missing from the window are an
-/// error at the end. Nothing is merged or invented.
+/// error at the end. Before returning the final block, the reader scans
+/// the rest of the supplied files for conflicting repeats.
 ///
 /// ```no_run
 /// use hl_replay::check::WindowReader;
@@ -1339,11 +1340,10 @@ pub struct WindowReader {
     file: String,
     from: u64,
     to: u64,
-    next: u64,
-    seen: FxHashMap<u64, (u64, bool)>,
+    next: Option<u64>,
+    seen: FxHashMap<u64, u64>,
     out: Vec<u8>,
     pos: usize,
-    done: bool,
 }
 
 impl WindowReader {
@@ -1358,11 +1358,10 @@ impl WindowReader {
             file: String::new(),
             from,
             to,
-            next: from,
+            next: (from <= to).then_some(from),
             seen: FxHashMap::default(),
             out: Vec::new(),
             pos: 0,
-            done: from > to,
         }
     }
 
@@ -1376,21 +1375,12 @@ impl WindowReader {
         io::Error::new(io::ErrorKind::InvalidData, format!("{}: {msg}", self.file))
     }
 
-    /// Put the next line of the window in `out`; false at the end.
-    fn pull(&mut self) -> io::Result<bool> {
-        while !self.done {
+    /// Leave the next in-window line in `lines.cur`, checking every copy.
+    fn next_block(&mut self) -> io::Result<Option<u64>> {
+        loop {
             if self.lines.is_none() {
                 let Some(p) = self.files.pop_front() else {
-                    if self.next <= self.to {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            format!(
-                                "blocks {}..={} are not in the files (run `hl-replay check`)",
-                                self.next, self.to
-                            ),
-                        ));
-                    }
-                    return Ok(false);
+                    return Ok(None);
                 };
                 self.file = p.to_string_lossy().into_owned();
                 self.lines = Some(Lines::new(
@@ -1410,29 +1400,48 @@ impl WindowReader {
             if b < self.from || b > self.to {
                 continue;
             }
-            let entry = self.seen.entry(b).or_insert((h, false));
-            if entry.0 != h {
+            if *self.seen.entry(b).or_insert(h) != h {
                 return Err(self.err(format!(
                     "line {no}: block {b} has two different copies; not merged"
                 )));
             }
-            if b == self.next && !entry.1 {
-                entry.1 = true;
-                self.next += 1;
-                let lines = self.lines.as_mut().expect("set above");
-                self.out.clear();
-                self.out.extend_from_slice(&lines.cur);
-                if self.out.last() != Some(&b'\n') {
-                    self.out.push(b'\n');
-                }
-                self.pos = 0;
-                if self.next > self.to {
-                    self.done = true;
-                }
-                return Ok(true);
-            }
+            return Ok(Some(b));
         }
-        Ok(false)
+    }
+
+    fn pull(&mut self) -> io::Result<bool> {
+        let Some(want) = self.next else {
+            return Ok(false);
+        };
+        while let Some(b) = self.next_block()? {
+            if b != want {
+                continue;
+            }
+            self.out.clear();
+            self.out
+                .extend_from_slice(&self.lines.as_ref().expect("line read above").cur);
+            if self.out.last() != Some(&b'\n') {
+                self.out.push(b'\n');
+            }
+            if b == self.to {
+                // Callers such as extract stop after the final line. Check
+                // the tail now, keeping this line hidden if validation fails.
+                self.next = None;
+                self.pos = self.out.len();
+                while self.next_block()?.is_some() {}
+            } else {
+                self.next = Some(b + 1);
+            }
+            self.pos = 0;
+            return Ok(true);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "blocks {want}..={} are not in the files (run `hl-replay check`)",
+                self.to
+            ),
+        ))
     }
 }
 

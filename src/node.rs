@@ -755,8 +755,9 @@ impl NodeReader {
         Ok(self)
     }
 
-    /// Read diffs and fills (both `--batch-by-block`). Lines are matched
-    /// on `block_number`; a block missing from the fills has no fills.
+    /// Read diffs and fills (both `--batch-by-block`). Each selected diff
+    /// block needs one matching fills line, even when its events are empty.
+    /// For files with rewinds, use [`crate::check::WindowReader`] first.
     ///
     /// # Errors
     ///
@@ -784,7 +785,7 @@ impl NodeReader {
             .map(|c| State::new(Cow::Borrowed(c), self.has_statuses))
             .collect();
         let n = states.len();
-        let mut fills = fills.lines().enumerate().peekable();
+        let mut fills = fills.lines().enumerate();
         let mut fline = String::new();
         let mut pending: Option<(usize, u64)> = None;
         let mut prev_block: Option<u64> = None;
@@ -836,6 +837,16 @@ impl NodeReader {
                 let (j, fb) = pending.expect("set above");
                 if fb > b {
                     break;
+                }
+                // Before the first match the fills file can start earlier
+                // than the diffs. After a match, any line at or below b is
+                // a repeat or rewind, never a replacement for the match.
+                if covered {
+                    return Err(rec(
+                        "fills",
+                        j + 1,
+                        format!("block {fb} follows {b}: repeated or rewound fills"),
+                    ));
                 }
                 pending = None;
                 if fb == b {
@@ -1387,7 +1398,8 @@ fn peaks(seed: &Checkpoint, events: &[Event]) -> (usize, usize) {
 /// `checkpoints[0]` seeds the book and must be the book after the block
 /// before `data`'s first block. Every later checkpoint inside the data must
 /// equal the replayed book exactly after its block: the same orders, sizes
-/// and queue order. A checkpoint past the data is ignored. The replay ends
+/// and queue order. Checkpoints outside the data window are ignored.
+/// At least one must be inside it. The replay ends
 /// at the last checkpoint compared ([`NodeReport::verified_to`]): blocks
 /// after it were never checked and are left out
 /// ([`NodeReport::blocks_unchecked`]).
@@ -1414,20 +1426,27 @@ pub fn verified_replay<'a>(
         .book(orders, levels)
         .map_err(|e| violation("seed", None, None, e))?;
     let start = book.clone();
-    let mut later: Vec<&Checkpoint> = checkpoints[1..].iter().collect();
+    let mut later: Vec<&Checkpoint> = checkpoints[1..]
+        .iter()
+        .filter(|c| (first..=last).contains(&c.height))
+        .collect();
     later.sort_by_key(|c| c.height);
-    let mut later = later.into_iter().peekable();
-    let mut checked = 0;
-    let mut verified_to = 0;
-    let last_block = last;
+    let Some(end) = later.last() else {
+        return Err(violation(
+            "checkpoint",
+            None,
+            None,
+            format!(
+                "no checkpoint after the seed falls in blocks {first}..={last}, so nothing \
+                 was verified: give one at a block the files reach"
+            ),
+        ));
+    };
     let mut book = book;
     let mut i = 0;
     let events = &data.events;
     // Walk block by block, including checkpoints at blocks with no events.
-    while let Some(c) = later.peek() {
-        if c.height > last_block {
-            break;
-        }
+    for c in &later {
         while i < events.len() && events[i].block.is_some_and(|b| b <= c.height) {
             let e = &events[i];
             book.apply(e)
@@ -1447,28 +1466,14 @@ pub fn verified_replay<'a>(
                 ),
             ));
         }
-        checked += 1;
-        verified_to = c.height;
-        later.next();
-    }
-    if checked == 0 {
-        return Err(violation(
-            "checkpoint",
-            None,
-            None,
-            format!(
-                "no checkpoint after the seed falls in blocks {first}..={last}, so nothing \
-                 was verified: give one at a block the files reach"
-            ),
-        ));
     }
     // Blocks after the last checkpoint compared were never checked: the
     // replay ends at that checkpoint, and the report says what was left.
     let kept = &events[..i];
     let mut report = data.report.clone();
     report.blocks_unchecked = blocks_in(&events[i..]);
-    report.checkpoints_checked = checked;
-    report.verified_to = verified_to;
+    report.checkpoints_checked = later.len();
+    report.verified_to = end.height;
     report.seeds = seed.len();
     let rec_report = crate::reconcile::Report {
         events: kept.len(),

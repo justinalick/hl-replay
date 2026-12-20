@@ -122,8 +122,11 @@ class Store:
         wid = base.name.lower()
         if not wid.startswith(coin.lower() + "_"):
             wid = f"{wid}-{coin.lower()}"
-        if wid in self._windows:
-            wid = f"{wid}-{len(self._windows)}"
+        # A real filename may already use the generated suffix.
+        prefix, suffix = wid, len(self._windows)
+        while wid in self._windows:
+            wid = f"{prefix}-{suffix}"
+            suffix += 1
         w = Window(wid, coin, base.name, replay, replay.report)
         self._windows[wid] = w
         self._by_stem[key] = wid

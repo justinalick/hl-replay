@@ -972,3 +972,29 @@ fn later_gap_does_not_discard_a_valid_prefix() {
         }
     }
 }
+
+#[test]
+fn rollover_after_retention_removes_the_open_hour() {
+    let w = Writer::new("retention");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    for stream in ["raw_book_diffs", "fills"] {
+        w.append(
+            stream,
+            9,
+            format!("{}\n", w.line(stream, SEED + 1)).as_bytes(),
+        );
+    }
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 1));
+    for stream in ["raw_book_diffs", "fills"] {
+        fs::remove_file(w.file(stream, 9)).unwrap();
+        w.append(
+            stream,
+            10,
+            format!("{}\n", w.line(stream, SEED + 2)).as_bytes(),
+        );
+    }
+    poll_until_state(&mut live, &mut notes, head_is(SEED + 2));
+    assert!(notes.iter().any(|n| matches!(n, Note::Rollover { .. })));
+}

@@ -350,3 +350,27 @@ fn junk_empty_and_missing_streams_do_not_panic() {
     let _ = r.to_text();
     assert!(check(Path::new("/nonexistent/hl-replay")).is_err());
 }
+
+#[test]
+fn window_checks_rewinds_even_after_the_requested_end() {
+    let dir = Dir::new("late-rewind");
+    let line = |b, t| format!(r#"{{"block_number":{b},"block_time":"{t}","events":[]}}"#);
+    let first = line(101, 1);
+    let last = line(102, 2);
+    let head = dir.hour("fills", 9, &[first.clone(), last.clone(), line(103, 3)]);
+    let repeat = dir.hour("fills", 10, std::slice::from_ref(&first));
+    let mut output = String::new();
+    WindowReader::new([&head, &repeat], 101, 102)
+        .read_to_string(&mut output)
+        .unwrap();
+    assert_eq!(output, format!("{first}\n{last}\n"));
+
+    // Extracts consume exactly the requested number of lines, without
+    // asking for EOF. Fail before delivering the final block.
+    let conflict = dir.hour("fills", 10, &[line(101, 4)]);
+    let mut window = WindowReader::new([head, conflict], 101, 102).into_buf_read();
+    let mut row = String::new();
+    std::io::BufRead::read_line(&mut window, &mut row).unwrap();
+    let err = std::io::BufRead::read_line(&mut window, &mut row).unwrap_err();
+    assert!(err.to_string().contains("two different copies"), "{err}");
+}
