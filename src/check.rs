@@ -44,6 +44,9 @@
 //! checks the book against them. A window is listed in blocks; whether it
 //! replays exactly is only known once it is replayed.
 
+mod clocks;
+pub use clocks::{ClockIssue, ClockReport};
+
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::hash::Hasher;
@@ -117,10 +120,11 @@ pub struct Range {
 }
 
 impl Range {
-    /// Number of blocks.
+    /// Number of blocks. Only the full range `0..=u64::MAX` exceeds the
+    /// return type and is capped at `u64::MAX`.
     #[must_use]
     pub fn len(self) -> u64 {
-        self.to - self.from + 1
+        (self.to - self.from).saturating_add(1)
     }
 
     /// Always false: a range holds at least one block.
@@ -171,7 +175,8 @@ pub struct FileReport {
     pub first_time: Option<String>,
     /// Block time of the last line, UTC.
     pub last_time: Option<String>,
-    /// Blocks skipped between consecutive lines of this file.
+    /// Blocks skipped between consecutive lines of this file. Repeated
+    /// gaps after rewinds can exceed the height space, capped at `u64::MAX`.
     pub missing_inside: u64,
     /// Lines whose block number is not higher than every earlier one.
     pub repeats: u64,
@@ -293,8 +298,8 @@ pub struct CheckReport {
     pub usable: Vec<Range>,
     /// Replayable windows.
     pub windows: Vec<Window>,
-    /// Usable blocks no window covers: no checkpoint before them, or none
-    /// after them, in the same usable range.
+    /// Usable blocks outside replayable windows because of missing
+    /// checkpoints or a stream that could not be completely validated.
     pub unverifiable_blocks: u64,
     /// Problems: gaps, conflicts, malformed lines, mismatches, unreadable
     /// files, a missing stream or no window. Zero means clean.
@@ -334,6 +339,7 @@ struct Lines<R> {
     cur: Vec<u8>,
     next: Vec<u8>,
     has_next: bool,
+    pending_error: Option<io::Error>,
     line_no: usize,
     next_no: usize,
 }
@@ -345,6 +351,7 @@ impl<R: BufRead> Lines<R> {
             cur: Vec::new(),
             next: Vec::new(),
             has_next: false,
+            pending_error: None,
             line_no: 0,
             next_no: 0,
         }
@@ -369,6 +376,9 @@ impl<R: BufRead> Lines<R> {
     /// Next non-blank line, its one-based number, and whether it is the
     /// file's last.
     fn advance(&mut self) -> io::Result<Option<(usize, bool)>> {
+        if let Some(err) = self.pending_error.take() {
+            return Err(err);
+        }
         if self.line_no == 0 && !self.has_next {
             self.fill()?;
         }
@@ -377,7 +387,13 @@ impl<R: BufRead> Lines<R> {
         }
         std::mem::swap(&mut self.cur, &mut self.next);
         self.line_no = self.next_no;
-        self.fill()?;
+        if let Err(err) = self.fill() {
+            // Return the complete line before reporting the lookahead error.
+            // Only a clean EOF qualifies a malformed line as a truncated tail.
+            self.has_next = false;
+            self.pending_error = Some(err);
+            return Ok(Some((self.line_no, false)));
+        }
         Ok(Some((self.line_no, !self.has_next)))
     }
 }
@@ -502,13 +518,22 @@ impl StreamScan {
         }
     }
 
-    fn file(&mut self, path: &Path, shown: &str, hour: Option<String>, times: &mut Times) {
+    fn file(
+        &mut self,
+        path: &Path,
+        shown: &str,
+        hour: Option<String>,
+        times: &mut Times,
+        mut audit: Option<&mut clocks::Audit>,
+    ) {
         let mut fr = FileReport {
             path: shown.to_owned(),
             hour,
             ..FileReport::default()
         };
         let mut prev: Option<u64> = None;
+        // Rewinds can put either extreme inside the file, not at its ends.
+        let (mut low, mut high) = (u64::MAX, 0);
         let result = (|| -> Result<(), NodeError> {
             let mut lines = Lines::new(node::open(path)?);
             while let Some((no, last)) = lines.advance()? {
@@ -516,6 +541,9 @@ impl StreamScan {
                 let (b, h, t) = match parse_line(&lines.cur) {
                     Ok(x) => x,
                     Err(e) => {
+                        if let Some(audit) = audit.as_deref_mut() {
+                            audit.reset();
+                        }
                         if last {
                             fr.truncated_tail = true;
                         } else {
@@ -532,7 +560,12 @@ impl StreamScan {
                         continue;
                     }
                 };
+                if let Some(audit) = audit.as_deref_mut() {
+                    audit.observe(b, t, shown, no);
+                }
                 times.set(b, t);
+                low = low.min(b);
+                high = high.max(b);
                 if fr.first_block.is_none() {
                     fr.first_block = Some(b);
                     fr.first_time = Some(t.to_owned());
@@ -540,9 +573,8 @@ impl StreamScan {
                 fr.last_block = Some(b);
                 fr.last_time = Some(t.to_owned());
                 if let Some(p) = prev {
-                    if b > p + 1 {
-                        fr.missing_inside += b - p - 1;
-                    }
+                    let gap = b.saturating_sub(p).saturating_sub(1);
+                    fr.missing_inside = fr.missing_inside.saturating_add(gap);
                 }
                 prev = Some(b);
                 self.line(b, h, shown, no, &mut fr);
@@ -550,15 +582,18 @@ impl StreamScan {
             Ok(())
         })();
         if let Err(e) = result {
+            if let Some(audit) = audit {
+                audit.reset();
+            }
             fr.error = Some(e.to_string());
         }
         if fr.malformed > 0 || fr.error.is_some() {
             // Which blocks a bad line held is unknown: the whole file's
             // span is unusable.
-            if let (Some(a), Some(z)) = (fr.first_block, fr.last_block) {
+            if low <= high {
                 self.bad.push(Range {
-                    from: a.min(z),
-                    to: a.max(z),
+                    from: low,
+                    to: high,
                 });
             }
         }
@@ -625,7 +660,7 @@ impl StreamScan {
 
     fn push_run(&mut self, b: u64) {
         match self.runs.last_mut() {
-            Some(r) if r.to + 1 == b => r.to = b,
+            Some(r) if r.to.checked_add(1) == Some(b) => r.to = b,
             Some(r) if r.from <= b && b <= r.to => {}
             _ => self.runs.push(Range { from: b, to: b }),
         }
@@ -701,7 +736,7 @@ fn intersect(a: &[Range], b: &[Range]) -> Vec<Range> {
 
 fn subtract(a: &[Range], bad: &[Range]) -> Vec<Range> {
     let mut out = Vec::new();
-    for &r in a {
+    'ranges: for &r in a {
         let mut from = r.from;
         for x in bad {
             if x.to < from || x.from > r.to {
@@ -713,14 +748,12 @@ fn subtract(a: &[Range], bad: &[Range]) -> Vec<Range> {
                     to: x.from - 1,
                 });
             }
-            from = x.to.saturating_add(1);
-            if from > r.to {
-                break;
+            if x.to >= r.to {
+                continue 'ranges;
             }
+            from = x.to + 1;
         }
-        if from <= r.to {
-            out.push(Range { from, to: r.to });
-        }
+        out.push(Range { from, to: r.to });
     }
     out
 }
@@ -769,18 +802,71 @@ fn checkpoint_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
+// A stream-like parent of the data root must not classify every file
+// below it. Inside hourly layouts only numeric hour files carry blocks.
+fn stream_under(root: &Path, path: &Path) -> Option<Stream> {
+    let relative = path.strip_prefix(root).ok()?;
+    // A caller may point directly at a stream, day, or hour file.
+    if crate::source::hour_number(path).is_some() {
+        let hourly = path.ancestors().nth(2);
+        if let Some(dir) = hourly.filter(|p| p.ends_with("hourly")) {
+            return Stream::of_path(Path::new(dir.parent()?.file_name()?));
+        }
+    }
+    let name = Path::new(path.file_name()?);
+    if relative.as_os_str().is_empty() {
+        return Stream::of_path(name);
+    }
+    if relative.components().any(|c| c.as_os_str() == "hourly")
+        && crate::source::hour_number(name).is_none()
+    {
+        return Stream::of_path(name);
+    }
+    Stream::of_path(relative)
+}
+
+fn stream_directory(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.strip_suffix("_by_block").unwrap_or(name),
+        "node_raw_book_diffs" | "node_fills" | "node_order_statuses"
+    )
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    walk_under(dir, dir, out)
+}
+
+fn walk_under(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let ft = entry.file_type()?;
         let path = entry.path();
         if ft.is_dir() {
-            walk(&path, out)?;
-        } else if ft.is_file() || (ft.is_symlink() && path.is_file()) {
-            // Symlinked files count (layouts that link to the node's own
-            // files); symlinked directories are not followed, so a link
-            // loop cannot recurse.
+            walk_under(root, &path, out)?;
+        } else if ft.is_file() {
             out.push(path);
+        } else if ft.is_symlink() {
+            // Match NodeDir's fixed-depth stream/hourly/day discovery.
+            // Never recurse through arbitrary directory links.
+            let relative = path.strip_prefix(root).expect("descendant of root");
+            let depth = relative.components().count();
+            let hourly =
+                |p: &Path| p.ends_with("hourly") && p.parent().is_some_and(stream_directory);
+            let layout_dir = (depth == 1 && stream_directory(&path))
+                || (depth <= 2 && hourly(&path))
+                || (depth <= 3 && path.parent().is_some_and(hourly));
+            match path.metadata() {
+                Ok(meta) if meta.is_file() => out.push(path),
+                Ok(meta) if meta.is_dir() && layout_dir => walk_under(root, &path, out)?,
+                // A broken stream/day link makes discovery incomplete. A broken
+                // hour is an individual unreadable file in the checker report.
+                Err(err) if layout_dir => return Err(err),
+                Err(_) if crate::source::hour_number(&path).is_some() => out.push(path),
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -836,7 +922,7 @@ pub fn find(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Result<Fo
     for p in paths {
         if let Some(kind) = checkpoint_kind(&p) {
             found.checkpoints.push((height_in_name(&p), kind, p));
-        } else if let Some(s) = Stream::of_path(&p) {
+        } else if let Some(s) = stream_under(root, &p) {
             let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
             by_stream[s as usize].push((d, h, p));
         }
@@ -880,7 +966,37 @@ pub fn check(root: impl AsRef<Path>) -> io::Result<CheckReport> {
 ///
 /// As [`check`], and if `checkpoints` cannot be listed.
 pub fn check_with(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Result<CheckReport> {
-    let root = root.as_ref();
+    scan(root.as_ref(), checkpoints, false).map(|(report, _)| report)
+}
+
+/// Coverage and optional clock observations from the same pass over node data.
+#[derive(Clone, Debug, Serialize)]
+pub struct ClockCheck {
+    /// Standard coverage and window report.
+    #[serde(flatten)]
+    pub report: CheckReport,
+    /// Clock observations for each stream found, in report order.
+    pub clocks: Vec<ClockReport>,
+}
+
+/// Like [`check_with`], with per-stream clock diagnostics in file order.
+/// The additional observations do not affect coverage or window selection.
+///
+/// # Errors
+///
+/// As [`check_with`].
+pub fn check_with_clocks(
+    root: impl AsRef<Path>,
+    checkpoints: Option<&Path>,
+) -> io::Result<ClockCheck> {
+    scan(root.as_ref(), checkpoints, true).map(|(report, clocks)| ClockCheck { report, clocks })
+}
+
+fn scan(
+    root: &Path,
+    checkpoints: Option<&Path>,
+    clocks: bool,
+) -> io::Result<(CheckReport, Vec<ClockReport>)> {
     let mut extra = Vec::new();
     if let Some(dir) = checkpoints {
         walk(dir, &mut extra)?;
@@ -909,7 +1025,7 @@ pub fn check_with(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Res
                 height: height_in_name(&p),
                 kind,
             });
-        } else if let Some(s) = Stream::of_path(&p) {
+        } else if let Some(s) = stream_under(root, &p) {
             let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
             by_stream[s as usize].push((d, h, shown(&p), p));
         }
@@ -929,6 +1045,7 @@ pub fn check_with(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Res
     checkpoints.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.path.cmp(&b.path)));
 
     let mut times = Times::default();
+    let mut reports = Vec::new();
     let mut streams = Vec::new();
     let mut bad_all = Vec::new();
     for s in Stream::ALL {
@@ -938,14 +1055,21 @@ pub fn check_with(root: impl AsRef<Path>, checkpoints: Option<&Path>) -> io::Res
         }
         files.sort();
         let mut scan = StreamScan::new(s);
+        let mut audit = clocks.then(|| clocks::Audit::new(s));
         for (_, _, name, p) in files.iter() {
-            scan.file(p, name, hour_of(p).map(|h| h.2), &mut times);
+            scan.file(p, name, hour_of(p).map(|h| h.2), &mut times, audit.as_mut());
+        }
+        if let Some(audit) = audit {
+            reports.push(audit.finish());
         }
         let (rep, bad) = scan.finish();
         bad_all.extend(bad);
         streams.push(rep);
     }
-    Ok(assemble(root, streams, &bad_all, checkpoints, &times))
+    Ok((
+        assemble(root, streams, &bad_all, checkpoints, &times),
+        reports,
+    ))
 }
 
 /// Ranges, within the span every stream covers, that some streams have and
@@ -959,20 +1083,25 @@ fn mismatches(streams: &[StreamReport], found: &[Stream]) -> (Vec<Mismatch>, usi
         let lo = streams.iter().filter_map(|s| s.first_block).max();
         let hi = streams.iter().filter_map(|s| s.last_block).min();
         if let (Some(lo), Some(hi)) = (lo, hi) {
-            let mut cuts: Vec<u64> = vec![lo, hi + 1];
+            if lo > hi {
+                return (mismatches, 0);
+            }
+            // Store segment starts only. The inclusive end may be u64::MAX.
+            let mut cuts = vec![lo];
             for s in streams {
                 for r in &s.present {
-                    for c in [r.from, r.to + 1] {
-                        if c > lo && c <= hi {
-                            cuts.push(c);
-                        }
+                    if r.from > lo && r.from <= hi {
+                        cuts.push(r.from);
+                    }
+                    if r.to >= lo && r.to < hi {
+                        cuts.push(r.to + 1);
                     }
                 }
             }
             cuts.sort_unstable();
             cuts.dedup();
-            for w in cuts.windows(2) {
-                let (a, z) = (w[0], w[1] - 1);
+            for (i, &a) in cuts.iter().enumerate() {
+                let z = cuts.get(i + 1).map_or(hi, |&next| next - 1);
                 let present_in: Vec<Stream> = streams
                     .iter()
                     .filter(|s| contains(&s.present, a))
@@ -1015,7 +1144,7 @@ fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (
     for r in usable {
         let start = checkpoints
             .iter()
-            .filter(|c| c.height.is_some_and(|h| h + 1 >= r.from && h < r.to))
+            .filter(|c| c.height.is_some_and(|h| h < r.to && h + 1 >= r.from))
             .min_by_key(|c| (c.height, c.kind != "l4"));
         let Some(c) = start else {
             unanchored += r.len();
@@ -1098,7 +1227,20 @@ fn assemble(
 
     let (mismatches, mismatch_count) = mismatches(&streams, &found);
 
-    let (windows, unanchored) = windows(&usable, &checkpoints, times);
+    // WindowReader checks all hours for rewinds, even outside a requested
+    // range. An unreadable file might not yield any heights at all.
+    let damaged = streams
+        .iter()
+        .any(|s| s.malformed_count > 0 || s.files.iter().any(|f| f.error.is_some()));
+    let (windows, unanchored) = if damaged {
+        notes.push(
+            "no replayable windows: replay scans all hours, including unreadable files and malformed interior lines"
+                .to_owned(),
+        );
+        (Vec::new(), usable.iter().map(|r| r.len()).sum())
+    } else {
+        windows(&usable, &checkpoints, times)
+    };
 
     for s in &streams {
         problems += s.missing.len().max(usize::from(s.missing_blocks > 0));
@@ -1288,7 +1430,7 @@ impl CheckReport {
         if self.unverifiable_blocks > 0 {
             let _ = writeln!(
                 o,
-                "  ({} usable blocks are outside every window: no checkpoint before or after them)",
+                "  ({} usable blocks are outside every replayable window)",
                 self.unverifiable_blocks
             );
         }

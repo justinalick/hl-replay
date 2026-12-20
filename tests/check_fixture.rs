@@ -374,3 +374,208 @@ fn window_checks_rewinds_even_after_the_requested_end() {
     let err = std::io::BufRead::read_line(&mut window, &mut row).unwrap_err();
     assert!(err.to_string().contains("two different copies"), "{err}");
 }
+
+fn empty_block(height: u64) -> String {
+    format!(r#"{{"block_number":{height},"block_time":"2026-12-16T19:16:30.966","events":[]}}"#)
+}
+
+#[test]
+fn check_bounds_damaged_rewind_excludes_observed_span() {
+    let dir = Dir::new("damaged-rewind");
+    dir.hour("raw_book_diffs", 8, &[empty_block(100)]);
+    dir.hour(
+        "raw_book_diffs",
+        9,
+        &[
+            empty_block(101),
+            "{".into(),
+            empty_block(102),
+            empty_block(103),
+            empty_block(101),
+        ],
+    );
+    dir.hour("raw_book_diffs", 10, &[empty_block(104)]);
+    dir.hour(
+        "fills",
+        9,
+        &(100..=104).map(empty_block).collect::<Vec<_>>(),
+    );
+    let report = dir.check();
+    let file = &stream(&report, Stream::Diffs).files[1];
+    assert_eq!((file.first_block, file.last_block), (Some(101), Some(101)));
+    assert_eq!(file.malformed, 1);
+    assert_eq!(
+        report
+            .usable
+            .iter()
+            .map(|r| (r.from, r.to))
+            .collect::<Vec<_>>(),
+        [(100, 100), (104, 104)]
+    );
+}
+
+#[test]
+fn check_bounds_maximum_conflict_is_not_usable() {
+    let dir = Dir::new("max-conflict");
+    let last = empty_block(u64::MAX);
+    dir.hour(
+        "raw_book_diffs",
+        9,
+        &[last.clone(), last.replace(".966", ".967")],
+    );
+    dir.hour("fills", 9, &[last]);
+    let report = dir.check();
+    assert_eq!(stream(&report, Stream::Diffs).conflict_count, 1);
+    assert_eq!(report.usable, []);
+}
+
+#[test]
+fn check_bounds_mismatch_spanning_zero_to_maximum() {
+    let dir = Dir::new("max-gap");
+    dir.hour(
+        "raw_book_diffs",
+        9,
+        &[empty_block(0), empty_block(u64::MAX)],
+    );
+    dir.hour(
+        "fills",
+        9,
+        &[
+            empty_block(0),
+            empty_block(u64::MAX - 1),
+            empty_block(u64::MAX),
+        ],
+    );
+    let report = dir.check();
+    assert_eq!(report.mismatch_count, 1);
+    let gap = report.mismatches[0].range;
+    assert_eq!((gap.from, gap.to), (u64::MAX - 1, u64::MAX - 1));
+    assert_eq!(stream(&report, Stream::Diffs).missing_blocks, u64::MAX - 1);
+}
+
+#[test]
+fn check_bounds_disjoint_streams_have_no_common_span() {
+    let dir = Dir::new("disjoint");
+    dir.hour("raw_book_diffs", 9, &[empty_block(0), empty_block(1)]);
+    dir.hour("fills", 9, &[empty_block(4), empty_block(5)]);
+    let report = dir.check();
+    assert_eq!(report.usable, []);
+    assert_eq!(report.mismatch_count, 0);
+}
+
+#[test]
+fn check_bounds_maximum_checkpoint_is_not_a_seed() {
+    let dir = Dir::new("max-checkpoint");
+    std::fs::write(dir.0.join(format!("l4_checkpoint_{}.json", u64::MAX)), "").unwrap();
+    dir.hour("raw_book_diffs", 9, &[empty_block(0)]);
+    dir.hour("fills", 9, &[empty_block(0)]);
+    assert!(dir.check().windows.is_empty());
+}
+
+#[test]
+fn check_bounds_repeated_wide_gaps_do_not_wrap() {
+    let dir = Dir::new("max-wide");
+    dir.hour(
+        "raw_book_diffs",
+        9,
+        &[
+            empty_block(0),
+            empty_block(u64::MAX - 1),
+            empty_block(0),
+            empty_block(u64::MAX - 1),
+        ],
+    );
+    let report = dir.check();
+    assert_eq!(
+        stream(&report, Stream::Diffs).files[0].missing_inside,
+        u64::MAX
+    );
+}
+
+#[test]
+fn check_bounds_inclusive_length_caps_only_the_full_domain() {
+    use hl_replay::check::Range;
+
+    let max = u64::MAX;
+    assert_eq!(Range { from: 0, to: 0 }.len(), 1);
+    assert_eq!(Range { from: max, to: max }.len(), 1);
+    assert_eq!(
+        Range {
+            from: 0,
+            to: max - 2
+        }
+        .len(),
+        max - 1
+    );
+    assert_eq!(Range { from: 1, to: max }.len(), max);
+    assert_eq!(Range { from: 0, to: max }.len(), max);
+}
+
+#[test]
+fn check_bounds_gzip_error_keeps_last_complete_conflicting_block() {
+    use std::io::Write;
+
+    let dir = Dir::new("gzip-lookahead");
+    for h in [101, 103] {
+        std::fs::write(dir.0.join(format!("l4_checkpoint_{h:06}.json")), "").unwrap();
+    }
+    let clean = (101..=103).map(empty_block).collect::<Vec<_>>();
+    let head = dir.hour("raw_book_diffs", 9, &clean);
+    dir.hour("fills", 9, &clean);
+    assert_eq!(dir.check().windows.len(), 1);
+
+    // A complete conflicting copy just before an unreadable next member.
+    let path = head.with_file_name("10.gz");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    writeln!(encoder, "{}", clean[0]).unwrap();
+    writeln!(encoder, "{}", clean[2].replace(".966", ".967")).unwrap();
+    let mut bytes = encoder.finish().unwrap();
+    bytes.extend_from_slice(b"not another gzip member");
+    std::fs::write(&path, bytes).unwrap();
+
+    let report = dir.check();
+    let diffs = stream(&report, Stream::Diffs);
+    let damaged = &diffs.files[1];
+    assert!(damaged.error.is_some());
+    assert!(!damaged.truncated_tail);
+    assert_eq!(diffs.conflicts, [103], "{}", report.to_text());
+    assert_eq!(damaged.last_block, Some(103));
+    assert_eq!(report.usable, []);
+    assert!(report.windows.is_empty());
+}
+
+#[test]
+fn unreadable_or_malformed_hours_block_even_disjoint_windows() {
+    let dir = Dir::new("bad-outside");
+    for h in [100, 103] {
+        std::fs::write(dir.0.join(format!("l4_checkpoint_{h:06}.json")), "").unwrap();
+    }
+    let clean = (101..=103).map(empty_block).collect::<Vec<_>>();
+    let head = dir.hour("raw_book_diffs", 9, &clean);
+    dir.hour("fills", 9, &clean);
+    let baseline = dir.check();
+    assert_eq!(baseline.windows.len(), 1);
+    let broken = head.with_file_name("10.gz");
+    std::fs::write(&broken, b"invalid gzip header").unwrap();
+    for path in [broken.clone(), head.with_file_name("11")] {
+        if path != broken {
+            std::fs::remove_file(&broken).unwrap();
+            dir.hour(
+                "raw_book_diffs",
+                11,
+                &[empty_block(201), "{".into(), empty_block(202)],
+            );
+        }
+        let report = dir.check();
+        assert_eq!(report.usable, baseline.usable);
+        assert!(report.windows.is_empty(), "{}", report.to_text());
+        assert_eq!(report.unverifiable_blocks, 3);
+        assert!(report.notes.iter().any(|note| note.contains("all hours")));
+        let mut output = Vec::new();
+        assert!(
+            WindowReader::new([&head, &path], 101, 103)
+                .read_to_end(&mut output)
+                .is_err()
+        );
+    }
+}

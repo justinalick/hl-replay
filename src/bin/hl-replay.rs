@@ -14,12 +14,13 @@ for BTC, ETH and SOL, which are built in. szDecimals comes from the meta
 info request; HIP-3 coins take their dex prefix.
 
 Usage:
-  hl-replay check <dir or file> [--checkpoints <dir>] [--json]
+  hl-replay check <dir or file> [--checkpoints <dir>] [--clocks] [--json]
       Scan by-block node files (book diffs, fills, order statuses) and
       checkpoints for gaps, rewinds, repeats and cut-off lines; list the
       block windows that are safe to replay. --checkpoints names a
       directory of L4 checkpoints named by height, if they are kept apart. Exit 0 when clean, 1 when
       problems were found, 2 on a usage or I/O error.
+      --clocks reports adjacent block times without changing exit status.
   hl-replay own-orders <dir> [--checkpoints <dir>] --market <COIN[=N]> <whose orders> [options]
   hl-replay own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --market <COIN[=N]> ...
       Checkpoints are read from the data directory unless
@@ -252,12 +253,14 @@ fn usage(msg: &str) -> ExitCode {
 
 fn check(args: &[String]) -> ExitCode {
     let mut json = false;
+    let mut clocks = false;
     let mut path = None;
     let mut checkpoints = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
+            "--clocks" => clocks = true,
             "--checkpoints" => match it.next() {
                 Some(d) => checkpoints = Some(d.clone()),
                 None => return usage("--checkpoints needs a directory"),
@@ -274,17 +277,31 @@ fn check(args: &[String]) -> ExitCode {
     let Some(path) = path else {
         return usage("check needs a directory or file");
     };
-    let report =
-        match hl_replay::check::check_with(&path, checkpoints.as_deref().map(std::path::Path::new))
-        {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("error: {path}: {e}");
-                return ExitCode::from(2);
+    let checkpoints = checkpoints.as_deref().map(std::path::Path::new);
+    let result = if clocks {
+        hl_replay::check::check_with_clocks(&path, checkpoints)
+    } else {
+        hl_replay::check::check_with(&path, checkpoints).map(|report| {
+            hl_replay::check::ClockCheck {
+                report,
+                clocks: Vec::new(),
             }
-        };
+        })
+    };
+    let checked = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
     if json {
-        match serde_json::to_string_pretty(&report) {
+        let output = if clocks {
+            serde_json::to_string_pretty(&checked)
+        } else {
+            serde_json::to_string_pretty(&checked.report)
+        };
+        match output {
             Ok(s) => println!("{s}"),
             Err(e) => {
                 eprintln!("error: {e}");
@@ -292,9 +309,15 @@ fn check(args: &[String]) -> ExitCode {
             }
         }
     } else {
-        print!("{}", report.to_text());
+        print!("{}", checked.report.to_text());
+        if clocks {
+            println!("\nBlock clocks (diagnostic only, separate from coverage)");
+        }
+        for audit in checked.clocks {
+            println!("{audit}");
+        }
     }
-    if report.problems == 0 {
+    if checked.report.problems == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

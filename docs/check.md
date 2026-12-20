@@ -25,6 +25,47 @@ r["problems"], r["windows"]
 
 It reads every file whose path names a by-block stream (`node_raw_book_diffs_by_block`, `node_fills_by_block`, `node_order_statuses_by_block`; plain, `.gz` or `.zst`), in hour order, and every checkpoint whose file name carries its height: `compute-l4-snapshots` output named like `sol_1260150000_l4_checkpoint.json`, an `l4_snapshots` `.parquet` table, or the node's own `periodic_abci_states/{date}/{height}.rmp` (listed as `abci_state`; turn it into an L4 book with `hl-node compute-l4-snapshots` before replaying). The node must run with `--batch-by-block`: other layouts have no block number per line and are reported as malformed. It needs one pass over the files and keeps about 8 bytes per block in memory, plus a few MB per stream for comparing repeated blocks.
 
+## Check block times before measuring latency
+
+A clean coverage report can still contain a backwards timestamp. To inspect
+the clocks in the same pass, run the following command or pass
+`clocks=True` to `hl_replay.check`. Rust callers can use `check_with_clocks`.
+
+```sh
+hl-replay check ~/hl/data --clocks --json
+```
+
+The extra `clocks` array has one entry per stream. Each parseable header
+contributes either a `valid` timestamp (including epoch zero) or an `invalid`
+one. `above_i64` counts valid times beyond signed 64-bit nanoseconds.
+Validity follows the node parser. For example, `1970-01-01T00:00:00.0Z`
+is valid and `1970-01-01T00:00:00Z` lacks the fraction required before a
+trailing Z. Malformed headers are handled by the standard file report.
+
+The scan follows file and line order, including repeated spans across overlapping directory layouts. Only
+consecutive valid times on heights that rise by one enter `comparisons`,
+including across file boundaries. A jump, rewind or repeat increments
+`height_breaks` and starts a new sequence. A bad time, malformed line,
+truncated tail or read error also breaks the sequence. Blank lines are ignored.
+
+Check `comparisons` before interpreting `ties` or `reversals`. The largest
+forward and backward steps are unsigned magnitudes in nanoseconds, zero
+when absent. `first_invalid` and `first_reversal` locate the first examples
+by file, physical line and height. A tie can represent distinct blocks.
+These observations neither establish an outage nor compare clocks across
+streams. Coverage, window labels, problem counts and exit codes are unchanged.
+
+For example, a Python workflow can require adjacent samples and reject
+invalid times or reversals explicitly. This also rejects an empty report.
+
+```python
+report = hl_replay.check("/path/to/hl/data", clocks=True)
+if report["problems"] or not report["clocks"] or any(
+    c["invalid"] or c["reversals"] or not c["comparisons"] for c in report["clocks"]
+):
+    raise ValueError("Review coverage and clocks before measuring latency")
+```
+
 ## What it reports
 
 On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hl-replay`, the directory `hl_replay/fixture/node` inside the installed package, see [usage.md](usage.md#install)):
@@ -71,6 +112,10 @@ A malformed last line of a file is treated as cut off mid-write, which is normal
 
 ## Replaying a window
 
+Directory discovery walks the data tree to detect loose stream copies. Start at the node data root to include linked stream, hourly and day directories. Starting at a stream or its `hourly` directory also follows linked days. A broken link at one of those directory positions fails discovery. A dangling hour file appears as unreadable. Unrelated directory links are skipped. Keep metadata filenames free of stream markers such as `node_fills`. Even inside an hourly directory, a nonnumeric file with a stream marker in its name is treated as a possible loose copy. Unreadable subdirectories can prevent discovery. Directory replay scans all discovered hours for the selected streams, including compressed files. A file starting after the requested end can still contain a conflicting copy of an earlier block. A malformed interior line can therefore fail a narrow replay even outside the requested range. Reading several checkpoint intervals separately repeats this scan. For repeated studies, [extract a verified archive](extract.md) first. If both hourly layouts for one stream contain files (for example, `node_fills_by_block/hourly` and `node_fills/hourly`), directory replay rejects the ambiguity. The same applies to loose stream files beside hourly data. The checker inspects the combined files, while directory replay requires a single layout. Supply the complete ordered file list explicitly when combining layouts.
+
+When a file has a malformed interior line or a read error, the check excludes the entire span between its lowest and highest observed block. The reported first and last blocks still describe file order and can differ from those bounds after a rewind. The `usable` ranges show coverage in the decoded data. The checker withholds all replayable windows if any stream has a read error or a malformed interior line, even if the damaged file has no readable heights.
+
 Raw `NodeReader` requires consecutive diff blocks and one fills line for each selected block. It rejects repeats of those blocks even after the requested end. For files with rewinds or gaps outside your window, use `check::WindowReader`. It emits blocks `from..=to` once each, in order, and checks all supplied files for conflicting copies before returning the final block. A missing block or a cut in the middle of a file raises an error.
 
 Python `NodeReplay` uses `WindowReader` when you pass `to_block`. Without it the raw reader rules apply.
@@ -97,4 +142,3 @@ The tests in `tests/check_fixture.rs` do this on copies of the fixture with a 98
 - Checkpoint heights are read from file names, not from the files. A checkpoint whose name has no height is listed with a note and can't start a window.
 - A window is a statement about the files, not about the book. Whether the book rebuilds exactly is known only from the replay, which checks every checkpoint in the window.
 - The streaming (non-by-block) outputs and `.lz4` files are not read.
-- `NodeDir` and Python `NodeReplay.from_node_dir` select hours by their starting heights for bounded reads. For a directory-wide check, including rewinds in hours outside that selection, use `hl-replay check` or `hl-replay extract`.

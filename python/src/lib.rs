@@ -1099,11 +1099,17 @@ impl ReplayIter {
 /// Check node output for gaps, rewinds and replayable windows; the
 /// report as JSON text (`hl_replay.check` parses it).
 #[pyfunction]
-#[pyo3(signature = (path, checkpoints=None))]
-fn check_json(path: PathBuf, checkpoints: Option<PathBuf>) -> PyResult<String> {
-    let r = hl_replay::check::check_with(&path, checkpoints.as_deref())
-        .map_err(|e| err(format!("{}: {e}", path.display())))?;
-    serde_json::to_string(&r).map_err(err)
+#[pyo3(signature = (path, checkpoints=None, *, clocks=false))]
+fn check_json(path: PathBuf, checkpoints: Option<PathBuf>, clocks: bool) -> PyResult<String> {
+    let io_error = |e: std::io::Error| err(format!("{}: {e}", path.display()));
+    if clocks {
+        let r =
+            hl_replay::check::check_with_clocks(&path, checkpoints.as_deref()).map_err(io_error)?;
+        serde_json::to_string(&r).map_err(err)
+    } else {
+        let r = hl_replay::check::check_with(&path, checkpoints.as_deref()).map_err(io_error)?;
+        serde_json::to_string(&r).map_err(err)
+    }
 }
 
 /// Native module.

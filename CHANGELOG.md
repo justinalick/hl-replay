@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Research clocks
+
+- `check --clocks` and Python `check(..., clocks=True)` report invalid block times, ties, reversals and maximum steps for adjacent heights in each raw stream.
+
 ### Historical fill reconstruction
 
 - `holdout --reconstruct` allocates anonymous aggressor volume to price-time queues and can separately replay submitted limits from replica commands. It reports coverage, first-fill timing and lot errors alongside the unchanged hidden-order holdout.
@@ -18,6 +22,8 @@
 
 ### Replay integrity
 
+- Node timestamps now use checked Gregorian calendar conversion. Invalid dates, second 60, malformed separators and nanosecond overflow are rejected.
+- Node directory loads now check every discovered hour for conflicting copies, including files that start outside the requested window. This increases read time for narrow windows. Directory discovery reports unreadable entries and rejects two populated layouts for one stream. The checker excludes the full observed height span of damaged files and retains the last complete block before a read error.
 - Raw node ingest rejects repeated or rewound fills in the selected blocks. A second line could replace the maker fills and turn a trade into a resize. A repeated seed or older checkpoint no longer counts as verification.
 - Window reads and extracts check for conflicting copies through the end of every supplied file, including files that start outside the requested range. Raw readers also check for late repeats. Narrow reads from long streams can take longer.
 - Live readers can advance to the next hour when retention unlinks the open file.

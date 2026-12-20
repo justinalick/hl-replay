@@ -199,7 +199,7 @@ fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceEr
         Some(f) => cks
             .iter()
             .rposition(|c| c.height < f)
-            .ok_or_else(|| missing(format!("no checkpoint at or before block {}", f - 1)))?,
+            .ok_or_else(|| missing(format!("no checkpoint before block {f}")))?,
         None => 0,
     };
     if cks.is_empty() {
@@ -208,6 +208,12 @@ fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceEr
     let mut out = cks.split_off(seed_at);
     if let Some(t) = w.to_block {
         out.retain(|c| c.height <= t);
+    }
+    let seed = out
+        .first()
+        .ok_or_else(|| missing("no checkpoint in the requested range"))?;
+    if seed.height == u64::MAX {
+        return Err(missing("no block can follow the seed checkpoint"));
     }
     Ok(out)
 }
@@ -290,7 +296,7 @@ fn looks_like_checkpoint(p: &Path) -> bool {
 /// L4 checkpoints from `hl-node compute-l4-snapshots`, named by height.
 /// Hourly files are found under `node_raw_book_diffs_by_block/hourly/`
 /// (or `node_raw_book_diffs/hourly/`), and so on, plain, `.gz` or `.zst`;
-/// only the hours the window needs are read. A directory without that
+/// all hours are checked for rewinds into the window. A directory without that
 /// layout is searched for files named by stream (`*raw_book_diffs*`,
 /// `*node_fills*`, `*order_statuses*`), as `hl-replay check` reads it.
 #[derive(Clone, Debug)]
@@ -312,28 +318,39 @@ impl NodeDir {
 
     /// The hourly files of one stream, oldest first, or none.
     fn hours(&self, stream: &str) -> Result<Vec<PathBuf>, SourceError> {
+        let mut files = Vec::new();
         for name in [format!("node_{stream}_by_block"), format!("node_{stream}")] {
             let dir = self.root.join(name).join("hourly");
-            if dir.is_dir() {
-                return hourly_files(&dir);
+            if !dir.try_exists()? {
+                continue;
             }
+            let hours = hourly_files(&dir)?;
+            if !files.is_empty() && !hours.is_empty() {
+                return Err(missing(format!(
+                    "ambiguous stream: both node_{stream}_by_block/hourly and node_{stream}/hourly contain files, specify the ordered files explicitly"
+                )));
+            }
+            files.extend(hours);
         }
-        Ok(Vec::new())
+        Ok(files)
     }
 
-    /// The files of this directory for window `w`: every hour from the one
-    /// holding `from` to the one holding `to`.
+    /// Discover the ordered stream files and checkpoints. The reader applies
+    /// the window at load time. A later hour can repeat an earlier block,
+    /// even when the first heights of all files are strictly increasing.
     ///
     /// # Errors
     ///
     /// [`SourceError`] when a stream is missing or a file cannot be read.
-    pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
+    pub fn files(&self, _w: Window) -> Result<NodeFiles, SourceError> {
         let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
-            .filter_map(Result::ok)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
             .map(|e| e.path())
             .filter(|p| {
                 p.is_file()
-                    && crate::check::Stream::of_path(p).is_none()
+                    && crate::check::Stream::of_path(Path::new(p.file_name().unwrap_or_default()))
+                        .is_none()
                     && !crate::priority::is_replica_cmds(p)
             })
             .collect();
@@ -359,12 +376,29 @@ impl NodeDir {
         let mut diffs = self.hours("raw_book_diffs")?;
         let mut fills = self.hours("fills")?;
         let mut statuses = self.hours("order_statuses")?;
-        if diffs.is_empty() && fills.is_empty() {
+        let found = crate::check::find(&self.root, None)?;
+        if diffs.is_empty() && fills.is_empty() && statuses.is_empty() {
             // Not the node's layout: a flat copy (a vendor's, or the
             // bundled fixture), found the way `check` and `extract` find
             // it.
-            let found = crate::check::find(&self.root, None)?;
             (diffs, fills, statuses) = (found.diffs, found.fills, found.statuses);
+        } else {
+            // Loose copies alongside hourly streams have no well-defined
+            // replay order. Do not silently discard a possible conflict.
+            let hourly: std::collections::HashSet<_> =
+                diffs.iter().chain(&fills).chain(&statuses).collect();
+            if let Some(extra) = found
+                .diffs
+                .iter()
+                .chain(&found.fills)
+                .chain(&found.statuses)
+                .find(|path| !hourly.contains(path))
+            {
+                return Err(missing(format!(
+                    "ambiguous stream: {} is outside the hourly layout, specify the ordered files explicitly",
+                    extra.display()
+                )));
+            }
         }
         if diffs.is_empty() || fills.is_empty() {
             return Err(missing(format!(
@@ -373,23 +407,10 @@ impl NodeDir {
                 self.root.display()
             )));
         }
-        // The seed decides the first block needed.
-        let first_needed = match w.from_block {
-            Some(f) => checkpoints
-                .iter()
-                .filter_map(|p| height_in_name(p))
-                .filter(|&h| h < f)
-                .max(),
-            None => checkpoints.first().and_then(|p| height_in_name(p)),
-        }
-        .map(|h| h + 1);
-        let span = |files: Vec<PathBuf>| -> Result<Vec<PathBuf>, SourceError> {
-            within(files, first_needed, w.to_block)
-        };
         Ok(NodeFiles {
-            diffs: span(diffs)?,
-            fills: span(fills)?,
-            statuses: span(statuses)?,
+            diffs,
+            fills,
+            statuses,
             checkpoints,
             heights: None,
         })
@@ -421,7 +442,7 @@ impl NodeDir {
             Some(f) => hs
                 .iter()
                 .rposition(|&h| h < f)
-                .ok_or_else(|| missing(format!("no checkpoint at or before block {}", f - 1)))?,
+                .ok_or_else(|| missing(format!("no checkpoint before block {f}")))?,
             None => 0,
         };
         let hs: Vec<u64> = hs[first..]
@@ -454,75 +475,31 @@ impl Source for NodeDir {
     }
 }
 
+pub(crate) fn hour_number(path: &Path) -> Option<u32> {
+    path.file_name()?.to_str()?.split('.').next()?.parse().ok()
+}
+
 /// `hourly/{date}/{hour}[.ext]`, in time order.
 fn hourly_files(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
     let mut out = Vec::new();
     let mut days: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(Result::ok)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
     days.sort();
     for day in days {
         let mut hours: Vec<(u32, PathBuf)> = std::fs::read_dir(&day)?
-            .filter_map(Result::ok)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
             .map(|e| e.path())
-            .filter_map(|p| {
-                let stem = p
-                    .file_name()?
-                    .to_string_lossy()
-                    .split('.')
-                    .next()?
-                    .to_owned();
-                Some((stem.parse().ok()?, p))
-            })
+            .filter_map(|p| Some((hour_number(&p)?, p)))
             .collect();
         hours.sort();
         out.extend(hours.into_iter().map(|(_, p)| p));
     }
     Ok(out)
-}
-
-/// The first block number in a node file.
-fn first_block(p: &Path) -> Result<Option<u64>, SourceError> {
-    #[derive(serde::Deserialize)]
-    struct Head {
-        block_number: u64,
-    }
-    for line in std::io::BufRead::lines(node::open(p)?) {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let h: Head =
-            serde_json::from_str(&line).map_err(|e| missing(format!("{}: {e}", p.display())))?;
-        return Ok(Some(h.block_number));
-    }
-    Ok(None)
-}
-
-/// The hourly files whose blocks meet `from..=to`.
-fn within(
-    files: Vec<PathBuf>,
-    from: Option<u64>,
-    to: Option<u64>,
-) -> Result<Vec<PathBuf>, SourceError> {
-    let mut starts = Vec::with_capacity(files.len());
-    for f in &files {
-        starts.push(first_block(f)?);
-    }
-    let mut keep = Vec::new();
-    for (i, f) in files.into_iter().enumerate() {
-        let Some(s) = starts[i] else { continue };
-        // The next file's first block bounds this one.
-        let next = starts[i + 1..].iter().flatten().next().copied();
-        let ends_before_from = from.is_some_and(|f| next.is_some_and(|n| n <= f));
-        let starts_after_to = to.is_some_and(|t| s > t);
-        if !ends_before_from && !starts_after_to {
-            keep.push(f);
-        }
-    }
-    Ok(keep)
 }
 
 /// One Oxford L4 hour: book diffs, order statuses and trades.
@@ -561,5 +538,37 @@ impl Source for OxfordFiles {
             statuses,
             scale: m.scale,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_seed_boundaries_return_errors() {
+        let checkpoint = |height| Checkpoint {
+            height,
+            bids: vec![],
+            asks: vec![],
+        };
+        let zero = Window {
+            from_block: Some(0),
+            to_block: None,
+        };
+        assert!(pick(vec![checkpoint(0)], zero).is_err());
+        let early = Window {
+            from_block: None,
+            to_block: Some(8),
+        };
+        assert!(pick(vec![checkpoint(9)], early).is_err());
+        assert!(pick(vec![checkpoint(u64::MAX)], Window::default()).is_err());
+        assert!(
+            pick(
+                vec![checkpoint(u64::MAX - 1), checkpoint(u64::MAX)],
+                Window::default()
+            )
+            .is_ok()
+        );
     }
 }

@@ -203,3 +203,195 @@ fn a_checkpoint_with_no_height_in_its_name_is_an_error() {
     assert!(loaded.verify(ReplayConfig::default()).is_ok());
     let _ = std::fs::remove_dir_all(&ck);
 }
+
+/// An hour's first height bounds neither that hour nor its predecessor.
+fn check_boundary_copy(earlier: bool) {
+    let tag = if earlier { "earlier" } else { "later" };
+    let root = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
+    let cks = root.join("checkpoints");
+    let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
+    let fills = root.join("node_fills_by_block/hourly/20261216");
+    for path in [&cks, &diffs, &fills] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let checkpoints = [100, 102].map(|h| cks.join(format!("{h:06}.json")));
+    for p in &checkpoints {
+        std::fs::write(p, r#"[["SOL",[[],[]]]]"#).unwrap();
+    }
+    let line = |b, t| {
+        format!(
+            r#"{{"local_time":"x","block_time":"2026-12-16T00:00:{t:02}.5","block_number":{b},"events":[]}}"#
+        ) + "\n"
+    };
+    let main = line(101, 1) + &line(102, 2);
+    std::fs::write(diffs.join("9"), &main).unwrap();
+    std::fs::write(fills.join("9"), &main).unwrap();
+    let repeat = fills.join(if earlier { "8.zst" } else { "10.zst" });
+    let hours = if earlier {
+        vec![repeat.clone(), fills.join("9")]
+    } else {
+        vec![fills.join("9"), repeat.clone()]
+    };
+    let explicit = NodeFiles {
+        diffs: vec![diffs.join("9")],
+        fills: hours,
+        checkpoints: checkpoints.to_vec(),
+        ..NodeFiles::default()
+    };
+    let dir = NodeDir::new(&root, &cks);
+    let sol = Market::perp("SOL", 2);
+    let window = Window {
+        from_block: Some(101),
+        to_block: Some(102),
+    };
+
+    for conflicting in [false, true] {
+        let head = if earlier { line(100, 0) } else { line(103, 3) };
+        let text = head + &line(101, if conflicting { 4 } else { 1 });
+        // A single-segment zstd frame with one raw block. No external encoder.
+        let len = u8::try_from(text.len()).unwrap();
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, len];
+        frame.extend_from_slice(&(u32::from(len) * 8 + 1).to_le_bytes()[..3]);
+        frame.extend_from_slice(text.as_bytes());
+        std::fs::write(&repeat, frame).unwrap();
+
+        for result in [explicit.load(&sol, window), dir.load(&sol, window)] {
+            if conflicting {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("block 101 has two different copies"), "{err}");
+            } else {
+                let loaded = result.unwrap();
+                loaded.verify(ReplayConfig::default()).unwrap();
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn earlier_hour_can_hold_a_copy_of_the_first_requested_block() {
+    check_boundary_copy(true);
+}
+
+#[test]
+fn later_hour_can_rewind_after_the_last_requested_block() {
+    check_boundary_copy(false);
+}
+
+#[test]
+fn mixed_hourly_layouts_cannot_hide_a_stream() {
+    let root = std::env::temp_dir().join(format!("hlr-mixed-hours-{}", std::process::id()));
+    let day = |name: &str| root.join(name).join("hourly/20261216");
+    for name in [
+        "node_fills_by_block",
+        "node_raw_book_diffs_by_block",
+        "node_fills",
+    ] {
+        std::fs::create_dir_all(day(name)).unwrap();
+        std::fs::write(day(name).join("1"), "{\"block_number\":101}\n").unwrap();
+    }
+    let dir = NodeDir::new(&root, &root);
+    let result = dir.files(Window::default());
+    std::fs::remove_dir_all(root).unwrap();
+    let message = result.unwrap_err().to_string();
+    assert!(
+        message.contains("node_fills_by_block") && message.contains("node_fills/hourly"),
+        "{message}"
+    );
+}
+
+#[test]
+fn loose_files_must_not_be_silently_ignored_beside_hourly_streams() {
+    let root = std::env::temp_dir().join(format!("hlr-loose-hours-{}", std::process::id()));
+    for name in ["node_fills_by_block", "node_raw_book_diffs_by_block"] {
+        let day = root.join(name).join("hourly/20261216");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("9"), "{\"block_number\":101}\n").unwrap();
+    }
+    let extra = root.join("backfill");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(extra.join("node_fills.jsonl"), "{\"block_number\":101}\n").unwrap();
+    let result = NodeDir::new(&root, &root).files(Window::default());
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(result.unwrap_err().to_string().contains("node_fills.jsonl"));
+}
+
+#[test]
+fn hourly_sidecars_and_parent_names_are_not_streams() {
+    let root = std::env::temp_dir().join(format!("node_fills_backup-{}", std::process::id()));
+    for name in ["node_fills_by_block", "node_raw_book_diffs_by_block"] {
+        let day = root.join(name).join("hourly/20261216");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("9"), "").unwrap();
+        std::fs::write(day.join("checksums.txt"), "metadata").unwrap();
+    }
+    std::fs::write(root.join("README"), "notes").unwrap();
+    std::fs::write(root.join("l4_checkpoint_100000.json"), "").unwrap();
+    let discovered = hl_replay::check::find(&root, None).unwrap();
+    let day = root.join("node_raw_book_diffs_by_block/hourly/20261216");
+    assert_eq!(hl_replay::check::find(day, None).unwrap().diffs.len(), 1);
+    let files = NodeDir::new(&root, &root).files(Window::default());
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!((discovered.diffs.len(), discovered.fills.len()), (1, 1));
+    let files = files.unwrap();
+    assert_eq!(files.checkpoints.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn hourly_directory_link_is_checked_without_following_unrelated_loops() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("hlr-linked-day-{}", std::process::id()));
+    let data = root.join("data");
+    let hours = data.join("node_order_statuses_by_block/hourly");
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&hours).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("9.gz"), "invalid gzip").unwrap();
+    symlink(&elsewhere, hours.join("20261216")).unwrap();
+    symlink(&data, data.join("loop")).unwrap();
+    let report = hl_replay::check::check(&data).unwrap();
+    let stream = hl_replay::check::find(hours.parent().unwrap(), None).unwrap();
+    let hourly = hl_replay::check::find(&hours, None).unwrap();
+    symlink(elsewhere.join("missing"), elsewhere.join("10.gz")).unwrap();
+    let broken = hl_replay::check::check(&data).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(stream.statuses.len(), 1);
+    assert_eq!(hourly.statuses, stream.statuses);
+    assert_eq!(broken.streams[0].files.len(), 2);
+    assert!(broken.streams[0].files[1].error.is_some());
+    assert_eq!(report.streams.len(), 1);
+    assert!(report.streams[0].files[0].error.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn hourly_directory_link_damage_is_not_a_missing_optional_stream() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("hlr-dangling-day-{}", std::process::id()));
+    for stream in ["node_fills", "node_raw_book_diffs"] {
+        let day = root.join(stream).join("hourly/20261216");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("9"), "").unwrap();
+    }
+    std::fs::write(root.join("l4_checkpoint_100000.json"), "").unwrap();
+    let data = NodeDir::new(&root, &root);
+    data.files(Window::default()).unwrap();
+    let stream = root.join("node_order_statuses_by_block");
+    std::fs::create_dir_all(&stream).unwrap();
+    let mut results = vec![];
+    for link in [stream.join("hourly"), stream.join("hourly/20261216")] {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(root.join("missing"), &link).unwrap();
+        results.push((
+            hl_replay::check::find(&root, None),
+            data.files(Window::default()),
+        ));
+        std::fs::remove_file(link).unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    for (found, files) in results {
+        assert!(found.is_err(), "{found:?}");
+        assert!(files.is_err(), "{files:?}");
+    }
+}
