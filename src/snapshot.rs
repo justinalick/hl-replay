@@ -94,6 +94,21 @@ pub fn book_at_unverified(
     mut r: crate::replay::Replay<'_>,
     at: At,
 ) -> Result<(Book, Option<Stamp>), SnapshotError> {
+    let stamp = advance_through_unverified(&mut r, at)?;
+    Ok((r.into_book(), stamp))
+}
+
+/// Advance through all remaining blocks at or before the target without rewinding.
+/// Returns the last block applied by this call, or None if no block was
+/// applied. For a series, visit targets in ascending order and retain the
+/// previous stamp through quiet intervals. Coverage is the caller's responsibility.
+///
+/// # Errors
+/// As [`book_at_unverified`]. Discard the replay on error.
+pub fn advance_through_unverified(
+    r: &mut crate::replay::Replay<'_>,
+    at: At,
+) -> Result<Option<Stamp>, SnapshotError> {
     let mut stamp = None;
     while let Some(e) = r.events().get(r.position()) {
         if !at.includes(e)? {
@@ -110,7 +125,7 @@ pub fn book_at_unverified(
             None => break,
         }
     }
-    Ok((r.into_book(), stamp))
+    Ok(stamp)
 }
 
 /// `v` scaled down by `10^decimals`, without trailing zeros, as the node

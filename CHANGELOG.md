@@ -24,6 +24,7 @@
 
 ### Execution validation
 
+- Python `NodeReplay.cost_series` prices batches within verified checkpoint bounds in a single replay. A single `cost` call before the seed height now warns that its liquidity comes from the future.
 - Compare order state after each block with `matching --trace` and `--verify-trace`. Use `--seed` for repeatable batches and the Python comparison script to check several seeds.
 - Score held-out resting orders against checkpoint-verified recordings with `hl-replay holdout`.
 - Report paired day-cluster bootstrap intervals for historical fill volume ratios with `benchmark --uncertainty` and Python `benchmark("uncertainty")`.

@@ -20,13 +20,33 @@ r = hl.OxfordReplay(*hl.fixture_paths())
 print(r.cost("buy", time_ns=1764547207612373282, size="0.002"))
 ```
 
-Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned decimal string. Each price level occurs once per side. The replay method takes exactly one source timestamp or node block height. A request after the tape can return the last available snapshot. Check the returned timestamp. Oxford has incomplete initial visibility.
+Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned decimal string. Each price level occurs once per side. The replay method takes exactly one source timestamp or node block height. A request after the tape can return the last available snapshot. Before the first event it uses the seed book. Scalar requests warn for node heights outside the verified range and for timestamps with no prior or simultaneous coin event. Timestamp queries have no verified clock bounds. A later query can silently carry the last observed book forward. Check the returned timestamp and use the bounded series method for historical studies. Oxford has incomplete initial visibility.
 
 - Supply exactly one of `--size` and buy-only `--quote-budget`. An absolute `--limit` or integer `--limit-bps` from mid protects price. The request uses exact decimal strings on the perpetual price and size grids. Quote budgets have six decimals. Invalid grids fail. This calculation does not validate submission rules such as minimum order value.
 - The Rust walk reads levels in price order, using widened tick-lot products, doubled mid and integer division for affordable lots. It never changes the book. Capacity bands measure all displayed liquidity within 1, 5, 10 and 25 bp of mid independently of the requested order.
 - Cost in bp is 10,000 times signed VWAP deviation divided by reference. Buy sign is +1 and sell sign is −1. Fee estimates and ratios use floating point. One-sided books lack mid metrics. Empty walks lack VWAP. Hidden liquidity, arrival delay and reactions are outside the snapshot.
 
 **Acceptance.** In the example book, four units cost 406 at 101.5, or 150 bp over mid. Fees are 0.1218. Limit 101 leaves two units. Budget 250 leaves 48. The tests mirror sells and reject ambiguous, zero and fractional whole-lot requests.
+
+### Compare costs across verified node heights
+
+Use `NodeReplay.cost_series` to price the same hypothetical order at several heights in one forward replay. This example uses the bundled SOL recording.
+
+```python
+import hl_replay as hl
+
+node = hl.NodeReplay(**hl.node_fixture_paths())
+rows = node.cost_series(
+    "buy", blocks=[1260160000, 1260150000, 1260150500, 1260150500],
+    quote_budget="50000", fee_bps=3,
+)
+for row in rows:
+    print(row["requested_block"], row["block"], row["event_age_blocks"], row["filled"])
+```
+
+Each height includes all events through the end of that block. Do not use that book to price a decision made earlier in the same block. Requests can be unsorted or repeated. Results follow input order, and repeated rows are independent dictionaries. An empty sequence validates the order parameters and returns an empty list. The entire call fails if any requested height lies outside the inclusive checkpoint range or if a requested book cannot be priced, for example because it is crossed. Dropping a failed height may bias a study, so investigate the failure before changing the sample. Use the same size, budget, limit and fee options as `cost`.
+
+Each row contains the single-query cost plus `requested_block`, `seed_height`, `verified_to`, `seeded` and `event_age_blocks`. The existing `block` and `time_ns` describe the last applied coin event. Until the first event, `seeded` is true and both fields and the age are null. Afterwards, age is the requested height minus that event's height. A quiet market can have a large age even with complete data. Checkpoint reconciliation establishes agreement at checkpoints and cannot certify every intervening event.
 
 ## P0 • 02 • What did execution actually cost?
 
