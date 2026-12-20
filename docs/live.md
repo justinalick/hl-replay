@@ -13,6 +13,31 @@ for u in live.updates(seconds=60, every_ms=500):
     print(u["block"], u["health"], live.l2("SOL", 1))
 ```
 
+## Every block and execution
+
+Build from the repository root with `python -m pip install ./python ./terminal`. Use a dedicated reader for the [terminal](../terminal/README.md#live-queue-monitor) or for your own consumer.
+
+```python
+import hl_replay
+
+reader = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
+for update in reader.block_updates(depth=5):
+    if update["reset"]:
+        print("reset", update["notes"])
+    if update["block"] is None:
+        continue
+    frame = update["markets"]["SOL"]
+    print(update["block"], update["block_time_ns"], frame["l2"])
+    for fill in frame["executions"]:
+        print(fill["maker_oid"], fill["side"], fill["px"], fill["sz"])
+```
+
+- `Live.poll_block(depth)` is the non-waiting version. A null block can indicate a control message, checkpoint loading or idle time. `blocks` counts newly decoded blocks. It can be zero while delivering a buffered block. Always check `block` for delivery.
+- Rust callers use `Live::poll_block()` to borrow one `LiveBlock` and its market books until the next poll. Each market exposes the native event slice and an `executions()` iterator over maker fill events and quantities. Repeated calls drain a burst. Only wait when no frame, decoded block or note was returned.
+- The stream begins after the seed checkpoint. Block timestamps survive empty markets and checkpoint catch-up. During catch-up read the returned frame because ordinary head accessors can already be ahead. Avoid mixing this cursor with `poll`, `run` or `updates` on the same reader. Those methods retain their latest-state semantics.
+- Each market frame contains `l2` and `l4` in the same tuple formats as the corresponding live accessors, scoped to the selected levels. Executions cover all prices and retain native event order. Side B means an aggressive buy and A a sell. Only matched maker fills count. A resize, cancellation, hypothetical fill or final removal after a fill never creates another print. The terminal trade key combines height and native sequence per market. It is a local identifier.
+- Reset local state before consuming a frame with `reset=True`. Only serving books are published. A gap or checkpoint mismatch can invalidate prior observations. A new checkpoint establishes a fresh boundary. Recover missing periods from verified archives where available. Monitor verified height, lag and disk usage when consuming bursts.
+
 ## No node? Try it on a fake one
 
 `--demo` plays a recorded node fixture into a temporary directory exactly as a node writes it (hourly files under `node_*_by_block/hourly/`, block by block at the recorded block pace, each line's `local_time` stamped as it is written, the closing checkpoint dropped in when its block lands) and follows it. From a clone of the repository:
@@ -83,3 +108,9 @@ On the mainnet node the book was seeded from an info-server snapshot and matched
 - Wake on change where the OS sends no file events (some network filesystems): it falls back to reading every 100 ms while watching, or every 2 ms with `watch=False`.
 - Serve a book between a stop and the next checkpoint, or verify blocks between checkpoints against anything but the book's own rules.
 - Run without checkpoints: give `--info-server`, or run `compute-l4-snapshots` on each periodic state.
+
+### Ordered fault delivery and integrity counters
+
+Read-ahead may see a later gap before the consumer has received earlier blocks. A fault now waits behind the valid prefix and stops delivery at its affected height. A conflict involving an already delivered height invalidates continuity immediately. Reset downstream state and use verified archives for repairs.
+
+`Live.stream_counts()` in Rust and `live.stats()["integrity"]` in Python report cumulative per-input counters. Each Python block update also carries `integrity`. Expected is received advancing heights plus intervening missing heights. Duplicate lines include conflicting copies and are counted separately. Counts include input read-ahead and can exceed the delivered height count. They cover the observed range of each file stream and cannot certify data before its first line.

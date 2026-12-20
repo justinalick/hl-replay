@@ -447,11 +447,23 @@ fn head(line: &[u8]) -> Result<(u64, u64, u64), String> {
 enum Trouble {
     Gap { from: u64, to: u64 },
     Conflict(u64),
-    Malformed(String),
+    Malformed(u64, String),
+}
+
+/// Cumulative line counts since opening a node stream. Counts include read-ahead.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StreamCounts {
+    /// Distinct advancing heights read.
+    pub received: u64,
+    /// Heights skipped between consecutive advancing lines.
+    pub missing: u64,
+    /// Repeated heights including conflicting copies.
+    pub duplicates: u64,
 }
 
 /// Follows one stream's hourly files.
 struct Tail {
+    counts: StreamCounts,
     stream: Stream,
     dir: PathBuf,
     path: Option<PathBuf>,
@@ -482,6 +494,7 @@ impl Tail {
         Self {
             stream,
             dir,
+            counts: StreamCounts::default(),
             path: None,
             src: None,
             growing: false,
@@ -658,7 +671,10 @@ impl Tail {
         let (b, h, written) = match head(&line) {
             Ok(x) => x,
             Err(e) => {
-                trouble.push(Trouble::Malformed(format!("{}: {e}", self.stream.name())));
+                trouble.push(Trouble::Malformed(
+                    self.next.unwrap_or(self.start),
+                    format!("{}: {e}", self.stream.name()),
+                ));
                 return;
             }
         };
@@ -668,6 +684,7 @@ impl Tail {
         }
         let next = *self.next.get_or_insert(b);
         if b < next {
+            self.counts.duplicates += 1;
             // A repeat: compare with the copy kept.
             let same = b >= self.hash_base
                 && self
@@ -686,7 +703,9 @@ impl Tail {
             }
             return;
         }
+        self.counts.received += 1;
         if b > next {
+            self.counts.missing += b - next;
             trouble.push(Trouble::Gap {
                 from: next,
                 to: b - 1,
@@ -919,11 +938,56 @@ impl Watch {
     }
 }
 
+/// One fully applied chain block, including blocks without market events.
+/// Borrowed until the next poll. Market order is the configured order.
+pub struct LiveBlock<'a> {
+    /// Chain height.
+    pub height: u64,
+    /// Exchange timestamp in nanoseconds.
+    pub ts_ns: u64,
+    /// Latest checkpoint confirmed when the block was delivered.
+    pub verified: u64,
+    /// Books and events at this height only.
+    pub markets: Vec<BlockMarket<'a>>,
+}
+
+/// One market at a block close.
+pub struct BlockMarket<'a> {
+    /// Market symbol, including any DEX prefix.
+    pub coin: &'a str,
+    /// Integer unit conversion.
+    pub scale: Scale,
+    /// Queue order after all events at this height.
+    pub book: &'a Book,
+    /// Joined events in native order. Only Fill events are executions.
+    pub events: &'a [Event],
+}
+
+impl BlockMarket<'_> {
+    /// Each execution as (maker event, quantity), including final fills.
+    pub fn executions(&self) -> impl Iterator<Item = (&Event, Sz)> {
+        self.events.iter().filter_map(|e| match e.kind {
+            crate::EventKind::Fill { before, after } => Some((e, Sz(before.0 - after.0))),
+            _ => None,
+        })
+    }
+}
+
+/// Stamps include empty blocks, which the event log alone cannot represent.
+/// Only checkpoint catch-up needs a second set of books.
+#[derive(Default)]
+struct Delivery {
+    waiting: VecDeque<(u64, u64)>,
+    catchup: Vec<Book>,
+}
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
+    delivery: Delivery,
     decoder: LiveDecoder,
     tails: Vec<Tail>,
+    faults: BTreeMap<u64, Vec<Trouble>>,
     has_statuses: bool,
     books: Vec<Book>,
     /// Books at the last checkpoint, and the events since, per market.
@@ -967,14 +1031,12 @@ impl Live {
         if cfg.markets.is_empty() {
             return Err(LiveError::Config("give at least one market".into()));
         }
-        let mut dirs = Vec::new();
-        for (s, name) in [
+        let dirs = [
             (Stream::Diffs, "raw_book_diffs"),
             (Stream::Fills, "fills"),
             (Stream::Statuses, "order_statuses"),
-        ] {
-            dirs.push((s, stream_dir(&cfg.root, name)));
-        }
+        ]
+        .map(|(s, name)| (s, stream_dir(&cfg.root, name)));
         let has_statuses = match cfg.statuses {
             Some(false) => false,
             Some(true) => {
@@ -1009,8 +1071,10 @@ impl Live {
         let reader = NodeReader::many(&coins);
         let n = cfg.markets.len();
         let mut live = Self {
+            delivery: Delivery::default(),
             decoder: LiveDecoder::new(&reader, has_statuses),
             tails,
+            faults: BTreeMap::new(),
             has_statuses,
             books: vec![Book::default(); n],
             base: vec![Book::default(); n],
@@ -1269,11 +1333,116 @@ impl Live {
     ///
     /// [`LiveError::Io`] when a file cannot be read.
     pub fn poll(&mut self) -> Result<Progress, LiveError> {
+        self.delivery = Delivery::default();
+        self.poll_inner(false)
+    }
+
+    /// Per-input block integrity counters, including buffered lines.
+    pub fn stream_counts(&self) -> impl Iterator<Item = (&'static str, StreamCounts)> + '_ {
+        self.tails.iter().map(|t| (t.stream.name(), t.counts))
+    }
+
+    /// Advance by at most one joined block. Call repeatedly until both the
+    /// returned block is absent and Progress.blocks is zero, then wait.
+    /// Use a dedicated reader: ordinary poll/run discard pending delivery.
+    /// During startup the validated checkpoint log drains before new input.
+    /// On a stop or reseed, reset downstream state using the progress notes.
+    /// No block is published for the checkpoint itself or an invalid book.
+    ///
+    /// # Errors
+    /// As for [`Self::poll`], or if a validated log cannot be replayed.
+    pub fn poll_block(&mut self) -> Result<(Progress, Option<LiveBlock<'_>>), LiveError> {
+        let p = if self.delivery.catchup.is_empty() {
+            self.poll_inner(true)?
+        } else {
+            Progress::default()
+        };
+        let Health::Serving { verified } = self.health else {
+            if p.blocks > 0 {
+                let h = self.head.expect("decoded block");
+                self.delivery.waiting.push_back((h, self.head_ts));
+                let from = self.log_from.unwrap_or(h);
+                while self
+                    .delivery
+                    .waiting
+                    .front()
+                    .is_some_and(|&(b, _)| b < from)
+                {
+                    self.delivery.waiting.pop_front();
+                }
+            }
+            return Ok((p, None));
+        };
+        if p.notes.iter().any(|n| matches!(n, Note::Seeded { .. })) {
+            self.delivery.waiting.retain(|&(b, _)| b > verified);
+            if !self.delivery.waiting.is_empty() {
+                self.delivery.catchup.clone_from(&self.base);
+            }
+        }
+        let (height, ts_ns) = if let Some(stamp) = self.delivery.waiting.pop_front() {
+            stamp
+        } else if p.blocks > 0 {
+            (self.head.expect("decoded block"), self.head_ts)
+        } else {
+            return Ok((p, None));
+        };
+        let catching = !self.delivery.catchup.is_empty();
+        if catching && self.delivery.waiting.is_empty() {
+            // The final state is already validated and applied by seed().
+            self.delivery.catchup.clear();
+        }
+        let mut markets = Vec::with_capacity(self.books.len());
+        let books = if self.delivery.catchup.is_empty() {
+            &mut self.books
+        } else {
+            &mut self.delivery.catchup
+        };
+        for ((book, log), (coin, scale)) in books.iter_mut().zip(&self.log).zip(&self.cfg.markets) {
+            let start = log.partition_point(|e| e.block < Some(height));
+            let events = &log[start..];
+            let events = &events[..events.partition_point(|e| e.block == Some(height))];
+            if catching && !self.delivery.waiting.is_empty() {
+                for e in events {
+                    book.apply(e)
+                        .map_err(|err| LiveError::Config(err.to_string()))?;
+                }
+            }
+            markets.push(BlockMarket {
+                coin,
+                scale: *scale,
+                book,
+                events,
+            });
+        }
+
+        Ok((
+            p,
+            Some(LiveBlock {
+                height,
+                ts_ns,
+                verified,
+                markets,
+            }),
+        ))
+    }
+
+    fn poll_inner(&mut self, single: bool) -> Result<Progress, LiveError> {
         let mut p = Progress::default();
         self.scan_checkpoints(false)?;
         p.notes.append(&mut self.queued);
         self.ask_info_server(&mut p.notes);
         self.receive_checkpoint(&mut p.notes);
+        if single && p.notes.iter().any(|n| matches!(n, Note::Seeded { .. })) {
+            return Ok(p);
+        }
+        // Drain buffered complete lines before reading more from disk.
+        if single && self.tails.iter().all(|t| !t.out.is_empty()) {
+            self.join(&mut p, true)?;
+            if p.blocks > 0 {
+                self.try_checkpoint(&mut p.notes);
+                return Ok(p);
+            }
+        }
         let mut trouble = Vec::new();
         let t0 = Instant::now();
         let before: usize = self.tails.iter().map(|t| t.out.len()).sum();
@@ -1284,8 +1453,15 @@ impl Live {
         if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
             self.stats.read_ns += u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
         }
-        self.troubles(trouble, &mut p.notes);
-        self.join(&mut p)?;
+        // Read-ahead may discover faults many blocks beyond the next join.
+        for fault in trouble {
+            let at = match &fault {
+                Trouble::Gap { from, .. } => *from,
+                Trouble::Conflict(h) | Trouble::Malformed(h, _) => *h,
+            };
+            self.faults.entry(at).or_default().push(fault);
+        }
+        self.join(&mut p, single)?;
         self.check_stall(&mut p.notes);
         self.try_checkpoint(&mut p.notes);
         Ok(p)
@@ -1424,8 +1600,8 @@ impl Live {
                     b,
                     notes,
                 ),
-                Trouble::Malformed(m) => {
-                    let need = self.head.unwrap_or(0) + 1;
+                Trouble::Malformed(at, m) => {
+                    let need = at.max(self.head.unwrap_or(0) + 1);
                     self.stop(format!("malformed line in {m}"), need, notes);
                 }
             }
@@ -1433,7 +1609,7 @@ impl Live {
     }
 
     /// Decode every block all streams have.
-    fn join(&mut self, p: &mut Progress) -> Result<(), LiveError> {
+    fn join(&mut self, p: &mut Progress, single: bool) -> Result<(), LiveError> {
         loop {
             // Drop repeats (empty lines) at the fronts.
             for t in &mut self.tails {
@@ -1452,6 +1628,27 @@ impl Live {
                         break;
                     }
                 }
+            }
+            // A missing stream may still supply earlier blocks. Only cross
+            // the fault barrier once the common prefix has drained.
+            let boundary = self.head.map_or(0, |h| h.saturating_add(1));
+            let ready = self.tails.iter().all(|t| !t.out.is_empty());
+            let through = if ready {
+                self.tails
+                    .iter()
+                    .filter_map(|t| t.out.front().map(|g| g.block))
+                    .max()
+                    .unwrap_or(boundary)
+            } else {
+                boundary
+            };
+            while self
+                .faults
+                .first_key_value()
+                .is_some_and(|(&h, _)| h <= through)
+            {
+                let (_, faults) = self.faults.pop_first().expect("pending fault");
+                self.troubles(faults, &mut p.notes);
             }
             let fronts: Option<Vec<u64>> = self
                 .tails
@@ -1487,6 +1684,9 @@ impl Live {
                 .collect();
             self.block(&got, &mut p.notes);
             p.blocks += 1;
+            if single {
+                return Ok(());
+            }
         }
     }
 

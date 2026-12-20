@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>Market tape · hl-replay</title
+  ><link rel="stylesheet" href="/style.css" />
+  <header>
+    <strong>hl<span>/</span>replay</strong
+    ><select aria-label="Market" id="coin"></select
+    ><b id="mode">CONNECTING</b><span id="clock"></span
+    ><small id="source">UTC · PUBLIC L2</small>
+  </header>
+  <div id="controls"></div>
+  <div id="stats"></div>
+  <details id="lab">
+    <summary>
+      Analyze displayed book · liquidity, markouts and execution
+    </summary>
+    <form id="sweep">
+      <label
+        >Simulate
+        <select id="direction">
+          <option>buy</option>
+          <option>sell</option>
+        </select></label
+      >
+      <label
+        >Base units
+        <input
+          id="quantity"
+          type="number"
+          min="0"
+          step="any"
+          value="1"
+          required
+      /></label>
+      <button>Analyze snapshot</button>
+    </form>
+    <div id="analysis"></div>
+  </details>
+  <div id="native" hidden>
+    <button id="inspect">Inspect</button> <span id="origin"></span>
+    <div id="inspector" hidden>
+      <h3><span id="pinned"></span><button id="close">Close</button></h3>
+      <section id="orders"></section>
+    </div>
+  </div>
+  <main>
+    <article>
+      <h3>
+        Liquidity & executions
+        <select id="window" aria-label="Chart window">
+          <option value="60">1 min</option>
+          <option value="300" selected>5 min</option>
+          <option value="900">15 min</option>
+        </select>
+      </h3>
+      <canvas
+        id="chart"
+        aria-label="Bid and ask depth heatmap with executed trades"
+      ></canvas>
+      <footer id="hint">
+        Hover to inspect · green buys / red sells · brighter bands indicate more
+        displayed USD
+      </footer>
+      <h3>
+        Signed trade flow <small>cumulative USD over visible window</small>
+      </h3>
+      <canvas id="flow"></canvas>
+    </article>
+    <aside>
+      <h3>Order book <small>price / size / USD</small></h3>
+      <section id="book"></section>
+    </aside>
+  </main>
+  <main class="lower">
+    <article>
+      <h3>Trade tape <small>UTC / price / USD</small></h3>
+      <section id="trades"></section>
+    </article>
+    <article>
+      <h3>Footprint <small>price / sells / buys USD</small></h3>
+      <section id="foot"></section>
+    </article>
+    <article>
+      <h3>Market alerts <small>UTC / market / rule</small></h3>
+      <section id="alerts"></section>
+    </article>
+  </main>
+  <footer id="health">Waiting for tape…</footer>
+  <script src="/chart.js"></script>
+  <script src="/player.js"></script>
+</html>

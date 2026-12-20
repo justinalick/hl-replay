@@ -108,6 +108,33 @@ class Live:
         blocks, notes = self._n.poll()
         return {"blocks": blocks, "notes": notes}
 
+    def poll_block(self, depth: int = 20) -> dict:
+        """Read at most one complete block, including empty blocks.
+
+        A non-null block includes block_time_ns and markets[coin] with l2,
+        l4 and executions. Use these captured rows during catch-up because
+        head() and l4() can already reflect a later block. A null block can
+        carry health or checkpoint transitions. Use a dedicated Live reader.
+        """
+        return self._n.poll_block(depth)
+
+    def block_updates(self, depth: int = 20, seconds: float | None = None) -> Iterator[dict]:
+        """Yield every served block and control notifications, in order.
+
+        Executions contain maker_oid, seq, px, sz and aggressor side B/A.
+        Depth bounds the queues, never the executions. A reset invalidates
+        previous state before applying the returned block, if present.
+        """
+        import time
+
+        end = None if seconds is None else time.monotonic() + seconds
+        while end is None or time.monotonic() < end:
+            u = self.poll_block(depth)
+            if u["block"] is not None or u["notes"]:
+                yield u
+            elif not u["blocks"]:
+                self.wait(0.1 if end is None else max(0.0, min(0.1, end - time.monotonic())))
+
     def updates(self, seconds: float | None = None, every_ms: float = 0.0, idle_ms: float = 2.0) -> Iterator[dict]:
         """Poll until ``seconds`` pass (or forever) and yield, at most every
         ``every_ms``, ``{"block", "block_time_ns", "blocks", "notes",
@@ -519,6 +546,21 @@ class _Replay:
     def report(self) -> dict[str, int]:
         """Reconciliation counts."""
         return dict(self._session.report())
+
+    def event_chunks(self, size: int = 16384) -> Iterator[pl.DataFrame]:
+        """Yield bounded column batches from the native session in event order."""
+        if size < 1:
+            raise ValueError("size must be positive")
+        offset = 0
+        while True:
+            cols = self._session.events(offset, size)
+            if not cols["seq"]:
+                break
+            yield pl.DataFrame(cols, schema_overrides={
+                "height": pl.UInt64, "size_before": pl.Float64,
+                "size_after": pl.Float64, "remove_reason": pl.String,
+            })
+            offset += len(cols["seq"])
 
     def events(self) -> pl.DataFrame:
         """Every joined book event in stream order.
