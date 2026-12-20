@@ -20,13 +20,33 @@ r = hl.OxfordReplay(*hl.fixture_paths())
 print(r.cost("buy", time_ns=1764547207612373282, size="0.002"))
 ```
 
-Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned decimal string. Each price level occurs once per side. The replay method takes exactly one source timestamp or node block height. A request after the tape can return the last available snapshot. Check the returned timestamp. Oxford has incomplete initial visibility.
+Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned decimal string. Each price level occurs once per side. The replay method takes exactly one source timestamp or node block height. A request after the tape can return the last available snapshot. Before the first event it uses the seed book. Scalar requests warn for node heights outside the verified range and for timestamps with no prior or simultaneous coin event. Timestamp queries have no verified clock bounds. A later query can silently carry the last observed book forward. Check the returned timestamp and use the bounded series method for historical studies. Oxford has incomplete initial visibility.
 
 - Supply exactly one of `--size` and buy-only `--quote-budget`. An absolute `--limit` or integer `--limit-bps` from mid protects price. The request uses exact decimal strings on the perpetual price and size grids. Quote budgets have six decimals. Invalid grids fail. This calculation does not validate submission rules such as minimum order value.
 - The Rust walk reads levels in price order, using widened tick-lot products, doubled mid and integer division for affordable lots. It never changes the book. Capacity bands measure all displayed liquidity within 1, 5, 10 and 25 bp of mid independently of the requested order.
 - Cost in bp is 10,000 times signed VWAP deviation divided by reference. Buy sign is +1 and sell sign is −1. Fee estimates and ratios use floating point. One-sided books lack mid metrics. Empty walks lack VWAP. Hidden liquidity, arrival delay and reactions are outside the snapshot.
 
 **Acceptance.** In the example book, four units cost 406 at 101.5, or 150 bp over mid. Fees are 0.1218. Limit 101 leaves two units. Budget 250 leaves 48. The tests mirror sells and reject ambiguous, zero and fractional whole-lot requests.
+
+### Compare costs across verified node heights
+
+Use `NodeReplay.cost_series` to price the same hypothetical order at several heights in one forward replay. This example uses the bundled SOL recording.
+
+```python
+import hl_replay as hl
+
+node = hl.NodeReplay(**hl.node_fixture_paths())
+rows = node.cost_series(
+    "buy", blocks=[1260160000, 1260150000, 1260150500, 1260150500],
+    quote_budget="50000", fee_bps=3,
+)
+for row in rows:
+    print(row["requested_block"], row["block"], row["event_age_blocks"], row["filled"])
+```
+
+Each height includes all events through the end of that block. Do not use that book to price a decision made earlier in the same block. Requests can be unsorted or repeated. Results follow input order, and repeated rows are independent dictionaries. An empty sequence validates the order parameters and returns an empty list. The entire call fails if any requested height lies outside the inclusive checkpoint range or if a requested book cannot be priced, for example because it is crossed. Dropping a failed height may bias a study, so investigate the failure before changing the sample. Use the same size, budget, limit and fee options as `cost`.
+
+Each row contains the single-query cost plus `requested_block`, `seed_height`, `verified_to`, `seeded` and `event_age_blocks`. The existing `block` and `time_ns` describe the last applied coin event. Until the first event, `seeded` is true and both fields and the age are null. Afterwards, age is the requested height minus that event's height. A quiet market can have a large age even with complete data. Checkpoint reconciliation establishes agreement at checkpoints and cannot certify every intervening event.
 
 ## P0 • 02 • What did execution actually cost?
 
@@ -101,7 +121,19 @@ On the three bundled fixtures the sign of the missed-fill markout changes betwee
 
 **07 • Tables.** `research.tables` returns Polars frames and optionally writes features.parquet and labels.parquet in a new directory. Join on market, block and ts_ns within a run. Features are available at block end on the source clock. Signed taker flow is positive for buys. Imbalance is bid minus ask size divided by their sum. Labels join forward with tolerance. Null means no valid observation. Keep overlapping horizons together when splitting train and test.
 
-**08 • Policies.** `policies.compare` resets the simulator between capped IOC, equal IOC slices, passive then cancel and cross, and passive-only. Use grid-valid slices. Start and deadline are coin-active indices. Latency is at least one block. The fallback waits for cancellation. First-order impact defaults on. It consumes liquidity without modeling other traders reacting. Every arm marks residuals at the same deadline. In the BTC example passive fills zero and incurs 0.029 of opportunity cost. `policies.paired` returns nearest-rank summaries, incomplete shares and worst window indices.
+**08 • Policies.** `policies.compare` resets the simulator between capped IOC, equal IOC slices, passive then cancel and cross, and passive-only. Use grid-valid slices. The reported size and shortfall use the simulator’s accepted whole lots, including when a decimal input falls within its rounding tolerance. The requested limit remains a strict price cap for buys or floor for sells. Start and deadline are coin-active indices. Latency is at least one block. The fallback waits for cancellation. First-order impact defaults on. It consumes liquidity without modeling other traders reacting. Every arm marks residuals at the same deadline. In the BTC example passive fills zero and incurs 0.029 of opportunity cost. `policies.paired` returns nearest-rank summaries, incomplete shares and worst window indices.
+
+To compare each policy with a single immediate-or-cancel (IOC) order in the same window, pass `contrasts=True` to `policies.paired` or enable it in the CLI options.
+
+```sh
+python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.003,"limit":90500,"taker_bps":3,"windows":[[30,60],[31,61]],"contrasts":true}'
+```
+
+The default report contains `runs` and `summary`. Enabling `contrasts` adds one entry per alternative in row order. Use `arm_index` to look up the original zero-based row in each run, even when two rows share a `policy` and `rate_bps`.
+
+Each value in `deltas_bps` is IOC shortfall minus the alternative's shortfall, in basis points, in input window order. Positive values favor the alternative. For `wins`, `ties` and `losses`, a difference with absolute value at most 1e-9 basis points counts as a tie. The raw differences remain unchanged, including when computing `mean_bps` and nearest-rank `median_bps`. For two windows the median is the smaller difference.
+
+**A policy can win without filling.** In the first window above the passive arm fills nothing and still beats IOC by about 3.61 basis points. Shortfall values unfilled size at the deadline mid, and the passive arm avoids the taker fee. Check `ioc_incomplete` and `alternative_incomplete` for the number of windows where each arm had residual size. Of the alternative's wins, `wins_when_incomplete` counts those where the alternative had residual size. These results describe the windows you selected. The two windows above share events, so their outcomes cannot be treated as independent evidence.
 
 ## P2 • Priority, HIP-3 and reproducibility
 

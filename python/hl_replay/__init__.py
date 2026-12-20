@@ -15,7 +15,8 @@ priority placements included) and the Oxford L4 dataset of December 2025
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from operator import index
 from os import PathLike
 import tempfile
 from pathlib import Path
@@ -641,9 +642,28 @@ class _Replay:
         return json.loads(self._session.priority_fees(alo_rates))
 
     def cost(self, side: str, *, block=None, time_ns=None, **kwargs) -> dict:
-        """Walk the reconstructed book at a block or timestamp. No simulation or mutation."""
+        """Walk the reconstructed book at a block or timestamp without mutation.
+
+        Outside the tape this can return the seed or last available book.
+        For strict node-height bounds use NodeReplay.cost_series.
+        """
         import json
         result = json.loads(self._session.cost_json(_cost_request(side, **kwargs), block, time_ns))
+        import warnings
+
+        bounds = self._session.node_bounds
+        if block is not None and bounds and not bounds[0] <= index(block) <= bounds[1]:
+            warnings.warn(
+                f"block {block} outside verified range {bounds[0]}..{bounds[1]}. "
+                "This cost uses the seed or last available book. Use cost_series for strict bounds.",
+                stacklevel=2,
+            )
+        elif time_ns is not None and result["time_ns"] is None:
+            warnings.warn(
+                "No coin event at or before the requested time. "
+                "Cost uses the seed book without an observed timestamp.",
+                stacklevel=2,
+            )
         result["market"] = self._coin
         return result
 
@@ -832,6 +852,35 @@ class NodeReplay(_Replay):
             _paths(diffs), _paths(fills), cks, coin, sz_decimals,
             _paths(statuses), heights, to_block,
         )
+
+    def cost_series(self, side: str, *, blocks: Iterable[int], **kwargs) -> list[dict]:
+        """Walk the same cost request at verified heights in one replay pass.
+
+        Blocks may repeat or arrive in any order. Results follow caller order.
+        The whole call fails if a height lies outside [seed_height, verified_to]
+        or a requested book cannot be priced. An empty sequence returns [].
+
+        Each cost adds requested_block, seed_height, verified_to, seeded and
+        event_age_blocks. The last coin event's block and time_ns are null
+        while the seed alone supplies the book. Event age measures inactivity,
+        and does not establish feed freshness.
+        """
+        import json
+
+        heights = []
+        for i, block in enumerate(blocks):
+            try:
+                height = index(block)
+            except TypeError as exc:
+                raise ValueError(f"blocks[{i}] must be an integer height") from exc
+            if isinstance(block, bool) or not 0 <= height < 2**64:
+                raise ValueError(f"blocks[{i}] must be an unsigned 64-bit height")
+            heights.append(height)
+        options = _cost_request(side, **kwargs)
+        rows = json.loads(self._session.cost_series_json(options, heights))
+        for row in rows:
+            row["market"] = self._coin
+        return rows
 
     def own_orders(
         self,

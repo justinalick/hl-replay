@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from decimal import Decimal
 from math import isfinite
+from operator import index
 
 
 def compare(
@@ -24,6 +24,12 @@ def compare(
     priority_bps=(),
 ):
     """Decision and deadline are zero-based coin-active block indices."""
+    if isinstance(slices, bool):
+        raise ValueError("slices must be a positive integer")
+    try:
+        slices = index(slices)
+    except TypeError as exc:
+        raise ValueError("slices must be a positive integer") from exc
     b = replay.top_of_book()
     if (
         side not in ("buy", "sell")
@@ -50,7 +56,24 @@ def compare(
         return (x + y) / 2
 
     initial, final = mid(start), mid(deadline)
-    parent = Decimal(str(size))
+    # Match the simulator's accepted parent before subtracting fills or
+    # normalizing shortfall. A near-grid float may lie on either side.
+    lots, decimals = replay._session.size_units(size)
+    if lots % slices:
+        raise ValueError("size in lots must be divisible by slices, try slices=1")
+    scale = 10**decimals
+
+    def quantity(count):
+        value = count / scale
+        # At extreme sizes adjacent lot counts can map to the same float.
+        if replay._session.size_units(value)[0] != count:
+            raise ValueError("cannot submit this lot count exactly")
+        return value
+
+    accepted = quantity(lots)
+    if accepted != size:
+        size = accepted
+    slice_size = quantity(lots // slices)
     slice_times = {
         start + (deadline - latency - start) * i // max(1, slices - 1)
         for i in range(slices)
@@ -60,7 +83,7 @@ def compare(
     class Policy:
         def __init__(self, arm):
             self.arm = arm
-            self.remaining = parent
+            self.remaining = lots
             self.dust = 0
 
         def on_start(self, ctx):
@@ -70,13 +93,14 @@ def compare(
             i = ctx.block
             if i < start or i > deadline:
                 return
-            for _, _, q, _ in ctx.fills:
-                self.remaining -= Decimal(str(q))
-            if self.remaining <= 0:
+            self.remaining -= ctx._filled_lots
+            if self.remaining < 0:
+                raise ValueError("overfill")
+            if self.remaining == 0:
                 return
             if self.arm == "slices":
                 if i in slice_times:
-                    ctx.submit(direction, limit, float(parent / slices), "ioc")
+                    ctx.submit(direction, limit, slice_size, "ioc")
                 return
             if self.arm == "ioc":
                 if i == start:
@@ -94,13 +118,15 @@ def compare(
                 touch = ctx.best_bid if sign == 1 else ctx.best_ask
                 if touch and not ctx.open:
                     px = min(limit, touch) if sign == 1 else max(limit, touch)
-                    if px * float(self.remaining) >= 10:
-                        ctx.submit(direction, px, float(self.remaining), "alo")
+                    remaining = quantity(self.remaining)
+                    if px * remaining >= 10:
+                        ctx.submit(direction, px, remaining, "alo")
                     else:
                         self.dust += 1
             if self.arm == "fallback" and i == deadline - latency and not ctx.open:
-                if limit * float(self.remaining) >= 10:
-                    ctx.submit(direction, limit, float(self.remaining), "ioc")
+                remaining = quantity(self.remaining)
+                if limit * remaining >= 10:
+                    ctx.submit(direction, limit, remaining, "ioc")
                 else:
                     self.dust += 1
 
@@ -123,9 +149,9 @@ def compare(
         fills = [x for x in sim.fills.to_dicts() if x["block"] <= deadline]
         if any(sign * (x["px"] - limit) > 0 for x in fills):
             raise ValueError("price protection failed")
-        filled = sum((Decimal(str(x["sz"])) for x in fills), Decimal(0))
-        if filled > parent:
-            raise ValueError("overfill")
+        # The runner calls on_block after every step, including the deadline.
+        # Never reconstruct exact lots from the rounded public fill frame.
+        filled = (lots - strategy.remaining) / scale
         gross = sum(x["px"] * x["sz"] for x in fills)
         fees = sum(
             x["px"]
@@ -135,8 +161,8 @@ def compare(
             for x in fills
         )
         placement = sim.alo_priority_fees
-        execution = sign * (gross - float(filled) * initial)
-        residual = float(parent - filled)
+        execution = sign * (gross - filled * initial)
+        residual = strategy.remaining / scale
         opportunity = sign * residual * (final - initial)
         before_placement = execution + fees + opportunity
         total = before_placement + placement
@@ -144,9 +170,9 @@ def compare(
             {
                 "policy": arm,
                 "rate_bps": rate,
-                "filled": float(filled),
+                "filled": filled,
                 "residual": residual,
-                "vwap": gross / float(filled) if filled else None,
+                "vwap": gross / filled if filled else None,
                 "completion_block": fills[-1]["block"] if not residual else None,
                 "execution": execution,
                 "trading_fees": fees,
@@ -162,7 +188,7 @@ def compare(
                 "terminal_states": Counter(sim.orders["status"]),
                 "paid_without_jump": placement > 0
                 and not any(sim.orders["priority_jumped"]),
-                "deadline_markout": sign * (float(filled) * final - gross),
+                "deadline_markout": sign * (filled * final - gross),
             }
         )
     baseline = rows[3]
@@ -191,10 +217,17 @@ def compare(
     }
 
 
-def paired(replay, windows, **options):
-    """Repeat the same arms on matched decision/deadline pairs. Nearest-rank quantiles."""
+def paired(replay, windows, *, contrasts=False, **options):
+    """Repeat the same arms on matched decision/deadline pairs.
+
+    With contrasts=True, report IOC minus alternative shortfall in basis
+    points per window. Positive favors the alternative. Quantiles use nearest
+    rank. These descriptive summaries allow overlapping windows.
+    """
     from math import ceil
 
+    if not isinstance(contrasts, bool):
+        raise ValueError("contrasts must be a boolean")
     if not windows:
         raise ValueError("no windows")
     runs = [compare(replay, start=a, deadline=b, **options) for a, b in windows]
@@ -214,4 +247,9 @@ def paired(replay, windows, **options):
                 "worst_window_indices": worst[:5],
             }
         )
-    return {"runs": runs, "summary": summary}
+    result = {"runs": runs, "summary": summary}
+    if contrasts:
+        from ._contrasts import summarize_contrasts
+
+        result["contrasts"] = summarize_contrasts(runs)
+    return result

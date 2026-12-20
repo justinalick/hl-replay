@@ -2,6 +2,7 @@
 //! Hyperliquid node's own files, then read events and per-block book state
 //! as columns for Polars, and simulate hypothetical orders.
 
+mod cost_series;
 mod live;
 mod multi;
 mod tools;
@@ -36,6 +37,8 @@ fn divisor(decimals: u32) -> f64 {
 /// Reconciled data for one coin: events and the book they start from.
 #[pyclass(frozen)]
 struct Session {
+    /// Exact inclusive checkpoint range. Coin events can start later or end earlier.
+    node_bounds: Option<(u64, u64)>,
     events: Arc<Vec<Event>>,
     /// Block times where a historical taker paid a priority fee; `None`
     /// for Oxford data (before the fees).
@@ -67,6 +70,7 @@ fn load_oxford(
     let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
     let seed = joined.seeded_book().map_err(err)?;
     Ok(Session {
+        node_bounds: None,
         events: Arc::new(joined.events),
         paid: None,
         seed,
@@ -140,7 +144,10 @@ fn load_node(
             .or_else(|| height_from_name(path));
         cks.push(node::read_checkpoint_file(path, coin, scale, h).map_err(err)?);
     }
-    let from = cks[0].height + 1;
+    let from = cks[0]
+        .height
+        .checked_add(1)
+        .ok_or_else(|| PyValueError::new_err("no block can follow the seed checkpoint"))?;
     let mut reader = NodeReader::new(coin, scale).blocks(Some(from), to_block);
     // With an end block, read through check::WindowReader: each block of
     // the window once and in order, so a restarted node's repeated blocks
@@ -164,6 +171,7 @@ fn load_node(
     let mut events = data.events;
     events.truncate(events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to)));
     Ok(Session {
+        node_bounds: Some((cks[0].height, r.verified_to)),
         paid: Some(Arc::new(data.paid_taker_blocks)),
         events: Arc::new(events),
         seed,
@@ -196,11 +204,29 @@ fn load_node(
     })
 }
 
+fn cost_value(
+    book: &Book,
+    scale: Scale,
+    request: &hl_replay::execution_cost::Request,
+    stamp: Option<Stamp>,
+) -> PyResult<serde_json::Value> {
+    let mut value =
+        hl_replay::execution_cost::walk(book, scale, request).map_err(PyValueError::new_err)?;
+    value["time_ns"] = serde_json::json!(stamp.map(|s| s.ts_ns.to_string()));
+    value["block"] = serde_json::json!(stamp.and_then(|s| s.height));
+    Ok(value)
+}
+
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
     fn holdout_json(&self, seed: u64, count: usize, unknown_is_cancel: bool) -> PyResult<String> {
         tools::trace(self, seed, count, unknown_is_cancel)
+    }
+
+    /// Use exactly the same grid and tolerance as strategy submission.
+    fn size_units(&self, size: f64) -> PyResult<(u64, u32)> {
+        Ok((units(size, self.sz_div, "size")?, self.scale.sz_decimals))
     }
 
     fn cost_json(
@@ -210,11 +236,21 @@ impl Session {
         time_ns: Option<u64>,
     ) -> PyResult<String> {
         let (book, stamp) = self.rebuilt(block, time_ns)?;
-        let mut value = hl_replay::execution_cost::walk(&book, self.scale, &tools::parse(options)?)
-            .map_err(PyValueError::new_err)?;
-        value["time_ns"] = serde_json::json!(stamp.as_ref().map(|s| s.ts_ns.to_string()));
-        value["block"] = serde_json::json!(stamp.and_then(|s| s.height));
-        Ok(value.to_string())
+        Ok(cost_value(&book, self.scale, &tools::parse(options)?, stamp)?.to_string())
+    }
+
+    #[getter]
+    fn node_bounds(&self) -> Option<(u64, u64)> {
+        self.node_bounds
+    }
+
+    fn cost_series_json(
+        &self,
+        py: Python<'_>,
+        options: &str,
+        blocks: Vec<u64>,
+    ) -> PyResult<String> {
+        py.detach(|| cost_series::series(self, options, blocks))
     }
 
     /// Oids of `coin` placed by `users` in the diff files, within the
@@ -670,6 +706,9 @@ struct Context {
     /// Fills since the last call: (order_id, px, sz, "maker" or "taker").
     #[pyo3(get)]
     fills: Vec<(u32, f64, f64, &'static str)>,
+    /// Total lots filled in this callback, before conversion to coin units.
+    #[pyo3(get)]
+    _filled_lots: u128,
     /// Resting orders: order_id to (side, px, remaining, size ahead).
     #[pyo3(get)]
     resting: std::collections::BTreeMap<u32, (&'static str, f64, f64, f64)>,
@@ -793,6 +832,7 @@ impl PyStrategy<'_> {
             best_ask: ask.map(|(p, _)| px(p)),
             bid_size: bid.map(|(_, l)| sz(l.total)),
             ask_size: ask.map(|(_, l)| sz(l.total)),
+            _filled_lots: ctx.new_fills().iter().map(|f| u128::from(f.sz.0)).sum(),
             fills: ctx
                 .new_fills()
                 .iter()
