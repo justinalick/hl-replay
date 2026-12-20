@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Queue research
+
+- Added `scripts/queue_value_stream.py` to aggregate M14 twin files one hour at a time and record sample, script and input digests alongside the sums.
+
 ### Hftbacktest exports
 
 - File exports now stage all feeds before replacing existing outputs, reject colliding destinations and validate exchange and local times. Negative feed delays and the consumer’s end-of-data timestamp are rejected.

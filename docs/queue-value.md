@@ -6,6 +6,33 @@ The theory is Moallemi and Yuan, "A Model for Queue Position Valuation in a Limi
 
 The analysis was fixed in advance in [queue-value-plan.md](queue-value-plan.md), committed before any hour was run. Where this report departs from that plan, it says so under "Deviations from the plan". Every number below comes from [queue-value-results.md](queue-value-results.md) and [queue-value-results.json](queue-value-results.json), which `scripts/queue_value.py` writes from the committed per-hour sums.
 
+## Sampling timing and reproducibility
+
+The original implementation could place the first twins on a block before the configured hour. Current replay uses those blocks to reconstruct the book and waits for the first block at or after the start to sample it. On the bundled 180-second BTC fixture with samples at 0 through 110 seconds every 10 seconds, the correction changes the first sample from 189 twins to 26. The other 11 samples are unchanged. The published 681 coin-hours below have not been recomputed with this correction. Its effect on the full study is unknown.
+
+Rust callers can use `queue_value::run_with_schedule(book, events, &cfg)` to obtain both the twins and a list of placements. Each placement records the scheduled `instant_ns` and actual `placed_ns` as offsets from `cfg.start_ns`. Subtract the two to measure the delay. A gap can cause several instants to use one book. Horizons still run from each scheduled instant, so a short horizon can close on the placement block itself. The list includes reached instants with an empty book and omits instants beyond the recording.
+
+### Audit the sample clock
+
+Run the same reconciliation and queue checks with `--timing` to export one row per scheduled instant and horizon. Choose a new output path. Timing mode refuses to overwrite an existing file. It has a different schema from the twin CSV.
+
+```sh
+p=python/hl_replay/fixture/btc_20251201_00
+cargo run --release --example queue_value_twins -- --timing \
+  "${p}_book_diffs.jsonl.gz" "${p}_order_statuses.bin.gz" "${p}_trades.jsonl.gz" \
+  BTC 20251201 00 timing.csv.gz
+```
+
+The example checks the UTC calendar date and hour and requires the last reconciled event to fall within that hour. This allows an earlier seed event while rejecting a request for the seed’s hour when the recording continues into the next hour. It cannot establish that a recording covers the entire hour. The timing file includes all 353 scheduled instants at each of three horizons, even on a short recording. Read the metadata comment for the absolute hour start. All other times are nanosecond offsets or durations.
+
+- `unreached` means the recording never reached placement. `twins=0` instead means placement was observed and the book supplied no twins.
+- `unclosed` means placement occurred but no block reached the deadline. A `closed` row with `has_mid=0` reached the deadline without a two-sided quote.
+- `placed_block` and `marked_block` are zero-based replay ordinals for blocks affecting the coin. `shared_instants` counts scheduled instants using the same placement block, including this one. These samples share a book.
+- `placement_lag_ns` measures the delay from the instant to the first eligible post-block book. `nominal_exposure_ns` is the horizon minus this lag, floored at zero. `mark_lateness_ns` measures the delay from the scheduled deadline to the closing block. `elapsed_ns` spans placement to that close.
+- The printed 95th percentiles use nearest rank over reached placements and, separately, over closed marks for each horizon. Empty samples print `n/a`. Zero exposure counts include all reached placements, including empty books.
+
+The audit leaves the fill rule unchanged. A twin cannot fill from events on its placement block. On a source with multiple distinct blocks at the same timestamp, a later block can still fill a twin tracked for a longer horizon. A timestamp alone cannot establish event order. Lag distributions describe sampling and do not adjust the published study.
+
 ## Headline
 
 The same 681 coin-hours as the cancel-first study (BTC, ETH, SOL; 10 days of December 2025), every one reconciled and its queue model checked. Every 10 s of each hour, a one-lot twin is placed in front of each order resting at the best bid and ask, and one more at the back of the level, the place a new order gets. Twins are held, never canceled, to 1, 10 and 60 s.
@@ -51,7 +78,7 @@ As planned ([queue-value-plan.md](queue-value-plan.md)); in short:
 ## Checks
 
 - **Queue anomalies:** 0 over all twins in all 681 hours (a trade behind a twin while size was ahead of it, with no match-time cancel to explain it).
-- **Twins without a mid:** 1,351 of about 10.05 million, where a side of the book was empty at a horizon. They are left out of every figure. Their band's weight at that instant is not reassigned, so that instant counts very slightly less; at 0.013% of twins this cannot move a figure at the printed precision.
+- **Twins without a mid:** 1,351 of about 10.05 million in the published run. The CSV does not distinguish an empty side from a deadline the recording never reached. Missing any of the three marks excludes the twin at all horizons. The original band denominator stays fixed, so an entire instant and side can drop out. The small fraction of missing twins alone does not bound the effect on a weighted estimate.
 - **Coverage of the interval method** (plan section 5): simulated 10-day samples built from the per-minute data of BTC 2025-12-01 00:00 and 01:00 UTC (outside the sample), with a day effect explaining 0%, 30% or 60% of the variance between hours, 20,000 replications per design, 999 bootstrap draws per replication as in the cancel-first study ([queue-value-coverage.json](queue-value-coverage.json)). Worst coverage of D at a nominal 95%:
 
   | 1 s | 10 s | 60 s |
@@ -94,22 +121,78 @@ None of these replaces the headline.
 - **No fees in the tests.** The fee arithmetic above is illustrative.
 - **Three coins, one month,** the Oxford data's whole coverage. Nothing here says what holds on other assets or after December 2025.
 
+## Reduce a sample with an input audit
+
+For a new analysis of existing M14 twin files, run the two-pass reducer
+from the repository root with Python 3.11+ and NumPy. Use a fresh output
+directory under an existing parent.
+
+```sh
+python scripts/queue_value_stream.py study/m14 --hours docs/m9-hours.tsv --out study/m14-reduced
+```
+
+The reducer selects `ok` hours and checks the compressed CSV for each
+selected key against its filename, metadata, market scale and scheduled
+grid. Use two-digit hours in filenames, for example `BTC_20251202_00.csv.gz`.
+A header-only hour is rejected because there is no evidence to distinguish
+an empty book from absent observations. It also rejects duplicate keys,
+missing files, malformed data and changed
+compressed bytes between reads. The TSV hashes refer to raw extracts.
+They cannot authenticate the derived twin files. Keep the input directory
+stable while running. The reducer checks individual rows, and cannot
+prove that a well-formed file contains all intended observations.
+
+Give the reducer exclusive use of the output path. It stages a private
+directory beside that path and renames it after both files close. An
+interrupted process can leave a `.queue-value-*` directory. Keep scripts
+unchanged during the run. The audit records script files on disk and
+cannot identify the original twin producer binary.
+
+The new directory contains two files.
+
+- `sums.json` uses the same layout as `queue_value.py sums` and works with
+  its `pooled` command. The two passes retain one decoded hour and, during
+  the first pass, eight bytes per twin for depth plus array overhead.
+  Positive prices and depths must fit signed 64-bit integers.
+- `audit.json` records SHA-256 digests for the compressed inputs, TSV,
+  scripts and sums, runtime versions and per-hour counts of twins, missing
+  follow-up and anomalies. These identify the inputs used by this run.
+
+The per-coin depth cuts describe the **whole sample**. They include twins
+without complete marks. Do not use these cuts as training-only thresholds
+on a held-out period. Ties can leave a depth group empty. Band weights
+use the original counts before dropping incomplete twins. Dollar buckets
+count individual twins. For compatibility, band and dollar boundaries use
+the original floating-point calculations.
+
 ## Reproduce
 
-From the committed sums (seconds):
+### Published result
 
-```
+The report and its original sampling code were committed at `88ed5ca211d6be5c981789b9e77537f2110395d8`. For the historical study, run the following in a separate checkout of that revision with NumPy installed. Start from the committed sums and coverage to reproduce the report without downloading data.
+
+```sh
+out=$(mktemp -d)
 python3 scripts/queue_value.py pooled study/m14/sums.json --coverage docs/queue-value-coverage.json \
-    --out docs/queue-value-results.json > docs/queue-value-results.md
+    --out "$out/results.json" > "$out/results.md"
+cmp "$out/results.json" docs/queue-value-results.json
+cmp "$out/results.md" docs/queue-value-results.md
 ```
 
-From the data (about 3 hours at 4 jobs; needs the Oxford mirror written by `scripts/mirror_oxford.py`):
+### Replay from the data
 
-```
-scripts/queue_value_run.sh <mirror dir> <twin dir> 4
-python3 scripts/queue_value.py sums <twin dir> --hours docs/m9-hours.tsv --out study/m14/sums.json
-python3 scripts/queue_value.py coverage <dir>/BTC_20251201_00.csv.gz <dir>/BTC_20251201_01.csv.gz \
-    --out docs/queue-value-coverage.json
+For the historical sampling rule use the same pinned revision. For a study with the corrected start boundary use the current code in a clean checkout. Keep the two runs in separate directories. The current code can select a different book at the first instant, so the published results are not a regression target for a corrected run.
+
+Set `MIRROR` to the Oxford mirror created by `scripts/mirror_oxford.py` and `COVERAGE` to a directory containing the two December 1 BTC twin files generated by the **same revision** of `queue_value_twins` for hours 00 and 01. The bundled short recording cannot replace those full coverage hours.
+
+```sh
+out=$(mktemp -d)
+scripts/queue_value_run.sh "$MIRROR" "$out/twins" 4
+python3 scripts/queue_value.py sums "$out/twins" --hours docs/m9-hours.tsv --out "$out/sums.json"
+python3 scripts/queue_value.py coverage "$COVERAGE/BTC_20251201_00.csv.gz" "$COVERAGE/BTC_20251201_01.csv.gz" \
+    --out "$out/coverage.json"
+python3 scripts/queue_value.py pooled "$out/sums.json" --coverage "$out/coverage.json" \
+    --out "$out/results.json" > "$out/results.md"
 ```
 
 Code: `src/queue_value.rs` (twins), `src/sim.rs` (queue model and its check), `examples/queue_value_twins.rs`, `scripts/queue_value_run.sh`, `scripts/queue_value.py`, `scripts/m9_pooled.py` (bootstrap and Holm).
