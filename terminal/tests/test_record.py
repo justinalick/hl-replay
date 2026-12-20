@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from contextlib import closing
 
 import pytest
@@ -48,17 +49,21 @@ def test_reconnect(tmp_path):
     ):
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
+        deadline = time.monotonic() + 8
         feed.capture(
             db,
             ["BTC"],
             url=f"ws://127.0.0.1:{srv.socket.getsockname()[1]}",
             pause=lambda _: None,
             stop=lambda: (
-                len(attempts) >= 2
-                and db.execute(
-                    "SELECT count(*) FROM events WHERE kind='book'"
-                ).fetchone()[0]
-                >= 2
+                time.monotonic() >= deadline
+                or (
+                    len(attempts) >= 2
+                    and db.execute(
+                        "SELECT count(*) FROM events WHERE kind='book'"
+                    ).fetchone()[0]
+                    >= 2
+                )
             ),
         )
         rows = store.read(db)
@@ -85,3 +90,18 @@ def test_limit(tmp_path):
         pytest.raises(ValueError),
     ):
         feed.capture(db, list(range(334)))
+
+
+def test_config_failure_does_not_reconnect(monkeypatch, tmp_path):
+    def incompatible(*args, **kwargs):
+        raise TypeError("unsupported ping_interval")
+
+    monkeypatch.setattr(feed, "connect", incompatible)
+    with closing(store.open_db(tmp_path / "db", True)) as db:
+        with pytest.raises(ValueError, match="ping_interval"):
+            feed.capture(
+                db, ["SOL"], pause=lambda _: pytest.fail("retried configuration error")
+            )
+        assert [r["kind"] for r in store.read(db)] == ["gap", "gap"]
+    with pytest.raises(feed.SubscriptionError):
+        feed.decode({"channel": "error", "data": "unknown coin"}, 1, ["SOL"])
