@@ -39,12 +39,16 @@ class Chase(hl_replay.Strategy):        # rest 1 SOL at the touch, follow the be
         elif self.id in ctx.resting and ctx.resting[self.id][1] != ctx.best_bid:
             self.id = ctx.modify(self.id, ctx.best_bid, 1)
 
-sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045)
+sim = r.simulate(Chase(), latency=2, maker_fee=0.00015, taker_fee=0.00045, risk=True)
 sim.fills    # Polars: order_id, block, height, ts_ns, side, px, sz, liquidity
              # block counts only blocks that touch the coin; height is the chain height (node data)
 sim.orders   # Polars: order_id, side, px, sz, tif, live_block, status, filled, replaces
 sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker notional, fills
+assert sim.risk["final_net"] == sim.pnl["net"]
+print(sim.risk["peak_abs_position"], sim.risk["max_drawdown"])
 ```
+
+With `risk=True`, peak inventory is measured in coins after each fill. Drawdown measures the largest drop in net P&L in quote currency from the initial zero or a previous block-end high. If an open position lacks a midpoint at any block end, `max_drawdown` is `None`. Check `sim.risk["unmarked_blocks"]` for gaps.
 
 `simulate` also takes `cancel_timing="after_takers"` (the counterfactual to Hyperliquid's cancels-first rule) and `impact=True` (hypothetical orders take size from the book). Prices and sizes Hyperliquid would reject (tick, significant figures, $10 minimum) are rejected.
 
