@@ -570,10 +570,9 @@ impl Session {
     ) -> PyResult<Bound<'py, PyDict>> {
         let mut c = hftbacktest::Converter::new(&self.seed, self.scale, feed_latency_ns);
         let mut out = Vec::new();
-        c.push(&self.events, &mut out).map_err(err)?;
+        c.push_checked(&self.events, &mut out).map_err(err)?;
         let r = c.finish(&mut out);
-        let f = std::fs::File::create(&path).map_err(err)?;
-        hftbacktest::write_npy(&mut std::io::BufWriter::new(f), &out).map_err(err)?;
+        hftbacktest::save_npy(&path, &out).map_err(err)?;
         report_dict(py, &r)
     }
 
@@ -1242,12 +1241,7 @@ fn export_hftbacktest_node<'py>(
     };
     let segs = dir.segments(w).map_err(err)?;
     let reports =
-        hftbacktest::export_files(&dir, &ms, &segs, &paths, feed_latency_ns).map_err(|e| {
-            for p in &paths {
-                let _ = std::fs::remove_file(p);
-            }
-            err(e)
-        })?;
+        hftbacktest::export_files(&dir, &ms, &segs, &paths, feed_latency_ns).map_err(err)?;
     reports.iter().map(|r| report_dict(py, r)).collect()
 }
 

@@ -44,9 +44,11 @@ Usage:
       Exit 0 on a report, 2 on a usage, I/O or verification error.
   hl-replay export hftbacktest <node data dir> [--checkpoints <dir>]
           --market <COIN[=N]>... [--markets <dir>] [--from <block>] [--to <block>]
-          [--out <dir>] [--feed-latency-ns <ns>] [--json]
+          [--out <dir>] [--feed-latency-ns <ns>] [--json [--audit]]
   hl-replay export hftbacktest --oxford <diffs> <statuses> <trades>
-          --market <COIN[=N]> [--out <dir>] [--feed-latency-ns <ns>] [--json]
+          --market <COIN[=N]> [--out <dir>] [--feed-latency-ns <ns>] [--json [--audit]]
+      --audit adds verified window counts and observed event and feed
+      time ranges to JSON. Feed latency must be nonnegative.
       Write one hftbacktest L3 (market-by-order) .npy file per market,
       from data verified against every checkpoint it spans (node) or its
       order statuses and trades (Oxford). Node ranges are read one
@@ -601,6 +603,7 @@ struct ExportArgs {
     out: String,
     latency: i64,
     json: bool,
+    audit: bool,
 }
 
 /// A `--market` argument: `COIN=szDecimals`, or `COIN` alone when
@@ -684,6 +687,7 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => a.json = true,
+            "--audit" => a.audit = true,
             "--checkpoints" => a.checkpoints = Some(value(&mut it, arg)?),
             "--market" => market_args.push(parse_market(&value(&mut it, arg)?)?),
             "--markets" => markets_dir = Some(value(&mut it, arg)?),
@@ -707,6 +711,12 @@ fn parse_export(args: &[String]) -> Result<ExportArgs, String> {
             s if a.dir.is_none() => a.dir = Some(s.to_owned()),
             s => return Err(format!("unexpected argument {s:?}")),
         }
+    }
+    if a.audit && !a.json {
+        return Err("--audit requires --json".into());
+    }
+    if !(0..i64::MAX).contains(&a.latency) {
+        return Err("--feed-latency-ns must be nonnegative and less than i64::MAX".into());
     }
     if market_args.is_empty() {
         return Err("export needs at least one --market COIN=szDecimals".into());
@@ -739,7 +749,7 @@ fn npy_name(coin: &str) -> String {
 }
 
 fn export(args: &[String]) -> ExitCode {
-    use hl_replay::hftbacktest::export_files;
+    use hl_replay::hftbacktest::export_files_audited;
     use hl_replay::source::{NodeDir, OxfordFiles, Window};
 
     match args.first().map(String::as_str) {
@@ -779,7 +789,7 @@ fn export(args: &[String]) -> ExitCode {
             statuses: statuses.into(),
             trades: trades.into(),
         };
-        export_files(&src, &a.markets, &[Window::default()], &paths, a.latency)
+        export_files_audited(&src, &a.markets, &[Window::default()], &paths, a.latency)
     } else {
         let dir = NodeDir::new(
             a.dir.as_deref().unwrap_or("."),
@@ -790,7 +800,7 @@ fn export(args: &[String]) -> ExitCode {
             to_block: a.to,
         };
         match dir.segments(w) {
-            Ok(segs) => export_files(&dir, &a.markets, &segs, &paths, a.latency),
+            Ok(segs) => export_files_audited(&dir, &a.markets, &segs, &paths, a.latency),
             Err(e) => Err(hl_replay::hftbacktest::ExportError::Source(e)),
         }
     };
@@ -798,9 +808,6 @@ fn export(args: &[String]) -> ExitCode {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
-            for p in &paths {
-                let _ = std::fs::remove_file(p);
-            }
             return ExitCode::from(1);
         }
     };
@@ -810,7 +817,7 @@ fn export(args: &[String]) -> ExitCode {
 fn print_reports(
     a: &ExportArgs,
     paths: &[std::path::PathBuf],
-    reports: &[hl_replay::hftbacktest::ExportReport],
+    reports: &[hl_replay::hftbacktest::AuditedExport],
 ) -> ExitCode {
     if a.json {
         let rows: Vec<serde_json::Value> = a
@@ -819,11 +826,15 @@ fn print_reports(
             .zip(paths)
             .zip(reports)
             .map(|((m, p), r)| {
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "coin": m.coin,
                     "file": p.display().to_string(),
-                    "report": r,
-                })
+                    "report": r.report,
+                });
+                if a.audit {
+                    row["audit"] = serde_json::json!(r.audit);
+                }
+                row
             })
             .collect();
         match serde_json::to_string_pretty(&rows) {
@@ -835,6 +846,7 @@ fn print_reports(
         }
     } else {
         for ((m, p), r) in a.markets.iter().zip(paths).zip(reports) {
+            let r = &r.report;
             println!(
                 "{}: {} records ({} orders resting at the start, {} events) -> {}",
                 m.coin,

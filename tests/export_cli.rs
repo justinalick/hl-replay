@@ -136,6 +136,35 @@ fn node_export_matches_the_library_in_one_window_or_two() {
     );
     assert_eq!(read(&out.join("SOL.npy")), want);
 
+    let mut audited = args.to_vec();
+    audited.push("--audit");
+    let (code, stdout, stderr) = run(&audited);
+    assert_eq!(code, 0, "{stderr}");
+    let audited: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(audited[0]["report"], json[0]["report"]);
+    assert!(json[0].get("audit").is_none());
+    let bounds = &audited[0]["audit"];
+    let source = loaded
+        .verify(ReplayConfig::default())
+        .unwrap()
+        .into_replay();
+    let first = source.events().first().unwrap();
+    let last = source.events().last().unwrap();
+    assert_eq!(
+        bounds["event_blocks"],
+        serde_json::json!([first.block, last.block])
+    );
+    assert_eq!(
+        bounds["event_times_ns"],
+        serde_json::json!([first.ts_ns, last.ts_ns])
+    );
+    assert_eq!(bounds["windows"], 2);
+    assert_eq!(bounds["feed_latency_ns"], 0);
+    let times = serde_json::json!([want[0].exch_ts, want.last().unwrap().exch_ts]);
+    assert_eq!(bounds["exchange_times_ns"], times);
+    assert_eq!(bounds["local_times_ns"], times);
+    assert_eq!(read(&out.join("SOL.npy")), want);
+
     // A window with no checkpoint after its seed verifies nothing: refused,
     // and no file is left behind.
     std::fs::remove_file(out.join("SOL.npy")).unwrap();
@@ -179,6 +208,28 @@ fn oxford_export_matches_the_library() {
         "Oxford data has no priority placements"
     );
 
+    let (code, stdout, stderr) = run(&[
+        "export",
+        "hftbacktest",
+        "--oxford",
+        &diffs,
+        &statuses,
+        &trades,
+        "--market",
+        "BTC=5",
+        "--out",
+        out.to_str().unwrap(),
+        "--feed-latency-ns",
+        "1000000",
+        "--json",
+        "--audit",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let audit = &rows[0]["audit"];
+    assert_eq!(audit["event_blocks"], serde_json::Value::Null);
+    assert_eq!(audit["windows"], 1);
+    assert_eq!(audit["feed_latency_ns"], 1_000_000);
     let src = hl_replay::source::OxfordFiles {
         diffs: diffs.into(),
         statuses: statuses.into(),
@@ -195,6 +246,10 @@ fn oxford_export_matches_the_library() {
     let got = read(&out.join("BTC.npy"));
     assert_eq!(got, want);
     assert!(got.iter().all(|e| e.local_ts == e.exch_ts + 1_000_000));
+    assert_eq!(
+        audit["local_times_ns"],
+        serde_json::json!([got[0].local_ts, got.last().unwrap().local_ts])
+    );
     let _ = std::fs::remove_dir_all(&out);
 }
 
@@ -202,6 +257,34 @@ fn oxford_export_matches_the_library() {
 fn export_usage_errors_exit_2() {
     for (args, msg) in [
         (&["export"][..], "needs a format"),
+        (
+            &[
+                "export",
+                "hftbacktest",
+                "d",
+                "--market",
+                "BTC",
+                "--feed-latency-ns",
+                "-1",
+            ][..],
+            "nonnegative",
+        ),
+        (
+            &[
+                "export",
+                "hftbacktest",
+                "d",
+                "--market",
+                "BTC",
+                "--feed-latency-ns",
+                "9223372036854775807",
+            ][..],
+            "i64::MAX",
+        ),
+        (
+            &["export", "hftbacktest", "d", "--market", "BTC", "--audit"][..],
+            "requires --json",
+        ),
         (&["export", "parquet"][..], "unknown export format"),
         (&["export", "hftbacktest", "d"][..], "at least one --market"),
         (
@@ -241,4 +324,61 @@ fn export_reads_checkpoints_from_the_data_dir_by_default() {
     assert_eq!(code, 0, "{stderr}");
     assert!(out.join("SOL.npy").is_file());
     let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn missing_input_preserves_an_existing_feed() {
+    let out = tmp("missing");
+    let feed = out.join("SOL.npy");
+    std::fs::write(&feed, b"existing feed").unwrap();
+    let (code, _, stderr) = run(&[
+        "export",
+        "hftbacktest",
+        out.join("missing").to_str().unwrap(),
+        "--market",
+        "SOL=2",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(std::fs::read(feed).unwrap(), b"existing feed");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn two_verified_markets_cannot_share_a_sanitized_file_name() {
+    let root = tmp("collision");
+    let out = root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let feed = out.join("xyz_GOLD.npy");
+    std::fs::write(&feed, b"existing feed").unwrap();
+    let line =
+        r#"{"local_time":"x","block_number":101,"block_time":"2026-12-16T00:00:00.1","events":[]}"#;
+    for stream in ["node_raw_book_diffs", "node_fills"] {
+        std::fs::write(root.join(format!("{stream}.jsonl")), line).unwrap();
+    }
+    for height in [100, 101] {
+        std::fs::write(
+            root.join(format!("{height:06}.json")),
+            r#"[["xyz:GOLD",[[],[]]],["xyz_GOLD",[[],[]]]]"#,
+        )
+        .unwrap();
+    }
+    let (code, _, stderr) = run(&[
+        "export",
+        "hftbacktest",
+        root.to_str().unwrap(),
+        "--market",
+        "xyz:GOLD=4",
+        "--market",
+        "xyz_GOLD=4",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_ne!(code, 0, "colliding feeds were published");
+    assert!(stderr.contains("xyz_GOLD.npy"), "{stderr}");
+    assert_eq!(std::fs::read(feed).unwrap(), b"existing feed");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    std::fs::remove_dir_all(root).unwrap();
 }
