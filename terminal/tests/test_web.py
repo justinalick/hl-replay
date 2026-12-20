@@ -2,7 +2,8 @@ import json
 from contextlib import closing
 from threading import Thread
 from urllib.request import urlopen
-from hl_market import web, store
+
+from hl_market import store, web
 
 
 def test_view(tmp_path):

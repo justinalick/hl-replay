@@ -8,6 +8,7 @@ import time
 from collections import deque
 from contextlib import closing
 from pathlib import Path
+
 from .store import open_db, read
 
 OPS = {">": operator.gt, "<": operator.lt, ">=": operator.ge, "<=": operator.le}

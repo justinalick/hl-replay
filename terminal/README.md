@@ -40,3 +40,13 @@ Use `--forward 30` offline to add the unsigned-direction market return (positive
 Run `hl-market live markets.db` alongside the recorder. Open http://127.0.0.1:8765. This is a local, unauthenticated monitor. Do not expose it publicly. The server only reads the tape. Use one recorder for all monitored markets and restart the viewer if adding symbols.
 
 Hover to inspect a past book, footprint and tape. Bubbles show USD trade size. Bands encode square-root displayed USD relative to the visible peak and expire after five seconds. Blank regions mean insufficient observations. Stale prices are orange. Cumulative flow resets at a session break and spans the buffered portion of the selected window. Footprint totals and signed flow use the same receipt clock. The first load reads up to 4,000 events, then retains 12,000 in the browser. The default scanner catches up in batches on requests. Click an alert to change markets.
+
+## Historical playback
+
+Run `hl-market replay markets.db --coin BTC` and open http://127.0.0.1:8766. Or copy the sequence number from a scanner alert and use `hl-market replay markets.db --at-seq 1657` with your own sequence number. This selects the event's market automatically. Pass the same `--rules rules.json` used for scanning.
+
+- Scrub by arrival sequence, step one event (including equal timestamps), change speed or jump to the next non-bootstrap trade, book or alert. Playback pauses at session boundaries. Press play to continue. A gap or initial context may have no chart yet.
+- Use `--start-seq` and `--end-seq` for inclusive bounds. The upper bound is fixed at launch. Use a static tape for reproducibility since recorder retention can delete earlier data. By default each market loads the first 20,000 events at most. Seeking with `--at-seq` keeps up to 10,000 earlier events within the clip. Switching markets resets to the requested sequence or the next event if present, otherwise the final available event.
+- The scanner warms up from the preceding gap or earliest retained history, so opening long sessions may take time. Charts show only loaded history. The browser has the whole clip for navigation. Displayed metrics and alerts stop at the playhead. Export downloads JSON of the selected time window through that event, including raw gap and bootstrap records.
+
+This viewer consumes the recorder's SQLite schema. It does not reconstruct order queues or simulate fills.

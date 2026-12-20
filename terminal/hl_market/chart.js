@@ -225,7 +225,8 @@ function render() {
   for (const a of alerts
     .slice()
     .reverse()
-    .filter((a) => a.recv <= cutoff)) {
+    .filter((a) => a.recv <= cutoff && (!replay || a.seq <= rows.at(-1)?.seq))
+    .slice(0, 80)) {
     line(el("alerts"), [clock(a.recv), a.coin, a.rule], "", () => {
       if (replay) replay.seek(a.seq);
       else {

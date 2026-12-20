@@ -1,19 +1,20 @@
 """Loopback-only tape viewer. No remote resources or writes."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit, parse_qs
-from contextlib import closing
-from pathlib import Path
 import json
 import threading
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from .store import open_db, read
 from .scanner import Scanner
+from .store import open_db, read
 
 ROOT = Path(__file__).parent
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/chart.js": ("chart.js", "text/javascript"),
+    "/player.js": ("player.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 

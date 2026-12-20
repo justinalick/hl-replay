@@ -1,6 +1,7 @@
 from contextlib import closing
-from hl_market.store import append, open_db, read
+
 from hl_market.scanner import Scanner, scan
+from hl_market.store import append, open_db, read
 
 
 def test_scan(tmp_path):
