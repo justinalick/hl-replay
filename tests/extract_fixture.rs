@@ -358,6 +358,29 @@ fn cuts_ranges_at_checkpoints() {
 }
 
 #[test]
+fn extract_rejects_a_conflict_hidden_in_a_later_hour() {
+    let dir = tmp("late-conflict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("9");
+    let next = dir.join("10");
+    let line =
+        |b, t| format!(r#"{{"local_time":"x","block_number":{b},"block_time":"{t}","events":[]}}"#);
+    std::fs::write(&first, [line(101, 1), line(102, 2)].join("\n")).unwrap();
+    std::fs::write(&next, [line(103, 3), line(101, 4)].join("\n")).unwrap();
+    let input = Input {
+        diffs: vec![first.clone()],
+        fills: vec![first, next],
+        checkpoints: vec![(100, ck(SEED)), (102, ck(SEED))],
+        ..Input::default()
+    };
+    let out = dir.join("out");
+    let err = extract::extract(&input, &opts(&["SOL"]), &out).unwrap_err();
+    assert!(err.to_string().contains("two different copies"), "{err}");
+    assert!(!out.join(extract::MANIFEST).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn refuses_gaps_bad_ranges_and_unknown_archives() {
     // A missing block inside the range is an error, never skipped.
     let dir = tmp("gap-in");

@@ -757,6 +757,7 @@ impl NodeReader {
 
     /// Read diffs and fills (both `--batch-by-block`). Each selected diff
     /// block needs one matching fills line, even when its events are empty.
+    /// Both streams are read through EOF to detect late repeats.
     /// For files with rewinds, use [`crate::check::WindowReader`] first.
     ///
     /// # Errors
@@ -789,7 +790,8 @@ impl NodeReader {
         let mut fline = String::new();
         let mut pending: Option<(usize, u64)> = None;
         let mut prev_block: Option<u64> = None;
-        for (i, line) in diffs.lines().enumerate() {
+        let mut diffs = diffs.lines().enumerate();
+        for (i, line) in diffs.by_ref() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
@@ -866,6 +868,12 @@ impl NodeReader {
             }
             block_diffs(&mut states, &self.index, &l, b, ts, makers, i + 1)?;
         }
+        if let Some((first, last)) = states.first().and_then(|s| s.first.zip(s.last)) {
+            // Each stream may have read one line ahead of the window.
+            // A later restart can still repeat blocks we already used.
+            reject_rewinds("diffs", diffs, first, last)?;
+            reject_rewinds("fills", fills, first, last)?;
+        }
         Ok(states.into_iter().map(State::finish).collect())
     }
 
@@ -881,6 +889,35 @@ impl NodeReader {
     ) -> Result<NodeData, NodeError> {
         self.read(open(diffs)?, open(fills)?)
     }
+}
+
+/// Inspect only the height on remaining lines, without decoding events.
+fn reject_rewinds(
+    stream: &'static str,
+    lines: impl Iterator<Item = (usize, std::io::Result<String>)>,
+    first: u64,
+    last: u64,
+) -> Result<(), NodeError> {
+    #[derive(Deserialize)]
+    struct Height {
+        block_number: u64,
+    }
+    for (i, line) in lines {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Height { block_number } =
+            serde_json::from_str(&line).map_err(|e| rec(stream, i + 1, e))?;
+        if (first..=last).contains(&block_number) {
+            return Err(rec(
+                stream,
+                i + 1,
+                format!("repeated block {block_number} after block {last}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One order status event: `[user, status]` or a bare status.

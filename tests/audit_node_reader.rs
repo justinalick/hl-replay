@@ -195,6 +195,9 @@ fn raw_fills_cannot_rewind_within_a_selected_window() {
     assert_eq!(data.blocks, Some((101, 102)));
     let rewound = stream(&[101, 102, 101]);
     assert!(reader.read(diffs.as_bytes(), rewound.as_bytes()).is_err());
+    let late = stream(&[101, 102, 103, 101]);
+    assert!(reader.read(diffs.as_bytes(), late.as_bytes()).is_err());
+    assert!(reader.read(late.as_bytes(), fills.as_bytes()).is_err());
 }
 
 #[test]

@@ -5,7 +5,7 @@
 ### Replay integrity
 
 - Raw node ingest rejects repeated or rewound fills in the selected blocks. A second line could replace the maker fills and turn a trade into a resize. A repeated seed or older checkpoint no longer counts as verification.
-- Window reads check for conflicting copies through the end of the supplied files before releasing the last requested line. Narrow reads from long files can take longer.
+- Window reads and extracts check for conflicting copies through the end of every supplied file, including files that start outside the requested range. Raw readers also check for late repeats. Narrow reads from long streams can take longer.
 - Live readers can advance to the next hour when retention unlinks the open file.
 - MCP keeps distinct windows accessible even when a filename already uses a generated ID. The server accepts the 0.6.x bindings, so installing it alongside the checkout no longer downgrades them.
 

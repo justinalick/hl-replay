@@ -389,46 +389,6 @@ fn finish(enc: GzEncoder<BufWriter<File>>) -> io::Result<()> {
         .sync_all()
 }
 
-/// The first block number in a node file, reading one line.
-fn first_block(p: &Path) -> Result<Option<u64>, ExtractError> {
-    #[derive(Deserialize)]
-    struct Head {
-        block_number: u64,
-    }
-    for line in node::open(p)?.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let h: Head = serde_json::from_str(&line)
-            .map_err(|e| invalid(format!("{}: first line: {e}", p.display())))?;
-        return Ok(Some(h.block_number));
-    }
-    Ok(None)
-}
-
-/// The files of a stream whose blocks can meet `from..=to`: a file ends
-/// before the next one starts.
-fn needed(files: &[PathBuf], from: u64, to: u64) -> Result<Vec<PathBuf>, ExtractError> {
-    let mut starts = Vec::with_capacity(files.len());
-    for f in files {
-        starts.push(first_block(f)?);
-    }
-    let mut keep = Vec::new();
-    for (i, f) in files.iter().enumerate() {
-        let Some(s) = starts[i] else { continue };
-        let next = starts[i + 1..].iter().flatten().next().copied();
-        // A restarted node can repeat earlier blocks in a later file, so a
-        // file is dropped only when the next one starts at or before
-        // `from` and it starts before that one (in order).
-        let ends_before = next.is_some_and(|n| n <= from && s <= n);
-        if !ends_before && s <= to {
-            keep.push(f.clone());
-        }
-    }
-    Ok(keep)
-}
-
 /// What one stream's pass wrote.
 struct StreamOut {
     segments: Vec<FileEntry>,
@@ -450,7 +410,9 @@ fn cut_stream(
     let to = *ends.last().expect("at least one end");
     let dir = out_dir.join(stream_dir(s));
     fs::create_dir_all(&dir)?;
-    let mut reader = WindowReader::new(needed(files, from, to)?, from, to).into_buf_read();
+    // A file can start outside the requested range and rewind into it.
+    // Only the contents, not the first height, can establish disjointness.
+    let mut reader = WindowReader::new(files, from, to).into_buf_read();
     let mut out = StreamOut {
         segments: Vec::with_capacity(ends.len()),
         totals: StreamTotals::default(),
