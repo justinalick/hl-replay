@@ -52,7 +52,7 @@ __all__ = [
     "node_fixture_paths",
     "read_replica",
 ]
-__version__ = "0.5.4"
+__version__ = "0.6.0"
 
 _FIXTURE = Path(__file__).parent / "fixture"
 

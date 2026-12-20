@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-20)
+
+Twelve experimental execution tools, replay and study safeguards, the fixes from the independent review of 0.5.4, and paid queue priority limited to fresh post-only orders, as on Hyperliquid.
+
+**Breaks the Rust API:** strategy callbacks lose `ctx.sim()` (use `ctx.events()`, `ctx.orders()`, `ctx.open_orders()`), `ReplayError` gains `InvalidSchedule`, and `study::Report` gains `ambiguous_iocs`. The Python API only adds. Python `simulate()["mark"]` is now the unrounded midpoint.
+
+Release audit (2026-12-20): all Rust and Python tests pass. The packaged crate installs on Rust 1.85 with and without `--locked`, in all four feature combinations. Issues 77 to 82 were re-verified as fixed, the 21 seeded bugs are all caught, and every documented tool example reproduces. Two fixes came out of it:
+
+- **Fix: `review` refused a blank `crossed` cell in a CSV export.** A blank cell now counts as an unknown flag, as an absent JSON field does. `TRUE` and `False` are read as the flag.
+- **Fix: `policies.compare` reported a priority break-even of about -3e-17 where paying changed no fill.** The break-even is now computed from the shortfall before the placement fee (new field `shortfall_before_placement`), so it is exactly 0 in that case.
 
 ### Execution tools (PR 85)
 
