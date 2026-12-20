@@ -45,3 +45,22 @@ fn review_csv() {
     .unwrap();
     assert_eq!(r["groups"][0]["costs"]["shortfall_bps"], "186");
 }
+
+/// A blank `crossed` cell is an unknown flag, as an absent JSON field is;
+/// spreadsheet capitals read as the flag; anything else is refused.
+#[test]
+fn review_csv_crossed_cells() {
+    let r = hl_replay::review::review(
+        "coin,side,oid,tid,px,sz,fee,feeToken,crossed\n\
+         X,B,1,1,101,1,0,USDC,\nX,B,1,2,101,1,0,USDC,TRUE\nX,B,2,3,100,1,0,USDC,False\n",
+        None,
+    )
+    .unwrap();
+    let g = &r["groups"][0];
+    assert_eq!(
+        (&g["unknown"], &g["taker"], &g["maker"]),
+        (&1.into(), &1.into(), &1.into())
+    );
+    let bad = "coin,side,oid,tid,px,sz,fee,feeToken,crossed\nX,B,1,1,101,1,0,USDC,yes\n";
+    assert!(hl_replay::review::review(bad, None).is_err());
+}

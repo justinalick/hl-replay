@@ -189,10 +189,18 @@ pub fn review(fills: &str, intents: Option<&str>) -> Result<Value, String> {
             .entry(field(&v, "feeToken")?.to_string())
             .or_default();
         *f = plus(*f, amount(&v, "fee")?)?;
-        match &v["crossed"] {
-            Value::Null => group.unknown += 1,
-            x if x == true || x == "true" => group.taker += 1,
-            x if x == false || x == "false" => group.maker += 1,
+        // A CSV export has a cell even where the flag is unknown: blank
+        // counts as absent, and a spreadsheet's TRUE/FALSE as the flag.
+        let crossed = match &v["crossed"] {
+            Value::String(s) => Some(s.trim().to_ascii_lowercase()),
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Null => None,
+            _ => Some("invalid".to_owned()),
+        };
+        match crossed.as_deref() {
+            None | Some("") => group.unknown += 1,
+            Some("true") => group.taker += 1,
+            Some("false") => group.maker += 1,
             _ => return Err(format!("invalid crossed flag at row {line}")),
         }
         group.rows.push(line);
