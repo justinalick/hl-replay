@@ -52,7 +52,7 @@ pub(super) fn compare(
     adjusted: &[f64],
     first: u64,
     last: u64,
-    fit: Value,
+    fit: &Value,
 ) -> Value {
     let before = metrics::reliability(test, raw);
     let after = metrics::reliability(test, adjusted);

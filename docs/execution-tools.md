@@ -288,6 +288,14 @@ Use `--rows` to inspect each test height, queue and full probabilities, and real
 
 The JSON field `evidence.meets_protocol` requires at least 100 test positives, lower log loss than both controls and a positive lower interval bound against queue alone. Neither window met the 100-positive threshold. On SOL, average precision rose from 0.00770 to 0.04903, but Brier score worsened from 0.002479 to 0.002551. The full model predicted 0.446% fills on average against 0.249% observed. Treat these probabilities as experimental. Check calibration on longer independent recordings before relying on them. The simulator and historical reconstruction are unchanged.
 
+### Check calibration
+
+The same command also accepts a verified archive from `extract` with a nested `checkpoints` directory. It reports two experimental comparisons alongside the unchanged `full` predictions. See the [calibration protocol](fill-calibration-plan.md) for the formulas, split and thresholds.
+
+* `calibrated` uses a fixed correction learned from earlier forecasts within training. `calibration.fit` lists each expanding training window and its subsequent scoring cohort. With fewer than 30 positives or 30 negatives in those cohorts, `fitted` is false and probabilities equal `full` exactly. The fixed map has its own `calibration.meets_protocol` gate.
+* `online.score` uses prior test outcomes only once their entire 20-block horizon ended before the current block. It adjusts raw odds as observed and expected fills accumulate. This requires feedback during evaluation. Compare with `online.expanding_rate`, which uses the same delayed outcomes without individual order features. The online result is exploratory and never changes either gate.
+* With `--rows`, each decision includes `full`, `calibrated` and `online`. Reliability tables show observed and predicted rates per nonempty bin. Positive `mean_bias` means overprediction. `ece` averages absolute bin gaps weighted by order count. Positive paired reductions favor the correction. The intervals condition on the predictions observed in this recording.
+
 ## Review and release gates
 
 Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.

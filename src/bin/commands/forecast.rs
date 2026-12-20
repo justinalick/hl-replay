@@ -83,7 +83,7 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
             "raw_minus_online_log_loss":metrics::lift(test,&full,&online,split+1,end-HORIZON)
         },
         "calibrated":metrics::score(test,&adjusted),
-        "calibration":validation::compare(test,&full,&adjusted,split+1,end-HORIZON,fit),
+        "calibration":validation::compare(test,&full,&adjusted,split+1,end-HORIZON,&fit),
         "shuffled":metrics::score(test,&shuffled_control(train,test)),
         "queue_minus_full_log_loss":lift
     });

@@ -12,6 +12,9 @@ fn forecasts_verified_sol_without_order_statuses() {
     let r: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(r["train"], json!({"orders":82845,"positives":332}));
     assert_eq!(r["test"], json!({"orders":37735,"positives":94}));
+    assert_eq!(r["calibration"]["fit"]["fitted"], true);
+    assert_eq!(r["calibration"]["fit"]["positives"], 181);
+    assert_eq!(r["calibration"]["meets_protocol"], false);
     assert_eq!(r["purged"], 34);
     assert_eq!(r["incomplete"], 140);
     assert!(r.get("rows").is_none());
@@ -63,8 +66,14 @@ fn sparse_gold_reports_uncertainty_and_only_complete_test_decisions() {
     assert_eq!(r["test"], json!({"orders":3952,"positives":1}));
     assert_eq!(r["evidence"]["meets_protocol"], false);
     assert_eq!(r["evidence"]["positive_lower_bound"], false);
+    assert_eq!(r["calibration"]["fit"]["fitted"], false);
+    assert_eq!(r["calibrated"], r["full"]);
     let rows = r["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 3952);
+    assert!(
+        rows.iter()
+            .all(|row| row["calibrated"] == row["full"] && row["online"].is_number())
+    );
     assert_eq!(rows.iter().filter(|r| r["filled"] == true).count(), 1);
     assert!(
         rows.iter()
