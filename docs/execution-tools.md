@@ -286,7 +286,7 @@ Use `--rows` to inspect each test height, queue and full probabilities, and real
 | SOL | 94 / 37,735 | 0.017757 | 0.017573 | 0.016336 | 0.013747 | 0.002589 (0.001389 to 0.003709) |
 | xyz:GOLD | 1 / 3,952 | 0.002599 | 0.002905 | 0.002139 | 0.001706 | 0.000433 (−0.000152 to 0.001495) |
 
-Neither window met the 100-positive threshold. On SOL, average precision rose from 0.00770 to 0.04903, but Brier score worsened from 0.002479 to 0.002551. The full model predicted 0.446% fills on average against 0.249% observed. Treat these probabilities as experimental. Check calibration on longer independent recordings before relying on them. The simulator and historical reconstruction are unchanged.
+The JSON field `evidence.meets_protocol` requires at least 100 test positives, lower log loss than both controls and a positive lower interval bound against queue alone. Neither window met the 100-positive threshold. On SOL, average precision rose from 0.00770 to 0.04903, but Brier score worsened from 0.002479 to 0.002551. The full model predicted 0.446% fills on average against 0.249% observed. Treat these probabilities as experimental. Check calibration on longer independent recordings before relying on them. The simulator and historical reconstruction are unchanged.
 
 ## Review and release gates
 

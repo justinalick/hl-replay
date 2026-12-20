@@ -74,6 +74,23 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
         "shuffled":metrics::score(test,&shuffled_control(train,test)),
         "queue_minus_full_log_loss":lift
     });
+    let beats_controls = ["constant", "shuffled"].iter().all(|&control| {
+        report["full"]["log_loss"]
+            .as_f64()
+            .zip(report[control]["log_loss"].as_f64())
+            .is_some_and(|(full, baseline)| full < baseline)
+    });
+    let supported = report["test"]["positives"]
+        .as_u64()
+        .is_some_and(|n| n >= 100);
+    let beats_queue = lift["lower_95"].as_f64().is_some_and(|bound| bound > 0.);
+    report["evidence"] = json!({
+        "minimum_test_positives": 100,
+        "enough_positives": supported,
+        "beats_controls": beats_controls,
+        "positive_lower_bound": beats_queue,
+        "meets_protocol": supported && beats_controls && beats_queue
+    });
     if details {
         report["rows"] = Value::Array(test.iter().zip(queue).zip(full).map(|((r,q),p)| {
             json!({"height":r.height, "queue":q, "full":p, "filled":r.filled})
