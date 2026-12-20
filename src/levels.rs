@@ -13,8 +13,8 @@ use crate::num::Px;
 #[derive(Debug)]
 pub struct SortedLevels<V> {
     side: Side,
-    // (key, value) with key ascending; key = px for bids, -px for asks, so the
-    // best level is always last.
+    // Ascending keys put the best level last. Bitwise inversion reverses
+    // signed price order for asks and is its own inverse, even at i64::MIN.
     v: Vec<(i64, V)>,
 }
 
@@ -46,14 +46,14 @@ impl<V> SortedLevels<V> {
     fn key(&self, px: Px) -> i64 {
         match self.side {
             Side::Bid => px.0,
-            Side::Ask => -px.0,
+            Side::Ask => !px.0,
         }
     }
 
     fn px(&self, key: i64) -> Px {
         match self.side {
             Side::Bid => Px(key),
-            Side::Ask => Px(-key),
+            Side::Ask => Px(!key),
         }
     }
 
@@ -135,6 +135,32 @@ mod tests {
         assert_eq!(b.remove(Px(100)), Some(1));
         assert_eq!(b.best(), Some(Px(99)));
         assert!(b.get(Px(100)).is_none());
+    }
+
+    #[test]
+    fn signed_price_extremes_round_trip_and_sort_on_both_sides() {
+        for side in [Side::Bid, Side::Ask] {
+            let mut levels = SortedLevels::with_capacity(side, 5);
+            for price in [0, i64::MAX, -1, i64::MIN, 1] {
+                let px = Px(price);
+                assert_eq!(levels.px(levels.key(px)), px);
+                levels.get_or_insert_with(px, || price);
+            }
+            let mut expected = [i64::MIN, -1, 0, 1, i64::MAX];
+            if side == Side::Bid {
+                expected.reverse();
+            }
+            let order: Vec<_> = levels.iter_best_first().map(|(px, _)| px.0).collect();
+            assert_eq!(order, expected);
+            for price in expected {
+                let px = Px(price);
+                assert_eq!(levels.best(), Some(px));
+                assert_eq!(levels.get(px), Some(&price));
+                assert_eq!(levels.remove(px), Some(price));
+                assert_eq!(levels.get(px), None);
+            }
+            assert_eq!(levels.best(), None);
+        }
     }
 
     #[test]
