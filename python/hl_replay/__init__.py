@@ -243,7 +243,9 @@ class Live:
         return self._n.stats()
 
 
-def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> dict:
+def check(
+    path: str | PathLike, checkpoints: str | PathLike | None = None, *, clocks: bool = False
+) -> dict:
     """Check a node's output before replaying it; same report as
     ``hl-replay check --json``.
 
@@ -255,12 +257,13 @@ def check(path: str | PathLike, checkpoints: str | PathLike | None = None) -> di
     stream, with no conflicting copy, starting right after a checkpoint.
     ``problems == 0`` means clean. ``checkpoints`` is a directory of L4
     checkpoints named by height, if they are kept apart from ``path``.
-    See ``docs/check.md``.
+    Set ``clocks=True`` to report invalid times, ties and reversals in raw
+    adjacent block headers separately from coverage. See ``docs/check.md``.
     """
     import json
 
     cks = None if checkpoints is None else str(checkpoints)
-    return json.loads(check_json(str(path), cks))
+    return json.loads(check_json(str(path), cks, clocks=clocks))
 
 
 def export_hftbacktest(
@@ -885,8 +888,11 @@ class NodeReplay(_Replay):
         ``node_order_statuses_by_block/hourly/`` (the node's own layout,
         and the layout of archives of it). ``checkpoints_dir`` holds L4
         checkpoints named by block height. The replay starts from the
-        last checkpoint before ``from_block`` and reads the whole hours
-        that cover the range; checkpoints up to ``to_block`` are checked.
+        last checkpoint before ``from_block`` and checks checkpoints through
+        ``to_block``. Each load scans all discovered hours for conflicting
+        copies, including rewinds from later files. Loading separate segments
+        repeats the scan. If loose files accompany hourly streams or both layouts contain the same
+        stream, pass the ordered files explicitly to NodeReplay.
         """
         f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
         return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],

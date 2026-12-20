@@ -16,7 +16,7 @@ use crate::event::{Event, EventKind, Side};
 use crate::num::Scale;
 use crate::oxford::Trade;
 use crate::replay::{Replay, ReplayConfig, ReplayError};
-use crate::study::Markout;
+use crate::study::{Markout, future_mid};
 
 /// Upper edges of the size buckets in USD: under $1,000, $1,000 to
 /// $10,000, $10,000 to $100,000, and $100,000 and over.
@@ -127,8 +127,9 @@ pub struct Report {
 /// Run the M17 tagging and markouts over a reconciled replay. `trades` are
 /// the trades behind the fills, the k-th fill event being `trades[k]`
 /// (as [`crate::oxford::Joined`] gives them). A fill is marked to the mid
-/// after the first block at or past its time plus each horizon; horizon 0
-/// is its own block.
+/// after the first block at or past its time plus each horizon. Ties use
+/// the first block even at horizon zero. A missing mid at that block or
+/// an overflowing deadline leaves the fill out of that horizon's sums.
 ///
 /// # Errors
 ///
@@ -180,8 +181,7 @@ pub fn run(
         let (px, size) = (t.px.0 as f64, t.sz.0 as f64 / sz_div);
         let notional = size * px / px_div;
         for (m, &h) in marks.iter_mut().zip(horizons_ns) {
-            let i = mids.partition_point(|&(ts, _)| ts < t.ts_ns + h);
-            *m = mids.get(i).and_then(|&(_, mid)| mid).map(|mid| {
+            *m = future_mid(&mids, t.ts_ns, h).map(|mid| {
                 let edge = match t.maker_side {
                     Side::Bid => mid - px,
                     Side::Ask => px - mid,

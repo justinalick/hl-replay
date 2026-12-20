@@ -1064,6 +1064,20 @@ pub fn priority_rules_with_ioc_policy(
     Ok(r)
 }
 
+/// First block at or after a time deadline in nondecreasing timestamp order.
+/// Ties use the first block. A missing mid there or a deadline past the
+/// representable clock leaves the observation unmarked.
+#[inline]
+pub(crate) fn future_mid(
+    mids: &[(u64, Option<f64>)],
+    time_ns: u64,
+    horizon_ns: u64,
+) -> Option<f64> {
+    let deadline = time_ns.checked_add(horizon_ns)?;
+    let i = mids.partition_point(|&(ts, _)| ts < deadline);
+    mids.get(i)?.1
+}
+
 /// Profit of fill `f` against the mid at each horizon, where there is one:
 /// the mid after its own block for horizon 0, else after the first block
 /// at or past the fill's time plus the horizon. `size` is in coin units,
@@ -1076,13 +1090,12 @@ fn mark(
     out: &mut [Option<f64>],
 ) {
     for (mark, &h) in out.iter_mut().zip(horizons_ns) {
-        let at = if h == 0 {
-            usize::try_from(f.block).ok().and_then(|i| mids.get(i))
+        let observed = if h == 0 {
+            usize::try_from(f.block).ok().and_then(|i| mids.get(i)?.1)
         } else {
-            let i = mids.partition_point(|&(t, _)| t < f.ts_ns + h);
-            mids.get(i)
+            future_mid(mids, f.ts_ns, h)
         };
-        *mark = at.and_then(|&(_, mid)| mid).map(|mid| {
+        *mark = observed.map(|mid| {
             let edge = match f.side {
                 Side::Bid => mid - px,
                 Side::Ask => px - mid,
@@ -1127,6 +1140,74 @@ mod tests {
             insert_before: None,
         };
         ev(seq, ts, oid, side, px, k, Class::Maker)
+    }
+
+    #[test]
+    fn markout_deadline_distinguishes_own_block_from_first_tied_time() {
+        let t = u64::MAX - 2;
+        // Mid 110 on the first block. On the next block with the same
+        // timestamp the ask cancels and the bid partially fills. The book
+        // stays one-sided until the final representable nanosecond.
+        let mut events = [
+            add(0, t, 1, Side::Bid, 100, 2_000_000),
+            add(1, t, 2, Side::Ask, 120, 1_000_000),
+            ev(
+                2,
+                t,
+                2,
+                Side::Ask,
+                120,
+                EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                },
+                Class::Cancel,
+            ),
+            ev(
+                3,
+                t,
+                1,
+                Side::Bid,
+                100,
+                EventKind::Fill {
+                    before: Sz(2_000_000),
+                    after: Sz(1_000_000),
+                },
+                Class::Taker,
+            ),
+            add(4, t + 1, 3, Side::Bid, 99, 1_000_000),
+            add(5, t + 2, 4, Side::Ask, 150, 1_000_000),
+        ];
+        for (event, height) in events.iter_mut().zip([1, 1, 2, 2, 3, 4]) {
+            event.block = Some(height);
+        }
+        let horizons = [0, 1, 2, 3];
+        let scale = Scale::perp(6);
+        let report = cancels_before_takers(Book::default(), &events, scale, &horizons).unwrap();
+        let absent = Markout::default();
+        let last = Markout {
+            fills: 1,
+            notional: 100.,
+            pnl: 25.,
+        };
+        assert_eq!(report.baseline.markouts, [absent, absent, last, absent]);
+        assert_eq!(report.baseline.markouts[3].bps(), None);
+
+        // Toxicity uses the first matching timestamp even at zero.
+        let trade = crate::oxford::Trade {
+            ts_ns: t,
+            px: Px(100),
+            sz: Sz(1_000_000),
+            maker_side: Side::Bid,
+            maker_oid: 1,
+            taker_oid: 5,
+            taker_twap: false,
+        };
+        let tagged =
+            crate::toxicity::run(Book::default(), &events, &[trade], scale, &horizons).unwrap();
+        let first = Markout { pnl: 10., ..last };
+        assert_eq!(tagged.all.by_side[0], [first, absent, last, absent]);
+        assert_eq!(tagged.all.fills, 1);
+        assert!(close(tagged.all.notional, 100.));
     }
 
     #[test]

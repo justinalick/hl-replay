@@ -50,3 +50,35 @@ def test_checkpoint_directory_kept_apart(tmp_path):
 def test_missing_path_raises():
     with pytest.raises(RuntimeError):
         hl_replay.check("/nonexistent/hl-replay")
+
+
+def test_clocks_are_opt_in_and_preserve_coverage():
+    original = hl_replay.check(NODE)
+    assert "clocks" not in original
+    report = hl_replay.check(NODE, clocks=True)
+    clocks = report.pop("clocks")
+    assert report == original
+    assert [c["stream"] for c in clocks] == ["diffs", "fills"]
+    for c in clocks:
+        assert c["valid"] == 10_000
+        assert c["comparisons"] == 9_999
+        assert c["max_forward_ns"] == 180_990_059
+        assert c["invalid"] == c["reversals"] == c["ties"] == 0
+        assert c["first_invalid"] is None and c["first_reversal"] is None
+
+
+def test_clock_reversal_and_bad_time_in_statuses(tmp_path):
+    import json
+
+    directory = tmp_path / "node_order_statuses_by_block" / "hourly" / "20251201"
+    directory.mkdir(parents=True)
+    times = ["1970-01-01T00:00:01", "1970-01-01T00:00:00", "broken"]
+    (directory / "0").write_text("".join(
+        json.dumps(dict(block_number=h, block_time=t, events=[])) + "\n"
+        for h, t in enumerate(times, 10)
+    ))
+    audit, = hl_replay.check(tmp_path, clocks=True)["clocks"]
+    assert audit["stream"] == "statuses"
+    assert audit["comparisons"] == audit["invalid"] == audit["reversals"] == 1
+    assert audit["first_reversal"]["line"] == 2
+    assert audit["first_invalid"]["height"] == 12

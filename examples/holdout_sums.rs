@@ -29,12 +29,14 @@ use serde_json::json;
 
 /// Where the later window starts, after the first event: 30 minutes, or
 /// `HLR_FIDELITY_HALF_S` seconds (for short windows such as the fixture).
-fn half_ns() -> u64 {
-    std::env::var("HLR_FIDELITY_HALF_S")
+fn split_time(start: u64, seconds: Option<&str>) -> Result<u64, &'static str> {
+    seconds
+        .unwrap_or("1800")
+        .parse::<u64>()
         .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(1800)
-        * 1_000_000_000
+        .and_then(|s| s.checked_mul(1_000_000_000))
+        .and_then(|offset| start.checked_add(offset))
+        .ok_or("HLR_FIDELITY_HALF_S must be whole seconds with a representable split time")
 }
 
 fn main() -> ExitCode {
@@ -217,10 +219,14 @@ fn run(
 
     // The middle of the hour: the first block at or after first + 30 min.
     let first_ts = events.first().map_or(0, |e| e.ts_ns);
+    let split = split_time(
+        first_ts,
+        std::env::var("HLR_FIDELITY_HALF_S").ok().as_deref(),
+    )?;
     let mut rep_mid = Replay::new(start.clone(), events, ReplayConfig::default());
     while events
         .get(rep_mid.position())
-        .is_some_and(|e| e.ts_ns < first_ts + half_ns())
+        .is_some_and(|e| e.ts_ns < split)
     {
         rep_mid.step().ok_or("ran out of events")??;
     }
@@ -292,4 +298,21 @@ fn run(
         "half_columns": ["oid", "ahead_at_add", "twin_ahead_end_of_block", "twin_filled", "twin_status"],
         "half_rows": half_rows,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_time;
+
+    #[test]
+    fn half_window_cannot_wrap() {
+        assert_eq!(split_time(5, None), Ok(1_800_000_000_005));
+        assert_eq!(
+            split_time(u64::MAX - 1_000_000_000, Some("1")),
+            Ok(u64::MAX)
+        );
+        assert!(split_time(u64::MAX, Some("1")).is_err());
+        assert!(split_time(0, Some("18446744074")).is_err());
+        assert!(split_time(0, Some("bad")).is_err());
+    }
 }

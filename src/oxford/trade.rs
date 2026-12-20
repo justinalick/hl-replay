@@ -104,7 +104,7 @@ pub fn parse_trades(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<Trade>,
 
 /// Nanoseconds since the Unix epoch of `2025-12-01T00:00:00.123456789`: UTC,
 /// no zone suffix, zero to nine fractional digits.
-fn parse_time_ns(s: &str) -> Option<u64> {
+pub(crate) fn parse_time_ns(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     let layout = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
     if b.len() < 19 || layout.iter().any(|&(i, c)| b[i] != c) {
@@ -125,6 +125,8 @@ fn parse_time_ns(s: &str) -> Option<u64> {
         _ => return None,
     };
     let in_range = (1..=days).contains(&day);
+    // POSIX time has no distinct leap second. Accepting :60 would
+    // silently assign it the timestamp of the next minute.
     if year < 1970 || !in_range || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
@@ -186,6 +188,7 @@ mod tests {
             "2025-12-01T00:00:00 5",
             "2025-12-01T00:00:00.1234567890",
             "2025-12-01T00:00:00Z",
+            "2025-12-01T00:00:00.1Z",
             "2025-12-01T00:00:+1",
             "1969-12-31T23:59:59",
         ] {

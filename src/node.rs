@@ -451,55 +451,19 @@ pub fn read_checkpoint_file(
 
 /// Nanoseconds since the Unix epoch of a node time such as
 /// `2026-12-16T19:16:30.966113088` (UTC, up to 9 fraction digits).
+/// A trailing `Z` is allowed only after fractional seconds.
 ///
 /// # Errors
 ///
-/// Returns a description if the text is not in that form.
+/// Rejects malformed times, invalid calendar dates, leap seconds and
+/// timestamps outside the unsigned 64-bit nanosecond range.
 pub fn parse_time_ns(text: &str) -> Result<u64, String> {
-    let bad = || format!("bad time {text:?}");
-    let bytes = text.as_bytes();
-    if bytes.len() < 19
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-    {
-        return Err(bad());
-    }
-    let num = |r: std::ops::Range<usize>| -> Result<i64, String> {
-        text.get(r)
-            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
-            .and_then(|t| t.parse().ok())
-            .ok_or_else(bad)
+    let civil = if text.as_bytes().get(19) == Some(&b'.') {
+        text.strip_suffix('Z').unwrap_or(text)
+    } else {
+        text
     };
-    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
-        return Err(bad());
-    }
-    let mut frac = 0_i64;
-    if bytes.len() > 19 {
-        let f = text
-            .get(20..)
-            .filter(|_| bytes[19] == b'.')
-            .ok_or_else(bad)?;
-        let f = f.strip_suffix('Z').unwrap_or(f);
-        if f.is_empty() || f.len() > 9 || !f.bytes().all(|c| c.is_ascii_digit()) {
-            return Err(bad());
-        }
-        let digits = u32::try_from(f.len()).map_err(|_| bad())?;
-        frac = f.parse::<i64>().map_err(|_| bad())? * 10_i64.pow(9 - digits);
-    }
-    // Days from civil (Howard Hinnant's algorithm).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days * 86_400 + hh * 3_600 + mm * 60 + ss;
-    u64::try_from(secs * 1_000_000_000 + frac).map_err(|_| bad())
+    crate::oxford::trade::parse_time_ns(civil).ok_or_else(|| format!("bad time {text:?}"))
 }
 
 #[derive(Deserialize)]
@@ -1610,6 +1574,35 @@ mod tests {
         );
         assert!(parse_time_ns("2024-13-01T00:00:00").is_err());
         assert!(parse_time_ns("2024-07-26 08:26:25").is_err());
+    }
+
+    #[test]
+    fn node_times_cover_gregorian_dates_and_unsigned_nanoseconds() {
+        for (text, expected) in [
+            ("1970-01-01T00:00:00.1Z", 100_000_000),
+            ("2000-02-29T00:00:00", 951_782_400_000_000_000),
+            ("2262-04-11T23:47:16.854775808", 1_u64 << 63),
+            ("2554-07-21T23:34:33.709551615Z", u64::MAX),
+        ] {
+            assert_eq!(parse_time_ns(text).unwrap(), expected, "{text}");
+        }
+        for bad in [
+            "1969-12-31T23:59:59.999999999",
+            "2025-02-30T00:00:00",
+            "2025-04-31T00:00:00",
+            "2100-02-29T00:00:00",
+            "2025-12-01T00:00x00",
+            "2025-12-01T00:00:60",
+            "2025-12-01T00:00:00Z",
+            "2025-12-01T00:00:00.Z",
+            "2025-12-01T00:00:00.1ZZ",
+            "2025-12-01T00:00:00.1234567890Z",
+            "202é-12-01T00:00:00",
+            "2554-07-21T23:34:33.709551616",
+            "9999-01-01T00:00:00",
+        ] {
+            assert!(parse_time_ns(bad).is_err(), "{bad}");
+        }
     }
 
     const CK: &str = r#"[["SOL",[[
