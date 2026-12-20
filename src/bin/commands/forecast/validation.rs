@@ -111,7 +111,52 @@ mod tests {
         let b = online(&rows, &[0.1; 5], 0.1);
         assert_eq!(a.0[..4], b.0[..4]);
         assert_eq!(a.1[..4], b.1[..4]);
+        assert!((b.1[4] - 0.55).abs() < 1e-12);
+        assert!((a.1[4] - 0.05).abs() < 1e-12);
         assert!(a.0[4] < 0.1 && b.0[4] > 0.1);
+    }
+
+    #[test]
+    fn support_counts_orders_before_recency_weighting() {
+        for (hits, misses) in [(29, 30), (30, 29), (30, 30)] {
+            let rows: Vec<_> = (0..(2 + hits + misses))
+                .map(|i| Row {
+                    height: if i < 2 { 1 } else { 121 },
+                    x: [0.; 8],
+                    filled: i == 0 || (2..2 + hits).contains(&i),
+                })
+                .collect();
+            let (p, fit) = adjust(&rows, 0, 300, &[0.25]);
+            assert_eq!(fit["fitted"], hits == 30 && misses == 30);
+            if hits < 30 || misses < 30 {
+                assert_eq!(p, [0.25]);
+            }
+        }
+    }
+
+    #[test]
+    fn clear_improvement_requires_support_and_a_fitted_map() {
+        let rows: Vec<_> = (0..1000)
+            .map(|height| Row {
+                height,
+                x: [0.; 8],
+                filled: height % 10 == 0,
+            })
+            .collect();
+        let check = |n, fitted: bool| {
+            compare(
+                &rows[..n],
+                &vec![0.5; n],
+                &vec![0.1; n],
+                0,
+                999,
+                &json!({"fitted":fitted}),
+            )["meets_protocol"]
+                == true
+        };
+        assert!(check(1000, true));
+        assert!(!check(990, true));
+        assert!(!check(1000, false));
     }
 
     #[test]
