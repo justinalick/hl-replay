@@ -20,6 +20,7 @@ struct Ledger {
     input: u64,
     assigned: u64,
     skipped_blocks: usize,
+    ambiguous_blocks: usize,
 }
 
 fn add(total: &mut u64, lots: u64) -> Result<(), String> {
@@ -27,6 +28,86 @@ fn add(total: &mut u64, lots: u64) -> Result<(), String> {
         .checked_add(lots)
         .ok_or("reconstruction volume overflow")?;
     Ok(())
+}
+
+fn ambiguous(e: &Event, flows: &[Flow], tape: bool) -> bool {
+    let uncertain = match e.kind {
+        EventKind::Add { .. }
+        | EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        } => e.class == Class::Taker,
+        EventKind::Resize { .. }
+        | EventKind::Remove {
+            reason: RemoveReason::SystemCancel(_) | RemoveReason::Unknown,
+        } => true,
+        _ => false,
+    };
+    if !uncertain {
+        return false;
+    }
+    flows.iter().any(|f| {
+        !f.lead
+            && f.side != e.side
+            && if tape {
+                f.px == e.px
+            } else if f.side == hl_replay::Side::Bid {
+                e.px <= f.px
+            } else {
+                e.px >= f.px
+            }
+    })
+}
+
+// A node's ordinary cancellation status does not say whether it was
+// scheduled. Test both extremes at a TWAP price. When removing every
+// ambiguous order leaves the same FIFO credits, any subset does too.
+fn uncertain_lead(prior: &Book, events: &[Event], flows: &[Flow]) -> Result<bool, String> {
+    for &f in flows.iter().filter(|f| f.lead) {
+        let mut early = Vec::new();
+        for e in events
+            .iter()
+            .filter(|e| e.side != f.side && e.px == f.px && prior.size_of(e.oid).is_some())
+        {
+            match e.kind {
+                EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                } if e.class == Class::Cancel => early.push(e.oid),
+                EventKind::Resize { .. }
+                | EventKind::Remove {
+                    reason: RemoveReason::Unknown | RemoveReason::SystemCancel(_),
+                } => return Ok(true),
+                _ => {}
+            }
+        }
+        if early.is_empty() {
+            continue;
+        }
+        let mut regular = prior.clone();
+        for e in events.iter().filter(|e| {
+            e.class == Class::Lead
+                && matches!(
+                    e.kind,
+                    EventKind::Remove {
+                        reason: RemoveReason::Cancel
+                    }
+                )
+        }) {
+            if regular.apply(e).is_err() {
+                return Ok(true);
+            }
+        }
+        let mut scheduled = regular.clone();
+        for oid in early {
+            if scheduled.remove(oid).is_err() {
+                return Ok(true);
+            }
+        }
+        if allocate::consume(&mut regular, f, true)? != allocate::consume(&mut scheduled, f, true)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Ledger {
@@ -41,30 +122,32 @@ impl Ledger {
         for f in flows {
             add(&mut self.input, f.sz.0)?;
         }
+        // A GTC rest, a taker-phase modify, or an exchange cancel can
+        // interleave with ordinary trades. Do not guess at their ordering
+        // when they can change an aggressor's eligible queue.
+        if events.iter().any(|e| ambiguous(e, flows, tape)) || uncertain_lead(prior, events, flows)?
+        {
+            self.skipped_blocks += 1;
+            self.ambiguous_blocks += 1;
+            return Ok(());
+        }
         let mut book = prior.clone();
         let mut credits = Vec::new();
-        // Scheduled trades run on the opening queue. Regular aggressors
-        // arrive after post-only placements and user cancels. Do not read
-        // maker executions, resizes, or taker-class changes for this block.
         for lead in [true, false] {
-            if !lead {
-                for e in events {
-                    let passive = matches!(
-                        (e.class, e.kind),
-                        (Class::Maker, EventKind::Add { .. })
-                            | (
-                                Class::Maker | Class::Cancel,
-                                EventKind::Remove {
-                                    reason: RemoveReason::Cancel
-                                }
-                            )
-                    );
-                    if passive && book.apply(e).is_err() {
-                        // An omitted transition was needed for this queue.
-                        // Abstain for the whole block, including earlier credits.
-                        self.skipped_blocks += 1;
-                        return Ok(());
-                    }
+            if !flows.iter().any(|f| !f.lead) && !lead {
+                break;
+            }
+            for e in events {
+                let apply = match e.kind {
+                    EventKind::Add { .. } => !lead && e.class == Class::Maker,
+                    EventKind::Remove {
+                        reason: RemoveReason::Cancel,
+                    } => (e.class == Class::Lead) == lead && e.class != Class::Taker,
+                    _ => false,
+                };
+                if apply && book.apply(e).is_err() {
+                    self.skipped_blocks += 1;
+                    return Ok(());
                 }
             }
             for flow in flows.iter().filter(|f| f.lead == lead) {
@@ -154,7 +237,7 @@ pub(super) fn report(
         }
     }
     Ok(json!({
-        "coverage":coverage, "flow_blocks":flows.len(),"abstained_blocks":ledger.skipped_blocks,
+        "coverage":coverage, "flow_blocks":flows.len(),"abstained_blocks":ledger.skipped_blocks,"ambiguous_blocks":ledger.ambiguous_blocks,
         "all_queues":{"input_lots":ledger.input,"assigned_lots":ledger.assigned,"unassigned_lots":ledger.input-ledger.assigned},
         "alo":{"scored":scored,"both_filled":both,"recorded_only":missed,"reconstructed_only":excess,
         "equal_positive_lots":exact,"first_fill_same_block":same,
@@ -221,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_flow_precedes_new_orders_and_cancels() {
+    fn uncertain_cancel_at_a_scheduled_print_abstains() {
         let mut book = Book::default();
         book.add(1, Side::Ask, Px(100), Sz(3), None).unwrap();
         let add = event(
@@ -246,8 +329,7 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(ledger.by_order[&1].lots, 2);
-        assert_eq!(ledger.by_order[&2].lots, 2);
+        assert_eq!((ledger.ambiguous_blocks, ledger.assigned), (1, 0));
         assert_eq!(book.size_of(1), Some(Sz(3)));
     }
 
@@ -274,5 +356,52 @@ mod tests {
             (ledger.input, ledger.assigned, ledger.skipped_blocks),
             (4, 0, 1)
         );
+    }
+
+    #[test]
+    fn scheduled_cancels_precede_twaps_and_taker_changes_abstain() {
+        let mut book = Book::default();
+        book.add(1, Side::Ask, Px(100), Sz(3), None).unwrap();
+        book.add(2, Side::Ask, Px(100), Sz(3), None).unwrap();
+        let remove = EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        };
+        let cancel = event(1, remove, Class::Lead);
+        let result = replay(
+            &book,
+            &[cancel],
+            &Flows::from([(10, vec![buy(true)])]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(result.by_order[&2].lots, 2);
+        for change in [
+            event(1, remove, Class::Taker),
+            event(
+                1,
+                EventKind::Resize {
+                    before: Sz(3),
+                    after: Sz(1),
+                },
+                Class::Taker,
+            ),
+            event(
+                3,
+                EventKind::Add {
+                    sz: Sz(4),
+                    insert_before: None,
+                },
+                Class::Taker,
+            ),
+        ] {
+            let result = replay(
+                &book,
+                &[change],
+                &Flows::from([(10, vec![buy(false)])]),
+                false,
+            )
+            .unwrap();
+            assert_eq!((result.ambiguous_blocks, result.assigned), (1, 0));
+        }
     }
 }

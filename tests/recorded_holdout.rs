@@ -129,6 +129,10 @@ fn reconstruction_keeps_submitted_and_observed_results_separate() {
     let submitted = &reconstructed["submitted"];
     assert_eq!(submitted["coverage"]["command_blocks"], 4920);
     assert_eq!(submitted["coverage"]["zero_requests"], 5);
+    assert_eq!(
+        submitted["coverage"]["skipped_actions_all_assets"]["modify_or_batch"],
+        819
+    );
     assert_eq!(submitted["alo"]["both_filled"], 16);
     assert_eq!(submitted["alo"]["equal_positive_lots"], 12);
     assert_eq!(submitted["alo"]["first_fill_same_block"], 14);

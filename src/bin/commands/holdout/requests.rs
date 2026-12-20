@@ -32,6 +32,10 @@ struct Signed {
 enum Action {
     #[serde(rename = "order")]
     Order { orders: Vec<Request> },
+    #[serde(rename = "twapOrder")]
+    Twap,
+    #[serde(rename = "modify", alias = "batchModify")]
+    Modify,
     #[serde(other)]
     Other,
 }
@@ -69,6 +73,7 @@ fn parse(
         .ok_or("invalid command range")?;
     let mut heights = HashSet::new();
     let mut flows = Flows::new();
+    let (mut modifies, mut twaps, mut other) = (0_u64, 0_u64, 0_u64);
     let mut zero_requests = 0_u64;
     let (mut ioc, mut gtc, mut market, mut skipped) = (0_u64, 0_u64, 0_u64, 0_u64);
     for (i, line) in reader.lines().enumerate() {
@@ -91,8 +96,20 @@ fn parse(
             .into_iter()
             .flat_map(|(_, b)| b.signed_actions);
         for signed in actions {
-            let Action::Order { orders } = signed.action else {
-                continue;
+            let orders = match signed.action {
+                Action::Order { orders } => orders,
+                Action::Twap => {
+                    twaps += 1;
+                    continue;
+                }
+                Action::Modify => {
+                    modifies += 1;
+                    continue;
+                }
+                Action::Other => {
+                    other += 1;
+                    continue;
+                }
             };
             for order in orders.into_iter().filter(|o| o.a == asset) {
                 match order.t.pointer("/limit/tif").and_then(Value::as_str) {
@@ -136,6 +153,7 @@ fn parse(
         ));
     }
     let summary = json!({
+        "skipped_actions_all_assets":{"modify_or_batch":modifies,"twap_order":twaps,"other":other},
         "asset": asset, "zero_requests":zero_requests, "window_blocks": blocks, "command_blocks": heights.len(),
         "missing_command_blocks": blocks - heights.len() as u64, "request_blocks": flows.len(),
         "ioc": ioc, "gtc": gtc, "frontend_market": market, "skipped_asset_orders": skipped,

@@ -1,5 +1,6 @@
 //! Score hypothetical twins against recorded resting orders in a verified window.
 mod allocate;
+mod passive;
 mod reconstruct;
 mod requests;
 mod tape;
@@ -75,25 +76,27 @@ fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
     }))
 }
 
+fn parse_replica(rest: &[String]) -> Result<Option<(&str, u32)>, String> {
+    match rest {
+        [] => Ok(None),
+        [flag] if flag == "--reconstruct" => Ok(None),
+        [flag, arg, path, key, asset]
+            if flag == "--reconstruct" && arg == "--replica" && key == "--asset" =>
+        {
+            Ok(Some((
+                path,
+                asset.parse().map_err(|_| "expected numeric asset id")?,
+            )))
+        }
+        _ => Err("expected --reconstruct [--replica FILE --asset ID]".into()),
+    }
+}
+
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let [dir, coin, decimals, rest @ ..] = args else {
         return Err("expected holdout DIR COIN SZ_DECIMALS".into());
     };
-    let replica = match rest {
-        [] => None,
-        [flag] if flag == "--reconstruct" => None,
-        [flag, arg, path, key, asset]
-            if flag == "--reconstruct" && arg == "--replica" && key == "--asset" =>
-        {
-            Some((
-                path,
-                asset
-                    .parse::<u32>()
-                    .map_err(|_| "expected numeric asset id")?,
-            ))
-        }
-        _ => return Err("expected --reconstruct [--replica FILE --asset ID]".into()),
-    };
+    let replica = parse_replica(rest)?;
     let decimals = decimals
         .parse::<u32>()
         .ok()
@@ -162,6 +165,11 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .checked_add(1)
             .ok_or("invalid seed height")?;
         let to = report.verified_to;
+        passive::check(
+            hl_replay::check::WindowReader::new(&files.statuses, from, to).into_buf_read(),
+            coin,
+            events,
+        )?;
         let tape = tape::read(&files.fills, coin, data.scale, from, to)?;
         let mut detail = json!({
             "scope":"Historical FIFO allocation only. Each block starts from its recorded opening book. Crossed tape uses observed execution prices and sizes. Submitted orders may be rejected or missing. Neither measure is a forecast.",
