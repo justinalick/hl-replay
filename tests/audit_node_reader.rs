@@ -198,11 +198,32 @@ fn raw_fills_cannot_rewind_within_a_selected_window() {
     let late = stream(&[101, 102, 103, 101]);
     assert!(reader.read(diffs.as_bytes(), late.as_bytes()).is_err());
     assert!(reader.read(late.as_bytes(), fills.as_bytes()).is_err());
-    // A node may still be writing the very last line outside the window.
-    let partial = format!("{diffs}\n{{\"block_number\":104,");
-    let read = |tail: &str| reader.read(tail.as_bytes(), tail.as_bytes());
-    assert_eq!(read(&partial).unwrap().blocks, Some((101, 102)));
-    assert!(read(&format!("{partial}\n{}", line(105, 105, ""))).is_err());
+}
+
+#[test]
+fn an_unfinished_tail_is_allowed_only_beyond_a_complete_window() {
+    let reader = NodeReader::new("SOL", scale()).blocks(Some(101), Some(102));
+    let read = |s: &str| reader.read(s.as_bytes(), s.as_bytes());
+    let cut = |s: &str, b: u64| format!("{s}\n{{\"block_number\":{b},");
+    assert!(read(&cut(&line(101, 101, ""), 102)).is_err());
+    for b in [102, 103] {
+        let data = (101..=b)
+            .map(|h| line(h, h, ""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let partial = cut(&data, b + 1);
+        assert_eq!(read(&partial).unwrap().blocks, Some((101, 102)));
+        assert!(read(&format!("{partial}\n{}", line(b + 2, b + 2, ""))).is_err());
+    }
+}
+
+#[test]
+fn raw_diff_heights_cannot_wrap_around() {
+    let fills = line(u64::MAX, 1000, "");
+    let diffs = format!("{fills}\n{}", line(0, 1100, ""));
+    let reader = NodeReader::new("SOL", scale());
+    let err = reader.read(diffs.as_bytes(), fills.as_bytes()).unwrap_err();
+    assert!(err.to_string().contains("block 0 follows"), "{err}");
 }
 
 #[test]
