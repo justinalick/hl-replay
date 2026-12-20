@@ -57,3 +57,33 @@ def test_failed_switch_clears_prices(tmp_path, browser_page):
             page.wait_for_selector("#book div")
         finally:
             server.shutdown()
+
+
+def test_invalid_top_and_equivalent_price_strings(tmp_path, browser_page):
+    path = tmp_path / "data"
+    now = int(time.time() * 1000)
+    with closing(store.open_db(path, True)) as db:
+        store.append(
+            db,
+            [
+                ("BTC", "book", now, now, {"bids": [[101, 1]], "asks": [[99, 1]]}),
+                *[
+                    (
+                        "BTC",
+                        "trade",
+                        now,
+                        now,
+                        {"px": px, "sz": 1, "side": "B", "tid": n},
+                    )
+                    for n, px in enumerate(["100.0", "100.00"])
+                ],
+            ],
+        )
+    with display(browser_page, web.Tape(path)) as server:
+        try:
+            browser_page.wait_for_selector("#foot div")
+            assert browser_page.locator("#foot div").count() == 1
+            assert "STALE" in browser_page.inner_text("#health")
+            assert not browser_page.inner_text("#book")
+        finally:
+            server.shutdown()
