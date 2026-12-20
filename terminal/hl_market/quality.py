@@ -1,6 +1,5 @@
 """Streaming displayed-depth overlap and maker-side realized markouts."""
 
-import itertools
 from collections import defaultdict, deque
 from math import isfinite
 
@@ -18,11 +17,6 @@ def book(data):
     levels = {}
     for key in ("bids", "asks"):
         rows = [(positive(p), positive(q)) for p, q in data[key]]
-        if any(
-            (p <= r if key == "bids" else p >= r)
-            for (p, _), (r, _) in itertools.pairwise(rows)
-        ):
-            return None
         levels[key] = rows
     values = book_values(levels)
     return {**levels, **values} if values else None

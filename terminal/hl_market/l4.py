@@ -1,6 +1,7 @@
 """Rust-backed L4 feeds. Keep order details out of the polling response."""
 
 import json
+import os
 import time
 import zlib
 from contextlib import closing, contextmanager
@@ -25,14 +26,26 @@ def native():
 @contextmanager
 def destination(path, source):
     # A separate tape keeps capture and historical clocks apart.
-    Path(path).touch(exist_ok=False)
-    with closing(open_db(path, True)) as db:
-        db.execute(
-            "CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
-        )
-        with db:
-            db.execute("INSERT INTO metadata VALUES('source',?)", (source,))
-        yield db
+    path = Path(path)
+    path.touch(exist_ok=False)
+    identity = path.stat()
+    try:
+        with closing(open_db(path, True)) as db:
+            db.execute(
+                "CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            with db:
+                db.execute("INSERT INTO metadata VALUES('source',?)", (source,))
+            yield db
+    except BaseException:
+        # Failed one-shot imports must be retryable. Keep any live capture.
+        if (
+            source in ("node", "oxford")
+            and path.exists()
+            and os.path.samestat(identity, path.stat())
+        ):
+            path.unlink()
+        raise
 
 
 def encode(data):
@@ -255,6 +268,7 @@ def snapshot(frame):
 
 def follow(db, live, markets, depth, seconds=None):
     head = None
+    published = None
     state = None
     last = time.time_ns() // 1_000_000
 
@@ -293,6 +307,13 @@ def follow(db, live, markets, depth, seconds=None):
             block = u["block"]
             if block is None or block == head:
                 continue
+            # Checkpoint recovery can reprocess previously published heights.
+            # Keep the reset boundary and resume only at an unseen block.
+            if published is not None and block <= published:
+                if head is not None:
+                    gap(f"height regressed from {head} to {block}", last)
+                    head = None
+                continue
             if head is not None and block != head + 1:
                 gap(f"expected {head + 1}, received {block}", last)
                 head = None
@@ -326,7 +347,7 @@ def follow(db, live, markets, depth, seconds=None):
                         integrity=integrity,
                     )
                     write(db, coin, "book", last, exchange, book, orders, queues)
-            head = block
+            published = head = block
             state = None
     finally:
         gap("node reader stopped", max(last, time.time_ns() // 1_000_000))

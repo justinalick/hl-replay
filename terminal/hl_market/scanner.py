@@ -1,11 +1,13 @@
 """Causal, clock-selectable scanner. Only compare observations from the same session."""
 
 import json
+import math
 import operator
 import statistics
 import time
 from collections import deque
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 
 from .store import open_db, read
@@ -90,6 +92,19 @@ def ruleset(rules):
 def book_values(book):
     if not book["bids"] or not book["asks"]:
         return None
+    for key in ("bids", "asks"):
+        levels = book[key]
+        if any(
+            not (math.isfinite(float(v)) and float(v) > 0)
+            for level in levels
+            for v in level
+        ):
+            return None
+        if any(
+            (float(a) <= float(b) if key == "bids" else float(a) >= float(b))
+            for (a, _), (b, _) in pairwise(levels)
+        ):
+            return None
     bid = float(book["bids"][0][0])
     ask = float(book["asks"][0][0])
     if bid >= ask:
@@ -287,15 +302,27 @@ def markout(db, alert, horizon):
         return None
     target = alert.get("time_ms", alert["recv"]) + horizon * 1000
     field = "exchange_ms" if alert.get("clock") == "exchange" else "recv"
-    row = db.execute(
-        f"""SELECT kind,payload FROM events WHERE coin=? AND seq>?
-        AND (kind='gap' OR (kind='book' AND {field} BETWEEN ? AND ?)) ORDER BY seq LIMIT 1""",
-        (alert["coin"], alert["seq"], target, target + 5000),
-    ).fetchone()
-    if not row or row[0] == "gap":
-        return None
-    future = book_values(json.loads(row[1]))
-    return 10000 * (future["mid"] / mid - 1) if future else None
+    # Match Scanner.step's per-market clock, including intervening trades.
+    watermark = alert.get("time_ms", alert["recv"])
+    for kind, t, payload in db.execute(
+        f"SELECT kind,{field},payload FROM events WHERE coin=? AND seq>? ORDER BY seq",
+        (alert["coin"], alert["seq"]),
+    ):
+        if kind == "gap":
+            return None
+        if (
+            t is None
+            or t < watermark
+            or (kind == "trade" and json.loads(payload).get("bootstrap"))
+        ):
+            continue
+        watermark = t
+        if t > target + 5000:
+            return None
+        if kind == "book" and t >= target:
+            future = book_values(json.loads(payload))
+            return 10000 * (future["mid"] / mid - 1) if future else None
+    return None
 
 
 def cli(args):

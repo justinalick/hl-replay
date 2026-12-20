@@ -49,7 +49,7 @@ Run `hl-market replay markets.db --coin BTC` and open http://127.0.0.1:8766. Or 
 
 - Scrub by arrival sequence, step one event (including equal timestamps), change speed or jump to the next non-bootstrap trade, book or alert. Playback pauses at session boundaries. Press play to continue. A gap or initial context may have no chart yet.
 - Use `--start-seq` and `--end-seq` for inclusive bounds. The upper bound is fixed at launch. Use a static tape for reproducibility since recorder retention can delete earlier data. By default each market loads the first 20,000 events at most. Seeking with `--at-seq` keeps up to 10,000 earlier events within the clip. Switching markets preserves the playhead, including sequence ties. If no earlier observation exists, step forward explicitly.
-- The scanner warms up from the preceding gap or earliest retained history, so opening long sessions may take time. Charts show only loaded history. The browser has the whole clip for navigation. Displayed metrics and alerts stop at the playhead. Export downloads JSON of the selected time window through that event, including raw gap and bootstrap records.
+- The scanner warms up from the preceding gap or earliest retained history, so opening long sessions may take time. Charts show only loaded history. The browser has the whole clip for navigation. Displayed metrics and alerts stop at the playhead. Export downloads JSON through that event within the selected time window and current session, including its opening gap and bootstrap records when in range.
 
 This viewer consumes the recorder's SQLite schema. It does not reconstruct order queues or simulate fills.
 
@@ -119,10 +119,12 @@ The terminal reports exchange age (display time minus exchange time), ingestion 
 
 For node tapes the status line shows expected, received, missing and duplicate heights separately per input including read-ahead. A fault at a later height preserves the preceding valid frames. See [stream integrity](../docs/live.md#ordered-fault-delivery-and-integrity-counters).
 
+On live node recovery a gap clears queue history. Previously published heights are skipped until the reader advances, so repeated trades cannot stop the writer or inflate volume. A reseed does not retroactively correct old tape rows. The browser resumes a failed poll from its last displayed sequence.
+
 ## Market observatory
 
 Run these commands against a recorder database or an imported node or Oxford tape.
-Use a book or scanner event sequence from your own recording in place of 1657.
+Replace 1657 with a sequence from your own recording. For native execution simulations select a book close, since a trade within a block has no updated book yet.
 
 ```sh
 hl-market liquidity markets.db --coin BTC --band-bps 10 --horizons 1000,5000 --follow

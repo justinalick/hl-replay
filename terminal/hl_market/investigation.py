@@ -29,12 +29,14 @@ def investigate(db, seq, end, radius, source, clock):
     timeline = []
     prior = None
     flow = 0
+    available = source != "node-live"
     for row in rows:
         k, d = row["kind"], row["data"]
         event = {"seq": row["seq"], "time_ms": row[clock], "kind": k}
         if k == "trade":
             event = {**d, **event}
             if not d.get("bootstrap"):
+                available = True
                 flow += (
                     float(d["px"]) * float(d["sz"]) * (1 if d["side"] == "B" else -1)
                 )
@@ -62,17 +64,28 @@ def investigate(db, seq, end, radius, source, clock):
                     )
                 )
             elif source == "node-live":
+                available |= "executions" in d
                 event["visible_orders"] = d.get("orders")
         else:
             event["data"] = d
         timeline.append(event)
         if k == "gap" and row["seq"] >= seq:
             break
-    return {"coin": coin, "at_seq": seq, "signed_usd": flow, "timeline": timeline}
+    return {
+        "coin": coin,
+        "at_seq": seq,
+        "signed_usd": flow if available else None,
+        "timeline": timeline,
+    }
 
 
 def report(result, path):
     title = escape(f"{result['coin']} · event {result['at_seq']}")
+    flow = (
+        "unavailable"
+        if result["signed_usd"] is None
+        else f"{result['signed_usd']:+,.2f} USD"
+    )
     with open(path, "x", encoding="utf-8") as out:
         out.write(f"""<!doctype html><meta charset=utf-8><meta name="viewport" content="width=device-width">
 <title>{title}</title><style>
@@ -81,7 +94,7 @@ table{{border-collapse:collapse;width:100%;font:14px monospace}}
 td,th{{text-align:left;padding:10px;border-bottom:1px solid #263d50;vertical-align:top}}
 tr.hit{{background:#144e4c}}th,h1{{color:#64dbc4}}td:last-child{{overflow-wrap:anywhere}}
 </style><h1>{title}</h1><p>{escape(result["source"])} · {escape(result["clock"])} time ·
-Signed trade flow {result["signed_usd"]:+,.2f} USD across this window, excluding bootstrap.
+Signed trade flow {flow} across this window, excluding bootstrap.
 Depth covers visible levels within 10 bp of each mid. Changes do not establish cause.</p>
 <table><tr><th>Seq</th><th>Time (ms)</th><th>Event</th><th>Observations</th></tr>""")
         for e in result["timeline"]:

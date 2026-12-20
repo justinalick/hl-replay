@@ -4,7 +4,7 @@ import json
 import random
 import sys
 import time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.request import Request, urlopen
 
 from websockets.exceptions import InvalidURI, WebSocketException
@@ -27,7 +27,7 @@ def info(query):
 
 
 def markets(coins=None, dex=None, all_dex=False):
-    if coins:
+    if coins is not None:
         names = [x.strip() for x in coins.split(",")]
     else:
         dexes = (
@@ -46,11 +46,33 @@ def markets(coins=None, dex=None, all_dex=False):
     return list(dict.fromkeys(names))
 
 
+def numeric(x):
+    try:
+        if "_" in str(x):
+            raise ValueError("invalid numeric field")
+        n = Decimal(str(x))
+    except InvalidOperation as exc:
+        raise ValueError("invalid numeric field") from exc
+    if not n.is_finite() or n.copy_abs() > Decimal("1e30") or (n and float(n) == 0):
+        raise ValueError("out-of-range numeric field")
+    return n
+
+
 def positive(x):
-    n = Decimal(str(x))
-    if not n.is_finite() or n <= 0 or n > Decimal("1e30"):
+    if numeric(x) <= 0:
         raise ValueError("invalid price or quantity")
     return str(x)
+
+
+def integer(x):
+    if type(x) is not int and not (
+        isinstance(x, str) and x.isascii() and x.isdecimal()
+    ):
+        raise ValueError("expected unsigned integer")
+    n = int(x)
+    if not 0 <= n < 2**63:
+        raise ValueError("integer outside SQLite range")
+    return n
 
 
 class SubscriptionError(ValueError):
@@ -76,7 +98,7 @@ def decode(message, recv, coins):
                 "px": positive(row["px"]),
                 "sz": positive(row["sz"]),
                 "side": row["side"],
-                "tid": int(row["tid"]),
+                "tid": integer(row["tid"]),
             }
         elif channel == "l2Book":
             bids, asks = row["levels"]
@@ -91,9 +113,11 @@ def decode(message, recv, coins):
                 for k in ("funding", "openInterest", "oraclePx", "markPx", "midPx")
             }
             for v in body.values():
-                if v is not None and not Decimal(str(v)).is_finite():
-                    raise ValueError("invalid context")
-        ts = int(row["time"]) if channel != "activeAssetCtx" else None
+                if v is not None:
+                    numeric(v)
+        ts = integer(row["time"]) if channel != "activeAssetCtx" else None
+        if ts is not None and ts > 8640000000000000:
+            raise ValueError("timestamp outside supported date range")
         result.append((c, KINDS[channel], recv, ts, body))
     return result
 
@@ -195,7 +219,11 @@ def capture(
 def snapshot(db, coins):
     for coin in coins:
         data = info({"type": "l2Book", "coin": coin})
-        t = now()
+        if data["coin"] != coin:
+            raise ValueError("snapshot market mismatch")
+        t = max(
+            now(), db.execute("SELECT coalesce(max(recv),0) FROM events").fetchone()[0]
+        )
         append(
             db,
             [

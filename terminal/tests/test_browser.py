@@ -111,3 +111,87 @@ def test_analysis_pins_and_rewinds(tmp_path, browser_page):
             assert not page.inner_text("#analysis")
         finally:
             server.shutdown()
+
+
+def test_invalid_top_and_equivalent_price_strings(tmp_path, browser_page):
+    path = tmp_path / "data"
+    now = int(time.time() * 1000)
+    with closing(store.open_db(path, True)) as db:
+        store.append(
+            db,
+            [
+                ("BTC", "book", now, now, {"bids": [[101, 1]], "asks": [[99, 1]]}),
+                *[
+                    (
+                        "BTC",
+                        "trade",
+                        now,
+                        now,
+                        {"px": px, "sz": 1, "side": "B", "tid": n},
+                    )
+                    for n, px in enumerate(["100.0", "100.00"])
+                ],
+            ],
+        )
+    with display(browser_page, web.Tape(path)) as server:
+        try:
+            browser_page.wait_for_selector("#foot div")
+            assert browser_page.locator("#foot div").count() == 1
+            assert "STALE" in browser_page.inner_text("#health")
+            assert not browser_page.inner_text("#book")
+        finally:
+            server.shutdown()
+
+
+def test_export_stays_in_visible_session(tmp_path, browser_page):
+    import json
+
+    from hl_market.replay import Replay
+
+    path = tmp_path / "data"
+    with closing(store.open_db(path, True)) as db:
+        store.append(
+            db, [book("BTC", 1, 90), ("BTC", "gap", 2, None, {}), book("BTC", 3, 100)]
+        )
+    page = browser_page
+    with display(page, Replay(path, at=3)) as server:
+        try:
+            page.get_by_text("#3 · book", exact=False).wait_for()
+            with page.expect_download() as download:
+                page.click("#save")
+            data = json.loads(download.value.path().read_text())
+            assert [e["seq"] for e in data["events"]] == [2, 3]
+            assert [a["seq"] for a in data["alerts"]] == [3]
+        finally:
+            server.shutdown()
+
+
+def test_reconnect_resumes_after_last_published_block(tmp_path, browser_page):
+    path = tmp_path / "data"
+    now = int(time.time() * 1000)
+    row = book("BTC", now, 100)
+    row[-1].update(source="node-live", block=10, orders=1, executions=0)
+    with closing(store.open_db(path, True)) as db:
+        store.append(db, [row])
+    page = browser_page
+    requests = []
+
+    def intercept(route):
+        requests.append(route.request.url)
+        if len(requests) == 2:
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/data?*", intercept)
+    with web.server(web.Tape(path), 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with page.expect_response(
+                lambda r: "/data?" in r.url and len(requests) >= 3
+            ):
+                page.goto(f"http://127.0.0.1:{server.server_port}")
+            assert "after=1" in requests[2]
+            page.wait_for_selector("#book div")
+        finally:
+            server.shutdown()

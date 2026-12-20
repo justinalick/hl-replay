@@ -185,3 +185,32 @@ def test_invalid_quantities(db, value):
     store.append(db, [book(0)])
     with pytest.raises(ValueError, match="positive"):
         execution.execute(db, "BTC", "recv", 1, "sell", value)
+
+
+def test_never_sweep_a_partially_written_native_block(db):
+    store.append(db, [book(0), trade(10, source="node", block=2), book(10, 120)])
+    with pytest.raises(ValueError, match="block close"):
+        execution.execute(db, "BTC", "recv", 3, "buy", 1, at_seq=2)
+
+
+def test_scheduled_execution_ignores_late_books(db):
+    store.append(db, [book(0), trade(2000), book(1000, 80), book(2010, 120)])
+    r = execution.execute(db, "BTC", "exchange_ms", 4, "buy", 3, at_seq=1, slices=3)
+    assert [x["seq"] for x in r["legs"]] == [1, 4]
+    assert r["unfilled"] == 1
+
+
+def test_unavailable_flow_is_not_zero(db):
+    store.append(db, [book(0), book(100)])
+    assert (
+        investigation.investigate(db, 1, 2, 10, "node-live", "recv")["signed_usd"]
+        is None
+    )
+
+
+def test_late_arrival_is_rejected_only_on_exchange_clock(db):
+    row = book(1100)
+    store.append(db, [trade(1000), (*row[:3], 900, row[-1])])
+    with pytest.raises(ValueError, match="late arrival"):
+        execution.execute(db, "BTC", "exchange_ms", 2, "buy", 1)
+    assert execution.execute(db, "BTC", "recv", 2, "buy", 1)["filled"] == 1

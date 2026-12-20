@@ -274,3 +274,50 @@ def test_queue_delta_random_seeks_and_gap(tmp_path, monkeypatch):
         with db:
             db.execute("DELETE FROM orders WHERE seq<15")
         assert l4.unpack(db, 15) == expected[15]
+
+
+def test_failed_archive_can_retry_without_clobbering_live_tape(tmp_path):
+    path = tmp_path / "archive"
+    with pytest.raises(ValueError, match="broken"), l4.destination(path, "oxford"):
+        raise ValueError("broken")
+    assert not path.exists()
+    with pytest.raises(ValueError, match="broken"), l4.destination(path, "node-live"):
+        raise ValueError("broken")
+    assert path.exists()
+    with pytest.raises(FileExistsError), l4.destination(path, "node"):
+        pass
+    assert path.exists()
+
+
+def test_reseed_replays_no_duplicate_executions(tmp_path):
+    class Reader:
+        def block_updates(self, depth, seconds):
+            for height, reset in [(3, False), (2, True), (3, False), (4, False)]:
+                yield {
+                    "health": {"serving": True, "verified_at": 1},
+                    "block": height,
+                    "block_time_ns": height * 1000000,
+                    "reset": reset,
+                    "markets": {
+                        "BTC": {
+                            "l2": [],
+                            "l4": [],
+                            "executions": [
+                                {
+                                    "seq": 1,
+                                    "side": "B",
+                                    "px": 5,
+                                    "sz": 1,
+                                    "maker_oid": 1,
+                                }
+                            ],
+                        }
+                    },
+                }
+
+    with l4.destination(tmp_path / "live", "node-live") as db:
+        l4.follow(db, Reader(), ["BTC"], 2)
+        rows = store.read(db)
+        for kind in ("trade", "book"):
+            assert [e["data"]["block"] for e in rows if e["kind"] == kind] == [3, 4]
+        assert rows[3]["kind"] == "gap"

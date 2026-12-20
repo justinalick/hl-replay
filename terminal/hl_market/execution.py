@@ -1,5 +1,6 @@
 """Counterfactual taker sweeps of observed books. Never submits an order."""
 
+import json
 from decimal import Decimal
 from math import isfinite
 
@@ -53,13 +54,18 @@ def execute(
     if limit is not None:
         positive(limit)
     at = end if at_seq is None else at_seq
-    if (
-        at_seq is not None
-        and not db.execute(
-            "SELECT 1 FROM events WHERE seq=? AND coin=? AND seq<=?", (at, coin, end)
-        ).fetchone()
-    ):
+    latest = db.execute(
+        "SELECT seq,kind,payload FROM events WHERE coin=? AND seq<=? ORDER BY seq DESC LIMIT 1",
+        (coin, min(at, end)),
+    ).fetchone()
+    if not latest or (at_seq is not None and latest[0] != at):
         raise ValueError("unknown sequence for this market")
+    if latest[1] == "trade" and json.loads(latest[2]).get("source") in (
+        "node",
+        "node-live",
+        "oxford",
+    ):
+        raise ValueError("native execution is inside a block, select a block close")
     # Read the most recent observation before the decision, including breaks.
     anchor = db.execute(
         "SELECT seq,kind FROM events WHERE coin=? AND seq<=? AND kind IN ('gap','book') ORDER BY seq DESC LIMIT 1",
@@ -71,6 +77,17 @@ def execute(
     b = book(first["data"])
     if not b or first[clock] is None:
         raise ValueError("invalid or untimed arrival book")
+    if clock == "exchange_ms" and first["data"].get("source") is None:
+        # A late public book must not rewind the exchange clock at arrival.
+        prior = db.execute(
+            """SELECT max(exchange_ms) FROM events
+            WHERE coin=? AND seq<? AND seq>coalesce((SELECT max(seq) FROM events
+            WHERE coin=? AND seq<? AND kind='gap'),0)
+            AND exchange_ms>? AND coalesce(json_extract(payload,'$.bootstrap'),0)=0""",
+            (coin, anchor[0], coin, anchor[0], first[clock]),
+        ).fetchone()[0]
+        if prior is not None:
+            raise ValueError("late arrival book")
     decision = db.execute(
         f"SELECT max({clock}) FROM events WHERE coin=? AND seq BETWEEN ? AND ?",
         (coin, anchor[0], at),
@@ -102,6 +119,7 @@ def execute(
         )
 
     submit(first, 0)
+    watermark = decision
     cursor = at
     i = 1
     stop = None
@@ -115,13 +133,16 @@ def execute(
             if row["kind"] == "gap":
                 stop = "gap"
                 break
+            t = row[clock]
+            if t is None or t < watermark or row["data"].get("bootstrap"):
+                continue
+            watermark = t
             if row["kind"] != "book":
                 continue
             if not book(row["data"]):
                 stop = "invalid_book"
                 break
-            t = row[clock]
-            if t is None or t < decision + i * interval_ms:
+            if t < decision + i * interval_ms:
                 continue
             # Never sweep the same snapshot twice. Skip missed schedule slots.
             i = max(i, min((t - decision) // interval_ms, slices - 1))

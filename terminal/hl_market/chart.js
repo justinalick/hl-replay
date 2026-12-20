@@ -42,6 +42,21 @@ function canvas(id) {
   ctx.font = "11px monospace";
   return { ctx, w: w - 84, h: h - 22 };
 }
+function validBook(row) {
+  if (!row) return false;
+  const { bids, asks } = row.data;
+  return (
+    +bids[0]?.[0] < +asks[0]?.[0] &&
+    [bids, asks].every((levels, side) =>
+      levels.every(
+        ([p, q], i) =>
+          +p > 0 &&
+          +q > 0 &&
+          (!i || (side ? +p > +levels[i - 1][0] : +p < +levels[i - 1][0])),
+      ),
+    )
+  );
+}
 function draw(rows, end) {
   const start = end - Number(el("window").value) * 1000;
   const visible = rows.filter((r) => r.recv >= start && !r.data.bootstrap);
@@ -57,7 +72,7 @@ function draw(rows, end) {
     lo = Math.min(lo, +p);
     hi = Math.max(hi, +p);
   }
-  for (const { data: d } of books)
+  for (const { data: d } of books.filter(validBook))
     for (const [p, q] of [...d.bids, ...d.asks]) {
       price(p);
       peak = Math.max(peak, p * q);
@@ -90,6 +105,7 @@ function draw(rows, end) {
   for (let i = 0; i < books.length; i++) {
     const b = books[i],
       right = Math.min(end, b.recv + 5000, books[i + 1]?.recv ?? end);
+    if (!validBook(b)) continue;
     for (const side of ["bids", "asks"])
       for (const [p, q] of b.data[side]) {
         ctx.globalAlpha = 0.12 + 0.88 * Math.sqrt((p * q) / peak);
@@ -143,7 +159,8 @@ function render() {
   while (gap >= 0 && current[gap].kind !== "gap") gap--;
   const session = current.slice(gap + 1),
     rev = session.slice().reverse();
-  const book = rev.find((e) => e.kind === "book"),
+  const observed = rev.find((e) => e.kind === "book"),
+    book = validBook(observed) ? observed : null,
     ctx = rev.find((e) => e.kind === "context");
   trackSnapshot(book);
   provenance(book, current[gap] ?? current.at(-1));
@@ -245,9 +262,9 @@ function render() {
           d.ns +
           " ns";
     }
-    const p = foot.get(d.px) || [0, 0];
+    const p = foot.get(+d.px) || [0, 0];
     p[+buy] += v;
-    foot.set(d.px, p);
+    foot.set(+d.px, p);
   }
   for (const [p, [s, a]] of [...foot].sort((a, b) => b[0] - a[0]).slice(0, 120))
     line(el("foot"), [p, fmt(s, 0), fmt(a, 0)], a > s ? "buy" : "sell");
@@ -346,7 +363,8 @@ async function change() {
   el("mode").textContent = "LOADING";
   // The initial query loads history. After that present each new close
   // separately, even when one HTTP page contains a burst of blocks.
-  let streaming = false;
+  let streaming = false,
+    resume = null;
   async function poll() {
     if (token !== version) return;
     try {
@@ -355,6 +373,10 @@ async function change() {
           new URLSearchParams({ coin: el("coin").value, after: cursor }),
       );
       if (token !== version) return;
+      if (resume) {
+        tape = resume;
+        resume = null;
+      }
       streaming ||= data.events.some((e) => e.data.source === "node-live");
       el("mode").textContent = "MONITOR";
       let start = 0;
@@ -379,8 +401,10 @@ async function change() {
         publish(data.events.length);
     } catch (e) {
       if (token !== version) return;
+      // Clear the display, but resume the stream from the last rendered close.
+      if (streaming && cursor) resume ??= tape;
+      else cursor = 0;
       clearMarket();
-      cursor = 0;
       el("mode").textContent = "DISCONNECTED";
       el("health").textContent = String(e);
     }
