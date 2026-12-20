@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Queue research
+
+- Added `scripts/queue_value_stream.py` to aggregate M14 twin files one hour at a time and record sample, script and input digests alongside the sums.
+
 ### Hftbacktest exports
 
 - File exports now stage all feeds before replacing existing outputs, reject colliding destinations and validate exchange and local times. Negative feed delays and the consumer’s end-of-data timestamp are rejected.
@@ -30,8 +34,11 @@
 
 ### Replay integrity
 
+- `queue_value_twins --timing` reports actual placement and mark times, shared placements and incomplete horizons. The example rejects invalid dates and recordings ending outside the requested hour.
 - Node timestamps now use checked Gregorian calendar conversion. Invalid dates, second 60, malformed separators and nanosecond overflow are rejected.
 - Node directory loads now check every discovered hour for conflicting copies, including files that start outside the requested window. This increases read time for narrow windows. Directory discovery reports unreadable entries and rejects two populated layouts for one stream. The checker excludes the full observed height span of damaged files and retains the last complete block before a read error.
+- Queue-value sampling now waits for the first block at or after the configured start. Rust callers can inspect scheduled and actual sample times with `queue_value::run_with_schedule`. Earlier runs with pre-start blocks may differ at instant zero.
+
 - Raw node ingest rejects repeated or rewound fills in the selected blocks. A second line could replace the maker fills and turn a trade into a resize. A repeated seed or older checkpoint no longer counts as verification.
 - Window reads and extracts check for conflicting copies through the end of every supplied file, including files that start outside the requested range. Raw readers also check for late repeats. Narrow reads from long streams can take longer.
 - Live readers can advance to the next hour when retention unlinks the open file.
