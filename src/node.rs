@@ -801,7 +801,7 @@ impl NodeReader {
                 serde_json::from_str(&line).map_err(|e| rec("diffs", i + 1, e))?;
             let b = l.block_number;
             if let Some(prev) = prev_block {
-                if b != prev + 1 {
+                if prev.checked_add(1) != Some(b) {
                     return Err(rec(
                         "diffs",
                         i + 1,
@@ -855,6 +855,11 @@ impl NodeReader {
                 if fb == b {
                     covered = true;
                     makers = block_fills(&mut states, &self.index, &fline, j + 1)?;
+                    // At the upper bound even the very next line may be
+                    // mid-write. Leave it for the tail check below.
+                    if self.to == Some(b) {
+                        break;
+                    }
                 }
             }
             if !covered {
@@ -868,9 +873,11 @@ impl NodeReader {
                 ));
             }
             block_diffs(&mut states, &self.index, &l, b, ts, makers, i + 1)?;
+            if self.to == Some(b) {
+                break;
+            }
         }
         if let Some((first, last)) = states.first().and_then(|s| s.first.zip(s.last)) {
-            // Each stream may have read one line ahead of the window.
             // A later restart can still repeat blocks we already used.
             reject_rewinds("diffs", diffs, first, last)?;
             reject_rewinds("fills", fills, first, last)?;
