@@ -77,11 +77,11 @@ fn event(row: &[Value], ts_ns: u64, seq: u64) -> Result<Event, String> {
     })
 }
 
-fn simulate(case: &Case) -> Result<Vec<Row>, String> {
-    let side = match case.side.as_deref() {
-        None | Some("bid") => Side::Bid,
-        Some("ask") => Side::Ask,
-        _ => return Err("invalid order side".into()),
+fn simulate(schema: u32, case: &Case) -> Result<Vec<Row>, String> {
+    let side = match (schema, case.side.as_deref()) {
+        (2, None | Some("bid")) => Side::Bid,
+        (3, Some("ask")) => Side::Ask,
+        _ => return Err(format!("invalid order side for schema {schema}")),
     };
     let mut events = Vec::new();
     for (i, block) in case.blocks.iter().enumerate() {
@@ -289,7 +289,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         [s] if s == "--json" => {
             let mut results = Results::new();
             for case in &suite.cases {
-                let rows = simulate(case).map_err(|e| format!("{}: {e}", case.id))?;
+                let rows = simulate(suite.schema, case).map_err(|e| format!("{}: {e}", case.id))?;
                 if results.insert(case.id.clone(), rows).is_some() {
                     return Err(format!("duplicate case {}", case.id));
                 }
@@ -328,7 +328,7 @@ fn corrupt_expectation_fails() {
     let results = suite
         .cases
         .iter()
-        .map(|c| (c.id.clone(), simulate(c).unwrap()))
+        .map(|c| (c.id.clone(), simulate(suite.schema, c).unwrap()))
         .collect();
     assert!(compare(&suite, &results).0);
     suite.cases[0].expected[0]
@@ -337,6 +337,13 @@ fn corrupt_expectation_fails() {
     let (ok, report) = compare(&suite, &results);
     assert!(!ok);
     assert_eq!(report["mismatches"], json!([suite.cases[0].id]));
+}
+
+#[test]
+fn ask_cases_require_an_explicit_side() {
+    let mut suite: Suite = serde_json::from_str(V3).unwrap();
+    suite.cases[0].side = None;
+    assert!(simulate(suite.schema, &suite.cases[0]).is_err());
 }
 
 #[test]

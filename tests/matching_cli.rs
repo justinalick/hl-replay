@@ -134,3 +134,32 @@ fn v3_verification_distinguishes_null_missing_fields_and_missing_orders() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+// The Linux CI job has Python 3. Keep cargo test usable on Rust-only hosts.
+#[cfg(target_os = "linux")]
+#[test]
+fn independent_python_reports_pass_the_cli() {
+    let ci = std::env::var_os("GITHUB_ACTIONS").is_some();
+    let reader = "python/tests/test_matching_vectors.py";
+    // The published Rust crate excludes the Python source tree.
+    if !ci && !std::path::Path::new(reader).is_file() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("hl-matching-python-{}.json", std::process::id()));
+    for suite in ["v2", "v3"] {
+        let output = Command::new("python3")
+            .args(["-I", "-S", reader, "--suite", suite])
+            .output();
+        let output = match output {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !ci => {
+                eprintln!("python3 unavailable, skipping independent matching comparison");
+                return;
+            }
+            other => other.expect("run Python matching reader"),
+        };
+        assert!(output.status.success(), "{output:?}");
+        std::fs::write(&path, output.stdout).unwrap();
+        matching(&["--suite", suite, "--verify", path.to_str().unwrap()], 0);
+    }
+    std::fs::remove_file(path).unwrap();
+}
