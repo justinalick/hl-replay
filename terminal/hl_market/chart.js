@@ -1,0 +1,302 @@
+"use strict";
+const el = (id) => document.getElementById(id);
+const fmt = (v, n = 2) =>
+  Number.isFinite(v)
+    ? v.toLocaleString("en-US", { maximumFractionDigits: n })
+    : "—";
+const clock = (t) => new Date(t).toISOString().slice(11, 23);
+const color = (b) => (b ? "#50dfbc" : "#ff897c");
+const request = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw Error("Tape unavailable");
+  return r.json();
+};
+let tape = [],
+  alerts = [],
+  cursor = 0,
+  focusTime = null,
+  version = 0,
+  replay = null,
+  meta;
+function cell(parent, tag, text, style = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = style;
+  parent.append(node);
+  return node;
+}
+function line(parent, values, style = "", action = null) {
+  const d = cell(parent, action ? "button" : "div", "", style);
+  for (const value of values) cell(d, "span", value);
+  if (action) d.onclick = action;
+}
+function canvas(id) {
+  const c = el(id),
+    w = c.clientWidth,
+    h = c.clientHeight,
+    s = devicePixelRatio;
+  c.width = w * s;
+  c.height = h * s;
+  const ctx = c.getContext("2d");
+  ctx.scale(s, s);
+  ctx.font = "11px monospace";
+  return { ctx, w: w - 84, h: h - 22 };
+}
+function draw(rows, end) {
+  const start = end - Number(el("window").value) * 1000;
+  const visible = rows.filter((r) => r.recv >= start && !r.data.bootstrap);
+  const books = visible.filter((e) => e.kind === "book"),
+    trades = visible.filter((e) => e.kind === "trade");
+  const { ctx, w, h } = canvas("chart"),
+    f = canvas("flow").ctx;
+  let lo = Infinity,
+    hi = -Infinity,
+    peak = 1,
+    maxTrade = 1;
+  function price(p) {
+    lo = Math.min(lo, +p);
+    hi = Math.max(hi, +p);
+  }
+  for (const { data: d } of books)
+    for (const [p, q] of [...d.bids, ...d.asks]) {
+      price(p);
+      peak = Math.max(peak, p * q);
+    }
+  for (const { data: d } of trades) {
+    price(d.px);
+    maxTrade = Math.max(maxTrade, d.px * d.sz);
+  }
+  if (!isFinite(lo)) {
+    ctx.fillStyle = "#98afc5";
+    ctx.fillText("No observations in window", 20, 34);
+    return;
+  }
+  const pad = (hi - lo) * 0.08 || hi * 0.0001;
+  lo -= pad;
+  hi += pad;
+  const x = (t) => (w * (t - start)) / (end - start),
+    y = (p) => ((hi - p) * h) / (hi - lo);
+  ctx.fillStyle = "#89a2ba";
+  ctx.strokeStyle = "#1c2e3e";
+  for (let i = 0; i <= 6; i++) {
+    const z = (h * i) / 6;
+    ctx.fillText(fmt(hi - ((hi - lo) * i) / 6, 7), w + 6, z + 10);
+    ctx.fillRect(0, z, w, 0.35);
+  }
+  for (let i = 0; i < Math.min(6, Math.floor(w / 65)); i++) {
+    const t = start + (i * (end - start)) / Math.min(6, Math.floor(w / 65));
+    ctx.fillText(clock(t).slice(0, 8), x(t), h + 16);
+  }
+  for (let i = 0; i < books.length; i++) {
+    const b = books[i],
+      right = Math.min(end, b.recv + 5000, books[i + 1]?.recv ?? end);
+    for (const side of ["bids", "asks"])
+      for (const [p, q] of b.data[side]) {
+        ctx.globalAlpha = 0.12 + 0.88 * Math.sqrt((p * q) / peak);
+        ctx.fillStyle = color(side === "bids");
+        ctx.fillRect(x(b.recv), y(p) - 1, Math.max(1, x(right) - x(b.recv)), 2);
+      }
+  }
+  ctx.globalAlpha = 0.9;
+  let cvd = 0,
+    scale = 1;
+  const points = [];
+  for (const e of trades) {
+    const d = e.data,
+      b = d.side === "B",
+      v = d.sz * d.px;
+    ctx.fillStyle = color(b);
+    ctx.beginPath();
+    ctx.arc(
+      x(e.recv),
+      y(d.px),
+      1 + 9 * Math.sqrt(v / maxTrade),
+      0,
+      2 * Math.PI,
+    );
+    ctx.fill();
+    cvd += b ? v : -v;
+    scale = Math.max(scale, Math.abs(cvd));
+    points.push([x(e.recv), cvd]);
+  }
+  f.fillStyle = "#577189";
+  f.fillRect(0, 42, w, 1);
+  f.fillText(fmt(cvd, 0), w + 4, 42);
+  f.strokeStyle = color(cvd >= 0);
+  f.beginPath();
+  f.moveTo(0, 42);
+  for (const [a, v] of points) f.lineTo(a, 42 - (36 * v) / scale);
+  f.stroke();
+  if (focusTime !== null) {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(x(focusTime), 0, 1, h);
+  }
+}
+let chartEnd = 0;
+function render() {
+  const end = replay ? replay.time : Date.now();
+  chartEnd = end;
+  const rows = replay ? tape.slice(0, replay.index + 1) : tape;
+  const cutoff = focusTime ?? end;
+  const current = rows.filter((e) => e.recv <= cutoff);
+  let gap = current.length - 1;
+  while (gap >= 0 && current[gap].kind !== "gap") gap--;
+  const session = current.slice(gap + 1),
+    rev = session.slice().reverse();
+  const book = rev.find((e) => e.kind === "book"),
+    ctx = rev.find((e) => e.kind === "context");
+  const age = book ? (cutoff - book.recv) / 1000 : Infinity;
+  const valid = age <= 5,
+    b = book?.data,
+    mid =
+      b?.asks.length && b?.bids.length
+        ? (+b.asks[0][0] + +b.bids[0][0]) / 2
+        : NaN;
+  const flow = rev.filter(
+    (e) =>
+      e.kind === "trade" &&
+      !e.data.bootstrap &&
+      cutoff - e.recv <= Number(el("window").value) * 1000,
+  );
+  const summary = el("stats");
+  summary.replaceChildren();
+  const context = ctx && cutoff - ctx.recv < 10000 ? ctx.data : {};
+  for (const [k, v] of [
+    ["Observed mid", fmt(mid, 7)],
+    ["Spread · bp", fmt((10000 * (b?.asks[0]?.[0] - b?.bids[0]?.[0])) / mid)],
+    ["Book age", book ? fmt(age, 1) + " s" : "—"],
+    ["Open interest", fmt(+(context.openInterest ?? NaN))],
+    ["Funding · bp", fmt((context.funding ?? NaN) * 10000, 4)],
+    [
+      "Flow · USD",
+      fmt(
+        flow.reduce(
+          (s, e) => s + e.data.px * e.data.sz * (e.data.side === "B" ? 1 : -1),
+          0,
+        ),
+        0,
+      ),
+    ],
+  ]) {
+    const tile = cell(summary, "div", "");
+    cell(tile, "small", k);
+    cell(
+      tile,
+      "b",
+      v,
+      !valid && ["Observed mid", "Book age", "Spread · bp"].includes(k)
+        ? "warn"
+        : "",
+    );
+  }
+  el("clock").textContent = new Date(cutoff)
+    .toISOString()
+    .replace("T", " ")
+    .slice(0, 23);
+  const table = el("book");
+  table.replaceChildren();
+  if (b)
+    for (const side of ["asks", "bids"]) {
+      const levels = b[side].slice(0, 10);
+      if (side === "asks") levels.reverse();
+      for (const [p, q] of levels)
+        line(table, [p, q, fmt(p * q, 0)], side === "asks" ? "sell" : "buy");
+    }
+  const foot = new Map();
+  el("trades").replaceChildren();
+  el("foot").replaceChildren();
+  for (const [i, e] of flow.entries()) {
+    const d = e.data,
+      v = d.px * d.sz,
+      buy = d.side === "B";
+    if (i < 60)
+      line(
+        el("trades"),
+        [clock(e.recv), d.px, fmt(v, 0)],
+        buy ? "buy" : "sell",
+      );
+    const p = foot.get(d.px) || [0, 0];
+    p[+buy] += v;
+    foot.set(d.px, p);
+  }
+  for (const [p, [s, a]] of [...foot].sort((a, b) => b[0] - a[0]).slice(0, 120))
+    line(el("foot"), [p, fmt(s, 0), fmt(a, 0)], a > s ? "buy" : "sell");
+  el("alerts").replaceChildren();
+  for (const a of alerts
+    .slice()
+    .reverse()
+    .filter((a) => a.recv <= cutoff)) {
+    line(el("alerts"), [clock(a.recv), a.coin, a.rule], "", () => {
+      if (replay) replay.seek(a.seq);
+      else {
+        el("coin").value = a.coin;
+        change();
+      }
+    });
+    el("alerts").lastChild.title = Object.entries(a.values)
+      .map(([k, v]) => k + " = " + fmt(v, 5))
+      .join(" · ");
+  }
+  el("health").textContent =
+    (valid ? "Book observed within 5s" : "STALE / NO CURRENT BOOK") +
+    " · " +
+    session.length +
+    " buffered events since last visible boundary · arrival clock · bands expire after 5s · limited public depth";
+  draw(rows.slice(gapIndex(rows) + 1), end);
+}
+function gapIndex(rows) {
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i].kind !== "gap") i--;
+  return i;
+}
+async function change() {
+  const token = ++version;
+  cursor = 0;
+  tape = [];
+  alerts = [];
+  focusTime = null;
+  if (replay) return replay.load();
+  async function poll() {
+    if (token !== version) return;
+    try {
+      const data = await request(
+        "/data?" +
+          new URLSearchParams({ coin: el("coin").value, after: cursor }),
+      );
+      if (token !== version) return;
+      tape = tape.concat(data.events).slice(-12000);
+      alerts = data.alerts;
+      cursor = tape.at(-1)?.seq || 0;
+      el("mode").textContent = "MONITOR";
+      render();
+    } catch (e) {
+      el("mode").textContent = "DISCONNECTED";
+      el("health").textContent = String(e);
+    }
+    setTimeout(poll, 800);
+  }
+  poll();
+}
+el("chart").onmousemove = (e) => {
+  const ratio = Math.min(1, e.offsetX / (el("chart").clientWidth - 84));
+  focusTime = chartEnd - (1 - ratio) * Number(el("window").value) * 1000;
+  render();
+};
+el("chart").onmouseleave = () => {
+  focusTime = null;
+  render();
+};
+el("coin").onchange = change;
+el("window").onchange = render;
+window.onresize = () => {
+  if (tape.length) render();
+};
+async function init() {
+  meta = await request("/meta");
+  for (const c of meta.coins) cell(el("coin"), "option", c);
+  if (meta.mode === "replay") replay = player(meta);
+  await change();
+}
+window.addEventListener("DOMContentLoaded", () =>
+  init().catch((e) => (el("health").textContent = String(e))),
+);

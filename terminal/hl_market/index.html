@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>Market tape · hl-replay</title
+  ><link rel="stylesheet" href="/style.css" />
+  <header>
+    <strong>hl<span>/</span>replay</strong
+    ><select aria-label="Market" id="coin"></select
+    ><b id="mode">CONNECTING</b><span id="clock"></span
+    ><small>UTC · PUBLIC L2</small>
+  </header>
+  <div id="controls"></div>
+  <div id="stats"></div>
+  <main>
+    <article>
+      <h3>
+        Liquidity & executions
+        <select id="window" aria-label="Chart window">
+          <option value="60">1 min</option>
+          <option value="300" selected>5 min</option>
+          <option value="900">15 min</option>
+        </select>
+      </h3>
+      <canvas
+        id="chart"
+        aria-label="Bid and ask depth heatmap with executed trades"
+      ></canvas>
+      <footer id="hint">
+        Hover to inspect · green buys / red sells · brighter bands indicate more
+        displayed USD
+      </footer>
+      <h3>
+        Signed trade flow <small>cumulative USD over visible window</small>
+      </h3>
+      <canvas id="flow"></canvas>
+    </article>
+    <aside>
+      <h3>Order book <small>price / size / USD</small></h3>
+      <section id="book"></section>
+    </aside>
+  </main>
+  <main class="lower">
+    <article>
+      <h3>Trade tape <small>UTC / price / USD</small></h3>
+      <section id="trades"></section>
+    </article>
+    <article>
+      <h3>Footprint <small>price / sells / buys USD</small></h3>
+      <section id="foot"></section>
+    </article>
+    <article>
+      <h3>Market alerts <small>UTC / market / rule</small></h3>
+      <section id="alerts"></section>
+    </article>
+  </main>
+  <footer id="health">Waiting for tape…</footer>
+  <script src="/chart.js"></script>
+</html>

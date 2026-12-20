@@ -14,3 +14,6 @@ hl-market = "hl_market.__main__:main"
 
 [tool.setuptools]
 packages = ["hl_market"]
+
+[tool.setuptools.package-data]
+hl_market = ["*.html", "*.js", "*.css"]

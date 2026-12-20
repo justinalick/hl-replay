@@ -1,0 +1,158 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0 auto;
+  padding: 0 2.4vw 24px;
+  background: #080e15;
+  color: #e1e9f2;
+  font:
+    13px ui-monospace,
+    monospace;
+  max-width: 1900px;
+}
+header,
+#controls {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+header {
+  padding: 18px 0;
+}
+strong {
+  font: bold 23px system-ui;
+  letter-spacing: -1px;
+}
+strong span,
+.buy,
+#mode {
+  color: #50dfbc;
+}
+.sell,
+.warn {
+  color: #ff897c;
+}
+#clock {
+  margin-left: auto;
+}
+select,
+button,
+input {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #314050;
+  background: #172331;
+  border-radius: 5px;
+  padding: 6px;
+  cursor: pointer;
+}
+button:hover {
+  border-color: #50dfbc;
+}
+main,
+#stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 10px;
+  margin-top: 10px;
+}
+.lower {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#stats {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+article,
+aside,
+#stats div {
+  border: 1px solid #213040;
+  border-radius: 8px;
+  background: #0f1823;
+  padding: 12px;
+  min-width: 0;
+}
+#stats b {
+  font-size: clamp(13px, 1.3vw, 23px);
+  display: block;
+  margin-top: 6px;
+}
+h3 {
+  font: 600 15px system-ui;
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+small,
+footer {
+  font: 12px system-ui;
+  color: #9aaec4;
+}
+footer {
+  margin: 8px 0 14px;
+}
+canvas {
+  width: 100%;
+  display: block;
+  background: #09121b;
+  cursor: crosshair;
+}
+#chart {
+  height: 335px;
+}
+#flow {
+  height: 85px;
+}
+section div,
+section button {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 4px 2px;
+  text-align: right;
+  gap: 5px;
+}
+section div:nth-child(even) {
+  background: #13202e;
+}
+section :first-child {
+  text-align: left;
+}
+section button {
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-bottom: 1px solid #1b2939;
+}
+section button:hover {
+  background: #23394b;
+}
+section {
+  max-height: 290px;
+  overflow: auto;
+  font-size: 12px;
+}
+#book {
+  max-height: 490px;
+}
+#controls input[type="range"] {
+  flex: 1;
+  min-width: 130px;
+}
+@media (max-width: 950px) {
+  main,
+  .lower {
+    grid-template-columns: 1fr;
+  }
+  #stats {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  header {
+    gap: 8px;
+  }
+  #clock {
+    margin-left: 0;
+  }
+}

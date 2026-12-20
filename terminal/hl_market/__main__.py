@@ -8,9 +8,10 @@ from . import feed, store
 def main():
     p = argparse.ArgumentParser(prog="hl-market")
     commands = p.add_subparsers(dest="command", required=True)
-    from . import scanner
+    from . import scanner, web
 
     scanner.register(commands)
+    web.register(commands)
     for name in ("record", "snapshot", "status", "export"):
         sub = commands.add_parser(name)
         sub.add_argument("db")
