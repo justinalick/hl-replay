@@ -1,0 +1,8 @@
+# Calibration follow-up
+
+The [original forecast](fill-forecast-plan.md), cohorts and evidence gate stay fixed. The public SOL and GOLD results are already known. Also evaluate a later, disjoint recording of SOL, ETH and BTC at heights 1260190001–1260230000, if verification succeeds. This recording comes from the same day as SOL. Report every market and avoid tuning on these tests.
+
+1. Fit the full model on expanding prefixes ending at 40%, 50% and 60% of verified heights. Score the next tenth each time. At both ends of each fit/score pair omit the final 20 decision heights so outcomes stay within their period. Ignore folds with no training examples of either class. The final score period ends at the original 70% split.
+2. Pool the forward predictions with recency weights 0.25, 0.5 and 1. Require 30 positive and 30 negative calibration examples in total. Otherwise return the exact raw probabilities and report the fallback.
+3. Adjust the final raw logit z to −5 + shift + slope × (z + 5). Fit on the pooled sample by weighted total log loss plus 5 × shift² + 25 × (slope − 1)². Limit slope to [0.5, 1] to allow softening while preserving order. The pivot is near a rare fill probability. Smaller earlier models can be more overconfident than the final fit.
+4. Compare paired reductions in Brier score and log loss with the original block bootstrap, conditional on the fitted models. Report signed bias and absolute calibration error weighted across fixed probability bins. Require an active fit, at least 100 test fills, positive lower 95% bounds on both reductions and lower absolute bias before claiming a clear improvement on a window. This cannot establish performance on other days.
