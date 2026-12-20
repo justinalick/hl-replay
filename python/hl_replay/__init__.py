@@ -547,6 +547,21 @@ class _Replay:
         """Reconciliation counts."""
         return dict(self._session.report())
 
+    def event_chunks(self, size: int = 16384) -> Iterator[pl.DataFrame]:
+        """Yield bounded column batches from the native session in event order."""
+        if size < 1:
+            raise ValueError("size must be positive")
+        offset = 0
+        while True:
+            cols = self._session.events(offset, size)
+            if not cols["seq"]:
+                break
+            yield pl.DataFrame(cols, schema_overrides={
+                "height": pl.UInt64, "size_before": pl.Float64,
+                "size_after": pl.Float64, "remove_reason": pl.String,
+            })
+            offset += len(cols["seq"])
+
     def events(self) -> pl.DataFrame:
         """Every joined book event in stream order.
 

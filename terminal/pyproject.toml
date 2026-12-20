@@ -7,7 +7,7 @@ name = "hl-replay-market"
 version = "0.1.0"
 description = "Local public market recorder and analytics for hl-replay"
 requires-python = ">=3.10"
-dependencies = ["websockets>=14,<17", "polars>=1"]
+dependencies = ["websockets>=15,<17", "polars>=1"]
 
 [project.scripts]
 hl-market = "hl_market.__main__:main"

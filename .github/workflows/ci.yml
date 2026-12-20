@@ -148,3 +148,24 @@ jobs:
           "$RUNNER_TEMP/stranger/bin/pip" install "$RUNNER_TEMP"/wheels/*.whl
       - name: README, usage and PyPI examples run word for word
         run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"
+
+  terminal:
+    name: Terminal (${{ matrix.deps }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        deps: [minimum, latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: matrix.deps == 'minimum'
+        run: python -m pip install websockets==15.0 polars==1.0.0
+      - run: python -m pip install ./python ./terminal pytest playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q terminal/tests

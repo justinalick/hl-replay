@@ -916,3 +916,59 @@ fn stream_matches_every_block_and_fill() {
     );
     assert!(live.poll_block().unwrap().1.is_none());
 }
+
+#[test]
+fn later_gap_does_not_discard_a_valid_prefix() {
+    for split in [false, true] {
+        let w = Writer::new(if split { "split-fault" } else { "burst-fault" });
+        w.checkpoint(SEED);
+        let mut live = Live::open(w.cfg()).unwrap();
+        let write = |lo, hi| {
+            for stream in ["raw_book_diffs", "fills"] {
+                let mut text = String::new();
+                for h in lo..=hi {
+                    if h == 101 {
+                        continue;
+                    }
+                    text.push_str(w.line(stream, SEED + h));
+                    text.push('\n');
+                }
+                w.append(stream, 16, text.as_bytes());
+            }
+        };
+        let mut received = Vec::new();
+        let mut drain = |live: &mut Live, through: u64| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(std::time::Instant::now() < until);
+                let (p, frame) = live.poll_block().unwrap();
+                if let Some(b) = frame {
+                    received.push(b.height);
+                    if b.height == SEED + through {
+                        break;
+                    }
+                } else if p.notes.iter().any(|n| matches!(n, Note::Stopped { .. })) {
+                    assert_eq!(through, 102);
+                    break;
+                } else if p.blocks == 0 {
+                    live.wait(Duration::from_millis(2));
+                }
+            }
+        };
+        write(1, 50);
+        drain(&mut live, 50);
+        if split {
+            write(51, 75);
+            drain(&mut live, 75);
+            write(76, 102);
+        } else {
+            write(51, 102);
+        }
+        drain(&mut live, 102);
+        assert_eq!(received, (SEED + 1..=SEED + 100).collect::<Vec<_>>());
+        assert!(matches!(live.health(), Health::Resyncing{need,..} if *need==SEED+101));
+        for (_, c) in live.stream_counts() {
+            assert_eq!((c.received, c.missing, c.duplicates), (101, 1, 0));
+        }
+    }
+}

@@ -7,7 +7,7 @@ import time
 from decimal import Decimal
 from urllib.request import Request, urlopen
 
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import InvalidURI, WebSocketException
 from websockets.sync.client import connect
 
 from .store import append, prune
@@ -53,10 +53,14 @@ def positive(x):
     return str(x)
 
 
+class SubscriptionError(ValueError):
+    """A server rejection needs configuration changes, not a blind retry."""
+
+
 def decode(message, recv, coins):
     channel = message["channel"]
     if channel == "error":
-        raise ValueError(str(message["data"]))
+        raise SubscriptionError(str(message["data"]))
     if channel not in KINDS:
         return []
     data = message["data"]
@@ -171,13 +175,14 @@ def capture(
                         next_prune = last + 3600000
                     if time.monotonic() - start > 60:
                         delay = 3
+        except (InvalidURI, SubscriptionError, TypeError) as exc:
+            raise ValueError(f"check recorder configuration: {exc}") from exc
         except (
             OSError,
             WebSocketException,
             ValueError,
             ArithmeticError,
             KeyError,
-            TypeError,
         ) as exc:
             print(f"feed interrupted: {exc}", file=sys.stderr)
         finally:

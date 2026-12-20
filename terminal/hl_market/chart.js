@@ -263,9 +263,11 @@ function render() {
         change();
       }
     });
-    el("alerts").lastChild.title = Object.entries(a.values)
-      .map(([k, v]) => k + " = " + fmt(v, 5))
-      .join(" · ");
+    el("alerts").lastChild.title =
+      (a.catchup ? "CATCH-UP · " : "") +
+      Object.entries(a.values)
+        .map(([k, v]) => k + " = " + fmt(v, 5))
+        .join(" · ");
   }
   el("health").textContent =
     (valid ? "Book observed within 5s" : "STALE / NO CURRENT BOOK") +
@@ -278,6 +280,35 @@ function render() {
     (nodeLive && book?.exchange_ms
       ? " · node lag " + fmt((cutoff - book.exchange_ms) / 1000, 1) + " s"
       : "");
+  if (book && !replay) {
+    const ageMs = Date.now() - book.recv;
+    const lag = book.exchange_ms == null ? null : book.recv - book.exchange_ms;
+    el("health").textContent +=
+      " · exchange age " +
+      (lag === null ? "—" : fmt(ageMs + lag, 0) + " ms") +
+      " · ingestion lag " +
+      (lag === null ? "—" : fmt(lag, 0) + " ms") +
+      " · receipt to display " +
+      fmt(ageMs, 0) +
+      " ms";
+    if (lag > 5000 && book.data.source === "node-live")
+      el("health").textContent += " · CATCH-UP";
+  }
+  for (const [stream, c] of Object.entries(
+    b?.integrity ?? current[gap]?.data.integrity ?? {},
+  )) {
+    el("health").textContent +=
+      " · " +
+      stream +
+      " expected " +
+      c.expected +
+      " received " +
+      c.received +
+      " missing " +
+      c.missing +
+      " duplicates " +
+      c.duplicates;
+  }
   draw(rows.slice(gapIndex(rows) + 1), end);
   el("flow").hidden = noFlow;
   if (noFlow) {
@@ -290,6 +321,16 @@ function gapIndex(rows) {
   while (i >= 0 && rows[i].kind !== "gap") i--;
   return i;
 }
+function clearMarket() {
+  tape = [];
+  alerts = [];
+  focusTime = null;
+  render();
+  for (const id of ["stats", "clock", "book", "foot", "trades", "alerts"])
+    el(id).replaceChildren();
+  for (const id of ["chart", "flow"]) el(id).width = el(id).width;
+  el("health").textContent = "Waiting for market data";
+}
 async function change() {
   dismiss();
   const token = ++version;
@@ -298,6 +339,8 @@ async function change() {
   alerts = [];
   focusTime = null;
   if (replay) return replay.load();
+  clearMarket();
+  el("mode").textContent = "LOADING";
   // The initial query loads history. After that present each new close
   // separately, even when one HTTP page contains a burst of blocks.
   let streaming = false;
@@ -332,6 +375,9 @@ async function change() {
       if (start < data.events.length || !data.events.length)
         publish(data.events.length);
     } catch (e) {
+      if (token !== version) return;
+      clearMarket();
+      cursor = 0;
       el("mode").textContent = "DISCONNECTED";
       el("health").textContent = String(e);
     }

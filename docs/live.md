@@ -108,3 +108,9 @@ On the mainnet node the book was seeded from an info-server snapshot and matched
 - Wake on change where the OS sends no file events (some network filesystems): it falls back to reading every 100 ms while watching, or every 2 ms with `watch=False`.
 - Serve a book between a stop and the next checkpoint, or verify blocks between checkpoints against anything but the book's own rules.
 - Run without checkpoints: give `--info-server`, or run `compute-l4-snapshots` on each periodic state.
+
+### Ordered fault delivery and integrity counters
+
+Read-ahead may see a later gap before the consumer has received earlier blocks. A fault now waits behind the valid prefix and stops delivery at its affected height. A conflict involving an already delivered height invalidates continuity immediately. Reset downstream state and use verified archives for repairs.
+
+`Live.stream_counts()` in Rust and `live.stats()["integrity"]` in Python report cumulative per-input counters. Each Python block update also carries `integrity`. Expected is received advancing heights plus intervening missing heights. Duplicate lines include conflicting copies and are counted separately. Counts include input read-ahead and can exceed the delivered height count. They cover the observed range of each file stream and cannot certify data before its first line.

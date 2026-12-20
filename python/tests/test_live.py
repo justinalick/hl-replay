@@ -129,3 +129,13 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path):
     assert sol[0]["l2"] != sol[-1]["l2"]
     assert sol[-1]["l2"] == live.l2("SOL", 2)
     assert live.poll_block(2)["block"] is None
+
+
+def test_chunked_events_equal_whole_session():
+    import pytest
+    replay = hl_replay.OxfordReplay(*hl_replay.fixture_paths())
+    chunks = list(replay.event_chunks(8191))
+    assert max(map(len, chunks)) == 8191
+    assert [row for df in chunks for row in df.iter_rows()] == replay.events().rows()
+    with pytest.raises(ValueError):
+        next(replay.event_chunks(0))

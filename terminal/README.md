@@ -29,11 +29,13 @@ Follow warms up on the existing tape and prints new alerts. Without follow, repl
 [{"name":"thin_bid","coins":["BTC","ETH"],"all":[["bid_drop_pct",">=",50],["delta_30s","<",-10000]],"cooldown":120}]
 ```
 
-Conditions use numeric comparisons and must all pass. A rule fires only on an update to a referenced field. Other inputs expire after five seconds. Cooldowns are per market and rule in seconds. Session boundaries clear all state. Receipt time controls windows. See METRICS and DEFAULT in scanner.py for available fields and illustrative thresholds. Customize per instrument. The defaults are descriptive, not trading signals.
+Conditions use numeric comparisons and must all pass. A rule fires only on an update to a referenced field. Other inputs expire after five seconds. Cooldowns are per market and rule in seconds. Session boundaries clear all state. The selected clock controls windows. See METRICS and DEFAULT in scanner.py for available fields and illustrative thresholds. Customize per instrument. The defaults are descriptive, not trading signals.
 
 Bid and ask depth use **visible** USD notional within 10 bp of each snapshot's own mid. Drops compare adjacent valid snapshots up to 30 seconds apart. Movement of the band and feed truncation also change depth. Do not infer canceled orders. Volume and signed buy-minus-sell notional cover the last 30 seconds including partial warmup. Volume multiple compares a partial UTC 30-second bucket with the prior 20 completed buckets' median, after warmup. OI change compares a minute ago within five seconds. Premium is mark versus oracle in bp. A missing metric cannot trigger a rule.
 
 Use `--forward 30` offline to add the unsigned-direction market return (positive means price rose) in bp from a fresh midpoint at signal time to the first book at or after 30 seconds. A gap, missing mid or over five seconds of delay gives null. Future prices are never inputs to the scanner.
+
+Use `--clock auto` (default) for exchange time on native tapes and receipt time on public tapes. Override with `--clock receipt` or `--clock exchange`. Exchange mode skips untimestamped context and out-of-order packets. Alert `recv` retains receipt time and `time_ms` is the evaluation clock used for windows, cooldowns and forward marks. Node arrivals over five seconds behind the block timestamp carry `catchup: true`. Use `--suppress-catchup` to warm state without emitting those alerts or consuming cooldowns. Empty rule arrays disable all alerts. Rules require unique names, finite numeric thresholds, nonnegative cooldowns and distinct nonempty symbols if filtered.
 
 ## Live terminal
 
@@ -46,14 +48,14 @@ Hover to inspect a past book, footprint and tape. Bubbles show USD trade size. B
 Run `hl-market replay markets.db --coin BTC` and open http://127.0.0.1:8766. Or copy the sequence number from a scanner alert and use `hl-market replay markets.db --at-seq 1657` with your own sequence number. This selects the event's market automatically. Pass the same `--rules rules.json` used for scanning.
 
 - Scrub by arrival sequence, step one event (including equal timestamps), change speed or jump to the next non-bootstrap trade, book or alert. Playback pauses at session boundaries. Press play to continue. A gap or initial context may have no chart yet.
-- Use `--start-seq` and `--end-seq` for inclusive bounds. The upper bound is fixed at launch. Use a static tape for reproducibility since recorder retention can delete earlier data. By default each market loads the first 20,000 events at most. Seeking with `--at-seq` keeps up to 10,000 earlier events within the clip. Switching markets resets to the requested sequence or the next event if present, otherwise the final available event.
+- Use `--start-seq` and `--end-seq` for inclusive bounds. The upper bound is fixed at launch. Use a static tape for reproducibility since recorder retention can delete earlier data. By default each market loads the first 20,000 events at most. Seeking with `--at-seq` keeps up to 10,000 earlier events within the clip. Switching markets preserves the playhead, including sequence ties. If no earlier observation exists, step forward explicitly.
 - The scanner warms up from the preceding gap or earliest retained history, so opening long sessions may take time. Charts show only loaded history. The browser has the whole clip for navigation. Displayed metrics and alerts stop at the playhead. Export downloads JSON of the selected time window through that event, including raw gap and bootstrap records.
 
 This viewer consumes the recorder's SQLite schema. It does not reconstruct order queues or simulate fills.
 
 ## Native L4
 
-For live executions, build the Python reader and terminal together from this checkout with a Rust toolchain. The published 0.5.4 wheel supports historical imports only for these commands. The live recorder checks for the new API before creating its database.
+Build the Python reader and terminal together from this checkout with a Rust toolchain. The published 0.5.4 wheel lacks both the bounded event API and the block stream. The live recorder checks for the new API before creating its database.
 
 ```sh
 python -m pip install ./python ./terminal
@@ -71,7 +73,7 @@ hl-market scan btc.db --forward 5
 hl-market replay btc.db
 ```
 
-For an extracted [Oxford mirror](../scripts/mirror_oxford.py), select a UTC coin-hour. The native reader supports BTC, ETH and SOL. One import consumes a matching gzipped book diff, accepted order status and trade file. Use separate tapes for distinct hours. A full hour can require several GB of RAM because the native loader and Python event frame both hold the window.
+For an extracted [Oxford mirror](../scripts/mirror_oxford.py), select a UTC coin-hour. The native reader supports BTC, ETH and SOL. One import consumes a matching gzipped book diff, accepted order status and trade file. Use separate tapes for distinct hours. A full hour can require several GB of RAM because the native session holds the window. Python iterates joined events in batches of 16,384 via `event_chunks()`, avoiding a second full event frame.
 
 ```sh
 hl-market oxford hour.db --mirror /data/oxford --hour 20251201-00 --coin BTC
@@ -106,5 +108,13 @@ Open http://127.0.0.1:8765 and choose **Inspect queue**. Each row shows the orde
 - Each served height produces a book for every configured market, including unchanged books. Each matched maker execution gets a separate trade row before its market’s block close. One SQLite transaction commits all markets at that height. The latest verified height can lag the head. Resync clears the displayed book and resets scanner history. Stalls retain the last observation with a stale warning. Monitor node lag as well as arrival age.
 - Live charts and scanner windows use local receipt time. Catch-up can compress a long interval into a short burst. Use block time for exchange-time analysis. Hover a trade for maker order ID, size, height and block timestamp. The tape, footprint and signed flow include executions at all prices. Older snapshot-only tapes still label flow unavailable.
 - The live viewer loads up to 4,000 recent events on open or market switch. It then processes new rows in sequence, presenting each new block close separately. A slow or background tab can fall behind. The recorder runs independently. For older events use replay with `--at-seq`.
-- All L4 commands require a new database. Depth defaults to 20 price levels per side, adjustable with `--depth 1` through `--depth 50`. Native queue extraction is limited to selected levels. Every close stores a queue snapshot, so disk consumption can be substantial. Measure CPU and disk usage before monitoring many markets. The live tape grows until stopped.
+- All L4 commands require a new database. Depth defaults to 20 price levels per side, adjustable with `--depth 1` through `--depth 50`. Native queue extraction is limited to selected levels. Every close stores a compressed queue update, so disk consumption can be substantial. Measure CPU and disk usage before monitoring many markets. The live tape grows until stopped.
 - Keep the SQLite database. Its orders table is keyed by book sequence and is fetched on demand. JSON clips and Parquet exports include the main tape only. Order IDs are public but potentially linkable. Keep the terminal on localhost.
+
+### Queue storage and monitoring
+
+Live queue updates store compressed changes by price level. Full snapshots occur on the first book, after every gap and every 128 observations per market. Viewing an order queue replays at most 127 changes and preserves price-time priority. The inspector also reads older uncompressed tapes. Keep the complete SQLite database because individual changes depend on previous rows.
+
+The terminal reports exchange age (display time minus exchange time), ingestion lag (receipt minus exchange time) and receipt-to-display lag (including polling and rendering backlog). Keep clocks synchronized. Use `--rules`, `--clock` and `--suppress-catchup` with scan, live or replay. These switches govern alerts, while chart position and live trade flow follow receipt time. For local browser tests install Playwright and Chromium or set `HL_CHROMIUM` to a Chromium executable.
+
+For node tapes the status line shows expected, received, missing and duplicate heights separately per input including read-ahead. A fault at a later height preserves the preceding valid frames. See [stream integrity](../docs/live.md#ordered-fault-delivery-and-integrity-counters).

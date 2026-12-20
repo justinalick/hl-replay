@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from hl_market import l4, replay, store, web
+from hl_market import l4, replay, scanner, store, web
 
 
 @pytest.mark.parametrize("coin,books,fills", [("SOL", 8259, 931), ("BTC", 1776, 3253)])
@@ -199,6 +199,21 @@ def test_native_burst_to_sqlite(tmp_path, coin):
         books = db.execute("SELECT payload FROM events WHERE kind='book' ORDER BY seq")
         heights = [json.loads(row[0])["block"] for row in books]
         assert heights == list(range(start + 1, end + 1))
+        counts = live.stats()["integrity"]
+        assert all(
+            c["expected"] == c["received"] == 10000
+            and c["missing"] == c["duplicates"] == 0
+            for c in counts.values()
+        )
+        with db:
+            db.execute(
+                "UPDATE events SET recv=2000000000000+seq WHERE exchange_ms IS NOT NULL"
+            )
+        automatic = list(scanner.scan(db))
+        assert automatic == list(scanner.scan(db, clock="exchange"))
+        assert len(automatic) == (24 if coin == "SOL" else 21)
+        assert not list(scanner.scan(db, suppress_catchup=True))
+        assert all(a["catchup"] for a in automatic)
         trades = [
             json.loads(row[0])
             for row in db.execute(
@@ -226,3 +241,36 @@ def test_native_burst_to_sqlite(tmp_path, coin):
             assert Decimal(str(trade["sz"])) == Decimal(
                 str(e["size_before"])
             ) - Decimal(str(e["size_after"]))
+
+
+def test_queue_delta_random_seeks_and_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(l4, "KEYFRAME", 3)
+    path = tmp_path / "db"
+    expected = {}
+    with l4.destination(path, "node-live") as db:
+        queues = l4.Queues()
+        with db:
+            for i in range(12):
+                if i == 7:
+                    queues.previous.clear()
+                for coin in ["X", "Y"]:
+                    rows = [
+                        {"side": "bid", "px": 1, "oid": coin + str(j), "sz": j}
+                        for j in range(25)
+                    ]
+                    if i % 2:
+                        rows.reverse()
+                    if i % 4:
+                        rows.append({"side": "ask", "px": 2, "oid": str(i)})
+                    if i == 5:
+                        rows = []
+                    l4.write(db, coin, "book", i, i, {}, rows, queues)
+                    expected[len(expected) + 1] = rows
+        assert db.execute("SELECT sum(length(payload)) FROM orders").fetchone()[
+            0
+        ] < sum(len(json.dumps(v)) for v in expected.values())
+        for seq in reversed(expected):
+            assert l4.unpack(db, seq) == expected[seq]
+        with db:
+            db.execute("DELETE FROM orders WHERE seq<15")
+        assert l4.unpack(db, 15) == expected[15]

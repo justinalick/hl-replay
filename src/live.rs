@@ -447,11 +447,23 @@ fn head(line: &[u8]) -> Result<(u64, u64, u64), String> {
 enum Trouble {
     Gap { from: u64, to: u64 },
     Conflict(u64),
-    Malformed(String),
+    Malformed(u64, String),
+}
+
+/// Cumulative line counts since opening a node stream. Counts include read-ahead.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StreamCounts {
+    /// Distinct advancing heights read.
+    pub received: u64,
+    /// Heights skipped between consecutive advancing lines.
+    pub missing: u64,
+    /// Repeated heights including conflicting copies.
+    pub duplicates: u64,
 }
 
 /// Follows one stream's hourly files.
 struct Tail {
+    counts: StreamCounts,
     stream: Stream,
     dir: PathBuf,
     path: Option<PathBuf>,
@@ -482,6 +494,7 @@ impl Tail {
         Self {
             stream,
             dir,
+            counts: StreamCounts::default(),
             path: None,
             src: None,
             growing: false,
@@ -658,7 +671,10 @@ impl Tail {
         let (b, h, written) = match head(&line) {
             Ok(x) => x,
             Err(e) => {
-                trouble.push(Trouble::Malformed(format!("{}: {e}", self.stream.name())));
+                trouble.push(Trouble::Malformed(
+                    self.next.unwrap_or(self.start),
+                    format!("{}: {e}", self.stream.name()),
+                ));
                 return;
             }
         };
@@ -668,6 +684,7 @@ impl Tail {
         }
         let next = *self.next.get_or_insert(b);
         if b < next {
+            self.counts.duplicates += 1;
             // A repeat: compare with the copy kept.
             let same = b >= self.hash_base
                 && self
@@ -686,7 +703,9 @@ impl Tail {
             }
             return;
         }
+        self.counts.received += 1;
         if b > next {
+            self.counts.missing += b - next;
             trouble.push(Trouble::Gap {
                 from: next,
                 to: b - 1,
@@ -968,6 +987,7 @@ pub struct Live {
     delivery: Delivery,
     decoder: LiveDecoder,
     tails: Vec<Tail>,
+    faults: BTreeMap<u64, Vec<Trouble>>,
     has_statuses: bool,
     books: Vec<Book>,
     /// Books at the last checkpoint, and the events since, per market.
@@ -1054,6 +1074,7 @@ impl Live {
             delivery: Delivery::default(),
             decoder: LiveDecoder::new(&reader, has_statuses),
             tails,
+            faults: BTreeMap::new(),
             has_statuses,
             books: vec![Book::default(); n],
             base: vec![Book::default(); n],
@@ -1316,6 +1337,11 @@ impl Live {
         self.poll_inner(false)
     }
 
+    /// Per-input block integrity counters, including buffered lines.
+    pub fn stream_counts(&self) -> impl Iterator<Item = (&'static str, StreamCounts)> + '_ {
+        self.tails.iter().map(|t| (t.stream.name(), t.counts))
+    }
+
     /// Advance by at most one joined block. Call repeatedly until both the
     /// returned block is absent and Progress.blocks is zero, then wait.
     /// Use a dedicated reader: ordinary poll/run discard pending delivery.
@@ -1427,7 +1453,14 @@ impl Live {
         if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
             self.stats.read_ns += u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
         }
-        self.troubles(trouble, &mut p.notes);
+        // Read-ahead may discover faults many blocks beyond the next join.
+        for fault in trouble {
+            let at = match &fault {
+                Trouble::Gap { from, .. } => *from,
+                Trouble::Conflict(h) | Trouble::Malformed(h, _) => *h,
+            };
+            self.faults.entry(at).or_default().push(fault);
+        }
         self.join(&mut p, single)?;
         self.check_stall(&mut p.notes);
         self.try_checkpoint(&mut p.notes);
@@ -1567,8 +1600,8 @@ impl Live {
                     b,
                     notes,
                 ),
-                Trouble::Malformed(m) => {
-                    let need = self.head.unwrap_or(0) + 1;
+                Trouble::Malformed(at, m) => {
+                    let need = at.max(self.head.unwrap_or(0) + 1);
                     self.stop(format!("malformed line in {m}"), need, notes);
                 }
             }
@@ -1595,6 +1628,27 @@ impl Live {
                         break;
                     }
                 }
+            }
+            // A missing stream may still supply earlier blocks. Only cross
+            // the fault barrier once the common prefix has drained.
+            let boundary = self.head.map_or(0, |h| h.saturating_add(1));
+            let ready = self.tails.iter().all(|t| !t.out.is_empty());
+            let through = if ready {
+                self.tails
+                    .iter()
+                    .filter_map(|t| t.out.front().map(|g| g.block))
+                    .max()
+                    .unwrap_or(boundary)
+            } else {
+                boundary
+            };
+            while self
+                .faults
+                .first_key_value()
+                .is_some_and(|(&h, _)| h <= through)
+            {
+                let (_, faults) = self.faults.pop_first().expect("pending fault");
+                self.troubles(faults, &mut p.notes);
             }
             let fronts: Option<Vec<u64>> = self
                 .tails

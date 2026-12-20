@@ -202,6 +202,7 @@ impl NativeLive {
             health.set_item("blocks_since_verified", lag)?;
         }
         out.set_item("health", health)?;
+        out.set_item("integrity", self.integrity(py)?)?;
         Ok(out)
     }
 
@@ -221,6 +222,19 @@ impl NativeLive {
     /// Why the watch could not be set up, if it could not.
     fn watch_error(&self) -> Option<String> {
         self.inner.watch_error().map(str::to_owned)
+    }
+
+    fn integrity<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let result = PyDict::new(py);
+        for (name, c) in self.inner.stream_counts() {
+            let counts = PyDict::new(py);
+            counts.set_item("received", c.received)?;
+            counts.set_item("expected", c.received + c.missing)?;
+            counts.set_item("missing", c.missing)?;
+            counts.set_item("duplicates", c.duplicates)?;
+            result.set_item(name, counts)?;
+        }
+        Ok(result)
     }
 
     /// Health as a dict.
@@ -386,6 +400,7 @@ impl NativeLive {
         let s = self.inner.stats();
         let d = PyDict::new(py);
         d.set_item("blocks", s.blocks)?;
+        d.set_item("integrity", self.integrity(py)?)?;
         d.set_item("events", s.events)?;
         d.set_item("latency_samples", s.latency_ns.len())?;
         for (name, v) in [("latency_ns", &s.latency_ns), ("cost_ns", &s.cost_ns)] {
