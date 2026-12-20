@@ -1,0 +1,278 @@
+//! Portable multi-order checks. Only the embedded scenarios are executed.
+use std::{collections::BTreeMap, fmt, fs, marker::PhantomData};
+
+use hl_replay::book::Book;
+use hl_replay::replay::{Replay, ReplayConfig};
+use hl_replay::sim::{CancelTiming, SimConfig, Simulator, Tif};
+use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Value, json};
+
+const VECTORS: &str = include_str!("../../public_data/matching-v2.json");
+
+#[derive(Deserialize)]
+struct Suite {
+    schema: u32,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    id: String,
+    impact: bool,
+    cancel_timing: String,
+    blocks: Vec<Block>,
+    expected: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+struct Block {
+    events: Vec<Vec<Value>>,
+    after: Vec<Vec<Value>>,
+}
+
+fn event(row: &[Value], ts_ns: u64, seq: u64) -> Result<Event, String> {
+    let [op, oid, side, px, args @ ..] = row else {
+        return Err("invalid event".into());
+    };
+    let side = match side.as_str() {
+        Some("bid") => Side::Bid,
+        Some("ask") => Side::Ask,
+        _ => return Err("invalid side".into()),
+    };
+    let (kind, class) = match (op.as_str(), args) {
+        (Some("add"), [sz]) => (
+            EventKind::Add {
+                sz: Sz(sz.as_u64().ok_or("invalid size")?),
+                insert_before: None,
+            },
+            Class::Maker,
+        ),
+        (Some("fill"), [before, after]) => (
+            EventKind::Fill {
+                before: Sz(before.as_u64().ok_or("invalid size")?),
+                after: Sz(after.as_u64().ok_or("invalid size")?),
+            },
+            Class::Taker,
+        ),
+        (Some("system_cancel"), []) => (
+            EventKind::Remove {
+                reason: RemoveReason::SystemCancel(12),
+            },
+            Class::Taker,
+        ),
+        _ => return Err("invalid event".into()),
+    };
+    Ok(Event {
+        ts_ns,
+        block: None,
+        seq,
+        oid: oid.as_u64().ok_or("invalid oid")?,
+        side,
+        px: Px(px.as_i64().ok_or("invalid price")?),
+        kind,
+        class,
+    })
+}
+
+fn simulate(case: &Case) -> Result<Vec<Row>, String> {
+    let mut events = Vec::new();
+    for (i, block) in case.blocks.iter().enumerate() {
+        for row in &block.events {
+            events.push(event(row, (i as u64 + 1) * 1_000_000, events.len() as u64)?);
+        }
+    }
+    let cfg = SimConfig {
+        impact: case.impact,
+        cancel_timing: match case.cancel_timing.as_str() {
+            "before" => CancelTiming::BeforeTakers,
+            "after" => CancelTiming::AfterTakers,
+            _ => return Err("invalid cancel timing".into()),
+        },
+        ..SimConfig::default()
+    };
+    let replay = Replay::new(Book::default(), &events, ReplayConfig::default());
+    let mut sim = Simulator::unverified(replay, cfg);
+    let mut ids = Vec::new();
+    for block in &case.blocks {
+        sim.step()
+            .ok_or("empty block")?
+            .map_err(|e| e.to_string())?;
+        for action in &block.after {
+            match action.as_slice() {
+                [op, tif, px, sz] if op == "submit" => {
+                    let tif = match tif.as_str() {
+                        Some("Alo") => Tif::Alo,
+                        Some("Gtc") => Tif::Gtc,
+                        Some("Ioc") => Tif::Ioc,
+                        _ => return Err("invalid time in force".into()),
+                    };
+                    let px = Px(px.as_i64().ok_or("invalid price")?);
+                    let sz = Sz(sz.as_u64().ok_or("invalid size")?);
+                    ids.push(sim.submit(Side::Bid, px, sz, tif));
+                }
+                [op, index] if op == "cancel" => {
+                    let i = index
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or("invalid cancel index")?;
+                    sim.cancel(*ids.get(i).ok_or("unknown order")?);
+                }
+                _ => return Err("invalid action".into()),
+            }
+        }
+    }
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let order = sim.order(id);
+            Row(BTreeMap::from([
+                ("status".into(), format!("{:?}", order.status).into()),
+                ("filled".into(), order.filled.0.into()),
+                ("remaining".into(), (order.sz.0 - order.filled.0).into()),
+                (
+                    "ahead".into(),
+                    sim.queue_position(id).map(|q| q.ahead.0).into(),
+                ),
+                ("cancel_missed".into(), order.cancel_missed.into()),
+            ]))
+        })
+        .collect())
+}
+
+// A normal JSON map would silently keep the last copy of a conflicting
+// result. Refuse repeats at both levels, including escaped spellings.
+fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<BTreeMap<String, T>, D::Error> {
+    struct Unique<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Unique<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object with unique keys")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if out.contains_key(&key) {
+                    return Err(de::Error::custom(format!("duplicate key {key:?}")));
+                }
+                out.insert(key, map.next_value()?);
+            }
+            Ok(out)
+        }
+    }
+    input.deserialize_map(Unique(PhantomData))
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(transparent)]
+struct Row(#[serde(deserialize_with = "unique_map")] BTreeMap<String, Value>);
+
+type Results = BTreeMap<String, Vec<Row>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    schema: u32,
+    #[serde(deserialize_with = "unique_map")]
+    results: Results,
+}
+
+fn compare(suite: &Suite, results: &Results) -> (bool, Value) {
+    let expected: BTreeMap<_, _> = suite.cases.iter().map(|c| (&c.id, &c.expected)).collect();
+    let mut missing = Vec::new();
+    let mut mismatches = Vec::new();
+    for (&id, &rows) in &expected {
+        match results.get(id) {
+            None => missing.push(id),
+            Some(actual) if actual != rows => mismatches.push(id),
+            _ => {}
+        }
+    }
+    let extra: Vec<_> = results
+        .keys()
+        .filter(|id| !expected.contains_key(id))
+        .collect();
+    let matched = expected.len() - missing.len() - mismatches.len();
+    let ok = matched == expected.len() && extra.is_empty();
+    (
+        ok,
+        json!({
+            "schema": suite.schema, "matched": matched,
+            "missing": missing, "extra": extra, "mismatches": mismatches,
+        }),
+    )
+}
+
+pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    let suite: Suite = serde_json::from_str(VECTORS).map_err(|e| e.to_string())?;
+    match args {
+        [s] if s == "--vectors" => {
+            print!("{VECTORS}");
+            Ok(true)
+        }
+        [s] if s == "--json" => {
+            let mut results = Results::new();
+            for case in &suite.cases {
+                let rows = simulate(case).map_err(|e| format!("{}: {e}", case.id))?;
+                if results.insert(case.id.clone(), rows).is_some() {
+                    return Err(format!("duplicate case {}", case.id));
+                }
+            }
+            let (ok, report) = compare(&suite, &results);
+            println!("{}", json!({"schema": suite.schema, "results": results}));
+            if !ok {
+                eprintln!("{report}");
+            }
+            Ok(ok)
+        }
+        [s, path] if s == "--verify" => {
+            let data = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            // Serde also accepts struct fields in positional arrays.
+            if !data.trim_ascii_start().starts_with(b"{") {
+                return Err(format!(
+                    "{path}: expected a JSON object with schema and results"
+                ));
+            }
+            let submission: Submission =
+                serde_json::from_slice(&data).map_err(|e| format!("{path}: {e}"))?;
+            if submission.schema != suite.schema {
+                return Err(format!("expected matching results schema {}", suite.schema));
+            }
+            let (ok, report) = compare(&suite, &submission.results);
+            println!("{report}");
+            Ok(ok)
+        }
+        _ => Err("choose --vectors, --json or --verify FILE".into()),
+    }
+}
+
+#[test]
+fn corrupt_expectation_fails() {
+    let mut suite: Suite = serde_json::from_str(VECTORS).unwrap();
+    let results = suite
+        .cases
+        .iter()
+        .map(|c| (c.id.clone(), simulate(c).unwrap()))
+        .collect();
+    assert!(compare(&suite, &results).0);
+    suite.cases[0].expected[0]
+        .0
+        .insert("filled".into(), json!(-1));
+    let (ok, report) = compare(&suite, &results);
+    assert!(!ok);
+    assert_eq!(report["mismatches"], json!([suite.cases[0].id]));
+}
+
+#[test]
+fn rejects_duplicate_case_and_order_keys() {
+    for input in [
+        r#"{"schema":2,"results":{"a":[],"a":[]}}"#,
+        r#"{"schema":2,"results":{"a":[{"filled":5,"filled":1}]}}"#,
+    ] {
+        assert!(serde_json::from_str::<Submission>(input).is_err());
+    }
+}

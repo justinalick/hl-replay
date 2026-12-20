@@ -1,6 +1,6 @@
 # Local execution tools
 
-Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for the command line (`cost` works without the feature; `review` and `benchmark` need it). Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1. Keep account files and traces private.
+Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark`. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for the multi-order matching suite (schema 2). Keep account files and traces private.
 
 ## P0 • 01 • How much can I trade?
 
@@ -122,10 +122,40 @@ print(parity(replay, "probe.jsonl"))
 
 Run `python -m hl_replay parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
 
-**12 • Rules.** [Matching vectors](../src/public_data/matching-v1.json) describe a single hypothetical bid under seven hand-calculated scenarios. The native simulator and an independent Python reader check them, including the 400 ms cutoff. The Python test also corrupts an expectation to demonstrate detection.
+### 12 • Compare matching engines
+
+The [original seven cases](../src/public_data/matching-v1.json) check single bids, including the 400 ms priority cutoff. The [nine multi-order cases](../src/public_data/matching-v2.json) check how orders interact. All outcomes are hand-calculated examples of the simulator's rules. Agreement cannot establish how the exchange would handle a real order.
+
+From a checkout, build the current CLI and compare the native engine with the independent Python reader. The reader needs only Python 3.9+ and its standard library.
+
+```sh
+cargo build --locked
+target/debug/hl-replay matching --vectors > cases.json
+target/debug/hl-replay matching --json > native.json
+python3 python/tests/test_matching_vectors.py > independent.json
+target/debug/hl-replay matching --verify independent.json
+```
+
+To test another engine, feed it `cases.json` and write its final order states in the same format as `native.json`. Pass that file to `--verify`. The command compares results against the embedded expectations. It never executes a submitted file. A clean comparison reports `matched: 9` with empty `missing`, `extra` and `mismatches` lists. Differences exit 1 and identify the affected cases. Invalid JSON, a wrong schema or invalid usage exits 2. The native run also exits 1 if its results disagree with the expectations.
+
+| Cases | What to check |
+|---|---|
+| `ioc-independent`, `ioc-depletion` | Two buys of two lots each see a three-lot ask. With impact off each sees three lots. With impact on the second gets only one. |
+| `better-price-first` | The later bid at 101 gets two lots before the earlier bid at 100 gets one. |
+| `cancel-before-print`, `cancel-after-print` | Moving cancels after takers changes which bid fills first and whether its cancel misses. |
+| `system-cancel-clears-queue`, `blocker-remains` | A print behind both bids can fill them only if the historical order ahead is removed within that block. |
+| `cancel-before-gtc`, `cancel-after-gtc` | A cancel arriving alongside a GTC misses the pending order under the usual phase order. The ALO is already resting. |
+
+Each entry of `cases` identifies a scenario by `id`. Set `impact` and `cancel_timing` from that entry, replay its `blocks` and compare the final order states with `expected`. With `impact` enabled, orders consume shared liquidity in price and time order. With it disabled, each order sees the original historical flow.
+
+Each case starts with an empty book, integer ticks and lots, one block of latency and no fees. Blocks are 1 ms apart starting at 1 ms. In each block apply maker adds, due hypothetical ALOs, due cancels for `before`, due IOC/GTC bids, then historical taker events. The `after` timing moves cancels to the end. The block's `after` actions are decisions for the next block, in array order.
+
+- Historical events use `["add", oid, side, price, size]`, `["fill", oid, side, price, before, after]` and `["system_cancel", oid, side, price]`. The last two are taker-phase events.
+- Actions use `["submit", tif, price, size]` for a bid or `["cancel", index]` for a zero-based submission index.
+- Results have `schema` equal to 2 and a `results` object keyed by case ID. Each value is an array in submission order. Report `status`, cumulative `filled`, unfilled `remaining` (including canceled or expired lots), historical lots `ahead` (null unless resting) and the boolean `cancel_missed`. Use JSON integers for lots, since `2.0` and `2` compare differently. Duplicate case IDs and duplicate order fields are invalid.
 
 ## Review and release gates
 
 Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
 
-Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, day-clustered uncertainty and extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Expand the portable matching cases to multi-order phase races and exchange cancellations before using them as an exchange conformance suite.
+Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, day-clustered uncertainty and extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Exchange conformance would require independent observations of actual matching outcomes.
