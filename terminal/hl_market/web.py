@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .scanner import Scanner
+from .scanner import CLOCKS, DEFAULT, Scanner
 from .store import open_db, read
 
 ROOT = Path(__file__).parent
@@ -20,9 +20,9 @@ ASSETS = {
 
 
 class Tape:
-    def __init__(self, path):
+    def __init__(self, path, rules=DEFAULT, clock="auto", suppress_catchup=False):
         self.path = path
-        self.engine = Scanner()
+        self.engine = Scanner(rules, clock, suppress_catchup)
         self.alerts = []
         self.cursor = 0
         self.lock = threading.Lock()
@@ -113,4 +113,12 @@ def register(commands):
     p = commands.add_parser("live", help="View a growing tape on localhost")
     p.add_argument("db")
     p.add_argument("--port", type=int, default=8765)
-    p.set_defaults(run=lambda args: serve(Tape(args.db), args.port))
+    p.add_argument("--rules")
+    p.add_argument("--clock", choices=CLOCKS, default="auto")
+    p.add_argument("--suppress-catchup", action="store_true")
+    p.set_defaults(run=run_live)
+
+
+def run_live(args):
+    rules = json.loads(Path(args.rules).read_text()) if args.rules else DEFAULT
+    serve(Tape(args.db, rules, args.clock, args.suppress_catchup), args.port)

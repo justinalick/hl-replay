@@ -93,3 +93,13 @@ def test_live_demo_plays_the_bundled_fixture():
         assert live.l2("SOL", 1)
         root = demo._d.root()
     assert not Path(root).exists()
+
+
+def test_chunked_events_equal_whole_session():
+    import pytest
+    replay = hl_replay.OxfordReplay(*hl_replay.fixture_paths())
+    chunks = list(replay.event_chunks(8191))
+    assert max(map(len, chunks)) == 8191
+    assert [row for df in chunks for row in df.iter_rows()] == replay.events().rows()
+    with pytest.raises(ValueError):
+        next(replay.event_chunks(0))

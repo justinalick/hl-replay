@@ -2,6 +2,7 @@
 
 import json
 import time
+import zlib
 from contextlib import closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -16,7 +17,7 @@ def native():
         import hl_replay
     except ImportError as exc:
         raise ValueError(
-            "install the native reader with pip install './terminal[l4]'"
+            "install the native reader with pip install ./python ./terminal"
         ) from exc
     return hl_replay
 
@@ -38,13 +39,68 @@ def encode(data):
     return json.dumps(data, allow_nan=False, separators=(",", ":"))
 
 
-def write(db, coin, kind, t, exchange, data, orders=None):
+# Keyframes bound seek cost. Deltas replace complete changed price queues so
+# priority insertions, removals and size-ahead values retain their exact order.
+KEYFRAME = 128
+
+
+class Queues:
+    def __init__(self):
+        self.previous = {}
+
+    def pack(self, coin, seq, orders):
+        levels = {}
+        for order in orders:
+            key = (order["side"], order["px"])
+            levels.setdefault(key, []).append(order)
+        old, parent, distance = self.previous.get(coin, ({}, None, 0))
+        if distance >= KEYFRAME:
+            old, parent, distance = {}, None, 0
+        changed = [rows for key, rows in levels.items() if old.get(key) != rows]
+        patch = [parent, list(levels), changed]
+        self.previous[coin] = (levels, seq, distance + 1)
+        return zlib.compress(encode(patch).encode(), 1)
+
+
+def unpack(db, seq):
+    patches = []
+    for _ in range(KEYFRAME):
+        row = db.execute("SELECT payload FROM orders WHERE seq=?", (seq,)).fetchone()
+        if not row:
+            raise ValueError("unknown or incomplete order snapshot")
+        if isinstance(row[0], str):
+            # Historical block changes and tapes created before compression.
+            return json.loads(row[0])
+        try:
+            parent, keys, changed = json.loads(zlib.decompress(row[0]))
+        except zlib.error as exc:
+            raise ValueError("corrupt queue snapshot") from exc
+        patches.append((keys, changed))
+        if parent is None:
+            break
+        if parent >= seq:
+            raise ValueError("invalid queue ancestry")
+        seq = parent
+    else:
+        raise ValueError("missing queue keyframe")
+    levels = {}
+    for keys, changed in reversed(patches):
+        for rows in changed:
+            levels[(rows[0]["side"], rows[0]["px"])] = rows
+        levels = {tuple(key): levels[tuple(key)] for key in keys}
+    return [order for rows in levels.values() for order in rows]
+
+
+def write(db, coin, kind, t, exchange, data, orders=None, queues=None):
     cursor = db.execute(
         "INSERT INTO events(coin,kind,recv,exchange_ms,payload,trade_key) VALUES(?,?,?,?,?,?)",
         (coin, kind, t, exchange, encode(data), data.get("tid")),
     )
     if orders is not None:
-        db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, encode(orders)))
+        payload = (
+            queues.pack(coin, cursor.lastrowid, orders) if queues else encode(orders)
+        )
+        db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, payload))
 
 
 def details(tape, q):
@@ -56,10 +112,7 @@ def details(tape, q):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'"
         ).fetchone():
             raise ValueError("no L4 data")
-        row = db.execute("SELECT payload FROM orders WHERE seq=?", (seq,)).fetchone()
-        if not row:
-            raise ValueError("unknown book")
-        return json.loads(row[0])
+        return unpack(db, seq)
 
 
 def levels(block, side, depth):
@@ -71,7 +124,15 @@ def levels(block, side, depth):
 
 
 def archive(db, session, coin, source, depth):
-    events = session.events().iter_rows(named=True)
+    if not hasattr(session, "event_chunks"):
+        raise ValueError(
+            "bounded L4 import requires this checkout's binding: pip install ./python"
+        )
+    events = (
+        event
+        for frame in session.event_chunks()
+        for event in frame.iter_rows(named=True)
+    )
     previous = -1
     report = session.report
     count = 0
@@ -197,7 +258,10 @@ def follow(db, live, markets, depth, seconds=None):
     state = None
     last = time.time_ns() // 1_000_000
 
+    queues = Queues()
+
     def gap(reason, t):
+        queues.previous.clear()
         with db:
             for c in markets:
                 write(db, c, "gap", t, None, {"source": "node-live", "reason": reason})
@@ -243,6 +307,7 @@ def follow(db, live, markets, depth, seconds=None):
                         ns // 1_000_000 if ns else None,
                         book,
                         orders,
+                        queues,
                     )
             head = block
             state = None

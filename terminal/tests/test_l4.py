@@ -135,3 +135,36 @@ def test_native_queue():
                     )
                 return
     pytest.fail("LiveDemo did not seed a book")
+
+
+def test_queue_delta_random_seeks_and_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(l4, "KEYFRAME", 3)
+    path = tmp_path / "db"
+    expected = {}
+    with l4.destination(path, "node-live") as db:
+        queues = l4.Queues()
+        with db:
+            for i in range(12):
+                if i == 7:
+                    queues.previous.clear()
+                for coin in ["X", "Y"]:
+                    rows = [
+                        {"side": "bid", "px": 1, "oid": coin + str(j), "sz": j}
+                        for j in range(25)
+                    ]
+                    if i % 2:
+                        rows.reverse()
+                    if i % 4:
+                        rows.append({"side": "ask", "px": 2, "oid": str(i)})
+                    if i == 5:
+                        rows = []
+                    l4.write(db, coin, "book", i, i, {}, rows, queues)
+                    expected[len(expected) + 1] = rows
+        assert db.execute("SELECT sum(length(payload)) FROM orders").fetchone()[
+            0
+        ] < sum(len(json.dumps(v)) for v in expected.values())
+        for seq in reversed(expected):
+            assert l4.unpack(db, seq) == expected[seq]
+        with db:
+            db.execute("DELETE FROM orders WHERE seq<15")
+        assert l4.unpack(db, 15) == expected[15]

@@ -283,9 +283,16 @@ impl Session {
         Ok(d)
     }
 
-    /// Every joined event as columns.
-    fn events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let ev: &[Event] = &self.events;
+    /// A bounded slice of the joined events, or the entire session.
+    #[pyo3(signature=(offset=0, limit=None))]
+    fn events<'py>(
+        &self,
+        py: Python<'py>,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let tail = self.events.get(offset..).unwrap_or_default();
+        let ev = &tail[..limit.unwrap_or(tail.len()).min(tail.len())];
         let n = ev.len();
         let (mut ts, mut seq, mut oid) = (
             Vec::with_capacity(n),
