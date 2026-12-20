@@ -208,3 +208,35 @@ cargo run --release --example cancel_first -- \
 ```
 
 Details: [mcp/README.md](../mcp/README.md).
+
+## Verify a browser replay clip
+
+From a checkout, reproduce a clip from the original Oxford files and compare
+it with a saved copy. This command leaves the file untouched.
+
+```sh
+p=tests/fixtures/oxford/btc_20251201_00
+cargo run --release --example viewer_clip -- --verify \
+  "${p}_book_diffs.jsonl.gz" "${p}_order_statuses.bin.gz" \
+  "${p}_trades.jsonl.gz" BTC 60 120 viewer/clip.json
+```
+
+The offsets are whole seconds from the first joined event. The start is
+inclusive and the end exclusive. Both modes reconcile the inputs and reject
+an empty selection. Omit `--verify` to write the clip, replacing the named
+file. Keep the dataset attribution with any published copy.
+
+- Exit 0 means the JSON bytes match exactly. The report gives the requested
+  window and the first and last observed event times in nanoseconds.
+- Exit 1 means the file differs. Diagnostics compare metadata, initial depth,
+  then block boundaries and events in replay order, using zero-based indices.
+  Whitespace changes alone also fail. Files larger than twice the expected
+  length plus 1 MiB fail without detailed comparison.
+- Exit 2 indicates an error such as invalid arguments, unreadable inputs,
+  failed reconciliation or JSON that cannot decode as a clip.
+
+Several windows can include the same blocks. A match checks reproducibility
+with this generator. It cannot establish a unique window, source provenance
+or agreement with exchange state. The version 1 format keeps the exact
+`t0_ns` integer in JSON, which JavaScript can round. Use the CLI report for
+exact bounds. The viewer uses relative millisecond offsets for playback.

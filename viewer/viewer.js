@@ -25,9 +25,17 @@ let clip, book, nextBlock, clock, playing = false, speed = 1, lastFrame = 0;
 // Flashes keyed by "side:px": { kind, at } where `at` is wall time.
 const flashes = new Map();
 
-const pxFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, useGrouping: false });
-function fmtPx(p) { return pxFmt.format((p + clip.px_base) / 10 ** clip.px_decimals); }
-function fmtSz(s) { return (s / 10 ** clip.sz_decimals).toFixed(clip.sz_decimals > 3 ? 4 : 2); }
+// Format integer ticks/lots directly. A spread or a block's total fills
+// can exceed the safe Number range even when each input is exact.
+function decimal(units, places) {
+  const digits = String(units);
+  if (!places) return digits;
+  const sign = digits.startsWith("-") ? "-" : "";
+  const value = digits.slice(sign.length).padStart(places + 1, "0");
+  return sign + value.slice(0, -places) + "." + value.slice(-places);
+}
+function fmtPx(p) { return decimal(p + clip.px_base, clip.px_decimals); }
+function fmtSz(s) { return decimal(s, clip.sz_decimals); }
 function fmtTime(ms) {
   const d = new Date(Number(BigInt(clip.t0_ns) / 1000000n) + ms);
   return d.toISOString().slice(11, 23);
@@ -63,7 +71,7 @@ function applyBlock(b, show) {
     phase[ev.class[i]]++;
     const key = side + ":" + px;
     if (kind === KIND.FILL || kind === KIND.FILLREMOVE) {
-      if (d < 0) trades.set(key, (trades.get(key) || 0) - d);
+      if (d < 0) trades.set(key, (trades.get(key) ?? 0n) - BigInt(d));
       flashes.set(key, { kind: "fill", at: now });
     } else if (kind === KIND.ADD) {
       if (flashes.get(key)?.kind !== "fill") flashes.set(key, { kind: "add", at: now });
@@ -118,6 +126,8 @@ function updateText() {
   const bb = bestOf(0), ba = bestOf(1);
   if (bb !== undefined && ba !== undefined) {
     $("spread").textContent = `bid ${fmtPx(bb)}  ask ${fmtPx(ba)}`;
+  } else {
+    $("spread").textContent = "";
   }
 }
 
@@ -195,7 +205,7 @@ function draw() {
     ctx.globalAlpha = 1;
     ctx.fillStyle = C.ink;
     ctx.textAlign = "right";
-    ctx.fillText(fmtPx(px), priceW - 8, y + rowH / 2);
+    ctx.fillText(fmtPx(px), priceW - 8, y + rowH / 2, Math.max(1, priceW - 12));
     if (sz === 0) return; // a level a taker just emptied
     const label = fmtSz(sz);
     const end = priceW + 6 + scale(sz);
@@ -203,11 +213,11 @@ function draw() {
       // No room after the bar: write the size inside its end.
       ctx.fillStyle = C.panel;
       ctx.textAlign = "right";
-      ctx.fillText(label, end - 6, y + rowH / 2);
+      ctx.fillText(label, end - 6, y + rowH / 2, Math.max(1, end - priceW - 12));
     } else {
       ctx.fillStyle = C.muted;
       ctx.textAlign = "left";
-      ctx.fillText(label, end + 6, y + rowH / 2);
+      ctx.fillText(label, end + 6, y + rowH / 2, Math.max(1, w - end - 6));
     }
   };
 
@@ -223,7 +233,7 @@ function draw() {
   if (bb !== undefined && ba !== undefined) {
     ctx.fillStyle = C.muted;
     ctx.textAlign = "right";
-    ctx.fillText(`spread ${fmtPx(ba - bb - clip.px_base)}`, priceW - 8, mid + rowH / 2);
+    ctx.fillText(`spread ${decimal(BigInt(ba) - BigInt(bb), clip.px_decimals)}`, w - 8, mid + rowH / 2, Math.max(1, w - 16));
   }
   bids.forEach(([px, sz], i) => row((ROWS_PER_SIDE + 1 + i) * rowH, 0, px, sz));
 }
