@@ -236,6 +236,8 @@ impl fmt::Display for Gap {
 /// Replay failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayError {
+    /// A recorded clip cannot represent this replay.
+    ClipLimit(&'static str),
     /// Invalid queue-value sampling schedule, rejected before replay.
     InvalidSchedule(&'static str),
     /// A gap with `fail_on_gap` set.
@@ -252,6 +254,7 @@ pub enum ReplayError {
 impl fmt::Display for ReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ClipLimit(reason) => write!(f, "clip limit: {reason}"),
             Self::InvalidSchedule(reason) => write!(f, "invalid sampling schedule: {reason}"),
             Self::Gap(g) => write!(f, "gap: {g}"),
             Self::Book { seq, err } => write!(f, "event {seq}: {err}"),

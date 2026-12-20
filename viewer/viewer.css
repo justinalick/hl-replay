@@ -43,7 +43,7 @@ a { color: var(--focus); }
 
 .tape { border-left: 1px solid var(--rule); padding-left: 12px; min-width: 0; }
 .tape ol { list-style: none; margin: 0; padding: 0; font-size: 0.85rem; height: 520px; overflow: hidden; }
-.tape li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 2px 0; }
+.tape li { overflow-wrap: anywhere; display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 2px 0; }
 .tape li.buy .px { color: var(--bid); }
 .tape li.sell .px { color: var(--ask); }
 .tape .sz { color: var(--muted); }

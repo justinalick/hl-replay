@@ -71,7 +71,7 @@ pub enum BookError {
         /// Event `after`.
         after: Sz,
     },
-    /// The slab is full (more than `u32::MAX - 1` live orders).
+    /// The order slab is full or the level would exceed `u64::MAX` lots.
     Capacity,
 }
 
@@ -105,7 +105,7 @@ impl fmt::Display for BookError {
                     before.0, after.0, tracked.0
                 )
             }
-            Self::Capacity => write!(f, "order slab is full"),
+            Self::Capacity => write!(f, "order slab full or price level size overflow"),
         }
     }
 }
@@ -269,7 +269,8 @@ impl Book {
     ///
     /// Returns [`BookError::DuplicateOid`] if `oid` already rests,
     /// [`BookError::BadAnchor`] if `insert_before` is not resting at the same side and
-    /// price, and [`BookError::Capacity`] if the slab is full.
+    /// price, and [`BookError::Capacity`] if the slab is full or the level's
+    /// total size would overflow. A rejected add leaves the book unchanged.
     pub fn add(
         &mut self,
         oid: u64,
@@ -295,39 +296,45 @@ impl Book {
             }
             None => None,
         };
-        let node = Node {
-            oid,
-            side,
-            px,
-            sz,
-            prev: NIL,
-            next: NIL,
-        };
-        let slot = if let Some(s) = self.free.pop() {
-            self.nodes[s as usize] = node;
+        // Check slot capacity before creating a level, and leave the free
+        // list untouched until we know the level can hold the new size.
+        let slot = if let Some(&s) = self.free.last() {
             s
         } else {
-            let s = u32::try_from(self.nodes.len())
+            u32::try_from(self.nodes.len())
                 .ok()
                 .filter(|&s| s != NIL)
-                .ok_or(BookError::Capacity)?;
-            self.nodes.push(node);
-            s
+                .ok_or(BookError::Capacity)?
         };
-        self.index.insert(oid, slot);
-        let level = *self.levels(side).get_or_insert_with(px, || Level {
+        let levels = match side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        };
+        let level = levels.get_or_insert_with(px, || Level {
             head: NIL,
             tail: NIL,
             total: 0,
             count: 0,
         });
+        let total = level.total.checked_add(sz.0).ok_or(BookError::Capacity)?;
         let (prev, next) = match anchor {
             Some(a) => (self.nodes[a as usize].prev, a),
             None => (level.tail, NIL),
         };
-        self.nodes[slot as usize].prev = prev;
-        self.nodes[slot as usize].next = next;
-        let mut level = level;
+        let node = Node {
+            oid,
+            side,
+            px,
+            sz,
+            prev,
+            next,
+        };
+        if self.free.pop().is_some() {
+            self.nodes[slot as usize] = node;
+        } else {
+            self.nodes.push(node);
+        }
+        self.index.insert(oid, slot);
         if prev == NIL {
             level.head = slot;
         } else {
@@ -338,9 +345,8 @@ impl Book {
         } else {
             self.nodes[next as usize].prev = slot;
         }
-        level.total += sz.0;
+        level.total = total;
         level.count += 1;
-        *self.levels(side).get_mut(px).expect("level just inserted") = level;
         self.zero_sized += usize::from(sz.0 == 0);
         Ok(())
     }
@@ -722,6 +728,53 @@ mod tests {
         let mut b = healthy(); // the count of emptied orders drifts
         b.corrupt_for_test();
         assert!(broken(&b).contains("the book counts 1"), "{}", broken(&b));
+    }
+
+    #[test]
+    fn level_size_overflow_rejects_the_whole_add() {
+        for side in [Side::Bid, Side::Ask] {
+            let mut book = Book::default();
+            let px = Px(5);
+            book.add(1, side, px, Sz(u64::MAX), None).unwrap();
+            let before = book.snapshot();
+            assert_eq!(
+                book.add(1, side, px, Sz(1), None),
+                Err(BookError::DuplicateOid(1))
+            );
+            assert_eq!(
+                book.add(2, side, px, Sz(1), Some(9)),
+                Err(BookError::BadAnchor { oid: 2, anchor: 9 })
+            );
+            for anchor in [Some(1), None] {
+                assert_eq!(
+                    book.add(2, side, px, Sz(1), anchor),
+                    Err(BookError::Capacity)
+                );
+                assert_eq!(book.snapshot(), before);
+                assert_eq!(book.level(side, px).unwrap().total, u64::MAX);
+                assert_eq!(book.queue_ahead(1), Some(Sz(0)));
+                assert!(!book.contains(2));
+                assert_eq!(book.nodes.len(), 1);
+                book.check_structure().unwrap();
+            }
+
+            // A failed insert must leave a reusable slab slot available.
+            book.add(3, side, Px(6), Sz(1), None).unwrap();
+            let slot = book.index[&3];
+            book.remove(3).unwrap();
+            assert_eq!(
+                book.add(2, side, px, Sz(1), Some(1)),
+                Err(BookError::Capacity)
+            );
+            assert_eq!(book.free, [slot]);
+            assert_eq!(book.snapshot(), before);
+            book.fill(1, Sz(u64::MAX), Sz(u64::MAX - 1)).unwrap();
+            book.add(2, side, px, Sz(1), Some(1)).unwrap();
+            assert_eq!(book.index[&2], slot);
+            assert_eq!(book.level(side, px).unwrap().total, u64::MAX);
+            assert_eq!(book.queue_ahead(1), Some(Sz(1)));
+            book.check_structure().unwrap();
+        }
     }
 
     #[test]
