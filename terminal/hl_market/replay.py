@@ -12,9 +12,19 @@ LIMIT = 20000
 
 class Replay:
     def __init__(
-        self, path, coin=None, start=1, end=None, at=None, rules=scanner.DEFAULT
+        self,
+        path,
+        coin=None,
+        start=1,
+        end=None,
+        at=None,
+        rules=scanner.DEFAULT,
+        clock="auto",
+        suppress_catchup=False,
     ):
         self.path = path
+        self.clock = clock
+        self.suppress_catchup = suppress_catchup
         self.rules = scanner.ruleset(rules)
         with closing(open_db(path)) as db:
             db.execute("BEGIN")
@@ -55,14 +65,17 @@ class Replay:
         if path != "/data" or q["coin"][0] not in self.coins:
             raise ValueError("unknown route or market")
         coin = q["coin"][0]
-        engine = scanner.Scanner(self.rules)
+        engine = scanner.Scanner(self.rules, self.clock, self.suppress_catchup)
         with closing(open_db(self.path)) as db:
             db.execute("BEGIN")
             start = self.start
-            if self.at:
+            anchor = int(q["anchor"][0]) if "anchor" in q else self.at
+            if anchor is not None:
+                if not self.start <= anchor <= self.end:
+                    raise ValueError("anchor outside selection")
                 row = db.execute(
                     "SELECT seq FROM events WHERE coin=? AND seq BETWEEN ? AND ? ORDER BY seq DESC LIMIT 1 OFFSET ?",
-                    (coin, start, self.at, LIMIT // 2),
+                    (coin, start, anchor, LIMIT // 2),
                 ).fetchone()
                 if row:
                     start = row[0]
@@ -90,7 +103,16 @@ class Replay:
 def run(args):
     rules = json.loads(Path(args.rules).read_text()) if args.rules else scanner.DEFAULT
     web.serve(
-        Replay(args.db, args.coin, args.start_seq, args.end_seq, args.at_seq, rules),
+        Replay(
+            args.db,
+            args.coin,
+            args.start_seq,
+            args.end_seq,
+            args.at_seq,
+            rules,
+            args.clock,
+            args.suppress_catchup,
+        ),
         args.port,
     )
 
@@ -105,5 +127,7 @@ def register(commands):
     p.add_argument("--end-seq", type=int)
     p.add_argument("--at-seq", type=int)
     p.add_argument("--rules")
+    p.add_argument("--clock", choices=scanner.CLOCKS, default="auto")
+    p.add_argument("--suppress-catchup", action="store_true")
     p.add_argument("--port", type=int, default=8766)
     p.set_defaults(run=run)

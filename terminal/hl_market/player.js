@@ -6,6 +6,7 @@ function player(meta) {
     running = false,
     last = 0,
     limited = false;
+  let anchor = meta.at;
   const state = { index: 0, time: 0, load, seek };
   function control(tag, id, label) {
     const n = cell(bar, tag, "");
@@ -33,12 +34,16 @@ function player(meta) {
     cell(speed, "option", n + "×").value = n;
   speed.value = 1;
   button("first", "Start", () => jump(0));
-  button("prev", "−1", () => jump(state.index - 1));
+  button("prev", "−1", () => {
+    if (state.index > 0) jump(state.index - 1);
+  });
   button("next", "+1", () => jump(state.index + 1));
   for (const kind of ["trade", "book", "alert"])
     button(kind === "book" ? "next-book" : kind, "Next " + kind, () => {
       pause();
-      const nextAlert = alerts.find((a) => a.seq > tape[state.index]?.seq);
+      const nextAlert = alerts.find(
+        (a) => a.seq > (tape[state.index]?.seq ?? 0),
+      );
       const i =
         kind === "alert"
           ? tape.findIndex((e) => e.seq === nextAlert?.seq)
@@ -55,7 +60,7 @@ function player(meta) {
   const position = cell(bar, "small", "");
   position.id = "position";
   button("save", "Export visible JSON", () => {
-    if (!tape.length) return;
+    if (state.index < 0 || !tape.length) return;
     const visible = tape
       .slice(0, state.index + 1)
       .filter((e) => e.recv >= state.time - 1000 * el("window").value);
@@ -83,6 +88,7 @@ function player(meta) {
     if (!tape.length) return;
     state.index = Math.max(0, Math.min(tape.length - 1, i));
     const e = tape[state.index];
+    anchor = e.seq;
     state.time = t ?? e.recv;
     slider.value = state.index;
     focusTime = null;
@@ -121,7 +127,10 @@ function player(meta) {
         }
       }
       if (i === tape.length - 1) pause();
-      show(i, running ? target : undefined);
+      if (i < 0) {
+        state.time = target;
+        render();
+      } else show(i, running ? target : undefined);
     }
     if (running) frame = requestAnimationFrame(tick);
   }
@@ -130,19 +139,44 @@ function player(meta) {
     const token = version;
     el("mode").textContent = "LOADING";
     position.textContent = "";
+    const asOf = state.time;
     state.index = 0;
     render();
     try {
       const data = await request(
-        "/data?" + new URLSearchParams({ coin: el("coin").value }),
+        "/data?" +
+          new URLSearchParams({
+            coin: el("coin").value,
+            ...(anchor == null ? {} : { anchor }),
+          }),
       );
       if (token !== version) return;
       tape = data.events;
       alerts = data.alerts;
       limited = data.limited;
       slider.max = tape.length - 1;
-      const i = meta.at ? tape.findIndex((e) => e.seq >= meta.at) : 0;
-      jump(i < 0 ? tape.length - 1 : i);
+      // Keep the global receipt/sequence watermark across symbol switches.
+      if (anchor == null) {
+        jump(0);
+        return;
+      }
+      const watermark = anchor;
+      let i = tape.length - 1;
+      while (
+        i >= 0 &&
+        (tape[i].seq > watermark || (asOf && tape[i].recv > asOf))
+      )
+        i--;
+      if (i < 0) {
+        state.index = -1;
+        slider.value = 0;
+        el("mode").textContent = "REPLAY";
+        position.textContent = "No earlier observation · +1 to advance";
+        render();
+        return;
+      }
+      show(i, asOf || tape[i].recv);
+      anchor = watermark;
     } catch (e) {
       if (token === version) {
         el("health").textContent = String(e);

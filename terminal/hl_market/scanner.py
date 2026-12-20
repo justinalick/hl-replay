@@ -1,7 +1,6 @@
-"""Causal, receipt-time scanner. Only compare observations from the same session."""
+"""Causal, clock-selectable scanner. Only compare observations from the same session."""
 
 import json
-import math
 import operator
 import statistics
 import time
@@ -41,22 +40,48 @@ DEFAULT = [
 ]
 
 
+CLOCKS = ("auto", "exchange", "receipt")
+
+
+def number(x):
+    return type(x) in (float, int) and abs(x) <= 1e300
+
+
 def ruleset(rules):
+    if not isinstance(rules, list):
+        raise ValueError("rules must be a JSON array")  # noqa: TRY004 - invalid JSON schema
     seen = set()
     for r in rules:
-        if (
-            not r["name"]
-            or r["name"] in seen
-            or not r["all"]
-            or r.get("cooldown", 60) < 0
-        ):
-            raise ValueError("bad rule name, conditions or cooldown")
-        seen.add(r["name"])
-        for k, op, v in r["all"]:
+        if not isinstance(r, dict) or r.keys() - {"name", "all", "coins", "cooldown"}:
+            raise ValueError("unexpected rule field or type")
+        name = r.get("name")
+        cooldown = r.get("cooldown", 60)
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise ValueError("rule names must be nonempty and unique")
+        seen.add(name)
+        if not number(cooldown) or cooldown < 0:
+            raise ValueError("cooldown must be finite and nonnegative")
+        if "coins" in r:
+            coins = r["coins"]
             if (
-                k not in set.union(*METRICS.values())
+                not isinstance(coins, list)
+                or not coins
+                or not all(isinstance(c, str) and c and c == c.strip() for c in coins)
+                or len(set(coins)) != len(coins)
+            ):
+                raise ValueError("coins must be a nonempty array of distinct symbols")
+        if not isinstance(r.get("all"), list) or not r["all"]:
+            raise ValueError("expected at least one condition")
+        for cond in r["all"]:
+            if not isinstance(cond, (list, tuple)) or len(cond) != 3:
+                raise ValueError("expected [metric, comparison, threshold]")
+            k, op, v = cond
+            if (
+                not isinstance(k, str)
+                or k not in set.union(*METRICS.values())
+                or not isinstance(op, str)
                 or op not in OPS
-                or not math.isfinite(v)
+                or not number(v)
             ):
                 raise ValueError(f"bad condition {k}")
     return rules
@@ -96,8 +121,24 @@ class Market:
         self.cool = {}
         self.start = None
 
+    def expire(self, t):
+        while self.trades and self.trades[0][0] <= t - 30000:
+            _, v, s = self.trades.popleft()
+            self.vol -= v
+            self.delta -= s
+        if not self.trades:
+            self.vol = self.delta = 0
+        if "trade" in self.latest:
+            stamp, values = self.latest["trade"]
+            # Preserve the original freshness time and previously emitted alerts.
+            updated = {**values, "volume_30s": self.vol, "delta_30s": self.delta}
+            if stamp // 30000 != t // 30000:
+                updated.pop("volume_multiple", None)
+            self.latest["trade"] = (stamp, updated)
+
     def update(self, e):
         t, k, d = e["recv"], e["kind"], e["data"]
+        self.expire(t)
         if self.start is None:
             self.start = t
         m = {}
@@ -120,10 +161,6 @@ class Market:
             self.trades.append((t, amount, signed))
             self.vol += amount
             self.delta += signed
-            while self.trades[0][0] <= t - 30000:
-                _, v, s = self.trades.popleft()
-                self.vol -= v
-                self.delta -= s
             m = {"trade_usd": amount, "volume_30s": self.vol, "delta_30s": self.delta}
             slot = t // 30000
             last = self.buckets[-1][0] if self.buckets else slot - 1
@@ -152,7 +189,11 @@ class Market:
 
 
 class Scanner:
-    def __init__(self, rules=DEFAULT):
+    def __init__(self, rules=DEFAULT, clock="auto", suppress_catchup=False):
+        if clock not in CLOCKS:
+            raise ValueError("unknown clock")
+        self.clock = clock
+        self.suppress = suppress_catchup
         self.rules = ruleset(rules)
         self.markets = {}
 
@@ -163,8 +204,28 @@ class Scanner:
             return []
         if e["data"].get("bootstrap"):
             return []
+        source = e["data"].get("source")
+        exchange = self.clock == "exchange" or (
+            self.clock == "auto" and source in ("node-live", "node", "oxford")
+        )
+        observed = e.get("exchange_ms")
+        if exchange:
+            if observed is None:
+                return []
+            t = observed
         state = self.markets.setdefault(c, Market())
-        changed = state.update(e)
+        if state.start is not None and t < state.last:
+            # Late public packets cannot be applied to an already evaluated window.
+            return []
+        state.last = t
+        changed = state.update({**e, "recv": t})
+        catching = (
+            source == "node-live"
+            and observed is not None
+            and e["recv"] - observed > 5000
+        )
+        if catching and self.suppress:
+            return []
         values = {
             key: v
             for timestamp, m in state.latest.values()
@@ -187,7 +248,10 @@ class Scanner:
                 alerts.append(
                     {
                         "seq": e["seq"],
-                        "recv": t,
+                        "recv": e["recv"],
+                        "clock": "exchange" if exchange else "receipt",
+                        "time_ms": t,
+                        "catchup": catching,
                         "coin": c,
                         "rule": r["name"],
                         "values": values,
@@ -196,8 +260,10 @@ class Scanner:
         return alerts
 
 
-def scan(db, rules=DEFAULT, follow=False, after=0):
-    engine = Scanner()
+def scan(
+    db, rules=DEFAULT, follow=False, after=0, clock="auto", suppress_catchup=False
+):
+    engine = Scanner(rules, clock, suppress_catchup)
     end = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
     cursor = 0
     while True:
@@ -219,11 +285,12 @@ def markout(db, alert, horizon):
     mid = alert["values"].get("mid")
     if not mid:
         return None
-    target = alert["recv"] + horizon * 1000
+    target = alert.get("time_ms", alert["recv"]) + horizon * 1000
+    field = "exchange_ms" if alert.get("clock") == "exchange" else "recv"
     row = db.execute(
-        """SELECT kind,payload FROM events WHERE coin=? AND seq>? AND recv<=?
-        AND (kind='gap' OR (kind='book' AND recv>=?)) ORDER BY seq LIMIT 1""",
-        (alert["coin"], alert["seq"], target + 5000, target),
+        f"""SELECT kind,payload FROM events WHERE coin=? AND seq>?
+        AND (kind='gap' OR (kind='book' AND {field} BETWEEN ? AND ?)) ORDER BY seq LIMIT 1""",
+        (alert["coin"], alert["seq"], target, target + 5000),
     ).fetchone()
     if not row or row[0] == "gap":
         return None
@@ -243,7 +310,9 @@ def cli(args):
             if args.follow
             else 0
         )
-        for alert in scan(db, rules, args.follow, start):
+        for alert in scan(
+            db, rules, args.follow, start, args.clock, args.suppress_catchup
+        ):
             if args.forward:
                 alert["forward_seconds"] = args.forward
                 alert["return_bps"] = markout(db, alert, args.forward)
@@ -256,6 +325,12 @@ def register(commands):
     )
     p.add_argument("db")
     p.add_argument("--rules")
+    p.add_argument("--clock", choices=CLOCKS, default="auto")
+    p.add_argument(
+        "--suppress-catchup",
+        action="store_true",
+        help="Warm state without alerts for node blocks over five seconds behind",
+    )
     p.add_argument(
         "--forward", type=int, help="offline midpoint return after N seconds"
     )
