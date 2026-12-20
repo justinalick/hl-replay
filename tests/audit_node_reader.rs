@@ -198,6 +198,11 @@ fn raw_fills_cannot_rewind_within_a_selected_window() {
     let late = stream(&[101, 102, 103, 101]);
     assert!(reader.read(diffs.as_bytes(), late.as_bytes()).is_err());
     assert!(reader.read(late.as_bytes(), fills.as_bytes()).is_err());
+    // A node may still be writing the very last line outside the window.
+    let partial = format!("{diffs}\n{{\"block_number\":104,");
+    let read = |tail: &str| reader.read(tail.as_bytes(), tail.as_bytes());
+    assert_eq!(read(&partial).unwrap().blocks, Some((101, 102)));
+    assert!(read(&format!("{partial}\n{}", line(105, 105, ""))).is_err());
 }
 
 #[test]

@@ -71,7 +71,9 @@ A malformed last line of a file is treated as cut off mid-write, which is normal
 
 ## Replaying a window
 
-`NodeReader` (and `NodeReplay`) refuses any block that does not follow the previous one by exactly one, including before the window starts. For files with rewinds or gaps outside your window, read them through `check::WindowReader`, which applies the rule above: it passes blocks `from..=to` once each, in order, fails on a conflicting copy or a cut in the middle of a file, and fails at the end if a block of the window is not there.
+Raw `NodeReader` requires consecutive diff blocks and one fills line for each selected block. It rejects repeats of those blocks even after the requested end. For files with rewinds or gaps outside your window, use `check::WindowReader`. It emits blocks `from..=to` once each, in order, and checks all supplied files for conflicting copies before returning the final block. A missing block or a cut in the middle of a file raises an error.
+
+Python `NodeReplay` uses `WindowReader` when you pass `to_block`. Without it the raw reader rules apply.
 
 ```rust
 use hl_replay::check::WindowReader;
@@ -95,4 +97,4 @@ The tests in `tests/check_fixture.rs` do this on copies of the fixture with a 98
 - Checkpoint heights are read from file names, not from the files. A checkpoint whose name has no height is listed with a note and can't start a window.
 - A window is a statement about the files, not about the book. Whether the book rebuilds exactly is known only from the replay, which checks every checkpoint in the window.
 - The streaming (non-by-block) outputs and `.lz4` files are not read.
-- From Python, `WindowReader` is not yet exposed: give `NodeReplay` a window whose files hold no rewind or gap before it.
+- `NodeDir` and Python `NodeReplay.from_node_dir` select hours by their starting heights for bounded reads. For a directory-wide check, including rewinds in hours outside that selection, use `hl-replay check` or `hl-replay extract`.

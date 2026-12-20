@@ -757,7 +757,8 @@ impl NodeReader {
 
     /// Read diffs and fills (both `--batch-by-block`). Each selected diff
     /// block needs one matching fills line, even when its events are empty.
-    /// Both streams are read through EOF to detect late repeats.
+    /// Both streams are read through EOF to detect late repeats. A cut-off
+    /// final line beyond the window is ignored during this tail check.
     /// For files with rewinds, use [`crate::check::WindowReader`] first.
     ///
     /// # Errors
@@ -902,13 +903,17 @@ fn reject_rewinds(
     struct Height {
         block_number: u64,
     }
-    for (i, line) in lines {
+    let mut lines = lines.peekable();
+    while let Some((i, line)) = lines.next() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
-        let Height { block_number } =
-            serde_json::from_str(&line).map_err(|e| rec(stream, i + 1, e))?;
+        let Height { block_number } = match serde_json::from_str(&line) {
+            Ok(h) => h,
+            Err(e) if e.is_eof() && lines.peek().is_none() => break,
+            Err(e) => return Err(rec(stream, i + 1, e)),
+        };
         if (first..=last).contains(&block_number) {
             return Err(rec(
                 stream,
