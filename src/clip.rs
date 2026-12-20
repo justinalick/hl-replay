@@ -12,7 +12,7 @@
 //! decodes the written JSON on its own and checks that every level matches
 //! the engine's book after every block.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
@@ -58,7 +58,8 @@ impl Kind {
 pub type Levels = Vec<[i64; 3]>;
 
 /// The book at the start of the clip.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Init {
     /// Bid levels, best (highest) first.
     pub bids: Levels,
@@ -67,7 +68,8 @@ pub struct Init {
 }
 
 /// Block table, one entry per block.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Blocks {
     /// Block time in ms after [`Clip::t0_ns`].
     pub t_ms: Vec<u32>,
@@ -76,7 +78,8 @@ pub struct Blocks {
 }
 
 /// Event columns, all the same length, in execution order.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Events {
     /// 0 for bid, 1 for ask.
     pub side: Vec<u8>,
@@ -91,7 +94,8 @@ pub struct Events {
 }
 
 /// A precomputed clip of a replay. See the module docs.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Clip {
     /// Layout version, [`FORMAT`].
     pub format: u32,
@@ -103,7 +107,8 @@ pub struct Clip {
     pub sz_decimals: u32,
     /// Where the data comes from, shown by the viewer.
     pub source: String,
-    /// Time of the first block, ns since the Unix epoch.
+    /// Time of the first block, ns since the Unix epoch. This absolute
+    /// timestamp is the only integer not bounded to JavaScript's safe range.
     pub t0_ns: u64,
     /// Added to every price in the clip.
     pub px_base: i64,
@@ -125,7 +130,13 @@ impl Clip {
     ///
     /// # Errors
     ///
-    /// The first [`ReplayError`] of the replay.
+    /// Reusing an already failed replay for another step returns a clip limit error.
+    /// Returns replay failures or [`ReplayError::ClipLimit`] for decreasing
+    /// timestamps, block offsets or event indices beyond `u32`, or prices,
+    /// deltas or level totals outside the browser's exact integer range.
+    /// A limit detected while recording a block is returned after applying
+    /// that block. A replay failure within it takes precedence. Earlier
+    /// blocks are not rolled back.
     pub fn record(
         replay: &mut Replay<'_>,
         scale: Scale,
@@ -140,37 +151,42 @@ impl Clip {
             if e.ts_ns >= from_ns {
                 break;
             }
-            if let Some(r) = replay.step() {
-                r?;
-            }
+            let block = replay
+                .step()
+                .ok_or(ReplayError::ClipLimit("replay already failed"))??;
+            check_time(events, &block)?;
         }
         let book = replay.book();
         let px_base = mid_px(book).unwrap_or(0);
         let mut rec = Recorder {
             px_base,
             ev: Events::default(),
+            error: None,
         };
         let mut blocks = Blocks::default();
         let mut first_ts = None;
         let init = Init {
-            bids: levels(book, Side::Bid, px_base),
-            asks: levels(book, Side::Ask, px_base),
+            bids: try_levels(book, Side::Bid, px_base)?,
+            asks: try_levels(book, Side::Ask, px_base)?,
         };
         while let Some(e) = events.get(replay.position()) {
             if e.ts_ns >= to_ns {
                 break;
             }
-            let Some(r) = replay.step_observed(&mut rec) else {
-                break;
-            };
-            let b = r?;
+            let b = replay
+                .step_observed(&mut rec)
+                .ok_or(ReplayError::ClipLimit("replay already failed"))??;
+            if let Some(err) = rec.error.take() {
+                return Err(err);
+            }
+            check_time(events, &b)?;
             let t0 = *first_ts.get_or_insert(b.ts_ns);
-            blocks
-                .t_ms
-                .push(u32::try_from((b.ts_ns - t0) / 1_000_000).expect("clip under 49 days"));
-            blocks
-                .end
-                .push(u32::try_from(rec.ev.kind.len()).expect("clip under 4 G events"));
+            let ms = (b.ts_ns - t0) / 1_000_000;
+            blocks.t_ms.push(
+                u32::try_from(ms)
+                    .map_err(|_| ReplayError::ClipLimit("millisecond offset exceeds u32"))?,
+            );
+            blocks.end.push(event_end(rec.ev.kind.len())?);
         }
         Ok(Self {
             format: FORMAT,
@@ -206,12 +222,66 @@ impl Clip {
     }
 }
 
+fn check_time(events: &[Event], block: &Block) -> Result<(), ReplayError> {
+    if block.start > 0 && events[block.start - 1].ts_ns > block.ts_ns {
+        return Err(ReplayError::ClipLimit("block time went backwards"));
+    }
+    Ok(())
+}
+
+fn event_end(count: usize) -> Result<u32, ReplayError> {
+    u32::try_from(count).map_err(|_| ReplayError::ClipLimit("event count exceeds u32"))
+}
+
+const MAX_SAFE: u64 = (1 << 53) - 1;
+
+fn check_price(price: i64) -> Result<i64, ReplayError> {
+    if price.unsigned_abs() > MAX_SAFE {
+        return Err(ReplayError::ClipLimit(
+            "price exceeds JavaScript safe integer range",
+        ));
+    }
+    Ok(price)
+}
+
+fn offset(px: Px, base: i64) -> Result<i64, ReplayError> {
+    // Both operands have already been bounded before the subtraction.
+    check_price(check_price(px.0)? - base)
+}
+
+fn size(lots: u64) -> Result<i64, ReplayError> {
+    if lots > MAX_SAFE {
+        return Err(ReplayError::ClipLimit(
+            "size exceeds JavaScript safe integer range",
+        ));
+    }
+    Ok(i64::try_from(lots).expect("53 bits fit in i64"))
+}
+
 /// Levels of one side, best first, prices relative to `px_base`.
+///
+/// # Errors
+///
+/// Returns [`ReplayError::ClipLimit`] if the base, a price, a price
+/// offset or a total is outside JavaScript's safe integer range.
+pub fn try_levels(book: &Book, side: Side, px_base: i64) -> Result<Levels, ReplayError> {
+    check_price(px_base)?;
+    book.levels_best_first(side)
+        .map(|(px, l)| Ok([offset(px, px_base)?, size(l.total)?, i64::from(l.count)]))
+        .collect()
+}
+
+/// Levels of one side for trusted inputs. Prices are relative to `px_base`.
+///
+/// # Panics
+///
+/// If a level total or relative price cannot fit in `i64`. For browser
+/// output, use [`try_levels`] to check the narrower safe integer range.
 pub fn levels(book: &Book, side: Side, px_base: i64) -> Levels {
     book.levels_best_first(side)
         .map(|(px, l)| {
             [
-                px.0 - px_base,
+                px.0.checked_sub(px_base).expect("relative price fits i64"),
                 i64::try_from(l.total).expect("size fits i64"),
                 i64::from(l.count),
             ]
@@ -219,25 +289,44 @@ pub fn levels(book: &Book, side: Side, px_base: i64) -> Levels {
         .collect()
 }
 
-/// Midpoint of the best bid and ask, rounded down to a tick.
+/// Midpoint rounded toward the bid, as in the original clip format.
 fn mid_px(book: &Book) -> Option<i64> {
     let (Px(b), Px(a)) = (book.best_bid()?, book.best_ask()?);
-    Some(b + (a - b) / 2)
+    let mid = i128::from(b) + (i128::from(a) - i128::from(b)) / 2;
+    Some(i64::try_from(mid).expect("midpoint between i64 prices"))
 }
 
 struct Recorder {
     px_base: i64,
     ev: Events,
+    error: Option<ReplayError>,
 }
 
-impl Observer for Recorder {
-    fn on_event(&mut self, book: &Book, e: &Event) {
+impl Recorder {
+    fn record_event(&mut self, book: &Book, e: &Event) -> Result<(), ReplayError> {
+        let px = offset(e.px, self.px_base)?;
         let (kind, d) = match e.kind {
-            EventKind::Add { sz, .. } => (Kind::Add, i64::try_from(sz.0).expect("size fits i64")),
-            EventKind::Fill { before, after } => (Kind::Fill, -signed(before.0 - after.0)),
-            EventKind::Resize { before, after } => (Kind::Resize, -signed(before.0 - after.0)),
+            EventKind::Add { sz, .. } => {
+                let delta = size(sz.0)?;
+                // Only adds can increase the total above the seed bound.
+                let total = book.level(e.side, e.px).map_or(0, |l| l.total);
+                size(total.saturating_add(sz.0))?;
+                (Kind::Add, delta)
+            }
+            EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
+                let kind = if matches!(e.kind, EventKind::Fill { .. }) {
+                    Kind::Fill
+                } else {
+                    Kind::Resize
+                };
+                let removed = before
+                    .0
+                    .checked_sub(after.0)
+                    .ok_or(ReplayError::ClipLimit("negative reduction"))?;
+                (kind, -size(removed)?)
+            }
             EventKind::Remove { reason } => {
-                let left = book.size_of(e.oid).map_or(0, |s| signed(s.0));
+                let left = size(book.size_of(e.oid).map_or(0, |s| s.0))?;
                 let kind = match reason {
                     RemoveReason::Fill => Kind::FillRemove,
                     RemoveReason::Cancel => Kind::Cancel,
@@ -251,18 +340,23 @@ impl Observer for Recorder {
             Side::Bid => 0,
             Side::Ask => 1,
         });
-        self.ev.px.push(e.px.0 - self.px_base);
+        self.ev.px.push(px);
         self.ev.kind.push(kind as u8);
         self.ev.class.push(e.class as u8);
         self.ev.d.push(d);
+        Ok(())
+    }
+}
+
+impl Observer for Recorder {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        if self.error.is_none() {
+            self.error = self.record_event(book, e).err();
+        }
     }
 
     fn on_phase(&mut self, _: &Book, _: &Batch, _: Class) {}
     fn on_block_end(&mut self, _: &Book, _: &Block) {}
-}
-
-fn signed(v: u64) -> i64 {
-    i64::try_from(v).expect("size fits i64")
 }
 
 #[cfg(test)]
@@ -287,6 +381,119 @@ mod tests {
                 insert_before: None,
             },
             class: Class::Maker,
+        }
+    }
+
+    fn record(book: Book, events: &[Event]) -> Result<Clip, ReplayError> {
+        let cfg = ReplayConfig {
+            fail_on_gap: false,
+            ..ReplayConfig::default()
+        };
+        let mut replay = Replay::new(book, events, cfg);
+        Clip::record(&mut replay, Scale::perp(5), "BTC", "test", 0, u64::MAX)
+    }
+
+    fn sized(seq: u64, lots: u64) -> Event {
+        Event {
+            kind: EventKind::Add {
+                sz: Sz(lots),
+                insert_before: None,
+            },
+            ..bid(seq, 0, 1)
+        }
+    }
+
+    #[test]
+    fn clip_clock_and_index_boundaries() {
+        let last = u64::from(u32::MAX) * MS + MS - 1;
+        let first = bid(0, 0, 1);
+        let clip = record(Book::default(), &[first, bid(1, last, 1)]).unwrap();
+        assert_eq!(clip.blocks.t_ms, [0, u32::MAX]);
+        for events in [
+            vec![first, bid(1, last + 1, 1)],
+            vec![first, bid(1, 4, 1), bid(2, 3, 1)],
+        ] {
+            assert!(matches!(
+                record(Book::default(), &events),
+                Err(ReplayError::ClipLimit(_))
+            ));
+        }
+        assert_eq!(event_end(u32::MAX as usize), Ok(u32::MAX));
+        #[cfg(target_pointer_width = "64")]
+        assert!(event_end(u32::MAX as usize + 1).is_err());
+    }
+
+    #[test]
+    fn clip_sizes_are_safe_in_seed_deltas_and_running_totals() {
+        let clip = record(Book::default(), &[sized(0, MAX_SAFE)]).unwrap();
+        assert_eq!(clip.ev.d, [i64::try_from(MAX_SAFE).unwrap()]);
+        for lots in [MAX_SAFE + 1, u64::MAX] {
+            let mut book = Book::default();
+            book.apply(&sized(0, lots)).unwrap();
+            assert!(matches!(record(book, &[]), Err(ReplayError::ClipLimit(_))));
+            assert!(matches!(
+                record(Book::default(), &[sized(0, lots)]),
+                Err(ReplayError::ClipLimit(_))
+            ));
+        }
+        let events = [sized(0, MAX_SAFE), sized(1, 1), bid(2, 1, 2)];
+        let mut replay = Replay::new(Book::default(), &events, ReplayConfig::default());
+        let result = Clip::record(&mut replay, Scale::perp(5), "BTC", "test", 0, 2);
+        assert!(matches!(result, Err(ReplayError::ClipLimit(_))));
+        assert_eq!(replay.position(), 2);
+    }
+
+    #[test]
+    fn clip_rejects_unsafe_absolute_and_relative_prices() {
+        let max = i64::try_from(MAX_SAFE).unwrap();
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(max), Sz(1), None).unwrap();
+        assert_eq!(try_levels(&book, Side::Bid, 0).unwrap(), [[max, 1, 1]]);
+        assert!(try_levels(&book, Side::Bid, -1).is_err());
+        assert!(try_levels(&book, Side::Bid, max + 1).is_err());
+        let ask = Event {
+            side: Side::Ask,
+            ..bid(2, 0, i64::MIN)
+        };
+        assert!(matches!(
+            record(Book::default(), &[ask]),
+            Err(ReplayError::ClipLimit(_))
+        ));
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(i64::MIN), Sz(1), None).unwrap();
+        book.add(2, Side::Ask, Px(i64::MAX), Sz(1), None).unwrap();
+        assert_eq!(mid_px(&book), Some(-1));
+        assert!(matches!(record(book, &[]), Err(ReplayError::ClipLimit(_))));
+    }
+
+    #[test]
+    fn malformed_fill_returns_book_error_before_clip_error() {
+        let fill = Event {
+            kind: EventKind::Fill {
+                before: Sz(1),
+                after: Sz(2),
+            },
+            class: Class::Taker,
+            ..bid(0, 1, 1)
+        };
+        assert!(matches!(
+            record(Book::default(), &[sized(0, 1), fill]),
+            Err(ReplayError::Book { .. })
+        ));
+    }
+
+    #[test]
+    fn clip_deserialization_rejects_unknown_fields() {
+        let clip = record(Book::default(), &[]).unwrap();
+        for key in ["", "init", "blocks", "ev"] {
+            let mut json = serde_json::to_value(&clip).unwrap();
+            let part = if key.is_empty() {
+                &mut json
+            } else {
+                &mut json[key]
+            };
+            part["unknown"] = true.into();
+            assert!(serde_json::from_value::<Clip>(json).is_err());
         }
     }
 

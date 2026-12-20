@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Viewer clips and order book
+
+- Added read-only `viewer_clip --verify` with first-difference diagnostics. See [usage](docs/usage.md#verify-a-browser-replay-clip).
+- Viewer prices and sizes now show every tick and lot. Tape totals and spreads use exact integer arithmetic. Example usage and generation errors now exit 2. Exit 1 indicates a verification mismatch.
+- Clip recording now rejects unsafe browser integers and unrepresentable times. Exhaustive matches on `ReplayError` must handle the new `ClipLimit` variant.
+- The book rejects aggregate quantity overflow before mutation and orders asks correctly across the full signed price range.
+
 ### Queue research
 
 - Added `scripts/queue_value_stream.py` to aggregate M14 twin files one hour at a time and record sample, script and input digests alongside the sums.
