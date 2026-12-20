@@ -102,6 +102,7 @@ mod tests {
     #[test]
     fn only_completed_prior_blocks_can_change_online_probabilities() {
         let mut rows = [1, 20, 21, 21, 22].map(|height| Row {
+            outcome: super::super::Outcome::Neither,
             height,
             x: [0.; 8],
             filled: false,
@@ -121,6 +122,7 @@ mod tests {
         for (hits, misses) in [(29, 30), (30, 29), (30, 30)] {
             let rows: Vec<_> = (0..(2 + hits + misses))
                 .map(|i| Row {
+                    outcome: super::super::Outcome::Neither,
                     height: if i < 2 { 1 } else { 121 },
                     x: [0.; 8],
                     filled: i == 0 || (2..2 + hits).contains(&i),
@@ -138,6 +140,7 @@ mod tests {
     fn clear_improvement_requires_support_and_a_fitted_map() {
         let rows: Vec<_> = (0..1000)
             .map(|height| Row {
+                outcome: super::super::Outcome::Neither,
                 height,
                 x: [0.; 8],
                 filled: height % 10 == 0,
@@ -163,12 +166,13 @@ mod tests {
     fn purged_folds_and_active_map_are_independent_of_test_labels() {
         let mut rows: Vec<_> = (1..=1000)
             .map(|height| Row {
+                outcome: super::super::Outcome::Neither,
                 height,
                 x: [0.; 8],
                 filled: height % 4 == 0,
             })
             .collect();
-        let a = super::super::evaluate(&rows, 0, 1000, true).unwrap();
+        let a = super::super::evaluate(&rows, 0, 1000, true, false).unwrap();
         let fit = &a["calibration"]["fit"];
         assert_eq!(fit["orders"], 240);
         assert_eq!(fit["positives"], 60);
@@ -176,7 +180,7 @@ mod tests {
         for r in &mut rows[680..] {
             r.filled = !r.filled;
         }
-        let b = super::super::evaluate(&rows, 0, 1000, true).unwrap();
+        let b = super::super::evaluate(&rows, 0, 1000, true, false).unwrap();
         assert_eq!(*fit, b["calibration"]["fit"]);
         for i in 0..280 {
             assert_eq!(a["rows"][i]["calibrated"], b["rows"][i]["calibrated"]);
