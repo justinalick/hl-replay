@@ -156,3 +156,16 @@ section {
     margin-left: 0;
   }
 }
+#native {
+  margin: 12px 0;
+  color: #a9c4dd;
+}
+#inspector {
+  padding: 12px;
+  margin-top: 8px;
+  background: #101b29;
+}
+#orders div {
+  grid-template-columns: repeat(6, minmax(120px, 1fr));
+  min-width: 750px;
+}

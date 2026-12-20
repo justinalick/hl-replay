@@ -17,3 +17,6 @@ packages = ["hl_market"]
 
 [tool.setuptools.package-data]
 hl_market = ["*.html", "*.js", "*.css"]
+
+[project.optional-dependencies]
+l4 = ["hl-replay>=0.5.4,<0.6"]

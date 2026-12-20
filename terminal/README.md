@@ -50,3 +50,60 @@ Run `hl-market replay markets.db --coin BTC` and open http://127.0.0.1:8766. Or 
 - The scanner warms up from the preceding gap or earliest retained history, so opening long sessions may take time. Charts show only loaded history. The browser has the whole clip for navigation. Displayed metrics and alerts stop at the playhead. Export downloads JSON of the selected time window through that event, including raw gap and bootstrap records.
 
 This viewer consumes the recorder's SQLite schema. It does not reconstruct order queues or simulate fills.
+
+## Native L4
+
+Install the optional Rust-backed Python reader from the repository root. No Rust build is needed when a compatible wheel exists.
+
+```sh
+pip install './terminal[l4]'
+```
+
+### Oxford in one minute
+
+Try the bundled BTC extract first. Use **Next book** to reach a block close, then **Inspect changes** to pin its order events. Change speed or seek to an alert while keeping the selected table open.
+
+```sh
+d=tests/fixtures/oxford
+hl-market oxford btc.db --coin BTC --diffs "$d"/*diffs* \
+  --statuses "$d"/*statuses* --trades "$d"/*trades*
+hl-market scan btc.db --forward 5
+hl-market replay btc.db
+```
+
+For an extracted [Oxford mirror](../scripts/mirror_oxford.py), select a UTC coin-hour. The native reader supports BTC, ETH and SOL. One import consumes a matching gzipped book diff, accepted order status and trade file. Use separate tapes for distinct hours. A full hour can require several GB of RAM because the native loader and Python event frame both hold the window.
+
+```sh
+hl-market oxford hour.db --mirror /data/oxford --hour 20251201-00 --coin BTC
+hl-market replay hour.db --at-seq 100
+```
+
+The loader reconciles Oxford events and seeds the book from available evidence. Oxford lacks node checkpoint heights. Its block index starts at zero. Fills are joined maker-side book events, with varying evidence for time and size. The import prints native confirmation counts. Cite Albers, Cucuringu, Howison and Shestopaloff, [Oxford L4 dataset](https://doi.org/10.5281/zenodo.18184441), CC BY 4.0. See [attribution](../tests/fixtures/oxford/ATTRIBUTION.md) for the modified extract.
+
+### Node archives
+
+```sh
+d=tests/fixtures/node
+hl-market node sol.db --coin SOL --sz-decimals 2 \
+  --diffs "$d"/*diffs* --fills "$d"/*fills* --checkpoints "$d"/*checkpoint*
+hl-market replay sol.db
+```
+
+Supply chronological files after each flag. Include opening and closing L4 checkpoints named by height. Add matching `--statuses` files when available. The native reader verifies through the closing checkpoint. Unknown removals remain unknown. Each changed block emits its maker fills in event order followed by one post-block book. A fill on an ask is a buy. Quantity is the decrease on the fill event. A subsequent removal adds no volume. At a trade step the ladder still shows the preceding block until the next book. Historical timing uses block milliseconds, with exact nanoseconds preserved as strings. Alert forward returns use this clock.
+
+### Live queue monitor
+
+Start a [node writing batch-by-block files](../docs/live.md) and supply its checkpoint directory and correct market size decimals. Use two shells.
+
+```sh
+hl-market node-live live.db --root ~/hl/data --checkpoints ~/hl/l4 --markets SOL=2 xyz:GOLD=4
+# In the other shell
+hl-market live live.db
+```
+
+Open http://127.0.0.1:8765 and choose **Inspect queue**. Each row shows the order ID, one-based queue position and base size ahead at that price. The pinned snapshot remains labeled while the market moves. Replay a captured queue using `hl-market replay live.db`.
+
+- The live adapter samples the latest serving head on each native update. A span above one means intermediate blocks were coalesced. The latest verified height can lag the head. Resync clears the displayed book and resets scanner history. Stalls retain the last observation with a stale warning. Monitor node lag as well as arrival age.
+- Live queues use receipt time. The Python live reader exposes snapshots without individual executions. Live flow is unavailable. Import node archives for historical executions. A shrinking queue alone cannot establish a cancellation.
+- All L4 commands require a new database. Depth defaults to 20 price levels per side, adjustable with `--depth 1` through `--depth 50`. Live extraction reads the full native queue before filtering. Measure CPU and disk usage before monitoring many markets. The live tape grows until stopped.
+- Keep the SQLite database. Its orders table is keyed by book sequence and is fetched on demand. JSON clips and Parquet exports include the main tape only. Order IDs are public but potentially linkable. Keep the terminal on localhost.

@@ -56,6 +56,10 @@ class Tape:
             return {"events": read(db, after, coin=coin, limit=4000), "alerts": alerts}
 
     def api(self, path, q):
+        if path == "/orders":
+            from .l4 import details
+
+            return details(self, q)
         if path == "/meta":
             return {"coins": self.coins, "mode": "live"}
         if path == "/data":

@@ -6,6 +6,8 @@
 
 hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (offline, blocks that touch the coin: about 86 ms each for SOL; live, chain blocks: about 71 ms; [details](docs/live.md)). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
 
+The [local market terminal](terminal/README.md) lets you inspect live node queues, replay Oxford or checkpoint-verified node archives and scan a public WebSocket recording.
+
 ## Evidence
 
 | | |

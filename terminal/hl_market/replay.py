@@ -45,6 +45,10 @@ class Replay:
             self.at = at
 
     def api(self, path, q):
+        if path == "/orders":
+            from .l4 import details
+
+            return details(self, q)
         if path == "/meta":
             return {
                 "mode": "replay",

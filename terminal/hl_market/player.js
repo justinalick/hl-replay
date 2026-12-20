@@ -61,7 +61,9 @@ function player(meta) {
       .filter((e) => e.recv >= state.time - 1000 * el("window").value);
     const ids = new Set(visible.map((e) => e.seq));
     const body = JSON.stringify({
-      clock: "recv_ms",
+      clock: ["node", "oxford"].includes(tape[state.index].data.source)
+        ? "block_ms"
+        : "recv_ms",
       asOf: state.time,
       events: visible,
       alerts: alerts.filter((a) => ids.has(a.seq)),

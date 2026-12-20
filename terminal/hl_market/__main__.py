@@ -8,9 +8,10 @@ from . import feed, store
 def main():
     p = argparse.ArgumentParser(prog="hl-market")
     commands = p.add_subparsers(dest="command", required=True)
-    from . import replay, scanner, web
+    from . import l4, replay, scanner, web
 
     scanner.register(commands)
+    l4.register(commands)
     web.register(commands)
     replay.register(commands)
     for name in ("record", "snapshot", "status", "export"):
@@ -34,6 +35,11 @@ def main():
         with closing(
             store.open_db(args.db, args.command in ("record", "snapshot"))
         ) as db:
+            if (
+                args.command in ("record", "snapshot")
+                and db.execute("SELECT 1 FROM metadata WHERE key='source'").fetchone()
+            ):
+                raise ValueError("choose a separate tape for public data")
             if args.command == "record":
                 feed.capture(
                     db,
@@ -49,7 +55,7 @@ def main():
                 print(store.export(db, args.out))
     except KeyboardInterrupt:
         return
-    except (ValueError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         p.error(str(exc))
 
 

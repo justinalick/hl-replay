@@ -145,8 +145,16 @@ function render() {
     rev = session.slice().reverse();
   const book = rev.find((e) => e.kind === "book"),
     ctx = rev.find((e) => e.kind === "context");
+  provenance(book, current[gap] ?? current.at(-1));
+  const source =
+    book?.data.source ??
+    current[gap]?.data.source ??
+    current.at(-1)?.data.source;
+  const nodeLive = source === "node-live";
   const age = book ? (cutoff - book.recv) / 1000 : Infinity;
-  const valid = age <= 5,
+  const valid =
+      age <= 5 &&
+      (!nodeLive || (book.exchange_ms && cutoff - book.exchange_ms <= 5000)),
     b = book?.data,
     mid =
       b?.asks.length && b?.bids.length
@@ -169,13 +177,16 @@ function render() {
     ["Funding · bp", fmt((context.funding ?? NaN) * 10000, 4)],
     [
       "Flow · USD",
-      fmt(
-        flow.reduce(
-          (s, e) => s + e.data.px * e.data.sz * (e.data.side === "B" ? 1 : -1),
-          0,
-        ),
-        0,
-      ),
+      nodeLive
+        ? "—"
+        : fmt(
+            flow.reduce(
+              (s, e) =>
+                s + e.data.px * e.data.sz * (e.data.side === "B" ? 1 : -1),
+              0,
+            ),
+            0,
+          ),
     ],
   ]) {
     const tile = cell(summary, "div", "");
@@ -242,8 +253,19 @@ function render() {
     (valid ? "Book observed within 5s" : "STALE / NO CURRENT BOOK") +
     " · " +
     session.length +
-    " buffered events since last visible boundary · arrival clock · bands expire after 5s · limited public depth";
+    " buffered events · " +
+    (source && !nodeLive ? "block" : "arrival") +
+    " clock · bands expire after 5s" +
+    (source ? "" : " · limited public depth") +
+    (nodeLive && book?.exchange_ms
+      ? " · node lag " + fmt((cutoff - book.exchange_ms) / 1000, 1) + " s"
+      : "");
   draw(rows.slice(gapIndex(rows) + 1), end);
+  el("flow").hidden = nodeLive;
+  if (nodeLive) {
+    el("trades").textContent = "No execution stream";
+    el("foot").textContent = "No execution stream";
+  }
 }
 function gapIndex(rows) {
   let i = rows.length - 1;
@@ -251,6 +273,7 @@ function gapIndex(rows) {
   return i;
 }
 async function change() {
+  dismiss();
   const token = ++version;
   cursor = 0;
   tape = [];
@@ -301,3 +324,102 @@ async function init() {
 window.addEventListener("DOMContentLoaded", () =>
   init().catch((e) => (el("health").textContent = String(e))),
 );
+
+let inspection = 0,
+  pinnedSeq = 0;
+function dismiss() {
+  pinnedSeq = 0;
+  inspection++;
+  el("inspector").hidden = true;
+  el("orders").replaceChildren();
+}
+el("close").onclick = dismiss;
+async function inspect(book) {
+  pinnedSeq = book.seq;
+  const token = ++inspection,
+    live = book.data.source === "node-live";
+  const parent = el("orders");
+  el("inspector").hidden = false;
+  el("pinned").textContent =
+    "Pinned · " +
+    book.coin +
+    " · #" +
+    book.seq +
+    " · " +
+    clock(book.recv) +
+    " UTC";
+  parent.textContent = "Loading…";
+  try {
+    const rows = await request("/orders?seq=" + book.seq);
+    if (token !== inspection) return;
+    parent.replaceChildren();
+    line(
+      parent,
+      live
+        ? ["Side", "Price", "Order ID", "Size", "Size ahead", "Place"]
+        : [
+            "Side",
+            "Price",
+            "Order ID",
+            "Event",
+            "Before → after",
+            "Reason / class",
+          ],
+    );
+    const places = new Map();
+    for (const r of rows) {
+      const key = r.side + "-" + r.px;
+      places.set(key, (places.get(key) || 0) + 1);
+      const detail = live
+        ? [r.sz, r.ahead, places.get(key)]
+        : [
+            r.kind,
+            (r.size_before ?? "—") + " → " + (r.size_after ?? "—"),
+            r.remove_reason ?? r.class,
+          ];
+      line(
+        parent,
+        [r.side, r.px, r.oid, ...detail],
+        r.side === "bid" ? "buy" : "sell",
+      );
+    }
+    parent.scrollTop = 0;
+  } catch (e) {
+    if (token === inspection) parent.textContent = String(e);
+  }
+}
+function provenance(book, boundary) {
+  if (book && pinnedSeq > book.seq) dismiss();
+  const d = book?.data ?? boundary?.data,
+    source = d?.source;
+  const live = source === "node-live";
+  el("source").textContent =
+    "UTC · " + (source ? source.toUpperCase() + " L4" : "PUBLIC L2");
+  el("native").hidden = !source;
+  el("inspect").hidden = !book;
+  if (!book || !source) {
+    dismiss();
+    el("origin").textContent = d?.reason ?? "Waiting for first block close";
+    return;
+  }
+  el("inspect").textContent = live ? "Inspect queue" : "Inspect changes";
+  el("inspect").onclick = () => inspect(book);
+  el("origin").textContent = live
+    ? "Block " +
+      d.block +
+      " · verified at " +
+      d.verified_at +
+      " · " +
+      d.orders +
+      " visible orders · " +
+      (d.span ?? "initial") +
+      " block span · executions unavailable"
+    : (source === "oxford"
+        ? "Oxford block index " + d.index
+        : "Block " + d.block + " · verified through " + d.verified_to) +
+      " · " +
+      d.resting +
+      " resting · " +
+      d.changes +
+      " changes · block time";
+}

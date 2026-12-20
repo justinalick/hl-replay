@@ -1,0 +1,295 @@
+"""Rust-backed L4 feeds. Keep order details out of the polling response."""
+
+import json
+import time
+from contextlib import closing, contextmanager
+from datetime import datetime
+from decimal import Decimal
+from itertools import islice
+from pathlib import Path
+
+from .store import open_db
+
+
+def native():
+    try:
+        import hl_replay
+    except ImportError as exc:
+        raise ValueError(
+            "install the native reader with pip install './terminal[l4]'"
+        ) from exc
+    return hl_replay
+
+
+@contextmanager
+def destination(path, source):
+    # A separate tape keeps capture and historical clocks apart.
+    Path(path).touch(exist_ok=False)
+    with closing(open_db(path, True)) as db:
+        db.execute(
+            "CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+        )
+        with db:
+            db.execute("INSERT INTO metadata VALUES('source',?)", (source,))
+        yield db
+
+
+def encode(data):
+    return json.dumps(data, allow_nan=False, separators=(",", ":"))
+
+
+def write(db, coin, kind, t, exchange, data, orders=None):
+    cursor = db.execute(
+        "INSERT INTO events(coin,kind,recv,exchange_ms,payload,trade_key) VALUES(?,?,?,?,?,?)",
+        (coin, kind, t, exchange, encode(data), data.get("tid")),
+    )
+    if orders is not None:
+        db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, encode(orders)))
+
+
+def details(tape, q):
+    seq = int(q["seq"][0])
+    if not getattr(tape, "start", 1) <= seq <= getattr(tape, "end", 2**63 - 1):
+        raise ValueError("outside tape")
+    with closing(open_db(tape.path)) as db:
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'"
+        ).fetchone():
+            raise ValueError("no L4 data")
+        row = db.execute("SELECT payload FROM orders WHERE seq=?", (seq,)).fetchone()
+        if not row:
+            raise ValueError("unknown book")
+        return json.loads(row[0])
+
+
+def levels(block, side, depth):
+    return [
+        [block[f"{side}_px_{i}"], block[f"{side}_sz_{i}"]]
+        for i in range(depth)
+        if block[f"{side}_px_{i}"] is not None
+    ]
+
+
+def archive(db, session, coin, source, depth):
+    events = session.events().iter_rows(named=True)
+    previous = -1
+    report = session.report
+    count = 0
+    with db:
+        db.execute("INSERT INTO metadata VALUES('report',?)", (encode(report),))
+        for frame in session.blocks(depth=depth, chunk_blocks=1000):
+            for b in frame.iter_rows(named=True):
+                ns = b["ts_ns"]
+                t = ns // 1_000_000
+                n = sum(b["n_" + key] for key in ("lead", "maker", "cancel", "taker"))
+                rows = list(islice(events, n))
+                if (
+                    not rows
+                    or len(rows) != n
+                    or ns < previous
+                    or any(
+                        e["ts_ns"] != ns or e["height"] != rows[0]["height"]
+                        for e in rows
+                    )
+                ):
+                    raise ValueError("L4 events and block boundaries disagree")
+                previous = ns
+                count += 1
+                tag = {
+                    "source": source,
+                    "block": rows[0]["height"],
+                    "index": b["block"],
+                    "ns": str(ns),
+                }
+                for e in rows:
+                    e["oid"] = str(e["oid"])
+                    e["ts_ns"] = str(ns)
+                    if e["kind"] == "fill":
+                        qty = Decimal(str(e["size_before"])) - Decimal(
+                            str(e["size_after"])
+                        )
+                        if qty <= 0 or e["side"] not in ("ask", "bid"):
+                            raise ValueError("invalid maker execution")
+                        trade = {
+                            **tag,
+                            "side": "B" if e["side"] == "ask" else "A",
+                            "sz": str(qty),
+                            "px": e["px"],
+                            "tid": str(e["seq"]),
+                            "maker_oid": e["oid"],
+                        }
+                        write(db, coin, "trade", t, t, trade)
+                data = {
+                    **tag,
+                    "bids": levels(b, "bid", depth),
+                    "asks": levels(b, "ask", depth),
+                    "resting": b["resting"],
+                    "changes": n,
+                    "verified_to": report.get("verified_to"),
+                }
+                write(db, coin, "book", t, t, data, rows)
+        if not count or next(events, None) is not None:
+            raise ValueError("empty or incomplete L4 replay")
+    return count
+
+
+def oxford_paths(args):
+    explicit = (args.diffs, args.statuses, args.trades)
+    if args.mirror or args.hour:
+        if any(explicit) or not args.mirror or not args.hour:
+            raise ValueError(
+                "supply --mirror and --hour together without individual files"
+            )
+        when = datetime.strptime(args.hour, "%Y%m%d-%H")
+        date = when.strftime("%Y%m%d")
+        root = Path(args.mirror)
+        return (
+            root / "book_diffs" / date / f"ex{when.hour}.gz",
+            root / "orders" / date / f"{args.coin.lower()}_{when.hour:02}.data.gz",
+            root / "trades" / date / f"{when.hour}.gz",
+        )
+    if not all(explicit):
+        raise ValueError(
+            "supply --diffs, --statuses and --trades or --mirror and --hour"
+        )
+    return explicit
+
+
+def import_tape(args):
+    h = native()
+    if args.command == "oxford":
+        session = h.OxfordReplay(*oxford_paths(args), coin=args.coin)
+    else:
+        session = h.NodeReplay(
+            diffs=args.diffs,
+            fills=args.fills,
+            checkpoints=args.checkpoints,
+            coin=args.coin,
+            sz_decimals=args.sz_decimals,
+            statuses=args.statuses,
+        )
+    with destination(args.db, args.command) as db:
+        blocks = archive(db, session, args.coin, args.command, args.depth)
+    print(encode({"books": blocks, "native": session.report}))
+
+
+def snapshot(live, coin, depth):
+    book = {"bids": [], "asks": []}
+    selected = set()
+    for side, px, sz, _ in live.l2(coin, depth):
+        book[side + "s"].append([px, sz])
+        selected.add((side, px))
+    orders = []
+    ahead = {}
+    for side, px, oid, sz in live.l4(coin):
+        key = side, px
+        if key in selected:
+            total = ahead.get(key, Decimal(0))
+            orders.append(
+                {"side": side, "px": px, "oid": str(oid), "sz": sz, "ahead": str(total)}
+            )
+            ahead[key] = total + Decimal(str(sz))
+    return book, orders
+
+
+def follow(db, live, markets, depth, seconds=None):
+    head = None
+    state = None
+    last = time.time_ns() // 1_000_000
+
+    def gap(reason, t):
+        with db:
+            for c in markets:
+                write(db, c, "gap", t, None, {"source": "node-live", "reason": reason})
+
+    gap("waiting for checkpoint", last)
+    try:
+        for u in live.updates(seconds=seconds):
+            last = max(last, time.time_ns() // 1_000_000)
+            health = u["health"]
+            if not health["serving"]:
+                reason = str(health.get("reason", "resyncing"))
+                if reason != state:
+                    gap(reason, last)
+                head = None
+                state = reason
+                continue
+            block = u["block"]
+            if block is None:
+                continue
+            seeded = any("seeded" in str(note).lower() for note in u["notes"])
+            if head is not None and (seeded or block < head):
+                gap("node reseeded", last)
+                head = None
+            if head == block:
+                continue
+            ns = u["block_time_ns"]
+            with db:
+                for coin in markets:
+                    book, orders = snapshot(live, coin, depth)
+                    book.update(
+                        source="node-live",
+                        block=block,
+                        ns=str(ns),
+                        verified_at=health["verified_at"],
+                        span=None if head is None else block - head,
+                        orders=len(orders),
+                    )
+                    write(
+                        db,
+                        coin,
+                        "book",
+                        last,
+                        ns // 1_000_000 if ns else None,
+                        book,
+                        orders,
+                    )
+            head = block
+            state = None
+    finally:
+        gap("node reader stopped", max(last, time.time_ns() // 1_000_000))
+
+
+def run_live(args):
+    h = native()
+    markets = {}
+    for item in args.markets:
+        coin, decimals = item.rsplit("=", 1)
+        if not coin or coin in markets or not 0 <= int(decimals) <= 6:
+            raise ValueError("expected distinct COIN=szDecimals markets")
+        markets[coin] = int(decimals)
+    live = h.Live(args.root, args.checkpoints, markets)
+    with destination(args.db, "node-live") as db:
+        follow(db, live, markets, args.depth)
+
+
+def register(commands):
+    for name, help_text in [
+        ("node-live", "Tail a local node into a new tape"),
+        ("node", "Import checkpoint-verified node archives"),
+        ("oxford", "Import Oxford L4 data"),
+    ]:
+        p = commands.add_parser(name, help=help_text)
+        p.add_argument("db")
+        p.add_argument(
+            "--depth", type=int, choices=range(1, 51), metavar="1..50", default=20
+        )
+        if name == "node-live":
+            p.add_argument("--root", required=True)
+            p.add_argument("--checkpoints", required=True)
+            p.add_argument(
+                "--markets", nargs="+", required=True, metavar="COIN=DECIMALS"
+            )
+            p.set_defaults(run=run_live)
+            continue
+        p.set_defaults(run=import_tape)
+        p.add_argument("--coin", required=True)
+        if name == "node":
+            p.add_argument("--sz-decimals", type=int, choices=range(7), required=True)
+            for flag in ("diffs", "fills", "checkpoints", "statuses"):
+                p.add_argument("--" + flag, nargs="+", required=flag != "statuses")
+        else:
+            p.add_argument("--mirror")
+            p.add_argument("--hour", metavar="YYYYMMDD-HH")
+            for flag in ("diffs", "statuses", "trades"):
+                p.add_argument("--" + flag)
