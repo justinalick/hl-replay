@@ -855,3 +855,64 @@ fn a_checkpoint_with_no_height_is_reported() {
         bad[0]
     );
 }
+
+/// A burst spanning a delayed checkpoint must include every empty height,
+/// each execution, and the actual book of that block (not the final head).
+#[test]
+fn stream_matches_every_block_and_fill() {
+    let w = Writer::new("block-stream");
+    let mut live = Live::open(w.cfg()).unwrap();
+    for stream in ["raw_book_diffs", "fills"] {
+        let text = (SEED + 1..=END)
+            .map(|h| format!("{}\n", w.line(stream, h)))
+            .collect::<Vec<_>>()
+            .concat();
+        w.append(stream, 16, text.as_bytes());
+    }
+    let data = fixture_data();
+    let mut expected = fixture_checkpoint(SEED).book(32000, 4096).unwrap();
+    let mut events = data.events.iter().peekable();
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut next = SEED + 1;
+    let mut fills = 0;
+    let mut empty = 0;
+    let mut seeded = false;
+    while next <= END {
+        assert!(std::time::Instant::now() < deadline, "stuck before {next}");
+        if !seeded && live.head().is_some_and(|(h, _)| h >= SEED + 300) {
+            w.checkpoint(SEED);
+            seeded = true;
+        }
+        let (progress, frame) = live.poll_block().unwrap();
+        let Some(frame) = frame else {
+            if progress.blocks == 0 {
+                live.wait(Duration::from_millis(2));
+            }
+            continue;
+        };
+        assert_eq!(frame.height, next);
+        assert!(frame.ts_ns > 0);
+        let m = &frame.markets[0];
+        empty += usize::from(m.events.is_empty());
+        for e in m.events {
+            let want = events.next().unwrap();
+            assert_eq!(want.block, Some(next));
+            assert_eq!(want.ts_ns, frame.ts_ns);
+            assert_eq!(e, want);
+            expected.apply(want).unwrap();
+        }
+        assert_eq!(
+            hl_replay::snapshot::l2(m.book, 3),
+            hl_replay::snapshot::l2(&expected, 3)
+        );
+        fills += m.executions().count();
+        next += 1;
+    }
+    assert_eq!((empty, fills), (1741, 931));
+    assert!(events.next().is_none());
+    assert_eq!(
+        live.book("SOL").unwrap().snapshot(),
+        fixture_checkpoint(END).snapshot()
+    );
+    assert!(live.poll_block().unwrap().1.is_none());
+}

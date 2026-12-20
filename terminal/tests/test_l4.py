@@ -60,7 +60,7 @@ def test_archive(tmp_path, coin, books, fills):
 
 def test_live_queue_and_gap(tmp_path):
     class Reader:
-        def updates(self, seconds):
+        def block_updates(self, depth, seconds):
             for block, serving in [
                 (1, True),
                 (1, True),
@@ -77,6 +77,14 @@ def test_live_queue_and_gap(tmp_path):
                         "reason": "lost sync",
                     },
                     "notes": [],
+                    "reset": False,
+                    "markets": {
+                        "X": {
+                            "l2": self.l2("X", depth),
+                            "l4": self.l4("X"),
+                            "executions": [],
+                        }
+                    },
                 }
 
         def l2(self, coin, depth):
@@ -94,10 +102,17 @@ def test_live_queue_and_gap(tmp_path):
     with l4.destination(path, "node-live") as db:
         l4.follow(db, Reader(), ["X"], 1)
         events = store.read(db)
-    assert [e["kind"] for e in events] == ["gap", "book", "gap", "book", "book", "gap"]
+    assert [e["kind"] for e in events] == [
+        "gap",
+        "book",
+        "gap",
+        "book",
+        "gap",
+        "book",
+        "gap",
+    ]
     assert events[2]["data"]["reason"] == "lost sync"
-    assert events[3]["data"]["span"] is None
-    assert events[4]["data"]["span"] == 3
+    assert events[4]["data"]["reason"] == "expected 5, received 7"
     orders = web.Tape(path).api("/orders", {"seq": ["2"]})
     assert [o["oid"] for o in orders] == [str(2**60), "8", "10"]
     assert [o["ahead"] for o in orders] == ["0", "0.1", "0"]
@@ -127,7 +142,9 @@ def test_native_queue():
     with h.LiveDemo(speed=5) as demo:
         for u in demo.live.updates(seconds=8):
             if u["health"]["serving"]:
-                book, rows = l4.snapshot(demo.live, "SOL", 3)
+                book, rows = l4.snapshot(
+                    {"l2": demo.live.l2("SOL", 3), "l4": demo.live.l4("SOL")}
+                )
                 assert book["bids"] and book["asks"] and rows
                 for r in rows:
                     assert float(r["ahead"]) == pytest.approx(
@@ -135,3 +152,77 @@ def test_native_queue():
                     )
                 return
     pytest.fail("LiveDemo did not seed a book")
+
+
+@pytest.mark.parametrize("coin", ["SOL", "xyz:GOLD"])
+def test_native_burst_to_sqlite(tmp_path, coin):
+    import gzip
+    import shutil
+
+    h = pytest.importorskip("hl_replay")
+    paths = h.node_fixture_paths(coin)
+    archived = h.NodeReplay(**paths)
+    checkpoint = Path(paths["checkpoints"][0])
+    end = archived.report["verified_to"]
+    start = int(checkpoint.name.split("_")[-3])
+    ck = tmp_path / "ck"
+    ck.mkdir()
+    shutil.copy(checkpoint, ck)
+    streams = {}
+    for channel, key in [
+        ("raw_book_diffs", "diffs"),
+        ("fills", "fills"),
+        ("order_statuses", "statuses"),
+    ]:
+        if paths.get(key):
+            directory = tmp_path / f"node_{channel}_by_block" / "hourly" / "20260206"
+            directory.mkdir(parents=True)
+            streams[key] = directory / "16"
+    live = h.Live(tmp_path, ck, {coin: paths["sz_decimals"]})
+    for key, file in streams.items():
+        with gzip.open(paths[key], "rb") as source, file.open("wb") as dest:
+            shutil.copyfileobj(source, dest)
+
+    class Burst:
+        def __init__(self, reader):
+            self.reader = reader
+
+        def block_updates(self, depth, seconds):
+            for u in self.reader.block_updates(depth, seconds):
+                yield u
+                if u["block"] == end:
+                    return
+            pytest.fail("reader did not drain the burst")
+
+    with l4.destination(tmp_path / "stream.db", "node-live") as db:
+        l4.follow(db, Burst(live), [coin], 2, seconds=60)
+        books = db.execute("SELECT payload FROM events WHERE kind='book' ORDER BY seq")
+        heights = [json.loads(row[0])["block"] for row in books]
+        assert heights == list(range(start + 1, end + 1))
+        trades = [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT payload FROM events WHERE kind='trade' ORDER BY seq"
+            )
+        ]
+        fills = [
+            e for e in archived.events().iter_rows(named=True) if e["kind"] == "fill"
+        ]
+        assert len(trades) == len(fills) > 0
+        for trade, e in zip(trades, fills, strict=True):
+            assert (
+                trade["block"],
+                trade["maker_oid"],
+                trade["ns"],
+                trade["px"],
+                trade["side"],
+            ) == (
+                e["height"],
+                str(e["oid"]),
+                str(e["ts_ns"]),
+                e["px"],
+                "B" if e["side"] == "ask" else "A",
+            )
+            assert Decimal(str(trade["sz"])) == Decimal(
+                str(e["size_before"])
+            ) - Decimal(str(e["size_after"]))

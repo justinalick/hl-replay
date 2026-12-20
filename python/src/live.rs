@@ -137,6 +137,74 @@ impl NativeLive {
         Ok((p.blocks, p.notes.iter().map(ToString::to_string).collect()))
     }
 
+    /// Deliver a single block, including its own depth, even during catch-up.
+    #[allow(clippy::cast_precision_loss)]
+    fn poll_block<'py>(&mut self, py: Python<'py>, depth: usize) -> PyResult<Bound<'py, PyDict>> {
+        if depth == 0 {
+            return Err(PyValueError::new_err("depth must be positive"));
+        }
+        let (p, block) = self.inner.poll_block().map_err(err)?;
+        let out = PyDict::new(py);
+        out.set_item("blocks", p.blocks)?;
+        out.set_item(
+            "notes",
+            p.notes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        )?;
+        out.set_item(
+            "reset",
+            p.notes.iter().any(|n| {
+                matches!(
+                    n,
+                    hl_replay::live::Note::Seeded { .. } | hl_replay::live::Note::Stopped { .. }
+                )
+            }),
+        )?;
+        let lag = block.as_ref().map(|b| b.height.saturating_sub(b.verified));
+        if let Some(block) = block {
+            out.set_item("block", block.height)?;
+            out.set_item("block_time_ns", block.ts_ns)?;
+            let markets = PyDict::new(py);
+            for m in block.markets {
+                let pd = pow10(m.scale.px_decimals);
+                let sd = pow10(m.scale.sz_decimals);
+                let d = PyDict::new(py);
+                let mut levels: Vec<L2Row> = Vec::new();
+                let mut queue: Vec<L4Row> = Vec::new();
+                for l in hl_replay::snapshot::l2(m.book, depth) {
+                    let side = if l.side == Side::Bid { "bid" } else { "ask" };
+                    let px = l.px.0 as f64 / pd;
+                    levels.push((side, px, l.sz.0 as f64 / sd, l.orders));
+                    for (oid, sz) in m.book.level_orders(l.side, l.px) {
+                        queue.push((side, px, oid, sz.0 as f64 / sd));
+                    }
+                }
+                d.set_item("l2", levels)?;
+                d.set_item("l4", queue)?;
+                let mut executions = Vec::new();
+                for (e, sz) in m.executions() {
+                    let fill = PyDict::new(py);
+                    fill.set_item("seq", e.seq)?;
+                    fill.set_item("maker_oid", e.oid)?;
+                    fill.set_item("side", if e.side == Side::Ask { "B" } else { "A" })?;
+                    fill.set_item("px", e.px.0 as f64 / pd)?;
+                    fill.set_item("sz", sz.0 as f64 / sd)?;
+                    executions.push(fill);
+                }
+                d.set_item("executions", executions)?;
+                markets.set_item(m.coin, d)?;
+            }
+            out.set_item("markets", markets)?;
+        } else {
+            out.set_item("block", py.None())?;
+        }
+        let health = self.health(py)?;
+        if let Some(lag) = lag {
+            health.set_item("blocks_since_verified", lag)?;
+        }
+        out.set_item("health", health)?;
+        Ok(out)
+    }
+
     /// Wait up to `timeout_s` for the node to write (see `Live::wait`);
     /// true if woken by a change. Releases the GIL while waiting.
     fn wait(&mut self, py: Python<'_>, timeout_s: f64) -> bool {

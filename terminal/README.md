@@ -53,10 +53,10 @@ This viewer consumes the recorder's SQLite schema. It does not reconstruct order
 
 ## Native L4
 
-Install the optional Rust-backed Python reader from the repository root. No Rust build is needed when a compatible wheel exists.
+For live executions, build the Python reader and terminal together from this checkout with a Rust toolchain. The published 0.5.4 wheel supports historical imports only for these commands. The live recorder checks for the new API before creating its database.
 
 ```sh
-pip install './terminal[l4]'
+python -m pip install ./python ./terminal
 ```
 
 ### Oxford in one minute
@@ -103,7 +103,8 @@ hl-market live live.db
 
 Open http://127.0.0.1:8765 and choose **Inspect queue**. Each row shows the order ID, one-based queue position and base size ahead at that price. The pinned snapshot remains labeled while the market moves. Replay a captured queue using `hl-market replay live.db`.
 
-- The live adapter samples the latest serving head on each native update. A span above one means intermediate blocks were coalesced. The latest verified height can lag the head. Resync clears the displayed book and resets scanner history. Stalls retain the last observation with a stale warning. Monitor node lag as well as arrival age.
-- Live queues use receipt time. The Python live reader exposes snapshots without individual executions. Live flow is unavailable. Import node archives for historical executions. A shrinking queue alone cannot establish a cancellation.
-- All L4 commands require a new database. Depth defaults to 20 price levels per side, adjustable with `--depth 1` through `--depth 50`. Live extraction reads the full native queue before filtering. Measure CPU and disk usage before monitoring many markets. The live tape grows until stopped.
+- Each served height produces a book for every configured market, including unchanged books. Each matched maker execution gets a separate trade row before its market’s block close. One SQLite transaction commits all markets at that height. The latest verified height can lag the head. Resync clears the displayed book and resets scanner history. Stalls retain the last observation with a stale warning. Monitor node lag as well as arrival age.
+- Live charts and scanner windows use local receipt time. Catch-up can compress a long interval into a short burst. Use block time for exchange-time analysis. Hover a trade for maker order ID, size, height and block timestamp. The tape, footprint and signed flow include executions at all prices. Older snapshot-only tapes still label flow unavailable.
+- The live viewer loads up to 4,000 recent events on open or market switch. It then processes new rows in sequence, presenting each new block close separately. A slow or background tab can fall behind. The recorder runs independently. For older events use replay with `--at-seq`.
+- All L4 commands require a new database. Depth defaults to 20 price levels per side, adjustable with `--depth 1` through `--depth 50`. Native queue extraction is limited to selected levels. Every close stores a queue snapshot, so disk consumption can be substantial. Measure CPU and disk usage before monitoring many markets. The live tape grows until stopped.
 - Keep the SQLite database. Its orders table is keyed by book sequence and is fetched on demand. JSON clips and Parquet exports include the main tape only. Order IDs are public but potentially linkable. Keep the terminal on localhost.

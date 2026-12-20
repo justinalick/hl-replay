@@ -1,6 +1,7 @@
 """M31: hl_replay.Live on the node fixture, fed by a simulated writer."""
 
 import gzip
+import json
 import shutil
 from pathlib import Path
 
@@ -93,3 +94,38 @@ def test_live_demo_plays_the_bundled_fixture():
         assert live.l2("SOL", 1)
         root = demo._d.root()
     assert not Path(root).exists()
+
+
+def test_stream_captures_depth_and_executions_per_block(tmp_path):
+    """One writer burst, two markets, one delayed stream, no duplicate fills."""
+    ck = tmp_path / "ck"
+    ck.mkdir()
+    name = f"sol_{SEED}_l4_checkpoint.json.gz"
+    with gzip.open(FIX / name, "rt") as f:
+        seed = json.load(f)
+    seed.append(["ETH", [[], []]])
+    with gzip.open(ck / name, "wt") as f:
+        json.dump(seed, f)
+    files = {}
+    for kind in ("raw_book_diffs", "fills"):
+        directory = tmp_path / f"node_{kind}_by_block" / "hourly" / "20260206"
+        directory.mkdir(parents=True)
+        files[kind] = directory / "16"
+    live = hl_replay.Live(tmp_path, ck, {"SOL": 2, "ETH": 4})
+    files["raw_book_diffs"].write_text("\n".join(lines("raw_book_diffs")[:200]) + "\n")
+    assert live.poll_block(2)["block"] is None
+    files["fills"].write_text("\n".join(lines("fills")[:200]) + "\n")
+    frames = []
+    for u in live.block_updates(depth=2, seconds=15):
+        if u["block"] is None:
+            continue
+        frames.append(u)
+        if u["block"] == SEED + 200:
+            break
+    assert [u["block"] for u in frames] == list(range(SEED + 1, SEED + 201))
+    assert all(u["markets"]["ETH"]["executions"] == [] for u in frames)
+    sol = [u["markets"]["SOL"] for u in frames]
+    assert sum(len(m["executions"]) for m in sol) == 5
+    assert sol[0]["l2"] != sol[-1]["l2"]
+    assert sol[-1]["l2"] == live.l2("SOL", 2)
+    assert live.poll_block(2)["block"] is None

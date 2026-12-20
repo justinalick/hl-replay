@@ -173,15 +173,15 @@ def import_tape(args):
     print(encode({"books": blocks, "native": session.report}))
 
 
-def snapshot(live, coin, depth):
+def snapshot(frame):
     book = {"bids": [], "asks": []}
     selected = set()
-    for side, px, sz, _ in live.l2(coin, depth):
+    for side, px, sz, _ in frame["l2"]:
         book[side + "s"].append([px, sz])
         selected.add((side, px))
     orders = []
     ahead = {}
-    for side, px, oid, sz in live.l4(coin):
+    for side, px, oid, sz in frame["l4"]:
         key = side, px
         if key in selected:
             total = ahead.get(key, Decimal(0))
@@ -204,7 +204,7 @@ def follow(db, live, markets, depth, seconds=None):
 
     gap("waiting for checkpoint", last)
     try:
-        for u in live.updates(seconds=seconds):
+        for u in live.block_updates(depth=depth, seconds=seconds):
             last = max(last, time.time_ns() // 1_000_000)
             health = u["health"]
             if not health["serving"]:
@@ -214,36 +214,42 @@ def follow(db, live, markets, depth, seconds=None):
                 head = None
                 state = reason
                 continue
-            block = u["block"]
-            if block is None:
-                continue
-            seeded = any("seeded" in str(note).lower() for note in u["notes"])
-            if head is not None and (seeded or block < head):
+            if u["reset"] and head is not None:
                 gap("node reseeded", last)
                 head = None
-            if head == block:
+            block = u["block"]
+            if block is None or block == head:
                 continue
+            if head is not None and block != head + 1:
+                gap(f"expected {head + 1}, received {block}", last)
+                head = None
             ns = u["block_time_ns"]
+            exchange = ns // 1_000_000
+            tag = {
+                "source": "node-live",
+                "block": block,
+                "ns": str(ns),
+                "verified_at": health["verified_at"],
+            }
+            # Publish the entire cross-market block in a single WAL commit.
             with db:
                 for coin in markets:
-                    book, orders = snapshot(live, coin, depth)
+                    frame = u["markets"][coin]
+                    book, orders = snapshot(frame)
+                    for fill in frame["executions"]:
+                        trade = {
+                            **tag,
+                            "px": fill["px"],
+                            "sz": fill["sz"],
+                            "side": fill["side"],
+                            "maker_oid": str(fill["maker_oid"]),
+                            "tid": f"{block}:{fill['seq']}",
+                        }
+                        write(db, coin, "trade", last, exchange, trade)
                     book.update(
-                        source="node-live",
-                        block=block,
-                        ns=str(ns),
-                        verified_at=health["verified_at"],
-                        span=None if head is None else block - head,
-                        orders=len(orders),
+                        tag, orders=len(orders), executions=len(frame["executions"])
                     )
-                    write(
-                        db,
-                        coin,
-                        "book",
-                        last,
-                        ns // 1_000_000 if ns else None,
-                        book,
-                        orders,
-                    )
+                    write(db, coin, "book", last, exchange, book, orders)
             head = block
             state = None
     finally:
@@ -258,6 +264,10 @@ def run_live(args):
         if not coin or coin in markets or not 0 <= int(decimals) <= 6:
             raise ValueError("expected distinct COIN=szDecimals markets")
         markets[coin] = int(decimals)
+    if not hasattr(h.Live, "block_updates"):
+        raise ValueError(
+            "node-live requires this branch's native reader. Run pip install --force-reinstall --no-deps ./python"
+        )
     live = h.Live(args.root, args.checkpoints, markets)
     with destination(args.db, "node-live") as db:
         follow(db, live, markets, args.depth)

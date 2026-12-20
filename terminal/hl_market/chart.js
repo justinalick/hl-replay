@@ -151,6 +151,12 @@ function render() {
     current[gap]?.data.source ??
     current.at(-1)?.data.source;
   const nodeLive = source === "node-live";
+  // Older tapes captured only snapshots. Never report missing flow as zero.
+  const noFlow =
+    nodeLive &&
+    book?.data.executions === undefined &&
+    current.at(-1)?.kind !== "trade";
+
   const age = book ? (cutoff - book.recv) / 1000 : Infinity;
   const valid =
       age <= 5 &&
@@ -177,7 +183,7 @@ function render() {
     ["Funding · bp", fmt((context.funding ?? NaN) * 10000, 4)],
     [
       "Flow · USD",
-      nodeLive
+      noFlow
         ? "—"
         : fmt(
             flow.reduce(
@@ -220,12 +226,24 @@ function render() {
     const d = e.data,
       v = d.px * d.sz,
       buy = d.side === "B";
-    if (i < 60)
+    if (i < 60) {
       line(
         el("trades"),
         [clock(e.recv), d.px, fmt(v, 0)],
         buy ? "buy" : "sell",
       );
+      if (d.maker_oid)
+        el("trades").lastChild.title =
+          "Maker " +
+          d.maker_oid +
+          " · size " +
+          d.sz +
+          " · block " +
+          (d.block ?? d.index) +
+          " · " +
+          d.ns +
+          " ns";
+    }
     const p = foot.get(d.px) || [0, 0];
     p[+buy] += v;
     foot.set(d.px, p);
@@ -261,8 +279,8 @@ function render() {
       ? " · node lag " + fmt((cutoff - book.exchange_ms) / 1000, 1) + " s"
       : "");
   draw(rows.slice(gapIndex(rows) + 1), end);
-  el("flow").hidden = nodeLive;
-  if (nodeLive) {
+  el("flow").hidden = noFlow;
+  if (noFlow) {
     el("trades").textContent = "No execution stream";
     el("foot").textContent = "No execution stream";
   }
@@ -280,6 +298,9 @@ async function change() {
   alerts = [];
   focusTime = null;
   if (replay) return replay.load();
+  // The initial query loads history. After that present each new close
+  // separately, even when one HTTP page contains a burst of blocks.
+  let streaming = false;
   async function poll() {
     if (token !== version) return;
     try {
@@ -288,16 +309,33 @@ async function change() {
           new URLSearchParams({ coin: el("coin").value, after: cursor }),
       );
       if (token !== version) return;
-      tape = tape.concat(data.events).slice(-12000);
-      alerts = data.alerts;
-      cursor = tape.at(-1)?.seq || 0;
+      streaming ||= data.events.some((e) => e.data.source === "node-live");
       el("mode").textContent = "MONITOR";
-      render();
+      let start = 0;
+      function publish(end) {
+        tape = tape.concat(data.events.slice(start, end)).slice(-12000);
+        start = end;
+        cursor = tape.at(-1)?.seq || 0;
+        alerts = streaming
+          ? data.alerts.filter((a) => a.seq <= cursor)
+          : data.alerts;
+        render();
+      }
+      if (streaming && cursor) {
+        for (let i = 0; i < data.events.length; i++) {
+          if (data.events[i].kind === "trade") continue;
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          if (token !== version) return;
+          publish(i + 1);
+        }
+      }
+      if (start < data.events.length || !data.events.length)
+        publish(data.events.length);
     } catch (e) {
       el("mode").textContent = "DISCONNECTED";
       el("health").textContent = String(e);
     }
-    setTimeout(poll, 800);
+    setTimeout(poll, streaming ? 45 : 800);
   }
   poll();
 }
@@ -412,8 +450,9 @@ function provenance(book, boundary) {
       " · " +
       d.orders +
       " visible orders · " +
-      (d.span ?? "initial") +
-      " block span · executions unavailable"
+      (d.executions === undefined
+        ? "executions unavailable"
+        : d.executions + " executions this block")
     : (source === "oxford"
         ? "Oxford block index " + d.index
         : "Block " + d.block + " · verified through " + d.verified_to) +
