@@ -483,7 +483,9 @@ Added outside the milestone order on the maintainer's call: "I want to add the 1
 | P2.11 | Can I reproduce a live shadow quote? | Gaps detected, chain and coin-active heights kept apart, first divergence reported, nothing signed |
 | P2.12 | Can other engines check the matching rules? | Seven single-order cases, nine bid cases and twelve ask and replacement cases with independent Python checks, negative controls and CLI verification |
 
-Open work: a verified full-hour extract run, day-clustered uncertainty for P1.6, validation against orders that really paid for priority, and observed exchange evidence before P2.12 is used as a conformance suite.
+[Execution validation](docs/execution-tools.md#locate-the-first-differing-block) adds per-block trace comparison, seeded differential cases, a recorded node holdout and day-clustered intervals for the 120-hour volume ratios. The short holdout measures conditional historical outcomes. Broader testing still needs more markets, dates and independently observed order decisions.
+
+Open work: a verified full-hour extract run, validation against orders that really paid for priority, and observed exchange evidence before P2.12 is used as a conformance suite.
 
 ## Backlog (locked until v0.1 and maintainer approval)
 

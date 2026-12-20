@@ -161,5 +161,71 @@ fn independent_python_reports_pass_the_cli() {
         std::fs::write(&path, output.stdout).unwrap();
         matching(&["--suite", suite, "--verify", path.to_str().unwrap()], 0);
     }
+    let inputs = path.with_extension("vectors.json");
+    let file = path.to_str().unwrap();
+    for (flag, value) in [
+        ("--suite", "v2"),
+        ("--suite", "v3"),
+        ("--seed", "0"),
+        ("--seed", "42"),
+        ("--seed", "18446744073709551615"),
+    ] {
+        let mut python = Command::new("python3");
+        python.args(["-I", "-S", reader, "--trace"]);
+        if flag == "--seed" {
+            std::fs::write(&inputs, matching(&[flag, value, "--vectors"], 0).stdout).unwrap();
+            python.arg("--input").arg(&inputs);
+        } else {
+            python.args([flag, value]);
+        }
+        let out = python.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::write(&path, out.stdout).unwrap();
+        matching(&[flag, value, "--verify-trace", file], 0);
+    }
+    std::fs::remove_file(inputs).unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn trace_detects_transient_divergence_and_rejects_the_wrong_source() {
+    let output = matching(&["--trace"], 0);
+    let mut trace: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = "better-price-first";
+    let saved = trace["traces"][id][2].clone();
+    trace["traces"][id][1][0]["filled"] = json!(1);
+    assert_eq!(trace["traces"][id][2], saved);
+    let path = std::env::temp_dir().join(format!("hl-blocks-{}.json", std::process::id()));
+    std::fs::write(&path, trace.to_string()).unwrap();
+    let file = path.to_str().unwrap();
+    let result = matching(&["--verify-trace", file], 1);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["matched"], 8);
+    assert_eq!(
+        report["mismatches"],
+        json!([{"case":id,"block":2,"differences":[{"case":id,"order":0,"field":"filled","expected":0,"actual":1}]}])
+    );
+    matching(&["--seed", "42", "--verify-trace", file], 2);
+    matching(&["--suite", "v3", "--verify-trace", file], 2);
+    std::fs::write(
+        &path,
+        r#"{"schema":1,"source":"v2","traces":{"x":[],"x":[]}}"#,
+    )
+    .unwrap();
+    matching(&["--verify-trace", file], 2);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn seeds_generate_reproducible_inputs_without_expected_answers() {
+    let generate = |seed| matching(&["--seed", seed, "--vectors"], 0).stdout;
+    let vectors = generate("42");
+    assert_eq!(vectors, generate("42"));
+    assert_ne!(vectors, generate("43"));
+    let v: Value = serde_json::from_slice(&vectors).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 64);
+    assert!(cases.iter().all(|case| case.get("expected").is_none()));
+    matching(&["--seed", "-1", "--trace"], 2);
+    matching(&["--seed", "42", "--json"], 2);
 }

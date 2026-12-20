@@ -29,11 +29,14 @@ fn benchmark_data(kind: &str, path: Option<PathBuf>) -> PyResult<String> {
         ("html", None) => Ok(benchmark::HTML.into()),
         ("csv", None) => Ok(benchmark::HOURS.into()),
         ("inputs", None) => Ok(benchmark::INPUTS.into()),
+        ("uncertainty", None) => Ok(benchmark::uncertainty()
+            .map_err(PyValueError::new_err)?
+            .to_string()),
         ("verify", Some(dir)) => Ok(benchmark::verify(&dir)
             .map_err(PyValueError::new_err)?
             .to_string()),
         _ => Err(PyValueError::new_err(
-            "choose html, csv, inputs or verify with directory",
+            "choose html, csv, inputs, uncertainty or verify with directory",
         )),
     }
 }

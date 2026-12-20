@@ -102,6 +102,6 @@ def review(
 
 
 def benchmark(kind="csv", *, directory=None):
-    """Return embedded csv, inputs or html text, or a verify coverage dictionary."""
+    """Return embedded csv, inputs or html text, or a verify or uncertainty dictionary."""
     result = native.benchmark_data(kind, directory)
-    return json.loads(result) if kind == "verify" else result
+    return json.loads(result) if kind in ("verify", "uncertainty") else result

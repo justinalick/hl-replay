@@ -1,6 +1,7 @@
 """Independent reader for the v2 bid and v3 ask matching examples.
 
 Run with Python 3.9+ to emit results for hl-replay matching (default v2, --suite v3 for asks).
+Use --trace to include every block, optionally with --input FILE for exported seeded cases.
 """
 
 import argparse
@@ -89,7 +90,8 @@ class Order:
         )
 
 
-def simulate(case):
+def snapshots(case):
+    """Yield fresh rows after each block's decisions, before the next arrivals."""
     if case["cancel_timing"] not in ("before", "after"):
         raise ValueError("unsupported cancel timing")
     # Sign prices so better orders always have higher prices, including asks.
@@ -155,24 +157,77 @@ def simulate(case):
                 cancels.append(orders[args[0]])
             else:
                 raise ValueError("unsupported action")
-    return [order.result() for order in orders]
+        yield [order.result() for order in orders]
 
 
-def results(suite):
-    if suite["schema"] not in (2, 3) or not suite["cases"]:
-        raise ValueError("expected a nonempty v2 or v3 suite")
+def simulate(case):
+    return list(snapshots(case))[-1]
+
+
+def results(suite, *, trace=False):
+    schema = suite["schema"]
+    if schema == 4 and trace:
+        seed = suite["seed"]
+        if type(seed) is not int or not 0 <= seed < 2**64:
+            raise ValueError("seed must be an unsigned 64-bit integer")
+        source = f"seed-{seed}"
+    elif schema in (2, 3):
+        source = f"v{schema}"
+    else:
+        raise ValueError("expected v2, v3 or a generated trace")
+    if not suite["cases"]:
+        raise ValueError("empty suite")
     rows = {}
     for case in suite["cases"]:
         if case["id"] in rows:
             raise ValueError("duplicate case ID")
-        if suite["schema"] == 3 and case.get("side") != "ask":
+        if schema == 3 and case.get("side") != "ask":
             raise ValueError("v3 requires explicit ask sides")
-        actual = simulate(case)
-        # JSON distinguishes false from zero, while Python equality does not.
-        if json.dumps(actual, sort_keys=True) != json.dumps(case["expected"], sort_keys=True):
-            raise ValueError(f"{case['id']}: got {actual}, expected {case['expected']}")
-        rows[case["id"]] = actual
-    return {"schema": suite["schema"], "results": rows}
+        if schema == 4 and case.get("side") not in ("bid", "ask"):
+            raise ValueError("generated cases require explicit sides")
+        blocks = list(snapshots(case))
+        if not blocks:
+            raise ValueError("empty case")
+        actual = blocks[-1]
+        if schema != 4:
+            # JSON distinguishes false from zero, while Python equality does not.
+            if json.dumps(actual, sort_keys=True) != json.dumps(case["expected"], sort_keys=True):
+                raise ValueError(f"{case['id']}: got {actual}, expected {case['expected']}")
+        rows[case["id"]] = blocks if trace else actual
+    if trace:
+        return {"schema": 1, "source": source, "traces": rows}
+    return {"schema": schema, "results": rows}
+
+
+def test_trace_captures_pending_orders_and_replacements():
+    suite = load_suite("v3")
+    report = results(suite, trace=True)
+    assert report["schema"] == 1 and report["source"] == "v3"
+    blocks = report["traces"]["modify-reset"]
+    assert [row["status"] for row in blocks[0]] == ["Pending"]
+    assert [row["status"] for row in blocks[2]] == ["Resting", "Pending"]
+    assert blocks[2][0]["ahead"] == 0 and blocks[2][1]["ahead"] is None
+    assert blocks[3][1]["ahead"] == 3
+    for case in suite["cases"]:
+        frames = report["traces"][case["id"]]
+        assert len(frames) == len(case["blocks"])
+        assert frames[-1] == case["expected"]
+
+
+def test_generated_traces_need_no_expected_rows():
+    import pytest
+
+    case = load_suite("v2")["cases"][0]
+    expected = case.pop("expected")
+    case["side"] = "bid"
+    suite = {"schema": 4, "seed": 42, "cases": [case]}
+    report = results(suite, trace=True)
+    assert report["source"] == "seed-42"
+    assert report["traces"][case["id"]][-1] == expected
+    for seed in (-1, True, 2**64):
+        suite["seed"] = seed
+        with pytest.raises(ValueError, match="seed"):
+            results(suite, trace=True)
 
 
 def test_multi_order_vectors():
@@ -214,5 +269,20 @@ def test_ask_mirrors_and_modifies():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("v2", "v3"), default="v2")
-    print(json.dumps(results(load_suite(parser.parse_args().suite))))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--suite", choices=("v2", "v3"), default="v2")
+    source.add_argument("--input", type=Path)
+    parser.add_argument("--trace", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.input is None:
+            suite = load_suite(args.suite)
+        else:
+            if not args.trace:
+                parser.error("--input requires --trace")
+            suite = json.loads(args.input.read_text(encoding="utf-8"))
+            if suite["schema"] != 4:
+                parser.error("--input expects a generated schema 4 suite")
+        print(json.dumps(results(suite, trace=args.trace)))
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+        parser.error(str(exc))

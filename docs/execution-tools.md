@@ -68,6 +68,12 @@ Open the HTML locally. Its volume tab uses published sums at e6e2f1b. The markou
 - Run `python scripts/public_inventory.py` from the checkout to rebuild both CSVs from the committed study sums and hour index. Expect 120 labels, 200 distinct source members and 360 extracts. The HTML is a frozen publication. Rebuilding the CSVs does not refresh it.
 - `hl_replay.selection.score_hour(directory, label)` verifies the three pinned files before loading. It reuses the original FNV-1a label seed and native 20,000-order sample. Compare actual and predicted quote totals within 0.00001. CLI exits 1 if the baseline differs. The included three-minute BTC excerpt is outside this 120-hour catalog. A successful single-hour comparison covers one hour only.
 
+#### How much does the fill ratio vary by date?
+
+Run `hl-replay benchmark --uncertainty` or call `hl_replay.benchmark("uncertainty")`. The metric divides total predicted fill USD by total actual fill USD. The bundled 120 coin-hours span just ten dates. The estimate is 61.19% with an exploratory 95% bootstrap interval of 56.50% to 65.96%. The report includes separate BTC, ETH and SOL estimates.
+
+Each of 10,000 draws resamples ten dates with replacement. All hours, markets and both sides of each predicted/actual pair stay together. The report uses seed 42 and the nearest-rank 2.5th and 97.5th percentiles. Treating dates as independent may understate uncertainty. This measures variation in historical volume ratios. It cannot establish order-level recall or predict future performance.
+
 ## P1 • Replay research
 
 The Python CLI accepts `--fixture BTC`, `SOL` or `xyz:GOLD`. Alternatively `--source FILE` accepts JSON with kind node, oxford or archive and the matching constructor keywords. Options map directly to Python function keywords. These tools materialize a window in memory. Split long tapes at verified boundaries.
@@ -182,6 +188,49 @@ The schema 3 report adds `differences`. For example, an engine that keeps the ol
 ```
 
 Order indices start at zero. A missing or extra order uses `"$order"` as its field. Missing fields or rows omit `actual`, extra ones omit `expected`, and an explicit JSON null stays null. Whole missing or extra cases remain in the summary lists. The Python reader models only these embedded scenarios.
+
+#### Locate the first differing block
+
+A final result can hide a temporary priority or timing error. From a checkout, run these commands with the current binary.
+
+```sh
+cargo build --locked --features tools
+target/debug/hl-replay matching --suite v3 --trace > native.json
+python3 -I -S python/tests/test_matching_vectors.py --suite v3 --trace > independent.json
+target/debug/hl-replay matching --suite v3 --verify-trace independent.json
+```
+
+Each schema 1 trace has a `source` (`v2`, `v3` or `seed-N`) and a `traces` object keyed by case ID. Each case contains one array of order rows per block, in submission order. Take the snapshot after the block's decisions. A new order is pending and its queue position is null until it arrives. A replacement has its own row.
+
+Verification compares the submitted trace with the native engine. It returns the first differing **one-based block per case**, with zero-based order indices and field differences. `$block` marks a missing or extra block. Exit 0 indicates agreement, 1 indicates a difference and 2 indicates invalid input or a different source. An independent reader is essential here. Comparing the native trace with itself checks only the file format.
+
+#### Run a randomized comparison
+
+```sh
+python3 scripts/compare_matching.py target/debug/hl-replay --seed 0 --count 10
+```
+
+Each unsigned 64-bit seed produces 64 scenarios. The runner stops on the first failing seed. To reproduce one batch, use its seed in both native commands.
+
+```sh
+target/debug/hl-replay matching --seed 42 --vectors > batch.json
+python3 -I -S python/tests/test_matching_vectors.py --trace --input batch.json > observed.json
+target/debug/hl-replay matching --seed 42 --verify-trace observed.json
+```
+
+Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timing. They contain no expected answers. The generator varies both sides, sizes, prices and timing across four patterns covering competing IOCs, price and time priority with optional cancels, blocked prints and replacements. The two engines can still share a mistaken assumption. The generator does not model arbitrary exchange traffic.
+
+#### Check recorded orders
+
+```sh
+target/debug/hl-replay holdout tests/fixtures/node_hip3 xyz:GOLD 4
+```
+
+For your own recording, supply a node directory with checkpoints, book diffs, fills and order statuses, then the market and its size decimals. The command verifies the replay through its last usable checkpoint. A failed verification exits 2. A completed measurement exits 0 even when predictions disagree.
+
+For each eligible resting order, the simulator places a hypothetical replacement at the recorded arrival and hides the order's own prints from that replacement. The rest of the historical flow remains visible. Scoring uses the recorded lifetime, including cancellation timing, and stops at the window end for live orders. Timing is in blocks touching this market. This tests fill reconstruction conditional on that history. It cannot predict future submissions or measure network latency.
+
+The [recorded xyz:GOLD window](../tests/fixtures/node_hip3/README.md) covers 10,000 chain blocks. Of 15,265 distinct added orders, 553 ended in the same block and 372 were otherwise ineligible under the [holdout rules](../src/fidelity.rs). Of the 14,340 scored, 47 traded and the simulator predicted fills for five of those. Three first fills landed in the same active block and two came later. Predicted volume was 10,926 lots against 39,066 recorded. These data cover about twelve minutes. The 14,293 orders with no fill on either side can mask the missed fills in an overall agreement rate.
 
 ## Review and release gates
 

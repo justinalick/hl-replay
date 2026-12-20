@@ -1,4 +1,5 @@
 //! Shared report entry points. All input is local.
+mod holdout;
 mod matching;
 
 use hl_replay::execution_cost::{self, Request};
@@ -55,6 +56,7 @@ fn needs_tools(cmd: &str) -> String {
 #[cfg(feature = "tools")]
 fn benchmark(args: &[String]) -> Result<bool, String> {
     match args {
+        [s] if s == "--uncertainty" => println!("{}", benchmark::uncertainty()?),
         [s] if s == "--html" => print!("{}", benchmark::HTML),
         [s] if s == "--csv" => print!("{}", benchmark::HOURS),
         [s] if s == "--inputs" => print!("{}", benchmark::INPUTS),
@@ -65,7 +67,7 @@ fn benchmark(args: &[String]) -> Result<bool, String> {
                 v["mismatches"] == serde_json::json!([]) && v["missing"] == serde_json::json!([])
             );
         }
-        _ => return Err("choose --html, --csv, --inputs or --verify DIR".into()),
+        _ => return Err("choose --html, --csv, --inputs, --uncertainty or --verify DIR".into()),
     }
     Ok(true)
 }
@@ -88,6 +90,9 @@ fn review(_: &mut Flags) -> Result<Value, String> {
 }
 
 fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
+    if cmd == "holdout" {
+        return holdout::run(args);
+    }
     if cmd == "matching" {
         return matching::run(args);
     }
