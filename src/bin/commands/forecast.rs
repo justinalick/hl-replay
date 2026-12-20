@@ -2,6 +2,7 @@
 mod calibrate;
 mod metrics;
 mod model;
+mod outcomes;
 mod rows;
 mod validation;
 
@@ -10,13 +11,23 @@ use hl_replay::replay::ReplayConfig;
 use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
 use serde_json::{Value, json};
 
-const HORIZON: u64 = 20;
+const HORIZON_BLOCKS: usize = 20;
+const HORIZON: u64 = HORIZON_BLOCKS as u64;
+
+/// First subsequent event within the horizon. Used only for reporting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Neither,
+    Fill(u8),
+    Removed(u8),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     height: u64,
     x: [f64; 8],
     filled: bool,
+    outcome: Outcome,
 }
 
 fn predict(train: &[Row], test: &[Row], features: usize) -> Vec<f64> {
@@ -46,7 +57,13 @@ fn cohort(rows: &[Row]) -> Value {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, String> {
+fn evaluate(
+    rows: &[Row],
+    seed: u64,
+    end: u64,
+    details: bool,
+    timing: bool,
+) -> Result<Value, String> {
     let span = end.checked_sub(seed).ok_or("invalid verified range")?;
     let split = validation::boundary(seed, span, 7);
     if split - seed <= HORIZON || end - split <= HORIZON {
@@ -104,6 +121,9 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
         "positive_lower_bound": beats_queue,
         "meets_protocol": supported && beats_controls && beats_queue
     });
+    if timing {
+        report["outcomes"] = outcomes::report(test, split + 1, end - HORIZON);
+    }
     if details {
         report["rows"] = Value::Array(test.iter().zip(queue).zip(full).zip(adjusted).zip(online).map(|((((r,q),p),a),o)| {
             json!({"height":r.height, "queue":q, "full":p, "calibrated":a, "online":o, "filled":r.filled})
@@ -114,13 +134,21 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
 
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let [dir, coin, decimals, rest @ ..] = args else {
-        return Err("expected forecast DIR COIN SZ_DECIMALS [--rows]".into());
+        return Err("expected forecast DIR COIN SZ_DECIMALS [--rows] [--outcomes]".into());
     };
-    let details = match rest {
-        [] => false,
-        [flag] if flag == "--rows" => true,
-        _ => return Err("expected only --rows after SZ_DECIMALS".into()),
-    };
+    let (mut details, mut timing) = (false, false);
+    for flag in rest {
+        match flag.as_str() {
+            "--rows" if !details => details = true,
+            "--outcomes" if !timing => timing = true,
+            "--rows" | "--outcomes" => return Err(format!("duplicate forecast option {flag}")),
+            _ => {
+                return Err(format!(
+                    "unknown forecast option {flag}, expected --rows or --outcomes"
+                ));
+            }
+        }
+    }
     let decimals = decimals
         .parse::<u32>()
         .ok()
@@ -139,7 +167,13 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .map_err(|_| "node recording failed checkpoint verification")?;
     let replay = verified.into_replay();
     let rows = rows::extract(replay.book(), replay.events(), HORIZON)?;
-    let mut result = evaluate(&rows, checkpoints[0].height, report.verified_to, details)?;
+    let mut result = evaluate(
+        &rows,
+        checkpoints[0].height,
+        report.verified_to,
+        details,
+        timing,
+    )?;
     result["coin"] = json!(coin);
     println!("{result}");
     Ok(true)
@@ -153,12 +187,14 @@ mod tests {
     fn split_excludes_both_incomplete_windows_and_test_labels_cannot_change_probabilities() {
         let mut rows: Vec<_> = (1..=100)
             .map(|height| Row {
+                outcome: Outcome::Neither,
                 height,
                 x: [f64::from(height % 2 == 0); 8],
                 filled: height % 3 == 0,
             })
             .collect();
-        let report = evaluate(&rows, 0, 100, true).unwrap();
+        let report = evaluate(&rows, 0, 100, true, false).unwrap();
+        assert!(report.get("outcomes").is_none());
         assert_eq!(report["train"]["orders"], 50);
         assert_eq!(report["purged"], 20);
         assert_eq!(report["test"]["orders"], 10);
@@ -168,13 +204,13 @@ mod tests {
         for r in &mut rows[50..] {
             r.filled = !r.filled;
         }
-        let altered = evaluate(&rows, 0, 100, true).unwrap();
+        let altered = evaluate(&rows, 0, 100, true, false).unwrap();
         for i in 0..10 {
             for key in ["queue", "full", "calibrated"] {
                 assert_eq!(report["rows"][i][key], altered["rows"][i][key]);
             }
         }
-        assert!(evaluate(&rows, 0, 50, false).is_err());
-        assert!(evaluate(&[], 0, 100, false).is_err());
+        assert!(evaluate(&rows, 0, 50, false, false).is_err());
+        assert!(evaluate(&[], 0, 100, false, false).is_err());
     }
 }

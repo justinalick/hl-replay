@@ -126,9 +126,10 @@ Usage:
   hl-replay benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
       Write offline explorer, historical rows, input inventory or coverage to stdout.
       Use --uncertainty for day-clustered fill notional intervals.
-  hl-replay forecast DIR COIN SZ_DECIMALS [--rows]
+  hl-replay forecast DIR COIN SZ_DECIMALS [--rows] [--outcomes]
       Backtest next-20-block maker fill probabilities for newly resting orders.
-      Include individual test probabilities and outcomes with --rows.
+      Use --rows for individual probabilities and fill labels.
+      Use --outcomes for cumulative fill and removal counts by queue position.
   hl-replay holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.

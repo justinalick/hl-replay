@@ -165,6 +165,7 @@ mod tests {
 
     fn row(height: u64, filled: bool) -> Row {
         Row {
+            outcome: super::super::Outcome::Neither,
             height,
             filled,
             x: [0.0; 8],
