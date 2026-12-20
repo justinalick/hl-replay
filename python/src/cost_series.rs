@@ -1,0 +1,59 @@
+//! Price a batch of node heights with a single forward replay.
+
+use super::{Session, cost_value, tools};
+use hl_replay::{
+    replay::Replay,
+    snapshot::{At, advance_through_unverified},
+};
+use pyo3::{PyResult, exceptions::PyValueError};
+use serde_json::json;
+
+pub(super) fn series(session: &Session, options: &str, blocks: Vec<u64>) -> PyResult<String> {
+    let (seed, verified_to) = session
+        .node_bounds
+        .ok_or_else(|| PyValueError::new_err("cost_series requires node data"))?;
+    let request = tools::parse(options)?;
+    request
+        .validate(session.scale)
+        .map_err(PyValueError::new_err)?;
+    if blocks.is_empty() {
+        return Ok("[]".into());
+    }
+    for &height in &blocks {
+        if !(seed..=verified_to).contains(&height) {
+            return Err(PyValueError::new_err(format!(
+                "block {height} outside verified range {seed}..={verified_to}"
+            )));
+        }
+    }
+
+    let mut ordered: Vec<_> = blocks.into_iter().enumerate().collect();
+    ordered.sort_by_key(|&(_, height)| height);
+    let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
+    let mut stamp = None;
+    let mut reports = Vec::new();
+    let mut indices = vec![0; ordered.len()];
+    for group in ordered.chunk_by(|a, b| a.1 == b.1) {
+        let target = group[0].1;
+        // Only coin-active blocks have events. Keep the last included stamp
+        // through silent heights, even at the end of the verified window.
+        stamp = advance_through_unverified(&mut replay, At::Block(target))
+            .map_err(|e| super::err(format!("block {target}: {e}")))?
+            .or(stamp);
+        let mut value = cost_value(replay.book(), session.scale, &request, stamp)
+            .map_err(|e| PyValueError::new_err(format!("block {target}: {e}")))?;
+        value["requested_block"] = json!(target);
+        value["seed_height"] = json!(seed);
+        value["verified_to"] = json!(verified_to);
+        value["event_age_blocks"] = json!(stamp.and_then(|s| s.height).map(|h| target - h));
+        value["seeded"] = json!(stamp.is_none());
+
+        // Duplicate requests share a report until serialization.
+        for &(index, _) in group {
+            indices[index] = reports.len();
+        }
+        reports.push(value);
+    }
+    let results: Vec<_> = indices.into_iter().map(|i| &reports[i]).collect();
+    serde_json::to_string(&results).map_err(super::err)
+}

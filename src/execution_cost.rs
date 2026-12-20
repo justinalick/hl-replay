@@ -76,13 +76,25 @@ pub fn snapshot(input: &str, request: &Request) -> Result<Value, String> {
     Ok(report)
 }
 
-/// Walk a fixed book without affecting it. Prices, sizes and notionals are decimal strings.
-/// Only derived ratios and fee estimates are floating point.
-///
-/// # Errors
-/// Returns an error for ambiguous inputs, invalid grids, crossed depth or overflow.
-#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
-pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
+struct Constraints {
+    buy: bool,
+    lots: Option<i128>,
+    budget: Option<i128>,
+    limit: Option<i128>,
+}
+
+impl Request {
+    /// Validate a request independently of book state. A basis-point cap
+    /// still needs a two-sided book when the request is priced.
+    ///
+    /// # Errors
+    /// Returns an error on invalid sides, scales, grids, fees or constraints.
+    pub fn validate(&self, scale: Scale) -> Result<(), String> {
+        constraints(scale, self).map(|_| ())
+    }
+}
+
+fn constraints(scale: Scale, r: &Request) -> Result<Constraints, String> {
     if scale.sz_decimals > 6 || scale.px_decimals != 6 - scale.sz_decimals {
         return Err("expected a perp scale".into());
     }
@@ -119,17 +131,6 @@ pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
     if lots == Some(0) || budget == Some(0) {
         return Err("expected positive amount".into());
     }
-    let mid2 = book
-        .best_bid()
-        .zip(book.best_ask())
-        .map(|(b, a)| {
-            if b >= a {
-                Err("crossed or locked book")
-            } else {
-                Ok(i128::from(b.0) + i128::from(a.0))
-            }
-        })
-        .transpose()?;
     let limit = r
         .limit
         .as_ref()
@@ -140,7 +141,45 @@ pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
                 .map_err(|_| "invalid limit")
         })
         .transpose()?;
-    if limit == Some(0) || (r.limit_bps.is_some() && mid2.is_none()) {
+    if limit == Some(0) {
+        return Err("positive limit or two-sided bps reference required".into());
+    }
+    Ok(Constraints {
+        buy,
+        lots,
+        budget,
+        limit,
+    })
+}
+
+/// Walk a fixed book without affecting it. Prices, sizes and notionals are decimal strings.
+/// Only derived ratios and fee estimates are floating point.
+///
+/// # Errors
+/// Returns an error for ambiguous inputs, invalid grids, crossed depth or overflow.
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
+    let Constraints {
+        buy,
+        lots,
+        budget,
+        limit,
+    } = constraints(scale, r)?;
+    let (bid, ask) = (book.best_bid(), book.best_ask());
+    if bid.is_some_and(|p| p.0 <= 0) || ask.is_some_and(|p| p.0 <= 0) {
+        return Err("invalid book price".into());
+    }
+    let mid2 = bid
+        .zip(ask)
+        .map(|(b, a)| {
+            if b >= a {
+                Err("crossed or locked book")
+            } else {
+                Ok(i128::from(b.0) + i128::from(a.0))
+            }
+        })
+        .transpose()?;
+    if r.limit_bps.is_some() && mid2.is_none() {
         return Err("positive limit or two-sided bps reference required".into());
     }
     let sign = if buy { 1i128 } else { -1 };
