@@ -42,6 +42,33 @@ impl Config {
     }
 }
 
+/// The first replay block at or after a scheduled horizon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// Offset in nanoseconds from [`Config::start_ns`].
+    pub marked_ns: u64,
+    /// Zero-based coin-active replay index ([`Block::index`]).
+    pub marked_block: u64,
+    /// Whether both sides of the book had a best price at this block's close.
+    pub has_mid: bool,
+}
+
+/// Timing of one scheduled sample, including samples with no resting orders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// Scheduled offset in nanoseconds from [`Config::start_ns`].
+    pub instant_ns: u64,
+    /// Offset from the same start to the first block at or after the instant.
+    pub placed_ns: u64,
+    /// Zero-based coin-active replay index ([`Block::index`]).
+    pub placed_block: u64,
+    /// Number of twins placed at this instant, counting both sides.
+    pub twins: usize,
+    /// One mark per [`Config::horizons_ns`] entry. `None` means the data
+    /// ended before the horizon, even if no twin was placed.
+    pub marks: Vec<Option<Mark>>,
+}
+
 /// One twin and what happened to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Twin {
@@ -114,8 +141,30 @@ struct Live {
     out: usize,
 }
 
+struct Schedule<'a> {
+    placements: &'a mut Vec<Placement>,
+    /// For each horizon, the first placement still awaiting its mark.
+    next: Vec<usize>,
+}
+
+impl Schedule<'_> {
+    fn close(&mut self, horizons: &[u64], mark: Mark) {
+        // Placement times are ordered, so each pair is marked exactly once.
+        for (h, cursor) in self.next.iter_mut().enumerate() {
+            while let Some(p) = self.placements.get_mut(*cursor) {
+                if p.instant_ns + horizons[h] > mark.marked_ns {
+                    break;
+                }
+                p.marks[h] = Some(mark);
+                *cursor += 1;
+            }
+        }
+    }
+}
+
 struct State<'c> {
     cfg: &'c Config,
+    schedule: Option<Schedule<'c>>,
     twins: Vec<Twin>,
     live: Vec<Live>,
     /// Index of the first twin whose last mid is not yet recorded.
@@ -128,7 +177,7 @@ impl Observer for State<'_> {
     fn on_event(&mut self, book: &Book, e: &Event) {
         for l in &mut self.live {
             if l.q.on_event(book, e) > 0 && self.twins[l.out].fill_ns.is_none() {
-                self.twins[l.out].fill_ns = Some(e.ts_ns.saturating_sub(self.cfg.start_ns));
+                self.twins[l.out].fill_ns = e.ts_ns.checked_sub(self.cfg.start_ns);
             }
         }
     }
@@ -137,17 +186,43 @@ impl Observer for State<'_> {
         for l in &mut self.live {
             l.q.end_block();
         }
-        self.block_ts = block.ts_ns.saturating_sub(self.cfg.start_ns);
+        // Replay earlier blocks to build the starting book, but never
+        // sample them as though they were at instant zero.
+        let Some(elapsed) = block.ts_ns.checked_sub(self.cfg.start_ns) else {
+            return;
+        };
+        self.block_ts = elapsed;
         while let Some(instant) = self.next_instant {
             if instant > self.cfg.last_ns || instant > self.block_ts {
                 break;
             }
+            let before = self.twins.len();
             self.place(book, instant);
+            if let Some(schedule) = &mut self.schedule {
+                schedule.placements.push(Placement {
+                    instant_ns: instant,
+                    placed_ns: elapsed,
+                    placed_block: block.index,
+                    twins: self.twins.len() - before,
+                    marks: vec![None; self.cfg.horizons_ns.len()],
+                });
+            }
             self.next_instant = instant.checked_add(self.cfg.every_ns);
         }
         // After placing: a block that comes more than a horizon after an
         // instant is that horizon's block too.
-        self.mark(mid(book));
+        let price = mid(book);
+        if let Some(schedule) = &mut self.schedule {
+            schedule.close(
+                &self.cfg.horizons_ns,
+                Mark {
+                    marked_ns: elapsed,
+                    marked_block: block.index,
+                    has_mid: price.is_some(),
+                },
+            );
+        }
+        self.mark(price);
     }
 }
 
@@ -238,6 +313,34 @@ impl State<'_> {
 /// outside the nanosecond range. Otherwise returns the first replay error;
 /// reconcile the data first.
 pub fn run(book: Book, events: &[Event], cfg: &Config) -> Result<Vec<Twin>, ReplayError> {
+    run_inner(book, events, cfg, None)
+}
+
+/// Run as in [`run`], recording each reached instant once in schedule order.
+///
+/// A gap may put several instants on the same block. Horizons still count
+/// from the scheduled instant, even if they close on the placement block.
+/// The schedule includes empty books and omits instants beyond the data.
+///
+/// # Errors
+///
+/// Returns the same schedule and replay errors as [`run`].
+pub fn run_with_schedule(
+    book: Book,
+    events: &[Event],
+    cfg: &Config,
+) -> Result<(Vec<Twin>, Vec<Placement>), ReplayError> {
+    let mut schedule = Vec::new();
+    let twins = run_inner(book, events, cfg, Some(&mut schedule))?;
+    Ok((twins, schedule))
+}
+
+fn run_inner(
+    book: Book,
+    events: &[Event],
+    cfg: &Config,
+    schedule: Option<&mut Vec<Placement>>,
+) -> Result<Vec<Twin>, ReplayError> {
     if cfg.every_ns == 0 {
         return Err(ReplayError::InvalidSchedule("zero sampling interval"));
     }
@@ -255,6 +358,10 @@ pub fn run(book: Book, events: &[Event], cfg: &Config) -> Result<Vec<Twin>, Repl
     let mut replay = Replay::new(book, events, ReplayConfig::default());
     let mut st = State {
         cfg,
+        schedule: schedule.map(|placements| Schedule {
+            placements,
+            next: vec![0; cfg.horizons_ns.len()],
+        }),
         twins: Vec::new(),
         live: Vec::new(),
         open: 0,
