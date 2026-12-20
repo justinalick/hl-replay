@@ -1,4 +1,6 @@
 //! Shared report entry points. All input is local.
+mod matching;
+
 use hl_replay::execution_cost::{self, Request};
 #[cfg(feature = "tools")]
 use hl_replay::{benchmark, review};
@@ -86,6 +88,9 @@ fn review(_: &mut Flags) -> Result<Value, String> {
 }
 
 fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
+    if cmd == "matching" {
+        return matching::run(args);
+    }
     if cmd == "benchmark" {
         return benchmark(args);
     }

@@ -122,6 +122,10 @@ Usage:
       Local JSON or CSV fills. Optional parent instructions enable shortfall.
   hl-replay benchmark --html | --csv | --inputs | --verify DIR
       Write offline explorer, historical rows, input inventory or coverage to stdout.
+  hl-replay matching [--suite v2|v3] --vectors | --json | --verify FILE
+      Export cases, run the simulator or verify results. Default v2 covers bids.
+      Use v3 for asks, modifications and field-level diagnostics.
+      Exit 0 for agreement, 1 for differences, 2 for invalid input or usage.
   hl-replay --version
   hl-replay --help
 
@@ -159,7 +163,7 @@ fn help_for(cmd: Option<&str>) -> String {
         return USAGE.to_owned();
     }
     let doc = match cmd {
-        "cost" | "review" | "benchmark" => "execution-tools",
+        "cost" | "review" | "benchmark" | "matching" => "execution-tools",
         "export" => "hftbacktest",
         "serve" => "server",
         c => c,
@@ -168,7 +172,7 @@ fn help_for(cmd: Option<&str>) -> String {
         .split_once("Markets:")
         .and_then(|(_, rest)| rest.split_once("\n\n"))
         .map(|(m, _)| format!("\n\nMarkets:{m}"))
-        .filter(|_| !matches!(cmd, "check" | "cost" | "review" | "benchmark"))
+        .filter(|_| !matches!(cmd, "check" | "cost" | "review" | "benchmark" | "matching"))
         .unwrap_or_default();
     format!(
         "Usage:\n{}{markets}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
@@ -184,6 +188,7 @@ fn main() -> ExitCode {
             "cost",
             "review",
             "benchmark",
+            "matching",
             "check",
             "own-orders",
             "export",
@@ -198,7 +203,9 @@ fn main() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        Some(cmd @ ("cost" | "review" | "benchmark")) => commands::command(cmd, &args[1..]),
+        Some(cmd @ ("cost" | "review" | "benchmark" | "matching")) => {
+            commands::command(cmd, &args[1..])
+        }
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
         Some("export") => export(&args[1..]),

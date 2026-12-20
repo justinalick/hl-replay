@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Portable matching checks
+
+- `hl-replay matching` exports nine bid scenarios by default and twelve ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12--compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.
+
 ### Replay integrity
 
 - Raw node ingest rejects repeated or rewound fills in the selected blocks. A second line could replace the maker fills and turn a trade into a resize. A repeated seed or older checkpoint no longer counts as verification.

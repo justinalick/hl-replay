@@ -1,0 +1,150 @@
+{
+  "schema": 3,
+  "source": "Synthetic asks mirrored from v2 around 100 ticks and three hand-calculated modifications. One block of latency, no fees. See docs/execution-tools.md for the tuple formats. These cases check simulator rules only.",
+  "cases": [
+    {
+      "id": "ask-ioc-independent", "side": "ask", "impact": false, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "bid", 99, 3]], "after": [["submit", "Ioc", 99, 2], ["submit", "Ioc", 99, 2]]},
+        {"events": [["add", 2, "ask", 101, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false},
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-ioc-depletion", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "bid", 99, 3]], "after": [["submit", "Ioc", 99, 2], ["submit", "Ioc", 99, 2]]},
+        {"events": [["add", 2, "ask", 101, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false},
+        {"status": "Expired", "filled": 1, "remaining": 1, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-better-price-first", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 101, 5]], "after": [["submit", "Alo", 100, 2], ["submit", "Alo", 99, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []},
+        {"events": [["fill", 1, "ask", 101, 5, 2]], "after": []}
+      ],
+      "expected": [
+        {"status": "Resting", "filled": 1, "remaining": 1, "ahead": 0, "cancel_missed": false},
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-cancel-before-print", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 101, 5]], "after": [["submit", "Alo", 100, 2], ["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": [["cancel", 0]]},
+        {"events": [["fill", 1, "ask", 101, 5, 2]], "after": []}
+      ],
+      "expected": [
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false},
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-cancel-after-print", "side": "ask", "impact": true, "cancel_timing": "after",
+      "blocks": [
+        {"events": [["add", 1, "ask", 101, 5]], "after": [["submit", "Alo", 100, 2], ["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": [["cancel", 0]]},
+        {"events": [["fill", 1, "ask", 101, 5, 2]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": true},
+        {"status": "Resting", "filled": 1, "remaining": 1, "ahead": 0, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-system-cancel-clears-queue", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 2]], "after": [["submit", "Alo", 100, 2], ["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []},
+        {"events": [["add", 3, "ask", 100, 5]], "after": []},
+        {"events": [["fill", 3, "ask", 100, 5, 2], ["system_cancel", 1, "ask", 100]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false},
+        {"status": "Resting", "filled": 1, "remaining": 1, "ahead": 0, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-blocker-remains", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 2]], "after": [["submit", "Alo", 100, 2], ["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []},
+        {"events": [["add", 3, "ask", 100, 5]], "after": []},
+        {"events": [["fill", 3, "ask", 100, 5, 2]], "after": []}
+      ],
+      "expected": [
+        {"status": "Resting", "filled": 0, "remaining": 2, "ahead": 2, "cancel_missed": false},
+        {"status": "Resting", "filled": 0, "remaining": 2, "ahead": 2, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-cancel-before-gtc", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 3]], "after": [["submit", "Alo", 100, 2], ["submit", "Gtc", 100, 2], ["cancel", 0], ["cancel", 1]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false},
+        {"status": "Resting", "filled": 0, "remaining": 2, "ahead": 3, "cancel_missed": true}
+      ]
+    },
+    {
+      "id": "ask-cancel-after-gtc", "side": "ask", "impact": true, "cancel_timing": "after",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 3]], "after": [["submit", "Alo", 100, 2], ["submit", "Gtc", 100, 2], ["cancel", 0], ["cancel", 1]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false},
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "modify-reset", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "bid", 99, 2]], "after": [["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "ask", 101, 1]], "after": []},
+        {"events": [["add", 3, "ask", 100, 3]], "after": [["modify", 0, 100, 1]]},
+        {"events": [["add", 4, "bid", 98, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false},
+        {"status": "Resting", "filled": 0, "remaining": 1, "ahead": 3, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "modify-cross", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "bid", 99, 2]], "after": [["submit", "Gtc", 100, 2]]},
+        {"events": [["add", 2, "ask", 101, 1]], "after": [["modify", 0, 99, 1]]},
+        {"events": [["add", 3, "bid", 98, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Canceled", "filled": 0, "remaining": 2, "ahead": null, "cancel_missed": false},
+        {"status": "Rejected", "filled": 0, "remaining": 1, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "modify-filled", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 101, 5]], "after": [["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 99, 1]], "after": []},
+        {"events": [["fill", 1, "ask", 101, 5, 3]], "after": [["modify", 0, 100, 1]]},
+        {"events": [["add", 3, "bid", 98, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": true},
+        {"status": "NotModified", "filled": 0, "remaining": 1, "ahead": null, "cancel_missed": false}
+      ]
+    }
+  ]
+}
