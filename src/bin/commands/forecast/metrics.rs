@@ -8,13 +8,17 @@ fn loss(filled: bool, p: f64) -> f64 {
     if filled { -p.ln() } else { -(-p).ln_1p() }
 }
 
+fn squared_error(filled: bool, p: f64) -> f64 {
+    (p - f64::from(filled)).powi(2)
+}
+
 pub(super) fn score(test: &[Row], probabilities: &[f64]) -> Value {
     let n = test.len() as f64;
     let mut ranked = Vec::with_capacity(test.len());
     let (mut log_loss, mut brier) = (0.0, 0.0);
     for (row, &p) in test.iter().zip(probabilities) {
         log_loss += loss(row.filled, p);
-        brier += (p - f64::from(row.filled)).powi(2);
+        brier += squared_error(row.filled, p);
         ranked.push((p, row.filled));
     }
 
@@ -35,6 +39,38 @@ pub(super) fn score(test: &[Row], probabilities: &[f64]) -> Value {
         "mean_probability": probabilities.iter().sum::<f64>() / n,
         "average_precision": (positives > 0).then(|| weighted / positives as f64)
     })
+}
+
+pub(super) fn reliability(test: &[Row], probabilities: &[f64]) -> Value {
+    // Lower-inclusive bins, including the upper endpoint only in the last bin.
+    const EDGES: [f64; 9] = [0., 0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.];
+    let mut counts = [(0_usize, 0_usize, 0.0); EDGES.len() - 1];
+    for (row, &p) in test.iter().zip(probabilities) {
+        let i = EDGES[1..EDGES.len() - 1].partition_point(|&edge| edge <= p);
+        let (orders, positives, expected) = &mut counts[i];
+        *orders += 1;
+        *positives += usize::from(row.filled);
+        *expected += p;
+    }
+    let mut bins = Vec::new();
+    let (mut hits, mut signed, mut absolute) = (0, 0., 0.);
+    for (i, (orders, positives, expected)) in counts.into_iter().enumerate() {
+        if orders == 0 {
+            continue;
+        }
+        let gap = expected - positives as f64;
+        hits += positives;
+        signed += gap;
+        absolute += gap.abs();
+        bins.push(json!({
+            "lower": EDGES[i], "upper": EDGES[i+1],
+            "orders": orders, "positives": positives,
+            "mean_probability": expected / orders as f64,
+            "observed_rate": positives as f64 / orders as f64
+        }));
+    }
+    let n = test.len() as f64;
+    json!({"observed_rate":hits as f64/n, "mean_bias":signed/n, "ece":absolute/n, "bins":bins})
 }
 
 // Fixed SplitMix64 stream for reproducible paired comparisons.
@@ -84,12 +120,33 @@ fn interval(clusters: &[(f64, usize)], count: u64) -> Option<[f64; 2]> {
 }
 
 pub(super) fn lift(test: &[Row], baseline: &[f64], model: &[f64], first: u64, last: u64) -> Value {
+    paired_lift(test, baseline, model, first, last, loss)
+}
+
+pub(super) fn brier_lift(
+    test: &[Row],
+    baseline: &[f64],
+    model: &[f64],
+    first: u64,
+    last: u64,
+) -> Value {
+    paired_lift(test, baseline, model, first, last, squared_error)
+}
+
+fn paired_lift(
+    test: &[Row],
+    baseline: &[f64],
+    model: &[f64],
+    first: u64,
+    last: u64,
+    error: fn(bool, f64) -> f64,
+) -> Value {
     let cluster = |row: &Row| (row.height - first) / 100;
     let mut deltas = test
         .iter()
         .zip(baseline)
         .zip(model)
-        .map(|((row, &b), &p)| loss(row.filled, b) - loss(row.filled, p));
+        .map(|((row, &b), &p)| error(row.filled, b) - error(row.filled, p));
     let clusters: Vec<_> = test
         .chunk_by(|a, b| cluster(a) == cluster(b))
         .map(|group| (deltas.by_ref().take(group.len()).sum::<f64>(), group.len()))
@@ -123,6 +180,36 @@ mod tests {
         assert!(negative["average_precision"].is_null());
         assert_eq!(negative["brier"], 0.25);
         assert_eq!(negative["log_loss"], 2.0_f64.ln());
+    }
+
+    #[test]
+    fn reliability_weights_orders_and_assigns_edges_once() {
+        let edges = [0., 0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5];
+        let report = reliability(&vec![row(1, false); 8], &edges);
+        let bins = report["bins"].as_array().unwrap();
+        assert_eq!(bins.len(), edges.len());
+        for (bin, lower) in bins.iter().zip(edges) {
+            assert_eq!(bin["lower"], lower);
+            assert_eq!(bin["orders"], 1);
+        }
+        let rows = [row(1, false), row(2, true), row(3, true), row(4, true)];
+        let r = reliability(&rows, &[0.25, 0.5, 0.75, 1.]);
+        assert_eq!(r["observed_rate"], 0.75);
+        assert_eq!(r["mean_bias"], -0.125);
+        assert_eq!(r["ece"], 0.25);
+        assert_eq!(r["bins"].as_array().unwrap().len(), 2);
+        assert_eq!(r["bins"][1]["positives"], 3);
+    }
+
+    #[test]
+    fn brier_lift_is_positive_for_improved_predictions() {
+        let rows: Vec<_> = (0..10).map(|i| row(i * 100, false)).collect();
+        let better = brier_lift(&rows, &[0.5; 10], &[0.25; 10], 0, 999);
+        let worse = brier_lift(&rows, &[0.25; 10], &[0.5; 10], 0, 999);
+        for key in ["estimate", "lower_95", "upper_95"] {
+            assert_eq!(better[key], 0.1875);
+            assert_eq!(worse[key], -0.1875);
+        }
     }
 
     #[test]
