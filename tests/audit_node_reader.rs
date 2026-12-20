@@ -156,6 +156,91 @@ fn filler(b: u64) -> String {
     )
 }
 
+#[test]
+fn duplicate_fills_cannot_turn_a_trade_into_a_resize() {
+    let diff = line(
+        101,
+        1000,
+        r#"{"oid":1,"coin":"SOL","side":"B","px":"10.0","raw_book_diff":{"update":{"origSz":"1.0","newSz":"0.5"}}}"#,
+    );
+    let fill = line(
+        101,
+        1000,
+        r#"["m",{"coin":"SOL","oid":1,"sz":"0.5","crossed":false,"tid":1}]"#,
+    );
+    let reader = NodeReader::new("SOL", scale());
+    let data = reader.read(diff.as_bytes(), fill.as_bytes()).unwrap();
+    assert_eq!((data.report.fills, data.report.resizes), (1, 0));
+
+    let duplicate = [fill, line(101, 1000, "")].join("\n");
+    let err = reader
+        .read(diff.as_bytes(), duplicate.as_bytes())
+        .unwrap_err();
+    assert!(err.to_string().contains("block 101"), "{err}");
+}
+
+#[test]
+fn raw_fills_cannot_rewind_within_a_selected_window() {
+    let stream = |heights: &[u64]| {
+        heights
+            .iter()
+            .map(|&b| line(b, b, ""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let reader = NodeReader::new("SOL", scale()).blocks(Some(101), Some(102));
+    let diffs = stream(&[100, 101, 102, 103]);
+    let fills = stream(&[90, 98, 101, 102, 110]);
+    let data = reader.read(diffs.as_bytes(), fills.as_bytes()).unwrap();
+    assert_eq!(data.blocks, Some((101, 102)));
+    let rewound = stream(&[101, 102, 101]);
+    assert!(reader.read(diffs.as_bytes(), rewound.as_bytes()).is_err());
+    let late = stream(&[101, 102, 103, 101]);
+    assert!(reader.read(diffs.as_bytes(), late.as_bytes()).is_err());
+    assert!(reader.read(late.as_bytes(), fills.as_bytes()).is_err());
+}
+
+#[test]
+fn an_unfinished_tail_is_allowed_only_beyond_a_complete_window() {
+    let reader = NodeReader::new("SOL", scale()).blocks(Some(101), Some(102));
+    let read = |s: &str| reader.read(s.as_bytes(), s.as_bytes());
+    let cut = |s: &str, b: u64| format!("{s}\n{{\"block_number\":{b},");
+    assert!(read(&cut(&line(101, 101, ""), 102)).is_err());
+    for b in [102, 103] {
+        let data = (101..=b)
+            .map(|h| line(h, h, ""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let partial = cut(&data, b + 1);
+        assert_eq!(read(&partial).unwrap().blocks, Some((101, 102)));
+        assert!(read(&format!("{partial}\n{}", line(b + 2, b + 2, ""))).is_err());
+    }
+}
+
+#[test]
+fn raw_diff_heights_cannot_wrap_around() {
+    let fills = line(u64::MAX, 1000, "");
+    let diffs = format!("{fills}\n{}", line(0, 1100, ""));
+    let reader = NodeReader::new("SOL", scale());
+    let err = reader.read(diffs.as_bytes(), fills.as_bytes()).unwrap_err();
+    assert!(err.to_string().contains("block 0 follows"), "{err}");
+}
+
+#[test]
+fn only_checkpoints_in_the_data_window_verify_blocks() {
+    let empty = line(101, 1000, "");
+    let data = NodeReader::new("SOL", scale())
+        .read(empty.as_bytes(), empty.as_bytes())
+        .unwrap();
+    let at = |h| read_checkpoint(CK.as_bytes(), "SOL", scale(), Some(h)).unwrap();
+    let verify =
+        |checkpoints: &[Checkpoint]| verified_replay(&data, checkpoints, ReplayConfig::default());
+    assert!(verify(&[at(100), at(100)]).is_err());
+    assert!(verify(&[at(100), at(99), at(102)]).is_err());
+    let (_, report) = verify(&[at(100), at(101), at(99), at(100), at(102)]).unwrap();
+    assert_eq!((report.checkpoints_checked, report.verified_to), (1, 101));
+}
+
 /// Submit an ALO bid at 11.00 after block 101 (it rests in 102); in block
 /// 103 a real post-only ask is placed at 11.00, valid in history (best bid
 /// 10.00). Returns how much our bid filled.

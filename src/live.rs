@@ -570,10 +570,12 @@ impl Tail {
         self.last_list = Some(now);
         let files = hourly(&self.dir)?;
         Ok(match &self.path {
-            Some(cur) => files
-                .iter()
-                .position(|f| f == cur)
-                .and_then(|i| files.get(i + 1).cloned()),
+            // Retention may unlink the file we still have open. Compare
+            // date and numeric hour so 10 follows 9 even in that case.
+            Some(cur) => {
+                let key = hour_key(cur);
+                files.into_iter().find(|p| hour_key(p) > key)
+            }
             None => files.first().cloned(),
         })
     }
@@ -753,6 +755,17 @@ fn arrival_points(events: &[Event], takers_last: bool) -> (usize, usize) {
     (alo, taker)
 }
 
+fn hour_key(path: &Path) -> Option<(&Path, u32, &Path)> {
+    let hour = path
+        .file_name()?
+        .to_string_lossy()
+        .split('.')
+        .next()?
+        .parse()
+        .ok()?;
+    Some((path.parent()?, hour, path))
+}
+
 /// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
 fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
@@ -770,13 +783,8 @@ fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter_map(|p| {
-                let stem = p
-                    .file_name()?
-                    .to_string_lossy()
-                    .split('.')
-                    .next()?
-                    .to_owned();
-                Some((stem.parse().ok()?, p))
+                let (_, hour, _) = hour_key(&p)?;
+                Some((hour, p))
             })
             .collect();
         hours.sort();

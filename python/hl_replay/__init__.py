@@ -790,8 +790,9 @@ class NodeReplay(_Replay):
 
     ``sz_decimals`` is the coin's ``szDecimals`` from the exchange's
     ``meta`` info request (BTC 5, ETH 4, SOL 2). Perps only. With
-    ``to_block``, only blocks up to it are read, and a block the node wrote
-    twice after a restart is read once (differing copies or a gap raise).
+    ``to_block``, replay stops at that height. All supplied files are scanned
+    for repeats within the window. Identical copies are used once and
+    conflicting copies or gaps raise an error.
     """
 
     def __init__(

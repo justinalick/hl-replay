@@ -130,3 +130,17 @@ def test_over_mcp():
             assert sim.structured_content["order"]["side"] == "ask"
 
     asyncio.run(run())
+
+
+def test_window_id_collision_preserves_existing_windows(tmp_path):
+    store = Store()
+    stems = [tmp_path / name / stem for name, stem in (("a", "btc_x"), ("b", "btc_x-2"), ("c", "btc_x"))]
+    for stem in stems:
+        stem.parent.mkdir()
+        for suffix in SUFFIXES.values():
+            shutil.copy(STEM + suffix, str(stem) + suffix)
+    ids = [store.load(str(stem))["window"] for stem in stems]
+    assert len(set(ids)) == len(stems)
+    for stem, wid in zip(stems, ids, strict=True):
+        assert store.load(str(stem))["window"] == wid
+        assert store.get(wid).stem == stem.name
