@@ -25,6 +25,7 @@
 ### Execution validation
 
 - Python `NodeReplay.cost_series` prices batches within verified checkpoint bounds in a single replay. A single `cost` call before the seed height now warns that its liquidity comes from the future.
+- `forecast --outcomes` reports first fills and removals over 20 heights for all test orders and by queue position, with counts of placement intervals containing fills.
 - Python research diagnostics reject nonfinite inputs and invalid sample counts. Market quality marks invalid reference prices unusable and omits their basis.
 - Python `policies.paired(..., contrasts=True)` and the paired CLI report each alternative’s shortfall savings against IOC within each selected window, with descriptive matched summaries.
 - Policy accounting now uses the simulator’s accepted size. Near-grid requests could report a false overfill or leave a tiny residual after a complete fill. Equal slices must divide the accepted lot count. Rebuild the Python extension when updating a source checkout.

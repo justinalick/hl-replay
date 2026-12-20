@@ -135,6 +135,7 @@ mod tests {
         for filled in [true, false] {
             let rows = vec![
                 Row {
+                    outcome: super::super::Outcome::Neither,
                     height: 1,
                     x: [0.1; 8],
                     filled
@@ -154,7 +155,12 @@ mod tests {
                 let mut x = [1.; 8];
                 x[2] = f64::from(filled);
                 x[3] = x[2];
-                Row { height, x, filled }
+                Row {
+                    height,
+                    x,
+                    filled,
+                    outcome: super::super::Outcome::Neither,
+                }
             })
             .collect();
         let a = &rows[0].x;

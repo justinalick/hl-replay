@@ -303,11 +303,21 @@ At placement block close, what is the chance a newly resting order will trade in
 
 ```sh
 cargo build --locked --release --bin hl-replay
-target/release/hl-replay forecast tests/fixtures/node SOL 2
+target/release/hl-replay forecast tests/fixtures/node SOL 2 --outcomes
 target/release/hl-replay forecast tests/fixtures/node_hip3 xyz:GOLD 4 --rows
 ```
 
 A partial fill counts. A cancel without a fill counts as a miss. A placement-block fill does not count, though any surviving quantity enters the cohort. The forecast includes all time-in-force types. This measures the recorded cancellation policy along with market activity. It cannot tell you what would have happened if a cancelled order had stayed open.
+
+Use `--outcomes` to distinguish orders that leave quickly from orders that remain unfilled. You can combine it with `--rows`. The `outcomes` object describes the same complete test orders as the scores. It includes all orders (`all`), those with zero lots ahead at placement close (`front`), and those with positive lots ahead (`behind`). Front refers to an order's own price level, which can be away from the best quote.
+
+Each group's `curve` covers delays of 1 through 20 block heights, including heights with no events. At each delay, `at_risk` counts orders with neither event before that height. The three counts through the end of that height sum to `orders`.
+
+- `filled` counts a first subsequent matched fill, including a partial fill followed by removal.
+- `removed` counts a removal before any such fill. A removal alone does not establish the reason. An unmatched resize does not end observation.
+- `neither` counts orders with neither event yet.
+
+The first event in replay order wins. The cumulative `fill_rate` and `removal_rate` divide by the original group size and are null for an empty group. They describe recorded outcomes. The model still predicts only the 20-height fill label. To gauge how concentrated the evidence is, compare `outcomes.clusters.positive` (at least one positive order) with `populated` (at least one order) and `eligible` (all 100-height placement intervals starting at the first test height, including a partial final interval). These counts leave the protocol thresholds unchanged.
 
 The [evaluation protocol](fill-forecast-plan.md) fixes the split, controls and evidence threshold. The first 70% of verified heights train the models. The last 20 heights of each period cannot supply complete outcomes within that period, so the report counts their decisions separately as `purged` and `incomplete`. The forecast includes placement-block activity. The trailing volume feature starts at the first recorded block. Both logistic fits clip training-standardized inputs at six standard deviations, penalize slopes by half their squared norm and add a half-positive and half-negative at the training mean. The constant uses the same half counts. The shuffled control permutes training labels only.
 

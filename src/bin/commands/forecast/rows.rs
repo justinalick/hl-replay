@@ -1,6 +1,6 @@
 //! Freeze each observation at placement-block close. Only the outcome
 //! may change as later node events arrive.
-use super::Row;
+use super::{Outcome, Row};
 use hl_replay::{Book, Event, EventKind, Side};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -34,6 +34,7 @@ fn features(book: &Book, oid: u64, flow: &[u128; 2]) -> Option<[f64; 8]> {
 }
 
 pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Vec<Row>, String> {
+    let horizon = u8::try_from(horizon).map_err(|_| "forecast horizon exceeds 255 heights")?;
     let mut book = start.clone();
     let mut rows: Vec<Row> = Vec::new();
     let mut pending = HashMap::<u64, usize>::new();
@@ -53,22 +54,37 @@ pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Ve
         let mut added = BTreeSet::new();
         for e in block {
             book.apply(e).map_err(|err| err.to_string())?;
-            match e.kind {
+            let filled = match e.kind {
                 EventKind::Add { .. } => {
                     added.insert(e.oid);
+                    continue;
                 }
                 EventKind::Remove { .. } => {
-                    pending.remove(&e.oid);
                     added.remove(&e.oid);
+                    false
                 }
                 // Node fills, including terminal fills, have a matched size update.
                 EventKind::Fill { before, after } if before > after => {
                     volume[usize::from(e.side == Side::Ask)] += u128::from(before.0 - after.0);
-                    if let Some(i) = pending.remove(&e.oid) {
-                        rows[i].filled = height - rows[i].height <= horizon;
-                    }
+                    true
                 }
-                _ => {}
+                _ => continue,
+            };
+            // Only orders resting at an earlier block close are pending.
+            // The first fill or removal settles the row, even within a block.
+            if let Some(i) = pending.remove(&e.oid) {
+                let row = &mut rows[i];
+                let Ok(delay) = u8::try_from(height - row.height) else {
+                    continue; // Beyond any supported horizon.
+                };
+                if delay <= horizon {
+                    row.filled = filled;
+                    row.outcome = if filled {
+                        Outcome::Fill(delay)
+                    } else {
+                        Outcome::Removed(delay)
+                    };
+                }
             }
         }
         recent.push_back((height, volume));
@@ -81,6 +97,7 @@ pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Ve
                     height,
                     x,
                     filled: false,
+                    outcome: Outcome::Neither,
                 });
             }
         }
@@ -131,12 +148,14 @@ mod tests {
         assert!(expected[0].x.iter().all(|x| x.is_finite()));
         assert_eq!(expected[1].x[..2], [5_f64.ln_1p(), 0.0]);
         expected[0].filled = true;
+        expected[0].outcome = Outcome::Fill(20);
         assert_eq!(extract(&book, &events, 20).unwrap(), expected);
         events[2].kind = EventKind::Resize {
             before: Sz(5),
             after: Sz(3),
         };
         expected[0].filled = false;
+        expected[0].outcome = Outcome::Neither;
         assert_eq!(extract(&book, &events, 20).unwrap(), expected);
     }
 
@@ -158,9 +177,95 @@ mod tests {
             [false, true, false]
         );
         assert_eq!(
+            rows.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [Outcome::Removed(1), Outcome::Fill(2), Outcome::Neither]
+        );
+        assert_eq!(
             [rows[0].x[4], rows[0].x[7], rows[1].x[7], rows[2].x[7]],
             [3_f64.ln_1p(), 2_f64.ln_1p(), 2_f64.ln_1p(), 0.0]
         );
+    }
+
+    #[test]
+    fn first_event_wins_and_reused_ids_start_at_block_close() {
+        let events = [
+            event(1, 1, ADD),
+            event(1, 2, ADD),
+            event(2, 1, HIT),
+            event(2, 1, CANCEL),
+            event(2, 2, CANCEL),
+            event(2, 2, ADD),
+            event(2, 2, HIT),
+            event(
+                4,
+                2,
+                EventKind::Fill {
+                    before: Sz(3),
+                    after: Sz(1),
+                },
+            ),
+        ];
+        let rows = extract(&Book::with_capacity(4, 2), &events, 20).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.outcome, r.filled))
+                .collect::<Vec<_>>(),
+            [
+                (Outcome::Fill(1), true),
+                (Outcome::Removed(1), false),
+                (Outcome::Fill(2), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn resize_keeps_order_pending_and_late_events_never_wrap() {
+        let events = [
+            event(1, 1, ADD),
+            event(1, 2, ADD),
+            event(1, 3, ADD),
+            event(1, 4, ADD),
+            event(
+                2,
+                1,
+                EventKind::Resize {
+                    before: Sz(5),
+                    after: Sz(3),
+                },
+            ),
+            event(
+                21,
+                1,
+                EventKind::Fill {
+                    before: Sz(3),
+                    after: Sz(0),
+                },
+            ),
+            event(
+                21,
+                1,
+                EventKind::Remove {
+                    reason: RemoveReason::Fill,
+                },
+            ),
+            event(21, 2, CANCEL),
+            event(22, 3, CANCEL),
+            event(258, 4, HIT),
+        ];
+        let book = Book::with_capacity(4, 2);
+        let rows = extract(&book, &events, 20).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.outcome, r.filled))
+                .collect::<Vec<_>>(),
+            [
+                (Outcome::Fill(20), true),
+                (Outcome::Removed(20), false),
+                (Outcome::Neither, false),
+                (Outcome::Neither, false),
+            ]
+        );
+        assert!(extract(&book, &events, 256).is_err());
     }
 
     #[test]
