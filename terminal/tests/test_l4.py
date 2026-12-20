@@ -168,3 +168,16 @@ def test_queue_delta_random_seeks_and_gap(tmp_path, monkeypatch):
         with db:
             db.execute("DELETE FROM orders WHERE seq<15")
         assert l4.unpack(db, 15) == expected[15]
+
+
+def test_failed_archive_can_retry_without_clobbering_live_tape(tmp_path):
+    path = tmp_path / "archive"
+    with pytest.raises(ValueError, match="broken"), l4.destination(path, "oxford"):
+        raise ValueError("broken")
+    assert not path.exists()
+    with pytest.raises(ValueError, match="broken"), l4.destination(path, "node-live"):
+        raise ValueError("broken")
+    assert path.exists()
+    with pytest.raises(FileExistsError), l4.destination(path, "node"):
+        pass
+    assert path.exists()

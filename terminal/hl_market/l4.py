@@ -1,6 +1,7 @@
 """Rust-backed L4 feeds. Keep order details out of the polling response."""
 
 import json
+import os
 import time
 import zlib
 from contextlib import closing, contextmanager
@@ -25,14 +26,26 @@ def native():
 @contextmanager
 def destination(path, source):
     # A separate tape keeps capture and historical clocks apart.
-    Path(path).touch(exist_ok=False)
-    with closing(open_db(path, True)) as db:
-        db.execute(
-            "CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
-        )
-        with db:
-            db.execute("INSERT INTO metadata VALUES('source',?)", (source,))
-        yield db
+    path = Path(path)
+    path.touch(exist_ok=False)
+    identity = path.stat()
+    try:
+        with closing(open_db(path, True)) as db:
+            db.execute(
+                "CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            with db:
+                db.execute("INSERT INTO metadata VALUES('source',?)", (source,))
+            yield db
+    except BaseException:
+        # Failed one-shot imports must be retryable. Keep any live capture.
+        if (
+            source in ("node", "oxford")
+            and path.exists()
+            and os.path.samestat(identity, path.stat())
+        ):
+            path.unlink()
+        raise
 
 
 def encode(data):
