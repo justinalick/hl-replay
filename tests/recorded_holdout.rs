@@ -15,6 +15,7 @@ fn reports_verified_recording_with_fill_and_timing_denominators() {
     let output = holdout("tests/fixtures/node_hip3", "xyz:GOLD", "4");
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.get("reconstruction").is_none());
     assert_eq!(report["window"]["blocks"], 10_000);
     assert_eq!(report["window"]["verified_to"], 1_260_590_000);
     assert_eq!(report["window"]["checkpoints_checked"], 1);
@@ -92,4 +93,51 @@ fn mismatched_end_checkpoint_suppresses_the_report() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(output.stdout, b"");
     assert!(String::from_utf8_lossy(&output.stderr).contains("checkpoint verification"));
+}
+
+#[test]
+fn reconstruction_keeps_submitted_and_observed_results_separate() {
+    let dir = "tests/fixtures/node_hip3";
+    let replica = format!("{dir}/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz");
+    let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        .args([
+            "holdout",
+            dir,
+            "xyz:GOLD",
+            "4",
+            "--reconstruct",
+            "--replica",
+            &replica,
+            "--asset",
+            "110003",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["by_tif"]["alo"]["orders"]["both_filled"], 5);
+    let reconstructed = &report["reconstruction"];
+    let tape = &reconstructed["crossed_tape"];
+    assert_eq!(tape["coverage"]["crossed_prints"], 87);
+    assert_eq!(tape["coverage"]["twap_prints"], 66);
+    assert_eq!(tape["all_queues"]["input_lots"], 41139);
+    assert_eq!(tape["all_queues"]["unassigned_lots"], 0);
+    assert_eq!(tape["alo"]["equal_positive_lots"], 47);
+    assert_eq!(tape["alo"]["first_fill_same_block"], 47);
+    assert_eq!(tape["alo"]["lots"]["sum_absolute_error"], 0);
+    assert_eq!(tape["alo"]["lots"]["matched"], 39066);
+    let submitted = &reconstructed["submitted"];
+    assert_eq!(submitted["coverage"]["command_blocks"], 4920);
+    assert_eq!(submitted["coverage"]["zero_requests"], 5);
+    assert_eq!(submitted["alo"]["both_filled"], 16);
+    assert_eq!(submitted["alo"]["equal_positive_lots"], 12);
+    assert_eq!(submitted["alo"]["first_fill_same_block"], 14);
+    assert_eq!(submitted["alo"]["lots"]["matched"], 30974);
+    assert_eq!(submitted["alo"]["lots"]["sum_absolute_error"], 8095);
+    for variant in [tape, submitted] {
+        assert_eq!(variant["alo"]["scored"], 14302);
+        assert_eq!(variant["alo"]["reconstructed_only"], 0);
+        assert_eq!(variant["alo"]["lots"]["capped"], 0);
+        assert_eq!(variant["abstained_blocks"], 0);
+    }
 }

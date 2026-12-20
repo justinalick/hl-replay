@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Historical fill reconstruction
+
+- `holdout --reconstruct` allocates anonymous aggressor volume to price-time queues and can separately replay submitted limits from replica commands. It reports coverage, first-fill timing and lot errors alongside the unchanged hidden-order holdout.
+
 ### Execution validation
 
 - Compare order state after each block with `matching --trace` and `--verify-trace`. Use `--seed` for repeatable batches and the Python comparison script to check several seeds.

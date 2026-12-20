@@ -123,8 +123,9 @@ Usage:
   hl-replay benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
       Write offline explorer, historical rows, input inventory or coverage to stdout.
       Use --uncertainty for day-clustered fill notional intervals.
-  hl-replay holdout DIR COIN SZ_DECIMALS
+  hl-replay holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
+      Reconstruct historical allocations from crossed prints and optional requests.
   hl-replay matching [--suite v2|v3] --vectors | --json | --verify FILE
   hl-replay matching [--suite v2|v3 | --seed N] --trace | --verify-trace FILE
   hl-replay matching --seed N --vectors
