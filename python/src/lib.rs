@@ -5,6 +5,7 @@
 mod cost_series;
 mod live;
 mod multi;
+mod risk;
 mod tools;
 
 use std::num::NonZeroU64;
@@ -405,7 +406,7 @@ impl Session {
     }
 
     /// Run a Python strategy over the replay with hypothetical orders.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
@@ -418,6 +419,7 @@ impl Session {
         impact: bool,
         alo_rate: u64,
         alo_rates: Option<PyRef<'py, AloRates>>,
+        risk: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if !maker_fee.is_finite() || !taker_fee.is_finite() {
             return Err(PyValueError::new_err("fee rates must be finite"));
@@ -465,21 +467,27 @@ impl Session {
             err: None,
         };
         let mut runner = Runner::new(sim, adapter);
+        let fees = Fees {
+            maker: maker_fee,
+            taker: taker_fee,
+        };
+        let mut risk = risk.then(risk::Risk::default);
         while let Some(b) = runner.step() {
             b.map_err(err)?;
             if runner.strategy().err.is_some() {
                 break;
             }
+            if let Some(summary) = &mut risk {
+                summary
+                    .observe(self, runner.sim(), fees)
+                    .map_err(PyValueError::new_err)?;
+            }
         }
-        let fees = Fees {
-            maker: maker_fee,
-            taker: taker_fee,
-        };
         let (sim, adapter) = runner.into_parts();
         if let Some(e) = adapter.err {
             return Err(e);
         }
-        self.sim_result(py, &sim, fees)
+        self.sim_result(py, &sim, fees, risk.as_ref())
     }
 
     /// Distribution of post-only priority rates over this replay, as JSON
@@ -912,6 +920,7 @@ impl Session {
         py: Python<'py>,
         sim: &Simulator<'_>,
         fees: Fees,
+        risk: Option<&risk::Risk>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let px = |p: Px| p.0 as f64 / self.px_div;
         let sz = |s: Sz| s.0 as f64 / self.sz_div;
@@ -1016,17 +1025,20 @@ impl Session {
                 .collect::<Vec<_>>(),
         )?;
         out.set_item("orders", o)?;
-        #[allow(clippy::cast_precision_loss)] // a report figure
-        let prio_fees = sim.alo_priority_fees() as f64
-            / (self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64);
+        let ledger = match risk {
+            Some(summary) => summary.pnl,
+            None => Pnl::try_of_fills(fills, |id| sim.order(id).side, fees, self.scale)
+                .map_err(PyValueError::new_err)?,
+        };
+        let (p, prio_fees, marked) = self.value(sim, ledger).map_err(PyValueError::new_err)?;
         out.set_item("alo_priority_fees", prio_fees)?;
-
-        let mut p = Pnl::of_fills(fills, |id| sim.order(id).side, fees, self.scale);
-        // Post-only priority fees are charged at placement, filled or not:
-        // part of the cost, so in `fees` and `net`.
-        p.fees += prio_fees;
+        if let Some(summary) = risk {
+            out.set_item(
+                "risk",
+                summary.report(py, self.sz_div, marked.map(|m| m.net()))?,
+            )?;
+        }
         let mark = strategy::mid_price(sim.book(), self.scale);
-        let marked = p.marked_at_mid(sim.book(), self.scale);
         let d = PyDict::new(py);
         d.set_item("position", p.position as f64 / self.sz_div)?;
         d.set_item("cash", p.cash)?;
