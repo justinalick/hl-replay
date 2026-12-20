@@ -5,6 +5,8 @@
 ### Research clocks
 
 - `check --clocks` and Python `check(..., clocks=True)` report invalid block times, ties, reversals and maximum steps for adjacent heights in each raw stream.
+- Latency, toxicity and study markouts now treat a horizon beyond the nanosecond range as missing follow-up. Previously it could select a past price or panic.
+- The holdout example now rejects malformed or overflowing `HLR_FIDELITY_HALF_S` values instead of silently using a default or a wrapped split time.
 
 ### Historical fill reconstruction
 

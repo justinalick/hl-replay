@@ -391,8 +391,10 @@ impl Strategy for Quoter {
 
 /// Side-balanced markout sums of fills: for each side, `(notional, profit)`
 /// in price units times lots, against the mid after the first block at or
-/// past each fill's time plus `horizon_ns`. Fills with no such mid are left
-/// out. `side_of` gives each fill's side.
+/// past each fill's time plus `horizon_ns`. Supply `mids` in nondecreasing
+/// time order. Ties use the first block, even at horizon zero. A missing
+/// mid or overflowing deadline excludes both the profit and notional.
+/// `side_of` gives each fill's side.
 #[allow(clippy::cast_precision_loss)]
 pub fn markout_sums(
     fills: &[SimFill],
@@ -402,8 +404,7 @@ pub fn markout_sums(
 ) -> [(f64, f64); 2] {
     let mut out = [(0.0, 0.0); 2];
     for f in fills {
-        let at = mids.partition_point(|&(ts, _)| ts < f.ts_ns + horizon_ns);
-        let Some(&(_, Some(m))) = mids.get(at) else {
+        let Some(m) = crate::study::future_mid(mids, f.ts_ns, horizon_ns) else {
             continue;
         };
         let (px, sz) = (f.px.0 as f64, f.sz.0 as f64);
@@ -421,6 +422,36 @@ pub fn markout_sums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markout_deadline_keeps_only_fills_with_a_mid() {
+        let t = u64::MAX - 2;
+        let fill = SimFill {
+            id: OrderId(0),
+            block: 1,
+            ts_ns: t,
+            px: Px(100),
+            sz: Sz(1),
+            liquidity: crate::sim::Liquidity::Maker,
+        };
+        let mids = [
+            (t, Some(110.)),
+            (t, Some(120.)),
+            (t + 1, None),
+            (u64::MAX, Some(125.)),
+        ];
+        let sums = |h| markout_sums(&[fill], |_| Side::Bid, &mids, h)[0];
+        assert_eq!(sums(0), (100., 10.));
+        assert_eq!(sums(1), (0., 0.));
+        assert_eq!(sums(2), (100., 25.));
+        assert_eq!(sums(3), (0., 0.));
+        let later = SimFill {
+            ts_ns: t + 1,
+            ..fill
+        };
+        let combined = markout_sums(&[fill, later], |_| Side::Ask, &mids, 2);
+        assert_eq!(combined[1], (100., -25.));
+    }
 
     #[test]
     fn cap_clips_both_sides_and_skips_dust() {
