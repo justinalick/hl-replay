@@ -5,10 +5,11 @@ use hl_replay::EventKind;
 use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
 use hl_replay::node::verified_replay;
 use hl_replay::replay::ReplayConfig;
+use hl_replay::sim::Tif;
 use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
 use serde_json::{Value, json};
 
-fn score(rows: &[HeldOut]) -> Result<Value, String> {
+fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
     let mut recorded = 0_u64;
     let mut predicted = 0_u64;
     let mut absolute_error = 0_u64;
@@ -17,7 +18,12 @@ fn score(rows: &[HeldOut]) -> Result<Value, String> {
     let (mut earlier, mut same, mut later) = (0_usize, 0_usize, 0_usize);
     let mut live = 0_usize;
     let mut exact_positive = 0_usize;
-    for row in rows.iter().filter(|r| r.excluded.is_none()) {
+    let mut excluded = 0;
+    for row in rows.iter().filter(|r| r.tif == tif) {
+        if row.excluded.is_some() {
+            excluded += 1;
+            continue;
+        }
         let (a, p) = (row.filled.0, row.twin_filled.0);
         recorded = recorded.checked_add(a).ok_or("recorded lots overflow")?;
         predicted = predicted.checked_add(p).ok_or("predicted lots overflow")?;
@@ -45,11 +51,8 @@ fn score(rows: &[HeldOut]) -> Result<Value, String> {
         }
     }
     let scored = both + missed + false_positive + neither;
-    if scored == 0 {
-        return Err("no eligible resting orders to score".into());
-    }
     Ok(json!({
-        "scored": scored, "excluded_crossing": rows.len() - scored, "live_at_end": live,
+        "scored": scored, "excluded_crossing": excluded, "live_at_end": live,
         "orders": {"both_filled": both, "recorded_only": missed, "predicted_only": false_positive,
                    "neither": neither, "equal_positive_lots": exact_positive},
         "lots": {"recorded": recorded, "predicted": predicted, "sum_absolute_error": absolute_error},
@@ -97,6 +100,20 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if rows.len() != candidates.eligible.len() {
         return Err("incomplete holdout".into());
     }
+    let other = added
+        .checked_sub(rows.len())
+        .and_then(|n| n.checked_sub(candidates.within_one_block.len()))
+        .ok_or("inconsistent holdout cohorts")?;
+    // Post-hoc only. Never supply this information to the simulator.
+    let visible = fidelity::visible_fills(replay.book(), events, &candidates.eligible)
+        .map_err(|_| "could not measure fill visibility")?;
+    if rows.iter().all(|row| row.excluded.is_some()) {
+        return Err("no eligible resting orders to score".into());
+    }
+    let trace_orders = rows
+        .iter()
+        .filter(|row| row.tif == Tif::Alo && row.excluded.is_none() && visible[&row.oid] > 0)
+        .count();
     let result = json!({
         "schema": 1, "coin": coin, "sz_decimals": decimals,
         "window": {"seed_height": checkpoints[0].height, "verified_to": report.verified_to,
@@ -104,9 +121,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                    "paid_taker_blocks": data.paid_taker_blocks.len(), "adds_tif_guessed": report.adds_tif_guessed},
         "coverage": {"distinct_added": added, "eligible": rows.len(),
                      "within_one_block": candidates.within_one_block.len(),
-                     "other_ineligible": added - rows.len() - candidates.within_one_block.len()},
-        "outcomes": score(&rows)?,
-        "scope": "Recorded lifetimes, maker lots and coin-active first-fill blocks. Live orders stop at window end. Results describe this window only."
+                     "other_ineligible": other},
+        "by_tif": {"alo": score(&rows, Tif::Alo)?, "gtc": score(&rows, Tif::Gtc)?},
+        "visibility": {"alo_orders_with_same_block_flow":trace_orders},
+        "scope": "Recorded lifetimes, maker lots and coin-active first-fill blocks. Live orders stop at window end. GTC arrival trades remain in history. Visibility is a post-hoc diagnostic. Results describe this window only."
     });
     println!("{result}");
     Ok(true)

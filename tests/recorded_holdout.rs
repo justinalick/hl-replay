@@ -24,14 +24,21 @@ fn reports_verified_recording_with_fill_and_timing_denominators() {
             "distinct_added": 15265, "eligible": 14340, "within_one_block": 553, "other_ineligible": 372
         })
     );
-    let outcomes = &report["outcomes"];
-    assert_eq!(outcomes["scored"], 14340);
+    assert_eq!(report["by_tif"]["alo"]["scored"], 14302);
+    assert_eq!(report["by_tif"]["gtc"]["scored"], 38);
+    assert_eq!(report["by_tif"]["gtc"]["lots"]["recorded"], 0);
+    assert_eq!(
+        report["visibility"],
+        json!({"alo_orders_with_same_block_flow":7})
+    );
+    let outcomes = &report["by_tif"]["alo"];
+    assert!(report.get("outcomes").is_none());
     assert_eq!(outcomes["excluded_crossing"], 0);
-    assert_eq!(outcomes["live_at_end"], 433);
+    assert_eq!(outcomes["live_at_end"], 417);
     assert_eq!(
         outcomes["orders"],
         json!({
-            "both_filled": 5, "recorded_only": 42, "predicted_only": 0, "neither": 14293,
+            "both_filled": 5, "recorded_only": 42, "predicted_only": 0, "neither": 14255,
             "equal_positive_lots": 1
         })
     );

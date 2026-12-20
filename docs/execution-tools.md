@@ -218,7 +218,7 @@ python3 -I -S python/tests/test_matching_vectors.py --trace --input batch.json >
 target/debug/hl-replay matching --seed 42 --verify-trace observed.json
 ```
 
-Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timing. They contain no expected answers. The generator varies both sides, sizes, prices and timing across four patterns covering competing IOCs, price and time priority with optional cancels, blocked prints and replacements. The two engines can still share a mistaken assumption. The generator does not model arbitrary exchange traffic.
+Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timing. They contain no expected answers. The generator varies both sides, sizes, prices and timing across seven patterns covering competing IOCs, price and time priority with optional cancels, blocked prints, resting and filled replacements, GTC cancellations and multi-level sweeps. The two engines can still share a mistaken assumption. The generator does not model arbitrary exchange traffic.
 
 #### Check recorded orders
 
@@ -230,7 +230,11 @@ For your own recording, supply a node directory with checkpoints, book diffs, fi
 
 For each eligible resting order, the simulator places a hypothetical replacement at the recorded arrival and hides the order's own prints from that replacement. The rest of the historical flow remains visible. Scoring uses the recorded lifetime, including cancellation timing, and stops at the window end for live orders. Timing is in blocks touching this market. This tests fill reconstruction conditional on that history. It cannot predict future submissions or measure network latency.
 
-The [recorded xyz:GOLD window](../tests/fixtures/node_hip3/README.md) covers 10,000 chain blocks. Of 15,265 distinct added orders, 553 ended in the same block and 372 were otherwise ineligible under the [holdout rules](../src/fidelity.rs). Of the 14,340 scored, 47 traded and the simulator predicted fills for five of those. Three first fills landed in the same active block and two came later. Predicted volume was 10,926 lots against 39,066 recorded. These data cover about twelve minutes. The 14,293 orders with no fill on either side can mask the missed fills in an overall agreement rate.
+The [recorded xyz:GOLD window](../tests/fixtures/node_hip3/README.md) covers 10,000 chain blocks. Of 15,265 distinct added orders, 553 ended in the same block and 372 were otherwise ineligible under the [holdout rules](../src/fidelity.rs). Of the 14,340 scored, 47 traded and the simulator predicted fills for five of those. Three first fills landed in the same active block and two came later. Predicted volume was 10,926 lots against 39,066 recorded. The report splits post-only orders from GTC orders because GTC arrival trades remain in the historical book. All 47 recorded positives here were post-only. The 38 GTC orders had no fills. With impact off, each twin sees the original history independently.
+
+The report keeps `by_tif.alo` and `by_tif.gtc` separate. Use the post-only cohort to avoid the GTC arrival effect. The visibility diagnostic counts post-only orders with a fill and another same-side fill in that block at a worse price or on a later arrival at the same price. Seven orders met this condition. This coincidence cannot establish event ordering or the quantity available to the twin. The simulator never receives the diagnostic as input.
+
+These data cover about twelve minutes. The 14,293 orders with no fill on either side can mask the missed fills in an overall agreement rate.
 
 ## Review and release gates
 

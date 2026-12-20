@@ -22,7 +22,17 @@ def test_paired_day_intervals(tmp_path):
         expected = sum(float(h["predicted"]) for h in selected) / sum(float(h["actual"]) for h in selected)
         assert group["ratio"] == pytest.approx(expected)
 
-    # Reproduce overall percentile endpoints independently of the Rust sampler.
+        assert group["interval_95"] == pytest.approx(endpoints(report, selected))
+
+    overall = report["overall"]
+    assert round(overall["ratio"] * 100, 2) == 61.19
+    assert [round(x * 100, 2) for x in overall["interval_95"]] == [56.50, 65.96]
+    with pytest.raises(ValueError):
+        benchmark("uncertainty", directory=tmp_path)
+
+
+def endpoints(report, hours):
+    # Reproduce each group's percentile endpoints independently of Rust.
     daily = defaultdict(lambda: [0.0, 0.0])
     for row in hours:
         totals = daily[int(row["date"])]
@@ -44,6 +54,4 @@ def test_paired_day_intervals(tmp_path):
             actual += a
         ratios.append(predicted / actual)
     ratios.sort()
-    assert report["overall"]["interval_95"] == pytest.approx([ratios[249], ratios[9749]])
-    with pytest.raises(ValueError):
-        benchmark("uncertainty", directory=tmp_path)
+    return [ratios[249], ratios[9749]]

@@ -34,7 +34,7 @@ fn generate(seed: u64) -> Value {
         let depth = 1 + draw(10);
         let qty = 1 + draw(depth);
         let (a, b) = (1 + draw(6), 1 + draw(6));
-        let blocks = match i % 4 {
+        let blocks = match i % 7 {
             0 => json!([
                 {"events":[["add",1,other,px,depth]],"after":[["submit","Ioc",px,a],["submit","Ioc",px,b],["submit","Ioc",px,1+draw(5)]]},
                 {"events":[["add",2,side,px-step,1]],"after":[]}
@@ -63,7 +63,7 @@ fn generate(seed: u64) -> Value {
                     {"events":flow,"after":[]}
                 ])
             }
-            _ => {
+            3 => {
                 let replacement = if draw(2) == 0 { px } else { px + step };
                 json!([
                     {"events":[["add",1,other,px+step,depth]],"after":[["submit","Alo",px,a]]},
@@ -72,6 +72,20 @@ fn generate(seed: u64) -> Value {
                     {"events":[["add",4,side,px-step,1]],"after":[]}
                 ])
             }
+            4 => json!([
+                {"events":[["add",1,side,px,a+depth]],"after":[["submit","Alo",px+step,a]]},
+                {"events":[["add",2,other,px+3*step,1]],"after":[]},
+                {"events":[["fill",1,side,px,a+depth,depth]],"after":[["modify",0,px+step,b]]},
+                {"events":[["add",3,other,px+4*step,1]],"after":[]}
+            ]),
+            5 => json!([
+                {"events":[["add",1,side,px,depth]],"after":[["submit","Alo",px,a],["submit","Gtc",px,b],["cancel",0],["cancel",1]]},
+                {"events":[["add",2,other,px+step,1]],"after":[]}
+            ]),
+            _ => json!([
+                {"events":[["add",1,other,px,depth],["add",2,other,px+step,b]],"after":[["submit","Ioc",px+step,depth+a],["submit","Ioc",px+step,b]]},
+                {"events":[["add",3,side,px-step,1]],"after":[]}
+            ]),
         };
         let timing = if draw(2) == 0 { "before" } else { "after" };
         cases.push(json!({"id":format!("case-{i:02}"),"side":side,"impact":draw(2)==1,"cancel_timing":timing,"blocks":blocks}));

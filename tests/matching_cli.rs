@@ -183,6 +183,52 @@ fn independent_python_reports_pass_the_cli() {
         std::fs::write(&path, out.stdout).unwrap();
         matching(&[flag, value, "--verify-trace", file], 0);
     }
+    // Invert the cancel phase in one engine only. Final depth and
+    // order sizes stay the same, but a same-block GTC now cancels.
+    let mut batch: Value = serde_json::from_slice(&std::fs::read(&inputs).unwrap()).unwrap();
+    for case in batch["cases"].as_array_mut().unwrap() {
+        case["cancel_timing"] = if case["cancel_timing"] == "before" {
+            json!("after")
+        } else {
+            json!("before")
+        };
+    }
+    std::fs::write(&inputs, batch.to_string()).unwrap();
+    let mutated = Command::new("python3")
+        .args(["-I", "-S", reader, "--trace", "--input"])
+        .arg(&inputs)
+        .output()
+        .unwrap();
+    assert!(mutated.status.success());
+    std::fs::write(&path, mutated.stdout).unwrap();
+    let mismatch = matching(
+        &["--seed", "18446744073709551615", "--verify-trace", file],
+        1,
+    );
+    let report: Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert!(
+        report["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["case"] == "case-05" && m["block"] == 2)
+    );
+    let sweep = Command::new("python3")
+        .args([
+            "-I",
+            "-S",
+            "scripts/compare_matching.py",
+            env!("CARGO_BIN_EXE_hl-replay"),
+            "--count",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(sweep.status.success(), "{sweep:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sweep.stdout).unwrap()["matched"],
+        128
+    );
     std::fs::remove_file(inputs).unwrap();
     std::fs::remove_file(path).unwrap();
 }
