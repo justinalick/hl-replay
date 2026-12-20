@@ -1,0 +1,180 @@
+//! Freeze each observation at placement-block close. Only the outcome
+//! may change as later node events arrive.
+use super::Row;
+use hl_replay::{Book, Event, EventKind, Side};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+#[allow(clippy::cast_precision_loss)]
+fn features(book: &Book, oid: u64, flow: &[u128; 2]) -> Option<[f64; 8]> {
+    let (side, px, lots) = book.order(oid)?;
+    if lots.0 == 0 {
+        return None;
+    }
+    let ahead = book.queue_ahead(oid)?.0;
+    let opposite = match side {
+        Side::Bid => Side::Ask,
+        Side::Ask => Side::Bid,
+    };
+    let top = |s| book.levels_best_first(s).find(|(_, l)| l.total > 0);
+    let (best, level) = top(side)?;
+    let own = level.total as f64;
+    // Without an opposite quote, use zero spread and full own-side imbalance.
+    let (spread, other) =
+        top(opposite).map_or((0, 0.0), |(p, l)| (best.0.abs_diff(p.0), l.total as f64));
+    Some([
+        (ahead as f64).ln_1p(),
+        f64::from(ahead == 0),
+        (px.0.abs_diff(best.0) as f64).ln_1p(),
+        f64::from(px == best),
+        (lots.0 as f64).ln_1p(),
+        (own - other) / (own + other),
+        (spread as f64).ln_1p(),
+        (flow[usize::from(side == Side::Ask)] as f64).ln_1p(),
+    ])
+}
+
+pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Vec<Row>, String> {
+    let mut book = start.clone();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut pending = HashMap::<u64, usize>::new();
+    let mut recent = VecDeque::<(u64, [u128; 2])>::new();
+    let mut flow = [0; 2];
+    for block in events.chunk_by(|a, b| a.block == b.block) {
+        let height = block[0].block.ok_or("missing forecast block height")?;
+        if recent.back().is_some_and(|(h, _)| *h > height) {
+            return Err("forecast blocks out of order".into());
+        }
+        while recent.front().is_some_and(|(h, _)| height - h >= 20) {
+            let (_, expired) = recent.pop_front().expect("nonempty flow window");
+            flow[0] -= expired[0];
+            flow[1] -= expired[1];
+        }
+        let mut volume = [0; 2];
+        let mut added = BTreeSet::new();
+        for e in block {
+            book.apply(e).map_err(|err| err.to_string())?;
+            match e.kind {
+                EventKind::Add { .. } => {
+                    added.insert(e.oid);
+                }
+                EventKind::Remove { .. } => {
+                    pending.remove(&e.oid);
+                    added.remove(&e.oid);
+                }
+                // Node fills, including terminal fills, have a matched size update.
+                EventKind::Fill { before, after } if before > after => {
+                    volume[usize::from(e.side == Side::Ask)] += u128::from(before.0 - after.0);
+                    if let Some(i) = pending.remove(&e.oid) {
+                        rows[i].filled = height - rows[i].height <= horizon;
+                    }
+                }
+                _ => {}
+            }
+        }
+        recent.push_back((height, volume));
+        flow[0] += volume[0];
+        flow[1] += volume[1];
+        for oid in added {
+            if let Some(x) = features(&book, oid, &flow) {
+                pending.insert(oid, rows.len());
+                rows.push(Row {
+                    height,
+                    x,
+                    filled: false,
+                });
+            }
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hl_replay::{Class, Px, RemoveReason, Sz};
+
+    fn event(h: u64, oid: u64, kind: EventKind) -> Event {
+        Event {
+            block: Some(h),
+            oid,
+            kind,
+            side: Side::Bid,
+            px: Px(10),
+            class: Class::Maker,
+            ts_ns: h,
+            seq: 0,
+        }
+    }
+
+    const ADD: EventKind = EventKind::Add {
+        sz: Sz(5),
+        insert_before: None,
+    };
+    const HIT: EventKind = EventKind::Fill {
+        before: Sz(5),
+        after: Sz(3),
+    };
+    const CANCEL: EventKind = EventKind::Remove {
+        reason: RemoveReason::Cancel,
+    };
+
+    #[test]
+    fn future_changes_labels_only_and_horizon_counts_empty_heights() {
+        let book = Book::with_capacity(4, 2);
+        let mut events = [
+            event(1, 1, ADD),
+            event(1, 2, ADD),
+            event(21, 1, HIT),
+            event(22, 2, HIT),
+        ];
+        let mut expected = extract(&book, &events[..2], 20).unwrap();
+        assert!(expected[0].x.iter().all(|x| x.is_finite()));
+        assert_eq!(expected[1].x[..2], [5_f64.ln_1p(), 0.0]);
+        expected[0].filled = true;
+        assert_eq!(extract(&book, &events, 20).unwrap(), expected);
+        events[2].kind = EventKind::Resize {
+            before: Sz(5),
+            after: Sz(3),
+        };
+        expected[0].filled = false;
+        assert_eq!(extract(&book, &events, 20).unwrap(), expected);
+    }
+
+    #[test]
+    fn placement_flow_expires_and_cancel_ends_identity() {
+        let events = [
+            event(1, 1, ADD),
+            event(1, 1, HIT),
+            event(1, 2, ADD),
+            event(1, 2, CANCEL),
+            event(2, 1, CANCEL),
+            event(20, 1, ADD),
+            event(21, 3, ADD),
+            event(22, 1, HIT),
+        ];
+        let rows = extract(&Book::with_capacity(4, 2), &events, 20).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.filled).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert_eq!(
+            [rows[0].x[4], rows[0].x[7], rows[1].x[7], rows[2].x[7]],
+            [3_f64.ln_1p(), 2_f64.ln_1p(), 2_f64.ln_1p(), 0.0]
+        );
+    }
+
+    #[test]
+    fn ask_uses_closing_touch_and_own_side_flow() {
+        let ask = |oid, px| Event {
+            side: Side::Ask,
+            px: Px(px),
+            ..event(1, oid, ADD)
+        };
+        let events = [ask(1, 15), ask(2, 12), event(1, 3, ADD), event(1, 3, HIT)];
+        let rows = extract(&Book::with_capacity(4, 3), &events, 20).unwrap();
+        assert_eq!(
+            &rows[0].x[2..],
+            &[3_f64.ln_1p(), 0.0, 5_f64.ln_1p(), 0.25, 2_f64.ln_1p(), 0.0]
+        );
+    }
+}

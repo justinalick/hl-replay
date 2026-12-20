@@ -265,6 +265,29 @@ These are different historical questions. The last row measures allocation given
 
 The normal node replay still needs the original recording, including maker fills, to validate checkpoints, rebuild prior book states and score the results. The separation applies to allocation within a block. This tool cannot recover missing source files.
 
+## Forecast maker fills
+
+At placement block close, what is the chance a newly resting order will trade in the next 20 chain blocks? Run the experimental backtest from a checkout with verified node checkpoints, diffs and fills. Status files are optional.
+
+```sh
+cargo build --locked --release --bin hl-replay
+target/release/hl-replay forecast tests/fixtures/node SOL 2
+target/release/hl-replay forecast tests/fixtures/node_hip3 xyz:GOLD 4 --rows
+```
+
+A partial fill counts. A cancel without a fill counts as a miss. A placement-block fill does not count, though any surviving quantity enters the cohort. The forecast includes all time-in-force types. This measures the recorded cancellation policy along with market activity. It cannot tell you what would have happened if a cancelled order had stayed open.
+
+The [evaluation protocol](fill-forecast-plan.md) fixes the split, controls and evidence threshold. The first 70% of verified heights train the models. The last 20 heights of each period cannot supply complete outcomes within that period, so the report counts their decisions separately as `purged` and `incomplete`. The forecast includes placement-block activity. The trailing volume feature starts at the first recorded block. Both logistic fits clip training-standardized inputs at six standard deviations, penalize slopes by half their squared norm and add a half-positive and half-negative at the training mean. The constant uses the same half counts. The shuffled control permutes training labels only.
+
+Use `--rows` to inspect each test height, queue and full probabilities, and realized outcome in height then order ID order. Identifiers are omitted. Lower log loss and Brier scores are better. Average precision measures ranking, with ties grouped and null for no positives. Positive `queue_minus_full_log_loss` favors the full model. The interval resamples test blocks with both fits held fixed. It omits uncertainty from fitting on a different training window. Interval endpoints are null below ten populated clusters or if any bootstrap draw contains no orders.
+
+| Market | Test fills / orders | Constant log loss | Shuffled | Queue | Full | Paired reduction (95% interval) |
+|---|---:|---:|---:|---:|---:|---:|
+| SOL | 94 / 37,735 | 0.017757 | 0.017573 | 0.016336 | 0.013747 | 0.002589 (0.001389 to 0.003709) |
+| xyz:GOLD | 1 / 3,952 | 0.002599 | 0.002905 | 0.002139 | 0.001706 | 0.000433 (−0.000152 to 0.001495) |
+
+The JSON field `evidence.meets_protocol` requires at least 100 test positives, lower log loss than both controls and a positive lower interval bound against queue alone. Neither window met the 100-positive threshold. On SOL, average precision rose from 0.00770 to 0.04903, but Brier score worsened from 0.002479 to 0.002551. The full model predicted 0.446% fills on average against 0.249% observed. Treat these probabilities as experimental. Check calibration on longer independent recordings before relying on them. The simulator and historical reconstruction are unchanged.
+
 ## Review and release gates
 
 Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.

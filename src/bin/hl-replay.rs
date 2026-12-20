@@ -123,6 +123,9 @@ Usage:
   hl-replay benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
       Write offline explorer, historical rows, input inventory or coverage to stdout.
       Use --uncertainty for day-clustered fill notional intervals.
+  hl-replay forecast DIR COIN SZ_DECIMALS [--rows]
+      Backtest next-20-block maker fill probabilities for newly resting orders.
+      Include individual test probabilities and outcomes with --rows.
   hl-replay holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.
@@ -169,7 +172,7 @@ fn help_for(cmd: Option<&str>) -> String {
         return USAGE.to_owned();
     }
     let doc = match cmd {
-        "cost" | "review" | "benchmark" | "matching" | "holdout" => "execution-tools",
+        "cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast" => "execution-tools",
         "export" => "hftbacktest",
         "serve" => "server",
         c => c,
@@ -181,7 +184,7 @@ fn help_for(cmd: Option<&str>) -> String {
         .filter(|_| {
             !matches!(
                 cmd,
-                "check" | "cost" | "review" | "benchmark" | "matching" | "holdout"
+                "check" | "cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast"
             )
         })
         .unwrap_or_default();
@@ -201,6 +204,7 @@ fn main() -> ExitCode {
             "benchmark",
             "matching",
             "holdout",
+            "forecast",
             "check",
             "own-orders",
             "export",
@@ -215,7 +219,7 @@ fn main() -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        Some(cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout")) => {
+        Some(cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast")) => {
             commands::command(cmd, &args[1..])
         }
         Some("check") => check(&args[1..]),

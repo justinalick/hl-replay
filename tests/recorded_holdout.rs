@@ -88,11 +88,17 @@ fn mismatched_end_checkpoint_suppresses_the_report() {
     for name in [seed, end] {
         std::fs::copy(source.join(seed), temp.join(name)).unwrap();
     }
-    let output = holdout(temp.to_str().unwrap(), "xyz:GOLD", "4");
+    let forecast = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        .args(["forecast", temp.to_str().unwrap(), "xyz:GOLD", "4"])
+        .output()
+        .unwrap();
+    let historical = holdout(temp.to_str().unwrap(), "xyz:GOLD", "4");
     std::fs::remove_dir_all(temp).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert_eq!(output.stdout, b"");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("checkpoint verification"));
+    for output in [historical, forecast] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(output.stdout, b"");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("checkpoint verification"));
+    }
 }
 
 #[test]
