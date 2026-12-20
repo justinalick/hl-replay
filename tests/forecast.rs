@@ -12,6 +12,12 @@ fn forecasts_verified_sol_without_order_statuses() {
     let r: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(r["train"], json!({"orders":82845,"positives":332}));
     assert_eq!(r["test"], json!({"orders":37735,"positives":94}));
+    assert_eq!(r["calibration"]["fit"]["fitted"], true);
+    assert_eq!(r["calibration"]["fit"]["positives"], 181);
+    assert_eq!(r["calibration"]["meets_protocol"], false);
+    assert!(
+        (r["online"]["score"]["mean_probability"].as_f64().unwrap() - 0.003_030_24).abs() < 1e-7
+    );
     assert_eq!(r["purged"], 34);
     assert_eq!(r["incomplete"], 140);
     assert!(r.get("rows").is_none());
@@ -48,23 +54,40 @@ fn rejects_unverified_inputs_and_unknown_options() {
 
 #[test]
 fn sparse_gold_reports_uncertainty_and_only_complete_test_decisions() {
+    let archive = std::env::temp_dir().join(format!("forecast-archive-{}", std::process::id()));
+    let checkpoints = archive.join("checkpoints");
+    std::fs::create_dir(&archive).unwrap();
+    std::fs::create_dir(&checkpoints).unwrap();
+    for entry in std::fs::read_dir("tests/fixtures/node_hip3").unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let dir = if name.to_string_lossy().contains("_l4_checkpoint") {
+            &checkpoints
+        } else {
+            &archive
+        };
+        std::fs::copy(entry.path(), dir.join(name)).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
-        .args([
-            "forecast",
-            "tests/fixtures/node_hip3",
-            "xyz:GOLD",
-            "4",
-            "--rows",
-        ])
+        .arg("forecast")
+        .arg(&archive)
+        .args(["xyz:GOLD", "4", "--rows"])
         .output()
         .unwrap();
+    std::fs::remove_dir_all(archive).unwrap();
     assert!(output.status.success(), "{output:?}");
     let r: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(r["test"], json!({"orders":3952,"positives":1}));
     assert_eq!(r["evidence"]["meets_protocol"], false);
     assert_eq!(r["evidence"]["positive_lower_bound"], false);
+    assert_eq!(r["calibration"]["fit"]["fitted"], false);
+    assert_eq!(r["calibrated"], r["full"]);
     let rows = r["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 3952);
+    assert!(
+        rows.iter()
+            .all(|row| row["calibrated"] == row["full"] && row["online"].is_number())
+    );
     assert_eq!(rows.iter().filter(|r| r["filled"] == true).count(), 1);
     assert!(
         rows.iter()

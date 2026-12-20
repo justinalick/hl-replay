@@ -1,7 +1,9 @@
 //! Chronological, fixed-horizon maker fill backtest on verified node data.
+mod calibrate;
 mod metrics;
 mod model;
 mod rows;
+mod validation;
 
 use hl_replay::node::verified_replay;
 use hl_replay::replay::ReplayConfig;
@@ -46,7 +48,7 @@ fn cohort(rows: &[Row]) -> Value {
 #[allow(clippy::cast_precision_loss)]
 fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, String> {
     let span = end.checked_sub(seed).ok_or("invalid verified range")?;
-    let split = seed + span / 10 * 7 + (span % 10) * 7 / 10;
+    let split = validation::boundary(seed, span, 7);
     if split - seed <= HORIZON || end - split <= HORIZON {
         return Err("verified window too short for 20-block forecasts".into());
     }
@@ -62,6 +64,8 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
         (train.iter().filter(|r| r.filled).count() as f64 + 0.5) / (train.len() as f64 + 1.0);
     let queue = predict(train, test, 2);
     let full = predict(train, test, 8);
+    let (adjusted, fit) = validation::adjust(train, seed, span, &full);
+    let (online, rate) = validation::online(test, &full, base);
     let lift = metrics::lift(test, &queue, &full, split + 1, end - HORIZON);
     let mut report = json!({
         "horizon_blocks": HORIZON,
@@ -71,6 +75,15 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
         "constant":metrics::score(test,&vec![base;test.len()]),
         "queue":metrics::score(test,&queue),
         "full":metrics::score(test,&full),
+        "online":{
+            "score":metrics::score(test,&online),
+            "expanding_rate":metrics::score(test,&rate),
+            "reliability":metrics::reliability(test,&online),
+            "raw_minus_online_brier":metrics::brier_lift(test,&full,&online,split+1,end-HORIZON),
+            "raw_minus_online_log_loss":metrics::lift(test,&full,&online,split+1,end-HORIZON)
+        },
+        "calibrated":metrics::score(test,&adjusted),
+        "calibration":validation::compare(test,&full,&adjusted,split+1,end-HORIZON,&fit),
         "shuffled":metrics::score(test,&shuffled_control(train,test)),
         "queue_minus_full_log_loss":lift
     });
@@ -92,8 +105,8 @@ fn evaluate(rows: &[Row], seed: u64, end: u64, details: bool) -> Result<Value, S
         "meets_protocol": supported && beats_controls && beats_queue
     });
     if details {
-        report["rows"] = Value::Array(test.iter().zip(queue).zip(full).map(|((r,q),p)| {
-            json!({"height":r.height, "queue":q, "full":p, "filled":r.filled})
+        report["rows"] = Value::Array(test.iter().zip(queue).zip(full).zip(adjusted).zip(online).map(|((((r,q),p),a),o)| {
+            json!({"height":r.height, "queue":q, "full":p, "calibrated":a, "online":o, "filled":r.filled})
         }).collect());
     }
     Ok(report)
@@ -113,7 +126,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .ok()
         .filter(|&d| d <= 6)
         .ok_or("szDecimals must be 0 through 6")?;
-    let Loaded::Node { data, checkpoints } = NodeDir::new(dir, dir)
+    // Archives from `extract` store checkpoints in a separate directory.
+    let nested = std::path::Path::new(dir).join("checkpoints");
+    let checkpoint_dir = if nested.is_dir() { nested } else { dir.into() };
+    let Loaded::Node { data, checkpoints } = NodeDir::new(dir, checkpoint_dir)
         .load(&Market::perp(coin, decimals), Window::default())
         .map_err(|e| e.to_string())?
     else {
@@ -154,7 +170,7 @@ mod tests {
         }
         let altered = evaluate(&rows, 0, 100, true).unwrap();
         for i in 0..10 {
-            for key in ["queue", "full"] {
+            for key in ["queue", "full", "calibrated"] {
                 assert_eq!(report["rows"][i][key], altered["rows"][i][key]);
             }
         }

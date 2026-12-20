@@ -288,6 +288,38 @@ Use `--rows` to inspect each test height, queue and full probabilities, and real
 
 The JSON field `evidence.meets_protocol` requires at least 100 test positives, lower log loss than both controls and a positive lower interval bound against queue alone. Neither window met the 100-positive threshold. On SOL, average precision rose from 0.00770 to 0.04903, but Brier score worsened from 0.002479 to 0.002551. The full model predicted 0.446% fills on average against 0.249% observed. Treat these probabilities as experimental. Check calibration on longer independent recordings before relying on them. The simulator and historical reconstruction are unchanged.
 
+### Check calibration
+
+The same command also accepts a verified archive from `extract` with a nested `checkpoints` directory. It reports two experimental comparisons alongside the unchanged `full` predictions. See the [calibration protocol](fill-calibration-plan.md) for the formulas, split and thresholds.
+
+* `calibrated` uses a fixed correction learned from earlier forecasts within training. `calibration.fit` lists each expanding training window and its subsequent scoring cohort. With fewer than 30 positives or 30 negatives in those cohorts, `fitted` is false and probabilities equal `full` exactly. The fixed map has its own `calibration.meets_protocol` gate.
+* `online.score` uses prior test outcomes only once their entire 20-block horizon ended before the current block. It adjusts raw odds as observed and expected fills accumulate. This requires feedback during evaluation. Compare with `online.expanding_rate`, which uses the same delayed outcomes without individual order features. The online result is exploratory and never changes either gate.
+* With `--rows`, each decision includes `full`, `calibrated` and `online`. Reliability tables show observed and predicted rates per nonempty bin. Positive `mean_bias` means overprediction. `ece` averages absolute bin gaps weighted by order count. Positive paired reductions favor the correction. The intervals condition on the predictions observed in this recording.
+
+### Calibration results
+
+The public SOL comparison motivated the online method. Its fixed correction **increased** mean overprediction. GOLD had only one test fill and used the fixed fallback. The later window covers 40,000 disjoint heights on the same day as SOL. The local recording is outside this repository. Each market was trained separately. No parameter was selected using the later results.
+
+| Window | Test fills / orders | Method | Mean bias (pp) | Binned error (pp) | Brier | Log loss |
+|---|---:|---|---:|---:|---:|---:|
+| Bundled SOL | 94 / 37735 | Raw | +0.1965 | 0.2194 | 0.0025511 | 0.0137475 |
+| Bundled SOL | 94 / 37735 | Fixed | +0.2884 | 0.2884 | 0.0025353 | 0.0142646 |
+| Bundled SOL | 94 / 37735 | Online | +0.0539 | 0.1438 | 0.0024748 | 0.0133292 |
+| Bundled xyz:GOLD | 1 / 3952 | Raw | +0.0519 | 0.0519 | 0.0002528 | 0.0017055 |
+| Bundled xyz:GOLD | 1 / 3952 | Fixed | +0.0519 | 0.0519 | 0.0002528 | 0.0017055 |
+| Bundled xyz:GOLD | 1 / 3952 | Online | +0.0473 | 0.0473 | 0.0002523 | 0.0016750 |
+| Later SOL | 170 / 113935 | Raw | +0.0284 | 0.0496 | 0.0014628 | 0.0087673 |
+| Later SOL | 170 / 113935 | Fixed | +0.0442 | 0.0446 | 0.0014632 | 0.0087987 |
+| Later SOL | 170 / 113935 | Online | +0.0050 | 0.0395 | 0.0014633 | 0.0087758 |
+| Later ETH | 651 / 155114 | Raw | -0.1361 | 0.1369 | 0.0039403 | 0.0200720 |
+| Later ETH | 651 / 155114 | Fixed | -0.0659 | 0.1064 | 0.0039412 | 0.0198563 |
+| Later ETH | 651 / 155114 | Online | -0.0517 | 0.0846 | 0.0039377 | 0.0198762 |
+| Later BTC | 2061 / 375995 | Raw | +0.0229 | 0.1729 | 0.0049298 | 0.0252609 |
+| Later BTC | 2061 / 375995 | Fixed | +0.1915 | 0.2907 | 0.0049387 | 0.0255567 |
+| Later BTC | 2061 / 375995 | Online | -0.0466 | 0.1449 | 0.0049452 | 0.0252963 |
+
+Bias and binned error are in percentage points. On the later SOL, ETH and BTC recording, the online method lowered binned error for each market. Only ETH improved on both Brier and log loss. BTC switched from overprediction to a larger average underprediction. No fixed fit cleared the calibration gate, and none of the three later online log-loss intervals excluded zero. Retain the raw results for comparison. These experiments leave cross-day performance unresolved.
+
 ## Review and release gates
 
 Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
