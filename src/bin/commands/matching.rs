@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 
 const VECTORS: &str = include_str!("../../public_data/matching-v2.json");
+const V3: &str = include_str!("../../public_data/matching-v3.json");
 
 #[derive(Deserialize)]
 struct Suite {
@@ -19,6 +20,7 @@ struct Suite {
 #[derive(Deserialize)]
 struct Case {
     id: String,
+    side: Option<String>,
     impact: bool,
     cancel_timing: String,
     blocks: Vec<Block>,
@@ -76,6 +78,11 @@ fn event(row: &[Value], ts_ns: u64, seq: u64) -> Result<Event, String> {
 }
 
 fn simulate(case: &Case) -> Result<Vec<Row>, String> {
+    let side = match case.side.as_deref() {
+        None | Some("bid") => Side::Bid,
+        Some("ask") => Side::Ask,
+        _ => return Err("invalid order side".into()),
+    };
     let mut events = Vec::new();
     for (i, block) in case.blocks.iter().enumerate() {
         for row in &block.events {
@@ -109,7 +116,17 @@ fn simulate(case: &Case) -> Result<Vec<Row>, String> {
                     };
                     let px = Px(px.as_i64().ok_or("invalid price")?);
                     let sz = Sz(sz.as_u64().ok_or("invalid size")?);
-                    ids.push(sim.submit(Side::Bid, px, sz, tif));
+                    ids.push(sim.submit(side, px, sz, tif));
+                }
+                [op, index, px, sz] if op == "modify" => {
+                    let i = index
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or("invalid modify index")?;
+                    let id = *ids.get(i).ok_or("unknown order")?;
+                    let px = Px(px.as_i64().ok_or("invalid price")?);
+                    let sz = Sz(sz.as_u64().ok_or("invalid size")?);
+                    ids.push(sim.modify(id, px, sz));
                 }
                 [op, index] if op == "cancel" => {
                     let i = index
@@ -181,14 +198,60 @@ struct Submission {
     results: Results,
 }
 
+// Keep absent keys distinct from explicit JSON null (notably for queue position).
+fn differences(id: &str, expected: &[Row], actual: &[Row], out: &mut Vec<Value>) {
+    for order in 0..expected.len().max(actual.len()) {
+        let mut entry = json!({"case":id, "order":order});
+        match (expected.get(order), actual.get(order)) {
+            (Some(want), Some(got)) => {
+                for key in want
+                    .0
+                    .keys()
+                    .chain(got.0.keys().filter(|k| !want.0.contains_key(*k)))
+                {
+                    let (a, b) = (want.0.get(key), got.0.get(key));
+                    if a == b {
+                        continue;
+                    }
+                    let mut diff = entry.clone();
+                    diff["field"] = json!(key);
+                    if let Some(v) = a {
+                        diff["expected"] = v.clone();
+                    }
+                    if let Some(v) = b {
+                        diff["actual"] = v.clone();
+                    }
+                    out.push(diff);
+                }
+            }
+            (want, got) => {
+                entry["field"] = json!("$order");
+                if let Some(row) = want {
+                    entry["expected"] = json!(row);
+                }
+                if let Some(row) = got {
+                    entry["actual"] = json!(row);
+                }
+                out.push(entry);
+            }
+        }
+    }
+}
+
 fn compare(suite: &Suite, results: &Results) -> (bool, Value) {
     let expected: BTreeMap<_, _> = suite.cases.iter().map(|c| (&c.id, &c.expected)).collect();
+    let mut details = Vec::new();
     let mut missing = Vec::new();
     let mut mismatches = Vec::new();
     for (&id, &rows) in &expected {
         match results.get(id) {
             None => missing.push(id),
-            Some(actual) if actual != rows => mismatches.push(id),
+            Some(actual) if actual != rows => {
+                mismatches.push(id);
+                if suite.schema == 3 {
+                    differences(id, rows, actual, &mut details);
+                }
+            }
             _ => {}
         }
     }
@@ -198,20 +261,29 @@ fn compare(suite: &Suite, results: &Results) -> (bool, Value) {
         .collect();
     let matched = expected.len() - missing.len() - mismatches.len();
     let ok = matched == expected.len() && extra.is_empty();
-    (
-        ok,
-        json!({
-            "schema": suite.schema, "matched": matched,
-            "missing": missing, "extra": extra, "mismatches": mismatches,
-        }),
-    )
+    let mut report = json!({
+        "schema": suite.schema, "matched": matched,
+        "missing": missing, "extra": extra, "mismatches": mismatches,
+    });
+    if suite.schema == 3 {
+        report["differences"] = Value::Array(details);
+    }
+    (ok, report)
 }
 
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
-    let suite: Suite = serde_json::from_str(VECTORS).map_err(|e| e.to_string())?;
+    let (vectors, args) = match args {
+        [flag, version, rest @ ..] if flag == "--suite" => match version.as_str() {
+            "v2" => (VECTORS, rest),
+            "v3" => (V3, rest),
+            _ => return Err("choose --suite v2 or --suite v3".into()),
+        },
+        _ => (VECTORS, args),
+    };
+    let suite: Suite = serde_json::from_str(vectors).map_err(|e| e.to_string())?;
     match args {
         [s] if s == "--vectors" => {
-            print!("{VECTORS}");
+            print!("{vectors}");
             Ok(true)
         }
         [s] if s == "--json" => {

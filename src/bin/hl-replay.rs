@@ -122,8 +122,9 @@ Usage:
       Local JSON or CSV fills. Optional parent instructions enable shortfall.
   hl-replay benchmark --html | --csv | --inputs | --verify DIR
       Write offline explorer, historical rows, input inventory or coverage to stdout.
-  hl-replay matching --vectors | --json | --verify FILE
-      Export synthetic cases, run the simulator or check another engine's JSON results.
+  hl-replay matching [--suite v2|v3] --vectors | --json | --verify FILE
+      Export cases, run the simulator or verify results. Default v2 covers bids.
+      Use v3 for asks, modifications and field-level diagnostics.
       Exit 0 for agreement, 1 for differences, 2 for invalid input or usage.
   hl-replay --version
   hl-replay --help

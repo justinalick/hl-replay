@@ -52,3 +52,85 @@ fn external_results_are_checked_by_case_and_in_submission_order() {
     matching(&["--verify"], 2);
     matching(&["--json", "--vectors"], 2);
 }
+
+#[test]
+fn v3_mirrors_bids_and_checks_replacement_outcomes_without_changing_v2() {
+    for flag in ["--vectors", "--json"] {
+        assert_eq!(
+            matching(&[flag], 0).stdout,
+            matching(&["--suite", "v2", flag], 0).stdout
+        );
+    }
+    matching(&["--suite", "v4", "--json"], 2);
+    matching(&["--suite"], 2);
+    assert_eq!(
+        matching(&["--suite", "v3", "--vectors"], 0).stdout,
+        include_bytes!("../src/public_data/matching-v3.json")
+    );
+    let run = |suite| -> Value {
+        serde_json::from_slice(&matching(&["--suite", suite, "--json"], 0).stdout).unwrap()
+    };
+    let bids = run("v2");
+    let asks = run("v3");
+    assert_eq!(asks["schema"], 3);
+    let results = asks["results"].as_object().unwrap();
+    assert_eq!(results.len(), 12);
+    for (id, rows) in bids["results"].as_object().unwrap() {
+        assert_eq!(&results[&format!("ask-{id}")], rows, "{id}");
+    }
+    for (id, status) in [
+        ("modify-reset", "Resting"),
+        ("modify-cross", "Rejected"),
+        ("modify-filled", "NotModified"),
+    ] {
+        assert_eq!(results[id][1]["status"], status, "{id}");
+    }
+    assert_eq!(results["modify-reset"][1]["ahead"], 3);
+    assert_eq!(results["modify-cross"][0]["status"], "Canceled");
+    assert_eq!(results["modify-filled"][0]["cancel_missed"], true);
+}
+
+#[test]
+fn v3_verification_distinguishes_null_missing_fields_and_missing_orders() {
+    let path = std::env::temp_dir().join(format!("hl-matching-v3-{}.json", std::process::id()));
+    let file = path.to_str().unwrap();
+    let verify = |submission: &Value, code| -> Value {
+        std::fs::write(&path, submission.to_string()).unwrap();
+        serde_json::from_slice(&matching(&["--suite", "v3", "--verify", file], code).stdout)
+            .unwrap()
+    };
+    std::fs::write(&path, matching(&["--json"], 0).stdout).unwrap();
+    matching(&["--suite", "v3", "--verify", file], 2);
+    let mut submission: Value =
+        serde_json::from_slice(&matching(&["--suite", "v3", "--json"], 0).stdout).unwrap();
+    let report = verify(&submission, 0);
+    assert_eq!(report["matched"], 12);
+    assert_eq!(report["differences"], json!([]));
+    matching(&["--verify", file], 2);
+
+    let id = "ask-ioc-independent";
+    let rows = submission["results"][id].as_array_mut().unwrap();
+    rows[0]["filled"] = json!(0);
+    rows[0].as_object_mut().unwrap().remove("ahead");
+    rows[0]["extra"] = Value::Null;
+    let removed = rows.pop().unwrap();
+    submission["results"]["ask-ioc-depletion"]
+        .as_array_mut()
+        .unwrap()
+        .push(removed.clone());
+    let report = verify(&submission, 1);
+    assert_eq!(report["matched"], 10);
+    assert_eq!(report["mismatches"], json!(["ask-ioc-depletion", id]));
+    let diffs = report["differences"].as_array().unwrap();
+    assert_eq!(diffs.len(), 5);
+    for diff in [
+        json!({"case":id,"order":0,"field":"filled","expected":2,"actual":0}),
+        json!({"case":id,"order":0,"field":"ahead","expected":null}),
+        json!({"case":id,"order":0,"field":"extra","actual":null}),
+        json!({"case":id,"order":1,"field":"$order","expected":removed}),
+        json!({"case":"ask-ioc-depletion","order":2,"field":"$order","actual":removed}),
+    ] {
+        assert!(diffs.contains(&diff), "{diff} absent from {report}");
+    }
+    std::fs::remove_file(path).unwrap();
+}

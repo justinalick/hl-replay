@@ -1,6 +1,6 @@
 # Local execution tools
 
-Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark`. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for the multi-order matching suite (schema 2). Keep account files and traces private.
+Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark`. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
 
 ## P0 • 01 • How much can I trade?
 
@@ -153,6 +153,35 @@ Each case starts with an empty book, integer ticks and lots, one block of latenc
 - Historical events use `["add", oid, side, price, size]`, `["fill", oid, side, price, before, after]` and `["system_cancel", oid, side, price]`. The last two are taker-phase events.
 - Actions use `["submit", tif, price, size]` for a bid or `["cancel", index]` for a zero-based submission index.
 - Results have `schema` equal to 2 and a `results` object keyed by case ID. Each value is an array in submission order. Report `status`, cumulative `filled`, unfilled `remaining` (including canceled or expired lots), historical lots `ahead` (null unless resting) and the boolean `cancel_missed`. Use JSON integers for lots, since `2.0` and `2` compare differently. Duplicate case IDs and duplicate order fields are invalid.
+
+#### Ask orders and replacements
+
+Choose `--suite v3` before the operation to run [12 ask cases](../src/public_data/matching-v3.json). The default remains `--suite v2`. Supply the same suite to the producer and verifier. A schema mismatch exits 2.
+
+```sh
+target/debug/hl-replay matching --suite v3 --vectors > asks.json
+target/debug/hl-replay matching --suite v3 --json > native-asks.json
+python3 python/tests/test_matching_vectors.py --suite v3 > independent-asks.json
+target/debug/hl-replay matching --suite v3 --verify independent-asks.json
+```
+
+The first nine cases mirror the bids. Each case has a `side` for submitted orders. Swap historical sides, replace every price with 200 minus that price and give lower asks priority. Sizes and final outcomes stay the same.
+
+The action `["modify", index, price, size]` targets an existing order. Append its replacement to the results in action order, even on failure. At the next block's post-only phase, cancel the original and try to place the new order as post-only.
+
+| Case | What to check |
+|---|---|
+| `modify-reset` | A same-price replacement joins behind three lots that arrived after the original. |
+| `modify-cross` | The replacement would sell at the best bid. It is rejected and the original stays canceled. |
+| `modify-filled` | The original already filled. Its cancel misses and the replacement ends as `NotModified`. |
+
+The schema 3 report adds `differences`. For example, an engine that keeps the old queue position would produce this entry.
+
+```json
+{"case":"modify-reset","order":1,"field":"ahead","expected":3,"actual":0}
+```
+
+Order indices start at zero. A missing or extra order uses `"$order"` as its field. Missing fields or rows omit `actual`, extra ones omit `expected`, and an explicit JSON null stays null. Whole missing or extra cases remain in the summary lists. The Python reader models only these embedded scenarios.
 
 ## Review and release gates
 
