@@ -59,10 +59,6 @@ shape: (1, 4)
 
 CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
 
-## Try the execution tools offline
-
-`hl-replay cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3` walks a synthetic book (made-up depth, not market data). `hl-replay benchmark --html > benchmark.html` writes an offline explorer of the published fill-test hours; it and `hl-replay review` need `cargo install --locked hl-replay --features tools` (the Python wheel includes them). The [execution tools guide](docs/execution-tools.md) covers fill reviews, missed-fill markouts, policy comparisons and research exports.
-
 ## What the rules are worth
 
 Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap, Holm; before priority fees):
@@ -72,6 +68,10 @@ Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap
 | What does Hyperliquid's cancels-before-takers rule change? | Mostly **who** trades: **10.3%** of maker notional would move to quotes that canceled, **at most 0.9%** is added; those fills mark **-0.49 bps** worse at 1 s [-0.63, -0.36] ([cancel-first.md](docs/cancel-first.md)). |
 | What is the front of the queue worth? | **+0.125 bps** at 10 s versus the back [+0.094, +0.156] ([queue-value.md](docs/queue-value.md)). |
 | What does one block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill [-0.087, -0.068] ([latency.md](docs/latency.md)). |
+
+## Execution tools (experimental)
+
+Twelve offline tools ([guide](docs/execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them; for the command, `cargo install --locked hl-replay --features tools`.
 
 ## How it works
 
@@ -89,10 +89,10 @@ flowchart LR
 2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer prices, O(1) book updates.
 3. **Simulate:** a hypothetical order fills when trades consume the queue ahead of it or cross its price.
 
-Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](docs/correctness.md)). Every number we had to correct: [corrections.md](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs and targeted tests 8 seeded priority-fee bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](docs/correctness.md)). Every number we had to correct: [corrections.md](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
 
 ## Status and license
 
-Version 0.5.4 ([CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [Contributing](CONTRIBUTING.md)). Guides: [usage](docs/usage.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md).
+Version 0.6.0 ([CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [Contributing](CONTRIBUTING.md)). Guides: [usage](docs/usage.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md).
 
 Code: MIT or Apache-2.0. The fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixture: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).
