@@ -283,8 +283,10 @@ def export_hftbacktest(
     each verified against the node's checkpoint before it is written, so
     memory stays at one interval. Files are named after the coin
     (``xyz:GOLD`` -> ``xyz_GOLD.npy``). Returns, per coin, the file and
-    the export report (see :meth:`NodeReplay.save_hftbacktest`). On any
-    failure nothing is left behind.
+    the export report (see :meth:`NodeReplay.save_hftbacktest`). Existing files are replaced
+    only after all feeds have been verified, written and flushed. Renames
+    are atomic per file, so a later rename failure can leave a mixed set.
+    Feed latency must be nonnegative.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -685,7 +687,9 @@ class _Replay:
         (``insertBefore``, priority fees, node data only) therefore sit
         behind the ``orders_jumped`` orders they went ahead of. Sizes and
         levels are exact. ``feed_latency_ns`` is added to the exchange
-        time to get ``local_ts``. See ``docs/hftbacktest.md``.
+        time to get ``local_ts`` and must be nonnegative. The complete feed
+        is staged and flushed before replacing an existing regular file.
+        See ``docs/hftbacktest.md``.
         """
         return self._session.save_hftbacktest(str(path), feed_latency_ns)
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Hftbacktest exports
+
+- File exports now stage all feeds before replacing existing outputs, reject colliding destinations and validate exchange and local times. Negative feed delays and the consumer’s end-of-data timestamp are rejected.
+- Staging requires space for the new feeds and a writable parent. Symlinks, directories and read-only targets are refused. New Unix feeds follow the process umask. Replacement preserves ordinary Unix mode bits but can change ownership, group and ACLs. Other hard links retain old contents.
+- `export hftbacktest --json --audit` adds observed event and output time ranges, feed latency and verified window counts.
+
 ### Research clocks
 
 - `check --clocks` and Python `check(..., clocks=True)` report invalid block times, ties, reversals and maximum steps for adjacent heights in each raw stream.

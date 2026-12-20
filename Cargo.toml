@@ -17,6 +17,7 @@ members = [".", "python"]
 [dependencies]
 flate2 = "1"
 notify = "8.2"
+tempfile = "3.27"
 rustc-hash = "2"
 ruzstd = "0.7"
 serde = { version = "1", features = ["derive"] }

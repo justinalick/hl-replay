@@ -1,6 +1,7 @@
 """M32: export to hftbacktest's L3 feed, from a replay and from a node
 data directory."""
 
+import json
 import shutil
 import struct
 from pathlib import Path
@@ -80,3 +81,114 @@ def test_export_from_a_node_dir_matches_the_replay(paths, tmp_path):
     with pytest.raises(RuntimeError, match="fewer than two checkpoints"):
         hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, tmp_path / "short", to_block=first + 10)
     assert not (tmp_path / "short" / "SOL.npy").exists()
+
+
+def _tiny_recording(root, time="2026-12-16T00:00:00.1", *, bad_end=False):
+    """One bid at height 101. A bad closing checkpoint drops it at 102."""
+    data, cks = root / "data", root / "checkpoints"
+    data.mkdir()
+    cks.mkdir()
+    bid = dict(coin="SOL", side="B", limitPx="10.0", sz="1.0", oid=1, isTrigger=False)
+    add = dict(
+        user="u",
+        oid=1,
+        coin="SOL",
+        side="B",
+        px="10.0",
+        raw_book_diff={"new": {"sz": "1.0"}},
+    )
+    for height, bids in [(100, []), (101, [bid]), (102, [] if bad_end else [bid])]:
+        (cks / f"{height:06}.json").write_text(json.dumps([["SOL", [bids, []]]]))
+    for stream, events in [("node_raw_book_diffs", [add]), ("node_fills", [])]:
+        with (data / f"{stream}.jsonl").open("w") as out:
+            for height in (101, 102):
+                row = dict(
+                    local_time="x",
+                    block_number=height,
+                    block_time=time,
+                    events=events if height == 101 else [],
+                )
+                print(json.dumps(row), file=out)
+    return data, cks
+
+
+def _prior_feed(root):
+    out = root / "out"
+    out.mkdir()
+    feed = out / "SOL.npy"
+    feed.write_bytes(b"previous feed")
+    return feed
+
+
+def _assert_untouched(feed):
+    assert list(feed.parent.iterdir()) == [feed]
+    assert feed.read_bytes() == b"previous feed"
+
+
+def test_second_segment_failure_preserves_previous_feed(tmp_path):
+    data, cks = _tiny_recording(tmp_path, bad_end=True)
+    feed = _prior_feed(tmp_path)
+    # Verify that the first segment actually exports a record.
+    first = hl_replay.export_hftbacktest(
+        data, cks, {"SOL": 2}, tmp_path / "first", to_block=101
+    )
+    assert first["SOL"]["records"] == 1
+    with pytest.raises(RuntimeError, match="102"):
+        hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, feed.parent)
+    _assert_untouched(feed)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(RuntimeError, match="102"):
+        hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, empty)
+    assert list(empty.iterdir()) == []
+
+
+def test_duplicate_sanitized_destinations_fail_before_writing(tmp_path):
+    data, cks = _tiny_recording(tmp_path)
+    markets = {"xyz:GOLD": 4, "xyz_GOLD": 4}
+    for path in cks.iterdir():
+        path.write_text(json.dumps([[coin, [[], []]] for coin in markets]))
+    out = tmp_path / "out"
+    out.mkdir()
+    feed = out / "xyz_GOLD.npy"
+    feed.write_bytes(b"previous feed")
+    with pytest.raises((ValueError, RuntimeError), match="duplicate"):
+        hl_replay.export_hftbacktest(data, cks, markets, out)
+    _assert_untouched(feed)
+
+
+@pytest.mark.parametrize("segmented", [False, True])
+@pytest.mark.parametrize(
+    "time, latency",
+    [
+        ("1970-01-01T00:00:00.000000005", -10),
+        ("2262-04-11T23:47:16.854775807", 0),  # i64::MAX is end-of-stream
+        ("2262-04-11T23:47:16.854775808", 0),  # exchange time out of range
+        ("2262-04-11T23:47:16.854775806", 1),  # local time hits sentinel
+        ("2262-04-11T23:47:16.854775806", 2),  # local time overflows
+    ],
+)
+def test_unsafe_feed_clocks_preserve_output(tmp_path, time, latency, segmented):
+    data, cks = _tiny_recording(tmp_path, time)
+    feed = _prior_feed(tmp_path)
+    if segmented:
+        with pytest.raises((ValueError, RuntimeError)):
+            hl_replay.export_hftbacktest(
+                data, cks, {"SOL": 2}, feed.parent, feed_latency_ns=latency
+            )
+    else:
+        replay = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2)
+        with pytest.raises((ValueError, RuntimeError)):
+            replay.save_hftbacktest(feed, feed_latency_ns=latency)
+    _assert_untouched(feed)
+
+
+def test_last_usable_local_timestamp_is_exact(tmp_path):
+    data, cks = _tiny_recording(tmp_path, "2262-04-11T23:47:16.854775805")
+    replay = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2)
+    feed = _prior_feed(tmp_path)
+    replay.save_hftbacktest(feed, feed_latency_ns=1)
+    count, records = _records(feed)
+    assert count == 1
+    assert struct.unpack_from("<qq", records, 8) == (2**63 - 3, 2**63 - 2)
+    assert list(feed.parent.iterdir()) == [feed]

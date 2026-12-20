@@ -36,6 +36,9 @@
 //!
 //! Prices and sizes become `f64` here, at the boundary, and nowhere else.
 
+mod clock;
+mod staging;
+
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
@@ -140,6 +143,7 @@ pub struct Converter {
     /// The run's block time and side.
     run: Option<(u64, Side)>,
     report: ExportReport,
+    last_time: Option<u64>,
 }
 
 impl Converter {
@@ -163,6 +167,7 @@ impl Converter {
             deleted: FxHashSet::default(),
             depth: Vec::new(),
             run: None,
+            last_time: None,
             report: ExportReport {
                 seeded_orders: start.len(),
                 ..ExportReport::default()
@@ -220,7 +225,27 @@ impl Converter {
         }
     }
 
+    /// Check the entire chunk's clock and then convert as in [`Self::push`].
+    /// Use this for each chunk, including empty inputs. Exchange times must
+    /// be nondecreasing across calls. Feed latency must be nonnegative and
+    /// local time strictly below the consumer's end sentinel (`i64::MAX`).
+    ///
+    /// # Errors
+    ///
+    /// Invalid clocks return [`ExportError::Io`] with [`io::ErrorKind::InvalidInput`]
+    /// before any mutation. A book error can leave a partially applied chunk.
+    pub fn push_checked(
+        &mut self,
+        events: &[Event],
+        out: &mut Vec<HbtEvent>,
+    ) -> Result<(), ExportError> {
+        clock::validate(events, self.feed_latency_ns, self.last_time)?;
+        self.push(events, out).map_err(ExportError::Book)
+    }
+
     /// Convert the next events, in execution order, appending to `out`.
+    /// This low-level method saturates out-of-range timestamps. Prefer
+    /// [`Self::push_checked`] for data whose clocks have not been checked.
     /// The depth changes of a run of fills still open at the end are held
     /// until the next call or [`Self::finish`].
     ///
@@ -250,6 +275,9 @@ impl Converter {
                 book.apply(e)?;
             }
             self.convert_one(e, out);
+        }
+        if let Some(last) = events.last() {
+            self.last_time = Some(last.ts_ns);
         }
         self.report.events += events.len();
         self.report.records += out.len() - before;
@@ -364,7 +392,7 @@ pub enum ExportError {
     Book(BookError),
     /// A window's starting book differs from where the last one ended.
     Seam(String),
-    /// Writing failed.
+    /// Destination, clock validation or writing failed.
     Io(io::Error),
 }
 
@@ -382,20 +410,62 @@ impl std::fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
-/// Export several markets of a source to one hftbacktest `.npy` file each,
-/// reading `windows` one after another (from
-/// [`crate::source::NodeDir::segments`] for a long node range, or one
-/// [`Window::default`] for a set of files). Each window is verified before
-/// any of it is written, and each must start from the book the one before
-/// it ended with. Memory holds one window's events at a time.
-///
-/// `paths[i]` receives `markets[i]`. If a window fails, the files written
-/// so far are left incomplete, with a header no reader accepts; delete
-/// them.
+/// Observed bounds of a verified export, independent of requested block limits.
+/// Source times exclude synthetic seed adds and include suppressed removes.
+#[derive(Clone, Debug, serde::Serialize)]
+#[non_exhaustive]
+pub struct FeedAudit {
+    /// Verified input windows, including windows with no market activity.
+    pub windows: usize,
+    /// Constant local receive delay, in nanoseconds.
+    pub feed_latency_ns: i64,
+    /// First and last source event times, absent for an empty event stream.
+    pub event_times_ns: Option<[u64; 2]>,
+    /// First and last event heights when both are available.
+    pub event_blocks: Option<[u64; 2]>,
+    /// First and last emitted exchange times, including seed records.
+    pub exchange_times_ns: Option<[i64; 2]>,
+    /// First and last emitted local receive times, including seed records.
+    pub local_times_ns: Option<[i64; 2]>,
+}
+
+impl FeedAudit {
+    fn observe(&mut self, events: &[Event], records: &[HbtEvent]) {
+        if let (Some(first), Some(last)) = (events.first(), events.last()) {
+            self.event_blocks = match self.event_times_ns {
+                None => first.block,
+                Some(_) => self.event_blocks.map(|b| b[0]),
+            }
+            .zip(last.block)
+            .map(|(a, b)| [a, b]);
+            self.event_times_ns.get_or_insert([first.ts_ns; 2])[1] = last.ts_ns;
+        }
+        if let (Some(first), Some(last)) = (records.first(), records.last()) {
+            self.exchange_times_ns.get_or_insert([first.exch_ts; 2])[1] = last.exch_ts;
+            self.local_times_ns.get_or_insert([first.local_ts; 2])[1] = last.local_ts;
+        }
+    }
+}
+
+/// A market's conversion counts and observed clock bounds.
+#[derive(Clone, Debug, serde::Serialize)]
+#[non_exhaustive]
+pub struct AuditedExport {
+    /// Standard conversion counts.
+    pub report: ExportReport,
+    /// Verified windows and time ranges.
+    pub audit: FeedAudit,
+}
+
+/// Export several markets to one hftbacktest `.npy` file each. Reads and
+/// verifies one window at a time, checking book and clock continuity.
+/// All files are staged beside their destinations and flushed before any
+/// regular file is replaced. Publication is atomic per file. If a rename
+/// fails, earlier markets may already have been published.
 ///
 /// # Errors
 ///
-/// [`ExportError`] on the first failure.
+/// [`ExportError`] on invalid paths, clocks, source, verification or I/O.
 ///
 /// # Panics
 ///
@@ -407,16 +477,58 @@ pub fn export_files<S: Source>(
     paths: &[PathBuf],
     feed_latency_ns: i64,
 ) -> Result<Vec<ExportReport>, ExportError> {
+    Ok(
+        export_files_audited(src, markets, windows, paths, feed_latency_ns)?
+            .into_iter()
+            .map(|r| r.report)
+            .collect(),
+    )
+}
+
+/// Like [`export_files`], including clock and event bounds from the same pass.
+///
+/// # Errors
+///
+/// As [`export_files`].
+///
+/// # Panics
+///
+/// If `paths` and `markets` differ in length.
+pub fn export_files_audited<S: Source>(
+    src: &S,
+    markets: &[Market],
+    windows: &[Window],
+    paths: &[PathBuf],
+    feed_latency_ns: i64,
+) -> Result<Vec<AuditedExport>, ExportError> {
     assert_eq!(markets.len(), paths.len(), "one path per market");
-    let mut writers = Vec::with_capacity(paths.len());
-    for p in paths {
-        let f = std::fs::File::create(p).map_err(ExportError::Io)?;
-        writers.push(NpyWriter::new(io::BufWriter::new(f)).map_err(ExportError::Io)?);
-    }
+    clock::validate_latency(feed_latency_ns)?;
+    let mut files = staging::stage(paths).map_err(ExportError::Io)?;
+    let mut writers = files
+        .iter_mut()
+        .map(|f| NpyWriter::new(io::BufWriter::new(f)))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(ExportError::Io)?;
+    let mut audits = vec![
+        FeedAudit {
+            windows: windows.len(),
+            feed_latency_ns,
+            event_times_ns: None,
+            event_blocks: None,
+            exchange_times_ns: None,
+            local_times_ns: None
+        };
+        markets.len()
+    ];
     let mut conv: Vec<Option<Converter>> = markets.iter().map(|_| None).collect();
     let mut out = Vec::new();
     for &w in windows {
         let loaded = src.load_many(markets, w).map_err(ExportError::Source)?;
+        if loaded.len() != markets.len() {
+            return Err(ExportError::Seam(
+                "source returned the wrong number of markets".into(),
+            ));
+        }
         for (i, l) in loaded.iter().enumerate() {
             let replay = l
                 .verify(ReplayConfig::default())
@@ -435,24 +547,43 @@ pub fn export_files<S: Source>(
                 )),
             };
             out.clear();
-            c.push(replay.events(), &mut out)
-                .map_err(ExportError::Book)?;
+            c.push_checked(replay.events(), &mut out)?;
+            audits[i].observe(replay.events(), &out);
             writers[i].write(&out).map_err(ExportError::Io)?;
         }
     }
     let mut reports = Vec::with_capacity(markets.len());
-    for (c, w) in conv.into_iter().zip(writers) {
-        let mut w = w;
-        if let Some(c) = c {
+    for ((c, mut w), mut audit) in conv.into_iter().zip(writers).zip(audits) {
+        let report = if let Some(c) = c {
             out.clear();
-            reports.push(c.finish(&mut out));
+            let report = c.finish(&mut out);
+            audit.observe(&[], &out);
             w.write(&out).map_err(ExportError::Io)?;
+            report
         } else {
-            reports.push(ExportReport::default());
-        }
+            ExportReport::default()
+        };
         w.finish().map_err(ExportError::Io)?;
+        reports.push(AuditedExport { report, audit });
     }
+    staging::publish(files, paths).map_err(ExportError::Io)?;
     Ok(reports)
+}
+
+/// Stage a complete in-memory feed, flushing before replacing a regular file.
+/// The caller provides already checked records, as for [`write_npy`].
+///
+/// # Errors
+///
+/// Returns destination validation and I/O errors.
+pub fn save_npy(path: &std::path::Path, records: &[HbtEvent]) -> io::Result<()> {
+    let paths = [path.to_path_buf()];
+    let mut files = staging::stage(&paths)?;
+    let mut writer = io::BufWriter::new(&mut files[0]);
+    write_npy(&mut writer, records)?;
+    writer.flush()?;
+    drop(writer);
+    staging::publish(files, &paths)
 }
 
 /// The `.npy` header for `n` records, laid out as hftbacktest writes it:
@@ -674,6 +805,29 @@ mod tests {
             .iter()
             .map(|e| (e.ev & 0xff, e.order_id, e.qty))
             .collect()
+    }
+
+    #[test]
+    fn rejected_chunk_does_not_advance_the_book_or_clock() {
+        let mut c = Converter::new(&Book::default(), Scale::perp(5), 1);
+        let mut out = Vec::new();
+        let mut first = add(1, Side::Bid, 100);
+        first.ts_ns = 4;
+        let mut second = add(2, Side::Bid, 101);
+        second.ts_ns = i64::MAX.unsigned_abs() - 1;
+        assert!(c.push_checked(&[first, second], &mut out).is_err());
+        assert_eq!(out.len(), 0);
+        c.push_checked(&[first], &mut out).unwrap();
+        second.ts_ns = 3;
+        assert!(
+            c.push_checked(std::slice::from_ref(&second), &mut out)
+                .is_err()
+        );
+        assert_eq!(out.len(), 1);
+        second.ts_ns = 4;
+        c.push_checked(&[second], &mut out).unwrap();
+        assert_eq!(c.finish(&mut out).records, 2);
+        assert_eq!(out[1].local_ts, 5);
     }
 
     /// Audit finding 5: v0.1.1 wrote each depth change right after its

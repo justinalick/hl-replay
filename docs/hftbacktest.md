@@ -14,7 +14,42 @@ hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints \
 - `--checkpoints` is a directory of L4 checkpoints named by block height (`hl-node compute-l4-snapshots` output), as for every other command. The export starts at the last checkpoint before `--from` and needs at least one more inside the range: nothing is written from blocks no checkpoint vouched for.
 - The range is read one checkpoint interval (10,000 blocks) at a time. Each interval is verified before it is written, and each must start from the book the last one ended with. Memory is one interval. The output is 64 bytes per record: one per order resting at the start, and about one per book event after it (276,584 records for the fixture's 11,891 orders and 264,238 events).
 - `--feed-latency-ns N` sets `local_ts = exch_ts + N`. Leave it at 0 to model feed latency inside hftbacktest.
-- `--json` prints the report per market. On any failure the command exits 1 and deletes the files it started.
+- `--json` prints the report per market. Add `--audit` to include the number of verified windows, configured latency and observed bounds. Rust callers can use `export_files_audited`.
+
+### Interpreting an audit
+
+`audit.event_times_ns` and `audit.event_blocks` describe the first and last
+verified **source events** for this market. Inactive blocks at the edges
+can make this span shorter than the requested window. Heights are null
+for Oxford. The feed bounds `exchange_times_ns` and `local_times_ns`
+include synthetic seed adds and omit suppressed removes. A range with
+no observations is null. A seed-only feed has exchange time zero.
+Read JSON timestamps as 64-bit integers to preserve nanoseconds.
+
+For node data, `check --clocks` can flag reversals in raw adjacent headers before export.
+File exports require nondecreasing event times across windows and
+`0 <= exch_ts <= local_ts < 9223372036854775807`. The pinned hftbacktest
+reader reserves the upper limit for the end of the feed. Negative delays
+would expose events before they happened. Rust callers streaming their
+own events can use `Converter::push_checked` on each chunk. Low-level
+`push`, `convert` and `export` retain their legacy saturating arithmetic.
+
+### Replacing a feed
+
+CLI and Python exports stage files beside their destinations. Allow
+enough free space for all new feeds while the old ones remain. A failure
+during input loading, verification, conversion or staging leaves existing
+files in place. After all writers flush successfully, each completed file
+replaces its destination. If a later rename fails, earlier replacements
+can remain. Use a fresh directory when publishing a set together and
+only consume it after success. Keep output directories stable during export.
+
+Staging requires a writable parent directory. Abrupt termination may leave
+`.hl-replay-*.npy.partial` files there. Use distinct filenames even after replacing punctuation
+and converting to lowercase. Links, directories and read-only targets are refused. On Unix a new
+file follows the process umask and replacement preserves ordinary permission bits.
+A replacement is a new file. Ownership, group and ACLs can change, and
+other hard links keep pointing to the previous contents.
 
 Oxford data (one hour, one coin):
 
