@@ -6,8 +6,6 @@
 
 hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (offline, blocks that touch the coin: about 86 ms each for SOL; live, chain blocks: about 71 ms; [details](docs/live.md)). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
 
-The [local market terminal](terminal/README.md) lets you inspect live node queues, replay Oxford or checkpoint-verified node archives and scan a public WebSocket recording.
-
 ## Evidence
 
 | | |
@@ -95,6 +93,6 @@ Tests: 20 of 23 injected corruption kinds always caught, a reference matcher cat
 
 ## Status and license
 
-Version 0.6.0 ([CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [Contributing](CONTRIBUTING.md)). Guides: [usage](docs/usage.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md).
+Version 0.6.0 ([CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [Contributing](CONTRIBUTING.md)). Guides: [usage](docs/usage.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Experimental [local market terminal](terminal/README.md): live node queues, Oxford or verified node archives, and a public WebSocket recorder and scanner.
 
 Code: MIT or Apache-2.0. The fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixture: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).

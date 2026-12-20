@@ -139,7 +139,8 @@ def levels(block, side, depth):
 def archive(db, session, coin, source, depth):
     if not hasattr(session, "event_chunks"):
         raise ValueError(
-            "bounded L4 import requires this checkout's binding: pip install ./python"
+            "bounded L4 import needs hl-replay built from the repository "
+            "(wheels up to 0.6.0 lack it): pip install ./python"
         )
     events = (
         event
@@ -363,7 +364,8 @@ def run_live(args):
         markets[coin] = int(decimals)
     if not hasattr(h.Live, "block_updates"):
         raise ValueError(
-            "node-live requires this branch's native reader. Run pip install --force-reinstall --no-deps ./python"
+            "node-live needs hl-replay built from the repository (wheels up to 0.6.0 "
+            "lack it): pip install --force-reinstall --no-deps ./python"
         )
     live = h.Live(args.root, args.checkpoints, markets)
     with destination(args.db, "node-live") as db:

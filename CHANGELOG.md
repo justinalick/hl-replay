@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Live block stream (PRs 106, 107)
+
+- Rust: `Live::poll_block()` returns each applied chain block once (`LiveBlock`: height, timestamp, books and that block's events, `executions()`), empty blocks and checkpoint catch-up included. `Live::stream_counts()` gives per-stream received, missing and duplicate heights.
+- Python: `Live.poll_block(depth)`, `Live.block_updates(depth, seconds)` (each block's L2, L4 and maker executions, a `reset` flag, `integrity` counts), `stats()["integrity"]`, and `NodeReplay`/`OxfordReplay` `event_chunks(size)` for bounded reads of the joined events.
+- **Behavior change for every live reader:** a gap, conflicting repeat or malformed line found while reading ahead now stops the book when the stream reaches that height. Before, it stopped at once, so valid blocks before the fault were never served. `poll`, `run`, `updates` and `serve` all see the new order.
+
+### Market terminal (PRs 101 to 108, experimental)
+
+A separate Python package in `terminal/` (`hl-market`, install from the repository with `pip install ./python ./terminal`): a public WebSocket recorder with Parquet export, a rule scanner with forward returns, a loopback-only browser view (heatmap, footprint, playback), native L4 import from node archives, Oxford hours or a live node, and an observatory for displayed depth, maker markouts and simulated taker sweeps. Guide: [terminal/README.md](terminal/README.md). Its CI job runs on Linux only.
+
+**Still can't do:** certify or repair gaps in the public WebSocket feed; give queue position from public data; model feedback, lot rounding or passive execution in the sweep simulator; rank a market with sparse quotes (the bundled public BTC recording has no usable 100 ms quotes). The `l4` extra needs a source build of the Python package until the next release.
+
 ## 0.6.0 (2026-12-20)
 
 Twelve experimental execution tools, replay and study safeguards, the fixes from the independent review of 0.5.4, and paid queue priority limited to fresh post-only orders, as on Hyperliquid.

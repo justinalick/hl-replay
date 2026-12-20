@@ -19,4 +19,6 @@ packages = ["hl_market"]
 hl_market = ["*.html", "*.js", "*.css"]
 
 [project.optional-dependencies]
-l4 = ["hl-replay>=0.5.4,<0.6"]
+# Needs Live.block_updates and event_chunks, which no wheel up to 0.6.0 has:
+# build ./python from the repository until the next release.
+l4 = ["hl-replay>=0.6"]

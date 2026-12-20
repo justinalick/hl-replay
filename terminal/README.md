@@ -55,7 +55,7 @@ This viewer consumes the recorder's SQLite schema. It does not reconstruct order
 
 ## Native L4
 
-Build the Python reader and terminal together from this checkout with a Rust toolchain. The published 0.5.4 wheel lacks both the bounded event API and the block stream. The live recorder checks for the new API before creating its database.
+Build the Python reader and terminal together from this checkout with a Rust toolchain. Published wheels up to 0.6.0 lack both the bounded event API and the block stream. The live recorder checks for the new API before creating its database.
 
 ```sh
 python -m pip install ./python ./terminal
