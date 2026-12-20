@@ -14,6 +14,32 @@
   </header>
   <div id="controls"></div>
   <div id="stats"></div>
+  <details id="lab">
+    <summary>
+      Analyze displayed book · liquidity, markouts and execution
+    </summary>
+    <form id="sweep">
+      <label
+        >Simulate
+        <select id="direction">
+          <option>buy</option>
+          <option>sell</option>
+        </select></label
+      >
+      <label
+        >Base units
+        <input
+          id="quantity"
+          type="number"
+          min="0"
+          step="any"
+          value="1"
+          required
+      /></label>
+      <button>Analyze snapshot</button>
+    </form>
+    <div id="analysis"></div>
+  </details>
   <div id="native" hidden>
     <button id="inspect">Inspect</button> <span id="origin"></span>
     <div id="inspector" hidden>

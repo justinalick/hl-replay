@@ -55,6 +55,10 @@ class Replay:
             self.at = at
 
     def api(self, path, q):
+        if path == "/analysis":
+            from .observatory import panel
+
+            return panel(self, q)
         if path == "/orders":
             from .l4 import details
 

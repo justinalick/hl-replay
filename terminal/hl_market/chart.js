@@ -145,6 +145,7 @@ function render() {
     rev = session.slice().reverse();
   const book = rev.find((e) => e.kind === "book"),
     ctx = rev.find((e) => e.kind === "context");
+  trackSnapshot(book);
   provenance(book, current[gap] ?? current.at(-1));
   const source =
     book?.data.source ??
@@ -322,6 +323,7 @@ function gapIndex(rows) {
   return i;
 }
 function clearMarket() {
+  trackSnapshot(null);
   tape = [];
   alerts = [];
   focusTime = null;
@@ -332,6 +334,7 @@ function clearMarket() {
   el("health").textContent = "Waiting for market data";
 }
 async function change() {
+  trackSnapshot(null);
   dismiss();
   const token = ++version;
   cursor = 0;
@@ -508,3 +511,96 @@ function provenance(book, boundary) {
       d.changes +
       " changes · block time";
 }
+
+let selectedBook,
+  analysisToken = 0,
+  analyzed = 0;
+function trackSnapshot(book) {
+  const switched = selectedBook?.coin !== book?.coin;
+  selectedBook = book;
+  if (switched || !book || book.seq < analyzed) {
+    analysisToken++;
+    analyzed = 0;
+    el("analysis").replaceChildren();
+  }
+}
+el("sweep").onsubmit = async (event) => {
+  event.preventDefault();
+  const panel = el("analysis"),
+    token = ++analysisToken;
+  panel.replaceChildren();
+  if (!selectedBook) {
+    panel.textContent = "No displayed book.";
+    return;
+  }
+  analyzed = selectedBook.seq;
+  const query = new URLSearchParams({
+    seq: analyzed,
+    side: el("direction").value,
+    quantity: el("quantity").value,
+  });
+  panel.textContent = "Reading tape…";
+  try {
+    const data = await request("/analysis?" + query);
+    if (token !== analysisToken) return;
+    const s = data.sweep;
+    panel.replaceChildren();
+    cell(panel, "strong", s.coin + " · #" + data.seq);
+    cell(
+      panel,
+      "div",
+      new Date(s.decision_ms).toISOString() +
+        " · " +
+        data.clock +
+        " · pinned book · visible levels only · before fees and impact",
+    );
+    cell(
+      panel,
+      "div",
+      s.side +
+        " " +
+        fmt(s.quantity, 8) +
+        " · filled " +
+        fmt(s.filled, 8) +
+        " · unfilled " +
+        fmt(s.unfilled, 8) +
+        " · VWAP " +
+        fmt(s.vwap, 8) +
+        " · cost " +
+        fmt(s.cost_bps) +
+        " bp",
+    );
+    for (const [i, r] of data.toxicity.entries()) {
+      const l = data.liquidity[i];
+      cell(
+        panel,
+        "div",
+        r.horizon_ms / 1000 +
+          "s · maker " +
+          fmt(r.weighted_net_bps) +
+          " bp (" +
+          r.matured +
+          " prints, " +
+          r.pending +
+          " pending, " +
+          r.expired +
+          " expired) · bid / ask overlap " +
+          fmt((l.bids_overlap ?? NaN) * 100) +
+          "% / " +
+          fmt((l.asks_overlap ?? NaN) * 100) +
+          "%",
+      );
+    }
+    cell(
+      panel,
+      "small",
+      "From #" +
+        data.first +
+        " · up to 2,000 events · USD-weighted · 10 bp depth · 500 ms tolerance · same-price overlap can include replacement orders.",
+    );
+  } catch {
+    if (token === analysisToken)
+      panel.textContent =
+        "Analysis unavailable. Check quantity and book validity.";
+  }
+};

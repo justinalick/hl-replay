@@ -118,3 +118,86 @@ Live queue updates store compressed changes by price level. Full snapshots occur
 The terminal reports exchange age (display time minus exchange time), ingestion lag (receipt minus exchange time) and receipt-to-display lag (including polling and rendering backlog). Keep clocks synchronized. Use `--rules`, `--clock` and `--suppress-catchup` with scan, live or replay. These switches govern alerts, while chart position and live trade flow follow receipt time. For local browser tests install Playwright and Chromium or set `HL_CHROMIUM` to a Chromium executable.
 
 For node tapes the status line shows expected, received, missing and duplicate heights separately per input including read-ahead. A fault at a later height preserves the preceding valid frames. See [stream integrity](../docs/live.md#ordered-fault-delivery-and-integrity-counters).
+
+## Market observatory
+
+Run these commands against a recorder database or an imported node or Oxford tape.
+Use a book or scanner event sequence from your own recording in place of 1657.
+
+```sh
+hl-market liquidity markets.db --coin BTC --band-bps 10 --horizons 1000,5000 --follow
+hl-market toxicity markets.db --fee-bps 0.5 --horizons 1000,5000
+hl-market execute markets.db --coin BTC --at-seq 1657 --side buy --quantity 2 --fee-bps 2
+hl-market execute markets.db --coin BTC --at-seq 1657 --side sell --quantity 5 --slices 10 --interval-ms 1000
+hl-market investigate markets.db --at-seq 1657 --radius 50 --html event.html > event.json
+```
+
+In **live** or **replay**, expand **Analyze displayed book**, enter a quantity in
+base units and click **Analyze snapshot**. The result stays pinned to the named
+book close. It uses at most 2,000 events for that coin in the current session
+through that close, subject to replay bounds. Re-run to update. The panel uses
+zero fees, 1 and 5 second horizons and 500 ms tolerance. Check the timestamp
+and book age before interpreting a snapshot. It may be historical or stale.
+
+### Read the output
+
+- **Liquidity** reports visible notional, largest level share and whether the
+  outermost recorded level reaches the requested band on each side. Each
+  starting book contributes its in-band USD. Overlap is the fraction still
+  displayed at the same prices at the endpoint, capped at starting size.
+  Prices beyond the endpoint's recorded depth are excluded and reported
+  as unobserved share. Replacement orders can produce 100% overlap.
+  Neither order identity nor cancellation intent can be inferred.
+- **Toxicity** ranks markets by ascending USD-weighted net maker markout at
+  each horizon. An aggressor sell fills a maker bid, earning
+  `10000 * (future_mid / fill_px - 1) - fee_bps`. Reverse the price term
+  for maker asks. Negative fees represent rebates. Side results are weighted
+  by fill notional. The arithmetic mean and negative fraction count prints
+  equally. Compare coverage and sample sizes before ranking markets. Public
+  prints and native maker fills may have different granularity. These are
+  realized tape markouts, without a model of your queue position or hedges.
+- **Execute** consumes recorded levels in price order, optionally through
+  `--limit` inclusive. Cost is signed slippage versus the initial mid plus
+  the specified fee in bp on executed size. Positive cost is worse. A partial
+  fill leaves unfilled quantity explicit. Without a sequence the decision is
+  at the last observation of that coin. The latest book must be in session and
+  within tolerance on tape time. Equal-sized scheduled slices use distinct
+  later snapshots in their scheduled slots. Missing slices are skipped, with
+  no catch-up. Gaps and invalid books stop the schedule. Later snapshots
+  can contain liquidity already consumed in the simulation. No orders are
+  sent. This estimate omits feedback, latency, passive fills and lot rounding.
+- **Investigate** returns a sequence-ordered window bounded by session breaks.
+  Radius counts same-market events per side. Signed flow counts aggressor
+  buys positively. Archive change counts distinguish executions from removal
+  records such as `remove_fill`. Live node books report visible order counts.
+  HTML is offline and refuses to overwrite an existing path. Review trade
+  identifiers and event details before sharing. This window includes future
+  observations and is intended for retrospective analysis.
+
+Liquidity and toxicity emit JSON lines by market and horizon. Omit `--coin`
+to include every market. `--follow` first summarizes the existing tape,
+then emits updated cumulative batches as new rows arrive. Completed samples
+survive session changes. Pending samples never cross gaps or invalid books.
+`--clock auto` uses public receipt time and native exchange time. Monitors
+skip bootstrap prints and out-of-order or untimed observations. For each
+sample, the first valid book at or after the target must arrive within
+`--tolerance-ms` (default 500). Inspect mean delay, pending, interrupted and
+expired counts. A null estimate means no usable denominator. Sparse books
+can make short horizons unusable. Counts advance on observed market events,
+even if the recorder later stops. Pending memory scales with event rate and
+the requested horizons.
+
+### Python
+
+```python
+from contextlib import closing
+from hl_market import observatory, store
+
+with closing(store.open_db("markets.db")) as db:
+    batches = observatory.monitor(
+        db, "toxicity", horizons=(1000, 5000), fee_bps=0.5, follow=False
+    )
+    for batch in batches:
+        for row in batch:
+            print(row["coin"], row["horizon_ms"], row["weighted_net_bps"], row["matured"])
+```

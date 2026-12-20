@@ -169,3 +169,17 @@ section {
   grid-template-columns: repeat(6, minmax(120px, 1fr));
   min-width: 750px;
 }
+#lab {
+  margin: 12px 0;
+  line-height: 1.8;
+}
+#lab summary {
+  cursor: pointer;
+  color: #50dfbc;
+}
+#lab form {
+  margin: 10px 0;
+}
+#analysis {
+  font-variant-numeric: tabular-nums;
+}

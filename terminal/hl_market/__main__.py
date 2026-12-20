@@ -8,9 +8,10 @@ from . import feed, store
 def main():
     p = argparse.ArgumentParser(prog="hl-market")
     commands = p.add_subparsers(dest="command", required=True)
-    from . import l4, replay, scanner, web
+    from . import l4, observatory, replay, scanner, web
 
     scanner.register(commands)
+    observatory.register(commands)
     l4.register(commands)
     web.register(commands)
     replay.register(commands)

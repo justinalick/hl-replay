@@ -91,3 +91,23 @@ def test_replay_switch_as_of_and_equal_timestamps(tmp_path, browser_page):
             page.get_by_text("#3 · book", exact=False).wait_for()
         finally:
             server.shutdown()
+
+
+def test_analysis_pins_and_rewinds(tmp_path, browser_page):
+    from hl_market.replay import Replay
+
+    path = tmp_path / "data"
+    with closing(store.open_db(path, True)) as db:
+        store.append(db, [book("BTC", 100, 100), book("BTC", 200, 110)])
+    page = browser_page
+    with display(page, Replay(path, at=2)) as server:
+        try:
+            page.get_by_text("#2 · book", exact=False).wait_for()
+            page.click("#lab summary")
+            page.click("#sweep button")
+            page.get_by_text("VWAP 111", exact=False).wait_for()
+            page.click("#prev")
+            page.get_by_text("#1 · book", exact=False).wait_for()
+            assert not page.inner_text("#analysis")
+        finally:
+            server.shutdown()

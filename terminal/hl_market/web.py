@@ -22,6 +22,7 @@ ASSETS = {
 class Tape:
     def __init__(self, path, rules=DEFAULT, clock="auto", suppress_catchup=False):
         self.path = path
+        self.clock = clock
         self.engine = Scanner(rules, clock, suppress_catchup)
         self.alerts = []
         self.cursor = 0
@@ -56,6 +57,10 @@ class Tape:
             return {"events": read(db, after, coin=coin, limit=4000), "alerts": alerts}
 
     def api(self, path, q):
+        if path == "/analysis":
+            from .observatory import panel
+
+            return panel(self, q)
         if path == "/orders":
             from .l4 import details
 
