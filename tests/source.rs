@@ -395,3 +395,72 @@ fn hourly_directory_link_damage_is_not_a_missing_optional_stream() {
         assert!(files.is_err(), "{files:?}");
     }
 }
+
+/// A narrow window reads the hours that can hold it plus one neighbour on
+/// each side, not the whole retention. Hours further away are not opened
+/// past their first line: listing every file in `NodeFiles` still checks
+/// them all.
+#[test]
+fn a_narrow_window_reads_only_nearby_hours() {
+    let root = std::env::temp_dir().join(format!("hlr-source-near-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cks = root.join("checkpoints");
+    let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
+    let fills = root.join("node_fills_by_block/hourly/20261216");
+    for path in [&cks, &diffs, &fills] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let checkpoints = [100, 102].map(|h| cks.join(format!("{h:06}.json")));
+    for p in &checkpoints {
+        std::fs::write(p, r#"[["SOL",[[],[]]]]"#).unwrap();
+    }
+    let line = |b: u64, t: u64| {
+        format!(
+            r#"{{"local_time":"x","block_time":"2026-12-16T00:00:{t:02}.5","block_number":{b},"events":[]}}"#
+        ) + "\n"
+    };
+    let hours: [(u32, String); 7] = [
+        (6, line(95, 0) + &line(96, 0)),
+        (7, line(97, 0) + &line(98, 0)),
+        (8, line(99, 0) + &line(100, 0)),
+        (9, line(101, 1) + &line(102, 2)),
+        (10, line(103, 3)),
+        // A late restart rewriting block 101 differently, two hours on.
+        (11, line(104, 4) + &line(101, 9)),
+        (12, line(105, 5) + "not json\n" + &line(106, 6)),
+    ];
+    for (h, text) in &hours {
+        std::fs::write(diffs.join(h.to_string()), text).unwrap();
+        std::fs::write(fills.join(h.to_string()), text).unwrap();
+    }
+    let window = Window {
+        from_block: Some(101),
+        to_block: Some(102),
+    };
+    let files = NodeDir::new(&root, &cks).files(window).unwrap();
+    let names = |v: &[PathBuf]| -> Vec<String> {
+        v.iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names(&files.diffs), ["8", "9", "10"]);
+    assert_eq!(names(&files.fills), ["8", "9", "10"]);
+    let sol = Market::perp("SOL", 2);
+    NodeDir::new(&root, &cks)
+        .load(&sol, window)
+        .unwrap()
+        .verify(ReplayConfig::default())
+        .unwrap();
+
+    // Every hour, listed explicitly: the far rewrite is caught.
+    let all = |dir: &Path| hours.iter().map(|(h, _)| dir.join(h.to_string())).collect();
+    let explicit = NodeFiles {
+        diffs: all(&diffs),
+        fills: all(&fills),
+        checkpoints: checkpoints.to_vec(),
+        ..NodeFiles::default()
+    };
+    let err = explicit.load(&sol, window).unwrap_err().to_string();
+    assert!(err.contains("block 101 has two different copies"), "{err}");
+    std::fs::remove_dir_all(root).unwrap();
+}

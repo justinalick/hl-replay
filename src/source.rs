@@ -335,14 +335,19 @@ impl NodeDir {
         Ok(files)
     }
 
-    /// Discover the ordered stream files and checkpoints. The reader applies
-    /// the window at load time. A later hour can repeat an earlier block,
-    /// even when the first heights of all files are strictly increasing.
+    /// Discover the ordered stream files and checkpoints for window `w`.
+    /// In the hourly layout, only the hours whose first blocks place them in
+    /// the window are kept, plus one neighbouring hour on each side. A node
+    /// restart can repeat a block in a nearby hour even when the first
+    /// heights of all files increase, so the neighbours are checked for
+    /// conflicting copies too. A restart that rewrites a window block more
+    /// than one hour later goes unseen: to check every hour, list the files
+    /// in a [`NodeFiles`] yourself.
     ///
     /// # Errors
     ///
     /// [`SourceError`] when a stream is missing or a file cannot be read.
-    pub fn files(&self, _w: Window) -> Result<NodeFiles, SourceError> {
+    pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
         let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
@@ -377,12 +382,8 @@ impl NodeDir {
         let mut fills = self.hours("fills")?;
         let mut statuses = self.hours("order_statuses")?;
         let found = crate::check::find(&self.root, None)?;
-        if diffs.is_empty() && fills.is_empty() && statuses.is_empty() {
-            // Not the node's layout: a flat copy (a vendor's, or the
-            // bundled fixture), found the way `check` and `extract` find
-            // it.
-            (diffs, fills, statuses) = (found.diffs, found.fills, found.statuses);
-        } else {
+        let hourly_layout = !(diffs.is_empty() && fills.is_empty() && statuses.is_empty());
+        if hourly_layout {
             // Loose copies alongside hourly streams have no well-defined
             // replay order. Do not silently discard a possible conflict.
             let hourly: std::collections::HashSet<_> =
@@ -399,6 +400,11 @@ impl NodeDir {
                     extra.display()
                 )));
             }
+        } else {
+            // Not the node's layout: a flat copy (a vendor's, or the
+            // bundled fixture), found the way `check` and `extract` find
+            // it.
+            (diffs, fills, statuses) = (found.diffs, found.fills, found.statuses);
         }
         if diffs.is_empty() || fills.is_empty() {
             return Err(missing(format!(
@@ -406,6 +412,20 @@ impl NodeDir {
                  --write-raw-book-diffs --write-fills --batch-by-block)",
                 self.root.display()
             )));
+        }
+        if hourly_layout {
+            // The seed decides the first block needed; the asked end, or
+            // the last checkpoint, the last.
+            let heights = || checkpoints.iter().filter_map(|p| height_in_name(p));
+            let first = match w.from_block {
+                Some(f) => heights().filter(|&h| h < f).max(),
+                None => heights().next(),
+            }
+            .and_then(|h| h.checked_add(1));
+            let last = w.to_block.or_else(|| heights().max());
+            diffs = near_window(diffs, first, last)?;
+            fills = near_window(fills, first, last)?;
+            statuses = near_window(statuses, first, last)?;
         }
         Ok(NodeFiles {
             diffs,
@@ -415,6 +435,62 @@ impl NodeDir {
             heights: None,
         })
     }
+}
+
+/// The first block number in a node file, or `None` for an empty file.
+fn first_block(p: &Path) -> Result<Option<u64>, SourceError> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        block_number: u64,
+    }
+    for line in std::io::BufRead::lines(node::open(p)?) {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let h: Head =
+            serde_json::from_str(&line).map_err(|e| missing(format!("{}: {e}", p.display())))?;
+        return Ok(Some(h.block_number));
+    }
+    Ok(None)
+}
+
+/// The hourly files whose first blocks place them in `from..=to`, plus one
+/// non-empty neighbour on each side. Without a restart, a file ends where
+/// the next begins; the neighbours catch a restart that repeats a block
+/// across one hour boundary. Empty files hold no blocks and are dropped.
+fn near_window(
+    files: Vec<PathBuf>,
+    from: Option<u64>,
+    to: Option<u64>,
+) -> Result<Vec<PathBuf>, SourceError> {
+    let mut nonempty = Vec::with_capacity(files.len());
+    for f in files {
+        if let Some(s) = first_block(&f)? {
+            nonempty.push((s, f));
+        }
+    }
+    let n = nonempty.len();
+    // `lo`: the first file not ended before `from` (the next one starts
+    // after it). `hi`: one past the last file starting at or before `to`.
+    let lo = from.map_or(0, |f| {
+        (0..n)
+            .find(|&i| nonempty.get(i + 1).is_none_or(|(next, _)| *next > f))
+            .unwrap_or(n)
+    });
+    let hi = to.map_or(n, |t| {
+        nonempty
+            .iter()
+            .rposition(|(s, _)| *s <= t)
+            .map_or(0, |i| i + 1)
+    });
+    let (lo, hi) = (lo.saturating_sub(1), (hi + 1).min(n));
+    Ok(nonempty
+        .into_iter()
+        .take(hi)
+        .skip(lo)
+        .map(|(_, f)| f)
+        .collect())
 }
 
 impl NodeDir {
