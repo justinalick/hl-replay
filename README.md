@@ -59,6 +59,8 @@ shape: (1, 4)
 
 CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
 
+No node? `hl_replay.data.coverage()` lists the public data, and `hl_replay.data.fetch_oxford("ETH", "2025-12-09T14:00Z", minutes=10, dest="oxford")` fetches a window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) for `OxfordReplay`. Anything from 2026 needs your own node: [data](docs/data.md).
+
 ## What the rules are worth
 
 Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap, Holm; before priority fees):

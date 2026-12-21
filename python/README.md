@@ -4,7 +4,7 @@ Execution simulator for Hyperliquid's order-by-order (L4) book: would my order h
 
 **Data:** your own Hyperliquid node's files (any perp, current rules, priority placements included), checked block by block against the node's own L4 checkpoints; or the Oxford L4 dataset (BTC, ETH, SOL, December 2025; Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; data [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), CC BY 4.0), matched as Hyperliquid ran then. Every load is reconciled first; files that fail the checks raise instead of returning frames.
 
-Two fixtures ship with the package. `hl_replay.node_fixture_paths()` gives 10,000 blocks of SOL from our own node (2026-12-16, addresses replaced by pseudonyms; see `hl_replay/fixture/node/README.md`). `hl_replay.fixture_paths()` gives three minutes of Oxford BTC (2025-12-01; see `hl_replay/fixture/ATTRIBUTION.md`).
+Three fixtures ship with the package. `hl_replay.node_fixture_paths()` gives 10,000 blocks of SOL from our own node (2026-12-16, addresses replaced by pseudonyms; see `hl_replay/fixture/node/README.md`), and `hl_replay.node_fixture_paths("xyz:GOLD")` 10,000 blocks of a HIP-3 perp with order statuses (2026-12-17; see `hl_replay/fixture/node_hip3/README.md`). `hl_replay.fixture_paths()` gives three minutes of Oxford BTC (2025-12-01; see `hl_replay/fixture/ATTRIBUTION.md`). For more without a node, `hl_replay.data.coverage()` lists what public data exists and `hl_replay.data.fetch_oxford(coin, start, minutes=..., dest=...)` fetches a window of the Oxford dataset (BTC, ETH, SOL, December 2025) for `OxfordReplay`; 2026 data needs your own node ([data guide](https://github.com/justinalick/hl-replay/blob/main/docs/data.md)).
 
 ```python
 import hl_replay
@@ -46,13 +46,17 @@ sim.orders   # Polars: order_id, side, px, sz, tif, live_block, status, filled, 
 sim.pnl      # position, cash, mark, inventory, gross, fees, net, maker/taker notional, fills
 assert sim.risk["final_net"] == sim.pnl["net"]
 print(sim.risk["peak_abs_position"], sim.risk["max_drawdown"])
+sim.assumptions  # JSON-safe: source, market, window, what was verified, options, priority inputs
+sim.caveats      # [{"code", "text", "doc"}]: the model's limits that apply to this result
 ```
 
 With `risk=True`, peak inventory is measured in coins after each fill. Drawdown measures the largest drop in net P&L in quote currency from the initial zero or a previous block-end high. If an open position lacks a midpoint at any block end, `max_drawdown` is `None`. Check `sim.risk["unmarked_blocks"]` for gaps.
 
 `simulate` also takes `cancel_timing="after_takers"` (the counterfactual to Hyperliquid's cancels-first rule) and `impact=True` (hypothetical orders take size from the book). Prices and sizes Hyperliquid would reject (tick, significant figures, $10 minimum) are rejected.
 
-**On Oxford data fill rates are an upper bound.** The queue counts only orders the data shows; resting orders that never traded or got cancelled in the window are invisible, so real queues were longer. Node checkpoints list every resting order. Simulated orders pay no priority fee: on 2026 data they trade after the block's real takers, and fee-paying adds can jump a resting order for 400 ms.
+**Predicted fills err low.** On held-out real resting orders the simulator recovers about 61% of real maker fill notional, on Oxford and node data alike ([fidelity](https://github.com/justinalick/hl-replay/blob/main/docs/fidelity.md)). An Oxford window starts with only the resting orders some event in it touches, so the size ahead it reports is a lower bound; that changed no resting order's predicted fills (0 of 1,155,257), but can matter for hypothetical takers and post-only rejection. Node checkpoints list every resting order. Simulated orders pay no priority fee unless you pass `alo_rates`: from 2026-04-13 they trade after the block's real takers when one paid, and fee-paying adds can jump a resting order for 400 ms.
+
+**Results carry their evidence.** `sim.assumptions` is a JSON-safe dict of what the result rests on: `source` and `loader`, `market`, the simulated `window` (blocks, first and last height and time), `verification` (node checkpoints compared and their range, or Oxford's cross-stream reconciliation; its `input_counts` are the loader's `report`, which describe the input files, not the window), the effective `options` (latency in blocks, `cancel_timing`, `impact`, `risk`, fees) and `priority` inputs (whether the window is after the fee launch, whether `alo_rates` were given and the rate you paid), plus `hl_replay_version`. `sim.caveats` lists the limits that apply, each `{"code", "text", "doc"}`, derived from `assumptions` alone; [limits.md](https://github.com/justinalick/hl-replay/blob/main/docs/limits.md) explains every code. Export them with your fills.
 
 **Check the simulator on your own orders:** `r.own_orders(users=[your_address])` (or `orders=` an API export, `oids=`, and `sent=` your send times) replays each of your orders as a twin with the real order hidden and compares its fills with yours at latency 1 to 6 blocks: `.summary`, `.orders`, `.best_k`. [How to read it](https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md).
 

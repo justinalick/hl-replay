@@ -18,6 +18,18 @@ hl-replay own-orders "$FIX" --checkpoints "$FIX" --coin SOL --user 0x00000000000
 
 A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_paths("xyz:GOLD")` in Python, from the release after 0.5.2; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
 
+## Data without a node
+
+The Oxford L4 dataset (BTC, ETH, SOL, every hour of December 2025, CC BY 4.0) is public. `hl_replay.data.fetch_oxford` reads one window of it from Zenodo with range requests, checks the request against the coverage before any network I/O, and writes the three files `OxfordReplay` takes, with a manifest of sources, changes and SHA-256. `hl_replay.data.coverage()` lists every source and the bundled fixtures. Anything from 2026, including every block after the priority-fee cutover, needs your own node. Costs, attribution and what a node adds: [data.md](data.md).
+
+```py
+from hl_replay import data
+import hl_replay
+
+paths = data.fetch_oxford("BTC", "2025-12-01T00:00Z", minutes=10, dest="data/oxford")  # downloads: not run in CI
+r = hl_replay.OxfordReplay(*paths, coin="BTC")
+```
+
 ## From your node
 
 Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)) with the book diffs and fills written one block per line:
@@ -160,6 +172,7 @@ import hl_replay
 r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
                                # the bundled 3 min of BTC; raises if files do not reconcile
 # your own Oxford hour: hl_replay.OxfordReplay(diffs_path, statuses_path, trades_path, coin="ETH")
+#     (fetch one with hl_replay.data.fetch_oxford, see data.md)
 events = r.events()            # Polars: one row per book event
 top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 ```
@@ -214,7 +227,7 @@ Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 (market-by-
 hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints --market SOL=2 --out feeds/
 ```
 
-Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour:
+Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour (from Python, `hl_replay.data.fetch_oxford("BTC", "2025-12-01T00:00Z", minutes=60, dest="data/oxford_h0")` writes the same three files; see [data.md](data.md)):
 
 ```text
 python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0

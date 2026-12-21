@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Data without a node
+
+- Added `hl_replay.data`: `coverage()` lists the public data and bundled fixtures, and `fetch_oxford(coin, start, minutes=, dest=)` range-reads a window of the Oxford L4 dataset from Zenodo into the three files `OxfordReplay` takes, published atomically into a per-window directory with a manifest (schema 1) of sources, attribution, changes made and SHA-256s. A repeat fetch of the same window reuses the verified set. Requests outside BTC, ETH and SOL in December 2025, and the 13 hours known to be faulty in the dataset, are refused before any download; `max_bytes` caps a download. `hl_replay.data` loads lazily, so `import hl_replay` does not need `lzma`. See [data](docs/data.md).
+
+### Results carry their evidence
+
+- `Simulation.assumptions` (JSON-safe: source, verification, simulated window, effective options, priority-fee inputs) and `Simulation.caveats` (`{code, text, doc}`, derived by the pure function `hl_replay.caveats.caveats`). Codes are listed in [limits](docs/limits.md). `Simulation` takes an optional `assumptions` argument; simulation outputs are unchanged.
+- New caveat `priority_outside_fee_era`: supplying `alo_rates` on data from before priority fees launched (2026-04-13) applies the 2026 fee and queue-jump rule to that data; the caveat says so.
+- Corrected the `Simulation` docstring and the PyPI README, which still said Oxford fill rates are an upper bound. The fidelity study withdrew that for resting orders ([corrections](docs/corrections.md)): the unseen queue makes size ahead a lower bound.
+
+### Project files
+
+- Added `SECURITY.md`, `CITATION.cff` and issue templates. `CONTRIBUTING.md` now lists the approved node fixtures and asks for breaking changes under a **Breaking** heading here.
+
 ### Strategy risk
 
 - Python `simulate(..., risk=True)` reports peak absolute inventory, block-end drawdown and mark coverage. Default results keep their existing fields.
