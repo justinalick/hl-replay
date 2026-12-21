@@ -437,14 +437,14 @@ fn a_narrow_window_reads_only_nearby_hours() {
         from_block: Some(101),
         to_block: Some(102),
     };
-    let files = NodeDir::new(&root, &cks).files(window).unwrap();
+    let picked = NodeDir::new(&root, &cks).files(window).unwrap();
     let names = |v: &[PathBuf]| -> Vec<String> {
         v.iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
     };
-    assert_eq!(names(&files.diffs), ["8", "9", "10"]);
-    assert_eq!(names(&files.fills), ["8", "9", "10"]);
+    assert_eq!(names(&picked.diffs), ["8", "9", "10"]);
+    assert_eq!(names(&picked.fills), ["8", "9", "10"]);
     let sol = Market::perp("SOL", 2);
     NodeDir::new(&root, &cks)
         .load(&sol, window)
