@@ -8,7 +8,16 @@ The analysis was fixed in advance in [queue-value-plan.md](queue-value-plan.md),
 
 ## Sampling timing and reproducibility
 
-The original implementation could place the first twins on a block before the configured hour. Current replay uses those blocks to reconstruct the book and waits for the first block at or after the start to sample it. On the bundled 180-second BTC fixture with samples at 0 through 110 seconds every 10 seconds, the correction changes the first sample from 189 twins to 26. The other 11 samples are unchanged. The published 681 coin-hours below have not been recomputed with this correction. Its effect on the full study is unknown.
+The original implementation could place the first twins on a block before the configured hour. Current replay uses those blocks to reconstruct the book and waits for the first block at or after the start to sample it. On the bundled 180-second BTC fixture with samples at 0 through 110 seconds every 10 seconds, the correction changes the first sample from 189 twins to 26. The other 11 samples are unchanged. All 681 coin-hours were rerun with the correction on 2026-12-21 (commit f70c615, the same pinned extracts, 0 failed hours, 0 queue anomalies). Every headline value agrees with the published table to the third decimal and every Holm p-value is unchanged:
+
+| D, bps | 1 s | 10 s | 60 s |
+|---|---:|---:|---:|
+| BTC | +0.008 [+0.005, +0.011] | +0.098 [+0.068, +0.128] | +0.250 [+0.215, +0.284] |
+| ETH | +0.007 [+0.004, +0.010] | +0.127 [+0.094, +0.161] | +0.278 [+0.248, +0.308] |
+| SOL | +0.012 [+0.008, +0.015] | +0.150 [+0.114, +0.187] | +0.326 [+0.303, +0.350] |
+| **pooled** | +0.009 [+0.006, +0.012] | **+0.125** [+0.094, +0.156] | +0.285 [+0.263, +0.307] |
+
+Worst-case interval coverage on the two December 1 BTC hours, rebuilt at the same commit, is 94.38%, 94.79% and 94.615% at 1, 10 and 60 s, above the 94% bar. Band tables move by a few instant-sides (BTC band 0.2 to 0.4: 106,517 against 106,523), as expected when a few hours pick a different book at the first instant. The committed results files below remain those of the original sampling code, so they stay a byte-for-byte reproduction target for the pinned revision. SHA-256 of the corrected outputs: `results.json` 258f1fd837dbd6f6e9cdf287d5becdf1fee7625a1cca08342811937f5d6fd98c, `results.md` d01f656a2be3713809cf8234fb2969af83c7259d8c8675702759a43d91258316, `coverage.json` e4d9c20fbc449f1aeb5286e760bc48575a82afe34fbc1106ec50697b5c3382cd, `sums.json` d9f8779525cbc597ad60f49160245c8ce0535a9848c6109a7f9dca0fce20ff83.
 
 Rust callers can use `queue_value::run_with_schedule(book, events, &cfg)` to obtain both the twins and a list of placements. Each placement records the scheduled `instant_ns` and actual `placed_ns` as offsets from `cfg.start_ns`. Subtract the two to measure the delay. A gap can cause several instants to use one book. Horizons still run from each scheduled instant, so a short horizon can close on the placement block itself. The list includes reached instants with an empty book and omits instants beyond the recording.
 
