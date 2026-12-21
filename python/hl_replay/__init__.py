@@ -32,6 +32,7 @@ from ._hl_replay import NativeLive as _NativeLive
 from ._hl_replay import AloRates, read_replica as _read_replica
 
 from .execution import cost, review, benchmark, request as _cost_request
+from .caveats import PRIORITY_FEES_LIVE_NS as _PRIORITY_FEES_LIVE_NS, caveats as _caveats
 
 __all__ = [
     "cost", "review", "benchmark",
@@ -54,6 +55,16 @@ __all__ = [
     "read_replica",
 ]
 __version__ = "0.6.0"
+
+
+def __getattr__(name: str):
+    """Load ``hl_replay.data`` (public data coverage and ``fetch_oxford``) on
+    first use, so ``import hl_replay`` needs none of its imports."""
+    if name == "data":
+        import importlib
+
+        return importlib.import_module(".data", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _FIXTURE = Path(__file__).parent / "fixture"
 
@@ -508,10 +519,13 @@ class Simulation:
     ``pnl["net"]``. Block sampling misses intrablock losses and the midpoint
     does not account for liquidation costs.
 
-    On Oxford data fills are an upper bound: the queue ahead counts only
-    orders the data shows. Resting orders that never traded or got
-    cancelled in the window are invisible, so real queues were longer and
-    real fill rates lower. Node data starts from a checkpoint that lists
+    On held-out real resting orders the simulator recovers about 61% of
+    real maker fill notional (``docs/fidelity.md``): predicted fills err
+    low, not high. An Oxford window starts with only the resting orders
+    some event in it touches, so the size ahead it reports is a lower
+    bound; on held-out data that changed no resting order's predicted
+    fills (0 of 1,155,257), but it can matter for hypothetical takers and
+    for post-only rejection. Node data starts from a checkpoint that lists
     every resting order, so it has no such gap.
 
     The fills must have a line for every block of the diffs, and a
@@ -534,9 +548,56 @@ class Simulation:
     ``alo_priority_fees`` is the fee charged in USDC, which Hyperliquid
     takes at placement whether or not the order fills; ``pnl["fees"]`` and
     ``pnl["net"]`` include it.
+
+    ``assumptions`` records what the result rests on, as a dict of plain
+    JSON values (``json.dumps(sim.assumptions, allow_nan=False)`` works),
+    so it can travel with exported fills. It is built from the replay and
+    the ``simulate`` call alone, and two identical runs give equal dicts.
+    Keys (``schema`` 1):
+
+    - ``schema`` (1), ``hl_replay_version``, ``source`` (``"oxford"`` or
+      ``"node"``), ``loader`` (``"OxfordReplay"``, ``"NodeReplay"``,
+      ``"NodeReplay.from_node_dir"`` or ``"NodeReplay.from_archive"``),
+      ``market`` and ``strategy`` (the strategy's class name).
+    - ``window``, the simulated blocks: ``blocks`` (blocks that touch the
+      coin, as ``Simulation.blocks``), ``first_height`` and
+      ``last_height`` (None on Oxford data), ``first_ts_ns``,
+      ``last_ts_ns``, ``first_time_utc`` and ``last_time_utc`` (of the
+      first and last event).
+    - ``verification``, what loading checked: ``kind``
+      (``"node_checkpoints"`` or ``"oxford_cross_stream"``), ``checked``
+      (in words), ``seed_height``, ``verified_to`` and
+      ``checkpoints_compared`` (node data; every simulated block lies in
+      ``seed_height + 1 .. verified_to``), ``full_seed_book`` (whether the
+      starting book lists every resting order), ``order_statuses``
+      (whether order statuses with any content were given: the loader
+      reports no count of status records, so files that are empty once
+      decompressed count as none), and
+      ``input_counts``: the ``report`` counters, which describe the input
+      files as loaded (``input_counts_scope`` is ``"input"``), not the
+      simulated window; for instance ``blocks_unchecked`` counts blocks
+      left out of the replay.
+    - ``options``: ``latency`` with ``latency_unit`` (``"blocks"``),
+      ``cancel_timing``, ``impact``, ``risk``, ``maker_fee``,
+      ``taker_fee`` and ``order_rules_checked`` (always True).
+    - ``priority``: ``cutover_ns`` and ``cutover_utc`` (2026-04-13, when
+      priority fees went live), ``window_vs_cutover`` (``"before"``,
+      ``"after"``, ``"straddles"`` or ``"unknown"`` for an empty window),
+      ``paid_takers`` (``"from_node_fills"``: which real takers paid is
+      known; ``"not_in_data"``), ``alo_rates_supplied``,
+      ``own_rate_bps`` and ``own_rate_units`` (the rate simulated
+      post-only orders pay, as used: units of 10^-8 of resting notional),
+      and ``alo_rates``: None, or the rates' ``info()`` counts with
+      ``covers_window`` (whether their block times span the window; the
+      rates are not checked order by order).
+
+    ``caveats`` is a short list of ``{"code", "text", "doc"}`` dicts
+    derived from ``assumptions`` alone (:func:`hl_replay.caveats.caveats`):
+    the limits of the model that apply to this result. ``doc`` is the
+    entry in ``docs/limits.md`` that gives the trigger and the evidence.
     """
 
-    def __init__(self, raw: dict) -> None:
+    def __init__(self, raw: dict, assumptions: dict | None = None) -> None:
         self.fills = pl.DataFrame(raw["fills"])
         self.orders = pl.DataFrame(raw["orders"])
         self.pnl: dict = dict(raw["pnl"])
@@ -545,6 +606,8 @@ class Simulation:
         self.anomalies: int = raw["anomalies"]
         self.blocks: int = raw["blocks"]
         self.alo_priority_fees: float = raw["alo_priority_fees"]
+        self.assumptions: dict = {} if assumptions is None else assumptions
+        self.caveats: list[dict] = _caveats(self.assumptions)
 
 
 def read_replica(paths: str | PathLike | list[str | PathLike], assets: int | list[int]) -> AloRates:
@@ -564,6 +627,122 @@ class _Replay:
     """Shared by :class:`NodeReplay` and :class:`OxfordReplay`."""
 
     _session: object
+    _source = ""
+    _loader = ""
+    _window: tuple | None = None
+
+    def _event_count(self) -> int:
+        """Number of events in the session, without copying them."""
+        def present(i: int) -> bool:
+            return bool(self._session.events(i, 1)["seq"])
+
+        if not present(0):
+            return 0
+        lo, hi = 0, 1  # present(lo), and hi may be past the end
+        while present(hi):
+            lo, hi = hi, hi * 2
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if present(mid) else (lo, mid)
+        return hi
+
+    def _first_last(self) -> tuple:
+        """(height, ts_ns) of the first and of the last event, or Nones."""
+        if self._window is None:
+            n = self._event_count()
+            if n == 0:
+                self._window = (None, None, None, None)
+            else:
+                a = self._session.events(0, 1)
+                b = self._session.events(n - 1, 1)
+                self._window = (a["height"][0], a["ts_ns"][0], b["height"][0], b["ts_ns"][0])
+        return self._window
+
+    def _assumptions(self, strategy, latency, cancel_timing, maker_fee, taker_fee,
+                     impact, rate, alo_rates, risk, raw) -> dict:
+        """What a simulation result rests on: see :class:`Simulation`."""
+        h0, t0, h1, t1 = self._first_last()
+        report = {str(k): int(v) for k, v in self._session.report().items()}
+        node = self._source == "node"
+        if node:
+            bounds = self._session.node_bounds
+            verification = {
+                "kind": "node_checkpoints",
+                "checked": "the replayed book equalled every node checkpoint compared, "
+                           "queue order included; the replay ends at the last one",
+                "seed_height": int(bounds[0]),
+                "verified_to": int(bounds[1]),
+                "checkpoints_compared": report.get("checkpoints_checked"),
+                "full_seed_book": True,
+                "order_statuses": self._statuses_given,
+            }
+        else:
+            verification = {
+                "kind": "oxford_cross_stream",
+                "checked": "book invariants at every block, every event against its order "
+                           "status, every fill against its trade",
+                "seed_height": None,
+                "verified_to": None,
+                "checkpoints_compared": None,
+                "full_seed_book": False,
+                "order_statuses": True,
+            }
+        verification["input_counts_scope"] = "input"
+        verification["input_counts"] = report
+        if t0 is None:
+            vs = "unknown"
+        elif t0 >= _PRIORITY_FEES_LIVE_NS:
+            vs = "after"
+        elif t1 >= _PRIORITY_FEES_LIVE_NS:
+            vs = "straddles"
+        else:
+            vs = "before"
+        rates_info = None
+        if alo_rates is not None:
+            info = dict(alo_rates.info())
+            rates_info = {str(k): (None if v is None else int(v)) for k, v in sorted(info.items())}
+            f, l = rates_info.get("first_ts_ns"), rates_info.get("last_ts_ns")
+            rates_info["covers_window"] = (
+                None if t0 is None or f is None or l is None else bool(f <= t0 and l >= t1)
+            )
+        return {
+            "schema": 1,
+            "hl_replay_version": __version__,
+            "source": self._source,
+            "loader": self._loader,
+            "market": self._coin,
+            "strategy": type(strategy).__name__,
+            "window": {
+                "blocks": int(raw["blocks"]),
+                "first_height": h0,
+                "last_height": h1,
+                "first_ts_ns": t0,
+                "last_ts_ns": t1,
+                "first_time_utc": _utc(t0),
+                "last_time_utc": _utc(t1),
+            },
+            "verification": verification,
+            "options": {
+                "latency": int(latency),
+                "latency_unit": "blocks",
+                "cancel_timing": cancel_timing,
+                "impact": bool(impact),
+                "risk": risk,
+                "maker_fee": float(maker_fee),
+                "taker_fee": float(taker_fee),
+                "order_rules_checked": True,
+            },
+            "priority": {
+                "cutover_ns": _PRIORITY_FEES_LIVE_NS,
+                "cutover_utc": _utc(_PRIORITY_FEES_LIVE_NS),
+                "window_vs_cutover": vs,
+                "paid_takers": "from_node_fills" if node else "not_in_data",
+                "alo_rates_supplied": alo_rates is not None,
+                "own_rate_bps": rate / 10_000,
+                "own_rate_units": rate,
+                "alo_rates": rates_info,
+            },
+        }
 
     @property
     def report(self) -> dict[str, int]:
@@ -644,7 +823,8 @@ class _Replay:
         pays (in bp of resting notional, in steps of 0.0001 bp).
 
         Set ``risk=True`` to add a streaming risk summary to the result.
-        See :class:`Simulation` for mark coverage and sampling rules.
+        See :class:`Simulation` for mark coverage and sampling rules, and
+        for the result's ``assumptions`` and ``caveats``.
         """
         if not isinstance(risk, bool):
             raise TypeError("risk must be a bool")
@@ -659,7 +839,9 @@ class _Replay:
         raw = self._session.simulate(
             strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk
         )
-        return Simulation(raw)
+        return Simulation(raw, self._assumptions(
+            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw
+        ))
 
     def priority_fees(self, alo_rates: AloRates) -> dict:
         """What real post-only orders paid for priority in this replay:
@@ -814,6 +996,9 @@ class OxfordReplay(_Replay):
     frame this class returns comes from a verified replay.
     """
 
+    _source = "oxford"
+    _loader = "OxfordReplay"
+
     def __init__(
         self,
         diffs: str | PathLike[str],
@@ -851,6 +1036,9 @@ class NodeReplay(_Replay):
     conflicting copies or gaps raise an error.
     """
 
+    _source = "node"
+    _loader = "NodeReplay"
+
     def __init__(
         self,
         diffs: str | PathLike[str] | list[str | PathLike[str]],
@@ -863,6 +1051,7 @@ class NodeReplay(_Replay):
         to_block: int | None = None,
     ) -> None:
         self._unknown_is_cancel = statuses is None
+        self._statuses_given = _any_input(statuses)
         self._diffs = [str(p) for p in _paths(diffs)]
         self._coin = coin
         cks = [Path(c) for c in checkpoints]
@@ -977,8 +1166,10 @@ class NodeReplay(_Replay):
         stream, pass the ordered files explicitly to NodeReplay.
         """
         f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
-        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
-                   to_block=f["to_block"])
+        r = cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
+                to_block=f["to_block"])
+        r._loader = "NodeReplay.from_node_dir"
+        return r
 
     @classmethod
     def from_archive(
@@ -1001,8 +1192,10 @@ class NodeReplay(_Replay):
             if coin not in f["sz_decimals"]:
                 raise ValueError(f"the archive does not record {coin}'s szDecimals: pass sz_decimals")
             sz_decimals = f["sz_decimals"][coin]
-        return cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
-                   heights=f["heights"], to_block=f["to_block"])
+        r = cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
+                heights=f["heights"], to_block=f["to_block"])
+        r._loader = "NodeReplay.from_archive"
+        return r
 
     @classmethod
     def segments_from_archive(
@@ -1035,6 +1228,50 @@ class NodeReplay(_Replay):
         """
         for lo, hi in node_dir_segments(str(data_dir), str(checkpoints_dir), from_block, to_block):
             yield cls.from_node_dir(data_dir, checkpoints_dir, coin, sz_decimals, lo, hi)
+
+
+def _utc(ns: int | None) -> str | None:
+    """ISO 8601 UTC time of a nanosecond timestamp, to the nanosecond."""
+    if ns is None:
+        return None
+    from datetime import datetime, timezone
+
+    s, frac = divmod(int(ns), 1_000_000_000)
+    return f"{datetime.fromtimestamp(s, timezone.utc):%Y-%m-%dT%H:%M:%S}.{frac:09d}Z"
+
+
+def _any_input(p) -> bool:
+    """Whether a path or list of paths names any input with content: None,
+    an empty list, directories with no such files, and files that are empty
+    once decompressed (plain, ``.gz``; ``.zst`` when the ``zstandard``
+    module is installed, else taken as having content) name none. A path
+    that cannot be read counts as input: loading reports the error."""
+    for x in _paths(p) or []:
+        q = Path(x)
+        files = [f for f in q.rglob("*") if f.is_file()] if q.is_dir() else [q]
+        if any(_has_content(f) for f in files):
+            return True
+    return False
+
+
+def _has_content(f: Path) -> bool:
+    """Whether a file holds at least one byte once decompressed."""
+    try:
+        if f.suffix == ".gz":
+            import gzip
+
+            with gzip.open(f, "rb") as g:
+                return bool(g.read(1))
+        if f.suffix == ".zst":
+            try:
+                import zstandard
+            except ImportError:
+                return True
+            with open(f, "rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as g:
+                return bool(g.read(1))
+        return f.stat().st_size > 0
+    except Exception:
+        return True
 
 
 def _paths(p):

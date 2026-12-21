@@ -1,0 +1,188 @@
+"""What a simulation result cannot tell you, derived from what it rests on.
+
+:func:`caveats` maps a :attr:`Simulation.assumptions` dict to a short list
+of ``{"code", "text", "doc"}`` dicts. It is a pure function: the same
+assumptions always give the same caveats, in the same order. Every code is
+explained, with its trigger and the evidence behind it, in
+``docs/limits.md`` (the ``doc`` field is that page and the code's anchor).
+
+The rules follow what the repository's evidence establishes and nothing
+more. In particular:
+
+- No caveat says Oxford fills are an upper bound: that claim was withdrawn
+  (``docs/corrections.md``). Orders an Oxford window never touches shift the
+  queue position the simulator reports, but changed no resting order's
+  predicted fills (0 of 1,155,257, ``docs/fidelity.md``).
+- Priority-fee caveats depend on the simulated window's block times against
+  the fee launch (:data:`PRIORITY_FEES_LIVE_NS`) and on whether rates were
+  supplied, not on where the data came from.
+- Input-level counters (``assumptions["verification"]["input_counts"]``)
+  are never read here: they describe the files as loaded, not the
+  simulated window.
+"""
+
+from __future__ import annotations
+
+__all__ = ["CODES", "PRIORITY_FEES_LIVE_NS", "caveats"]
+
+# Start of the UTC day order priority fees went live on mainnet
+# (2026-04-13); the same constant as ``src/sim.rs``.
+PRIORITY_FEES_LIVE_NS = 1_776_038_400_000_000_000
+
+_DOC = "docs/limits.md#"
+
+# Markets the held-out fill tests measured (docs/fidelity.md, fidelity-node.md).
+_MEASURED = ("BTC", "ETH", "SOL")
+
+# Every code this module can emit, in the order it emits them.
+CODES = (
+    "fills_err_low",
+    "no_reaction",
+    "latency_in_blocks",
+    "cancel_timing_counterfactual",
+    "queue_ahead_incomplete",
+    "order_types_guessed",
+    "priority_fees_unpaid",
+    "priority_rates_partial",
+    "priority_rates_supplied",
+    "priority_outside_fee_era",
+)
+
+
+def _c(code: str, text: str) -> dict:
+    return {"code": code, "text": text, "doc": _DOC + code}
+
+
+def caveats(assumptions: dict) -> list[dict]:
+    """The caveats that apply to a result with these ``assumptions``.
+
+    Returns an empty list for an empty dict (a :class:`Simulation` built
+    without assumptions).
+    """
+    if not assumptions:
+        return []
+    opts = assumptions.get("options", {})
+    ver = assumptions.get("verification", {})
+    prio = assumptions.get("priority", {})
+    if assumptions.get("market") in _MEASURED:
+        fills = (
+            "Predicted fills of resting orders err low: on held-out real BTC, ETH and SOL "
+            "orders the simulator recovered about 61% of real maker fill notional (61.2% "
+            "on Oxford December 2025, 60.5% on node data December 2026), with the miss "
+            "largest at the front of a new level and for GTC orders that rest."
+        )
+    else:
+        fills = (
+            "Predicted fills of resting orders err low. The fill model was measured on "
+            "BTC, ETH and SOL (about 61% of real maker fill notional recovered); on one "
+            "thin HIP-3 market, xyz:GOLD, it recovered 23.9% [5.4, 43.7], so on markets "
+            "other than BTC, ETH and SOL it may err further low."
+        )
+    out = [_c("fills_err_low", fills)]
+    if opts.get("impact"):
+        out.append(_c(
+            "no_reaction",
+            "Impact mode is first order only: simulated orders take size from the "
+            "historical book, but no trader reacts to them.",
+        ))
+    else:
+        out.append(_c(
+            "no_reaction",
+            "Simulated orders never change the historical book and nobody reacts to "
+            "them (impact=True gives a first-order impact model).",
+        ))
+    latency = opts.get("latency")
+    if isinstance(latency, int) and latency > 1:
+        out.append(_c(
+            "latency_in_blocks",
+            f"latency={latency} counts blocks that touch the coin, not milliseconds: "
+            f"at least {latency} chain blocks, and longer in wall-clock time when the "
+            "coin is quiet.",
+        ))
+    if opts.get("cancel_timing") == "after_takers":
+        out.append(_c(
+            "cancel_timing_counterfactual",
+            "cancel_timing='after_takers' runs simulated cancels after the block's "
+            "takers: a counterfactual, not Hyperliquid's rule.",
+        ))
+    if ver.get("full_seed_book") is False:
+        out.append(_c(
+            "queue_ahead_incomplete",
+            "The window starts with only the resting orders some event in it touches, "
+            "so the reported size ahead is a lower bound. On held-out data this changed "
+            "no resting order's predicted fills (0 of 1,155,257), but it can matter for "
+            "simulated takers and for post-only rejection.",
+        ))
+    if ver.get("order_statuses") is False:
+        out.append(_c(
+            "order_types_guessed",
+            "No order statuses were loaded: historical adds of unknown type are taken "
+            "as post-only, which sets where they run inside their block.",
+        ))
+    out.extend(_priority(prio))
+    return out
+
+
+def _priority(prio: dict) -> list[dict]:
+    vs = prio.get("window_vs_cutover")
+    own = prio.get("own_rate_bps") or 0
+    if vs == "before" and prio.get("alo_rates_supplied"):
+        paid = (
+            f"Simulated post-only orders are charged the {own:g} bp placement fee and "
+            "placed ahead of the orders at their level that rested less than 400 ms "
+            "earlier and paid less, "
+            if own > 0 else "Simulated post-only orders are sorted against the supplied "
+            "rates in the 400 ms window, "
+        )
+        return [_c(
+            "priority_outside_fee_era",
+            "The whole window is before priority fees went live (2026-04-13), but "
+            "alo_rates were supplied: " + paid + "which Hyperliquid did not do then. "
+            "Fills and fees here describe the rule applied to old data, not what "
+            "happened.",
+        )]
+    if vs not in ("after", "straddles"):
+        return []
+    span = (
+        "Part of the window is before priority fees went live (2026-04-13); the taker "
+        "rule below applies from then on"
+        + (", but the supplied rates apply to the whole window. "
+           if prio.get("alo_rates_supplied") else ". ")
+        if vs == "straddles" else ""
+    )
+    takers = (
+        "simulated GTC and IOC orders trade after the real takers of blocks where one "
+        "paid a fee"
+        if prio.get("paid_takers") == "from_node_fills"
+        else "simulated GTC and IOC orders trade after the real takers of every block, "
+        "since the data does not say which takers paid"
+    )
+    rates = prio.get("alo_rates")
+    if not prio.get("alo_rates_supplied"):
+        return [_c(
+            "priority_fees_unpaid",
+            span + "Simulated orders pay no priority fee: " + takers + ", and for 400 ms "
+            "after a post-only order rests, only adds the data shows paying "
+            "(insertBefore) go ahead of it, a lower bound on what does. Pass alo_rates "
+            "to model post-only priority from the rates real orders paid.",
+        )]
+    pay = (
+        f"Simulated post-only orders pay {own:g} bp; fills of orders that pay for "
+        "priority are untested against real ones. "
+        if own > 0 else "Simulated post-only orders pay no fee. "
+    )
+    if (not isinstance(rates, dict) or rates.get("covers_window") is not True
+            or not rates.get("orders")):
+        return [_c(
+            "priority_rates_partial",
+            span + "The supplied rates are not known to cover the simulated window: "
+            "their block times do not span it, or they hold no post-only orders. Real "
+            "post-only orders they do not list count as unpaid. " + pay
+            + "Also, " + takers + ".",
+        )]
+    return [_c(
+        "priority_rates_supplied",
+        span + "Post-only priority uses the supplied rates. A real post-only order missing "
+        "from them counts as unpaid unless the data shows it jumping the queue, and "
+        "coverage is checked by block time only, not order by order. " + pay + "Also, " + takers + ".",
+    )]

@@ -6,10 +6,14 @@
 
     python3 -I scripts/check_python_docs.py run PYTHON
         Runs, with interpreter PYTHON from a temporary directory outside the
-        checkout, the Python blocks of README.md, docs/usage.md and
-        python/README.md. README.md's "Try it" block must print exactly the
-        text block that follows it. PYTHON must have hl-replay installed from
-        a wheel, not from this checkout.
+        checkout, the Python blocks of README.md, docs/usage.md, docs/data.md,
+        docs/limits.md and python/README.md. README.md's "Try it" block must
+        print exactly the text block that follows it. PYTHON must have hl-replay installed
+        from a wheel, not from this checkout.
+
+Only blocks fenced as ```python run. An example that needs the network (a
+download from Zenodo, say) is fenced as ```py instead: shown with the same
+highlighting, never run here.
 """
 
 from __future__ import annotations
@@ -73,7 +77,7 @@ def run(python: str) -> int:
         return 1
     print("README.md 'Try it': output matches")
 
-    for doc in ("docs/usage.md", "python/README.md"):
+    for doc in ("docs/usage.md", "docs/data.md", "docs/limits.md", "python/README.md"):
         code = "\n".join(c for lang, c in blocks(ROOT / doc) if lang == "python")
         run_code(python, code, doc)
         print(f"{doc}: every Python block runs")
