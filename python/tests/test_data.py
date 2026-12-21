@@ -474,6 +474,7 @@ def test_reuse_requires_the_same_request(server, tmp_path):
     assert tree(dest) == before and len(server.requests) == n  # nothing fetched, nothing overwritten
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix permission bits or umask")
 def test_published_modes_follow_umask(server, tmp_path):
     old = os.umask(0o027)
     try:
