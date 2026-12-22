@@ -183,7 +183,11 @@ impl Node {
     }
 
     fn fills17(&self) -> PathBuf {
-        self.root.join("node_fills_by_block/hourly/20260206/17.zst")
+        // One component at a time, so the path matches the one live reports
+        // on Windows too.
+        ["node_fills_by_block", "hourly", "20260206", "17.zst"]
+            .iter()
+            .fold(self.root.clone(), |p, c| p.join(c))
     }
 
     fn live(&self) -> Live {
