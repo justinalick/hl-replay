@@ -737,6 +737,7 @@ fn a_shortened_window_still_checks_the_rest_of_the_files() {
 /// A copy of a fixture directory (as symlinks) with one more checkpoint,
 /// 10,000 blocks past the data: a copy of the last one under a later
 /// height, as a node leaves one written before its hour was flushed.
+#[cfg(unix)]
 fn fixture_with_checkpoint_beyond(fixture: &str, tag: &str, last: &str, beyond: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
