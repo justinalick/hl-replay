@@ -35,10 +35,29 @@
 //!   a different one is a conflict, never merged;
 //! - a line cut off at the end of an hour file the node has moved on from
 //!   is dropped (its block then shows up as a gap if no copy follows);
+//! - a block whose block time is earlier than the latest block time read
+//!   (equal is fine) stops serving before it reaches the book; that time
+//!   is a high-water mark, never lowered, so after a time that is too
+//!   high, blocks stay refused (each raises the checkpoint needed) until
+//!   block time passes it: no block is served earlier than one served
+//!   before;
 //! - a checkpoint that differs from the book is a mismatch: the book is
 //!   seeded again from that checkpoint, and said so;
 //! - no checkpoint for [`LiveConfig::max_unverified`] blocks stops serving:
 //!   a book that cannot be checked is not served.
+//!
+//! A finished compressed hour (`.gz` or `.zst`) is decoded to its end
+//! (every gzip CRC, every zstd frame and its checksum) before any of its
+//! blocks is used, so a damaged hour is an
+//! error ([`LiveError::Io`]) with none of its blocks applied. The check
+//! and the read use one open file, rewound between them, so the bytes
+//! served are the bytes checked (audit R4b). The check runs inside
+//! [`Live::poll`] (and so `updates(seconds=...)` in Python) and blocks it
+//! until the hour is decoded: a second decode of each finished compressed
+//! hour, about 9 s for a 1.6 GB (decoded) zstd hour on a loaded 8-core
+//! machine. [`Live::open`] starting inside a compressed hour decodes it
+//! twice (the check, then the read from its top to the start block). A
+//! reseed from a checkpoint reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
 //! [`LiveConfig::stall`]) is reported ([`Note::Stall`]) and the book
@@ -549,12 +568,14 @@ impl Tail {
 
     fn open(&mut self, p: PathBuf) -> io::Result<()> {
         let name = p.to_string_lossy();
-        self.growing = !(name.ends_with(".gz") || name.ends_with(".zst"));
-        self.src = Some(if self.growing {
+        let growing = !(name.ends_with(".gz") || name.ends_with(".zst"));
+        let src: Box<dyn Read> = if growing {
             Box::new(File::open(&p)?)
         } else {
-            Box::new(node::open(&p).map_err(|e| io::Error::other(e.to_string()))?)
-        });
+            open_checked(&p, || {})?
+        };
+        self.growing = growing;
+        self.src = Some(src);
         self.path = Some(p);
         Ok(())
     }
@@ -730,6 +751,47 @@ impl Tail {
             fresh: self.caught_up && self.growing,
         });
     }
+}
+
+/// Open a finished compressed (`.gz` or `.zst`) hour for reading, after
+/// decoding it to its end ([`node::open`] checks every gzip CRC and every
+/// zstd frame and its checksum): a fault late in the file would otherwise
+/// surface only after the blocks before it had reached the book.
+///
+/// The check and the read use one open file, rewound between them (audit
+/// R4b), so the bytes served are the bytes checked even if the path is
+/// replaced meanwhile. A file changed in place under us is not guarded.
+/// The check costs a second decode of the hour, and blocks the caller
+/// ([`Live::poll`]) while it runs. `between` runs after the check (tests).
+fn open_checked(p: &Path, between: impl FnOnce()) -> io::Result<Box<dyn Read>> {
+    let context = |e: io::Error| {
+        let msg = e.to_string();
+        let shown = p.display().to_string();
+        let msg = if msg.contains(&shown) {
+            msg
+        } else {
+            format!("{shown}: {msg}")
+        };
+        io::Error::new(
+            e.kind(),
+            format!("{msg} (found checking the hour before serving any of its blocks)"),
+        )
+    };
+    let decode = |f: File| {
+        node::open_file(f, p).map_err(|e| match e {
+            node::NodeError::Io(e) => e,
+            e @ node::NodeError::Record { .. } => io::Error::other(e.to_string()),
+        })
+    };
+    let mut f = File::open(p)?;
+    {
+        // A clone shares the file offset: finish with it before rewinding.
+        let mut r = decode(f.try_clone()?).map_err(context)?;
+        io::copy(&mut r, &mut io::sink()).map_err(context)?;
+    }
+    between();
+    f.seek(io::SeekFrom::Start(0))?;
+    Ok(Box::new(decode(f)?))
 }
 
 /// Where hypothetical orders arrive in one block's events of one market,
@@ -1186,7 +1248,8 @@ impl Live {
         self.has_statuses
     }
 
-    /// The last block read, and its block time (ns).
+    /// The last block read, and the latest block time read so far (ns):
+    /// the head's own time, unless it went back (then it is refused).
     #[must_use]
     pub fn head(&self) -> Option<(u64, u64)> {
         self.head.map(|h| (h, self.head_ts))
@@ -1296,7 +1359,8 @@ impl Live {
     /// Hyperliquid rejects ([`Scale::check_order`]: positive, at most 5
     /// significant figures for a fractional price, an order value of at
     /// least $10), as [`crate::sim::Simulator::with_order_rules`] rejects
-    /// it offline.
+    /// it offline; also when `latency` blocks after the head would pass
+    /// the largest block height.
     pub fn place_order(
         &mut self,
         coin: &str,
@@ -1313,7 +1377,15 @@ impl Live {
         scale.check_order(px, sz).map_err(|e| {
             LiveError::Config(format!("{coin}: Hyperliquid rejects this order: {e}"))
         })?;
-        let at = self.head.unwrap_or(0) + latency.max(1);
+        let at = self
+            .head
+            .unwrap_or(0)
+            .checked_add(latency.max(1))
+            .ok_or_else(|| {
+                LiveError::Config(format!(
+                    "latency {latency} blocks after the head overflows a block height"
+                ))
+            })?;
         self.virtuals.push(VirtualOrder {
             market,
             side,
@@ -1335,11 +1407,14 @@ impl Live {
     }
 
     /// Read what the node wrote since the last call, apply every complete
-    /// block, and check any new checkpoint. Never waits.
+    /// block, and check any new checkpoint. Never waits for the node, but
+    /// a finished compressed hour it reaches is decoded to its end first,
+    /// which blocks for seconds (see the module doc).
     ///
     /// # Errors
     ///
-    /// [`LiveError::Io`] when a file cannot be read.
+    /// [`LiveError::Io`] when a file cannot be read, or a finished
+    /// compressed hour is damaged.
     pub fn poll(&mut self) -> Result<Progress, LiveError> {
         self.delivery = Delivery::default();
         self.poll_inner(false)
@@ -1716,12 +1791,44 @@ impl Live {
                 DecodedBlock { block: b, ts_ns: 0 }
             }
         };
+        // Block time never goes back (equal is fine). A block that is
+        // earlier than the latest block time read is an integrity fault,
+        // as a gap or a conflicting copy is: stop before it reaches a book
+        // or the log a catch-up or checkpoint replays. `head_ts` is a
+        // high-water mark (audit R4a): it is never lowered, by a block
+        // that goes back, a block that fails to decode or a reseed, so
+        // after a time that is too high the blocks stay refused until
+        // block time passes it, and no block is ever served earlier than
+        // one served before.
+        let backwards = decoded.ts_ns > 0
+            && self.head.is_some()
+            && self.head_ts > 0
+            && decoded.ts_ns < self.head_ts;
+        if backwards {
+            self.stop(
+                format!(
+                    "block {b}: block time {} ns is earlier than {} ns, the latest block \
+                     time read (block time went backwards); blocks stay refused until \
+                     block time reaches it again and a checkpoint at or after the last \
+                     refused block reseeds",
+                    decoded.ts_ns, self.head_ts
+                ),
+                b,
+                notes,
+            );
+        }
         self.head = Some(b);
-        self.head_ts = decoded.ts_ns;
+        self.head_ts = self.head_ts.max(decoded.ts_ns);
         self.log_from.get_or_insert(b);
         let serving = matches!(self.health, Health::Serving { .. });
         for k in 0..self.books.len() {
             let (unmatched, paid) = self.decoder.take(k, &mut self.scratch);
+            if backwards {
+                // Seeding needs a checkpoint at or past `b`, which drops
+                // this block's events from the log anyway.
+                self.scratch.clear();
+                continue;
+            }
             if unmatched > 0 {
                 self.stop(
                     format!("block {b}: {unmatched} maker fills have no update diff"),
@@ -2340,6 +2447,33 @@ mod tests {
             assert_eq!(snapshot_height(&p).ok(), h, "{text}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gz(text: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(text).unwrap();
+        e.finish().unwrap()
+    }
+
+    /// Audit R4b: the bytes served are the bytes checked. A damaged file
+    /// renamed over the hour after its check is not what is read.
+    #[test]
+    fn a_checked_hour_serves_the_bytes_it_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("16.gz");
+        let good = b"{\"block_number\":1}\n{\"block_number\":2}\n";
+        std::fs::write(&p, gz(good)).unwrap();
+        let mut bad = gz(b"{\"block_number\":1}\n{\"block_number\":9}\n");
+        let n = bad.len();
+        bad[n - 8] ^= 0xff; // the CRC
+        let swap = dir.path().join("swap.gz");
+        std::fs::write(&swap, &bad).unwrap();
+        let mut r = open_checked(&p, || std::fs::rename(&swap, &p).unwrap()).unwrap();
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        assert_eq!(got, good);
+        // And a damaged hour is refused before any of it is read.
+        assert!(open_checked(&p, || {}).is_err());
     }
 }
 

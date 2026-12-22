@@ -179,6 +179,8 @@ top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 
 A strategy in Python: rest a bid of 0.001 BTC at the touch and move it to every new best bid (a modify goes to the back of the queue).
 
+On Oxford data the seed book holds only the orders resting before the window that some event in the window later fills, resizes or cancels; orders that rested untouched through the window never appear. The book and queue a strategy sees (`ctx.best_bid`, `ctx.bid_size`, the size ahead in `ctx.resting`; `Ctx::book` and `Ctx::queue_position` in Rust) are therefore conditioned on future events: every seed order is touched (filled, resized or cancelled) at least once in the window, and a strategy can exploit that without meaning to. Node data seeds from a checkpoint that lists every resting order, so use [node data](#from-your-node) for strategy research and read Oxford strategy results with this bias in mind.
+
 ```python
 class Chase(hl_replay.Strategy):
     def __init__(self):

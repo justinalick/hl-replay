@@ -5,6 +5,9 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "data/zst/frames.rs"]
+mod frames;
+
 use hl_replay::replay::ReplayConfig;
 use hl_replay::source::{Market, NodeDir, NodeFiles, OxfordFiles, Source, Window};
 
@@ -396,6 +399,149 @@ fn hourly_directory_link_damage_is_not_a_missing_optional_stream() {
     }
 }
 
+/// Empty-book checkpoints at `heights`, and block lines with no events.
+fn small_files(root: &Path, heights: &[u64]) -> Vec<PathBuf> {
+    std::fs::create_dir_all(root).unwrap();
+    heights
+        .iter()
+        .map(|h| {
+            let p = root.join(format!("{h:06}.json"));
+            std::fs::write(&p, r#"[["SOL",[[],[]]]]"#).unwrap();
+            p
+        })
+        .collect()
+}
+
+fn empty_line(b: u64) -> String {
+    format!(
+        r#"{{"local_time":"x","block_time":"2026-12-16T00:00:{:02}.5","block_number":{b},"events":[]}}"#,
+        b % 60
+    )
+}
+
+/// Audit finding N9 (2026-12-21): with no end given, a checkpoint beyond
+/// the end of the files (written before its hour was flushed) used to fail
+/// the whole load. It is now left out and named; an asked end past the
+/// data is still an error, and so is a damaged file.
+#[test]
+fn a_default_window_ignores_checkpoints_beyond_the_data() {
+    let root = std::env::temp_dir().join(format!("hlr-source-beyond-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cks = small_files(&root, &[100, 102, 105, 107]);
+    let lines: Vec<String> = (101..=103).map(empty_line).collect();
+    let text = lines.join("\n") + "\n";
+    let diffs = root.join("diffs");
+    let fills = root.join("fills");
+    let statuses = root.join("statuses");
+    std::fs::write(&diffs, &text).unwrap();
+    std::fs::write(&fills, &text).unwrap();
+    // Statuses end one block earlier: the window ends where every stream
+    // reaches.
+    std::fs::write(&statuses, lines[..2].join("\n") + "\n").unwrap();
+    let sol = Market::perp("SOL", 2);
+    let named = NodeFiles {
+        diffs: vec![diffs.clone()],
+        fills: vec![fills.clone()],
+        checkpoints: cks.clone(),
+        ..NodeFiles::default()
+    };
+    let loaded = named.load(&sol, Window::default()).unwrap();
+    let hl_replay::source::Loaded::Node { data, checkpoints } = &loaded else {
+        panic!("node data");
+    };
+    assert_eq!(
+        checkpoints.iter().map(|c| c.height).collect::<Vec<_>>(),
+        [100, 102]
+    );
+    assert_eq!(data.report.checkpoints_beyond_data, [105, 107]);
+    assert_eq!(data.blocks, Some((101, 102)));
+    loaded.verify(ReplayConfig::default()).unwrap();
+
+    let with_statuses = NodeFiles {
+        statuses: vec![statuses],
+        ..named.clone()
+    };
+    let loaded = with_statuses.load(&sol, Window::default()).unwrap();
+    let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+        panic!("node data");
+    };
+    assert_eq!(data.report.checkpoints_beyond_data, [105, 107]);
+
+    // An asked end past the data is an error.
+    let to = |t| Window {
+        from_block: None,
+        to_block: Some(t),
+    };
+    assert!(named.load(&sol, to(105)).is_err());
+    let plain = named.load(&sol, to(102)).unwrap();
+    let hl_replay::source::Loaded::Node { data, .. } = &plain else {
+        panic!("node data");
+    };
+    assert_eq!(data.report.checkpoints_beyond_data, Vec::<u64>::new());
+
+    // No checkpoint after the seed within the data: still an error.
+    let early = NodeFiles {
+        checkpoints: vec![cks[0].clone(), cks[2].clone()],
+        ..named.clone()
+    };
+    assert!(early.load(&sol, Window::default()).is_err());
+
+    // A damaged last file is never taken for the end of the data.
+    for check in [frames::Check::Good, frames::Check::Bad] {
+        let zst = root.join("diffs.zst");
+        std::fs::write(&zst, frames::frames_of_lines(&lines, &[2], check)).unwrap();
+        let z = NodeFiles {
+            diffs: vec![zst],
+            ..named.clone()
+        };
+        let r = z.load(&sol, Window::default());
+        if check == frames::Check::Good {
+            r.unwrap().verify(ReplayConfig::default()).unwrap();
+        } else {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("checksum"), "{e}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Audit finding N2: a conflicting copy of a block in the second frame of
+/// a `.zst` hour fails a directory load, as it would in one frame.
+#[test]
+fn a_conflict_in_a_later_zst_frame_fails_the_load() {
+    let root = std::env::temp_dir().join(format!("hlr-source-frames-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cks = root.join("cks");
+    small_files(&cks, &[100, 103]);
+    let day = |s: &str| root.join(format!("data/node_{s}_by_block/hourly/20261216"));
+    let lines: Vec<String> = (101..=103).map(empty_line).collect();
+    std::fs::create_dir_all(day("fills")).unwrap();
+    std::fs::write(day("fills").join("9"), lines.join("\n") + "\n").unwrap();
+    std::fs::create_dir_all(day("raw_book_diffs")).unwrap();
+    let dir = NodeDir::new(root.join("data"), &cks);
+    let sol = Market::perp("SOL", 2);
+    for conflicting in [false, true] {
+        let mut copy = empty_line(102);
+        if conflicting {
+            copy = copy.replace(".5", ".6");
+        }
+        let all = [lines.clone(), vec![copy]].concat();
+        std::fs::write(
+            day("raw_book_diffs").join("9.zst"),
+            frames::frames_of_lines(&all, &[3], frames::Check::Good),
+        )
+        .unwrap();
+        let r = dir.load(&sol, Window::default());
+        if conflicting {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("two different copies"), "{e}");
+        } else {
+            r.unwrap().verify(ReplayConfig::default()).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A narrow window reads the hours that can hold it plus one neighbour on
 /// each side, not the whole retention. Hours further away are not opened
 /// past their first line: listing every file in `NodeFiles` still checks
@@ -463,4 +609,196 @@ fn a_narrow_window_reads_only_nearby_hours() {
     let err = explicit.load(&sol, window).unwrap_err().to_string();
     assert!(err.contains("block 101 has two different copies"), "{err}");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Review finding R1 (2026-12-21): with no end given, a block missing in
+/// the middle (103, with 104 and 105 after it) was taken for the end of
+/// the data, and the load ended quietly at checkpoint 102. Only files that
+/// hold nothing after the missing block may shorten the window; a gap is
+/// an error, as `check` says.
+#[test]
+fn a_gap_in_the_middle_is_not_the_end_of_the_data() {
+    let root = std::env::temp_dir().join(format!("hlr-source-mid-gap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let sol = Market::perp("SOL", 2);
+    for (checkpoints, blocks, gap) in [
+        (vec![100, 102, 107], vec![101, 102, 104, 105], 103),
+        (
+            vec![1_000_000, 1_000_002, 1_000_005, 1_000_007],
+            vec![
+                1_000_001, 1_000_002, 1_000_003, 1_000_005, 1_000_006, 1_000_007,
+            ],
+            1_000_004,
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(&root);
+        let cks = small_files(&root.join("cks"), &checkpoints);
+        let text = blocks
+            .iter()
+            .map(|&b| empty_line(b) + "\n")
+            .collect::<String>();
+        // Named files.
+        let (diffs, fills) = (root.join("diffs"), root.join("fills"));
+        std::fs::write(&diffs, &text).unwrap();
+        std::fs::write(&fills, &text).unwrap();
+        let named = NodeFiles {
+            diffs: vec![diffs],
+            fills: vec![fills],
+            checkpoints: cks,
+            ..NodeFiles::default()
+        };
+        let e = named.load(&sol, Window::default()).unwrap_err().to_string();
+        assert!(e.contains(&format!("block {gap} is missing")), "{e}");
+        // The node's hourly layout.
+        let day = |s: &str| root.join(format!("data/node_{s}_by_block/hourly/20261216"));
+        for s in ["raw_book_diffs", "fills"] {
+            std::fs::create_dir_all(day(s)).unwrap();
+            std::fs::write(day(s).join("9"), &text).unwrap();
+        }
+        let dir = NodeDir::new(root.join("data"), root.join("cks"));
+        let e = dir.load(&sol, Window::default()).unwrap_err().to_string();
+        assert!(e.contains(&format!("block {gap} is missing")), "{e}");
+        // With the gap filled, the data ends cleanly before the last
+        // checkpoint: the hourly load still stops early (N9).
+        let mut all = blocks.clone();
+        all.push(gap);
+        all.sort_unstable();
+        let text = all
+            .iter()
+            .map(|&b| empty_line(b) + "\n")
+            .collect::<String>();
+        for s in ["raw_book_diffs", "fills"] {
+            std::fs::write(day(s).join("9"), &text).unwrap();
+        }
+        let loaded = dir.load(&sol, Window::default()).unwrap();
+        let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+            panic!("node data");
+        };
+        let last_block = all[all.len() - 1];
+        let beyond: Vec<u64> = checkpoints
+            .iter()
+            .copied()
+            .filter(|&h| h > last_block)
+            .collect();
+        assert_eq!(data.report.checkpoints_beyond_data, beyond);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Review finding R2 (2026-12-21): a window shortened because one stream
+/// ends early still checks every stream to the end of its files, as the
+/// full window would have. Blocks 101..=105 everywhere and checkpoints 100,
+/// 102, 107: a conflicting copy of 104 at the end of the diffs, or 104
+/// missing from them, used to load as a window ending at 102.
+#[test]
+fn a_shortened_window_still_checks_the_rest_of_the_files() {
+    let root = std::env::temp_dir().join(format!("hlr-source-short-tail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cks = small_files(&root, &[100, 102, 107]);
+    let sol = Market::perp("SOL", 2);
+    let text = |bs: &[u64]| bs.iter().map(|&b| empty_line(b) + "\n").collect::<String>();
+    let (diffs, fills) = (root.join("diffs"), root.join("fills"));
+    std::fs::write(&fills, text(&[101, 102, 103, 104, 105])).unwrap();
+    let node = NodeFiles {
+        diffs: vec![diffs.clone()],
+        fills: vec![fills],
+        checkpoints: cks,
+        ..NodeFiles::default()
+    };
+    let conflict = text(&[101, 102, 103, 104, 105, 106]) + &empty_line(104).replace(".5", ".6");
+    for (body, error) in [
+        (text(&[101, 102, 103, 104, 105, 106]), None),
+        (conflict + "\n", Some("block 104 has two different copies")),
+        (
+            text(&[101, 102, 103, 105, 106]),
+            Some("block 104 is missing"),
+        ),
+    ] {
+        std::fs::write(&diffs, body).unwrap();
+        let r = node.load(&sol, Window::default());
+        match error {
+            None => {
+                let loaded = r.unwrap();
+                let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+                    panic!("node data");
+                };
+                assert_eq!(data.report.checkpoints_beyond_data, [107]);
+                assert_eq!(data.blocks, Some((101, 102)));
+            }
+            Some(want) => {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains(want), "{e}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A copy of a fixture directory (as symlinks) with one more checkpoint,
+/// 10,000 blocks past the data: a copy of the last one under a later
+/// height, as a node leaves one written before its hour was flushed.
+#[cfg(unix)]
+fn fixture_with_checkpoint_beyond(fixture: &str, tag: &str, last: &str, beyond: &str) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    let dir = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "gz") {
+            std::os::unix::fs::symlink(&p, dir.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    std::fs::copy(src.join(last), dir.join(beyond)).unwrap();
+    dir
+}
+
+/// Review finding R2b (2026-12-21): a load that leaves out checkpoints
+/// beyond the data (N9) says so: `forecast` and `holdout` name them on
+/// stderr and still report on the window the data reaches.
+#[cfg(unix)]
+#[test]
+fn forecast_and_holdout_warn_of_checkpoints_beyond_the_data() {
+    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    for (cmd, fixture, coin, decimals, last, beyond) in [
+        (
+            "forecast",
+            "node",
+            "SOL",
+            "2",
+            1_260_160_000_u64,
+            1_260_170_000_u64,
+        ),
+        (
+            "holdout",
+            "node_hip3",
+            "xyz:GOLD",
+            "4",
+            1_260_590_000,
+            1_260_600_000,
+        ),
+    ] {
+        let prefix = if cmd == "forecast" { "sol" } else { "xyzGOLD" };
+        let dir = fixture_with_checkpoint_beyond(
+            fixture,
+            cmd,
+            &format!("{prefix}_{last}_l4_checkpoint.json.gz"),
+            &format!("{prefix}_{beyond}_l4_checkpoint.json.gz"),
+        );
+        let o = std::process::Command::new(bin)
+            .args([cmd, dir.to_str().unwrap(), coin, decimals])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{cmd}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "warning: the data ends before checkpoint(s) [{beyond}]; the window stops at block {last}"
+            )),
+            "{cmd}: {stderr}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

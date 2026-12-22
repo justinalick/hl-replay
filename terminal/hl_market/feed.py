@@ -79,7 +79,19 @@ class SubscriptionError(ValueError):
     """A server rejection needs configuration changes, not a blind retry."""
 
 
+class MalformedFrame(ValueError):
+    """A frame of the wrong shape. The recorder records a gap and reconnects."""
+
+
 def decode(message, recv, coins):
+    try:
+        return _decode(message, recv, coins)
+    except (TypeError, AttributeError) as exc:
+        # For example data:null, a list where an object belongs or ctx:null.
+        raise MalformedFrame(f"malformed frame: {exc!r}") from exc
+
+
+def _decode(message, recv, coins):
     channel = message["channel"]
     if channel == "error":
         raise SubscriptionError(str(message["data"]))
@@ -184,9 +196,12 @@ def capture(
                     if pending and time.monotonic() - start > 20:
                         raise TimeoutError("subscription acknowledgement missing")
                     msg = json.loads(ws.recv(timeout=45))
-                    if msg["channel"] == "subscriptionResponse":
-                        sub = msg["data"]["subscription"]
-                        pending.discard((sub["coin"], sub["type"]))
+                    try:
+                        if msg["channel"] == "subscriptionResponse":
+                            sub = msg["data"]["subscription"]
+                            pending.discard((sub["coin"], sub["type"]))
+                    except (TypeError, AttributeError) as exc:
+                        raise MalformedFrame(f"malformed frame: {exc!r}") from exc
                     rows = decode(msg, stamp(), coins)
                     for _, kind, _, ts, body in rows:
                         if kind == "trade" and ts < started:
@@ -200,6 +215,8 @@ def capture(
                     if time.monotonic() - start > 60:
                         delay = 3
         except (InvalidURI, SubscriptionError, TypeError) as exc:
+            # Frame contents raise MalformedFrame instead, so a TypeError here
+            # comes from connect() or the subscribe requests.
             raise ValueError(f"check recorder configuration: {exc}") from exc
         except (
             OSError,

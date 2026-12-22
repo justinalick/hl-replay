@@ -4,6 +4,9 @@
 
 #![allow(clippy::many_single_char_names)]
 
+#[path = "data/zst/frames.rs"]
+mod frames;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -184,10 +187,20 @@ fn gap_in_one_stream_is_reported_and_splits_the_usable_blocks() {
     let want = d[..idx(a)].join("\n") + "\n";
     assert_eq!(s, want);
     let mut s = String::new();
-    let e = WindowReader::new([&dp], SEED + 1, END)
-        .read_to_string(&mut s)
-        .unwrap_err();
+    let mut reader = WindowReader::new([&dp], SEED + 1, END);
+    let e = reader.read_to_string(&mut s).unwrap_err();
+    assert!(
+        e.to_string().contains(&format!("block {a} is missing")),
+        "{e}"
+    );
+    // Blocks after it are in the file: a gap, not the end of the data
+    // (review finding R1, 2026-12-21).
+    assert_eq!(reader.ran_out(), None);
+    // Past the end of the file, the data ran out.
+    let mut reader = WindowReader::new([&dp], z + 1, END + 3);
+    let e = reader.read_to_string(&mut s).unwrap_err();
     assert!(e.to_string().contains("not in the files"), "{e}");
+    assert_eq!(reader.ran_out(), Some(END + 1));
 
     // A checkpoint after the gap (only its name is read here) starts a
     // window that runs to the closing one.
@@ -295,7 +308,10 @@ fn cut_off_last_line_is_skipped_and_one_mid_file_is_not() {
     let mut dd = d.clone();
     let last = dd.pop().unwrap();
     dd.push(last[..last.len() / 2].to_owned());
-    dir.hour("raw_book_diffs", 19, &dd);
+    let hour = dir.hour("raw_book_diffs", 19, &dd);
+    // Without its newline: a line with one was written whole.
+    let body = std::fs::read_to_string(&hour).unwrap();
+    std::fs::write(&hour, body.trim_end()).unwrap();
     dir.hour("fills", 19, &f);
     let r = dir.check();
     let s = stream(&r, Stream::Diffs);
@@ -577,5 +593,136 @@ fn unreadable_or_malformed_hours_block_even_disjoint_windows() {
                 .read_to_end(&mut output)
                 .is_err()
         );
+    }
+}
+
+/// Audit finding N2 (2026-12-21): a conflicting copy in the second frame
+/// of a multi-frame `.zst` hour (as `pzstd` or `cat a.zst b.zst` writes)
+/// used to be ignored, since only the first frame was read: `check` said
+/// clean and the window loaded. Both now see it.
+#[test]
+fn a_conflict_in_a_later_zst_frame_is_reported() {
+    let dir = Dir::new("zst-frames");
+    for h in [100, 103] {
+        std::fs::write(dir.0.join(format!("l4_checkpoint_{h:06}.json")), "").unwrap();
+    }
+    let clean = (101..=103).map(empty_block).collect::<Vec<_>>();
+    dir.hour("fills", 9, &clean);
+    let hour = dir.hour("raw_book_diffs", 9, &clean);
+    std::fs::remove_file(&hour).unwrap();
+    let zst = hour.with_file_name("9.zst");
+    for conflicting in [false, true] {
+        let copy = if conflicting {
+            empty_block(102).replace(".966", ".967")
+        } else {
+            empty_block(102)
+        };
+        let lines = [clean.clone(), vec![copy]].concat();
+        std::fs::write(
+            &zst,
+            frames::frames_of_lines(&lines, &[3], frames::Check::Good),
+        )
+        .unwrap();
+        let report = dir.check();
+        let diffs = stream(&report, Stream::Diffs);
+        assert_eq!(diffs.files[0].lines, 4, "{}", report.to_text());
+        let mut out = String::new();
+        let read = WindowReader::new([&zst], 101, 103).read_to_string(&mut out);
+        if conflicting {
+            assert_eq!(diffs.conflicts, [102], "{}", report.to_text());
+            assert!(report.windows.is_empty());
+            let e = read.unwrap_err().to_string();
+            assert!(e.contains("two different copies"), "{e}");
+        } else {
+            assert_eq!(diffs.conflicts, Vec::<u64>::new());
+            assert_eq!(report.windows.len(), 1, "{}", report.to_text());
+            read.unwrap();
+            assert_eq!(out.lines().count(), 3);
+        }
+    }
+}
+
+/// A damaged `.zst` frame (here its checksum) marks the hour unreadable in
+/// `check`, as a damaged `.gz` does.
+#[test]
+fn a_zst_hour_failing_its_checksum_is_an_error_in_check() {
+    let dir = Dir::new("zst-checksum");
+    for h in [100, 103] {
+        std::fs::write(dir.0.join(format!("l4_checkpoint_{h:06}.json")), "").unwrap();
+    }
+    let clean = (101..=103).map(empty_block).collect::<Vec<_>>();
+    dir.hour("fills", 9, &clean);
+    let hour = dir.hour("raw_book_diffs", 9, &clean);
+    std::fs::remove_file(&hour).unwrap();
+    let zst = hour.with_file_name("9.zst");
+    std::fs::write(
+        &zst,
+        frames::frames_of_lines(&clean, &[], frames::Check::Bad),
+    )
+    .unwrap();
+    let report = dir.check();
+    let file = &stream(&report, Stream::Diffs).files[0];
+    let e = file.error.as_deref().unwrap_or_default();
+    assert!(e.contains("checksum"), "{}", report.to_text());
+    assert!(report.windows.is_empty());
+}
+
+/// Review finding R1 (2026-12-21): a malformed last line counted as a
+/// cut-off tail in any file, so a bad record ending a `.zst` hour was
+/// dropped without a word. Only a plain file's unterminated last line can
+/// be one (the node is writing it); with its newline, or in a `.gz` or
+/// `.zst` hour, it is malformed: `check` marks the file and `WindowReader`
+/// fails.
+#[test]
+fn only_a_plain_files_unterminated_last_line_is_a_cut_off_tail() {
+    use std::io::Write;
+    let dir = Dir::new("tails");
+    for h in [100, 103] {
+        std::fs::write(dir.0.join(format!("l4_checkpoint_{h:06}.json")), "").unwrap();
+    }
+    let clean = (101..=103).map(empty_block).collect::<Vec<_>>();
+    dir.hour("fills", 9, &clean);
+    let plain = dir.hour("raw_book_diffs", 9, &clean);
+    std::fs::remove_file(&plain).unwrap();
+    for (name, terminated, tail) in [
+        ("9", false, true),
+        ("9", true, false),
+        ("9.gz", false, false),
+        ("9.gz", true, false),
+        ("9.zst", false, false),
+        ("9.zst", true, false),
+    ] {
+        let mut body = clean.join("\n") + "\n" + r#"{"block_number":10"#;
+        if terminated {
+            body.push('\n');
+        }
+        let p = plain.with_file_name(name);
+        let ext = Path::new(name).extension().and_then(|e| e.to_str());
+        let bytes = if ext == Some("gz") {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(body.as_bytes()).unwrap();
+            e.finish().unwrap()
+        } else if ext == Some("zst") {
+            frames::frame(body.as_bytes(), frames::Check::Good)
+        } else {
+            body.into_bytes()
+        };
+        std::fs::write(&p, bytes).unwrap();
+        let r = dir.check();
+        let file = &stream(&r, Stream::Diffs).files[0];
+        let case = format!("{name} terminated={terminated}\n{}", r.to_text());
+        assert_eq!(file.truncated_tail, tail, "{case}");
+        assert_eq!(file.malformed, usize::from(!tail), "{case}");
+        assert_eq!(r.windows.len(), usize::from(tail), "{case}");
+        let mut out = String::new();
+        let read = WindowReader::new([&p], 101, 103).read_to_string(&mut out);
+        if tail {
+            read.unwrap();
+            assert_eq!(out.lines().count(), 3);
+        } else {
+            let e = read.unwrap_err().to_string();
+            assert!(e.contains("line 4"), "{name} {terminated}: {e}");
+        }
+        std::fs::remove_file(p).unwrap();
     }
 }

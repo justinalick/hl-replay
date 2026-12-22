@@ -18,7 +18,6 @@ packages = ["hl_market"]
 [tool.setuptools.package-data]
 hl_market = ["*.html", "*.js", "*.css"]
 
-[project.optional-dependencies]
-# Needs Live.block_updates and event_chunks, which no wheel up to 0.6.0 has:
-# build ./python from the repository until the next release.
-l4 = ["hl-replay>=0.6"]
+# No `l4` extra: native L4 needs Live.block_updates and event_chunks, which no
+# published hl-replay wheel up to 0.6.0 has. Install ./python from the same
+# checkout; l4.py checks for the API at runtime.

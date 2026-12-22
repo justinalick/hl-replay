@@ -270,6 +270,8 @@ def snapshot(frame):
 def follow(db, live, markets, depth, seconds=None):
     head = None
     published = None
+    published_ns = None
+    late = None
     state = None
     last = time.time_ns() // 1_000_000
 
@@ -301,10 +303,16 @@ def follow(db, live, markets, depth, seconds=None):
                     gap(reason, last)
                 head = None
                 state = reason
+                # Audit R5a: after a stop or a reseed the gap row already bounds
+                # the session. Keeping an outlier's time would turn every later
+                # block into a gap until block time caught up.
+                published_ns = late = None
                 continue
-            if u["reset"] and head is not None:
-                gap("node reseeded", last)
+            if u["reset"]:
+                if head is not None:
+                    gap("node reseeded", last)
                 head = None
+                published_ns = late = None
             block = u["block"]
             if block is None or block == head:
                 continue
@@ -318,14 +326,30 @@ def follow(db, live, markets, depth, seconds=None):
             if head is not None and block != head + 1:
                 gap(f"expected {head + 1}, received {block}", last)
                 head = None
-            ns = u["block_time_ns"]
-            exchange = ns // 1_000_000
-            tag = {
-                "source": "node-live",
-                "block": block,
-                "ns": str(ns),
-                "verified_at": health["verified_at"],
-            }
+            ns = u.get("block_time_ns")
+            # Audit R5b: as in Rust, only a positive time is a block time. A block
+            # without one is written untimed and is neither late nor a high-water
+            # mark.
+            timed = isinstance(ns, int) and ns > 0
+            # A block time before the last published block would let a decision
+            # see a book stamped earlier than one already on the tape. Equal
+            # times are valid. Record a gap and wait for a block that is not late.
+            if timed and published_ns is not None and ns < published_ns:
+                if block == late:
+                    continue
+                late = block
+                gap(
+                    f"block {block} time {ns} ns precedes published block "
+                    f"{published} at {published_ns} ns",
+                    last,
+                )
+                head = None
+                continue
+            exchange = ns // 1_000_000 if timed else None
+            tag = {"source": "node-live", "block": block}
+            if timed:
+                tag["ns"] = str(ns)
+            tag["verified_at"] = health["verified_at"]
             # Publish the entire cross-market block in a single WAL commit.
             with db:
                 for coin in markets:
@@ -349,6 +373,8 @@ def follow(db, live, markets, depth, seconds=None):
                     )
                     write(db, coin, "book", last, exchange, book, orders, queues)
             published = head = block
+            if timed:
+                published_ns = ns
             state = None
     finally:
         gap("node reader stopped", max(last, time.time_ns() // 1_000_000))

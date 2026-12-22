@@ -52,6 +52,21 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
     if not book(first["data"]) or stamp(first, clock) is None:
         raise ValueError("invalid or untimed arrival book")
     decision = stamp(event, clock)
+    if clock == "exchange_ms" and first["data"].get("source") is not None:
+        # Native books are block closes in block order. A book or decision stamped
+        # before any earlier book of this market on the tape is not a causal
+        # decision point (audit R5c). Compare full-precision stamps, and do not
+        # reset at gaps: tapes recorded before node-live refused late blocks can
+        # hold a reseed to earlier block times. Only books that share or pass the
+        # millisecond can be later, so json_extract runs on few rows.
+        for row in (first, event):
+            if db.execute(
+                """SELECT 1 FROM events WHERE coin=? AND seq<? AND kind='book'
+               AND exchange_ms>=? AND coalesce(CAST(json_extract(payload,'$.ns') AS INTEGER),
+               exchange_ms*1000000)>? LIMIT 1""",
+                (coin, row["seq"], row["exchange_ms"], stamp(row, clock)),
+            ).fetchone():
+                raise ValueError("late arrival book or decision")
     if clock == "exchange_ms" and first["data"].get("source") is None:
         for row in (first, event):
             if db.execute(

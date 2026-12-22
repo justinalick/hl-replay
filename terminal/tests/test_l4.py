@@ -321,3 +321,214 @@ def test_reseed_replays_no_duplicate_executions(tmp_path):
         for kind in ("trade", "book"):
             assert [e["data"]["block"] for e in rows if e["kind"] == kind] == [3, 4]
         assert rows[3]["kind"] == "gap"
+
+
+class Reversed:
+    """Block 2 carries a timestamp before block 1; block 3 is back in order."""
+
+    def __init__(self, times):
+        self.times = times
+
+    def block_updates(self, depth, seconds):
+        for height, ns in self.times:
+            yield {
+                "health": {"serving": True, "verified_at": 100000},
+                "reset": False,
+                "block": height,
+                "block_time_ns": ns,
+                "markets": {
+                    "SOL": {
+                        "l2": [("bid", 10, 1, 1), ("ask", 11, 1, 1)],
+                        "l4": [("bid", 10, 1, 1), ("ask", 11, 2, 1)],
+                        "executions": [
+                            {"seq": 1, "side": "B", "px": 11, "sz": 1, "maker_oid": 2}
+                        ],
+                    }
+                },
+            }
+
+
+def test_reversed_block_time_is_a_gap_not_a_book(tmp_path):
+    from hl_market import execution
+
+    t = 1797379203000000000
+    feed = Reversed(
+        [(100001, t), (100002, t - 10**9), (100002, t - 10**9), (100003, t), (100004, t + 1)]
+    )
+    with l4.destination(tmp_path / "live", "node-live") as db:
+        l4.follow(db, feed, ["SOL"], 1)
+        rows = store.read(db)
+        assert [e["kind"] for e in rows] == [
+            "gap", "trade", "book", "gap", "trade", "book", "trade", "book", "gap",
+        ]
+        assert "precedes published block 100001" in rows[3]["data"]["reason"]
+        books = [e for e in rows if e["kind"] == "book"]
+        assert [b["data"]["block"] for b in books] == [100001, 100003, 100004]
+        stamps = [e["exchange_ms"] for e in rows if e["exchange_ms"] is not None]
+        assert stamps == sorted(stamps)
+        with pytest.raises(ValueError, match="no current book"):
+            execution.arrival(db, "SOL", "exchange_ms", rows[3]["seq"], rows[3]["seq"], 500)
+        execution.arrival(db, "SOL", "exchange_ms", books[1]["seq"], books[1]["seq"], 500)
+
+
+def test_reversed_native_book_is_not_a_decision(tmp_path):
+    # A tape written before follow refused late blocks.
+    from hl_market import execution
+
+    with l4.destination(tmp_path / "old", "node-live") as db:
+        with db:
+            l4.write(db, "SOL", "gap", 1, None, {"source": "node-live"})
+            for block, ms in [(1, 2000), (2, 1000)]:
+                data = {
+                    "source": "node-live",
+                    "block": block,
+                    "bids": [["10", "1"]],
+                    "asks": [["11", "1"]],
+                }
+                l4.write(db, "SOL", "book", 5, ms, data)
+        with pytest.raises(ValueError, match="late arrival"):
+            execution.arrival(db, "SOL", "exchange_ms", 3, 3, 500)
+        execution.arrival(db, "SOL", "exchange_ms", 2, 2, 500)
+
+
+class Script:
+    """Replays updates given as (block, block_time_ns, reset) or "stopped"."""
+
+    def __init__(self, steps):
+        self.steps = steps
+
+    def block_updates(self, depth, seconds):
+        for step in self.steps:
+            if step == "stopped":
+                yield {
+                    "health": {"serving": False, "reason": "block time behind"},
+                    "reset": False,
+                    "block": None,
+                }
+                continue
+            height, ns, reset = step
+            u = {
+                "health": {"serving": True, "verified_at": 100000},
+                "reset": reset,
+                "block": height,
+                "markets": {
+                    "SOL": {
+                        "l2": [("bid", 10, 1, 1), ("ask", 11, 1, 1)],
+                        "l4": [("bid", 10, 1, 1), ("ask", 11, 2, 1)],
+                        "executions": [],
+                    }
+                },
+            }
+            if ns != "missing":
+                u["block_time_ns"] = ns
+            yield u
+
+
+@pytest.mark.parametrize("recovery", ["reseed", "stopped"])
+def test_recovery_clears_late_block_guard(tmp_path, recovery):
+    # Audit R5a: an outlier that is too high must not turn every later block of
+    # every market into a gap once the node reseeds or stops serving.
+    t = 1797379203000000000
+    steps = [(1, t, False), (2, t + 10**12, False), (3, t + 1, False), (4, t + 2, False)]
+    if recovery == "reseed":
+        steps += [(5, t + 3, True), (6, t + 4, False)]
+    else:
+        steps += ["stopped", (5, t + 3, False), (6, t + 4, False)]
+    with l4.destination(tmp_path / "live", "node-live") as db:
+        l4.follow(db, Script(steps), ["SOL"], 1)
+        rows = store.read(db)
+    books = [e["data"]["block"] for e in rows if e["kind"] == "book"]
+    assert books == [1, 2, 5, 6]
+    late = [e for e in rows if e["kind"] == "gap" and "precedes" in e["data"]["reason"]]
+    assert [g["data"]["reason"].split()[1] for g in late] == ["3", "4"]
+
+
+def test_zero_or_missing_block_time_is_not_a_high_water_mark(tmp_path):
+    # Audit R5b: as in Rust (ts_ns > 0), a block time of 0 or none is not a
+    # high-water mark and is never late. Such a block is written untimed.
+    t = 1797379203000000000
+    steps = [
+        (1, t, False),
+        (2, 0, False),
+        (3, "missing", False),
+        (4, None, False),
+        (5, t + 1, False),
+        (6, t, False),
+    ]
+    with l4.destination(tmp_path / "live", "node-live") as db:
+        l4.follow(db, Script(steps), ["SOL"], 1)
+        rows = store.read(db)
+    books = [e for e in rows if e["kind"] == "book"]
+    assert [b["data"]["block"] for b in books] == [1, 2, 3, 4, 5]
+    assert [b["exchange_ms"] for b in books] == [
+        t // 10**6, None, None, None, (t + 1) // 10**6,
+    ]
+    assert "ns" not in books[1]["data"]
+    late = [e for e in rows if e["kind"] == "gap" and "precedes" in e["data"]["reason"]]
+    assert len(late) == 1
+    assert "block 6" in late[0]["data"]["reason"]
+    assert "published block 5" in late[0]["data"]["reason"]
+
+
+def _native_books(db, books):
+    with db:
+        l4.write(db, "SOL", "gap", 1, None, {"source": "node-live"})
+        for block, ns in enumerate(books, 1):
+            data = {
+                "source": "node-live",
+                "block": block,
+                "ns": str(ns),
+                "bids": [["10", "1"]],
+                "asks": [["11", "1"]],
+            }
+            l4.write(db, "SOL", "book", 5, ns // 10**6, data)
+
+
+def test_native_book_behind_within_one_millisecond(tmp_path):
+    # Audit R5c: compare full-precision stamps, not exchange_ms.
+    from hl_market import execution
+
+    t = 1797379203000000000
+    with l4.destination(tmp_path / "old", "node-live") as db:
+        _native_books(db, [t + 900, t + 100])
+        with pytest.raises(ValueError, match="late arrival"):
+            execution.arrival(db, "SOL", "exchange_ms", 3, 3, 500)
+        execution.arrival(db, "SOL", "exchange_ms", 2, 2, 500)
+
+
+def test_native_book_behind_session_high_water_mark(tmp_path):
+    # Audit R5c: books at 2,000 and 1,000 ms then a decision at 1,500 ms. The
+    # preceding book is older, but a book already on the tape is newer.
+    from hl_market import execution
+
+    with l4.destination(tmp_path / "old", "node-live") as db:
+        _native_books(db, [2000 * 10**6, 1000 * 10**6, 1500 * 10**6, 2000 * 10**6])
+        for seq in (3, 4):
+            with pytest.raises(ValueError, match="late arrival"):
+                execution.arrival(db, "SOL", "exchange_ms", seq, seq, 600)
+        execution.arrival(db, "SOL", "exchange_ms", 5, 5, 600)
+
+
+def test_native_high_water_mark_survives_gaps(tmp_path):
+    # Old tapes can hold a reseed to earlier block times behind a gap. The
+    # high-water mark covers the whole tape, so the gap does not reset it.
+    from hl_market import execution
+
+    t = 1797379203000000000
+    with l4.destination(tmp_path / "old", "node-live") as db:
+        _native_books(db, [t + 5 * 10**6])
+        with db:
+            reseed = {"source": "node-live", "reason": "node reseeded"}
+            l4.write(db, "SOL", "gap", 6, None, reseed)
+            for block, ns in [(7, t), (8, t + 6 * 10**6)]:
+                data = {
+                    "source": "node-live",
+                    "block": block,
+                    "ns": str(ns),
+                    "bids": [["10", "1"]],
+                    "asks": [["11", "1"]],
+                }
+                l4.write(db, "SOL", "book", 7, ns // 10**6, data)
+        with pytest.raises(ValueError, match="late arrival"):
+            execution.arrival(db, "SOL", "exchange_ms", 4, 4, 500)
+        execution.arrival(db, "SOL", "exchange_ms", 5, 5, 500)

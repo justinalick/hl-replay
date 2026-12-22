@@ -16,6 +16,42 @@
 
 - Added `SECURITY.md`, `CITATION.cff` and issue templates. `CONTRIBUTING.md` now lists the approved node fixtures and asks for breaking changes under a **Breaking** heading here.
 
+### Audit fixes (PRs 83 to 124)
+
+An independent audit of the PRs merged from 2026-12-18 to 2026-12-21 found the issues below. See [correctness](docs/correctness.md#when-each-fault-is-detected) for when each integrity fault is detected and what may already have been emitted.
+
+- **Fix: `.zst` node files are now read the way `zstd -d` reads them.** Every frame is read: pzstd output and concatenated files used to stop silently after the first frame. Each frame's content checksum is also checked, where previously corrupted `.zst` input could decode silently and still pass checkpoint verification. A checksum mismatch, a damaged or cut-off frame, or bytes after the last frame is an error that names the file and frame. A declared content size that differs from the decoded bytes, a window over zstd's 128 MiB default limit, and an empty or cut first header are errors too, so the reader accepts exactly what `zstd -t` accepts; an error in the first frame now fails at open as an I/O error of kind `InvalidData`, where it used to be a "not zstd" record error. Skippable frames are skipped. Frames written with `zstd --no-check` carry no checksum and are read unchecked. A file cut exactly between two frames (or two gzip members) cannot be told from a clean end. These faults predate this window (M26) but undercut the integrity checks added in PRs 110 and 116.
+- **Fix: `extract` without `--to` no longer treats a damaged hour as the end of the data.** A cut-off middle `.gz`, for example, used to drop every later hour while the command still succeeded. Only files that end cleanly can end the archive early, and a block missing while later blocks exist is a gap error, not an end. The shortfall is recorded in the manifest's new `short` field and printed as a warning on stderr. A truncated final compressed hour is now an error, and so is a malformed last line, except an unterminated last line of a plain file that is still being written (in `check` and in every window read).
+- **Change: with no end given, node loads (`NodeFiles`, `NodeDir`, `forecast`, `holdout`) ignore checkpoints past the end of the files.** They list those checkpoints in `NodeReport::checkpoints_beyond_data` instead of failing, and `forecast`, `holdout`, `own-orders` and `priority-fees` print them as a warning on stderr. Only files that end cleanly allow this: a gap, a damaged file, or a conflicting copy of a block anywhere up to the last checkpoint is still an error. An explicit end past the data is still an error.
+- **Fix: raw `NodeReader::statuses` rejects repeated or rewound blocks in the window**, as diffs and fills already did. This includes identical repeats, so Python node loads given raw statuses files from a restarted node now fail; identical copies are still accepted through the checked directory and window readers.
+- **Live:**
+  - A finished compressed hour (`.gz` or `.zst`) is decoded to its end, every gzip member and CRC or every zstd frame and checksum, before any of its blocks is used. A damaged hour is an error that names the file, with none of its blocks applied. The check and the read use the same open file. Catch-up therefore decodes each compressed hour twice, and the check blocks `poll`, `run`, `poll_block` and Python `updates(seconds=...)` while it runs (about 150 MB/s decoded on a loaded 8-core machine), so one call can overrun `seconds`. A check failure is `LiveError::Io`.
+  - A block whose time is earlier than the latest block time read now stops serving before it reaches the book, as a gap does. Equal times are allowed. Live never serves a block earlier than one it served: after a reseed, blocks stay refused until block time reaches the high mark again and a checkpoint at or after the last refused block reseeds.
+  - `place`/`place_order` with a latency that would pass the largest block height returns an error (Python `ValueError`) instead of panicking or wrapping.
+- **Rust API changes.** `extract::Manifest` has a new public field `short` (with the new type `extract::Shortfall`), and `NodeReport` has a new field `checkpoints_beyond_data`: code building either as a struct literal must set them (`NodeReport` callers using `..Default::default()` are unaffected). `WindowReader` gains `ran_out()` and `scan_to()`.
+- **HftBacktest export:** staged files are synced before they replace their destinations, and the parent directories are synced afterwards.
+- **Terminal:**
+  - `hl-market export` stages into a hidden sibling directory (`.NAME.partial-*`) and renames it into place after writing `manifest.json`. A failed or interrupted export used to leave readable partial Parquet and block a retry. Now it leaves nothing at the destination and can be retried; the next export of the same name removes stale staging directories. Read exports as `NAME/**/*.parquet`, not by globbing the parent directory. Do not run two exports to the same name at once.
+  - A malformed websocket frame, such as `data: null`, a list where an object belongs, or a null `ctx`, now ends the session with a disconnect gap and reconnects. Before, it stopped the recorder with a misleading configuration error or a traceback. Subscription rejections still stop it.
+  - `node-live` no longer writes a block stamped earlier than the last published block. It records a gap naming both, and clears the mark when the node reseeds or stops. A block with no block time is written untimed. Execution refuses a decision whose book or row is stamped earlier, to the nanosecond, than any earlier book of that market on the tape, gaps included, so older tapes are covered.
+  - The `l4` extra is removed, because no published wheel up to 0.6.0 has `poll_block`. Install `./python` from the same checkout.
+- **Matching vectors:** two new bid cases and their ask mirrors. In one, a partial fill of the order ahead moves our queue position. In the other, a print through our price fills us while historical lots still rest ahead. Engines that never advance the queue on fills ahead, or that block prints through the price, used to pass all 21 cases and now fail.
+- `holdout --reconstruct` maps first-fill blocks to heights with the replay's own block rule. Output is unchanged on the fixtures.
+- **Docs:**
+  - Strategy docs (Rust `Strategy`/`Ctx`, Python `simulate`, usage guide) now state the Oxford seed look-ahead. The seed book holds only pre-window orders that later events in the window touch, so the book and queue a strategy sees reflect the future. Use node data for strategy research.
+  - python/README states that priority fees are charged only with `alo_rates` and a positive rate.
+  - docs/execution-tools.md: release gates now include `--features tools`, and the holdout counting caveats and layout scope are documented.
+- **Tests and CI:**
+  - CI now runs the example tests (`cargo test --examples`), the bindings crate's Rust tests, and the NumPy-gated HftBacktest assertions (NumPy is installed before pytest).
+  - It also checks `tools` rustdoc, checks that the inventory CSVs regenerate byte for byte, tests the terminal on Python 3.10, and runs the Python examples in docs/execution-tools.md.
+  - New tests: `review`/`benchmark` without the `tools` feature, an empty-cluster bootstrap compared with a naive resample, and the `compile_fail` doctest's compiling twin.
+  - docs.rs builds with `tools`.
+
+### Fill forecasts (PRs 114, 115)
+
+- `hl-replay forecast` backtests next-20-block maker fill probabilities on checkpoint-verified node recordings against queue-only and shuffled controls, with day-clustered intervals ([guide](docs/execution-tools.md#forecast-maker-fills), [protocol](docs/fill-forecast-plan.md)). It reads node directories and `extract` archives with nested checkpoints.
+- `forecast` compares a fixed recalibration learned within training and a delayed online adjustment with the raw forecast ([calibration protocol](docs/fill-calibration-plan.md)).
+
 ### Strategy risk
 
 - Python `simulate(..., risk=True)` reports peak absolute inventory, block-end drawdown and mark coverage. Default results keep their existing fields.
@@ -62,7 +98,7 @@
 
 ### Portable matching checks
 
-- `hl-replay matching` exports nine bid scenarios by default and twelve ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12--compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.
+- `hl-replay matching` exports eleven bid scenarios by default and fourteen ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12--compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.
 
 ### Replay integrity
 
@@ -86,13 +122,13 @@
 
 A separate Python package in `terminal/` (`hl-market`, install from the repository with `pip install ./python ./terminal`): a public WebSocket recorder with Parquet export, a rule scanner with forward returns, a loopback-only browser view (heatmap, footprint, playback), native L4 import from node archives, Oxford hours or a live node, and an observatory for displayed depth, maker markouts and simulated taker sweeps. Guide: [terminal/README.md](terminal/README.md). Its CI job runs on Linux only.
 
-**Still can't do:** certify or repair gaps in the public WebSocket feed; give queue position from public data; model feedback, lot rounding or passive execution in the sweep simulator; rank a market with sparse quotes (the bundled public BTC recording has no usable 100 ms quotes). The `l4` extra needs a source build of the Python package until the next release.
+**Still can't do:** certify or repair gaps in the public WebSocket feed; give queue position from public data; model feedback, lot rounding or passive execution in the sweep simulator; rank a market with sparse quotes (a public BTC recording made during development had no usable 100 ms quotes; none is bundled). Native L4 import needs the Python package built from the same checkout until the next release.
 
 ## 0.6.0 (2026-12-20)
 
 Twelve experimental execution tools, replay and study safeguards, the fixes from the independent review of 0.5.4, and paid queue priority limited to fresh post-only orders, as on Hyperliquid.
 
-**Breaks the Rust API:** strategy callbacks lose `ctx.sim()` (use `ctx.events()`, `ctx.orders()`, `ctx.open_orders()`), `ReplayError` gains `InvalidSchedule`, and `study::Report` gains `ambiguous_iocs`. The Python API only adds. Python `simulate()["mark"]` is now the unrounded midpoint.
+**Breaks the Rust API:** strategy callbacks lose `ctx.sim()` (use `ctx.events()`, `ctx.orders()`, `ctx.open_orders()`), `ReplayError` gains `InvalidSchedule`, and `study::Report` gains `ambiguous_iocs`. The Python API mostly adds, with these behavior changes: `simulate()["mark"]` is now the unrounded midpoint (which moves inventory valuation and gross/net on odd spreads), `Live.place` raises `ValueError` instead of `RuntimeError` and rejects off-grid prices and sizes it used to round, and a modify of a GTC order places a post-only order.
 
 Release audit (2026-12-20): all Rust and Python tests pass. The packaged crate installs on Rust 1.85 with and without `--locked`, in all four feature combinations. Issues 77 to 82 were re-verified as fixed, the 21 seeded bugs are all caught, and every documented tool example reproduces. Two fixes came out of it:
 

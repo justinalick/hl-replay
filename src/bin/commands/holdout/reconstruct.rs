@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 use hl_replay::fidelity::HeldOut;
+use hl_replay::replay::next_block;
 use hl_replay::sim::Tif;
 use hl_replay::{Book, Class, Event, EventKind, RemoveReason};
 use serde_json::{Value, json};
@@ -185,6 +186,19 @@ fn replay(start: &Book, events: &[Event], flows: &Flows, tape: bool) -> Result<L
     Ok(ledger)
 }
 
+/// Height of each replay block, by index. `first_fill_block` counts blocks
+/// by the replay's rule, which also starts a block when the timestamp
+/// changes, so map it with the same rule rather than by height alone.
+fn block_heights(events: &[Event]) -> Vec<Option<u64>> {
+    let mut heights = Vec::new();
+    let mut at = 0;
+    while let Some(b) = next_block(events, at, 0) {
+        heights.push(b.height);
+        at = b.end;
+    }
+    heights
+}
+
 pub(super) fn report(
     start: &Book,
     events: &[Event],
@@ -193,10 +207,7 @@ pub(super) fn report(
     tape: bool,
 ) -> Result<Value, String> {
     let ledger = replay(start, events, &flows, tape)?;
-    let heights: Vec<_> = events
-        .chunk_by(|a, b| a.block == b.block)
-        .map(|g| g[0].block)
-        .collect();
+    let heights = block_heights(events);
     let (mut both, mut missed, mut excess, mut exact, mut same) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut recorded, mut reconstructed, mut absolute, mut matched) = (0, 0, 0, 0);
@@ -270,6 +281,21 @@ mod tests {
             kind,
             class,
         }
+    }
+
+    #[test]
+    fn fill_block_indices_follow_the_replay_block_rule() {
+        let add = EventKind::Add {
+            sz: Sz(1),
+            insert_before: None,
+        };
+        let mut events = vec![event(1, add, Class::Maker); 4];
+        for (e, (ts_ns, height)) in events.iter_mut().zip([(1, 10), (2, 10), (3, 11), (3, 11)]) {
+            e.ts_ns = ts_ns;
+            e.block = Some(height);
+        }
+        // Two timestamps at height 10 are two replay blocks.
+        assert_eq!(block_heights(&events), [Some(10), Some(10), Some(11)]);
     }
 
     #[test]

@@ -108,8 +108,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if files.statuses.is_empty() {
         return Err("holdout needs recorded order statuses".into());
     }
-    let Loaded::Node { data, checkpoints } = files.load(&market, w).map_err(|e| e.to_string())?
-    else {
+    let loaded = files.load(&market, w).map_err(|e| e.to_string())?;
+    crate::warn_beyond_data(&loaded);
+    let Loaded::Node { data, checkpoints } = loaded else {
         return Err("expected node recording".into());
     };
     let (verified, report) = verified_replay(&data, &checkpoints, ReplayConfig::default())

@@ -481,7 +481,7 @@ Added outside the milestone order on the maintainer's call: "I want to add the 1
 | P2.9 | What does paying for priority buy? | Against a zero rate and a repost, with placement cost on unfilled orders; fresh-ALO rule (PR 86) |
 | P2.10 | Is this HIP-3 market usable at my size? | Common notionals, clock coverage, valid references including closures |
 | P2.11 | Can I reproduce a live shadow quote? | Gaps detected, chain and coin-active heights kept apart, first divergence reported, nothing signed |
-| P2.12 | Can other engines check the matching rules? | Seven single-order cases, nine bid cases and twelve ask and replacement cases with independent Python checks, negative controls and CLI verification |
+| P2.12 | Can other engines check the matching rules? | Seven single-order cases, eleven bid cases and fourteen ask and replacement cases with independent Python checks, negative controls and CLI verification |
 
 [Execution validation](docs/execution-tools.md#locate-the-first-differing-block) adds per-block trace comparison, seeded differential cases, a recorded node holdout and day-clustered intervals for the 120-hour volume ratios. The short holdout measures conditional historical outcomes. Broader testing still needs more markets, dates and independently observed order decisions.
 

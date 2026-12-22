@@ -99,17 +99,40 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 }
 
 /// Open a node file for reading: gzip if the name ends in `.gz`, zstd if
-/// it ends in `.zst` (one frame, as `zstd` writes, and as vendor archives
-/// of node output ship it), plain otherwise. Decompress `.lz4` files first
+/// it ends in `.zst`, plain otherwise. Decompress `.lz4` files first
 /// (`lz4 -d`).
+///
+/// A `.zst` file is read to its end, frame after frame, as `zstd -d` reads
+/// it: one frame as `zstd` writes, several as `pzstd` or `cat a.zst b.zst`
+/// write, and skippable frames are skipped. Each frame's content checksum
+/// (written by `zstd` unless `--no-check`) is compared when the frame's
+/// last byte is returned; a frame without one is read unchecked. A frame
+/// that declares its content size must decode to exactly that many bytes,
+/// and windows up to 2^27 bytes (128 MiB) are read in any frame, as
+/// `zstd -d` reads them without `--long` (audit finding R3). Any decoding
+/// problem (a checksum or content size that does not match, a damaged
+/// block, a window over 128 MiB, a frame or checksum cut short, bytes
+/// after the last frame that are not a frame, an empty file) is an
+/// [`std::io::Error`] of kind
+/// [`InvalidData`](std::io::ErrorKind::InvalidData) that names the file
+/// and the frame (counted from 1, skippable frames included), never a
+/// silent end of data. A bad first frame header fails here, as
+/// [`NodeError::Io`]; later ones fail on read.
 ///
 /// # Errors
 ///
-/// Returns the I/O error if the file cannot be opened, or a record error
-/// for `.lz4` and for a `.zst` file whose header is not zstd.
+/// Returns the I/O error if the file cannot be opened, a record error for
+/// `.lz4`, and the `InvalidData` error above for a `.zst` file whose
+/// first frame header is missing, damaged or not zstd.
 pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
     let path = path.as_ref();
-    let f = std::fs::File::open(path)?;
+    open_file(std::fs::File::open(path)?, path)
+}
+
+/// [`open`] for a file already open: `path` names it, picks the format
+/// and goes into messages. For a reader that must decode the very bytes
+/// it checked (live prevalidation, audit finding R4b).
+pub(crate) fn open_file(f: std::fs::File, path: &Path) -> Result<Box<dyn BufRead>, NodeError> {
     let name = path.to_string_lossy();
     if name.ends_with(".lz4") {
         return Err(rec(
@@ -124,12 +147,237 @@ pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
             flate2::read::MultiGzDecoder::new(f),
         ))
     } else if name.ends_with(".zst") {
-        let z = ruzstd::streaming_decoder::StreamingDecoder::new(BufReader::new(f))
-            .map_err(|e| rec("open", 0, format!("{name}: not zstd: {e}")))?;
+        let z = ZstFrames::new(BufReader::new(f), name.as_ref())?;
         Box::new(BufReader::with_capacity(1 << 20, z))
     } else {
         Box::new(BufReader::with_capacity(1 << 20, f))
     })
+}
+
+/// The largest window `zstd -d` accepts without `--long` or `--memory`:
+/// 2^27 bytes (its message: "Window size larger than maximum : 134217729
+/// > 134217728").
+const ZSTD_MAX_WINDOW: u64 = 1 << 27;
+
+/// A `.zst` file as one stream of bytes: every frame in order, skippable
+/// frames skipped, each frame's content size and checksum compared.
+/// ruzstd's `StreamingDecoder` stops after the first frame and never
+/// compares the checksum, so this drives its `FrameDecoder` directly.
+struct ZstFrames<R: BufRead> {
+    src: R,
+    dec: ruzstd::frame_decoder::FrameDecoder,
+    /// The file, for messages.
+    name: String,
+    /// Frames begun so far, skippable ones included: the current frame's
+    /// number, counted from 1.
+    frame: u64,
+    /// Inside a data frame whose bytes are not all returned yet.
+    in_frame: bool,
+    /// The current frame's `Frame_Content_Size`, if its header has one.
+    declared: Option<u64>,
+    /// Bytes of the current frame returned so far.
+    produced: u64,
+    /// The first decoding error, returned again on every later read.
+    failed: Option<String>,
+}
+
+/// Reads through to `src`, keeping a copy of every byte read.
+struct Recorder<'a, R> {
+    src: &'a mut R,
+    seen: Vec<u8>,
+}
+
+impl<R: Read> Read for Recorder<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.src.read(buf)?;
+        self.seen.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> ZstFrames<R> {
+    /// Read the first frame header now, so a file that is not zstd fails
+    /// to open, with the same `InvalidData` error a later frame gives.
+    fn new(src: R, name: &str) -> std::io::Result<Self> {
+        let mut z = Self {
+            src,
+            dec: ruzstd::frame_decoder::FrameDecoder::new(),
+            name: name.to_owned(),
+            frame: 0,
+            in_frame: false,
+            declared: None,
+            produced: 0,
+            failed: None,
+        };
+        z.next_frame()?;
+        Ok(z)
+    }
+
+    /// Record a decoding error, which every later read returns again.
+    fn fail(&mut self, msg: impl fmt::Display) -> std::io::Error {
+        let msg = format!("{}: zstd frame {}: {msg}", self.name, self.frame);
+        self.failed = Some(msg.clone());
+        std::io::Error::new(std::io::ErrorKind::InvalidData, msg)
+    }
+
+    /// At a frame boundary: start the next data frame, skipping skippable
+    /// frames. `Ok(false)` at a clean end of the file.
+    fn next_frame(&mut self) -> std::io::Result<bool> {
+        use ruzstd::frame::ReadFrameHeaderError;
+        loop {
+            if self.src.fill_buf()?.is_empty() {
+                if self.frame == 0 {
+                    // `zstd -t`: "unexpected end of file".
+                    self.frame = 1;
+                    return Err(self.fail("empty file, no zstd frame"));
+                }
+                // A file cut exactly between two frames ends here too:
+                // nothing in the format tells it from a complete file.
+                return Ok(false);
+            }
+            self.frame += 1;
+            // Read the header ourselves, to check it as `zstd -d` does,
+            // then hand the same bytes to the decoder.
+            let mut rec = Recorder {
+                src: &mut self.src,
+                seen: Vec::with_capacity(18),
+            };
+            let header = ruzstd::frame::read_frame_header(&mut rec);
+            let seen = rec.seen;
+            let frame = match header {
+                Ok((frame, _)) => frame,
+                Err(ReadFrameHeaderError::SkipFrame { length, .. }) => {
+                    let want = u64::from(length);
+                    let got = std::io::copy(&mut (&mut self.src).take(want), &mut std::io::sink())?;
+                    if got != want {
+                        return Err(
+                            self.fail(format!("skippable frame cut short: {got} of {want} bytes"))
+                        );
+                    }
+                    continue;
+                }
+                Err(e) if self.frame == 1 => {
+                    return Err(self.fail(format!("not a zstd frame: {e}")));
+                }
+                Err(e) => {
+                    let after = self.frame - 1;
+                    return Err(self.fail(format!(
+                        "not a zstd frame after frame {after} (cut short, or trailing bytes): {e}"
+                    )));
+                }
+            };
+            let h = &frame.header;
+            if h.descriptor.reserved_flag() {
+                // `zstd -t`: "Unsupported frame parameter".
+                return Err(self.fail("bad frame header: reserved bit set"));
+            }
+            let window = match h.window_size() {
+                Ok(w) => w,
+                Err(e) => return Err(self.fail(format!("bad frame header: {e}"))),
+            };
+            // R3(a): one limit for every frame, zstd's. ruzstd has none
+            // for a new decoder's first frame and 100 MiB on a reset.
+            if window > ZSTD_MAX_WINDOW {
+                return Err(self.fail(format!(
+                    "window of {window} bytes is over zstd's limit of {ZSTD_MAX_WINDOW} \
+                     (128 MiB; `zstd -d` needs --long for it too)"
+                )));
+            }
+            self.declared = match h.descriptor.frame_content_size_bytes() {
+                Ok(0) => None,
+                Ok(_) => Some(h.frame_content_size()),
+                Err(e) => return Err(self.fail(format!("bad frame header: {e:?}"))),
+            };
+            self.produced = 0;
+            // A new decoder for every frame: `reset` would refuse a window
+            // over ruzstd's 100 MiB that the first frame was allowed.
+            self.dec = ruzstd::frame_decoder::FrameDecoder::new();
+            if let Err(e) = self.dec.reset(&mut &seen[..]) {
+                return Err(self.fail(e));
+            }
+            self.in_frame = true;
+            return Ok(true);
+        }
+    }
+
+    /// The current frame's bytes are all returned: compare its declared
+    /// content size and its checksum.
+    fn end_frame(&mut self) -> std::io::Result<()> {
+        self.in_frame = false;
+        // R3(b): `zstd -t` says "Data corruption detected".
+        if let Some(d) = self.declared.filter(|&d| d != self.produced) {
+            let got = self.produced;
+            return Err(self.fail(format!(
+                "frame decoded to {got} bytes, its header declares a content size of {d}: \
+                 the file is damaged"
+            )));
+        }
+        if let Some(stored) = self.dec.get_checksum_from_data() {
+            let computed = self
+                .dec
+                .get_calculated_checksum()
+                .expect("ruzstd is built with the hash feature");
+            if stored != computed {
+                return Err(self.fail(format!(
+                    "content checksum mismatch (stored {stored:08x}, computed {computed:08x}): \
+                     the file is damaged"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for ZstFrames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use ruzstd::frame_decoder::BlockDecodingStrategy;
+        if let Some(msg) = &self.failed {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                msg.clone(),
+            ));
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if !self.in_frame {
+                if !self.next_frame()? {
+                    return Ok(0);
+                }
+                continue;
+            }
+            let n = match self.dec.read(buf) {
+                Ok(n) => n,
+                Err(e) => return Err(self.fail(e)),
+            };
+            self.produced += n as u64;
+            // More bytes than declared: fail before returning them.
+            if let Some(d) = self.declared.filter(|&d| self.produced > d) {
+                return Err(self.fail(format!(
+                    "frame decodes to more bytes than its header's content size of {d}: \
+                     the file is damaged"
+                )));
+            }
+            // Compare the checksum with the frame's last bytes, so a
+            // reader that stops right at the end of a frame still has it
+            // checked.
+            if self.dec.is_finished() && self.dec.can_collect() == 0 {
+                self.end_frame()?;
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+            if self.in_frame {
+                if let Err(e) = self
+                    .dec
+                    .decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBytes(buf.len()))
+                {
+                    return Err(self.fail(e));
+                }
+            }
+        }
+    }
 }
 
 /// Open several node files as one stream, in the order given, each as
@@ -594,6 +842,9 @@ pub struct NodeReport {
     pub blocks_unchecked: usize,
     /// Orders in the seeding checkpoint.
     pub seeds: usize,
+    /// Checkpoints left out of a load with no end given because the files
+    /// end before them ([`crate::source::NodeFiles`]); empty otherwise.
+    pub checkpoints_beyond_data: Vec<u64>,
 }
 
 /// Node files for one coin, read into events.
@@ -691,22 +942,38 @@ impl NodeReader {
     /// Read the node's order statuses (`--write-order-statuses`, by block)
     /// for exact times in force and cancel reasons. Optional.
     ///
+    /// As for diffs and fills, a selected block (inside [`Self::blocks`])
+    /// must come once and after every block before it in the file: a
+    /// repeated or rewound height is an error, even an identical copy.
+    /// For files with rewinds, read them through
+    /// [`crate::check::WindowReader`] first.
+    ///
     /// # Errors
     ///
-    /// Returns [`NodeError`] on a malformed line.
+    /// Returns [`NodeError`] on a malformed line, or a selected block that
+    /// repeats or comes after a higher one.
     pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
         const F: &str = "statuses";
         self.has_statuses = true;
+        let mut highest: Option<u64> = None;
         for (i, line) in r.lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
             let l: Line<&RawValue> = serde_json::from_str(&line).map_err(|e| rec(F, i + 1, e))?;
-            if self.from.is_some_and(|f| l.block_number < f)
-                || self.to.is_some_and(|t| l.block_number > t)
-            {
+            let b = l.block_number;
+            let before = highest;
+            highest = Some(before.map_or(b, |h| h.max(b)));
+            if self.from.is_some_and(|f| b < f) || self.to.is_some_and(|t| b > t) {
                 continue;
+            }
+            if let Some(h) = before.filter(|&h| h >= b) {
+                return Err(rec(
+                    F,
+                    i + 1,
+                    format!("block {b} after block {h}: repeated or rewound statuses"),
+                ));
             }
             for raw in l.events {
                 let st = status_event(raw, i + 1)?;

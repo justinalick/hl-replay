@@ -39,8 +39,10 @@ own events can use `Converter::push_checked` on each chunk. Low-level
 CLI and Python exports stage files beside their destinations. Allow
 enough free space for all new feeds while the old ones remain. A failure
 during input loading, verification, conversion or staging leaves existing
-files in place. After all writers flush successfully, each completed file
-replaces its destination. If a later rename fails, earlier replacements
+files in place. After all writers flush successfully, every staged file
+is synced to disk, then each replaces its destination, then the
+destination directories are synced: after a crash a destination holds
+its old file or the whole new one, never an empty or partial one. If a later rename fails, earlier replacements
 can remain. Use a fresh directory when publishing a set together and
 only consume it after success. Keep output directories stable during export.
 

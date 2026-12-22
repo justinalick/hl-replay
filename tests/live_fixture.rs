@@ -998,3 +998,293 @@ fn rollover_after_retention_removes_the_open_hour() {
     poll_until_state(&mut live, &mut notes, head_is(SEED + 2));
     assert!(notes.iter().any(|n| matches!(n, Note::Rollover { .. })));
 }
+
+/// The `block_time` of a node line.
+fn block_time(line: &str) -> &str {
+    let at = line.find("\"block_time\":\"").unwrap() + "\"block_time\":\"".len();
+    let len = line[at..].find('"').unwrap();
+    &line[at..at + len]
+}
+
+/// The diffs line of block `b` with the block time of block `like`.
+fn retimed(w: &Writer, b: u64, like: u64) -> String {
+    let text = w.line("raw_book_diffs", b);
+    let was = format!("\"block_time\":\"{}\"", block_time(text));
+    let now = format!(
+        "\"block_time\":\"{}\"",
+        block_time(w.line("raw_book_diffs", like))
+    );
+    text.replacen(&was, &now, 1)
+}
+
+/// Append block `b` whole, its diffs line given.
+fn append_block(w: &Writer, b: u64, diffs: &str) {
+    w.append(
+        "raw_book_diffs",
+        hour_of(b),
+        format!("{diffs}\n").as_bytes(),
+    );
+    w.append(
+        "fills",
+        hour_of(b),
+        format!("{}\n", w.line("fills", b)).as_bytes(),
+    );
+}
+
+/// A block whose time is earlier than the block before it stops serving
+/// before it reaches the book, as a gap does, and a checkpoint past it
+/// reseeds.
+#[test]
+fn block_time_going_back_stops_serving() {
+    let w = Writer::new("time-back");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 300, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
+    });
+    let bad = SEED + 301;
+    append_block(&w, bad, &retimed(&w, bad, SEED + 1));
+    poll_until_state(&mut live, &mut notes, head_is(bad));
+    let stopped: Vec<_> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::Stopped { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stopped.len(), 1, "{notes:?}");
+    assert!(stopped[0].contains("went backwards"), "{}", stopped[0]);
+    assert!(live.book("SOL").is_none());
+    assert!(
+        matches!(live.health(), Health::Resyncing { need, .. } if *need == bad),
+        "{:?}",
+        live.health()
+    );
+    // The bad block's events reached neither the book nor the log a
+    // checkpoint replays: the next checkpoint past it reseeds exactly.
+    feed(&w, &mut live, bad + 1, END, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(END));
+    w.checkpoint(END);
+    poll_until(&mut live, &mut notes, |n| {
+        n.iter()
+            .any(|x| matches!(x, Note::Seeded { height, .. } if *height == END))
+    });
+    assert_eq!(live.book("SOL").unwrap().snapshot(), batch_book_at_end());
+}
+
+/// Two blocks with the same time are fine.
+#[test]
+fn equal_block_times_keep_serving() {
+    let w = Writer::new("time-equal");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 300, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 300)
+    });
+    append_block(&w, SEED + 301, &retimed(&w, SEED + 301, SEED + 300));
+    feed(&w, &mut live, SEED + 302, END, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(END));
+    w.checkpoint(END);
+    poll_until(&mut live, &mut notes, |n| {
+        n.iter()
+            .any(|x| matches!(x, Note::Verified { height } if *height == END))
+    });
+    assert!(
+        !notes.iter().any(|n| matches!(n, Note::Stopped { .. })),
+        "{notes:?}"
+    );
+    assert_eq!(live.book("SOL").unwrap().snapshot(), batch_book_at_end());
+}
+
+/// `poll_block` never publishes a block whose time went back, nor any
+/// block after it until a checkpoint past it.
+#[test]
+fn poll_block_never_publishes_time_going_back() {
+    let w = Writer::new("time-back-block");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    feed_files(&w, SEED + 1, SEED + 300);
+    let mut published: Vec<(u64, u64)> = Vec::new();
+    let mut stopped = false;
+    // Until block `through` is published, or with none, until a stop.
+    let mut drain = |live: &mut Live, through: Option<u64>| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !through.map_or(stopped, |h| published.last().is_some_and(|b| b.0 == h)) {
+            assert!(std::time::Instant::now() < end, "{published:?}");
+            let (p, frame) = live.poll_block().unwrap();
+            stopped |= p.notes.iter().any(|n| matches!(n, Note::Stopped { .. }));
+            if let Some(f) = frame {
+                published.push((f.height, f.ts_ns));
+            } else if p.blocks == 0 {
+                live.wait(Duration::from_millis(2));
+            }
+        }
+        // A few more polls: nothing else may come out.
+        for _ in 0..50 {
+            let (_, frame) = live.poll_block().unwrap();
+            if let Some(f) = frame {
+                published.push((f.height, f.ts_ns));
+            }
+        }
+        published.clone()
+    };
+    let got = drain(&mut live, Some(SEED + 300));
+    assert_eq!(got.len(), 300);
+    let bad = SEED + 301;
+    append_block(&w, bad, &retimed(&w, bad, SEED + 1));
+    for b in bad + 1..=bad + 3 {
+        append_block(&w, b, w.line("raw_book_diffs", b));
+    }
+    let got = drain(&mut live, None);
+    assert_eq!(
+        got.last().unwrap().0,
+        SEED + 300,
+        "{:?}",
+        &got[got.len() - 3..]
+    );
+    assert!(got.windows(2).all(|p| p[0].1 <= p[1].1));
+    assert!(matches!(live.health(), Health::Resyncing { need, .. } if *need == bad));
+}
+
+/// A latency that would carry an order past the largest block height is
+/// refused, not a panic.
+#[test]
+fn an_overflowing_latency_is_refused() {
+    let w = Writer::new("latency");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 50, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| {
+        l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == SEED + 50)
+    });
+    let px = live.book("SOL").unwrap().best_bid().unwrap();
+    let err = live
+        .place("SOL", Side::Bid, px, Sz(100), u64::MAX)
+        .unwrap_err();
+    assert!(err.to_string().contains("overflows"), "{err}");
+    let last = u64::MAX - (SEED + 50);
+    let id = live.place("SOL", Side::Bid, px, Sz(100), last).unwrap();
+    assert!(matches!(
+        live.virtual_order(id).unwrap().state,
+        VirtualState::Pending { at } if at == u64::MAX
+    ));
+}
+
+/// An empty block `b` (no events in either stream) with block time `time`.
+fn empty_block(w: &Writer, b: u64, time: &str) {
+    for stream in ["raw_book_diffs", "fills"] {
+        let line = format!(
+            "{{\"local_time\":\"{time}\",\"block_time\":\"{time}\",\"block_number\":{b},\"events\":[]}}\n"
+        );
+        w.append(stream, hour_of(END), line.as_bytes());
+    }
+}
+
+/// Poll until this holds, given the notes and the blocks published.
+type Until<'a> = dyn Fn(&Live, &[Note], &[(u64, u64)]) -> bool + 'a;
+
+/// Audit R4a: block time keeps its high-water mark. A block time that is
+/// too high (here a year ahead) is served; the blocks after it go back and
+/// stop serving; a checkpoint past them reseeds; and a block after the
+/// reseed that is still earlier than the outlier is not served either, so
+/// no block is ever published with a time earlier than one published
+/// before it.
+#[test]
+fn a_reseed_never_serves_a_block_earlier_than_one_served() {
+    let w = Writer::new("time-outlier");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    feed_files(&w, SEED + 1, SEED + 300);
+    let mut published: Vec<(u64, u64)> = Vec::new();
+    let mut notes: Vec<Note> = Vec::new();
+    // Poll blocks until `done`, then a few more polls.
+    let mut drain = |live: &mut Live, done: &Until| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !done(live, &notes, &published) {
+            assert!(
+                std::time::Instant::now() < end,
+                "{:?} {notes:?}",
+                live.health()
+            );
+            let (p, frame) = live.poll_block().unwrap();
+            notes.extend(p.notes);
+            if let Some(f) = frame {
+                published.push((f.height, f.ts_ns));
+            } else if p.blocks == 0 {
+                live.wait(Duration::from_millis(2));
+            }
+        }
+        for _ in 0..50 {
+            let (p, frame) = live.poll_block().unwrap();
+            notes.extend(p.notes);
+            if let Some(f) = frame {
+                published.push((f.height, f.ts_ns));
+            }
+        }
+        (published.clone(), notes.clone())
+    };
+    let outlier = SEED + 301;
+    let diffs = w.line("raw_book_diffs", outlier);
+    let time = block_time(diffs);
+    let ahead = format!("2027{}", &time[4..]);
+    append_block(&w, outlier, &diffs.replacen(time, &ahead, 1));
+    let (got, _) = drain(&mut live, &|_, _, p| {
+        p.last().is_some_and(|b| b.0 == outlier)
+    });
+    assert_eq!(got.len(), 301, "the outlier is served");
+    // Every block after it, to the end of the fixture, is earlier.
+    feed_files(&w, outlier + 1, SEED + 5_000);
+    feed_files(&w, SEED + 5_001, END);
+    let (_, n) = drain(&mut live, &|l, _, _| l.head().is_some_and(|h| h.0 == END));
+    assert!(live.book("SOL").is_none());
+    let reason = match live.health() {
+        Health::Resyncing { reason, need } => {
+            assert_eq!(*need, END, "every earlier block raises the need");
+            reason.clone()
+        }
+        h @ Health::Serving { .. } => panic!("{h:?}"),
+    };
+    assert!(reason.contains("went backwards"), "{reason}");
+    assert!(reason.contains("until block time"), "{reason}");
+    assert!(
+        !n.iter()
+            .any(|x| matches!(x, Note::Seeded { height, .. } if *height > SEED))
+    );
+    // The checkpoint at END reseeds; the block after it is still earlier
+    // than the outlier, so it is refused.
+    w.checkpoint(END);
+    let end_time = block_time(w.line("raw_book_diffs", END)).to_owned();
+    drain(&mut live, &|_, n, _| {
+        n.iter()
+            .any(|x| matches!(x, Note::Seeded { height, .. } if *height == END))
+    });
+    assert!(live.book("SOL").is_some(), "{:?}", live.health());
+    empty_block(&w, END + 1, &end_time);
+    let (got, n) = drain(&mut live, &|l, _, _| {
+        l.head().is_some_and(|h| h.0 == END + 1)
+    });
+    assert!(
+        got.windows(2).all(|p| p[0].1 <= p[1].1),
+        "a block earlier than one served was published: {:?}",
+        &got[got.len().saturating_sub(3)..]
+    );
+    assert_eq!(got.last().unwrap().0, outlier);
+    assert!(live.book("SOL").is_none(), "{:?}", live.health());
+    assert!(
+        matches!(live.health(), Health::Resyncing { need, .. } if *need == END + 1),
+        "{:?} {n:?}",
+        live.health()
+    );
+    // Once block time passes the outlier, a checkpoint can seed again
+    // (none comes here: the book stays unserved, and says why).
+    empty_block(&w, END + 2, &ahead);
+    let (got, _) = drain(&mut live, &|l, _, _| {
+        l.head().is_some_and(|h| h.0 == END + 2)
+    });
+    assert_eq!(got.last().unwrap().0, outlier);
+}

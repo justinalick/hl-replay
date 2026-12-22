@@ -157,10 +157,11 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     // Archives from `extract` store checkpoints in a separate directory.
     let nested = std::path::Path::new(dir).join("checkpoints");
     let checkpoint_dir = if nested.is_dir() { nested } else { dir.into() };
-    let Loaded::Node { data, checkpoints } = NodeDir::new(dir, checkpoint_dir)
+    let loaded = NodeDir::new(dir, checkpoint_dir)
         .load(&Market::perp(coin, decimals), Window::default())
-        .map_err(|e| e.to_string())?
-    else {
+        .map_err(|e| e.to_string())?;
+    crate::warn_beyond_data(&loaded);
+    let Loaded::Node { data, checkpoints } = loaded else {
         return Err("expected node recording".into());
     };
     let (verified, report) = verified_replay(&data, &checkpoints, ReplayConfig::default())

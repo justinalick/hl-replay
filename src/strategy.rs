@@ -297,6 +297,10 @@ pub struct Ctx<'s, 'a> {
 impl Ctx<'_, '_> {
     /// The historical book after the block (before the first block: the
     /// seeded book).
+    ///
+    /// On Oxford data the seed orders in it were chosen by events later in
+    /// the window: see [look-ahead in Oxford
+    /// seeds](Strategy#look-ahead-in-oxford-seeds).
     pub fn book(&self) -> &Book {
         self.sim.book()
     }
@@ -326,6 +330,10 @@ impl Ctx<'_, '_> {
     }
 
     /// Queue position of a resting order.
+    ///
+    /// On Oxford data the size ahead counts only orders the data shows,
+    /// and seed orders among them are ones later events touch: see
+    /// [look-ahead in Oxford seeds](Strategy#look-ahead-in-oxford-seeds).
     pub fn queue_position(&self, id: OrderId) -> Option<QueuePosition> {
         self.sim.queue_position(id)
     }
@@ -353,7 +361,21 @@ impl Ctx<'_, '_> {
     /// The event prefix applied so far, including the current block.
     /// The full replay is accessible outside callbacks via [`Runner::sim`].
     ///
-    /// ```compile_fail
+    /// Inside a callback, the prefix is reachable:
+    ///
+    /// ```
+    /// use hl_replay::strategy::Ctx;
+    /// fn peek(ctx: &Ctx<'_, '_>) {
+    ///     let _ = ctx.events();
+    /// }
+    /// ```
+    ///
+    /// but the simulator, and with it the rest of the replay, is not
+    /// (`Ctx` has no method `sim`). The example above compiles with the
+    /// same import and signature, so this one fails only on the missing
+    /// method (stable rustdoc does not check the error code):
+    ///
+    /// ```compile_fail,E0599
     /// use hl_replay::strategy::Ctx;
     /// fn peek(ctx: &Ctx<'_, '_>) {
     ///     let _ = ctx.sim().replay().events();
@@ -376,6 +398,24 @@ impl Ctx<'_, '_> {
 }
 
 /// A trading strategy driven by the replay.
+///
+/// # Look-ahead in Oxford seeds
+///
+/// On Oxford data the seed book holds only the orders resting before the
+/// window that some event inside the window later touches: a fill, a
+/// cancel or a resize ([`mod@crate::oxford::join`]). The book, the best prices
+/// and sizes and the queue ahead that a strategy sees are therefore
+/// conditioned on future events. A seed order still showing its seed size
+/// at a block is certain to be touched (filled, resized or cancelled)
+/// later in the window, and an order that rested before the window and is
+/// not shown stayed untouched to its end. A strategy can exploit this
+/// without meaning to, for example by preferring levels made of untouched
+/// seed orders, which are certain to trade, shrink or move.
+///
+/// Node data has no such selection: its seed is a checkpoint that lists
+/// every resting order. Use node data for strategy research; on Oxford
+/// data, fill rates are an upper bound and this selection biases results
+/// further.
 pub trait Strategy {
     /// Called once before the first block, on the seeded book.
     fn on_start(&mut self, _ctx: &mut Ctx<'_, '_>) {}

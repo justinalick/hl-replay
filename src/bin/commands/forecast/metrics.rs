@@ -213,6 +213,51 @@ mod tests {
         }
     }
 
+    /// The geometric skip over empty clusters must give the same interval
+    /// as drawing every cluster, empty or not, one at a time. Constant
+    /// deltas cannot show this, because every resample then has the same
+    /// ratio; dropping or mis-weighting the empty clusters changes the width.
+    #[test]
+    fn empty_clusters_match_a_naive_bootstrap() {
+        // 12 populated clusters of 36, with varying sums and row counts.
+        let clusters: Vec<(f64, usize)> = (0..12_u32)
+            .map(|i| {
+                let rows = 1 + (i as usize * 7) % 5;
+                (f64::from(i * i % 11) - 4.0 + 0.3 * rows as f64, rows)
+            })
+            .collect();
+        let count = 36_u64;
+        let [lower, upper] = interval(&clusters, count).unwrap();
+
+        let mut state = 7;
+        let mut draws = Vec::new();
+        while draws.len() < 40_000 {
+            let (mut sum, mut rows) = (0.0, 0);
+            for _ in 0..count {
+                let index = usize::try_from(next(&mut state) % count).unwrap();
+                if let Some(&(delta, size)) = clusters.get(index) {
+                    sum += delta;
+                    rows += size;
+                }
+            }
+            if rows > 0 {
+                draws.push(sum / rows as f64);
+            }
+        }
+        draws.sort_unstable_by(f64::total_cmp);
+        let (want_lower, want_upper) = (draws[999], draws[38_999]);
+        let width = want_upper - want_lower;
+        assert!(width > 0.5, "{want_lower} {want_upper}");
+        assert!(
+            (lower - want_lower).abs() < 0.08 * width,
+            "{lower} vs {want_lower}"
+        );
+        assert!(
+            (upper - want_upper).abs() < 0.08 * width,
+            "{upper} vs {want_upper}"
+        );
+    }
+
     #[test]
     fn sparse_cluster_bounds_require_support_and_are_paired() {
         let rows: Vec<_> = (0..10).map(|i| row(i * 100, true)).collect();

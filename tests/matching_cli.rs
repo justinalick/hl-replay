@@ -26,7 +26,7 @@ fn external_results_are_checked_by_case_and_in_submission_order() {
         matching(&["--verify", path.to_str().unwrap()], code).stdout
     };
     let report: Value = serde_json::from_slice(&verify(&native.to_string(), 0)).unwrap();
-    assert_eq!(report["matched"], 9);
+    assert_eq!(report["matched"], 11);
     verify(&json!([2, native["results"]]).to_string(), 2);
     let results = native["results"].as_object_mut().unwrap();
     let removed = results.remove("ioc-independent").unwrap();
@@ -41,7 +41,7 @@ fn external_results_are_checked_by_case_and_in_submission_order() {
     assert_eq!(
         report,
         json!({
-            "schema": 2, "matched": 7, "missing": ["ioc-independent"],
+            "schema": 2, "matched": 9, "missing": ["ioc-independent"],
             "extra": ["unknown"], "mismatches": ["better-price-first"]
         })
     );
@@ -74,7 +74,7 @@ fn v3_mirrors_bids_and_checks_replacement_outcomes_without_changing_v2() {
     let asks = run("v3");
     assert_eq!(asks["schema"], 3);
     let results = asks["results"].as_object().unwrap();
-    assert_eq!(results.len(), 12);
+    assert_eq!(results.len(), 14);
     for (id, rows) in bids["results"].as_object().unwrap() {
         assert_eq!(&results[&format!("ask-{id}")], rows, "{id}");
     }
@@ -104,7 +104,7 @@ fn v3_verification_distinguishes_null_missing_fields_and_missing_orders() {
     let mut submission: Value =
         serde_json::from_slice(&matching(&["--suite", "v3", "--json"], 0).stdout).unwrap();
     let report = verify(&submission, 0);
-    assert_eq!(report["matched"], 12);
+    assert_eq!(report["matched"], 14);
     assert_eq!(report["differences"], json!([]));
     matching(&["--verify", file], 2);
 
@@ -119,7 +119,7 @@ fn v3_verification_distinguishes_null_missing_fields_and_missing_orders() {
         .unwrap()
         .push(removed.clone());
     let report = verify(&submission, 1);
-    assert_eq!(report["matched"], 10);
+    assert_eq!(report["matched"], 12);
     assert_eq!(report["mismatches"], json!(["ask-ioc-depletion", id]));
     let diffs = report["differences"].as_array().unwrap();
     assert_eq!(diffs.len(), 5);
@@ -246,7 +246,7 @@ fn trace_detects_transient_divergence_and_rejects_the_wrong_source() {
     let file = path.to_str().unwrap();
     let result = matching(&["--verify-trace", file], 1);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["matched"], 8);
+    assert_eq!(report["matched"], 10);
     assert_eq!(
         report["mismatches"],
         json!([{"case":id,"block":2,"differences":[{"case":id,"order":0,"field":"filled","expected":0,"actual":1}]}])

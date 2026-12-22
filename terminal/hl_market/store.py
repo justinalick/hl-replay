@@ -1,6 +1,10 @@
 """Single writer, concurrent read-only consumers. Arrival sequence is authoritative."""
 
+import glob
 import json
+import os
+import secrets
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -80,42 +84,66 @@ def prune(db, cutoff):
 
 
 def export(db, out):
+    """Write the tape as Parquet. ``out`` appears only once the export is complete.
+
+    Files are staged in a unique sibling directory, ``manifest.json`` is written
+    last inside it, and the directory is renamed into place. A failure removes the
+    staging directory, so a retry to the same path works. A retry also removes
+    staging directories that a killed export to the same name left behind.
+    """
     import polars as pl
 
     root = Path(out)
-    root.mkdir(parents=True, exist_ok=False)
-    cur = db.execute(f"SELECT {FIELDS} FROM events ORDER BY seq")
-    count = 0
-    while rows := cur.fetchmany(10000):
-        frame = pl.DataFrame(
-            rows,
-            schema={
-                "seq": pl.Int64,
-                "coin": pl.String,
-                "kind": pl.String,
-                "recv": pl.Int64,
-                "exchange_ms": pl.Int64,
-                "payload": pl.String,
-            },
-            orient="row",
-        )
-        frame = frame.with_columns(
-            pl.from_epoch("recv", time_unit="ms").dt.date().alias("utc")
-        )
-        for (coin, day), chunk in frame.partition_by(
-            ["coin", "utc"], as_dict=True
-        ).items():
-            folder = root / coin.encode().hex() / str(day)
-            folder.mkdir(parents=True, exist_ok=True)
-            chunk.write_parquet(
-                folder / f"{chunk['seq'][0]}.parquet", compression="zstd"
+    if root.exists():
+        raise FileExistsError(f"export destination exists: {root}")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    # Audit R5e: polars globs such as parent/**/*.parquet also match hidden
+    # directories, so remove what a killed export to this name left behind.
+    for stale in root.parent.glob(glob.escape(f".{root.name}.partial-") + "*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    # Audit R5d: mkdir applies the umask, which mkdtemp's 0700 would not.
+    stage = root.parent / f".{root.name}.partial-{secrets.token_hex(8)}"
+    stage.mkdir()
+    try:
+        cur = db.execute(f"SELECT {FIELDS} FROM events ORDER BY seq")
+        count = 0
+        while rows := cur.fetchmany(10000):
+            frame = pl.DataFrame(
+                rows,
+                schema={
+                    "seq": pl.Int64,
+                    "coin": pl.String,
+                    "kind": pl.String,
+                    "recv": pl.Int64,
+                    "exchange_ms": pl.Int64,
+                    "payload": pl.String,
+                },
+                orient="row",
             )
-        count += len(rows)
-    (root / "manifest.json").write_text(
-        json.dumps(
-            {"schema": 1, "rows": count, "time_unit": "ms", "coin_path": "UTF-8 hex"}
+            frame = frame.with_columns(
+                pl.from_epoch("recv", time_unit="ms").dt.date().alias("utc")
+            )
+            for (coin, day), chunk in frame.partition_by(
+                ["coin", "utc"], as_dict=True
+            ).items():
+                folder = stage / coin.encode().hex() / str(day)
+                folder.mkdir(parents=True, exist_ok=True)
+                chunk.write_parquet(
+                    folder / f"{chunk['seq'][0]}.parquet", compression="zstd"
+                )
+            count += len(rows)
+        cur.close()
+        (stage / "manifest.json").write_text(
+            json.dumps(
+                {"schema": 1, "rows": count, "time_unit": "ms", "coin_path": "UTF-8 hex"}
+            )
         )
-    )
+        if root.exists():
+            raise FileExistsError(f"export destination exists: {root}")
+        os.rename(stage, root)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
     return count
 
 
