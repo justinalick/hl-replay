@@ -1,0 +1,2 @@
+# Fixtures compared byte for byte with compressed copies: never convert line endings.
+tests/data/zst/lines.jsonl -text
