@@ -133,6 +133,8 @@ pub(super) fn publish(files: Vec<NamedTempFile>, paths: &[PathBuf]) -> io::Resul
 
 /// Make the entries of `dir` durable (no-op where a directory can't be
 /// opened as a file).
+// Off Unix the body never fails, but callers still need the `Result`.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
