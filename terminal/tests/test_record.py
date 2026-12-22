@@ -136,3 +136,189 @@ def test_snapshot_preserves_receipt_order(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="mismatch"):
             feed.snapshot(db, ["ETH", "BTC"])
         assert len(store.read(db)) == 3
+
+
+def test_failed_export_leaves_nothing_and_retry_works(tmp_path, monkeypatch):
+    import polars as pl
+
+    rows = 25000
+    with closing(store.open_db(tmp_path / "tape", True)) as db:
+        store.append(
+            db,
+            [
+                ("BTC", "trade", i, i, {"px": "1", "sz": "1", "side": "B", "tid": i})
+                for i in range(rows)
+            ],
+        )
+        real = pl.DataFrame.write_parquet
+        calls = []
+
+        def flaky(self, *args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError("disk full (simulated)")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(pl.DataFrame, "write_parquet", flaky)
+        out = tmp_path / "exports" / "out"
+        with pytest.raises(OSError, match="disk full"):
+            store.export(db, out)
+        assert not out.exists()
+        assert list(out.parent.iterdir()) == []
+        monkeypatch.setattr(pl.DataFrame, "write_parquet", real)
+        assert store.export(db, out) == rows
+        assert json.loads((out / "manifest.json").read_text())["rows"] == rows
+        assert pl.read_parquet(out / "**" / "*.parquet").height == rows
+        assert [p.name for p in out.parent.iterdir()] == ["out"]
+        with pytest.raises(FileExistsError):
+            store.export(db, out)
+        assert (out / "manifest.json").exists()
+
+
+def _serve_bad_frame(frame, attempts):
+    def serve_feed(ws):
+        attempts.append(1)
+        for _ in range(3):
+            sub = json.loads(ws.recv())["subscription"]
+            ws.send(
+                json.dumps(
+                    {"channel": "subscriptionResponse", "data": {"subscription": sub}}
+                )
+            )
+        if len(attempts) == 1:
+            ws.send(json.dumps(frame))
+        else:
+            ws.send(
+                json.dumps(
+                    {
+                        "channel": "l2Book",
+                        "data": {
+                            "coin": "BTC",
+                            "time": 2,
+                            "levels": [[{"px": "99", "sz": "1"}], []],
+                        },
+                    }
+                )
+            )
+        try:
+            ws.recv(timeout=5)
+        except Exception:
+            pass
+
+    return serve_feed
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"channel": "trades", "data": None},
+        {"channel": "trades", "data": {"coin": "BTC"}},
+        {"channel": "l2Book", "data": None},
+        {"channel": "l2Book", "data": ["BTC"]},
+        {"channel": "activeAssetCtx", "data": {"coin": "BTC", "ctx": None}},
+        {"channel": "subscriptionResponse", "data": None},
+        ["not", "an", "object"],
+    ],
+)
+def test_malformed_frame_reconnects_with_gap(tmp_path, frame):
+    attempts = []
+    with (
+        serve(_serve_bad_frame(frame, attempts), "127.0.0.1", 0) as srv,
+        closing(store.open_db(tmp_path / "test", True)) as db,
+    ):
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 8
+        feed.capture(
+            db,
+            ["BTC"],
+            url=f"ws://127.0.0.1:{srv.socket.getsockname()[1]}",
+            pause=lambda _: None,
+            stop=lambda: (
+                time.monotonic() >= deadline
+                or db.execute("SELECT count(*) FROM events WHERE kind='book'").fetchone()[0]
+                >= 1
+            ),
+        )
+        srv.shutdown()
+        thread.join(3)
+        kinds = [x["kind"] for x in store.read(db)]
+    assert len(attempts) >= 2
+    assert kinds == ["gap", "gap", "gap", "book", "gap"]
+
+
+def test_malformed_frame_is_a_value_error():
+    for message in (
+        {"channel": "activeAssetCtx", "data": {"coin": "BTC", "ctx": None}},
+        {"channel": "trades", "data": None},
+        {"channel": "l2Book", "data": {"coin": "BTC", "time": 1, "levels": None}},
+    ):
+        with pytest.raises(feed.MalformedFrame):
+            feed.decode(message, 1, ["BTC"])
+    with pytest.raises(feed.SubscriptionError):
+        feed.decode({"channel": "error", "data": None}, 1, ["BTC"])
+
+
+def test_subscription_rejection_stays_fatal(tmp_path):
+    attempts = []
+    frame = {"channel": "error", "data": "Invalid subscription"}
+    with (
+        serve(_serve_bad_frame(frame, attempts), "127.0.0.1", 0) as srv,
+        closing(store.open_db(tmp_path / "test", True)) as db,
+    ):
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        with pytest.raises(ValueError, match="check recorder configuration"):
+            feed.capture(
+                db,
+                ["BTC"],
+                url=f"ws://127.0.0.1:{srv.socket.getsockname()[1]}",
+                pause=lambda _: pytest.fail("retried a subscription rejection"),
+            )
+        srv.shutdown()
+        thread.join(3)
+        assert [x["kind"] for x in store.read(db)] == ["gap", "gap"]
+    assert attempts == [1]
+
+
+def _tape(tmp_path, rows=3):
+    db = store.open_db(tmp_path / "tape", True)
+    store.append(
+        db,
+        [
+            ("BTC", "trade", i, i, {"px": "1", "sz": "1", "side": "B", "tid": i})
+            for i in range(rows)
+        ],
+    )
+    return db
+
+
+def test_export_has_umask_permissions(tmp_path):
+    # Audit R5d: the staged directory must not keep mkdtemp's mode 0700.
+    import os
+
+    old = os.umask(0o027)
+    try:
+        with closing(_tape(tmp_path)) as db:
+            store.export(db, tmp_path / "exports" / "out")
+    finally:
+        os.umask(old)
+    out = tmp_path / "exports" / "out"
+    for path in [out, *out.rglob("*")]:
+        want = 0o750 if path.is_dir() else 0o640
+        assert path.stat().st_mode & 0o777 == want, path
+
+
+def test_export_removes_stale_partials_of_its_name(tmp_path):
+    # Audit R5e: polars globs such as exports/**/*.parquet match hidden
+    # directories, so a killed export's .out.partial-* would be read as data.
+    import polars as pl
+
+    exports = tmp_path / "exports"
+    for name in (".out.partial-killed", ".other.partial-busy"):
+        (exports / name / "x").mkdir(parents=True)
+        pl.DataFrame({"seq": [99]}).write_parquet(exports / name / "x" / "1.parquet")
+    with closing(_tape(tmp_path)) as db:
+        assert store.export(db, exports / "out") == 3
+    assert sorted(p.name for p in exports.iterdir()) == [".other.partial-busy", "out"]
+    assert pl.scan_parquet(exports / "out" / "**" / "*.parquet").collect().height == 3

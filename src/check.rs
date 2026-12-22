@@ -31,9 +31,11 @@
 //! - A repeat whose earlier copy is more than [`HASH_MEMORY`] blocks back
 //!   is not compared, and counts as a conflict.
 //!
-//! A malformed line that is the last line of its file is a truncated tail
-//! (normal for a file the node is still writing) and is skipped. A
-//! malformed line anywhere else makes every block of its file unusable.
+//! A malformed last line of a plain (uncompressed) file with no newline
+//! after it is a truncated tail (normal for a file the node is still
+//! writing) and is skipped. Any other malformed line makes every block of
+//! its file unusable: one with its newline was written whole, and a `.gz`
+//! or `.zst` hour is finished before it is compressed.
 //!
 //! # Limits
 //!
@@ -184,7 +186,8 @@ pub struct FileReport {
     pub rewinds: usize,
     /// Malformed lines other than a truncated tail.
     pub malformed: usize,
-    /// The last line is malformed (cut off mid-write).
+    /// The last line is malformed and has no newline, in a plain file:
+    /// cut off mid-write.
     pub truncated_tail: bool,
     /// The file could not be read to its end.
     pub error: Option<String>,
@@ -336,6 +339,9 @@ fn is_blank(line: &[u8]) -> bool {
 /// Reads lines one ahead, so the last line of a file is known as last.
 struct Lines<R> {
     r: R,
+    /// The file can still be growing (plain, not compressed), so its last
+    /// line can be cut off mid-write.
+    may_grow: bool,
     cur: Vec<u8>,
     next: Vec<u8>,
     has_next: bool,
@@ -345,9 +351,11 @@ struct Lines<R> {
 }
 
 impl<R: BufRead> Lines<R> {
-    fn new(r: R) -> Self {
+    fn new(r: R, path: &Path) -> Self {
+        let name = path.to_string_lossy();
         Self {
             r,
+            may_grow: !(name.ends_with(".gz") || name.ends_with(".zst")),
             cur: Vec::new(),
             next: Vec::new(),
             has_next: false,
@@ -373,8 +381,11 @@ impl<R: BufRead> Lines<R> {
         }
     }
 
-    /// Next non-blank line, its one-based number, and whether it is the
-    /// file's last.
+    /// Next non-blank line, its one-based number, and whether it may be
+    /// cut off: the last line of a file that can still grow, with no
+    /// newline after it. Review finding R1 (2026-12-21): any malformed last
+    /// line used to pass as cut off, so a bad record ending a `.zst` hour
+    /// was dropped without a word.
     fn advance(&mut self) -> io::Result<Option<(usize, bool)>> {
         if let Some(err) = self.pending_error.take() {
             return Err(err);
@@ -394,7 +405,8 @@ impl<R: BufRead> Lines<R> {
             self.pending_error = Some(err);
             return Ok(Some((self.line_no, false)));
         }
-        Ok(Some((self.line_no, !self.has_next)))
+        let cut = self.may_grow && !self.has_next && self.cur.last() != Some(&b'\n');
+        Ok(Some((self.line_no, cut)))
     }
 }
 
@@ -535,7 +547,7 @@ impl StreamScan {
         // Rewinds can put either extreme inside the file, not at its ends.
         let (mut low, mut high) = (u64::MAX, 0);
         let result = (|| -> Result<(), NodeError> {
-            let mut lines = Lines::new(node::open(path)?);
+            let mut lines = Lines::new(node::open(path)?, path);
             while let Some((no, last)) = lines.advance()? {
                 fr.lines += 1;
                 let (b, h, t) = match parse_line(&lines.cur) {
@@ -1456,10 +1468,19 @@ impl CheckReport {
 ///
 /// It applies the module's rewind rule: the first copy of a block is
 /// passed, a later copy must equal it, and a block with two different
-/// copies is an error. A cut-off last line of a file is skipped; any other
-/// malformed line is an error. Blocks missing from the window are an
-/// error at the end. Before returning the final block, the reader scans
-/// the rest of the supplied files for conflicting repeats.
+/// copies is an error. A cut-off last line of a plain file (no newline
+/// after it) is skipped; any other malformed line is an error. Blocks
+/// missing from the window are an error at the end. Before returning the
+/// final block, the reader scans the rest of the supplied files for
+/// conflicting repeats and, with [`WindowReader::scan_to`], for gaps.
+///
+/// An error while reading a file (a cut-off `.gz`, a damaged `.zst`) is
+/// passed on as it is. Only when every file was read to its end without
+/// one, the window's last blocks were not there and no later block was
+/// either, does [`WindowReader::ran_out`] say so: callers that may stop
+/// early (`extract` without `--to`, a load with no end given) check that,
+/// never the error's kind. A block missing with a later one in the files
+/// is a gap, wherever the window ends.
 ///
 /// ```no_run
 /// use hl_replay::check::WindowReader;
@@ -1486,6 +1507,11 @@ pub struct WindowReader {
     seen: FxHashMap<u64, u64>,
     out: Vec<u8>,
     pos: usize,
+    ran_out: Option<u64>,
+    /// Blocks up to here are checked for conflicts and gaps; at least `to`.
+    scan_to: u64,
+    /// The highest block on any line read, in the window or not.
+    high: Option<u64>,
 }
 
 impl WindowReader {
@@ -1504,7 +1530,33 @@ impl WindowReader {
             seen: FxHashMap::default(),
             out: Vec::new(),
             pos: 0,
+            ran_out: None,
+            scan_to: to,
+            high: None,
         }
+    }
+
+    /// Check blocks up to `end` as a window ending there would, while
+    /// passing only those up to `to`: after the final block, the rest of
+    /// the files must hold no conflicting copy of a block up to `end`, and
+    /// no gap below the last block they hold up to `end`. Review finding
+    /// R2 (2026-12-21): a window shortened because one stream ended early
+    /// stopped checking the others at its new end, so a conflicting copy
+    /// or a gap after it went unseen.
+    #[must_use]
+    pub fn scan_to(mut self, end: u64) -> Self {
+        self.scan_to = end.max(self.to);
+        self
+    }
+
+    /// The first block of the window the files do not hold, when every
+    /// file was read cleanly to its end before it and holds no later block:
+    /// the files end early, and every block before it was passed. `None`
+    /// while reading, after a complete window, and after any other error
+    /// (a damaged file, a conflicting copy, a malformed line, a gap).
+    #[must_use]
+    pub fn ran_out(&self) -> Option<u64> {
+        self.ran_out
     }
 
     /// Wrap in a buffered reader.
@@ -1517,6 +1569,17 @@ impl WindowReader {
         io::Error::new(io::ErrorKind::InvalidData, format!("{}: {msg}", self.file))
     }
 
+    /// Block `b` is missing and block `high` is in the files.
+    fn gap(b: u64, high: u64) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "block {b} is missing, but the files hold block {high} after it \
+                 (run `hl-replay check`)"
+            ),
+        )
+    }
+
     /// Leave the next in-window line in `lines.cur`, checking every copy.
     fn next_block(&mut self) -> io::Result<Option<u64>> {
         loop {
@@ -1527,6 +1590,7 @@ impl WindowReader {
                 self.file = p.to_string_lossy().into_owned();
                 self.lines = Some(Lines::new(
                     node::open(&p).map_err(|e| io::Error::other(e.to_string()))?,
+                    &p,
                 ));
             }
             let lines = self.lines.as_mut().expect("set above");
@@ -1539,7 +1603,8 @@ impl WindowReader {
                 Err(_) if last => continue,
                 Err(e) => return Err(self.err(format!("line {no}: {e}"))),
             };
-            if b < self.from || b > self.to {
+            self.high = self.high.max(Some(b));
+            if b < self.from || b > self.scan_to {
                 continue;
             }
             if *self.seen.entry(b).or_insert(h) != h {
@@ -1571,12 +1636,26 @@ impl WindowReader {
                 self.next = None;
                 self.pos = self.out.len();
                 while self.next_block()?.is_some() {}
+                // Past `to`, up to `scan_to`: as a window ending there
+                // would, every block below the highest held must be there.
+                if let Some(high) = self.high {
+                    let end = high.min(self.scan_to);
+                    if let Some(m) = (b..=end).skip(1).find(|x| !self.seen.contains_key(x)) {
+                        return Err(Self::gap(m, high));
+                    }
+                }
             } else {
                 self.next = Some(b + 1);
             }
             self.pos = 0;
             return Ok(true);
         }
+        // Review finding R1 (2026-12-21): a later block in the files makes
+        // this a gap, not the end of the data.
+        if let Some(high) = self.high.filter(|&h| h > want) {
+            return Err(Self::gap(want, high));
+        }
+        self.ran_out = Some(want);
         Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             format!(

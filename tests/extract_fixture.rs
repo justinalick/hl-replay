@@ -3,6 +3,9 @@
 //! events are dropped without touching the kept ones, ranges are cut at
 //! checkpoints, and a damaged or unknown archive is refused.
 
+#[path = "data/zst/frames.rs"]
+mod frames;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -346,6 +349,15 @@ fn cuts_ranges_at_checkpoints() {
     let m = extract::extract(&short, &opts(&["SOL"]), &cut).unwrap();
     assert_eq!(m.to_block, MID);
     assert_eq!(m.segments.len(), 1);
+    // The shortfall is reported, in the manifest and so in `--json`.
+    let short_by = extract::Shortfall {
+        unreached: vec![END],
+        ended: [("diffs", SEED + 7_000), ("fills", SEED + 7_000)]
+            .map(|(s, b)| (s.to_owned(), b))
+            .into(),
+    };
+    assert_eq!(m.short.as_ref(), Some(&short_by));
+    assert_eq!(Archive::open(&cut).unwrap().manifest.short, Some(short_by));
     Archive::open(&cut).unwrap().verify(None).unwrap();
     let strict = tmp("mid-strict");
     let mut range = opts(&["SOL"]);
@@ -355,6 +367,101 @@ fn cuts_ranges_at_checkpoints() {
     for d in [&dir, &out, &second, &first, &short_dir, &cut, &strict] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+fn gz_bytes(lines: &[&str]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    for l in lines {
+        writeln!(e, "{l}").unwrap();
+    }
+    e.finish().unwrap()
+}
+
+/// Audit finding X1 (2026-12-21): without `--to`, a damaged hour in the
+/// middle (a cut-off `.gz`) used to end the archive at the checkpoint
+/// before it, with no word. Only files that end cleanly may end it early;
+/// any decoding error is an error.
+#[test]
+fn a_damaged_middle_hour_is_an_error_without_to() {
+    let dir = tmp("damaged-middle");
+    let mid = mid_checkpoint(&dir);
+    let all = text(&raw("raw_book_diffs"));
+    let lines: Vec<&str> = all.lines().collect();
+    let (a, b) = (idx(MID) + 1_000, idx(MID) + 3_000);
+    let h1 = dir.join("1.gz");
+    let h2 = dir.join("2.gz");
+    let h3 = dir.join("3");
+    std::fs::write(&h1, gz_bytes(&lines[..a])).unwrap();
+    std::fs::write(&h3, lines[b..].join("\n") + "\n").unwrap();
+    let whole = gz_bytes(&lines[a..b]);
+    for damaged in [false, true] {
+        let bytes = if damaged {
+            &whole[..whole.len() / 2]
+        } else {
+            &whole[..]
+        };
+        std::fs::write(&h2, bytes).unwrap();
+        let mut input = fixture_input(&[(MID, mid.clone())]);
+        input.diffs = vec![h1.clone(), h2.clone(), h3.clone()];
+        let out = tmp("damaged-middle-out");
+        let r = extract::extract(&input, &opts(&["SOL"]), &out);
+        if damaged {
+            let e = r.unwrap_err().to_string();
+            assert!(!out.join(extract::MANIFEST).exists());
+            // The decoder's error, not a shortfall.
+            assert!(!e.contains("does not reach"), "{e}");
+        } else {
+            let m = r.unwrap();
+            assert_eq!((m.to_block, m.segments.len()), (END, 2));
+            assert_eq!(m.short, None);
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review objection (2026-12-21): a multi-frame `.zst` cut inside a later
+/// frame must fail both an extract without `--to` and a load with no end,
+/// not end them at the last checkpoint before the cut.
+#[test]
+fn a_zst_file_cut_inside_a_later_frame_is_an_error() {
+    let dir = tmp("zst-cut");
+    let mid = mid_checkpoint(&dir);
+    let all = text(&raw("raw_book_diffs"));
+    let lines: Vec<String> = all.lines().map(str::to_owned).collect();
+    let first = idx(MID) + 2_000;
+    let whole = frames::frames_of_lines(&lines, &[first], frames::Check::Good);
+    let first_len = frames::frames_of_lines(&lines[..first], &[], frames::Check::Good).len();
+    let zst = dir.join("diffs.zst");
+    for cut in [None, Some(first_len + (whole.len() - first_len) / 2)] {
+        std::fs::write(&zst, &whole[..cut.unwrap_or(whole.len())]).unwrap();
+        let mut input = fixture_input(&[(MID, mid.clone())]);
+        input.diffs = vec![zst.clone()];
+        let out = tmp("zst-cut-out");
+        let r = extract::extract(&input, &opts(&["SOL"]), &out);
+        let files = NodeFiles {
+            diffs: vec![zst.clone()],
+            ..raw_files(vec![ck(SEED), mid.clone(), ck(END)], vec![SEED, MID, END])
+        };
+        let loaded = files.load(&sol(), Window::default());
+        if cut.is_some() {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("zstd frame 2"), "{e}");
+            let e = loaded.unwrap_err().to_string();
+            assert!(e.contains("zstd frame 2"), "{e}");
+        } else {
+            let m = r.unwrap();
+            assert_eq!((m.to_block, m.short), (END, None));
+            loaded.unwrap().verify(ReplayConfig::default()).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Line of block `b` in the fixture (every block once, in order).
+fn idx(b: u64) -> usize {
+    usize::try_from(b - SEED - 1).unwrap()
 }
 
 #[test]
@@ -567,4 +674,127 @@ fn command_line_named_files_and_symlinks() {
     for d in [&cks, &out] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// Review finding R1 (2026-12-21): without `--to`, a block missing in the
+/// middle of the diffs was taken for the end of the data, and the archive
+/// ended at the checkpoint before it with exit 0. Blocks after it are in
+/// the files, so it is a gap: an error, as `check` says.
+#[test]
+fn a_gap_in_the_middle_is_an_error_without_to() {
+    let dir = tmp("mid-gap");
+    let mid = mid_checkpoint(&dir);
+    let all = text(&raw("raw_book_diffs"));
+    let gap = MID + 1_000;
+    let kept: Vec<&str> = all
+        .lines()
+        .enumerate()
+        .filter(|&(i, _)| i != idx(gap))
+        .map(|(_, l)| l)
+        .collect();
+    let diffs = dir.join("diffs.jsonl");
+    std::fs::write(&diffs, kept.join("\n") + "\n").unwrap();
+    let mut input = fixture_input(&[(MID, mid)]);
+    input.diffs = vec![diffs];
+    let out = tmp("mid-gap-out");
+    let e = extract::extract(&input, &opts(&["SOL"]), &out)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(&format!("block {gap} is missing")), "{e}");
+    assert!(!out.join(extract::MANIFEST).exists());
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review finding R1 (2026-12-21): a malformed last line was skipped in any
+/// file, so a bad record ending a `.zst` hour vanished and the extract
+/// succeeded. Only an unterminated last line of a plain file (one the node
+/// may still be writing) is skipped now; a `.zst` or `.gz` hour is
+/// finished, and a line with its newline was written whole.
+#[test]
+fn a_malformed_last_line_is_skipped_only_while_a_plain_file_grows() {
+    let dir = tmp("bad-tail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let all = text(&raw("raw_book_diffs"));
+    let bad_line = all.lines().count() + 1;
+    // The other cases, on small files: `check_fixture`.
+    for (name, terminated, ok) in [("diffs", false, true), ("diffs.zst", true, false)] {
+        let mut body = all.clone() + r#"{"local_time":"x","block_number":"#;
+        if terminated {
+            body.push('\n');
+        }
+        let p = dir.join(name);
+        let bytes = if name == "diffs.zst" {
+            frames::frame(body.as_bytes(), frames::Check::Good)
+        } else {
+            body.into_bytes()
+        };
+        std::fs::write(&p, bytes).unwrap();
+        let mut input = fixture_input(&[]);
+        input.diffs = vec![p.clone()];
+        let out = tmp("bad-tail-out");
+        let r = extract::extract(&input, &opts(&["SOL"]), &out);
+        if ok {
+            assert_eq!(r.unwrap().to_block, END);
+        } else {
+            let e = r.unwrap_err().to_string();
+            assert!(
+                e.contains(&format!("line {bad_line}")),
+                "{name} {terminated}: {e}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::remove_file(p).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audit finding N9: on the command line, an extract that stops before a
+/// checkpoint the data does not reach says so on stderr, `--json` or not.
+#[test]
+fn command_line_warns_of_checkpoints_beyond_the_data() {
+    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let cks = tmp("cli-beyond-cks");
+    std::fs::create_dir_all(&cks).unwrap();
+    let beyond = END + 10_000;
+    for (h, from) in [(SEED, SEED), (END, END), (beyond, END)] {
+        std::fs::copy(ck(from), cks.join(format!("l4_{h}.json.gz"))).unwrap();
+    }
+    for json in [false, true] {
+        let out = tmp("cli-beyond");
+        let (diffs, fills) = (raw("raw_book_diffs"), raw("fills"));
+        let mut args = vec![
+            "extract",
+            "--diffs",
+            diffs.to_str().unwrap(),
+            "--fills",
+            fills.to_str().unwrap(),
+            "--checkpoints",
+            cks.to_str().unwrap(),
+            "--coins",
+            "SOL",
+            "--no-verify",
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        if json {
+            args.push("--json");
+        }
+        let o = std::process::Command::new(bin)
+            .args(&args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "warning: the data ends before checkpoint(s) [{beyond}] \
+                 (diffs at block {END}, fills at block {END}); the archive stops at block {END}"
+            )),
+            "{stderr}"
+        );
+        assert_eq!(Archive::open(&out).unwrap().manifest.to_block, END);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    let _ = std::fs::remove_dir_all(&cks);
 }

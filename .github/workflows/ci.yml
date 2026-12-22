@@ -50,6 +50,11 @@ jobs:
           cargo build --example viewer_clip
           python3 scripts/test_viewer_clip.py
           node scripts/test_viewer.mjs
+      # `cargo test` builds examples but never compiles or runs their
+      # #[cfg(test)] modules (examples are not `test = true`), so run them here.
+      - name: Example tests (holdout_sums, queue_value_twins, viewer_clip)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test --examples
       # The steps below run even when an earlier step failed (not when the run
       # is cancelled), so a formatting slip cannot hide a lint or test failure.
       - run: cargo clippy --all-targets -- -D warnings
@@ -70,6 +75,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --features tools --lib --test execution_cli
         if: ${{ !cancelled() }}
+      - run: cargo doc --no-deps --features tools
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   spec-mutants:
     # Each patch in tests/spec/mutants seeds one bug into the simulator's
@@ -110,8 +119,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo clippy -p hl-replay-py -- -D warnings
-      # A lint failure must not hide the binding tests either.
-      - run: pip install ./python pytest
+      # Plain `cargo test` covers only the root package; the bindings crate
+      # has its own Rust unit tests (python/src/risk.rs).
+      - run: cargo test -p hl-replay-py --lib --locked
+        if: ${{ !cancelled() }}
+      # A lint failure must not hide the binding tests either. numpy is
+      # installed first so numpy-gated assertions run instead of skipping.
+      - run: pip install ./python pytest numpy
         if: ${{ !cancelled() }}
       - run: pytest -q python/tests
         if: ${{ !cancelled() }}
@@ -125,6 +139,9 @@ jobs:
         if: ${{ !cancelled() }}
       - name: Queue study reducer matches the original sums
         run: pip install numpy && python -B scripts/test_queue_value_stream.py
+        if: ${{ !cancelled() }}
+      - name: Published inventory CSVs regenerate byte for byte
+        run: python3 -I scripts/public_inventory.py && git diff --exit-code -- 'src/public_data/*.csv'
         if: ${{ !cancelled() }}
       - name: Committed study JSON is strict (no NaN or Infinity)
         run: python3 -I scripts/check_strict_json.py docs
@@ -160,20 +177,25 @@ jobs:
         run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"
 
   terminal:
-    name: Terminal (${{ matrix.deps }})
+    name: Terminal (${{ matrix.deps }}, Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         deps: [minimum, latest]
+        python: ["3.12"]
+        include:
+          # The declared floor (requires-python >= 3.10).
+          - deps: minimum
+            python: "3.10"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - if: matrix.deps == 'minimum'
         run: python -m pip install websockets==15.0 polars==1.0.0
       - run: python -m pip install ./python ./terminal pytest playwright

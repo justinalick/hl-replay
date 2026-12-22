@@ -349,3 +349,47 @@ fn fills_missing_trades_inside_present_lines_are_refused() {
         .collect();
     assert!(refused(kept.join("\n").as_bytes()));
 }
+
+/// Audit finding N4 (2026-12-21): raw statuses, like diffs and fills,
+/// reject a selected block that repeats or comes after a higher one, even
+/// an identical copy: a node that restarted could rewrite a status with a
+/// different time in force. Blocks outside the window may repeat.
+#[test]
+fn raw_statuses_cannot_repeat_or_rewind_a_selected_block() {
+    let st = |b: u64, tif: &str| {
+        line(
+            b,
+            b,
+            &format!(
+                r#"["m",{{"status":"open","order":{{"coin":"SOL","oid":{b},"tif":"{tif}"}}}}]"#
+            ),
+        )
+    };
+    let reader = || NodeReader::new("SOL", scale()).blocks(Some(101), Some(103));
+    let read = |lines: &[String]| reader().statuses(lines.join("\n").as_bytes());
+    // In order, with repeats and rewinds before the window: fine.
+    read(&[
+        st(99, "Alo"),
+        st(100, "Gtc"),
+        st(99, "Gtc"),
+        st(101, "Alo"),
+        st(103, "Gtc"),
+    ])
+    .unwrap();
+    for bad in [
+        vec![st(101, "Alo"), st(102, "Alo"), st(102, "Gtc")],
+        vec![st(101, "Alo"), st(102, "Alo"), st(102, "Alo")],
+        vec![st(101, "Alo"), st(103, "Alo"), st(102, "Alo")],
+        vec![st(101, "Alo"), st(104, "Alo"), st(103, "Alo")],
+        vec![st(100, "Alo"), st(102, "Alo"), st(101, "Gtc")],
+    ] {
+        let e = read(&bad).err().unwrap().to_string();
+        assert!(e.contains("repeated or rewound statuses"), "{e}");
+    }
+    // Without a window every block is selected.
+    let e = NodeReader::new("SOL", scale())
+        .statuses([st(5, "Alo"), st(5, "Gtc")].join("\n").as_bytes())
+        .err()
+        .unwrap();
+    assert!(e.to_string().contains("block 5 after block 5"), "{e}");
+}

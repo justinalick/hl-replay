@@ -406,6 +406,19 @@ impl Session {
     }
 
     /// Run a Python strategy over the replay with hypothetical orders.
+    ///
+    /// On Oxford data the seed book holds only the pre-window orders that
+    /// some event inside the window later touches (fill, cancel or
+    /// resize), so the `Context` book, best prices and sizes and the size
+    /// ahead in `resting` are conditioned on future events: each seed order
+    /// is touched at least once in the window. Node data seeds from a
+    /// checkpoint listing every resting order; use it for strategy
+    /// research (`hl_replay::strategy::Strategy`, "Look-ahead in Oxford
+    /// seeds").
+    ///
+    /// Simulated orders pay no priority fee unless `alo_rate` is nonzero,
+    /// which needs `alo_rates`: then every fresh post-only order that
+    /// rests pays it at placement, filled or not.
     #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
@@ -690,7 +703,8 @@ enum PyAction {
 
 /// What a Python strategy sees in one call, and the actions it takes.
 /// Actions run in the order they are taken, after the call returns; each
-/// takes effect `latency` blocks later.
+/// takes effect `latency` blocks later. On Oxford data the book it shows
+/// includes seed orders chosen by later events (see `Session::simulate`).
 #[pyclass(unsendable)]
 struct Context {
     /// Running count of the block just applied; None before the first block.

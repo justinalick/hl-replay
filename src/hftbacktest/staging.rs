@@ -105,10 +105,68 @@ pub(super) fn publish(files: Vec<NamedTempFile>, paths: &[PathBuf]) -> io::Resul
     }
     #[cfg(not(unix))]
     drop(modes);
+    // Contents reach the disk before any name points at them: after a
+    // crash a destination holds the old file or the whole new one, never
+    // an empty or partial one.
+    for (file, path) in files.iter().zip(paths) {
+        file.as_file().sync_all()?;
+        trace(|| format!("sync {}", path.display()));
+    }
     for (file, path) in files.into_iter().zip(paths) {
         file.persist(path).map_err(|e| e.error)?;
+        trace(|| format!("rename {}", path.display()));
+    }
+    // Then the renames themselves.
+    let mut dirs: Vec<&Path> = Vec::new();
+    for p in paths {
+        let dir = parent(p);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    for dir in dirs {
+        sync_dir(dir)?;
+        trace(|| format!("sync dir {}", dir.display()));
     }
     Ok(())
+}
+
+/// Make the entries of `dir` durable (no-op where a directory can't be
+/// opened as a file).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        match fs::File::open(dir)?.sync_all() {
+            // Some filesystems can't sync a directory: nothing more to do.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            r => r,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record a publication step for the tests.
+fn trace(step: impl FnOnce() -> String) {
+    #[cfg(test)]
+    TRACE.with(|t| t.borrow_mut().push(step()));
+    #[cfg(not(test))]
+    let _ = step;
 }
 
 #[cfg(test)]
@@ -173,6 +231,36 @@ mod tests {
             assert!(stage(std::slice::from_ref(&path)).is_err());
         }
         assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+
+    /// Every file is synced before the first rename, and each directory
+    /// after the last one.
+    #[test]
+    fn publish_syncs_files_before_renaming_and_directories_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let paths = [
+            dir.path().join("a.npy"),
+            sub.join("b.npy"),
+            dir.path().join("c.npy"),
+        ];
+        let mut files = stage(&paths).unwrap();
+        for file in &mut files {
+            file.write_all(b"complete").unwrap();
+        }
+        TRACE.with(|t| t.borrow_mut().clear());
+        publish(files, &paths).unwrap();
+        let steps = TRACE.take();
+        let show = |p: &Path| p.display().to_string();
+        let mut want: Vec<String> = paths.iter().map(|p| format!("sync {}", show(p))).collect();
+        want.extend(paths.iter().map(|p| format!("rename {}", show(p))));
+        want.push(format!("sync dir {}", show(dir.path())));
+        want.push(format!("sync dir {}", show(&sub)));
+        assert_eq!(steps, want);
+        for path in &paths {
+            assert_eq!(fs::read(path).unwrap(), b"complete");
+        }
     }
 
     #[test]

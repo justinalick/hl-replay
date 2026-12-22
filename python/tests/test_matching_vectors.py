@@ -214,6 +214,19 @@ def test_trace_captures_pending_orders_and_replacements():
         assert frames[-1] == case["expected"]
 
 
+def test_fills_ahead_and_prints_through_move_the_queue():
+    # A reader that never advances the queue on fills ahead, or that blocks
+    # a print through the price while lots remain ahead, must fail these.
+    for version, prefix in (("v2", ""), ("v3", "ask-")):
+        traces = results(load_suite(version), trace=True)["traces"]
+        advance = traces[prefix + "fill-ahead-advances-queue"]
+        assert [rows[0]["ahead"] for rows in advance] == [None, 5, 2]
+        assert advance[-1][0]["filled"] == 0
+        through = traces[prefix + "print-through-queue-ahead"]
+        assert through[1][0]["ahead"] == 5
+        assert through[-1][0]["status"] == "Filled"
+
+
 def test_generated_traces_need_no_expected_rows():
     import pytest
 

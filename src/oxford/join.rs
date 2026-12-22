@@ -38,6 +38,15 @@
 //!
 //! Orders touched before their `new` were resting before the data starts.
 //! They become seed orders, ordered by (creation time, oid).
+//!
+//! So the seed holds only the pre-window orders that some event inside the
+//! window touches; an order that rested through the whole window untouched
+//! never appears. The seed is chosen by the future: every seed order is
+//! touched (filled, resized or cancelled) at least once in the window. A
+//! strategy run on this seed sees a book and queues conditioned on later
+//! events (see
+//! [`Strategy`](crate::strategy::Strategy#look-ahead-in-oxford-seeds));
+//! node checkpoints list every resting order and have no such selection.
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 

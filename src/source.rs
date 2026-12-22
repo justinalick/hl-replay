@@ -35,6 +35,15 @@ pub use crate::market::Market;
 /// Blocks to load. `from_block` picks the seeding checkpoint: the last one
 /// at or before `from_block - 1` (the first one when unset). Both ends are
 /// inclusive; unset means as far as the files go.
+///
+/// For node data with no `to_block`, the load ends at the last checkpoint
+/// every stream reaches: checkpoints after the end of the files (one
+/// written before its hour was flushed, say) are left out and listed in
+/// [`crate::node::NodeReport::checkpoints_beyond_data`]. Only files read
+/// cleanly to their end, holding no block after the first one missing,
+/// allow this; a gap or a damaged file is an error. Every stream is still
+/// checked for gaps and conflicting copies up to the last checkpoint
+/// found. With a `to_block`, data that stops before it is an error.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Window {
     /// First block wanted.
@@ -244,23 +253,74 @@ impl Source for NodeFiles {
         // the window once, in order, so a node that restarted and rewrote
         // blocks (node issue 136) still loads; differing copies or a gap
         // are errors.
-        let to = w
-            .to_block
-            .or_else(|| cks.iter().filter_map(|c| c.last().map(|c| c.height)).max())
-            .unwrap_or(0);
         let from = start.unwrap_or(0);
-        let window = |files: &[PathBuf]| WindowReader::new(files, from, to).into_buf_read();
         let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
-        let mut reader = NodeReader::many(&coins).blocks(start, Some(to));
-        if !self.statuses.is_empty() {
-            reader = reader.statuses(window(&self.statuses))?;
+        let mut beyond: Vec<u64> = Vec::new();
+        let last = |cks: &[Vec<Checkpoint>]| {
+            w.to_block
+                .or_else(|| cks.iter().filter_map(|c| c.last().map(|c| c.height)).max())
+                .unwrap_or(0)
+        };
+        // A shortened window still checks every stream for gaps and
+        // conflicting copies up to the full window's end (review finding
+        // R2, 2026-12-21).
+        let full = last(&cks);
+        loop {
+            let to = last(&cks);
+            let window = |files: &[PathBuf]| {
+                WindowReader::new(files, from, to)
+                    .scan_to(full)
+                    .into_buf_read()
+            };
+            let (mut diffs, mut fills) = (window(&self.diffs), window(&self.fills));
+            let mut statuses = (!self.statuses.is_empty()).then(|| window(&self.statuses));
+            let read = (|| {
+                let mut reader = NodeReader::many(&coins).blocks(start, Some(to));
+                if let Some(st) = statuses.as_mut() {
+                    reader = reader.statuses(st)?;
+                }
+                reader.read_many(&mut diffs, &mut fills)
+            })();
+            let err = match read {
+                Ok(data) => {
+                    return Ok(data
+                        .into_iter()
+                        .zip(cks)
+                        .map(|(mut data, checkpoints)| {
+                            data.report.checkpoints_beyond_data.clone_from(&beyond);
+                            Loaded::Node { data, checkpoints }
+                        })
+                        .collect());
+                }
+                Err(e) => e,
+            };
+            // With no end asked, files that end cleanly before the last
+            // checkpoint end the window at the last checkpoint every
+            // stream reaches. Anything else, a damaged file included, is
+            // an error, as is any shortfall before an asked end.
+            let ran_out = [Some(&diffs), Some(&fills), statuses.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.get_ref().ran_out())
+                .min();
+            let (None, Some(missing)) = (w.to_block, ran_out) else {
+                return Err(err.into());
+            };
+            let mut dropped = false;
+            for c in &mut cks {
+                while c.len() > 1 && c.last().is_some_and(|c| c.height >= missing) {
+                    let h = c.pop().expect("more than one").height;
+                    dropped = true;
+                    if !beyond.contains(&h) {
+                        beyond.push(h);
+                    }
+                }
+            }
+            if !dropped || cks.iter().any(|c| c.len() < 2) {
+                return Err(err.into());
+            }
+            beyond.sort_unstable();
         }
-        let data = reader.read_many(window(&self.diffs), window(&self.fills))?;
-        Ok(data
-            .into_iter()
-            .zip(cks)
-            .map(|(data, checkpoints)| Loaded::Node { data, checkpoints })
-            .collect())
     }
 }
 

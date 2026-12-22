@@ -148,6 +148,7 @@ python -m hl_replay quality --fixture xyz:GOLD --options '{"budget":50000,"sampl
 
 **11 • Shadow.** Use a dedicated reader thread for polling and capture. This records unsigned, hypothetical orders with zero priority and no impact. Never supply keys. The local journal uses exclusive creation and mode 0600 on Unix.
 
+<!-- not run: needs a serving hl.Live reader -->
 ```python
 from hl_replay.shadow import Journal, parity
 
@@ -162,7 +163,7 @@ Run `python -m hl_replay parity --source source.json --options '{"path":"probe.j
 
 ### 12 • Compare matching engines
 
-The [original seven cases](../src/public_data/matching-v1.json) check single bids, including the 400 ms priority cutoff. The [nine multi-order cases](../src/public_data/matching-v2.json) check how orders interact. All outcomes are hand-calculated examples of the simulator's rules. Agreement cannot establish how the exchange would handle a real order.
+The [original seven cases](../src/public_data/matching-v1.json) check single bids, including the 400 ms priority cutoff. The [eleven multi-order cases](../src/public_data/matching-v2.json) check how orders interact. All outcomes are hand-calculated examples of the simulator's rules. Agreement cannot establish how the exchange would handle a real order.
 
 From a checkout, build the current CLI and compare the native engine with the independent Python reader. The reader needs only Python 3.9+ and its standard library.
 
@@ -174,7 +175,7 @@ python3 python/tests/test_matching_vectors.py > independent.json
 target/debug/hl-replay matching --verify independent.json
 ```
 
-To test another engine, feed it `cases.json` and write its final order states in the same format as `native.json`. Pass that file to `--verify`. The command compares results against the embedded expectations. It never executes a submitted file. A clean comparison reports `matched: 9` with empty `missing`, `extra` and `mismatches` lists. Differences exit 1 and identify the affected cases. Invalid JSON, a wrong schema or invalid usage exits 2. The native run also exits 1 if its results disagree with the expectations.
+To test another engine, feed it `cases.json` and write its final order states in the same format as `native.json`. Pass that file to `--verify`. The command compares results against the embedded expectations. It never executes a submitted file. A clean comparison reports `matched: 11` with empty `missing`, `extra` and `mismatches` lists. Differences exit 1 and identify the affected cases. Invalid JSON, a wrong schema or invalid usage exits 2. The native run also exits 1 if its results disagree with the expectations.
 
 | Cases | What to check |
 |---|---|
@@ -183,6 +184,8 @@ To test another engine, feed it `cases.json` and write its final order states in
 | `cancel-before-print`, `cancel-after-print` | Moving cancels after takers changes which bid fills first and whether its cancel misses. |
 | `system-cancel-clears-queue`, `blocker-remains` | A print behind both bids can fill them only if the historical order ahead is removed within that block. |
 | `cancel-before-gtc`, `cancel-after-gtc` | A cancel arriving alongside a GTC misses the pending order under the usual phase order. The ALO is already resting. |
+| `fill-ahead-advances-queue` | A partial fill of the historical order ahead, five lots down to two, moves the bid up to two lots ahead without filling it. |
+| `print-through-queue-ahead` | A print at 99 fills the bid at 100 although five historical lots still rest ahead of it there. The trade reached a worse price, so the engine skipped those lots. |
 
 Each entry of `cases` identifies a scenario by `id`. Set `impact` and `cancel_timing` from that entry, replay its `blocks` and compare the final order states with `expected`. With `impact` enabled, orders consume shared liquidity in price and time order. With it disabled, each order sees the original historical flow.
 
@@ -194,7 +197,7 @@ Each case starts with an empty book, integer ticks and lots, one block of latenc
 
 #### Ask orders and replacements
 
-Choose `--suite v3` before the operation to run [12 ask cases](../src/public_data/matching-v3.json). The default remains `--suite v2`. Supply the same suite to the producer and verifier. A schema mismatch exits 2.
+Choose `--suite v3` before the operation to run [14 ask cases](../src/public_data/matching-v3.json). The default remains `--suite v2`. Supply the same suite to the producer and verifier. A schema mismatch exits 2.
 
 ```sh
 target/debug/hl-replay matching --suite v3 --vectors > asks.json
@@ -203,7 +206,7 @@ python3 python/tests/test_matching_vectors.py --suite v3 > independent-asks.json
 target/debug/hl-replay matching --suite v3 --verify independent-asks.json
 ```
 
-The first nine cases mirror the bids. Each case has a `side` for submitted orders. Swap historical sides, replace every price with 200 minus that price and give lower asks priority. Sizes and final outcomes stay the same.
+The first eleven cases mirror the bids. Each case has a `side` for submitted orders. Swap historical sides, replace every price with 200 minus that price and give lower asks priority. Sizes and final outcomes stay the same.
 
 The action `["modify", index, price, size]` targets an existing order. Append its replacement to the results in action order, even on failure. At the next block's post-only phase, cancel the original and try to place the new order as post-only.
 
@@ -258,7 +261,9 @@ Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timin
 target/debug/hl-replay holdout tests/fixtures/node_hip3 xyz:GOLD 4
 ```
 
-For your own recording, supply a node directory with checkpoints, book diffs, fills and order statuses, then the market and its size decimals. The command verifies the replay through its last usable checkpoint. A failed verification exits 2. A completed measurement exits 0 even when predictions disagree.
+For your own recording, supply a node directory with checkpoints, book diffs, fills and order statuses, then the market and its size decimals. Unlike `forecast`, `holdout` reads only the node directory layout, not an archive from `extract`. The command verifies the replay through its last usable checkpoint. A failed verification exits 2. A completed measurement exits 0 even when predictions disagree.
+
+Scores cover heights up to `window.verified_to`. The `window` fields `blocks`, `paid_taker_blocks` and `adds_tif_guessed` count everything read from the files, including any blocks after the last compared checkpoint, which the replay leaves out. If the data run past that checkpoint, these counts describe more than the scored span. On the GOLD fixture all 10,000 blocks read are verified.
 
 For each eligible resting order, the simulator places a hypothetical replacement at the recorded arrival and hides the order's own prints from that replacement. The rest of the historical flow remains visible. Scoring uses the recorded lifetime, including cancellation timing, and stops at the window end for live orders. Timing is in blocks touching this market. This tests fill reconstruction conditional on that history. It cannot predict future submissions or measure network latency.
 
@@ -292,7 +297,7 @@ These are different historical questions. The last row measures allocation given
 
 - `reconstruction.crossed_tape` groups the aggressor leg of each trade by block, phase, side and price, dropping maker identity and the split across makers. Each group consumes only its reported price level. The 87 prints include 66 scheduled TWAP slices.
 - `reconstruction.submitted` uses limit price, size and direction from signed IOC, GTC and FrontendMarket orders in recorded bundle order. It ignores responses and walks marketable prices best first. It cannot determine acceptance, enforce account constraints, reconstruct modifies or infer scheduled TWAP slices. Of the 10,000 heights, 4,920 have command records. The report counts skipped actions across all assets, including 819 batch modifications here. The file includes five zero-price, zero-size messages counted separately within the request totals. Absent heights supply no demand. The score still includes orders at those heights.
-- Each block starts with the historical book rebuilt through the previous block. Scheduled prints consume that opening queue after any cancels marked as leading events. A user cancel can be scheduled without a distinct status. At each scheduled trade price, the reader tries both applying and deferring those cancels. It skips the block when the recipients or quantities differ. The regular phase applies recorded post-only adds and user cancels before matching, preserving priority insertion. This approximates a single batch and can miss interleaved actions. Same-block maker fills and size reductions never choose a recipient. If the passive changes cannot be applied or a taker-phase add, modify, resize or exchange cancellation can affect a regular trade at a reachable level, the entire block is counted in `abstained_blocks` and contributes no credits.
+- Each block starts with the historical book rebuilt through the previous block. Scheduled prints consume that opening queue after any cancels marked as leading events. A user cancel can be scheduled without a distinct status. At each scheduled trade price, the reader tries both applying and deferring those cancels. It skips the block when the recipients or quantities differ. The regular phase applies recorded post-only adds and user cancels before matching, preserving priority insertion. This approximates a single batch and can miss interleaved actions. Same-block maker fills and size reductions never choose a recipient. If the passive changes cannot be applied or a taker-phase add, modify, resize or exchange cancellation can affect a regular trade at a reachable level, the entire block is counted in `abstained_blocks` and contributes no credits. The recorded fills of scored orders in that block still count in `alo` (`lots.recorded`, `recorded_only` and the error), so abstentions bias the comparison toward misses. Both GOLD runs abstain on no block.
 - `all_queues` includes seed orders and other ineligible orders. Unassigned lots include unmarketable demand. In `alo`, reconstructed lots are capped at each order's original resting size because historical queues reset between blocks. `capped` reports discarded excess. `matched` sums the smaller of recorded and reconstructed lots for each order. Timing uses chain heights.
 
 The normal node replay still needs the original recording, including maker fills, to validate checkpoints, rebuild prior book states and score the results. The separation applies to allocation within a block. This tool cannot recover missing source files.
@@ -364,6 +369,6 @@ Bias and binned error are in percentage points. On the later SOL, ETH and BTC re
 
 ## Review and release gates
 
-Run `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
+Run `cargo test --locked`, `cargo test --locked --features tools --lib --test execution_cli`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --features tools --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. Only the `tools` build compiles and tests `review` and `benchmark`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
 
-Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, day-clustered uncertainty and extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Exchange conformance would require independent observations of actual matching outcomes.
+Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Exchange conformance would require independent observations of actual matching outcomes.

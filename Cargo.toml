@@ -19,7 +19,7 @@ flate2 = "1"
 notify = "8.2"
 tempfile = "3.27"
 rustc-hash = "2"
-ruzstd = "0.7"
+ruzstd = { version = "0.7", features = ["hash"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Only for `hl-replay review` and `hl-replay benchmark` (feature "tools").
@@ -45,6 +45,10 @@ dhat = "0.3"
 # builds on `rust-version` above.
 hftbacktest = { version = "=0.9.4", default-features = false, features = ["backtest"] }
 proptest = "1"
+
+# docs.rs: document the `review` and `benchmark` modules behind feature "tools".
+[package.metadata.docs.rs]
+features = ["tools"]
 
 [lints.rust]
 unsafe_code = "forbid"

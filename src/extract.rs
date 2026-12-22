@@ -36,7 +36,12 @@
 //! replay can only start from a book and is only verified where it meets
 //! one. `from_block` picks the last checkpoint before it as the seed;
 //! `to_block` picks the last checkpoint at or before it as the end. With
-//! no `to_block`, the archive ends at the last checkpoint the data reaches.
+//! no `to_block`, the archive ends at the last checkpoint the data reaches
+//! in every stream, and [`Manifest::short`] names the checkpoints left out
+//! and where each stream ended. Only files that end cleanly, with no block
+//! after the first one missing, allow this: a gap (review finding R1) or a
+//! damaged file anywhere (a cut-off `.gz` hour, a `.zst` frame that fails
+//! its checksum) is an error, as is data that stops before `to_block`.
 //!
 //! # Memory
 //!
@@ -45,7 +50,7 @@
 //! loads one checkpoint interval at a time.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -289,6 +294,23 @@ pub struct Manifest {
     /// Per coin, the replay check run after writing; empty when skipped.
     #[serde(default)]
     pub verified: Vec<Verified>,
+    /// Set when no `to_block` was asked and the data ended before the
+    /// last checkpoint found: the archive stops at the last checkpoint
+    /// every stream reaches. Absent from the file otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<Shortfall>,
+}
+
+/// Where the data ran out, for an extract with no `to_block` that stopped
+/// before the last checkpoint found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortfall {
+    /// Checkpoints after the archive's `to_block` that the data does not
+    /// reach in every stream, so they were left out.
+    pub unreached: Vec<u64>,
+    /// Each stream whose files ended early (every file read cleanly to
+    /// its end), with the last block they hold.
+    pub ended: BTreeMap<String, u64>,
 }
 
 /// A block range as asked, for the manifest.
@@ -393,8 +415,9 @@ fn finish(enc: GzEncoder<BufWriter<File>>) -> io::Result<()> {
 struct StreamOut {
     segments: Vec<FileEntry>,
     totals: StreamTotals,
-    /// The data ended (no explicit end asked) before this checkpoint.
-    short: bool,
+    /// No explicit end was asked and the files ended cleanly before this
+    /// block: the first one missing.
+    short: Option<u64>,
 }
 
 /// Cut one stream into checkpoint intervals.
@@ -416,7 +439,7 @@ fn cut_stream(
     let mut out = StreamOut {
         segments: Vec::with_capacity(ends.len()),
         totals: StreamTotals::default(),
-        short: false,
+        short: None,
     };
     let mut seg_from = from;
     let mut line = String::new();
@@ -436,13 +459,18 @@ fn cut_stream(
             line.clear();
             let n = match reader.read_line(&mut line) {
                 Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !strict => {
-                    drop(enc);
-                    fs::remove_file(&path)?;
-                    out.short = true;
-                    return Ok(out);
-                }
-                Err(e) => return Err(ExtractError::Io(e)),
+                // Only the reader's own account of a clean end of the
+                // files allows stopping early: a damaged file (a cut-off
+                // `.gz` hour, a bad `.zst` frame) is an error wherever it is.
+                Err(e) => match reader.get_ref().ran_out() {
+                    Some(missing) if !strict => {
+                        drop(enc);
+                        fs::remove_file(&path)?;
+                        out.short = Some(missing);
+                        return Ok(out);
+                    }
+                    _ => return Err(ExtractError::Io(e)),
+                },
             };
             if n == 0 {
                 return Err(invalid(format!(
@@ -674,12 +702,9 @@ pub fn extract(
     )?;
     // Keep the intervals every stream finished.
     let done = outs.iter().map(|o| o.segments.len()).min().unwrap_or(0);
+    let short = shortfall(&streams, &outs, &heights[done..]);
     if done == 0 {
-        return Err(invalid(format!(
-            "the data does not reach checkpoint {} from block {from} in every stream \
-             (run `hl-replay check`)",
-            heights[0]
-        )));
+        return Err(not_reached(heights[0], from, short.as_ref()));
     }
     for so in &mut outs {
         for extra in so.segments.drain(done..) {
@@ -728,9 +753,36 @@ pub fn extract(
         segments,
         totals,
         verified: Vec::new(),
+        short,
     };
     write_manifest(out, &m)?;
     Ok(m)
+}
+
+/// The streams whose files ended early and the checkpoints left out, if
+/// any stream did.
+fn shortfall(streams: &[Stream], outs: &[StreamOut], unreached: &[u64]) -> Option<Shortfall> {
+    let ended: BTreeMap<String, u64> = streams
+        .iter()
+        .zip(outs)
+        .filter_map(|(s, o)| Some((s.name().to_owned(), o.short?.saturating_sub(1))))
+        .collect();
+    (!ended.is_empty()).then(|| Shortfall {
+        unreached: unreached.to_vec(),
+        ended,
+    })
+}
+
+/// No interval was finished in every stream.
+fn not_reached(first: u64, from: u64, short: Option<&Shortfall>) -> ExtractError {
+    let mut ends = String::new();
+    for (s, b) in short.iter().flat_map(|s| &s.ended) {
+        let _ = write!(ends, "{s} end at block {b}; ");
+    }
+    invalid(format!(
+        "the data does not reach checkpoint {first} from block {from} in every stream \
+         ({ends}run `hl-replay check`)"
+    ))
 }
 
 fn write_manifest(dir: &Path, m: &Manifest) -> Result<(), ExtractError> {

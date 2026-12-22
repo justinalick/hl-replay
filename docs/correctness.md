@@ -31,6 +31,29 @@ Node files are checked at three levels. Any failure stops the load with the chec
 
 What these cannot catch: a fill missing together with its diff (the book ends the same, and the next checkpoint agrees), and a fee-paying add that jumped nobody, which carries no `insertBefore`. Both are listed under "Still can't do" in the CHANGELOG.
 
+### When each fault is detected
+
+A fault is found when the reader reaches it. What has already been emitted depends on the path:
+- **Batch path:** loads, `check`, `extract`, `forecast`, `holdout` and exports.
+- **Live path:** `Live`, `serve`, Python `Live` and the terminal's `node-live`.
+- **Raw path:** a caller streaming lines from `node::open` itself.
+
+| Fault | Detected | Batch path | Live path | Raw path |
+|---|---|---|---|---|
+| Damaged `.zst` frame: checksum mismatch, bad block, cut-off frame, declared size that differs from the content, window over 128 MiB, junk after the last frame | At the end of the damaged frame, or where the frame breaks off; a bad first header at open | Nothing. Every file the load reads is read to its end, including past a requested end, before a result is returned. A `NodeDir` load reads only the hours that can hold the window plus one neighbour on each side; damage in hours further away is not seen (run `check`) | Nothing from that hour. A finished compressed hour is decoded to its end before any of its blocks is used | Lines of the damaged frame before the fault |
+| Damaged `.gz` member: CRC mismatch, cut-off member | At the member's end, or the cut | Nothing, as above | Nothing from that hour, as above | Lines before the fault |
+| File cut exactly between two `.zst` frames or two `.gz` members | Never: it is a clean, shorter file | With no end given, the window ends at the last checkpoint every stream reaches, named in a warning (`extract`'s manifest `short`, `checkpoints_beyond_data`). With an end given, an error | Blocks of the hour stop early; the next hour starts at the next block or leaves a gap | Lines before the cut |
+| Frame without a checksum (`zstd --no-check`), or a plain uncompressed file | Never at the byte level. Only the Level 1–3 checks above apply | — | — | — |
+| Malformed line | At the line | Nothing, unless it is the unterminated last line of a plain file still being written, which is skipped | Blocks before it | The line, as an error |
+| Gap, or a repeated block that differs from the first copy | At the later block | Nothing, wherever it is up to the last checkpoint, with or without an end given | Blocks before it. Serving stops at that height until a checkpoint reseeds | — |
+| Repeated or rewound raw `statuses` line | At the repeat | Nothing | — | — |
+| Block time earlier than the latest block time read | At that block | Nothing (replay stops with "time went backwards") | Blocks before it. Serving stops before the block reaches the book, and stays stopped until block time reaches the high mark again | — |
+| Event wrong between checkpoints, in a file with no byte checksum | Only if it changes the book at the next checkpoint (Level 3) | Possibly a wrong window, labelled verified | The same | — |
+
+A failed `extract` can leave segment files in the output directory without a `manifest.json`; an archive without a manifest is not a result.
+
+The last row is why a byte-level checksum matters. Corrupt content that ends in the same book at the next checkpoint (an add whose order leaves before the checkpoint, for example) passes every replay check. Keep node archives as `zstd` with checksums (the default) or as gzip.
+
 ## Statistics across studies
 
 The five studies share the same 681 coin-hours and run about 60 primary tests between them. Holm correction is applied within each study, not across all of them. Most adjusted p-values sit at the bootstrap floor, so the conclusions survive a correction across studies, but each study's p-values are not corrected for the others.

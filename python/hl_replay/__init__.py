@@ -525,8 +525,11 @@ class Simulation:
     some event in it touches, so the size ahead it reports is a lower
     bound; on held-out data that changed no resting order's predicted
     fills (0 of 1,155,257), but it can matter for hypothetical takers and
-    for post-only rejection. Node data starts from a checkpoint that lists
-    every resting order, so it has no such gap.
+    for post-only rejection. The seed is also chosen by the future: every
+    seed order is touched at least once in the window, so the book and
+    queue a strategy sees reflect later events. Node data starts from a
+    checkpoint that lists every resting order, so it has neither gap; use
+    it for strategy research.
 
     The fills must have a line for every block of the diffs, and a
     checkpoint after the first must fall inside the files, or loading

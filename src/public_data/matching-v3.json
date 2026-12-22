@@ -109,6 +109,28 @@
       ]
     },
     {
+      "id": "ask-fill-ahead-advances-queue", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 5]], "after": [["submit", "Alo", 100, 2]]},
+        {"events": [["add", 2, "bid", 90, 1]], "after": []},
+        {"events": [["fill", 1, "ask", 100, 5, 2]], "after": []}
+      ],
+      "expected": [
+        {"status": "Resting", "filled": 0, "remaining": 2, "ahead": 2, "cancel_missed": false}
+      ]
+    },
+    {
+      "id": "ask-print-through-queue-ahead", "side": "ask", "impact": true, "cancel_timing": "before",
+      "blocks": [
+        {"events": [["add", 1, "ask", 100, 5], ["add", 2, "ask", 101, 4]], "after": [["submit", "Alo", 100, 2]]},
+        {"events": [["add", 3, "bid", 90, 1]], "after": []},
+        {"events": [["fill", 2, "ask", 101, 4, 1]], "after": []}
+      ],
+      "expected": [
+        {"status": "Filled", "filled": 2, "remaining": 0, "ahead": null, "cancel_missed": false}
+      ]
+    },
+    {
       "id": "modify-reset", "side": "ask", "impact": true, "cancel_timing": "before",
       "blocks": [
         {"events": [["add", 1, "bid", 99, 2]], "after": [["submit", "Alo", 100, 2]]},

@@ -4,6 +4,22 @@
 mod commands;
 use std::process::ExitCode;
 
+/// Audit finding N9 and review finding R2b (2026-12-21): a load with no
+/// end given leaves out checkpoints the data does not reach and lists
+/// them in the report. Say so, as `extract` does: the window is shorter
+/// than the checkpoints suggest.
+fn warn_beyond_data(loaded: &hl_replay::source::Loaded) {
+    if let hl_replay::source::Loaded::Node { data, checkpoints } = loaded {
+        let beyond = &data.report.checkpoints_beyond_data;
+        if let (false, Some(end)) = (beyond.is_empty(), checkpoints.last()) {
+            eprintln!(
+                "warning: the data ends before checkpoint(s) {beyond:?}; the window stops at block {}",
+                end.height
+            );
+        }
+    }
+}
+
 const USAGE: &str = "\
 hl-replay: check and replay Hyperliquid node output
 
@@ -555,6 +571,7 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
     };
     let fail = |e: &dyn std::fmt::Display| OwnErr::Fail(e.to_string());
     let loaded = files.load(&market, w).map_err(|e| fail(&e))?;
+    warn_beyond_data(&loaded);
     let paid = match &loaded {
         Loaded::Node { data, .. } => Some(data.paid_taker_blocks.clone()),
         Loaded::Oxford { .. } => None,
@@ -1059,6 +1076,20 @@ fn extract(args: &[String]) -> ExitCode {
         Ok(a) => a.manifest,
         Err(_) => m,
     };
+    // A clean early end of the data moves the range; say so even with --json.
+    if let Some(s) = &m.short {
+        let ended: Vec<String> = s
+            .ended
+            .iter()
+            .map(|(name, b)| format!("{name} at block {b}"))
+            .collect();
+        eprintln!(
+            "warning: the data ends before checkpoint(s) {:?} ({}); the archive stops at block {}",
+            s.unreached,
+            ended.join(", "),
+            m.to_block
+        );
+    }
     if json {
         match serde_json::to_string_pretty(&m) {
             Ok(s) => println!("{s}"),
@@ -1612,6 +1643,7 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
     let loaded = files
         .load(&market, o.window)
         .map_err(|e| fail(e.to_string()))?;
+    warn_beyond_data(&loaded);
     let window = loaded
         .verify(hl_replay::replay::ReplayConfig::default())
         .map_err(|v| {

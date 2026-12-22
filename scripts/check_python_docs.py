@@ -7,9 +7,11 @@
     python3 -I scripts/check_python_docs.py run PYTHON
         Runs, with interpreter PYTHON from a temporary directory outside the
         checkout, the Python blocks of README.md, docs/usage.md, docs/data.md,
-        docs/limits.md and python/README.md. README.md's "Try it" block must
-        print exactly the text block that follows it. PYTHON must have hl-replay installed
-        from a wheel, not from this checkout.
+        docs/limits.md and python/README.md, and each Python block of
+        docs/execution-tools.md on its own unless an HTML comment starting
+        "<!-- not run:" precedes it. README.md's "Try it" block must print
+        exactly the text block that follows it. PYTHON must have hl-replay
+        installed from a wheel, not from this checkout.
 
 Only blocks fenced as ```python run. An example that needs the network (a
 download from Zenodo, say) is fenced as ```py instead: shown with the same
@@ -26,12 +28,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.M | re.S)
+# A block that cannot run on its own says why, just above its fence.
+NOT_RUN = re.compile(r"<!-- not run: [^>]+-->\s*\Z")
+# Pages whose Python blocks are independent examples, each run separately.
+SEPARATE = ("docs/execution-tools.md",)
 # Names reached through the module, a replay, a simulation or a context.
 NAME = re.compile(r"\b(?:hl_replay|r|sim|ctx)\.([A-Za-z_]\w*)")
 
 
 def blocks(path: Path) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in FENCE.finditer(path.read_text(encoding="utf-8"))]
+
+
+def separate_blocks(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    return [
+        m.group(2)
+        for m in FENCE.finditer(text)
+        if m.group(1) == "python" and not NOT_RUN.search(text[: m.start()])
+    ]
 
 
 def names() -> int:
@@ -81,6 +96,13 @@ def run(python: str) -> int:
         code = "\n".join(c for lang, c in blocks(ROOT / doc) if lang == "python")
         run_code(python, code, doc)
         print(f"{doc}: every Python block runs")
+    for doc in SEPARATE:
+        codes = separate_blocks(ROOT / doc)
+        if not codes:
+            raise SystemExit(f"{doc}: no runnable Python block")
+        for i, code in enumerate(codes, 1):
+            run_code(python, code, f"{doc} Python block {i}")
+        print(f"{doc}: {len(codes)} Python blocks run")
     return 0
 
 
