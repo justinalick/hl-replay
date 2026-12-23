@@ -11,11 +11,17 @@ one file per stream per checkpoint interval and one file per checkpoint,
 gzip -9 with no timestamps so a rebuild is byte-identical.
 
 Every address becomes a pseudonym `0x000...N`, numbered by first appearance,
-with one numbering per archive (market and day), so pseudonyms do not link a
-trader across markets or days. The fields `hash`, `cloid` and `builder` are
+with one numbering per archive (market and day), so the same pseudonym in two
+archives is not the same trader (matching fills to public trades still links
+them: docs/dataset.md). The fields `hash`, `cloid` and `builder` are
 dropped everywhere; `startPosition`, `closedPnl`, `dir` and `builderFee` are
 dropped from fills, because a position history fingerprints its owner. The
 script then refuses to finish if any 40-hex address or 64-hex hash is left.
+It refuses to start without two private lists, kept out of git: markets
+never to publish (`HL_DATASET_EXCLUDE`, matched ignoring case; a name
+without a dex prefix matches it in every dex) and addresses never to
+publish (`HL_DATASET_EXCLUDE_ADDRESSES`): any event of one of them, in any
+market, fails the build.
 Pseudonymized is not anonymized: see docs/dataset.md.
 
 It needs the `zstd` command. It never reads the network.
@@ -47,22 +53,49 @@ INTERVAL = 10_000
 # Markets that must never be published: a private list, kept out of git,
 # because naming them would say which markets the maintainer trades.
 EXCLUDE_ENV = "HL_DATASET_EXCLUDE"
+# Addresses whose orders must never be published, in any market: a private
+# list, kept out of git. Any event of one of them fails the build.
+EXCLUDE_ADDR_ENV = "HL_DATASET_EXCLUDE_ADDRESSES"
+
+
+def _env_list(name: str, what: str) -> set[str]:
+    raw = os.environ.get(name)
+    if raw is None:
+        raise SystemExit(f"set {name} to the comma-separated {what} that must never be "
+                         f"published (an empty string if there are none): docs/dataset.md")
+    return {m.strip().casefold() for m in raw.split(",") if m.strip()}
 
 
 def excluded() -> set[str]:
-    raw = os.environ.get(EXCLUDE_ENV)
-    if raw is None:
-        raise SystemExit(f"set {EXCLUDE_ENV} to the comma-separated markets that must never be "
-                         f"published (an empty string if there are none): docs/dataset.md")
-    return {m.strip() for m in raw.split(",") if m.strip()}
+    return _env_list(EXCLUDE_ENV, "markets")
+
+
+def excluded_addresses() -> set[str]:
+    out = _env_list(EXCLUDE_ADDR_ENV, "addresses")
+    bad = sorted(a for a in out if not ADDR.match(a))
+    if bad:
+        raise SystemExit(f"{EXCLUDE_ADDR_ENV}: {len(bad)} entries are not 0x addresses of 40 hex digits")
+    return out
+
+
+def market_excluded(coin: str, never: set[str]) -> bool:
+    """Whether ``coin`` is on the list, ignoring case. An entry without a
+    dex prefix matches the market in every dex (``token`` matches
+    ``dex:TOKEN``); an entry with one matches only that dex."""
+    c = coin.casefold()
+    return c in never or c.rsplit(":", 1)[-1] in {m for m in never if ":" not in m}
 
 
 class Pseudonyms:
-    def __init__(self):
+    def __init__(self, never: frozenset[str] = frozenset()):
         self.map: dict[str, str] = {}
+        self.never = never
 
     def __call__(self, a: str) -> str:
         a = a.lower()
+        if a in self.never:
+            raise SystemExit(f"an address on the {EXCLUDE_ADDR_ENV} list appears in the recording "
+                             "window: this archive is never published")
         p = self.map.get(a)
         if p is None:
             p = self.map[a] = "0x%040x" % (len(self.map) + 1)
@@ -150,15 +183,16 @@ def lines(rec, stream, lo, hi):
 
 def build(rec: Path, out: Path, coins, lo, hi, day):
     never = excluded()
+    never_addr = frozenset(excluded_addresses())
     for c in coins:
-        if c in never:
+        if market_excluded(c, never):
             raise SystemExit(f"{c} is on the {EXCLUDE_ENV} list and is never published")
     if lo % INTERVAL or hi % INTERVAL or hi <= lo:
         raise SystemExit("--from and --to must be checkpoint heights (multiples of 10000), from < to")
     dirs = {c: out / f"{slug(c).lower()}-{day}" for c in coins}
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=False)
-    ps = {c: Pseudonyms() for c in coins}
+    ps = {c: Pseudonyms(never_addr) for c in coins}
     files = {c: [] for c in coins}
     have = {s for s, _ in STREAMS if hour_files(rec, s)}
     for stream, name in STREAMS:

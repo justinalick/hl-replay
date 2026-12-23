@@ -52,11 +52,12 @@ Following Gebru et al., "Datasheets for Datasets" (Communications of the ACM 64(
 
 ## Privacy
 
-**Pseudonymized is not anonymized.** Hyperliquid is a public chain. Its public API and explorers show every trade with both addresses, its time, price and size, and each fill here keeps time, price, size, side and the order and trade ids. Anyone who matches one fill of a pseudonym to a public trade learns the address behind it, and with it everything that pseudonym did in the archive. The pseudonyms only stop casual linking, and linking across archives.
+**Pseudonymized is not anonymized.** Hyperliquid is a public chain. Its public API and explorers show every trade with both addresses, its time, price and size, and each fill here keeps time, price, size, side and the order and trade ids. Anyone who matches one fill of a pseudonym to a public trade learns the address behind it, and with it everything that pseudonym did in the archive. The pseudonyms only stop casual linking. They do not stop linking across archives either: once a pseudonym in each archive is matched to the same public address, the two are linked.
 
 Rules for every archive:
 
-- No market the maintainer trades is ever included. `build_dataset.py` refuses any market on a private exclusion list, read from `HL_DATASET_EXCLUDE` and kept out of git, and will not run without it.
+- No market the maintainer trades is ever included. `build_dataset.py` refuses any market on a private exclusion list, read from `HL_DATASET_EXCLUDE` and kept out of git, and will not run without it. Names match ignoring case, and a name without a dex prefix matches that market in every dex.
+- No order of the maintainer's own addresses is ever included, in any market. `build_dataset.py` also reads a private address list, `HL_DATASET_EXCLUDE_ADDRESSES` (kept out of git; required, an empty string if there are none), and any event of one of those addresses fails the build.
 - No raw recording is published or committed: only archives built by the script, after its leak scan.
 - No wallet-level labels are added, here or in hl-replay's metrics.
 
