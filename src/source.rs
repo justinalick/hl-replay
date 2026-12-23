@@ -356,7 +356,9 @@ fn looks_like_checkpoint(p: &Path) -> bool {
 /// L4 checkpoints from `hl-node compute-l4-snapshots`, named by height.
 /// Hourly files are found under `node_raw_book_diffs_by_block/hourly/`
 /// (or `node_raw_book_diffs/hourly/`), and so on, plain, `.gz` or `.zst`;
-/// all hours are checked for rewinds into the window. A directory without that
+/// the hours whose first blocks fall in the window, and one hour on each
+/// side, are read and checked for rewinds into it (see [`NodeDir::files`];
+/// list every hour in a [`NodeFiles`] to check them all). A directory without that
 /// layout is searched for files named by stream (`*raw_book_diffs*`,
 /// `*node_fills*`, `*order_statuses*`), as `hl-replay check` reads it.
 #[derive(Clone, Debug)]
@@ -503,16 +505,29 @@ fn first_block(p: &Path) -> Result<Option<u64>, SourceError> {
     struct Head {
         block_number: u64,
     }
-    for line in std::io::BufRead::lines(node::open(p)?) {
-        let line = line?;
-        if line.trim().is_empty() {
+    // A plain file can still be growing: the node may have written only
+    // part of the new hour's first line (review finding, 2026-12-23).
+    let may_grow = !p
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz") || e.eq_ignore_ascii_case("zst"));
+    let mut r = node::open(p)?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if std::io::BufRead::read_until(&mut r, b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let h: Head =
-            serde_json::from_str(&line).map_err(|e| missing(format!("{}: {e}", p.display())))?;
-        return Ok(Some(h.block_number));
+        return match serde_json::from_slice::<Head>(&line) {
+            Ok(h) => Ok(Some(h.block_number)),
+            // Cut off mid-write: no block of it is readable yet, so it
+            // holds none, as an empty file does.
+            Err(_) if may_grow && line.last() != Some(&b'\n') => Ok(None),
+            Err(e) => Err(missing(format!("{}: {e}", p.display()))),
+        };
     }
-    Ok(None)
 }
 
 /// The hourly files whose first blocks place them in `from..=to`, plus one
