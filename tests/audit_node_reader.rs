@@ -423,12 +423,16 @@ fn reduce_only_cuts_do_not_count_as_missing_fills() {
         })
         .collect();
     let kept = kept.join("\n");
+    // Half the orders say so when they open, half only in a later status,
+    // as an order resting from the seeding checkpoint does.
     let statuses = |reduce_only: bool| {
         let events: Vec<String> = oids
             .iter()
-            .map(|o| {
+            .enumerate()
+            .map(|(i, o)| {
+                let status = if i % 2 == 0 { "open" } else { "reduceOnlyCanceled" };
                 format!(
-                    r#"["m",{{"status":"open","order":{{"coin":"SOL","oid":{o},"tif":"Alo","reduceOnly":{reduce_only}}}}}]"#
+                    r#"["m",{{"status":"{status}","order":{{"coin":"SOL","oid":{o},"tif":"Alo","reduceOnly":{reduce_only}}}}}]"#
                 )
             })
             .collect();

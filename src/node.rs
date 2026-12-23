@@ -1182,13 +1182,15 @@ fn status_event(raw: &RawValue, line: usize) -> Result<StatusEv<'_>, NodeError> 
 /// Keep what a status says about an order: its time in force when it
 /// opens, its cancel reason when it is canceled.
 fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
+    // Any status can say an order is reduce-only: one that rested from the
+    // seeding checkpoint often shows up only in its `reduceOnlyCanceled`.
+    if st.order.reduce_only {
+        cfg.reduce_only.insert(st.order.oid);
+    }
     match st.status {
         "open" => {
             if let Some(t) = st.order.tif.and_then(Tif::parse) {
                 cfg.tifs.insert(st.order.oid, t);
-            }
-            if st.order.reduce_only {
-                cfg.reduce_only.insert(st.order.oid);
             }
         }
         "canceled" => {
