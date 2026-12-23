@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 license-files = ["licenses/LICENSE-MIT", "licenses/LICENSE-APACHE"]
 requires-python = ">=3.10"
 # The tool descriptions assume the Oxford model through 0.6.x.
-dependencies = ["hl-replay>=0.4.1,<0.13", "mcp>=2.3,<3"]
+dependencies = ["hl-replay>=0.4.1,<0.14", "mcp>=2.3,<3"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
