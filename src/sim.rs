@@ -699,6 +699,33 @@ impl State {
     }
 }
 
+/// A [`Simulator`] between two windows of events ([`Simulator::suspend`]):
+/// the book and every hypothetical order, queue position, pending action
+/// and fill. It borrows no events.
+#[derive(Debug)]
+pub struct SimCarry {
+    replay: crate::replay::ReplayCarry,
+    st: State,
+}
+
+impl SimCarry {
+    /// The replay part: the book and the last block.
+    #[must_use]
+    pub fn replay(&self) -> &crate::replay::ReplayCarry {
+        &self.replay
+    }
+
+    /// Add block times where a historical taker paid a priority fee, for
+    /// the next window ([`Simulator::with_paid_takers`]). Adding to a
+    /// simulator that was never told which takers paid starts the set.
+    pub fn add_paid_takers(&mut self, block_times: impl IntoIterator<Item = u64>) {
+        self.st
+            .paid
+            .get_or_insert_with(FxHashSet::default)
+            .extend(block_times);
+    }
+}
+
 /// A replay with hypothetical orders.
 #[derive(Debug)]
 pub struct Simulator<'a> {
@@ -727,6 +754,28 @@ impl<'a> Simulator<'a> {
                 placement_fees: Some(0),
                 ..State::default()
             },
+        }
+    }
+
+    /// Hand a finished simulation on to the next window's events
+    /// ([`crate::replay::Replay::suspend`]). `None` while events are left
+    /// or after an error.
+    #[must_use]
+    pub fn suspend(self) -> Option<SimCarry> {
+        Some(SimCarry {
+            replay: self.replay.suspend()?,
+            st: self.st,
+        })
+    }
+
+    /// Continue a suspended simulation over the events that follow it:
+    /// the same fills, in the same blocks, as one simulation over both
+    /// windows' events.
+    #[must_use]
+    pub fn resume(carry: SimCarry, events: &'a [Event]) -> Self {
+        Self {
+            replay: Replay::resume(carry.replay, events),
+            st: carry.st,
         }
     }
 
@@ -1711,6 +1760,67 @@ mod tests {
         assert_eq!(s.order(id).live_block, u64::MAX);
         step(&mut s);
         assert_eq!(s.order(id).status, Status::Pending);
+    }
+
+    /// One simulation over the events, and the same events cut at every
+    /// block boundary into two windows joined by suspend and resume, give
+    /// the same fills, orders, queue and book: a pending order, a resting
+    /// one with queue ahead, and fills in both windows.
+    #[test]
+    fn suspend_and_resume_give_the_same_run_as_one_window() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2);
+        e.add(20, 2, BID, 100, 1);
+        e.add(30, 3, BID, 100, 5);
+        e.fill(40, 1, BID, 100, 2, 1);
+        e.gone(50, 2, BID, 100, RemoveReason::Cancel);
+        e.gone(60, 1, BID, 100, RemoveReason::Fill);
+        e.fill(60, 3, BID, 100, 5, 1);
+        e.add(70, 4, ASK, 101, 4);
+        e.fill(80, 4, ASK, 101, 4, 1);
+        let act = |s: &mut Simulator<'_>, done: u64| match done {
+            1 => {
+                s.submit(BID, Px(100), Sz(3), Tif::Alo);
+            }
+            3 => {
+                s.submit(ASK, Px(101), Sz(2), Tif::Alo);
+            }
+            _ => {}
+        };
+        let whole = {
+            let mut s = sim(&e.0, 2, CancelTiming::BeforeTakers);
+            while s.step().is_some() {
+                let done = s.replay().blocks_done();
+                act(&mut s, done);
+            }
+            s
+        };
+        let blocks = whole.replay().blocks_done();
+        let starts: Vec<usize> = {
+            let mut s = sim(&e.0, 2, CancelTiming::BeforeTakers);
+            std::iter::from_fn(|| s.step().map(|b| b.unwrap().end)).collect()
+        };
+        for &cut in &starts[..starts.len() - 1] {
+            let (a, b) = e.0.split_at(cut);
+            let mut s = sim(a, 2, CancelTiming::BeforeTakers);
+            while s.step().is_some() {
+                let done = s.replay().blocks_done();
+                act(&mut s, done);
+            }
+            let carry = s.suspend().expect("finished");
+            let mut s = Simulator::resume(carry, b);
+            while s.step().is_some() {
+                let done = s.replay().blocks_done();
+                act(&mut s, done);
+            }
+            assert_eq!(s.replay().blocks_done(), blocks);
+            assert_eq!(s.fills(), whole.fills(), "cut at event {cut}");
+            assert_eq!(s.orders(), whole.orders());
+            assert_eq!(s.book().snapshot(), whole.book().snapshot());
+        }
+        assert_ne!(whole.fills().len(), 0);
+        let s = sim(&e.0, 2, CancelTiming::BeforeTakers);
+        assert!(s.suspend().is_none(), "events left");
     }
 
     #[test]

@@ -288,6 +288,32 @@ impl Default for ReplayConfig {
     }
 }
 
+/// A finished [`Replay`] between two windows of events
+/// ([`Replay::suspend`], [`Replay::resume`]). It owns the book, so the
+/// events of the window before can be dropped.
+#[derive(Debug)]
+pub struct ReplayCarry {
+    book: Book,
+    next_index: u64,
+    prev: Option<(u64, Option<u64>)>,
+    cfg: ReplayConfig,
+    gaps: Vec<Gap>,
+}
+
+impl ReplayCarry {
+    /// The book after the last block.
+    #[must_use]
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
+    /// Height of the last block applied, if any.
+    #[must_use]
+    pub fn last_height(&self) -> Option<u64> {
+        self.prev.and_then(|(_, h)| h)
+    }
+}
+
 /// Replay state over a slice of events.
 #[derive(Debug)]
 pub struct Replay<'a> {
@@ -337,6 +363,37 @@ impl<'a> Replay<'a> {
         self.book
     }
 
+    /// Hand a finished replay on to the next window's events: the book,
+    /// the block count and the last block, so that [`Self::resume`] on the
+    /// next window's events replays exactly what one replay over both
+    /// windows' events would. `None` while events are left or after an
+    /// error.
+    #[must_use]
+    pub fn suspend(self) -> Option<ReplayCarry> {
+        (!self.failed && self.pos == self.events.len()).then_some(ReplayCarry {
+            book: self.book,
+            next_index: self.next_index,
+            prev: self.prev,
+            cfg: self.cfg,
+            gaps: self.gaps,
+        })
+    }
+
+    /// Continue a suspended replay over the events that follow it.
+    #[must_use]
+    pub fn resume(carry: ReplayCarry, events: &'a [Event]) -> Self {
+        Self {
+            book: carry.book,
+            events,
+            pos: 0,
+            next_index: carry.next_index,
+            prev: carry.prev,
+            cfg: carry.cfg,
+            gaps: carry.gaps,
+            failed: false,
+        }
+    }
+
     /// Number of blocks applied so far (the index of the next block).
     pub fn blocks_done(&self) -> u64 {
         self.next_index
@@ -345,6 +402,12 @@ impl<'a> Replay<'a> {
     /// The events being replayed.
     pub fn events(&self) -> &'a [Event] {
         self.events
+    }
+
+    /// Whether the replay failed or still has events to apply.
+    #[must_use]
+    pub fn failed_or_left(&self) -> bool {
+        self.failed || self.pos < self.events.len()
     }
 
     /// Index of the next event to apply: the first event of the next block.

@@ -209,6 +209,31 @@ jobs:
       - name: check, extract and export with the wheel's hl-replay
         run: python -I scripts/check_wheel_cli.py "$STRANGER_PY"
 
+  docs:
+    # ROADMAP, public good, feature 6: every notebook runs on the built wheel
+    # and its stored outputs must not change (nbval), and the docs site
+    # builds with no broken link (mkdocs --strict).
+    name: notebooks and docs site
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: pip install "maturin>=1.7,<2" && maturin build --release -m python/Cargo.toml -o "$RUNNER_TEMP/wheels"
+      - name: Install it with the notebook and site tools
+        run: pip install "$RUNNER_TEMP"/wheels/*.whl "polars==2.2.0" "nbval==0.11.0" "pytest>=8" ipykernel "mkdocs==1.6.1" "mkdocs-material==9.8.3" "mkdocstrings[python]==1.0.8" "mkdocstrings-python==2.0.12" "mkdocs-jupyter==0.27.0"
+      # polars is pinned: the stored outputs include its table layout.
+      - name: Every notebook runs and its outputs are unchanged
+        run: pytest -q -p no:cacheprovider --nbval docs/notebooks
+      - name: Docs site builds with no broken link
+        run: NO_MKDOCS_2_WARNING=1 mkdocs build --strict -d "$RUNNER_TEMP/site"
+        if: ${{ !cancelled() }}
+
   terminal:
     name: Terminal (${{ matrix.deps }}, Python ${{ matrix.python }})
     runs-on: ubuntu-latest

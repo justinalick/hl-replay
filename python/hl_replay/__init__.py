@@ -25,6 +25,7 @@ import polars as pl
 
 from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
 from ._hl_replay import oids_in_export
+from ._hl_replay import simulate_segments as _simulate_segments
 from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
 from ._hl_replay import NativeDemo as _NativeDemo
@@ -47,6 +48,7 @@ __all__ = [
     "Simulation",
     "Strategy",
     "check",
+    "simulate_segments",
     "export_hftbacktest",
     "extract",
     "fixture_paths",
@@ -54,7 +56,7 @@ __all__ = [
     "node_fixture_paths",
     "read_replica",
 ]
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 
 def __getattr__(name: str):
@@ -776,7 +778,10 @@ class _Replay:
         ``remove_reason`` (fill, cancel, system_cancel, unknown), and ``class`` (lead,
         maker, cancel, taker: where the event runs inside its block; lead
         events are the exchange's own, such as TWAP slices, and a modify
-        carries the class of the order it places).
+        carries the class of the order it places), and ``insert_before``
+        (for an add that paid for post-only priority, node data only: the
+        oid of the order it was placed directly in front of; null when it
+        joins the back of its level).
         """
         return pl.DataFrame(self._session.events())
 
@@ -1234,6 +1239,97 @@ class NodeReplay(_Replay):
         """
         for lo, hi in node_dir_segments(str(data_dir), str(checkpoints_dir), from_block, to_block):
             yield cls.from_node_dir(data_dir, checkpoints_dir, coin, sz_decimals, lo, hi)
+
+
+def simulate_segments(
+    windows: Iterable[NodeReplay],
+    strategy: Strategy,
+    latency: int = 1,
+    cancel_timing: str = "before_takers",
+    maker_fee: float = 0.0,
+    taker_fee: float = 0.0,
+    impact: bool = False,
+    alo_rate_bps: float = 0.0,
+    alo_rates: AloRates | None = None,
+    *,
+    risk: bool = False,
+) -> Simulation:
+    """Run ``strategy`` across many verified windows with the memory of one.
+
+    ``windows`` are consecutive node windows, usually
+    :meth:`NodeReplay.segments_from_node_dir` or
+    :meth:`NodeReplay.segments_from_archive`, which load one checkpoint
+    interval at a time::
+
+        sim = hl_replay.simulate_segments(
+            hl_replay.NodeReplay.segments_from_archive("archive", "BTC"), MyQuoter(), latency=2)
+
+    The book, the strategy object and every hypothetical order, queue
+    position and pending action carry from one window to the next, so the
+    result is the one :meth:`NodeReplay.simulate` gives over all the
+    windows' events at once (the same fills, in the same blocks), while
+    only one window's events are held. Each window was checked against
+    its checkpoints when it loaded, and each must start from the book the
+    one before ended with.
+
+    A gap is never crossed silently: if a window does not start at the
+    checkpoint the one before ended at, or its seed is not the book the
+    run carried, this raises and names the missing blocks. To go on past a
+    gap, run each side as its own simulation. Options are those of
+    :meth:`NodeReplay.simulate`. ``result.assumptions["segments"]`` lists
+    every window.
+    """
+    if not isinstance(risk, bool):
+        raise TypeError("risk must be a bool")
+    if alo_rate_bps < 0:
+        raise ValueError("alo_rate_bps must not be negative")
+    rate = round(alo_rate_bps * 10_000)
+    seen = []
+    last = []
+
+    def each():
+        for r in windows:
+            if not isinstance(r, NodeReplay):
+                raise TypeError(f"windows must be NodeReplay objects, not {type(r).__name__}")
+            if seen and r._coin != seen[0]["market"]:
+                raise ValueError(f"every window must be one market: {seen[0]['market']} then {r._coin}")
+            h0, t0, h1, t1 = r._first_last()
+            lo, hi = r._session.node_bounds
+            seen.append({"market": r._coin, "seed_height": int(lo), "verified_to": int(hi),
+                         "first_height": h0, "first_ts_ns": t0, "last_ts_ns": t1,
+                         "checkpoints_compared": int(r.report.get("checkpoints_checked", 0)),
+                         "report": r.report})
+            last[:] = [r]
+            yield r
+
+    raw = _simulate_segments(each(), strategy, latency, cancel_timing, maker_fee, taker_fee,
+                             impact, rate, alo_rates, risk)
+    end = last[0]
+    a = end._assumptions(strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate,
+                         alo_rates, risk, raw)
+    first = next(x for x in seen if x["first_ts_ns"] is not None) if any(
+        x["first_ts_ns"] is not None for x in seen) else None
+    t0 = first["first_ts_ns"] if first else None
+    a["loader"] = "simulate_segments"
+    a["window"]["first_ts_ns"] = t0
+    a["window"]["first_time_utc"] = _utc(t0)
+    a["window"]["first_height"] = first["first_height"] if first else None
+    v = a["verification"]
+    v["seed_height"] = seen[0]["seed_height"]
+    v["checkpoints_compared"] = sum(x["checkpoints_compared"] for x in seen)
+    counts = {}
+    for x in seen:
+        for k, n in x["report"].items():
+            counts[k] = counts.get(k, 0) + int(n)
+    v["input_counts"] = counts
+    t1 = a["window"]["last_ts_ns"]
+    if t0 is not None:
+        a["priority"]["window_vs_cutover"] = (
+            "after" if t0 >= _PRIORITY_FEES_LIVE_NS else
+            "straddles" if t1 >= _PRIORITY_FEES_LIVE_NS else "before")
+    a["segments"] = [{k: x[k] for k in ("seed_height", "verified_to", "checkpoints_compared")}
+                     for x in seen]
+    return Simulation(raw, a)
 
 
 def _utc(ns: int | None) -> str | None:

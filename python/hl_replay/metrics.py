@@ -1,0 +1,322 @@
+"""Microstructure metrics as tidy Polars frames, one row per observation.
+
+::
+
+    import hl_replay
+    from hl_replay import metrics
+
+    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths("xyz:GOLD"))
+    metrics.order_lifetimes(r)                 # one row per order added in the window
+    metrics.cancel_to_fill(r)                  # one row per side
+    metrics.depth_survival(r, blocks=20)       # one row per sampled block and side
+    metrics.queue_fill_curve(r, horizon_ms=5000)
+    metrics.markouts(r, horizons_ms=[1000, 10000])
+
+Every function takes a replay (``NodeReplay`` or ``OxfordReplay``) and
+reads only its events, its top of book and its seed book: never an
+address. There are no wallet-level labels, and none can be added from
+these frames. The definitions, the hand-computed tests and the limit of
+each metric are in docs/metrics.md; each function's docstring repeats
+them. Times are block times in nanoseconds; blocks are the blocks that
+touch the coin.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+
+import polars as pl
+
+__all__ = ["order_lifetimes", "cancel_to_fill", "depth_survival", "queue_fill_curve", "markouts"]
+
+
+def _frames(replay):
+    ev = replay.events()
+    if not len(ev):
+        raise ValueError("the replay has no events")
+    seed = replay.book_at(time_ns=int(ev["ts_ns"][0]) - 1)
+    return ev, seed
+
+
+def order_lifetimes(replay) -> pl.DataFrame:
+    """How long each order added in the window rested, and how it ended.
+
+    One row per order whose add is in the window: ``oid``, ``side``,
+    ``px`` (where it was added), ``size`` (added size), ``added_ns``,
+    ``ended_ns`` (the removal; null if still resting at the end),
+    ``lifetime_ms``, ``end`` (``fill``: removed by a fill; ``cancel``;
+    ``system_cancel``; ``unknown``: removed with no order status to say
+    why; ``open``: still resting) and ``filled`` (size traded before it
+    ended).
+
+    Limit: orders resting at the seed checkpoint are left out, because
+    their start is not in the data, so long-lived orders are
+    under-represented and the median is biased down. An order that
+    rests past the window's end is ``open`` with a null lifetime
+    (right-censored): do not drop those rows when estimating a survival
+    curve. Without order statuses (``statuses=`` on NodeReplay) every
+    cancel is ``unknown``.
+    """
+    ev, _ = _frames(replay)
+    return _lifetimes(ev)
+
+
+def _lifetimes(ev: pl.DataFrame) -> pl.DataFrame:
+    adds = ev.filter(pl.col("kind") == "add").group_by("oid").agg(
+        pl.col("side").first(), pl.col("px").first(), pl.col("size_after").first().alias("size"),
+        pl.col("ts_ns").first().alias("added_ns"), pl.col("seq").first().alias("_seq"))
+    rem = ev.filter(pl.col("kind") == "remove").group_by("oid").agg(
+        pl.col("ts_ns").last().alias("ended_ns"), pl.col("remove_reason").last().alias("end"))
+    filled = ev.filter(pl.col("kind") == "fill").group_by("oid").agg(
+        (pl.col("size_before") - pl.col("size_after")).sum().alias("filled"))
+    out = (adds.join(rem, on="oid", how="left").join(filled, on="oid", how="left")
+           .with_columns(pl.col("end").fill_null("open"), pl.col("filled").fill_null(0.0),
+                         ((pl.col("ended_ns") - pl.col("added_ns")) / 1e6).alias("lifetime_ms"))
+           .sort("_seq").drop("_seq"))
+    return out.select("oid", "side", "px", "size", "added_ns", "ended_ns", "lifetime_ms", "end", "filled")
+
+
+def cancel_to_fill(replay) -> pl.DataFrame:
+    """Cancels per traded order, by side.
+
+    One row per side: ``adds`` (orders added in the window), ``cancels``
+    (orders removed by their owner, ``cancel``, or for an unknown reason,
+    ``unknown``), ``traded`` (orders with at least one fill in the
+    window, seed orders included), ``fills`` (fill events) and
+    ``cancel_to_fill`` = cancels / traded (null if none traded).
+
+    Limit: the ratio counts orders, not size, and an order that is
+    modified counts as a cancel and an add. Without order statuses,
+    ``cancels`` includes removals the exchange made (expiries, margin,
+    self-trade prevention), so it is an upper bound; with statuses,
+    ``system_cancel`` is reported apart and not counted.
+    """
+    ev, _ = _frames(replay)
+    return _ctf(ev)
+
+
+def _ctf(ev: pl.DataFrame) -> pl.DataFrame:
+    rows = []
+    for side in ("bid", "ask"):
+        e = ev.filter(pl.col("side") == side)
+        rem = e.filter(pl.col("kind") == "remove")
+        cancels = rem.filter(pl.col("remove_reason").is_in(["cancel", "unknown"]))["oid"].n_unique()
+        system = rem.filter(pl.col("remove_reason") == "system_cancel")["oid"].n_unique()
+        fills = e.filter(pl.col("kind") == "fill")
+        traded = fills["oid"].n_unique()
+        rows.append({"side": side, "adds": e.filter(pl.col("kind") == "add")["oid"].n_unique(),
+                     "cancels": cancels, "system_cancels": system, "traded": traded,
+                     "fills": fills.height,
+                     "cancel_to_fill": cancels / traded if traded else None})
+    return pl.DataFrame(rows, schema_overrides={"cancel_to_fill": pl.Float64})
+
+
+class _Book:
+    """A price-time book rebuilt from the seed and the events in stream
+    order: enough for queue position and for which orders rest where."""
+
+    def __init__(self, seed: pl.DataFrame):
+        self.levels = {"bid": {}, "ask": {}}  # px -> {oid: size}, in queue order
+        self.where = {}
+        for side, px, sz, oid in seed.select("side", "px", "sz", "oid").iter_rows():
+            self.levels[side].setdefault(px, {})[oid] = sz
+            self.where[oid] = (side, px)
+
+    def apply(self, kind, oid, side, px, after, before_oid=None):
+        if kind == "add":
+            lvl = self.levels[side].setdefault(px, {})
+            if before_oid is None:
+                lvl[oid] = after
+            else:  # placed directly in front of before_oid (post-only priority)
+                items = list(lvl.items())
+                k = next(i for i, (o, _) in enumerate(items) if o == before_oid)
+                items.insert(k, (oid, after))
+                lvl.clear()
+                lvl.update(items)
+            self.where[oid] = (side, px)
+        elif kind in ("fill", "resize"):
+            s, p = self.where[oid]
+            self.levels[s][p][oid] = after
+        elif kind == "remove":
+            s, p = self.where.pop(oid)
+            lvl = self.levels[s][p]
+            del lvl[oid]
+            if not lvl:
+                del self.levels[s][p]
+
+    def ahead(self, oid):
+        s, p = self.where[oid]
+        total = 0.0
+        for o, sz in self.levels[s][p].items():
+            if o == oid:
+                return total
+            total += sz
+        raise KeyError(oid)
+
+    def best(self, side, k):
+        """Orders on the best ``k`` levels: {oid: size}."""
+        pxs = sorted(self.levels[side], reverse=(side == "bid"))[:k]
+        out = {}
+        for p in pxs:
+            out.update(self.levels[side][p])
+        return out
+
+    def size(self, oid):
+        w = self.where.get(oid)
+        return 0.0 if w is None else self.levels[w[0]][w[1]][oid]
+
+
+def _ib(ev):
+    """The insert_before column, or nulls for frames without it."""
+    if "insert_before" in ev.columns:
+        return pl.col("insert_before")
+    return pl.lit(None, dtype=pl.Int64).alias("insert_before")
+
+
+def _blocks(ev):
+    """(ts_ns, first row, end row) of each block, from the events."""
+    ts = ev["ts_ns"].to_list()
+    starts = [0] + [i for i in range(1, len(ts)) if ts[i] != ts[i - 1]]
+    return [(ts[a], a, b) for a, b in zip(starts, starts[1:] + [len(ts)])]
+
+
+def depth_survival(replay, *, blocks: int = 10, levels: int = 1, every: int = 1) -> pl.DataFrame:
+    """How much of the depth shown now is still there ``blocks`` blocks later.
+
+    For every ``every``-th block b with at least ``blocks`` blocks after
+    it, and each side: ``depth`` is the size resting on the best
+    ``levels`` price levels after block b, and ``surviving`` is how much
+    of that same size, order by order, still rests (anywhere in the book)
+    after block b + ``blocks``: min(size then, size later) summed over
+    the orders. ``share`` = surviving / depth. Columns: ``ts_ns``,
+    ``block`` (index), ``side``, ``depth``, ``surviving``, ``share``.
+
+    Limit: an order that is cancelled and re-placed at the same price
+    counts as gone, so quoting strategies that refresh their orders show
+    low survival though the depth looks stable; compare with the L2 size.
+    A block here is one that touches the coin, so N blocks is a varying
+    span of time.
+    """
+    if blocks < 1 or levels < 1 or every < 1:
+        raise ValueError("blocks, levels and every must be at least 1")
+    ev, seed = _frames(replay)
+    return _survival(ev, seed, blocks, levels, every)
+
+
+def _survival(ev, seed, n, levels, every):
+    book = _Book(seed)
+    rows_ev = ev.select("kind", "oid", "side", "px", "size_after", _ib(ev)).rows()
+    bl = _blocks(ev)
+    pending = {}  # block index -> [(row of output, side, {oid: size})]
+    out = []
+    for i, (ts, a, b) in enumerate(bl):
+        for kind, oid, side, px, after, ib in rows_ev[a:b]:
+            book.apply(kind, oid, side, px, after, ib)
+        for k, side, snap in pending.pop(i, []):
+            out[k]["surviving"] = sum(min(sz, book.size(o)) for o, sz in snap.items())
+        if i % every == 0 and i + n < len(bl):
+            for side in ("bid", "ask"):
+                snap = book.best(side, levels)
+                out.append({"ts_ns": ts, "block": i, "side": side, "depth": sum(snap.values()),
+                            "surviving": None})
+                pending.setdefault(i + n, []).append((len(out) - 1, side, snap))
+    df = pl.DataFrame(out, schema={"ts_ns": pl.Int64, "block": pl.Int64, "side": pl.String,
+                                    "depth": pl.Float64, "surviving": pl.Float64})
+    return df.with_columns(pl.when(pl.col("depth") > 0).then(pl.col("surviving") / pl.col("depth"))
+                           .alias("share"))
+
+
+def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.DataFrame:
+    """Share of orders that trade within ``horizon_ms``, by the size queued
+    ahead of them when they were added.
+
+    For every order added in the window at least ``horizon_ms`` before
+    its end: ``ahead`` is the size resting before it at its price when it
+    joined (price-time priority), and it counts as filled if any of it
+    trades within ``horizon_ms`` of its add. Orders are put in ``bins``
+    groups of equal count by ``ahead``. Columns: ``bin``, ``ahead_min``,
+    ``ahead_max``, ``orders``, ``filled``, ``fill_rate``.
+
+    Limit: real orders, so the curve mixes who placed them: an order
+    cancelled a moment after its add never had a chance to fill, which
+    lowers every bin. An order that paid for post-only priority is placed
+    where the node put it, so its ``ahead`` is small by purchase, not by
+    luck; such orders are not told apart in the bins.
+    Seed orders are left out (their add is not in the window).
+    """
+    if horizon_ms <= 0 or bins < 1:
+        raise ValueError("horizon_ms must be positive and bins at least 1")
+    ev, seed = _frames(replay)
+    return _curve(ev, seed, int(horizon_ms * 1e6), bins)
+
+
+def _curve(ev, seed, h, bins):
+    book = _Book(seed)
+    end = int(ev["ts_ns"].max())
+    first_fill = {}
+    for oid, ts in ev.filter(pl.col("kind") == "fill").select("oid", "ts_ns").iter_rows():
+        first_fill.setdefault(oid, ts)
+    obs = []
+    for ts, kind, oid, side, px, after, ib in ev.select("ts_ns", "kind", "oid", "side", "px", "size_after",
+                                                        _ib(ev)).iter_rows():
+        book.apply(kind, oid, side, px, after, ib)
+        if kind == "add" and ts + h <= end:
+            f = first_fill.get(oid)
+            obs.append((book.ahead(oid), f is not None and ts <= f <= ts + h))
+    if not obs:
+        return pl.DataFrame(schema={"bin": pl.Int64, "ahead_min": pl.Float64, "ahead_max": pl.Float64,
+                                    "orders": pl.Int64, "filled": pl.Int64, "fill_rate": pl.Float64})
+    d = pl.DataFrame(obs, schema={"ahead": pl.Float64, "filled": pl.Boolean}, orient="row").sort("ahead")
+    d = d.with_columns((pl.int_range(pl.len()) * bins // pl.len()).alias("bin"))
+    return (d.group_by("bin", maintain_order=True)
+            .agg(pl.col("ahead").min().alias("ahead_min"), pl.col("ahead").max().alias("ahead_max"),
+                 pl.len().cast(pl.Int64).alias("orders"), pl.col("filled").sum().cast(pl.Int64).alias("filled"))
+            .with_columns((pl.col("filled") / pl.col("orders")).alias("fill_rate")))
+
+
+def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
+    """What each trade was worth to the resting order that took it, some
+    time later.
+
+    One row per fill event and horizon: ``ts_ns``, ``oid`` (the resting
+    order), ``side`` (its side), ``px``, ``sz`` (size traded),
+    ``horizon_ms``, ``mid_after`` (the mid at the last block at or before
+    ``ts_ns + horizon``) and ``markout_bps`` = s * (mid_after - px) / px
+    * 10,000, with s = +1 for a resting bid and -1 for a resting ask: the
+    maker's gain in basis points. A horizon past the window's end gives a
+    null mid and markout.
+
+    Limit: the mid is the replayed book's, which every taker of the block
+    has already moved, so short horizons include the trade's own impact.
+    Fills are maker-side only: the taker's markout is the negative.
+    """
+    hs = [float(h) for h in horizons_ms]
+    if not hs or any(h <= 0 for h in hs):
+        raise ValueError("horizons_ms must be positive")
+    ev = replay.events()
+    tob = replay.top_of_book()
+    return _markouts(ev, tob, hs)
+
+
+def _markouts(ev, tob, hs):
+    mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid")).filter(
+        pl.col("mid").is_not_null())
+    ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
+    last = ts[-1] if ts else None
+    f = ev.filter(pl.col("kind") == "fill").select(
+        "ts_ns", "oid", "side", "px", (pl.col("size_before") - pl.col("size_after")).alias("sz"))
+    rows = []
+    for t, oid, side, px, sz in f.iter_rows():
+        s = 1.0 if side == "bid" else -1.0
+        for h in hs:
+            at = t + int(h * 1e6)
+            m = None
+            if last is not None and at <= last:
+                k = bisect_left(ts, at + 1) - 1
+                m = mid[k] if k >= 0 else None
+            rows.append({"ts_ns": t, "oid": oid, "side": side, "px": px, "sz": sz, "horizon_ms": h,
+                         "mid_after": m,
+                         "markout_bps": None if m is None else s * (m - px) / px * 1e4})
+    return pl.DataFrame(rows, schema={"ts_ns": pl.Int64, "oid": pl.Int64, "side": pl.String, "px": pl.Float64,
+                                      "sz": pl.Float64, "horizon_ms": pl.Float64, "mid_after": pl.Float64,
+                                      "markout_bps": pl.Float64})

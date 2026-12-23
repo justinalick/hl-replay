@@ -45,3 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     sys.exit(run(sys.argv[1:]))
+
+
+if __name__ == "__main__":  # python -m hl_replay.cli, where the hl-replay script is not on PATH
+    main()

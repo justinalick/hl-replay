@@ -349,6 +349,7 @@ impl Session {
         );
         let mut reason: Vec<Option<&str>> = Vec::with_capacity(n);
         let mut height: Vec<Option<u64>> = Vec::with_capacity(n);
+        let mut ahead_of: Vec<Option<u64>> = Vec::with_capacity(n);
         let sz = |s: hl_replay::Sz| s.0 as f64 / self.sz_div;
         for e in ev {
             ts.push(e.ts_ns);
@@ -360,6 +361,10 @@ impl Session {
                 Side::Ask => "ask",
             });
             px.push(e.px.0 as f64 / self.px_div);
+            ahead_of.push(match e.kind {
+                EventKind::Add { insert_before, .. } => insert_before,
+                _ => None,
+            });
             let (k, b, a, r) = match e.kind {
                 EventKind::Add { sz: s, .. } => ("add", None, Some(sz(s)), None),
                 EventKind::Fill { before, after } => {
@@ -403,6 +408,7 @@ impl Session {
         d.set_item("size_after", after)?;
         d.set_item("remove_reason", reason)?;
         d.set_item("class", class)?;
+        d.set_item("insert_before", ahead_of)?;
         Ok(d)
     }
 
@@ -435,45 +441,15 @@ impl Session {
         alo_rates: Option<PyRef<'py, AloRates>>,
         risk: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        if !maker_fee.is_finite() || !taker_fee.is_finite() {
-            return Err(PyValueError::new_err("fee rates must be finite"));
-        }
-        if alo_rate > 0 && alo_rates.is_none() {
-            return Err(PyValueError::new_err(
-                "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
-            ));
-        }
-        let latency = NonZeroU64::new(latency)
-            .ok_or_else(|| PyValueError::new_err("latency must be at least 1 block"))?;
-        let cancel_timing = match cancel_timing {
-            "before_takers" => CancelTiming::BeforeTakers,
-            "after_takers" => CancelTiming::AfterTakers,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "cancel_timing must be before_takers or after_takers, not {other}"
-                )));
-            }
-        };
-        // A Session exists only after load_oxford or load_node reconciled
-        // this window.
-        let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
-        let sim = Simulator::unverified(
-            replay,
-            SimConfig {
-                latency,
-                cancel_timing,
-                impact,
-            },
-        )
-        .with_order_rules(self.scale);
-        let sim = match &self.paid {
-            Some(p) => sim.with_paid_takers(p.iter().copied()),
-            None => sim,
-        };
-        let sim = match &alo_rates {
-            Some(r) => sim.with_alo_priority(alo_rate, r.inner.rate_map()),
-            None => sim,
-        };
+        let sim = self.new_sim(
+            latency,
+            cancel_timing,
+            maker_fee,
+            taker_fee,
+            impact,
+            alo_rate,
+            alo_rates.as_deref(),
+        )?;
         let adapter = PyStrategy {
             obj: strategy,
             px_div: self.px_div,
@@ -501,7 +477,7 @@ impl Session {
         if let Some(e) = adapter.err {
             return Err(e);
         }
-        self.sim_result(py, &sim, fees, risk.as_ref())
+        self.sim_result(py, &sim, fees, risk.as_ref(), None)
     }
 
     /// Distribution of post-only priority rates over this replay, as JSON
@@ -930,12 +906,67 @@ impl Session {
         snapshot::book_at_unverified(r, at).map_err(err)
     }
 
+    /// A simulator over this window, options checked as `simulate` does.
+    #[allow(clippy::too_many_arguments)]
+    fn new_sim(
+        &self,
+        latency: u64,
+        cancel_timing: &str,
+        maker_fee: f64,
+        taker_fee: f64,
+        impact: bool,
+        alo_rate: u64,
+        alo_rates: Option<&AloRates>,
+    ) -> PyResult<Simulator<'_>> {
+        if !maker_fee.is_finite() || !taker_fee.is_finite() {
+            return Err(PyValueError::new_err("fee rates must be finite"));
+        }
+        if alo_rate > 0 && alo_rates.is_none() {
+            return Err(PyValueError::new_err(
+                "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
+            ));
+        }
+        let latency = NonZeroU64::new(latency)
+            .ok_or_else(|| PyValueError::new_err("latency must be at least 1 block"))?;
+        let cancel_timing = match cancel_timing {
+            "before_takers" => CancelTiming::BeforeTakers,
+            "after_takers" => CancelTiming::AfterTakers,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "cancel_timing must be before_takers or after_takers, not {other}"
+                )));
+            }
+        };
+        // A Session exists only after load_oxford or load_node reconciled
+        // this window.
+        let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
+        let sim = Simulator::unverified(
+            replay,
+            SimConfig {
+                latency,
+                cancel_timing,
+                impact,
+            },
+        )
+        .with_order_rules(self.scale);
+        let sim = match &self.paid {
+            Some(p) => sim.with_paid_takers(p.iter().copied()),
+            None => sim,
+        };
+        let sim = match &alo_rates {
+            Some(r) => sim.with_alo_priority(alo_rate, r.inner.rate_map()),
+            None => sim,
+        };
+        Ok(sim)
+    }
+
     fn sim_result<'py>(
         &self,
         py: Python<'py>,
         sim: &Simulator<'_>,
         fees: Fees,
         risk: Option<&risk::Risk>,
+        fill_heights: Option<&[Option<u64>]>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let px = |p: Px| p.0 as f64 / self.px_div;
         let sz = |s: Sz| s.0 as f64 / self.sz_div;
@@ -947,24 +978,11 @@ impl Session {
         f.set_item("block", fills.iter().map(|x| x.block).collect::<Vec<_>>())?;
         // Chain height of each fill's block (None for Oxford data): `block`
         // counts only the blocks that touch the coin.
-        let events = sim.replay().events();
-        let mut heights: Vec<Option<u64>> = Vec::new();
-        let mut at = 0;
-        while let Some(b) = hl_replay::replay::next_block(events, at, heights.len() as u64) {
-            heights.push(b.height);
-            at = b.end;
-        }
-        f.set_item(
-            "height",
-            fills
-                .iter()
-                .map(|x| {
-                    usize::try_from(x.block)
-                        .ok()
-                        .and_then(|i| heights.get(i).copied().flatten())
-                })
-                .collect::<Vec<_>>(),
-        )?;
+        let height_col = match fill_heights {
+            Some(h) => h.to_vec(),
+            None => fill_heights_in(sim.replay().events(), 0, fills),
+        };
+        f.set_item("height", height_col)?;
         f.set_item("ts_ns", fills.iter().map(|x| x.ts_ns).collect::<Vec<_>>())?;
         f.set_item(
             "side",
@@ -1483,6 +1501,155 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
 /// and return its exit status. The wheel's `hl-replay` command calls this
 /// through `hl_replay.cli.main`. The GIL is released while it runs; a
 /// panic is reported on stderr and gives status 101, as the binary's would.
+/// Chain height of each fill's block (`None` for Oxford data, and for a
+/// fill outside `events`), where `events` are the blocks from index
+/// `first` on: `block` counts only the blocks that touch the coin.
+fn fill_heights_in(
+    events: &[Event],
+    first: u64,
+    fills: &[hl_replay::sim::SimFill],
+) -> Vec<Option<u64>> {
+    let mut heights: Vec<Option<u64>> = Vec::new();
+    let mut at = 0;
+    while let Some(b) = next_block(events, at, first + heights.len() as u64) {
+        heights.push(b.height);
+        at = b.end;
+    }
+    fills
+        .iter()
+        .map(|x| {
+            x.block
+                .checked_sub(first)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| heights.get(i).copied().flatten())
+        })
+        .collect()
+}
+
+/// Run one strategy over consecutive verified windows (each a Python
+/// `NodeReplay`), carrying the book, the strategy and every hypothetical
+/// order from one window to the next, so only one window's events are in
+/// memory at a time. The result equals one `simulate` over all windows'
+/// events. Raises, naming the windows, when one does not start where the
+/// one before ended, or when its seed differs from the book the run
+/// carried.
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+fn simulate_segments<'py>(
+    py: Python<'py>,
+    segments: Bound<'py, PyAny>,
+    strategy: Bound<'py, PyAny>,
+    latency: u64,
+    cancel_timing: &str,
+    maker_fee: f64,
+    taker_fee: f64,
+    impact: bool,
+    alo_rate: u64,
+    alo_rates: Option<PyRef<'py, AloRates>>,
+    risk: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let fees = Fees {
+        maker: maker_fee,
+        taker: taker_fee,
+    };
+    let mut risk = risk.then(risk::Risk::default);
+    let mut carry: Option<strategy::RunnerCarry<PyStrategy<'py>>> = None;
+    let mut last: Option<(Bound<'py, Session>, (u64, u64))> = None;
+    let mut heights: Vec<Option<u64>> = Vec::new();
+    for (windows, item) in segments.try_iter()?.enumerate() {
+        let item = item?;
+        let sess: Bound<'py, Session> = item.getattr("_session")?.cast_into()?;
+        let s = sess.get();
+        let bounds = s.node_bounds.ok_or_else(|| {
+            PyValueError::new_err(
+                "simulate_segments takes node windows (NodeReplay), not Oxford ones",
+            )
+        })?;
+        let mut runner = match carry.take() {
+            None => Runner::new(
+                s.new_sim(
+                    latency,
+                    cancel_timing,
+                    maker_fee,
+                    taker_fee,
+                    impact,
+                    alo_rate,
+                    alo_rates.as_deref(),
+                )?,
+                PyStrategy {
+                    obj: strategy.clone(),
+                    px_div: s.px_div,
+                    sz_div: s.sz_div,
+                    err: None,
+                },
+            ),
+            Some(mut c) => {
+                let (_, prev) = last.as_ref().expect("a carry follows a window");
+                if bounds.0 != prev.1 {
+                    return Err(PyValueError::new_err(format!(
+                        "window {} starts at checkpoint {} but window {} ended at {}: blocks \
+                         {}..={} are missing. Load the missing hours, or run each side of the gap \
+                         as its own simulation",
+                        windows + 1,
+                        bounds.0,
+                        windows,
+                        prev.1,
+                        prev.1 + 1,
+                        bounds.0
+                    )));
+                }
+                let (a, b) = (c.sim().replay().book().snapshot(), s.seed.snapshot());
+                if let Some(d) = a.diff(&b) {
+                    return Err(PyValueError::new_err(format!(
+                        "window {} starts from a checkpoint at {} that differs from the book \
+                         window {} ended with: {d}",
+                        windows + 1,
+                        bounds.0,
+                        windows
+                    )));
+                }
+                if let Some(p) = &s.paid {
+                    c.sim_mut().add_paid_takers(p.iter().copied());
+                }
+                Runner::resume(c, s.events.as_slice())
+            }
+        };
+        let first = runner.sim().replay().blocks_done();
+        while let Some(b) = runner.step() {
+            b.map_err(err)?;
+            if runner.strategy().err.is_some() {
+                break;
+            }
+            if let Some(summary) = &mut risk {
+                summary
+                    .observe(s, runner.sim(), fees)
+                    .map_err(PyValueError::new_err)?;
+            }
+        }
+        let fills = &runner.sim().fills()[heights.len()..];
+        heights.extend(fill_heights_in(s.events.as_slice(), first, fills));
+        let c = match runner.suspend() {
+            Ok(c) => c,
+            Err(r) => {
+                let (_, adapter) = (*r).into_parts();
+                return Err(adapter
+                    .err
+                    .unwrap_or_else(|| PyRuntimeError::new_err("a window ended early")));
+            }
+        };
+        carry = Some(c);
+        last = Some((sess, bounds));
+    }
+    let (Some(c), Some((sess, _))) = (carry, last) else {
+        return Err(PyValueError::new_err(
+            "simulate_segments needs at least one window",
+        ));
+    };
+    let sim = Simulator::resume(c.into_sim(), &[]);
+    sess.get()
+        .sim_result(py, &sim, fees, risk.as_ref(), Some(&heights))
+}
+
 #[pyfunction]
 fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
     py.detach(|| {
@@ -1502,6 +1669,7 @@ fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
+    m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;

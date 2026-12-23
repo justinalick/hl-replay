@@ -1,6 +1,36 @@
 # Changelog
 
-## 0.9.0 (unreleased)
+## 0.10.0 (unreleased)
+
+Four features in one release: many hours in bounded memory, a strategy research kit, microstructure metrics, and a docs site with notebooks.
+
+### A docs site and notebooks
+
+- Four tutorials as notebooks in `docs/notebooks`, one each for the researcher, the bot builder and the node operator, plus one on the metrics. They run on bundled data, with an "Open in Colab" link and stored outputs. A new CI job, `notebooks and docs site`, executes every notebook on the built wheel with `nbval` and fails if any output changes.
+- `mkdocs.yml` builds a site with:
+  - the tutorials and the existing guides
+  - an API reference generated from the docstrings (`docs/api.md`)
+  - a "how to cite" page with BibTeX and reproducibility steps (`docs/cite.md`)
+  - a guide to adding a data source or strategy (`docs/extending.md`)
+- `kit.sweep` archive windows use only the intervals on disk, so a `fetch_node(..., blocks=...)` fetch no longer reads as the whole day and trips the overlap check. They also take `"blocks": [from, to]`, which lets one day give a training window and a test window. A missing archive now raises an error that names `fetch_node`. `docs/kit.md` lists the fields of a result row. `docs/dataset.md` gives the mirror layout and says which nonzero `report` counts are normal. These fixes come from a fresh agent's run of the four user tasks on the docs alone.
+- `python -m hl_replay.cli` runs the `hl-replay` command, for kernels whose script directory is not on PATH. `scripts/make_notebooks.py` writes the notebooks.
+- `mkdocs build --strict` runs in CI. Links that leave `docs/` are pointed at GitHub by `scripts/mkdocs_hooks.py`, so a link broken inside the docs still fails the build.
+
+### Microstructure metrics
+
+- `hl_replay.metrics`: `order_lifetimes`, `cancel_to_fill`, `depth_survival`, `queue_fill_curve` and `markouts`, each a tidy Polars frame with a written definition, a hand-computed test and a named limit ([docs/metrics.md](docs/metrics.md)). No wallet-level labels. The metrics' own rebuilt book is tested equal to the replay's, queue order included.
+- `events()` gains an `insert_before` column: for an add that paid for post-only priority (node data), the oid it was placed in front of. Without it the queue order of such adds could not be rebuilt from the events.
+
+### A strategy research kit
+
+- `hl_replay.kit`: three documented baselines (`JoinTouch`, `InventorySkew`, `PassiveThenCross`, the last being `policies.compare`'s fallback arm as a Strategy), `decompose(replay, sim)` splitting net PnL into spread, markout, inventory and fees (they add up to `sim.pnl["net"]` exactly; a hand-computed one-fill test), and `sweep(config)`: every variant of a grid on the training windows in parallel processes, the best one chosen on them and reported only on held-out test windows, with `variants_tried`, the config and its SHA-256. A saved config reproduces the same rows. A sweep without test windows, or with one that overlaps a training window, is refused. [docs/kit.md](docs/kit.md).
+
+### Many hours with the memory of one
+
+- `hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across consecutive verified checkpoint intervals (`segments_from_node_dir`, `segments_from_archive`, `data.node_segments`), carrying the book, the strategy and every hypothetical order, queue position and pending action, so only one interval's events are in memory. The result equals one `simulate` over all the intervals: the same fills (heights included), orders, PnL and risk (tested on the fixture cut in two, and measured on the dataset archives: [benchmarks.md](docs/benchmarks.md#memory-across-hours)). A gap is never crossed: an interval that does not start at the checkpoint the last one ended at, or whose seed differs from the carried book, raises and names the missing blocks. `assumptions["segments"]` lists every interval.
+- Rust: `Replay::suspend`/`resume`, `Simulator::suspend`/`resume` and `Runner::suspend`/`resume` hand a finished run on to the next window's events (`ReplayCarry`, `SimCarry`, `RunnerCarry`).
+
+## 0.9.0 (2026-12-23)
 
 ### Fixed
 
