@@ -1818,7 +1818,7 @@ mod tests {
             assert_eq!(s.orders(), whole.orders());
             assert_eq!(s.book().snapshot(), whole.book().snapshot());
         }
-        assert!(!whole.fills().is_empty());
+        assert_ne!(whole.fills().len(), 0);
         let s = sim(&e.0, 2, CancelTiming::BeforeTakers);
         assert!(s.suspend().is_none(), "events left");
     }
