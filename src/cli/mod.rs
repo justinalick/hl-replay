@@ -1131,10 +1131,18 @@ fn extract(args: &[String]) -> ExitCode {
             println!("  note: the range is cut to the checkpoints that bound it");
         }
         for v in &m.verified {
-            println!(
-                "  verified {}: {} events, book equal to {} checkpoint(s)",
-                v.coin, v.events, v.checkpoints_matched
-            );
+            let last = m.checkpoints.last();
+            let orders = last.and_then(|c| c.orders.get(&v.coin));
+            match (last, orders) {
+                (Some(c), Some(n)) => println!(
+                    "  verified {}: {} events, book equal to {} checkpoint(s); {n} orders rest at {}",
+                    v.coin, v.events, v.checkpoints_matched, c.height
+                ),
+                _ => println!(
+                    "  verified {}: {} events, book equal to {} checkpoint(s)",
+                    v.coin, v.events, v.checkpoints_matched
+                ),
+            }
         }
         if !verify {
             println!("  not verified (--no-verify)");

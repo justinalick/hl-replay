@@ -578,7 +578,9 @@ fn command_line_extracts_and_verifies() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert!(
-        stdout.contains("verified SOL: 264238 events, book equal to 1 checkpoint(s)"),
+        stdout.contains(
+            "verified SOL: 264238 events, book equal to 1 checkpoint(s); 11939 orders rest at 1260160000"
+        ),
         "{stdout}"
     );
     let a = Archive::open(&out).unwrap();
