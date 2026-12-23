@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.13.0 (unreleased)
+## 0.10.0 (unreleased)
+
+Four features in one release: many hours in bounded memory, a strategy research kit, microstructure metrics, and a docs site with notebooks.
 
 ### A docs site and notebooks
 
@@ -14,27 +16,21 @@
 - `python -m hl_replay.cli` runs the `hl-replay` command, for kernels whose script directory is not on PATH. `scripts/make_notebooks.py` writes the notebooks.
 - `mkdocs build --strict` runs in CI. Links that leave `docs/` are pointed at GitHub by `scripts/mkdocs_hooks.py`, so a link broken inside the docs still fails the build.
 
-## 0.12.0 (unreleased)
-
 ### Microstructure metrics
 
 - `hl_replay.metrics`: `order_lifetimes`, `cancel_to_fill`, `depth_survival`, `queue_fill_curve` and `markouts`, each a tidy Polars frame with a written definition, a hand-computed test and a named limit ([docs/metrics.md](docs/metrics.md)). No wallet-level labels. The metrics' own rebuilt book is tested equal to the replay's, queue order included.
 - `events()` gains an `insert_before` column: for an add that paid for post-only priority (node data), the oid it was placed in front of. Without it the queue order of such adds could not be rebuilt from the events.
 
-## 0.11.0 (unreleased)
-
 ### A strategy research kit
 
 - `hl_replay.kit`: three documented baselines (`JoinTouch`, `InventorySkew`, `PassiveThenCross`, the last being `policies.compare`'s fallback arm as a Strategy), `decompose(replay, sim)` splitting net PnL into spread, markout, inventory and fees (they add up to `sim.pnl["net"]` exactly; a hand-computed one-fill test), and `sweep(config)`: every variant of a grid on the training windows in parallel processes, the best one chosen on them and reported only on held-out test windows, with `variants_tried`, the config and its SHA-256. A saved config reproduces the same rows. A sweep without test windows, or with one that overlaps a training window, is refused. [docs/kit.md](docs/kit.md).
-
-## 0.10.0 (unreleased)
 
 ### Many hours with the memory of one
 
 - `hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across consecutive verified checkpoint intervals (`segments_from_node_dir`, `segments_from_archive`, `data.node_segments`), carrying the book, the strategy and every hypothetical order, queue position and pending action, so only one interval's events are in memory. The result equals one `simulate` over all the intervals: the same fills (heights included), orders, PnL and risk (tested on the fixture cut in two, and measured on the dataset archives: [benchmarks.md](docs/benchmarks.md#memory-across-hours)). A gap is never crossed: an interval that does not start at the checkpoint the last one ended at, or whose seed differs from the carried book, raises and names the missing blocks. `assumptions["segments"]` lists every interval.
 - Rust: `Replay::suspend`/`resume`, `Simulator::suspend`/`resume` and `Runner::suspend`/`resume` hand a finished run on to the next window's events (`ReplayCarry`, `SimCarry`, `RunnerCarry`).
 
-## 0.9.0 (unreleased)
+## 0.9.0 (2026-12-23)
 
 ### Fixed
 

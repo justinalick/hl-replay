@@ -10,7 +10,7 @@ not run. Edit a notebook here, not in Jupyter, so the four stay alike.
 import nbformat as nbf, sys
 from pathlib import Path
 OUT = Path(sys.argv[1])
-INSTALL = "# NBVAL_SKIP\n# In Colab or any hosted Jupyter: install the package (no Rust, no node).\n%pip install -q 'hl-replay>=0.13'"
+INSTALL = "# NBVAL_SKIP\n# In Colab or any hosted Jupyter: install the package (no Rust, no node).\n%pip install -q 'hl-replay>=0.10'"
 def nb(name, title, cells):
     n = nbf.v4.new_notebook()
     colab = f"https://colab.research.google.com/github/justinalick/hl-replay/blob/main/docs/notebooks/{name}"

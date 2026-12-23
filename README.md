@@ -78,6 +78,6 @@ What the matching rules are worth (cancel-first, queue value, latency), the exec
 
 ## Cite, status and license
 
-Cite with [CITATION.cff](CITATION.cff). Version 0.13.0 ([CHANGELOG](CHANGELOG.md), [ROADMAP](ROADMAP.md), [contributing](CONTRIBUTING.md)).
+Cite with [CITATION.cff](CITATION.cff). Version 0.10.0 ([CHANGELOG](CHANGELOG.md), [ROADMAP](ROADMAP.md), [contributing](CONTRIBUTING.md)).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).
