@@ -160,7 +160,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let loaded = NodeDir::new(dir, checkpoint_dir)
         .load(&Market::perp(coin, decimals), Window::default())
         .map_err(|e| e.to_string())?;
-    crate::warn_beyond_data(&loaded);
+    crate::cli::warn_beyond_data(&loaded);
     let Loaded::Node { data, checkpoints } = loaded else {
         return Err("expected node recording".into());
     };

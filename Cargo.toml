@@ -1,6 +1,6 @@
 [package]
 name = "hl-replay"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Execution simulator for Hyperliquid's order-by-order (L4) book: replay your own node's files or the Oxford L4 dataset, verified against L4 checkpoints, with exact queue position and simulated fills"
@@ -30,6 +30,10 @@ sha2 = { version = "0.10", optional = true }
 tungstenite = { version = "0.30", optional = true }
 
 [features]
+# The `hl-replay` command line as a library function (`cli::run`), so the
+# Python wheel can carry the command. On by default; the binary needs it.
+default = ["cli"]
+cli = []
 # A websocket server for live books: `cargo install --locked hl-replay --features server`.
 server = ["dep:tungstenite"]
 # Fill review and benchmark verification (docs/execution-tools.md):
@@ -61,6 +65,11 @@ must_use_candidate = "allow"
 # Remaining panics are internal invariants (expect messages say which);
 # the two reachable ones are documented on Simulator::submit and npy_header.
 missing_panics_doc = "allow"
+
+[[bin]]
+name = "hl-replay"
+path = "src/bin/hl-replay.rs"
+required-features = ["cli"]
 
 [[example]]
 name = "serve_latency"

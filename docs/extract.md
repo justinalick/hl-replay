@@ -5,7 +5,7 @@ A node writes every coin into one file per stream per hour, and the node's READM
 ## Run it
 
 ```text
-cargo install --locked hl-replay   # 0.5.1 or later
+pip install hl-replay   # the wheel carries the command from 0.8.0; or cargo install --locked hl-replay
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints           # first: which windows are clean
 hl-replay extract ~/hl/data --checkpoints ~/l4_checkpoints \
     --market BTC --market ETH --from 1260150001 --to 1260190000 --out ~/archive/btc-eth-0412
@@ -22,14 +22,14 @@ for seg in hl_replay.NodeReplay.segments_from_archive("/path/to/archive", "ETH")
     ...                                                             # one checkpoint interval at a time
 ```
 
-On the SOL fixture (`tests/fixtures/node` in a clone, or `hl_replay/fixture/node` inside the installed Python package, see [usage.md](usage.md#install)):
+On the SOL fixture that ships with the package (`FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')`; `tests/fixtures/node` in a clone):
 
 ```text
-$ hl-replay extract tests/fixtures/node --coins SOL --out /tmp/sol
-wrote /tmp/sol: SOL from block 1260150001 to 1260160000 (10000 blocks, 1 checkpoint interval(s)) in 1.0 s
+$ hl-replay extract "$FIX" --market SOL --out sol
+wrote sol: SOL from block 1260150001 to 1260160000 (10000 blocks, 1 checkpoint interval(s)) in 1.0 s
   diffs           264238 events read,     264238 kept,       39532502 bytes read,      2641517 bytes written
   fills             1862 events read,       1862 kept,        1861176 bytes read,       250354 bytes written
-  verified SOL: 264238 events, book equal to 1 checkpoint(s)
+  verified SOL: 264238 events, book equal to 1 checkpoint(s); 11939 orders rest at 1260160000
 ```
 
 ## What it does

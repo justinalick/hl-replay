@@ -66,10 +66,15 @@
 //!
 //! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
+// The command line (`cli`) was the binary and names this crate by name.
+extern crate self as hl_replay;
+
 #[cfg(feature = "tools")]
 pub mod benchmark;
 pub mod book;
 pub mod check;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod clip;
 pub mod event;
 pub mod execution_cost;

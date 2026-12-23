@@ -22,11 +22,13 @@ l2 = r.l2_at(10, block=1_260_155_000)  # top ten levels per side
 r.save_l4("sol_1260155000.json", "SOL", block=1_260_155_000)  # node checkpoint layout: seeds a later replay
 ```
 
+**The command line comes with the wheel** (0.8.0 and later): `hl-replay check <dir>` lists the windows of your data that are safe to replay, `hl-replay extract` keeps only the coins and blocks you replay, `hl-replay export hftbacktest` writes L3 feeds, and `hl-replay --help` lists the rest. No Rust is needed; `serve` alone needs `cargo install --locked hl-replay --features server`. From Python, `hl_replay.cli.main(["check", path])` returns the exit status.
+
 Your node must run with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses` for exact order types); checkpoints come from `hl-node compute-l4-snapshots` or the info server. Setup and every argument: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md#from-your-node).
 
 ## Simulate your own orders
 
-Subclass `hl_replay.Strategy` and override `on_block` (and `on_start` to act before the first block). Each call gets a `Context`: `best_bid`, `best_ask`, `bid_size`, `ask_size`, `block`, `ts_ns`, the `fills` since the last call, `open` orders and `resting` ones (side, price, size left, size ahead in the queue). Act with `ctx.submit(side, px, sz, tif)`, `ctx.cancel(order_id)` and `ctx.modify(order_id, px, sz)`; every action lands `latency` blocks later.
+Subclass `hl_replay.Strategy` and override `on_block` (and `on_start` to act before the first block). Each call gets a `Context`: `best_bid`, `best_ask`, `bid_size`, `ask_size`, `block`, `ts_ns`, the `fills` since the last call, `open` orders and `resting` ones (side, price, size left, size ahead in the queue). Act with `ctx.submit(side, px, sz, tif)`, `ctx.cancel(order_id)` and `ctx.modify(order_id, px, sz)`; every action lands `latency` blocks later (at least 1; an order from `on_start`, which runs before the first block, rests from block `latency`).
 
 ```python
 class Chase(hl_replay.Strategy):        # rest 1 SOL at the touch, follow the best bid

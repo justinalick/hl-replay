@@ -1478,9 +1478,29 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
     Ok(a.manifest.segments.iter().map(|s| (s.from, s.to)).collect())
 }
 
+/// Run the `hl-replay` command line on `args` (without the program name)
+/// and return its exit status. The wheel's `hl-replay` command calls this
+/// through `hl_replay.cli.main`. The GIL is released while it runs; a
+/// panic is reported on stderr and gives status 101, as the binary's would.
+#[pyfunction]
+fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
+    py.detach(|| {
+        let code = std::panic::catch_unwind(|| hl_replay::cli::run(args));
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        match code {
+            Ok(code) => (0..=u8::MAX)
+                .find(|&n| std::process::ExitCode::from(n) == code)
+                .map_or(1, i32::from),
+            Err(_) => 101,
+        }
+    })
+}
+
 #[pymodule]
 fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
+    m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;

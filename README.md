@@ -4,28 +4,12 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hl-replay rebuilds Hyperliquid's order-by-order (L4) book from your node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks (offline, blocks that touch the coin: about 86 ms each for SOL; live, chain blocks: about 71 ms; [details](docs/live.md)). Rust core, Python bindings, any perp or HIP-3 market, current matching rules.
-
-## Evidence
-
-| | |
-|---|---|
-| **Correct** | On the 10,000-block SOL node fixture (in CI), the replayed book equals the node's next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels ([correctness.md](docs/correctness.md)). Following a mainnet node live for 4 hours, it matched **23 of 23** checkpoints ([live.md](docs/live.md)). Any mismatch stops the run. |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills. Recovers **61.2%** of real fill notional [95% CI 55.3, 67.1] on Oxford data (120 coin-hours over 10 days, plan committed first) and **60.5%** [54.6, 65.6] on 2026 node data (one evening). It errs toward too few fills ([fidelity.md](docs/fidelity.md)). |
-| **Fast** | **78 ns p50, 327 ns p99** per book update on an hour of Oxford BTC, **18.7 M updates/s**, **zero heap allocations** in the replay. A node update costs about 30% more than an Oxford one measured alongside it ([benchmarks.md](docs/benchmarks.md)). |
-| **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
-
-**What the evidence does not show**
-
-- **Orders that pay a priority fee are untested.** They took 23.3% of maker fill notional in the node test, and the test cannot hold them out ([fidelity-node.md](docs/fidelity-node.md)).
-- **"0 false fills" is a consistency check, not a result.** 99.7% of copies sit at or behind the real order, where they can only fill on a trade that would have filled it ([why](docs/fidelity.md#false-fills-a-consistency-check)).
-- Nobody reacts to your orders (an opt-in first-order impact model aside). Files load whole: an hour of BTC needs 2 GB. Benchmarks come from shared cloud VMs: on a slower one the same hour measures 102 / 366 ns, for 0.3.0 and 0.5.4 alike ([recheck](docs/benchmarks.md#rechecked-on-054-2026-12-18)).
+hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
 
 ## Try it
 
 ```text
-pip install hl-replay     # Python 3.9+
-cargo install --locked hl-replay   # the hl-replay command, Rust 1.85+
+pip install hl-replay     # five minutes, no node: Python 3.9+, Linux, macOS or Windows, no Rust
 ```
 
 ```python
@@ -57,46 +41,43 @@ shape: (1, 4)
 └────────────┴───────────────────────────────┴────────┴──────┘
 ```
 
-CI runs this from a clean wheel install and fails if the output changes. The `hl-replay` command (`check`, `extract`, `own-orders`, `export hftbacktest`, `live`; `serve` with `--features server`) comes with `cargo install`, not the wheel: [usage](docs/usage.md).
+`latency` counts chain blocks (at least 1) from the decision to the order resting: `on_start` decides before the first block, so with `latency=2` the bid rests from the second. CI runs this from a clean wheel install and fails if the output changes. Every result carries `sim.assumptions` and `sim.caveats`, the limits that apply to it ([limits](docs/limits.md)).
 
-No node? `hl_replay.data.coverage()` lists the public data, and `hl_replay.data.fetch_oxford("ETH", "2025-12-09T14:00Z", minutes=10, dest="oxford")` fetches a window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) for `OxfordReplay`. Anything from 2026 needs your own node: [data](docs/data.md).
+The same install gives the `hl-replay` command, tested from a clean install on Linux, macOS and Windows:
 
-## What the rules are worth
-
-Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap, Holm; before priority fees):
-
-| Question | Answer, pooled |
-|---|---|
-| What does Hyperliquid's cancels-before-takers rule change? | Mostly **who** trades: **10.3%** of maker notional would move to quotes that canceled, **at most 0.9%** is added; those fills mark **-0.49 bps** worse at 1 s [-0.63, -0.36] ([cancel-first.md](docs/cancel-first.md)). |
-| What is the front of the queue worth? | **+0.125 bps** at 10 s versus the back [+0.094, +0.156], unchanged when rerun with the corrected sampling start ([queue-value.md](docs/queue-value.md)). |
-| What does one block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill [-0.087, -0.068] ([latency.md](docs/latency.md)). |
-
-## Execution tools (experimental)
-
-Twelve offline tools ([guide](docs/execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them; for the command, `cargo install --locked hl-replay --features tools`.
-
-From a checkout, `cargo run -- matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](docs/execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](docs/execution-tools.md#check-recorded-orders), [reconstruct historical fills](docs/execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](docs/execution-tools.md#forecast-maker-fills). Use [matching verification](docs/execution-tools.md#12--compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
-
-## How it works
-
-```mermaid
-flowchart LR
-    N["node files"] --> M["read + checkpoints<br/>src/node"] --> D
-    A["Oxford files"] --> B["join<br/>src/oxford"] --> C["reconcile<br/>src/reconcile"] --> D["block replay<br/>src/replay"]
-    D --> E["book"]
-    D --> F["simulator"]
-    D --> G["studies"]
-    D --> H["Python, hftbacktest"]
+```text
+hl-replay check  "$(python -c 'import hl_replay; print(hl_replay.node_fixture_dir())')"   # is this data safe to replay?
+hl-replay --help                                                                           # extract, export hftbacktest, own-orders, live, ...
 ```
 
-1. **Check:** node checkpoints, or 28 cross-checks of Oxford's three files; any failure stops the run.
-2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer prices, O(1) book updates.
-3. **Simulate:** a hypothetical order fills when trades consume the queue ahead of it or cross its price.
+## Data
 
-Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs and targeted tests 8 seeded priority-fee bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](docs/correctness.md)). Every number we had to correct: [corrections.md](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+- **Bundled:** 12 minutes of SOL and of the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of Oxford BTC.
+- **Free download:** any window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) with `hl_replay.data.fetch_oxford`, checked and with a manifest ([data](docs/data.md)).
+- **Your node:** any perp or HIP-3 market, from its hourly files ([usage](docs/usage.md#from-your-node)), live or after the fact ([live](docs/live.md)), kept small with `hl-replay extract` ([extract](docs/extract.md)).
 
-## Status and license
+## Evidence
 
-Version 0.6.0 ([CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [Contributing](CONTRIBUTING.md)). Guides: [usage](docs/usage.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Experimental [local market terminal](terminal/README.md): live node queues, Oxford or verified node archives, and a public WebSocket recorder and scanner.
+| | |
+|---|---|
+| **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](docs/correctness.md)). |
+| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data. It errs toward too few fills ([fidelity](docs/fidelity.md)). |
+| **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](docs/benchmarks.md)). |
+| **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 
-Code: MIT or Apache-2.0. The fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixture: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).
+## Limits
+
+- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and most of the 39% miss is flow the data cannot show ([fidelity](docs/fidelity.md)).
+- **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](docs/fidelity-node.md)).
+- **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
+- Files load whole: an hour of BTC needs 2 GB.
+
+## More
+
+What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](docs/results.md). Guides: [usage](docs/usage.md), [check](docs/check.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Every number we had to correct: [corrections](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve`.
+
+## Cite, status and license
+
+Cite with [CITATION.cff](CITATION.cff). Version 0.7.0 ([CHANGELOG](CHANGELOG.md), [ROADMAP](ROADMAP.md), [contributing](CONTRIBUTING.md)).
+
+Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).
