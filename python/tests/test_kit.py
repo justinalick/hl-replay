@@ -30,6 +30,43 @@ def test_the_split_adds_up_to_net(sol, strategy):
     assert d["spread"] + d["markout"] + d["inventory"] - d["fees"] == pytest.approx(sim.pnl["net"])
 
 
+class _Recorder(kit.JoinTouch):
+    """JoinTouch that also notes the mid it sees after each block."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.seen = {}
+
+    def on_block(self, ctx):
+        b, a = ctx.best_bid, ctx.best_ask
+        self.seen[ctx.block] = (b + a) / 2 if b and a and b < a else None
+        super().on_block(ctx)
+
+
+def test_the_split_uses_the_mids_the_strategy_saw(sol):
+    """The split's terms add up to net whatever mids go in, so the sum
+    cannot catch misaligned mids. Pin them: rebuild spread and markout
+    from the mids the strategy itself saw in on_block."""
+    s = _Recorder(size=0.5)
+    sim = sol.simulate(s, latency=2, maker_fee=0.00015)
+    assert sim.fills.height > 0
+    mids, last = [], None
+    for k in range(max(s.seen) + 1):
+        last = s.seen.get(k) if s.seen.get(k) is not None else last
+        mids.append(last)
+    assert kit._mids(sol) == mids
+    h = 10
+    spread = markout = 0.0
+    for i, side, px, sz in zip(sim.fills["block"], sim.fills["side"], sim.fills["px"], sim.fills["sz"]):
+        sg = 1.0 if side == "bid" else -1.0
+        m0 = mids[i - 1] if i >= 1 and mids[i - 1] is not None else mids[i]
+        spread += sg * (m0 - px) * sz
+        markout += sg * (mids[min(i + h, len(mids) - 1)] - m0) * sz
+    d = kit.decompose(sol, sim, horizon_blocks=h)
+    assert d["spread"] == pytest.approx(spread, abs=1e-9)
+    assert d["markout"] == pytest.approx(markout, abs=1e-9)
+
+
 def test_one_fill_by_hand():
     """A fake simulation with one bid fill of 2 at 99 in block 1: mids are
     100 before it, 98 two blocks later, and the final mark is 97."""
@@ -73,6 +110,9 @@ def test_sweep_reproduces_from_its_saved_config(tmp_path):
     b = kit.sweep(json.loads(out.read_text())["config"], workers=1)
     assert a["train"] == b["train"] and a["test"] == b["test"]
     assert a["config_sha256"] == b["config_sha256"]
+    assert a["windows"] == b["windows"]
+    assert [(w["role"], w["market"]) for w in a["windows"]] == [("train", "SOL"), ("test", "xyz:GOLD")]
+    assert all(w["seed_block"] < w["to_block"] for w in a["windows"])
 
 
 def test_sweep_needs_held_out_windows():
@@ -120,3 +160,15 @@ def test_an_archive_window_covers_only_the_intervals_it_holds(tmp_path):
         kit._bounds({"archive": str(full), "blocks": [201, 300]})[1]
     with pytest.raises(FileNotFoundError, match="fetch_node"):
         kit._archive_paths(tmp_path / "missing")
+
+
+def test_a_sweep_records_what_each_archive_window_read(tmp_path):
+    full = _two_interval_archive(tmp_path / "full", on_disk={0, 1})
+    a = kit._resolved({"archive": str(full), "blocks": [101, 200]}, "train")
+    b = kit._resolved({"archive": str(full), "blocks": [201, 300]}, "test")
+    assert (a["seed_block"], a["to_block"], b["seed_block"], b["to_block"]) == (100, 200, 200, 300)
+    assert a["files_sha256"] and a["files_sha256"] != b["files_sha256"]
+    # The same config over a partial download reads other files: the record says so.
+    part = _two_interval_archive(tmp_path / "part", on_disk={1})
+    assert kit._resolved({"archive": str(part)}, "test")["files_sha256"] == b["files_sha256"]
+    assert kit._resolved({"archive": str(full)}, "test")["files_sha256"] != b["files_sha256"]

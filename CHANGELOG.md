@@ -4,6 +4,10 @@
 
 - **crates.io is behind PyPI.** 0.7.0, 0.8.0, 0.9.0 and 0.10.0 were published to PyPI only; the newest crate is 0.6.0, so `cargo install hl-replay` does not yet give the command these releases describe. The next release goes to both.
 - `kit.sweep` now requires every test window to start at or after the end of every training window, in any market (block heights are one chain-wide clock). Before, only a test window overlapping a training window of the same market was refused, so a test day before the training day, or another market's window in the same hours, passed.
+- `kit.sweep` results gain `windows`: each window's market, seed checkpoint and last block and, for an archive, `files_sha256` over the manifest SHA-256s of the files it read. Before, an archive window used whatever intervals were on disk, so two runs of one config could read different blocks with nothing in the result to show it.
+- A new test pins `kit.decompose`'s mids to the mids a strategy sees in `on_block`. Its `check` field cannot catch misaligned mids: the four parts add up to net whatever mids go in.
+- `fetch_node` accepts only bare file names in a manifest (a Windows drive-relative name such as `C:x` could write outside `dest`) and refuses plain `http://` mirrors other than localhost. The manifest is not signed; it is as trustworthy as its mirror.
+- `scripts/build_dataset.py`: market exclusions match ignoring case, and a name without a dex prefix matches the market in every dex. A second private list, `HL_DATASET_EXCLUDE_ADDRESSES` (required, empty if none), fails the build on any event of a listed address in any market. docs/dataset.md no longer says pseudonyms stop linking across archives.
 - The zstd test fixture's made-up node lines use pseudonym addresses (`0x000...N`), like the node fixtures, instead of random 40-hex strings.
 
 ## 0.10.0 (2026-12-23)

@@ -52,7 +52,7 @@ result["variants_tried"], result["chosen"], result["test"]
 - **Report `variants_tried`.** The best of many variants is biased upward on the data it was chosen on; the result says how many were tried, and its caveats say so.
 - **Reproduce:** the result holds the config and its SHA-256. `kit.sweep(json.load(open("sweep.json"))["config"])` gives the same rows: the simulator is deterministic. Relative paths in the config are read from the working directory, so run it from the same directory, or use absolute paths.
 - A window is `{"fixture": "SOL"}`, `{"paths": <NodeReplay arguments>}` or `{"archive": <a fetch_node directory>}`. An archive window uses only the intervals on disk, so a `fetch_node(..., blocks=...)` fetch covers just what it fetched. Add `"blocks": [from, to]` to use only the intervals that overlap those blocks. Archives are streamed one checkpoint interval at a time (`simulate_segments`), so a window can be many hours.
-- **The result:** `config`, `config_sha256`, `variants_tried`, `chosen` (the parameters), `train` (one row per variant and window), `test` (one row per test window, for the chosen variant) and `caveats`. Each row holds:
+- **The result:** `config`, `config_sha256`, `variants_tried`, `windows` (for each window: its market, the checkpoint it starts from, its last block and, for an archive, `files_sha256` over the manifest SHA-256s of the files it read; compare these before calling two results reruns of one another), `chosen` (the parameters), `train` (one row per variant and window), `test` (one row per test window, for the chosen variant) and `caveats`. Each row holds:
   - `window`, `params`, `blocks`, `fills`, `position`
   - `spread`, `markout`, `inventory`, `fees` and `net`, as `decompose` defines them
   - `gross`

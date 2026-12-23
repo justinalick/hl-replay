@@ -250,6 +250,21 @@ def _archive_paths(d, blocks=None):
     return {**m, "from_block": first, "to_block": last}, paths
 
 
+def _resolved(spec, role):
+    """What a window actually read: its market, blocks and, for an archive,
+    a SHA-256 over the manifest's SHA-256s of the files it used, so two runs
+    of one config can be told apart when the archive on disk changed."""
+    market, lo, hi = _bounds(spec)
+    out = {"label": spec.get("label"), "role": role, "market": market, "seed_block": lo, "to_block": hi,
+           "files_sha256": None}
+    if "archive" in spec:
+        m, paths = _archive_paths(spec["archive"], spec.get("blocks"))
+        used = {Path(x).name for k in ("diffs", "fills", "statuses", "checkpoints") for x in (paths[k] or [])}
+        pairs = sorted((f["path"], f.get("sha256")) for f in m["files"] if f["path"] in used)
+        out["files_sha256"] = hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
+    return out
+
+
 def _load(spec):
     """A NodeReplay from a window spec, or for an archive its paths."""
     if "fixture" in spec:
@@ -331,7 +346,8 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     the end of every training window, in any market (block heights are one
     chain-wide clock). The result holds the config and its SHA-256, every
     training row, the chosen parameters, the held-out rows of the chosen
-    variant only, and ``variants_tried``: report it with any result, since
+    variant only, ``windows`` (the market and blocks each window read and,
+    for archives, a SHA-256 of the files used), and ``variants_tried``: report it with any result, since
     the best of many variants is biased upward. Running the saved
     ``config`` again gives the same rows. With ``out``, the result is
     written there as JSON.
@@ -381,6 +397,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
         "config": cfg,
         "config_sha256": hashlib.sha256(blob).hexdigest(),
         "variants_tried": len(variants),
+        "windows": [_resolved(w, "train") for w in cfg["train"]] + [_resolved(w, "test") for w in cfg["test"]],
         "selected_on": select,
         "chosen": best,
         "train": train,

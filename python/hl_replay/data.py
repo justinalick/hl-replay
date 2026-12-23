@@ -449,6 +449,9 @@ _NODE_FORMAT = "hl-replay-dataset"
 _NODE_STREAMS = ("diffs", "fills", "statuses")
 
 
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+
+
 def fetch_node(
     market: str,
     day: str,
@@ -474,7 +477,8 @@ def fetch_node(
     archives as ``scripts/build_dataset.py`` writes them.
 
     Every file is checked against the SHA-256 and size in the archive's
-    manifest; a file already in ``dest`` with the right SHA-256 is kept, so
+    manifest (the manifest is not signed: it is as trustworthy as the mirror
+    it came from); a file already in ``dest`` with the right SHA-256 is kept, so
     an interrupted fetch resumes. Files go to ``dest/<market>-<day>/``.
     Nothing is left half-written: each file is written to a temporary
     name and renamed once it checks out.
@@ -516,7 +520,8 @@ def fetch_node(
     out.mkdir(parents=True, exist_ok=True)
     for f in files:
         rel = f["path"]
-        if "/" in rel or "\\" in rel or rel.startswith("."):
+        # A bare file name only: no separators, no drive ("C:x" on Windows), no dot files.
+        if not isinstance(rel, str) or not _SAFE_NAME.fullmatch(rel):
             raise FetchError(f"{name}/manifest.json names an unsafe path {rel!r}")
         target = out / rel
         if target.exists() and target.stat().st_size == f["bytes"] and _sha256(target) == f["sha256"]:
@@ -572,7 +577,12 @@ class _Source:
 
     def __init__(self, base, timeout, max_bytes):
         self.base = os.fspath(base)
-        self.url = re.match(r"https?://", self.base) is not None
+        if re.match(r"http://", self.base, re.I) and not re.match(
+                r"http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/|$)", self.base, re.I):
+            raise FetchError(f"{self.base}: use an https:// mirror; a plain http:// one can be changed in "
+                             "transit, manifest and SHA-256s included (http:// is accepted only on "
+                             "this machine: localhost)")
+        self.url = re.match(r"https?://", self.base, re.I) is not None
         self.http = _Http(timeout, max_bytes) if self.url else None
 
     def __str__(self):

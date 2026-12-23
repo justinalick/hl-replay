@@ -95,16 +95,22 @@ def test_a_damaged_mirror_is_refused(mirror, tmp_path):
     assert not list((tmp_path / "out" / f"sol-{DAY}").glob(".*"))
 
 
-def test_unsafe_paths_in_a_manifest_are_refused(mirror, tmp_path):
+@pytest.mark.parametrize("path", ["../../evil", "C:evil", "C:\\evil", "/evil", ".evil", "", 7])
+def test_unsafe_paths_in_a_manifest_are_refused(mirror, tmp_path, path):
     bad = tmp_path / "bad"
     shutil.copytree(mirror, bad)
     mp = bad / f"sol-{DAY}" / "manifest.json"
     m = json.loads(mp.read_text())
-    m["files"][0]["path"] = "../../evil"
+    m["files"][0]["path"] = path
     mp.write_text(json.dumps(m))
     with pytest.raises(data.FetchError, match="unsafe path"):
         data.fetch_node("SOL", DAY, tmp_path / "out", base_url=bad)
     assert not (tmp_path / "evil").exists()
+
+
+def test_a_plain_http_mirror_is_refused_off_this_machine(tmp_path):
+    with pytest.raises(data.FetchError, match="https://"):
+        data.fetch_node("SOL", DAY, tmp_path, base_url="http://mirror.example/hl")
 
 
 def test_errors_say_what_to_do(mirror, tmp_path):
