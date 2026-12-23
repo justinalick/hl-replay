@@ -15,7 +15,7 @@ r = hl_replay.NodeReplay(**paths)                                    # every che
 part = data.fetch_node("SOL", "2026-12-16", dest="hl-data", blocks=(1260150001, 1260160000))  # 12 minutes only
 ```
 
-`blocks=` fetches only the 10,000-block intervals (about 12 minutes each) that cover the blocks you name, plus the checkpoints at their ends. `base_url=` reads a mirror: an `https://` URL or a local directory. A second fetch keeps files whose SHA-256 already matches, so an interrupted download resumes.
+`blocks=` fetches only the 10,000-block intervals (about 12 minutes each) that cover the blocks you name, plus the checkpoints at their ends. `base_url=` reads a mirror: an `https://` URL or a local directory. The mirror holds one directory per archive, named as in the table below (`sol-2026-12-16`; `xyz:GOLD` becomes `xyzgold-2026-12-17`), each with its `manifest.json`. A second fetch keeps files whose SHA-256 already matches, so an interrupted download resumes.
 
 ## What is in it
 
@@ -26,7 +26,7 @@ part = data.fetch_node("SOL", "2026-12-16", dest="hl-data", blocks=(1260150001, 
 | `sol-2026-12-16` | SOL | same | same | 9 | diffs, fills, statuses | 1,543 | 73 MB |
 | `xyzgold-2026-12-17` | xyz:GOLD (HIP-3) | 2026-12-17, 03:31 to 04:42 | 1260570001 to 1260630000 | 6 | diffs, fills, statuses | 213 | 9 MB |
 
-Replayed before publication with hl-replay 0.7.0, every checkpoint matched and no block went unchecked: BTC 9 of 9 checkpoints, 6,873,114 events, 56,265 fills; ETH 9 of 9, 2,874,117 events, 13,742 fills; SOL 9 of 9, 2,290,470 events, 6,555 fills; xyz:GOLD 6 of 6, 173,341 events, 615 fills (the `verified` entry of each manifest).
+Replayed before publication with hl-replay 0.7.0, every checkpoint matched and no block went unchecked: BTC 9 of 9 checkpoints, 6,873,114 events, 56,265 fills; ETH 9 of 9, 2,874,117 events, 13,742 fills; SOL 9 of 9, 2,290,470 events, 6,555 fills; xyz:GOLD 6 of 6, 173,341 events, 615 fills (the `verified` entry of each manifest). A few counts in `report` can be above zero in a good replay. `removes_unexplained` counts removes that no status explained; they are taken as cancels, and SOL has 2. `adds_tif_guessed` counts adds whose time in force no status gave; they are taken as post-only, which never invents a fill, and SOL has 2. The replay fails only if a book differs from a checkpoint, or the fills do not explain the trades.
 
 Each archive is one directory: per interval, one gzip file each of book diffs, fills and order statuses, in the node's own line format (`{"local_time", "block_time", "block_number", "events"}`), and one L4 checkpoint per 10,000 blocks. `manifest.json` lists every file with its block range, event count, size and SHA-256, the fields removed, and the result of replaying the archive with hl-replay before it was published (every checkpoint matched, no block unchecked).
 

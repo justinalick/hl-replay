@@ -221,15 +221,33 @@ def _strategy_class(name):
     return getattr(importlib.import_module(mod), attr)
 
 
-def _archive_paths(d):
+def _archive_paths(d, blocks=None):
+    """The manifest and NodeReplay paths of an archive window: the intervals
+    that are on disk (a ``blocks=`` fetch holds only some) and, with
+    ``blocks``, only those overlapping it. They must be consecutive."""
     d = Path(d)
+    if not (d / "manifest.json").is_file():
+        raise FileNotFoundError(
+            f"no archive at {str(d)!r}: fetch it first with hl_replay.data.fetch_node(market, day, dest) "
+            f"and give the directory it wrote (dest/<market>-<day>)")
     m = json.loads((d / "manifest.json").read_text())
-    paths = {"coin": m["market"], "sz_decimals": m["sz_decimals"]}
-    for s, key in (("diffs", "diffs"), ("fills", "fills"), ("statuses", "statuses"),
-                   ("checkpoint", "checkpoints")):
-        paths[key] = [str(d / f["path"]) for f in m["files"] if f["stream"] == s]
-    paths["statuses"] = paths["statuses"] or None
-    return m, paths
+    by = {s: [f for f in m["files"] if f["stream"] == s] for s in ("diffs", "fills", "statuses", "checkpoint")}
+    keep = [i for i, f in enumerate(by["diffs"])
+            if (d / f["path"]).is_file()
+            and (blocks is None or (f["from"] <= blocks[1] and blocks[0] <= f["to"]))]
+    if not keep:
+        raise ValueError(f"archive {str(d)!r} holds no interval in blocks {blocks}: fetch them with "
+                         f"fetch_node(..., blocks=...)")
+    if keep != list(range(keep[0], keep[-1] + 1)):
+        raise ValueError(f"archive {str(d)!r}: the intervals on disk in blocks {blocks} are not "
+                         f"consecutive; use one window per run of consecutive intervals")
+    paths = {"coin": m["market"], "sz_decimals": m["sz_decimals"],
+             "diffs": [str(d / by["diffs"][i]["path"]) for i in keep],
+             "fills": [str(d / by["fills"][i]["path"]) for i in keep],
+             "statuses": [str(d / by["statuses"][i]["path"]) for i in keep] or None,
+             "checkpoints": [str(d / f["path"]) for f in by["checkpoint"][keep[0]:keep[-1] + 2]]}
+    first, last = by["diffs"][keep[0]]["from"], by["diffs"][keep[-1]]["to"]
+    return {**m, "from_block": first, "to_block": last}, paths
 
 
 def _load(spec):
@@ -239,13 +257,13 @@ def _load(spec):
     if "paths" in spec:
         return hl_replay.NodeReplay(**spec["paths"])
     if "archive" in spec:
-        return _archive_paths(spec["archive"])[1]
+        return _archive_paths(spec["archive"], spec.get("blocks"))[1]
     raise ValueError(f"window {spec.get('label')!r}: give 'fixture', 'paths' or 'archive'")
 
 
 def _bounds(spec):
     if "archive" in spec:
-        m, _ = _archive_paths(spec["archive"])
+        m, _ = _archive_paths(spec["archive"], spec.get("blocks"))
         return m["market"], m["from_block"] - 1, m["to_block"]
     r = _load(spec)
     return r._coin, r._session.node_bounds[0], r._session.node_bounds[1]
@@ -306,7 +324,10 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
 
     A window is ``{"fixture": "SOL"}``, ``{"paths": <NodeReplay arguments>}``
     or ``{"archive": <a fetch_node directory>}`` (streamed interval by
-    interval). Test windows must not overlap any training window of the
+    interval; add ``"blocks": [from, to]`` to use only the intervals that
+    overlap them, so one day can give a training and a test window; a
+    ``blocks=`` fetch is used for the intervals it holds). Relative paths
+    are read from the working directory. Test windows must not overlap any training window of the
     same market. The result holds the config and its SHA-256, every
     training row, the chosen parameters, the held-out rows of the chosen
     variant only, and ``variants_tried``: report it with any result, since

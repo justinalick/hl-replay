@@ -10,6 +10,8 @@
   - an API reference generated from the docstrings (`docs/api.md`)
   - a "how to cite" page with BibTeX and reproducibility steps (`docs/cite.md`)
   - a guide to adding a data source or strategy (`docs/extending.md`)
+- `kit.sweep` archive windows use only the intervals on disk, so a `fetch_node(..., blocks=...)` fetch no longer reads as the whole day and trips the overlap check. They also take `"blocks": [from, to]`, which lets one day give a training window and a test window. A missing archive now raises an error that names `fetch_node`. `docs/kit.md` lists the fields of a result row. `docs/dataset.md` gives the mirror layout and says which nonzero `report` counts are normal. These fixes come from a fresh agent's run of the four user tasks on the docs alone.
+- `python -m hl_replay.cli` runs the `hl-replay` command, for kernels whose script directory is not on PATH. `scripts/make_notebooks.py` writes the notebooks.
 - `mkdocs build --strict` runs in CI. Links that leave `docs/` are pointed at GitHub by `scripts/mkdocs_hooks.py`, so a link broken inside the docs still fails the build.
 
 ## 0.12.0 (unreleased)

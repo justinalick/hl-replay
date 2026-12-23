@@ -41,17 +41,23 @@ result = kit.sweep({
     "grid": {"size": [0.3, 0.6], "skew": [0, 0.002]},
     "simulate": {"latency": 2, "maker_fee": 0.00015},
     "select": "net",
-    "train": [{"label": "SOL 2026-12-16", "fixture": "SOL"}],
-    "test":  [{"label": "SOL 2026-12-17", "archive": "hl-data/sol-2026-12-17"}],
+    "train": [{"label": "SOL 19:05-20:00", "archive": "hl-data/sol-2026-12-16", "blocks": [1260140001, 1260190000]}],
+    "test":  [{"label": "SOL 20:00-20:51", "archive": "hl-data/sol-2026-12-16", "blocks": [1260190001, 1260230000]}],
 }, out="sweep.json")
 result["variants_tried"], result["chosen"], result["test"]
 ```
 
 - Every variant runs on every training window, in parallel (one process each, `workers=` to cap them). The variant with the best total `select` on the training windows is chosen, and only it is run on the test windows.
-- **Held out:** `sweep` refuses a config without test windows, or with a test window that overlaps a training window of the same market. Use different days: the open dataset is organized by day ([dataset.md](dataset.md)).
+- **Held out:** `sweep` refuses a config without test windows, or with a test window that overlaps a training window of the same market. Split one archive by `blocks` as above, or use archives from different days when there are several ([dataset.md](dataset.md)).
 - **Report `variants_tried`.** The best of many variants is biased upward on the data it was chosen on; the result says how many were tried, and its caveats say so.
-- **Reproduce:** the result holds the config and its SHA-256. `kit.sweep(json.load(open("sweep.json"))["config"])` gives the same rows: the simulator is deterministic.
-- A window is `{"fixture": "SOL"}`, `{"paths": <NodeReplay arguments>}` or `{"archive": <a fetch_node directory>}`. Archives are streamed one checkpoint interval at a time (`simulate_segments`), so a window can be many hours.
+- **Reproduce:** the result holds the config and its SHA-256. `kit.sweep(json.load(open("sweep.json"))["config"])` gives the same rows: the simulator is deterministic. Relative paths in the config are read from the working directory, so run it from the same directory, or use absolute paths.
+- A window is `{"fixture": "SOL"}`, `{"paths": <NodeReplay arguments>}` or `{"archive": <a fetch_node directory>}`. An archive window uses only the intervals on disk, so a `fetch_node(..., blocks=...)` fetch covers just what it fetched. Add `"blocks": [from, to]` to use only the intervals that overlap those blocks. Archives are streamed one checkpoint interval at a time (`simulate_segments`), so a window can be many hours.
+- **The result:** `config`, `config_sha256`, `variants_tried`, `chosen` (the parameters), `train` (one row per variant and window), `test` (one row per test window, for the chosen variant) and `caveats`. Each row holds:
+  - `window`, `params`, `blocks`, `fills`, `position`
+  - `spread`, `markout`, `inventory`, `fees` and `net`, as `decompose` defines them
+  - `gross`
+
+  `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`.
 - Workers are started with `spawn`: in a script, call `sweep` under `if __name__ == "__main__":`. A custom strategy must be importable (`"mypackage.module:Class"`).
 
 ## Limits

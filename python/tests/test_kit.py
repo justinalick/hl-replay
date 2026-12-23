@@ -3,6 +3,7 @@ and sweeps that reproduce from their saved config and report held-out
 windows only."""
 
 import json
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -79,3 +80,35 @@ def test_sweep_needs_held_out_windows():
         kit.sweep({**CONFIG, "test": []})
     with pytest.raises(ValueError, match="overlaps"):
         kit.sweep({**CONFIG, "test": [{"label": "same", "fixture": "SOL"}]})
+
+
+def _two_interval_archive(d, on_disk):
+    """A manifest of two intervals, 101..200 and 201..300, with only the
+    files of the intervals in ``on_disk`` written."""
+    d.mkdir()
+    files = []
+    for i, (lo, hi) in enumerate(((101, 200), (201, 300))):
+        for s in ("diffs", "fills", "statuses"):
+            files.append({"stream": s, "path": f"{s}_{lo}.gz", "from": lo, "to": hi})
+            if i in on_disk:
+                (d / f"{s}_{lo}.gz").write_bytes(b"")
+    for h in (100, 200, 300):
+        files.append({"stream": "checkpoint", "path": f"ck_{h}.gz", "height": h})
+    (d / "manifest.json").write_text(json.dumps({"market": "SOL", "sz_decimals": 2, "from_block": 101,
+                                                 "to_block": 300, "files": files}))
+    return d
+
+
+def test_an_archive_window_covers_only_the_intervals_it_holds(tmp_path):
+    part = _two_interval_archive(tmp_path / "part", on_disk={1})
+    m, p = kit._archive_paths(part)
+    assert (m["from_block"], m["to_block"]) == (201, 300)
+    assert [Path(x).name for x in p["checkpoints"]] == ["ck_200.gz", "ck_300.gz"]
+    full = _two_interval_archive(tmp_path / "full", on_disk={0, 1})
+    m, p = kit._archive_paths(full, [150, 160])
+    assert (m["from_block"], m["to_block"]) == (101, 200) and len(p["diffs"]) == 1
+    # One day split by blocks gives a training and a test window that do not overlap.
+    assert kit._bounds({"archive": str(full), "blocks": [101, 200]})[2] <= \
+        kit._bounds({"archive": str(full), "blocks": [201, 300]})[1]
+    with pytest.raises(FileNotFoundError, match="fetch_node"):
+        kit._archive_paths(tmp_path / "missing")
