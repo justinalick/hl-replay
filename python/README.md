@@ -62,4 +62,6 @@ With `risk=True`, peak inventory is measured in coins after each fill. Drawdown 
 
 **Check the simulator on your own orders:** `r.own_orders(users=[your_address])` (or `orders=` an API export, `oids=`, and `sent=` your send times) replays each of your orders as a twin with the real order hidden and compares its fills with yours at latency 1 to 6 blocks: `.summary`, `.orders`, `.best_k`. [How to read it](https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md).
 
+**Many hours with the memory of one:** `hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across consecutive verified checkpoint intervals (`NodeReplay.segments_from_node_dir`, `NodeReplay.segments_from_archive`), with only one interval's events in memory, and gives the same result as one `simulate` over them all. A gap between intervals raises and names the missing blocks ([usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md#many-hours-with-the-memory-of-one)).
+
 More: [usage](https://github.com/justinalick/hl-replay/blob/main/docs/usage.md), [changelog](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md). Export to hftbacktest: `hl_replay.export_hftbacktest(...)` or `save_hftbacktest(path)` on a replay ([guide](https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md)). The cancel-first study is in the Rust crate.

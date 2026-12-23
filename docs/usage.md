@@ -98,7 +98,7 @@ For long ranges, `hl_replay.NodeReplay.segments_from_node_dir(...)` (same argume
 
 `hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across those intervals: the book, the strategy object and every hypothetical order, queue position and pending action carry from one interval to the next, and only one interval's events are in memory. The fills, orders, PnL and risk are the ones `simulate` gives over all the intervals at once (`python/tests/test_segments.py` checks this on the fixture cut in two). Options are those of `simulate`.
 
-```python
+```py
 windows = hl_replay.NodeReplay.segments_from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5,
                                                       from_block=1260140001, to_block=1260230000)
 sim = hl_replay.simulate_segments(windows, MyQuoter(), latency=2, maker_fee=0.00015)
