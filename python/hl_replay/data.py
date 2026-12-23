@@ -336,7 +336,9 @@ def fetch_oxford(
         df = _stream_diffs(http, urls["book_diffs"], f"{date}/ex{hour}.gz", coin, max(st["opens"]),
                            st["entries"], st["terminal"], tr["fills"], tr["late"],
                            paths["book_diffs"], compresslevel)
-        last_open = st["opens"].get(df["last_new_oid"], 0)
+        # A triggered order (status 9) enters the book as a new diff too, so
+        # the last new diff's time comes from either status.
+        last_open = st["entered"].get(df["last_new_oid"], 0)
         if st["cutoff"] - last_open > _LATE_CUT_NS:
             raise FetchError(
                 f"diffs stop at a {df['stopped_at']} {(st['cutoff'] - last_open) / 1e9:.1f} s before the "
@@ -745,7 +747,7 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
         gz = _Gz()
         remaining = size
         rec = b""
-        st = {"records": 0, "opens": {}, "entries": set(), "terminal": set(), "t_first": None, "cutoff": None}
+        st = {"records": 0, "opens": {}, "entered": {}, "entries": set(), "terminal": set(), "t_first": None, "cutoff": None}
         prev_ts = 0
         while True:
             take = tar.some(min(remaining, _CHUNK))
@@ -775,6 +777,7 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                     # What the window holds, to find where the diffs leave it.
                     if status in (1, 9):
                         st["entries"].add(oid)
+                        st["entered"][oid] = ts
                     elif status != 5 or sz & ((1 << 29) - 1) == 0:  # a partial fill is not the end
                         st["terminal"].add(oid)
             rec = rec[n * _RECORD.size:]
