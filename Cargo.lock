@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "hl-replay"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "criterion",
  "csv",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "hl-replay-py"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "flate2",
  "hl-replay",
