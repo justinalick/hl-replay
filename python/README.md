@@ -28,7 +28,7 @@ Your node must run with `--write-raw-book-diffs --write-fills --batch-by-block` 
 
 ## Simulate your own orders
 
-Subclass `hl_replay.Strategy` and override `on_block` (and `on_start` to act before the first block). Each call gets a `Context`: `best_bid`, `best_ask`, `bid_size`, `ask_size`, `block`, `ts_ns`, the `fills` since the last call, `open` orders and `resting` ones (side, price, size left, size ahead in the queue). Act with `ctx.submit(side, px, sz, tif)`, `ctx.cancel(order_id)` and `ctx.modify(order_id, px, sz)`; every action lands `latency` blocks later.
+Subclass `hl_replay.Strategy` and override `on_block` (and `on_start` to act before the first block). Each call gets a `Context`: `best_bid`, `best_ask`, `bid_size`, `ask_size`, `block`, `ts_ns`, the `fills` since the last call, `open` orders and `resting` ones (side, price, size left, size ahead in the queue). Act with `ctx.submit(side, px, sz, tif)`, `ctx.cancel(order_id)` and `ctx.modify(order_id, px, sz)`; every action lands `latency` blocks later (at least 1; an order from `on_start`, which runs before the first block, rests from block `latency`).
 
 ```python
 class Chase(hl_replay.Strategy):        # rest 1 SOL at the touch, follow the best bid
