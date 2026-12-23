@@ -1,6 +1,6 @@
 # Local execution tools
 
-Install with `pip install hl-replay`, or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark`. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
+Install with `pip install hl-replay` (its `hl-replay` command includes every tool from 0.8.0), or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark` from a Rust build. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
 
 ## P0 • 01 • How much can I trade?
 
