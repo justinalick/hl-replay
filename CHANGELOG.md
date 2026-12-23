@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-23)
+
+### Breaking
+
+- Rust: `extract::Manifest` gains the public field `short` and `NodeReport` gains `checkpoints_beyond_data`; struct literals must set them (details under Audit fixes).
+- Python: node loads given raw statuses files from a restarted node now fail on the repeated blocks; load the directory (`NodeReplay.from_node_dir`) or an extract instead.
+- Every live reader stops at a gap, conflicting repeat or malformed line when the stream reaches that height, not when it is first read ahead (Live block stream, below).
+- The terminal's `l4` extra is removed.
+
+### Release review (2026-12-23)
+
+- **Fix: node directory loads are about as fast as in 0.6.0 again.** 0.7.0's integrity scan reads the hours after a window to their end, looking for a restart's rewritten copy of a window block, and parsed every line it read: a 1,000-block SOL window from a two-hour, three-coin directory took 25 to 35 s against 0.6.0's 14 s on a loaded 8-core machine (export and extract alike). Lines outside the window are now read for their block number and content hash only, from the node's fixed line prefix (`check::WindowReader`; any other layout is still parsed in full, as is each file's last line). The same window now takes 13 to 15 s, with identical output; the remaining cost is decoding the extra hours, which the scan needs. `check` still validates every line, and every line a window returns is parsed in full by its consumer. One consequence: a malformed interior line outside the window no longer fails a narrow replay.
+- **Fix: a cut-off first line in the newest hour no longer fails every directory load.** Choosing hours reads each hour's first block number; just after an hour rolls over the node may have written only part of that line. A plain file's cut-off first line now counts as holding no block.
+- **Fix: `fetch_oxford` no longer refuses a good hour whose last new order in the window was a triggered order** (status 9): the check that the book diffs reach the window's end looked up only plain opens.
+- Docs: `NodeDir`, `NodeReplay.from_node_dir` and docs/check.md said directory loads scan every hour; since 0.7.0's hour bounding they scan the hours near the window and one on each side. [extract.md](docs/extract.md#limits) states that extract decodes every hour it is given. `from_node_dir` with no `to_block` still needs the data to reach the last checkpoint (Rust's `NodeDir` stops at the last one the data reaches).
+- The MCP package accepts the 0.7.x bindings.
+
 
 ### Data without a node
 

@@ -332,6 +332,50 @@ fn parse_line(line: &[u8]) -> Result<(u64, u64, &str), String> {
     Ok((h.block_number, hasher.finish(), h.block_time))
 }
 
+/// [`parse_line`]'s block number and hash without parsing the events, for
+/// a line in the node's own layout:
+/// `{"local_time":"..","block_time":"..","block_number":N,"events":[..]}`.
+/// `None` for anything else, which the caller then parses in full. The
+/// hash covers the same bytes as [`parse_line`]'s, so the two agree on
+/// every line both accept.
+///
+/// A window read only needs the height of lines outside the window and of
+/// the tail it scans for rewound copies. Validating their events cost
+/// about 6.7 s per hour of three-coin book diffs, more than decoding them
+/// (3.9 s), and made 0.7.0's longer tail scan (finding N9) slower than
+/// 0.6.0's whole read. Every line a reader returns is parsed in full by
+/// its consumer, and `check` still validates every line.
+fn fast_head(line: &[u8]) -> Option<(u64, u64)> {
+    const TIME: &[u8] = b"\"block_time\":\"";
+    const NUMBER: &[u8] = b",\"block_number\":";
+    const EVENTS: &[u8] = b",\"events\":";
+    let rest = line.strip_prefix(b"{\"local_time\":\"")?;
+    let close = rest.iter().position(|&c| c == b'"' || c == b'\\')?;
+    let rest = rest[close..].strip_prefix(b"\",")?;
+    let rest = rest.strip_prefix(TIME)?;
+    let close = rest.iter().position(|&c| c == b'"' || c == b'\\')?;
+    let (time, rest) = rest.split_at(close);
+    let rest = rest[1..].strip_prefix(NUMBER)?;
+    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 19 || (digits > 1 && rest[0] == b'0') {
+        return None;
+    }
+    let block: u64 = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+    let rest = rest[digits..].strip_prefix(EVENTS)?;
+    let end = rest.trim_ascii_end();
+    let events = end.strip_suffix(b"}")?;
+    // The events value: an array whose last byte closes it, with nothing
+    // after it but the object's closing brace.
+    if !(events.first() == Some(&b'[') && events.last() == Some(&b']')) {
+        return None;
+    }
+    let mut hasher = FxHasher::default();
+    hasher.write(time);
+    hasher.write_u8(0);
+    hasher.write(events);
+    Some((block, hasher.finish()))
+}
+
 fn is_blank(line: &[u8]) -> bool {
     line.iter().all(u8::is_ascii_whitespace)
 }
@@ -1598,11 +1642,15 @@ impl WindowReader {
                 self.lines = None;
                 continue;
             };
-            let (b, h) = match parse_line(&lines.cur) {
-                Ok((b, h, _)) => (b, h),
-                Err(_) if last => continue,
-                Err(e) => return Err(self.err(format!("line {no}: {e}"))),
-            };
+            // The last line of each file is parsed in full: it is the one a
+            // cut-off write or a truncated hour leaves damaged.
+            let fast = if last { None } else { fast_head(&lines.cur) };
+            let (b, h) =
+                match fast.map_or_else(|| parse_line(&lines.cur).map(|(b, h, _)| (b, h)), Ok) {
+                    Ok(bh) => bh,
+                    Err(_) if last => continue,
+                    Err(e) => return Err(self.err(format!("line {no}: {e}"))),
+                };
             self.high = self.high.max(Some(b));
             if b < self.from || b > self.scan_to {
                 continue;
@@ -1681,6 +1729,38 @@ impl Read for WindowReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_head_agrees_with_the_full_parse_or_declines() {
+        let node = br#"{"local_time":"2026-12-16T19:00:00.03","block_time":"2026-12-16T18:59:59.79","block_number":1260135890,"events":[{"oid":1,"px":"1.5"}]}"#;
+        let (b, h, _) = parse_line(node).unwrap();
+        assert_eq!(fast_head(node), Some((b, h)));
+        let mut nl = node.to_vec();
+        nl.extend_from_slice(b"\r\n");
+        assert_eq!(fast_head(&nl), Some((b, h)));
+        // Another write time, same content: same hash.
+        let later = br#"{"local_time":"2026-12-16T19:05:00.00","block_time":"2026-12-16T18:59:59.79","block_number":1260135890,"events":[{"oid":1,"px":"1.5"}]}"#;
+        assert_eq!(fast_head(later), Some((b, h)));
+        assert_eq!(
+            fast_head(br#"{"local_time":"a","block_time":"t","block_number":7,"events":[]}"#)
+                .map(|x| x.0),
+            Some(7)
+        );
+        // Anything else goes to the full parser.
+        for line in [
+            &br#"{"block_time":"t","block_number":7,"events":[]}"#[..],
+            br#"{"local_time":"a","block_time":"t","block_number":07,"events":[]}"#,
+            br#"{"local_time":"a","block_time":"t","block_number":7,"events":[] }"#,
+            br#"{"local_time":"a","block_time":"t","block_number":7,"events": []}"#,
+            br#"{"local_time":"a","block_time":"t\"","block_number":7,"events":[]}"#,
+            br#"{"local_time":"a","block_time":"t","block_number":7,"events":[],"x":1}"#,
+            br#"{"local_time":"a","block_time":"t","block_number":99999999999999999999,"events":[]}"#,
+            br#"{"local_time":"a","block_time":"t","block_number":7,"events":[]"#,
+            b"",
+        ] {
+            assert_eq!(fast_head(line), None, "{}", String::from_utf8_lossy(line));
+        }
+    }
 
     #[test]
     fn formats_time() {

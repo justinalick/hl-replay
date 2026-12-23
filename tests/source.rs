@@ -802,3 +802,48 @@ fn forecast_and_holdout_warn_of_checkpoints_beyond_the_data() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Review finding (2026-12-23): just after an hour rolls over, the node may
+/// have written only part of the new hour's first line. Choosing hours read
+/// that line's block number, so every directory load failed, even of an
+/// old window. A plain file's cut-off first line now counts as no block.
+#[test]
+fn a_cut_off_first_line_in_the_newest_hour_does_not_fail_older_windows() {
+    let root = std::env::temp_dir().join(format!("hlr-source-cutfirst-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cks = root.join("checkpoints");
+    let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
+    let fills = root.join("node_fills_by_block/hourly/20261216");
+    for path in [&cks, &diffs, &fills] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    for h in [100, 102] {
+        std::fs::write(cks.join(format!("{h:06}.json")), r#"[["SOL",[[],[]]]]"#).unwrap();
+    }
+    let lines = |bs: &[u64]| bs.iter().map(|&b| empty_line(b) + "\n").collect::<String>();
+    for dir in [&diffs, &fills] {
+        std::fs::write(dir.join("8"), lines(&[99, 100])).unwrap();
+        std::fs::write(dir.join("9"), lines(&[101, 102, 103])).unwrap();
+        // The new hour: half of its first line.
+        std::fs::write(dir.join("10"), r#"{"local_time":"x","block_ti"#).unwrap();
+    }
+    let window = Window {
+        from_block: Some(101),
+        to_block: Some(102),
+    };
+    let sol = Market::perp("SOL", 2);
+    NodeDir::new(&root, &cks)
+        .load(&sol, window)
+        .unwrap()
+        .verify(ReplayConfig::default())
+        .unwrap();
+    // A compressed hour cannot be growing: a bad first line stays an error.
+    for dir in [&diffs, &fills] {
+        std::fs::remove_file(dir.join("10")).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, br#"{"local_time":"x","block_ti"#).unwrap();
+        std::fs::write(dir.join("10.gz"), gz.finish().unwrap()).unwrap();
+    }
+    assert!(NodeDir::new(&root, &cks).load(&sol, window).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

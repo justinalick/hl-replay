@@ -54,7 +54,7 @@ __all__ = [
     "node_fixture_paths",
     "read_replica",
 ]
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 
 def __getattr__(name: str):
@@ -1163,9 +1163,12 @@ class NodeReplay(_Replay):
         and the layout of archives of it). ``checkpoints_dir`` holds L4
         checkpoints named by block height. The replay starts from the
         last checkpoint before ``from_block`` and checks checkpoints through
-        ``to_block``. Each load scans all discovered hours for conflicting
-        copies, including rewinds from later files. Loading separate segments
-        repeats the scan. If loose files accompany hourly streams or both layouts contain the same
+        ``to_block``. Each load reads the hours near the window (those whose
+        first blocks fall in it, and one hour on each side) and checks them
+        for conflicting copies, including rewinds from the next hour; pass
+        every hour to ``NodeReplay`` to check them all. Loading separate
+        segments repeats the scan. With no ``to_block``, the data must reach
+        the last checkpoint: pass ``to_block`` on a node still writing. If loose files accompany hourly streams or both layouts contain the same
         stream, pass the ordered files explicitly to NodeReplay.
         """
         f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)

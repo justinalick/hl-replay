@@ -9,8 +9,8 @@ abstract: >-
 authors:
   - given-names: Justin
     family-names: Alick
-version: 0.6.0
-date-released: "2026-12-20"
+version: 0.7.0
+date-released: "2026-12-23"
 # Dual-licensed: MIT OR Apache-2.0, at your option (CFF lists alternatives).
 license:
   - MIT
