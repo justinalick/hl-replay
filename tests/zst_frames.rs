@@ -18,7 +18,9 @@ use hl_replay::source::{Market, NodeFiles, Source, Window};
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/zst");
 
 /// The committed fixture: 20 node lines compressed by `zstd -19` (with
-/// its default content checksum), and the lines themselves.
+/// its default content checksum), and the lines themselves. The lines are
+/// made up (block numbers, prices, sizes) and their addresses are
+/// pseudonyms `0x000...N`, like the node fixtures.
 fn fixture() -> (Vec<u8>, Vec<u8>) {
     (
         std::fs::read(format!("{DATA}/lines.jsonl.zst")).unwrap(),
