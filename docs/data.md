@@ -10,6 +10,7 @@ hl-replay needs order-by-order (L4) data. This page lists what you can get witho
 | Bundled Oxford fixture | BTC | 2025-11-30 23:59:59.867476878 to 2025-12-01 00:02:59.857930023 (first and last order status) | December 2025 | `hl_replay.fixture_paths()` |
 | Bundled node fixture | SOL | 2026-12-16 19:16:30.97 to 19:28:19.42 (blocks 1260150001 to 1260160000) | Current, priority placements included | `hl_replay.node_fixture_paths()` |
 | Bundled node fixture | xyz:GOLD (HIP-3) | 2026-12-17 03:43 to 03:54 (blocks 1260580001 to 1260590000) | Current, with order statuses | `hl_replay.node_fixture_paths("xyz:GOLD")` |
+| hl-replay node dataset (not yet published) | BTC, ETH, SOL; xyz:GOLD (HIP-3) | 2026-12-16 about 19:05 to 20:53; 2026-12-17 about 03:31 to 04:43 | Current, with order statuses | `hl_replay.data.fetch_node`, see [dataset.md](dataset.md) |
 | Your own node | Any perp or HIP-3 market | From when you start it | Current | [usage.md](usage.md#from-your-node), [live.md](live.md), [extract.md](extract.md) |
 
 The same table is available in code, as JSON-safe dicts. Each carries `"schema": 1`; keys may be added, and a key's meaning changes only with the schema number.

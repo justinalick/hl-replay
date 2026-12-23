@@ -43,8 +43,8 @@ from pathlib import Path
 # lzma, urllib.request and http.client are imported where they are used:
 # some source-built Pythons lack _lzma, and `import hl_replay` must not need it.
 
-__all__ = ["FetchError", "coverage", "fetch_oxford", "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI",
-           "ZENODO_BASE"]
+__all__ = ["FetchError", "coverage", "fetch_oxford", "fetch_node", "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS",
+           "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL"]
 
 # Version of the shape of the fetch manifest and of coverage() entries.
 SCHEMA = 1
@@ -202,6 +202,23 @@ def coverage() -> list[dict]:
             "notes": ["Times to the minute; hl_replay/fixture/node_hip3/README.md has the exact span."],
         },
     ]
+    open_node = {
+        "source": "hl-replay node dataset",
+        "name": "hl-replay open node dataset (pseudonymized, 2026)",
+        "coins": sorted({c for c, _ in NODE_ARCHIVES}),
+        "start": "2026-12-16T19:05:00Z",
+        "end": "2026-12-17T04:45:00Z",
+        "archives": [{"market": c, "day": d} for c, d in NODE_ARCHIVES],
+        "published": NODE_DATASET_URL is not None,
+        "notes": [
+            "Recorded by the hl-replay maintainers' node, current matching rules, with order statuses.",
+            "Not published yet: fetch_node needs base_url until it is (docs/dataset.md).",
+            "Pseudonymized, not anonymized: matching a fill to a public trade reveals the address.",
+        ],
+        "fetch": "hl_replay.data.fetch_node",
+        "replay": "hl_replay.NodeReplay(**paths)",
+        "docs": ["docs/dataset.md"],
+    }
     node = {
         "source": "your node",
         "name": "Your own Hyperliquid non-validator node",
@@ -210,14 +227,14 @@ def coverage() -> list[dict]:
         "end": None,
         "notes": [
             "Everything from 2026, including every block after the priority-fee cutover "
-            f"({PRIORITY_FEES_FROM}), needs your own node: no public dataset has it. hl-replay "
-            "does not host or fetch node data.",
+            f"({PRIORITY_FEES_FROM}), needs your own node, apart from the few hours of the hl-replay "
+            "node dataset above.",
             "A node records from when you start it; it cannot fetch the past.",
         ],
         "docs": ["docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
         "replay": "hl_replay.NodeReplay",
     }
-    out = [oxford, *bundled, node]
+    out = [oxford, *bundled, open_node, node]
     for entry in out:
         entry["schema"] = SCHEMA
     return out
@@ -421,6 +438,167 @@ def fetch_oxford(
             raise FetchError(f"fetch failed, nothing written: {type(e).__name__}: {e}") from e
         raise
     return result(final)
+
+
+# The hl-replay open node dataset (docs/dataset.md): where it is served
+# from once it is published. Until then, pass base_url to fetch_node.
+NODE_DATASET_URL = None
+# The archives built so far (market, UTC day); docs/dataset.md has their blocks.
+NODE_ARCHIVES = (("BTC", "2026-12-16"), ("ETH", "2026-12-16"), ("SOL", "2026-12-16"), ("xyz:GOLD", "2026-12-17"))
+_NODE_FORMAT = "hl-replay-dataset"
+_NODE_STREAMS = ("diffs", "fills", "statuses")
+
+
+def fetch_node(
+    market: str,
+    day: str,
+    dest: str | os.PathLike[str],
+    *,
+    blocks: tuple[int, int] | None = None,
+    base_url: str | os.PathLike[str] | None = None,
+    timeout: float = 60,
+    max_bytes: int | None = None,
+) -> dict:
+    """Download one archive of the hl-replay open node dataset: a market's
+    blocks on one UTC day, recorded by the maintainers' node and
+    pseudonymized (docs/dataset.md). Returns the keyword arguments of
+    :class:`hl_replay.NodeReplay`::
+
+        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data")
+        r = hl_replay.NodeReplay(**paths)   # every checkpoint checked on load
+
+    ``blocks=(first, last)`` fetches only the checkpoint intervals that
+    cover those blocks (an interval is 10,000 blocks, about 12 minutes),
+    plus the checkpoints that bound them. ``base_url`` is a mirror: an
+    ``https://`` URL or a local directory holding ``<market>-<day>/``
+    archives as ``scripts/build_dataset.py`` writes them.
+
+    Every file is checked against the SHA-256 and size in the archive's
+    manifest; a file already in ``dest`` with the right SHA-256 is kept, so
+    an interrupted fetch resumes. Files go to ``dest/<market>-<day>/``.
+    Nothing is left half-written: each file is written to a temporary
+    name and renamed once it checks out.
+    """
+    base = base_url if base_url is not None else NODE_DATASET_URL
+    if base is None:
+        raise FetchError("the hl-replay open node dataset is not published yet, so there is no default "
+                         "address: pass base_url= a mirror URL or a directory of archives built with "
+                         "scripts/build_dataset.py (docs/dataset.md)")
+    if not isinstance(market, str) or not market:
+        raise ValueError(f"market must be a name such as 'BTC' or 'xyz:GOLD', not {market!r}")
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError(f"day must be a UTC date as 'YYYY-MM-DD', not {day!r}")
+    name = f"{market.replace(':', '').lower()}-{day}"
+    src = _Source(base, timeout, max_bytes)
+    try:
+        m = json.loads(src.read(f"{name}/manifest.json"))
+    except FetchError as e:
+        raise FetchError(f"no archive {name} at {src}: {e}. coverage() lists the published archives") from e
+    except ValueError as e:
+        raise FetchError(f"{name}/manifest.json at {src} is not JSON ({e})") from e
+    if m.get("format") != _NODE_FORMAT or m.get("version") != 1:
+        raise FetchError(f"{name}/manifest.json is format {m.get('format')!r} version {m.get('version')!r}; "
+                         f"this hl-replay reads {_NODE_FORMAT!r} version 1: upgrade hl-replay")
+    if m.get("market") != market or m.get("day") != day:
+        raise FetchError(f"{name}/manifest.json describes {m.get('market')!r} on {m.get('day')!r}, "
+                         f"not {market!r} on {day!r}")
+    files = m["files"]
+    lo, hi = m["from_block"], m["to_block"]
+    if blocks is not None:
+        a, b = blocks
+        if not (lo <= a <= b <= hi):
+            raise ValueError(f"blocks={blocks!r} is outside the archive, which holds {lo}..={hi}")
+        keep = [f for f in files if f["stream"] != "checkpoint" and f["from"] <= b and f["to"] >= a]
+        first, last = min(f["from"] for f in keep) - 1, max(f["to"] for f in keep)
+        keep += [f for f in files if f["stream"] == "checkpoint" and first <= f["height"] <= last]
+        files = keep
+    out = Path(dest) / name
+    out.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        rel = f["path"]
+        if "/" in rel or "\\" in rel or rel.startswith("."):
+            raise FetchError(f"{name}/manifest.json names an unsafe path {rel!r}")
+        target = out / rel
+        if target.exists() and target.stat().st_size == f["bytes"] and _sha256(target) == f["sha256"]:
+            continue
+        tmp = out / f".{rel}.part"
+        h, n = hashlib.sha256(), 0
+        with open(tmp, "wb") as fh:
+            for chunk in src.chunks(f"{name}/{rel}"):
+                h.update(chunk)
+                n += len(chunk)
+                fh.write(chunk)
+        if n != f["bytes"] or h.hexdigest() != f["sha256"]:
+            tmp.unlink()
+            raise FetchError(f"{name}/{rel}: got {n} bytes with SHA-256 {h.hexdigest()}, the manifest says "
+                             f"{f['bytes']} bytes with {f['sha256']}: the mirror is damaged or changed; "
+                             "try another base_url")
+        os.replace(tmp, target)
+    (out / "manifest.json").write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
+    by = {s: [str(out / f["path"]) for f in files if f["stream"] == s] for s in _NODE_STREAMS}
+    return {
+        "diffs": by["diffs"],
+        "fills": by["fills"],
+        "statuses": by["statuses"] or None,
+        "checkpoints": [str(out / f["path"]) for f in files if f["stream"] == "checkpoint"],
+        "coin": market,
+        "sz_decimals": m["sz_decimals"],
+    }
+
+
+def node_segments(paths: dict):
+    """The archive :func:`fetch_node` returned, one checkpoint interval at a
+    time: yields a verified :class:`hl_replay.NodeReplay` per interval, in
+    order, for :func:`hl_replay.simulate_segments`, so a long archive needs
+    the memory of one interval::
+
+        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data")
+        sim = hl_replay.simulate_segments(data.node_segments(paths), MyQuoter())
+    """
+    import hl_replay
+
+    diffs, fills, cks = paths["diffs"], paths["fills"], paths["checkpoints"]
+    statuses = paths.get("statuses")
+    if not (len(diffs) == len(fills) == len(cks) - 1) or (statuses and len(statuses) != len(diffs)):
+        raise ValueError("paths must hold one diffs, fills (and statuses) file per interval and one "
+                         "checkpoint more, as fetch_node returns them")
+    for i in range(len(diffs)):
+        yield hl_replay.NodeReplay(diffs[i], fills[i], cks[i:i + 2], paths["coin"], paths["sz_decimals"],
+                                   statuses=statuses[i] if statuses else None)
+
+
+class _Source:
+    """An https:// mirror or a local directory."""
+
+    def __init__(self, base, timeout, max_bytes):
+        self.base = os.fspath(base)
+        self.url = re.match(r"https?://", self.base) is not None
+        self.http = _Http(timeout, max_bytes) if self.url else None
+
+    def __str__(self):
+        return self.base
+
+    def _where(self, rel):
+        return self.base.rstrip("/") + "/" + rel if self.url else Path(self.base) / rel
+
+    def chunks(self, rel):
+        where = self._where(rel)
+        if self.url:
+            with self.http.open(where) as body:
+                while True:
+                    b = body.read()
+                    if not b:
+                        return
+                    yield b
+        try:
+            fh = open(where, "rb")
+        except OSError as e:
+            raise FetchError(f"{where}: {e.strerror}") from e
+        with fh:
+            yield from iter(lambda: fh.read(_CHUNK), b"")
+
+    def read(self, rel):
+        return b"".join(self.chunks(rel))
 
 
 def _check_existing(final, names, expect):
