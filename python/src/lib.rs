@@ -198,6 +198,7 @@ fn load_node(
             ("fills", r.fills),
             ("fills_unmatched", r.fills_unmatched),
             ("resizes", r.resizes),
+            ("resizes_reduce_only", r.resizes_reduce_only),
             ("adds_tif_guessed", r.adds_tif_guessed),
             ("priority_fills", r.priority_fills),
             ("removes_unexplained", r.removes_unexplained),

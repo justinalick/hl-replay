@@ -2,6 +2,10 @@
 
 ## 0.9.0 (unreleased)
 
+### Fixed
+
+- A node window whose size cuts with no fill came mostly from reduce-only orders was refused as "fills are missing". Hyperliquid shrinks a reduce-only order as the position closes. In a 12-minute ETH window (2026-12-16), one account's reduce-only quotes made 137 of 143 such cuts, and the fills were complete. When statuses mark an order reduce-only, its cuts no longer count toward the 5% limit. Cuts on other orders still do. New counter: `resizes_reduce_only` in the node `report`, and in Rust a new public field on `NodeReport`, which breaks struct literals.
+
 ### An open 2026 dataset (built, not yet published)
 
 - `hl_replay.data.fetch_node(market, day, dest)` downloads one archive of the hl-replay node dataset and returns the arguments of `NodeReplay`; every file is checked against the SHA-256 and size in the archive's manifest, a good file already on disk is kept (an interrupted fetch resumes), and `blocks=` fetches only the 10,000-block intervals you need. `base_url=` reads a mirror URL or a local directory. Until the dataset is published there is no default address and the error says so. `data.node_segments(paths)` yields the archive one interval at a time.

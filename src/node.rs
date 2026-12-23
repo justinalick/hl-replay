@@ -801,6 +801,8 @@ struct StatusOrder<'a> {
     oid: u64,
     #[serde(default, borrow)]
     tif: Option<&'a str>,
+    #[serde(default, rename = "reduceOnly")]
+    reduce_only: bool,
 }
 
 /// Counts from reading node files.
@@ -818,6 +820,10 @@ pub struct NodeReport {
     pub fills: usize,
     /// `update` diffs with no maker fill: size cuts.
     pub resizes: usize,
+    /// The size cuts of [`Self::resizes`] on orders the statuses mark
+    /// reduce-only: Hyperliquid shrinks those as the position closes, so
+    /// they are expected and do not count toward [`MAX_RESIZE_SHARE`].
+    pub resizes_reduce_only: usize,
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
     /// Adds whose time in force no data gave, taken as post-only (ALO):
@@ -893,6 +899,7 @@ struct CoinCfg {
     scale: Scale,
     tifs: FxHashMap<u64, Tif>,
     cancels: FxHashMap<u64, RemoveReason>,
+    reduce_only: FxHashSet<u64>,
 }
 
 impl NodeReader {
@@ -925,6 +932,7 @@ impl NodeReader {
                 scale,
                 tifs: FxHashMap::default(),
                 cancels: FxHashMap::default(),
+                reduce_only: FxHashSet::default(),
             });
         }
         r
@@ -1178,6 +1186,9 @@ fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
         "open" => {
             if let Some(t) = st.order.tif.and_then(Tif::parse) {
                 cfg.tifs.insert(st.order.oid, t);
+            }
+            if st.order.reduce_only {
+                cfg.reduce_only.insert(st.order.oid);
             }
         }
         "canceled" => {
@@ -1476,6 +1487,7 @@ impl<'r> State<'r> {
         if let Cow::Owned(c) = &mut self.r {
             c.tifs.remove(&oid);
             c.cancels.remove(&oid);
+            c.reduce_only.remove(&oid);
         }
         out
     }
@@ -1539,6 +1551,9 @@ impl<'r> State<'r> {
             (EventKind::Fill { before, after }, m.class)
         } else {
             self.report.resizes += 1;
+            if self.r.reduce_only.contains(&oid) {
+                self.report.resizes_reduce_only += 1;
+            }
             (EventKind::Resize { before, after }, Class::Taker)
         })
     }
@@ -1575,6 +1590,9 @@ pub const MAX_RESIZE_SHARE: f64 = 0.05;
 
 /// Refuse data whose fills do not explain its trades: any maker fill with
 /// no `update` diff, or more size cuts than [`MAX_RESIZE_SHARE`] of updates.
+/// Cuts on reduce-only orders are left out of that share: one account's
+/// reduce-only quotes shrinking with its position made 137 of 143 cuts in a
+/// 12-minute ETH window (2026-12-16), and the fills there were complete.
 fn check_fills(r: &NodeReport) -> Result<(), Violation> {
     if r.fills_unmatched > 0 {
         return Err(violation(
@@ -1587,17 +1605,17 @@ fn check_fills(r: &NodeReport) -> Result<(), Violation> {
             ),
         ));
     }
-    let updates = r.fills + r.resizes;
+    let unexplained = r.resizes - r.resizes_reduce_only;
+    let updates = r.fills + unexplained;
     #[allow(clippy::cast_precision_loss)]
-    if updates > 0 && r.resizes as f64 > MAX_RESIZE_SHARE * updates as f64 {
+    if updates > 0 && unexplained as f64 > MAX_RESIZE_SHARE * updates as f64 {
         return Err(violation(
             "fills",
             None,
             None,
             format!(
-                "{} of {updates} update diffs have no fill (over {:.0}%): fills are missing, \
-                 so trades would read as size cuts",
-                r.resizes,
+                "{unexplained} of {updates} update diffs have no fill (over {:.0}%): fills are \
+                 missing, so trades would read as size cuts",
                 MAX_RESIZE_SHARE * 100.0
             ),
         ));
