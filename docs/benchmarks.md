@@ -195,3 +195,31 @@ HL_REPLAY_DATA=data/oxford_h0 cargo test --release --test alloc
 ```
 
 `--hour 1` extracts the next hour (3,915,424 updates). It reconciles, replays without allocating, and over five runs its median was 19.2 M updates/s with p50 76 ns and p99 266 ns.
+
+## Memory across hours
+
+`hl_replay.simulate_segments` runs one strategy across checkpoint intervals and keeps only one interval's events in memory. `scripts/bench_segments.py ARCHIVE` runs the same quoter (it joins the touch with one lot each side and re-quotes every 200 blocks, at latency 2) over a whole [open-dataset](dataset.md) archive twice, each run in its own process:
+
+- **whole:** one `NodeReplay` over every interval, then `simulate`
+- **segments:** `simulate_segments(data.node_segments(paths), ...)`
+
+It reports each run's peak resident memory and time, and whether the two runs' fills are byte for byte the same (the SHA-256 of the fills as CSV). Every interval is verified against its checkpoint before it is simulated.
+
+| Archive | Span | Blocks with events | Fills | Peak memory, whole | Peak memory, segments | Time, whole | Time, segments | Same fills |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| BTC 2026-12-16 | 1 h 46 min, 9 intervals | 77,647 | 821 | 785 MB | 288 MB | 109 s | 114 s | yes |
+| ETH 2026-12-16 | 1 h 46 min, 9 intervals | 75,657 | 645 | 388 MB | 147 MB | 37 s | 35 s | yes |
+| SOL 2026-12-16 | 1 h 46 min, 9 intervals | 72,906 | 464 | 336 MB | 145 MB | 24 s | 25 s | yes |
+| xyz:GOLD 2026-12-17 | 1 h 11 min, 6 intervals | 26,306 | 123 | 87 MB | 85 MB | 2.3 s | 2.4 s | yes |
+
+**Machine:** 8-vCPU cloud VM (DigitalOcean "Regular"), 16 GB, shared with other jobs. Measured on 2026-12-23 with hl-replay 0.8.0 plus the unreleased branch, Python 3.14.
+
+What this shows:
+
+- The segmented run's memory is set by its largest interval, not by the span.
+- The whole run's memory grows with the span: BTC took 785 MB for under two hours.
+- Splitting the run costs about 5% in time on BTC and nothing measurable on the others.
+
+**Not yet measured: 24 continuous hours.** No 24-hour recording exists yet. At BTC's rate, a whole-file run over 24 hours would need about 10 GB, more than an 8 GB laptop has. The segmented run should stay near 300 MB, but that is an extrapolation until a 24-hour run is measured.
+
+Reproduce: fetch an archive with `hl_replay.data.fetch_node` (see [the dataset](dataset.md); until it is published, build one with `scripts/build_dataset.py` from your own node's files), then run `python3 scripts/bench_segments.py <archive dir>`.
