@@ -20,6 +20,9 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 
+[project.scripts]
+hl-replay = "hl_replay.cli:main"
+
 [project.urls]
 Repository = "https://github.com/justinalick/hl-replay"
 
