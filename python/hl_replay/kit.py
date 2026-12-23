@@ -327,8 +327,9 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     interval; add ``"blocks": [from, to]`` to use only the intervals that
     overlap them, so one day can give a training and a test window; a
     ``blocks=`` fetch is used for the intervals it holds). Relative paths
-    are read from the working directory. Test windows must not overlap any training window of the
-    same market. The result holds the config and its SHA-256, every
+    are read from the working directory. Test windows must start at or after
+    the end of every training window, in any market (block heights are one
+    chain-wide clock). The result holds the config and its SHA-256, every
     training row, the chosen parameters, the held-out rows of the chosen
     variant only, and ``variants_tried``: report it with any result, since
     the best of many variants is biased upward. Running the saved
@@ -357,6 +358,13 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
             if c == c2 and lo < hi2 and lo2 < hi:
                 raise ValueError(f"test window {w.get('label')!r} overlaps training window {lab!r} "
                                  f"(blocks {max(lo, lo2)}..{min(hi, hi2)}): hold it out")
+            # Block heights are one chain-wide clock, so this holds across markets:
+            # a test window that starts before a training window ends shares its
+            # market conditions (or precedes it), and the choice can see the test.
+            if lo < hi2:
+                raise ValueError(f"test window {w.get('label')!r} starts at block {lo}, before "
+                                 f"training window {lab!r} ends at {hi2}: test windows must come "
+                                 "after every training window, in any market")
     jobs = [{"window": w, "strategy": cfg["strategy"], "params": p, "simulate": sim_opts,
              "horizon_blocks": horizon} for w in cfg["train"] for p in variants]
     train = _map(jobs, workers)

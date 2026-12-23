@@ -82,6 +82,14 @@ def test_sweep_needs_held_out_windows():
         kit.sweep({**CONFIG, "test": [{"label": "same", "fixture": "SOL"}]})
 
 
+def test_sweep_test_windows_come_after_training_in_any_market():
+    # GOLD's blocks come after SOL's: training on GOLD and testing on SOL
+    # would choose on later data than the test, and is refused.
+    swapped = {**CONFIG, "train": CONFIG["test"], "test": CONFIG["train"]}
+    with pytest.raises(ValueError, match="after every training window"):
+        kit.sweep(swapped)
+
+
 def _two_interval_archive(d, on_disk):
     """A manifest of two intervals, 101..200 and 201..300, with only the
     files of the intervals in ``on_disk`` written."""
