@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0 (unreleased)
+
+### Many hours with the memory of one
+
+- `hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across consecutive verified checkpoint intervals (`segments_from_node_dir`, `segments_from_archive`, `data.node_segments`), carrying the book, the strategy and every hypothetical order, queue position and pending action, so only one interval's events are in memory. The result equals one `simulate` over all the intervals: the same fills (heights included), orders, PnL and risk (tested on the fixture cut in two, and measured on the dataset archives: [benchmarks.md](docs/benchmarks.md#memory-across-hours)). A gap is never crossed: an interval that does not start at the checkpoint the last one ended at, or whose seed differs from the carried book, raises and names the missing blocks. `assumptions["segments"]` lists every interval.
+- Rust: `Replay::suspend`/`resume`, `Simulator::suspend`/`resume` and `Runner::suspend`/`resume` hand a finished run on to the next window's events (`ReplayCarry`, `SimCarry`, `RunnerCarry`).
+
 ## 0.9.0 (unreleased)
 
 ### Fixed

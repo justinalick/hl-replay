@@ -20,7 +20,7 @@ use crate::event::Side;
 use crate::market::Market;
 use crate::num::{Px, Scale, Sz};
 use crate::replay::{Block, ReplayError};
-use crate::sim::{Liquidity, OrderId, QueuePosition, SimFill, SimOrder, Simulator, Tif};
+use crate::sim::{Liquidity, OrderId, QueuePosition, SimCarry, SimFill, SimOrder, Simulator, Tif};
 
 /// Fee rates as fractions of notional: `0.00015` is 1.5 basis points.
 ///
@@ -526,6 +526,79 @@ impl<'a, S: Strategy> Runner<'a, S> {
     /// Take the simulator and the strategy back.
     pub fn into_parts(self) -> (Simulator<'a>, S) {
         (self.sim, self.strategy)
+    }
+
+    /// Hand a finished run on to the next window's events
+    /// ([`Simulator::suspend`]); the strategy keeps its state and is not
+    /// started again. Gives the runner back while events are left or after
+    /// an error.
+    ///
+    /// # Errors
+    ///
+    /// The runner itself, unchanged and boxed, when it cannot be suspended.
+    pub fn suspend(self) -> Result<RunnerCarry<S>, Box<Self>> {
+        let Self {
+            sim,
+            strategy,
+            started,
+            seen,
+        } = self;
+        let done = !sim.replay().failed_or_left();
+        if !done {
+            return Err(Box::new(Self {
+                sim,
+                strategy,
+                started,
+                seen,
+            }));
+        }
+        Ok(RunnerCarry {
+            sim: sim.suspend().expect("a finished replay suspends"),
+            strategy,
+            started,
+            seen,
+        })
+    }
+
+    /// Continue a suspended run over the events that follow it.
+    pub fn resume(carry: RunnerCarry<S>, events: &'a [crate::event::Event]) -> Self {
+        Self {
+            sim: Simulator::resume(carry.sim, events),
+            strategy: carry.strategy,
+            started: carry.started,
+            seen: carry.seen,
+        }
+    }
+}
+
+/// A [`Runner`] between two windows of events ([`Runner::suspend`]).
+#[derive(Debug)]
+pub struct RunnerCarry<S> {
+    sim: SimCarry,
+    strategy: S,
+    started: bool,
+    seen: usize,
+}
+
+impl<S> RunnerCarry<S> {
+    /// The simulator part.
+    pub fn sim(&self) -> &SimCarry {
+        &self.sim
+    }
+
+    /// The simulator part, to add the next window's paid takers.
+    pub fn sim_mut(&mut self) -> &mut SimCarry {
+        &mut self.sim
+    }
+
+    /// The strategy.
+    pub fn strategy(&self) -> &S {
+        &self.strategy
+    }
+
+    /// The simulator part, dropping the strategy.
+    pub fn into_sim(self) -> SimCarry {
+        self.sim
     }
 }
 

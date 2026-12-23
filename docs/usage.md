@@ -92,7 +92,22 @@ let (window, report) = verified_replay(&data, &[seed, end], ReplayConfig::defaul
 let sim = Simulator::verified(window, SimConfig::default()).with_order_rules(scale);
 ```
 
-For long ranges, `hl_replay.NodeReplay.segments_from_node_dir(...)` (same arguments) yields one verified replay per checkpoint interval (10,000 blocks), each seeded from the checkpoint the previous one was checked against, so memory stays at one interval whatever the range. A simulation does not carry over between intervals. Rust: `NodeDir::segments(window)`, then `load` each.
+For long ranges, `hl_replay.NodeReplay.segments_from_node_dir(...)` (same arguments) yields one verified replay per checkpoint interval (10,000 blocks), each seeded from the checkpoint the previous one was checked against, so memory stays at one interval whatever the range. Rust: `NodeDir::segments(window)`, then `load` each.
+
+### Many hours with the memory of one
+
+`hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across those intervals: the book, the strategy object and every hypothetical order, queue position and pending action carry from one interval to the next, and only one interval's events are in memory. The fills, orders, PnL and risk are the ones `simulate` gives over all the intervals at once (`python/tests/test_segments.py` checks this on the fixture cut in two). Options are those of `simulate`.
+
+```python
+windows = hl_replay.NodeReplay.segments_from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5,
+                                                      from_block=1260140001, to_block=1260230000)
+sim = hl_replay.simulate_segments(windows, MyQuoter(), latency=2, maker_fee=0.00015)
+sim.assumptions["segments"]        # every interval: seed height, verified to, checkpoints compared
+```
+
+It works the same with `NodeReplay.segments_from_archive(...)` and `hl_replay.data.node_segments(paths)` for the [open dataset](dataset.md). A gap is never crossed: if an interval does not start at the checkpoint the one before ended at, or its seed is not the book the run carried, it raises and names the missing blocks. To go on past a gap, run each side as its own simulation and label them. Rust: `Runner::suspend` and `Runner::resume` (and the same on `Simulator` and `Replay`).
+
+Measured memory: [benchmarks.md](benchmarks.md#memory-across-hours).
 
 ### Rebuild the book at any block
 
