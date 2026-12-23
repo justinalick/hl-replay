@@ -11,6 +11,21 @@ This file is the plan of record. Contributors, human or agent, work from it.
 5. Kill rule: if M2 is not done by the end of week 2, cut scope from M3 and M4. Never add scope to recover time.
 6. Correctness before speed. No benchmark number is published from a replay that has not passed reconciliation.
 
+## Public good (maintainer mission, 2026-12-23)
+
+Status: set by the maintainer on 2026-12-23. **It overrides rule 3's backlog lock and the v0.6 rejection of a documentation site (B13) below.** Goal: free, open infrastructure that a student, researcher or independent trader can use without a node, a paid vendor or help from the author. Every feature must unblock at least one of: **A**, a researcher with Python and a laptop and no node, who wants a reproducible, citable result; **B**, a bot builder testing a quoting strategy with realistic queue position and fees; **C**, a node operator who wants answers from many hours of their own recordings. Anything that adds upkeep and helps none of them is deleted or deprecated.
+
+Order, one release each, after 0.7.0 ships the unreleased work (reviewed and fixed first):
+
+1. **The command line in the wheel.** `pip install hl-replay` gives a working `hl-replay` command, no Rust. Done when a clean-venv CI job runs `check`, `extract` and `export` on Linux, macOS and Windows.
+2. **An open 2026 dataset.** Several full hours on different days of at least BTC, ETH, SOL and one HIP-3 market, recorded by our own node, published verified and pseudonymized with a manifest, checksums, a datasheet, a license and a privacy note (pseudonyms can be reversed by matching public trades), fetched with one call in `hl_replay.data`. Never xyz:SP500 or a market the maintainer trades. Redistribution terms, cost and size checked before recording; first publication needs the maintainer. Done when user A replays a 2026 hour, checkpoints matching exactly, in under 10 minutes without a node.
+3. **Bounded-memory replay across many hours,** identical to the whole-file path. Done when 24 continuous hours of one market run on an 8 GB laptop with peak memory published; a gap stops the run or splits it into labeled segments, never silently.
+4. **A strategy research kit** on the existing policy tools: parallel sweeps over `simulate`, three documented baselines (join the touch, inventory-skewed quoter, passive-then-cross), results split into spread, markout, fees and inventory. Done when a sweep reproduces from a saved config and reports use held-out days and the number of variants tried.
+5. **Microstructure metrics** as tidy Polars frames (order lifetimes, cancel-to-fill, depth surviving N blocks, queue-position fill curves, markouts), no wallet labels. Done when each has a written definition, a hand-computed test and a named limit.
+6. **Docs site and notebooks:** a tutorial per user type, four notebooks that run hosted on free data, an API reference, how to cite, and how to add a data source or strategy. Done when CI executes every notebook and fails if the output changes.
+
+Rules added: the README stays under 800 words and opens with what a stranger can do in five minutes; limits are stated next to results; the simulator is not tuned to raise its fill recall (docs/fidelity.md); a fresh agent given only the public docs must complete each user's task before a feature ships.
+
 ## Milestones (v0.1, four weeks)
 
 ### M0. Design and fixtures (week 1, first half)
