@@ -74,7 +74,7 @@ hl-replay --help                                                                
 
 ## More
 
-What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](docs/results.md). Guides: [usage](docs/usage.md), [check](docs/check.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Every number we had to correct: [corrections](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve`.
+What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](docs/results.md). Guides: [usage](docs/usage.md), [check](docs/check.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Every number we had to correct: [corrections](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve` (crates.io is at 0.6.0 until the next release).
 
 ## Cite, status and license
 

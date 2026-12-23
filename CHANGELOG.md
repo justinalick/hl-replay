@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## Unreleased
+
+- **crates.io is behind PyPI.** 0.7.0, 0.8.0, 0.9.0 and 0.10.0 were published to PyPI only; the newest crate is 0.6.0, so `cargo install hl-replay` does not yet give the command these releases describe. The next release goes to both.
+- `kit.sweep` now requires every test window to start at or after the end of every training window, in any market (block heights are one chain-wide clock). Before, only a test window overlapping a training window of the same market was refused, so a test day before the training day, or another market's window in the same hours, passed.
+- The zstd test fixture's made-up node lines use pseudonym addresses (`0x000...N`), like the node fixtures, instead of random 40-hex strings.
+
+## 0.10.0 (2026-12-23)
 
 Four features in one release: many hours in bounded memory, a strategy research kit, microstructure metrics, and a docs site with notebooks.
 
