@@ -1,0 +1,60 @@
+# Strategy research kit
+
+Who it is for: someone testing a quoting or execution strategy who wants a fair comparison: against simple baselines, across parameters, with the PnL split into where it came from, and judged on data the parameters were not chosen on. What they do today: write a `Strategy`, run `simulate` once, and read one net number. What it does not do: optimize for you, model other traders reacting to your orders, or turn the 61% fill recall into a guarantee ([limits.md](limits.md)).
+
+## Baselines
+
+| Baseline | What it does | Parameters |
+|---|---|---|
+| `kit.JoinTouch` | Rests `size` at the best bid and best ask and moves with them | `size`, `requote` (blocks between updates) |
+| `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position` | `size`, `skew`, `max_position`, `tick`, `requote` |
+| `kit.PassiveThenCross` | Rests the whole order at the touch for `patience` blocks, then sends what is left as one IOC at `limit` | `side`, `size`, `limit`, `patience` |
+
+`PassiveThenCross` is the `fallback` arm of `hl_replay.policies.compare`, written as a `Strategy` so it can be swept. For a paired comparison of execution arms (IOC, slices, passive, fallback) on the same intent, use `policies.compare` and `policies.paired` ([execution-tools.md](execution-tools.md)).
+
+## Where the PnL came from
+
+```python
+import hl_replay
+from hl_replay import kit
+
+r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+sim = r.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015, taker_fee=0.00045)
+kit.decompose(r, sim, horizon_blocks=10)
+# {'spread': 0.0055, 'markout': -0.2364, 'inventory': 0.9211, 'fees': 0.4478, 'net': 0.2424, ...}
+```
+
+For each fill of size q at price p (s = +1 for a buy, -1 for a sell), m0 the mid before the fill's block, mh the mid `horizon_blocks` blocks later and M the final mark:
+
+- **spread** = Σ s (m0 − p) q: what the fills earned against the mid;
+- **markout** = Σ s (mh − m0) q: how the mid moved against them soon after (adverse selection);
+- **inventory** = Σ s (M − mh) q: what holding the position did after that;
+- **fees**: maker, taker and post-only priority fees (a rebate is negative).
+
+spread + markout + inventory − fees is `sim.pnl["net"]` exactly (`check` is the difference). Blocks are those that touch the coin, as in `sim.fills["block"]`. On the fixture, `JoinTouch` earns almost nothing from the spread (it joins the queue at the touch), loses on markout and ends up long: its net is mostly inventory, which is luck, not edge. That is what the split is for.
+
+## Sweeps
+
+```python
+result = kit.sweep({
+    "strategy": "inventory_skew",                      # a baseline name, or "module:Class"
+    "grid": {"size": [0.3, 0.6], "skew": [0, 0.002]},
+    "simulate": {"latency": 2, "maker_fee": 0.00015},
+    "select": "net",
+    "train": [{"label": "SOL 2026-12-16", "fixture": "SOL"}],
+    "test":  [{"label": "SOL 2026-12-17", "archive": "hl-data/sol-2026-12-17"}],
+}, out="sweep.json")
+result["variants_tried"], result["chosen"], result["test"]
+```
+
+- Every variant runs on every training window, in parallel (one process each, `workers=` to cap them). The variant with the best total `select` on the training windows is chosen, and only it is run on the test windows.
+- **Held out:** `sweep` refuses a config without test windows, or with a test window that overlaps a training window of the same market. Use different days: the open dataset is organized by day ([dataset.md](dataset.md)).
+- **Report `variants_tried`.** The best of many variants is biased upward on the data it was chosen on; the result says how many were tried, and its caveats say so.
+- **Reproduce:** the result holds the config and its SHA-256. `kit.sweep(json.load(open("sweep.json"))["config"])` gives the same rows: the simulator is deterministic.
+- A window is `{"fixture": "SOL"}`, `{"paths": <NodeReplay arguments>}` or `{"archive": <a fetch_node directory>}`. Archives are streamed one checkpoint interval at a time (`simulate_segments`), so a window can be many hours.
+- Workers are started with `spawn`: in a script, call `sweep` under `if __name__ == "__main__":`. A custom strategy must be importable (`"mypackage.module:Class"`).
+
+## Limits
+
+- Fills lean conservative (the simulator recalls 61% of real fills; [limits.md](limits.md)). Priority-fee orders are untested. Other traders do not react to yours.
+- Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row.

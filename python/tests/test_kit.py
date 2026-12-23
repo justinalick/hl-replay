@@ -1,0 +1,81 @@
+"""hl_replay.kit: baselines, the PnL split (checked by hand on one fill),
+and sweeps that reproduce from their saved config and report held-out
+windows only."""
+
+import json
+
+import polars as pl
+import pytest
+
+import hl_replay
+from hl_replay import kit
+
+
+@pytest.fixture(scope="module")
+def sol():
+    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+
+
+@pytest.mark.parametrize("strategy", [
+    kit.JoinTouch(size=0.5),
+    kit.InventorySkew(size=0.5, skew=0.002, max_position=5),
+    kit.PassiveThenCross("buy", 20, 54.5, patience=300),
+])
+def test_the_split_adds_up_to_net(sol, strategy):
+    sim = sol.simulate(strategy, latency=2, maker_fee=0.00015, taker_fee=0.00045)
+    d = kit.decompose(sol, sim)
+    assert sim.fills.height > 0
+    assert abs(d["check"]) < 1e-9
+    assert d["spread"] + d["markout"] + d["inventory"] - d["fees"] == pytest.approx(sim.pnl["net"])
+
+
+def test_one_fill_by_hand():
+    """A fake simulation with one bid fill of 2 at 99 in block 1: mids are
+    100 before it, 98 two blocks later, and the final mark is 97."""
+
+    class Book:
+        def top_of_book(self):
+            return pl.DataFrame({"bid_px_0": [99.0, 99.0, 98.5, 97.5], "ask_px_0": [101.0, 101.0, 99.5, 98.5]})
+
+    class Sim:
+        fills = pl.DataFrame({"block": [1], "side": ["bid"], "px": [99.0], "sz": [2.0]})
+        pnl = {"mark": 97.0, "fees": 0.03, "net": 2 * (97.0 - 99.0) - 0.03, "position": 2.0}
+
+    d = kit.decompose(Book(), Sim(), horizon_blocks=2)
+    assert d["spread"] == pytest.approx(2 * (100 - 99))   # +2: bought 1 under the mid
+    assert d["markout"] == pytest.approx(2 * (98 - 100))  # -4: the mid fell 2 after
+    assert d["inventory"] == pytest.approx(2 * (97 - 98))  # -2: and 1 more by the end
+    assert d["net"] == pytest.approx(-4.03) and abs(d["check"]) < 1e-12
+
+
+def test_inventory_skew_stops_adding_at_the_limit(sol):
+    s = kit.InventorySkew(size=1, max_position=1)
+    sol.simulate(s, latency=1)
+    assert abs(s.position) <= 3 + 1e-9  # the limit, plus fills of orders still being cancelled
+
+
+CONFIG = {
+    "strategy": "inventory_skew",
+    "grid": {"size": [0.3, 0.6], "skew": [0, 0.002]},
+    "simulate": {"latency": 2, "maker_fee": 0.00015},
+    "train": [{"label": "SOL 2026-12-16", "fixture": "SOL"}],
+    "test": [{"label": "xyz:GOLD 2026-12-17", "fixture": "xyz:GOLD"}],
+}
+
+
+def test_sweep_reproduces_from_its_saved_config(tmp_path):
+    out = tmp_path / "sweep.json"
+    a = kit.sweep(CONFIG, out=out, workers=2)
+    assert a["variants_tried"] == 4 and len(a["train"]) == 4
+    assert len(a["test"]) == 1 and a["test"][0]["params"] == a["chosen"]
+    assert a["chosen"] == max(a["train"], key=lambda r: r["net"])["params"]
+    b = kit.sweep(json.loads(out.read_text())["config"], workers=1)
+    assert a["train"] == b["train"] and a["test"] == b["test"]
+    assert a["config_sha256"] == b["config_sha256"]
+
+
+def test_sweep_needs_held_out_windows():
+    with pytest.raises(ValueError, match="held-out"):
+        kit.sweep({**CONFIG, "test": []})
+    with pytest.raises(ValueError, match="overlaps"):
+        kit.sweep({**CONFIG, "test": [{"label": "same", "fixture": "SOL"}]})

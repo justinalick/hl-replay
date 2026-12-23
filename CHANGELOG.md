@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 (unreleased)
+
+### A strategy research kit
+
+- `hl_replay.kit`: three documented baselines (`JoinTouch`, `InventorySkew`, `PassiveThenCross`, the last being `policies.compare`'s fallback arm as a Strategy), `decompose(replay, sim)` splitting net PnL into spread, markout, inventory and fees (they add up to `sim.pnl["net"]` exactly; a hand-computed one-fill test), and `sweep(config)`: every variant of a grid on the training windows in parallel processes, the best one chosen on them and reported only on held-out test windows, with `variants_tried`, the config and its SHA-256. A saved config reproduces the same rows. A sweep without test windows, or with one that overlaps a training window, is refused. [docs/kit.md](docs/kit.md).
+
 ## 0.10.0 (unreleased)
 
 ### Many hours with the memory of one

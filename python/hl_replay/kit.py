@@ -1,0 +1,378 @@
+"""A strategy research kit: three baselines, a PnL split, and reproducible
+parameter sweeps that report on held-out windows.
+
+::
+
+    from hl_replay import kit
+    import hl_replay
+
+    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    sim = r.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015)
+    kit.decompose(r, sim)         # spread + markout + inventory - fees = net
+
+    result = kit.sweep("sweep.json")   # the config is saved with the result
+
+The baselines are :class:`JoinTouch`, :class:`InventorySkew` and
+:class:`PassiveThenCross`. They are reference points to beat, not
+strategies to run: none of them models other traders reacting, and fills
+lean conservative (docs/limits.md). For paired execution experiments on
+one intent (IOC, slices, passive with fallback), use
+:func:`hl_replay.policies.compare`; :class:`PassiveThenCross` is its
+``fallback`` arm as a Strategy, so that it can be swept. See docs/kit.md.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import itertools
+import json
+import os
+from pathlib import Path
+
+import hl_replay
+
+__all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decompose", "sweep"]
+
+
+class _Quoter(hl_replay.Strategy):
+    """Track own orders and position; subclasses choose the quotes."""
+
+    def __init__(self, size: float, requote: int = 1):
+        if not size > 0:
+            raise ValueError("size must be positive")
+        if int(requote) < 1:
+            raise ValueError("requote must be at least 1 block")
+        self.size = float(size)
+        self.requote = int(requote)
+        self.side_of: dict[int, str] = {}
+        self.position = 0.0
+        self.calls = 0
+
+    def _book_fills(self, ctx):
+        for oid, _px, sz, _liq in ctx.fills:
+            self.position += sz if self.side_of.get(oid) == "bid" else -sz
+
+    def quotes(self, ctx):  # (bid_px or None, ask_px or None)
+        raise NotImplementedError
+
+    def on_block(self, ctx):
+        self._book_fills(ctx)
+        self.calls += 1
+        if (self.calls - 1) % self.requote:
+            return
+        bid, ask = self.quotes(ctx)
+        want = {"bid": bid, "ask": ask}
+        have = {}
+        for oid, (side, px, _left, _ahead) in ctx.resting.items():
+            have.setdefault(side, []).append((oid, px))
+        for oid, state in ctx.open.items():
+            if state == "pending":
+                have.setdefault(self.side_of.get(oid), []).append((oid, None))
+        for side, px in want.items():
+            mine = have.get(side, [])
+            if any(p is None for _, p in mine):
+                continue  # an order is still on its way
+            keep = [o for o, p in mine if px is not None and p == px]
+            for o, p in mine:
+                if o not in keep:
+                    ctx.cancel(o)
+            if px is not None and not keep:
+                self.side_of[ctx.submit(side, px, self.size, "alo")] = side
+
+
+class JoinTouch(_Quoter):
+    """Rest ``size`` at the best bid and the best ask, and move with them
+    every ``requote`` blocks. The simplest market maker: it earns the
+    spread when both sides fill and holds whatever inventory the flow
+    leaves it."""
+
+    def quotes(self, ctx):
+        return ctx.best_bid, ctx.best_ask
+
+
+class InventorySkew(_Quoter):
+    """:class:`JoinTouch` that leans against its inventory: with a long
+    position it stops bidding past ``max_position`` and moves both quotes
+    down by ``skew`` price units per unit held (and up when short), the
+    linear skew of Avellaneda and Stoikov (2008) without the volatility
+    term. ``tick`` rounds the skewed prices to the market's grid."""
+
+    def __init__(self, size: float, skew: float = 0.0, max_position: float = float("inf"),
+                 tick: float = 0.001, requote: int = 1):
+        super().__init__(size, requote)
+        self.skew, self.max_position, self.tick = float(skew), float(max_position), float(tick)
+
+    def quotes(self, ctx):
+        if ctx.best_bid is None or ctx.best_ask is None:
+            return None, None
+        shift = self.skew * self.position
+        r = lambda p: round(round(p / self.tick) * self.tick, 10)
+        bid = min(r(ctx.best_bid - shift), ctx.best_bid)
+        ask = max(r(ctx.best_ask - shift), ctx.best_ask)
+        if self.position >= self.max_position:
+            bid = None
+        if self.position <= -self.max_position:
+            ask = None
+        return bid, ask
+
+
+class PassiveThenCross(hl_replay.Strategy):
+    """Buy (or sell) ``size`` by resting at the touch for ``patience``
+    blocks, then sending what is left as one IOC at ``limit``. The
+    ``fallback`` arm of :func:`hl_replay.policies.compare`, as a Strategy,
+    started at the first block."""
+
+    def __init__(self, side: str, size: float, limit: float, patience: int = 50):
+        if side not in ("buy", "sell"):
+            raise ValueError("side must be 'buy' or 'sell'")
+        if not (size > 0 and limit > 0) or int(patience) < 1:
+            raise ValueError("size and limit must be positive, patience at least 1 block")
+        self.side, self.size, self.limit, self.patience = side, float(size), float(limit), int(patience)
+        self.left = float(size)
+        self.calls = 0
+        self.crossed = False
+
+    def on_block(self, ctx):
+        for _oid, _px, sz, _liq in ctx.fills:
+            self.left -= sz
+        self.calls += 1
+        book_side = "bid" if self.side == "buy" else "ask"
+        if self.left <= 1e-12 or self.crossed:
+            return
+        if self.calls == 1:
+            touch = ctx.best_bid if self.side == "buy" else ctx.best_ask
+            if touch is not None:
+                px = min(touch, self.limit) if self.side == "buy" else max(touch, self.limit)
+                ctx.submit(book_side, px, self.size, "alo")
+        elif self.calls == self.patience:
+            for oid in list(ctx.open):
+                ctx.cancel(oid)
+        elif self.calls == self.patience + 1 and not ctx.open:
+            ctx.submit(book_side, self.limit, round(self.left, 10), "ioc")
+            self.crossed = True
+
+
+BASELINES = {"join_touch": JoinTouch, "inventory_skew": InventorySkew,
+             "passive_then_cross": PassiveThenCross}
+
+
+def _mids(replay, last=None):
+    t = replay.top_of_book()
+    out = []
+    for b, a in zip(t["bid_px_0"].to_list(), t["ask_px_0"].to_list()):
+        if b and a and b < a:
+            last = (b + a) / 2
+        out.append(last)
+    return out
+
+
+def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None) -> dict:
+    """Split a simulation's PnL (in quote currency) into where it came from.
+
+    For each fill of size q at price p on side s (+1 buy, -1 sell), with m0
+    the mid before the fill's block, mh the mid ``horizon_blocks`` blocks
+    later and M the final mark:
+
+    - ``spread`` = sum s * (m0 - p) * q, what the fill earned against the mid;
+    - ``markout`` = sum s * (mh - m0) * q, how the mid moved against it soon after;
+    - ``inventory`` = sum s * (M - mh) * q, what holding the position did after that;
+    - ``fees`` = maker, taker and post-only priority fees paid (a rebate is negative).
+
+    ``spread + markout + inventory - fees`` is ``sim.pnl["net"]``; ``check``
+    is the difference (rounding only). Blocks count those that touch the
+    coin, as in ``sim.fills["block"]``. Mids are carried forward over blocks
+    with one side empty. For :func:`hl_replay.simulate_segments`, pass
+    ``replay=None`` and ``mids`` collected from each window (``sweep`` does).
+    """
+    h = int(horizon_blocks)
+    if h < 1:
+        raise ValueError("horizon_blocks must be at least 1")
+    if mids is None:
+        mids = _mids(replay)
+    pnl = sim.pnl
+    mark = pnl.get("mark")
+    out = {"spread": 0.0, "markout": 0.0, "inventory": 0.0, "fees": float(pnl["fees"]),
+           "fills": sim.fills.height, "horizon_blocks": h}
+    f = sim.fills
+    for i, side, px, sz in zip(f["block"], f["side"], f["px"], f["sz"]):
+        s = 1.0 if side == "bid" else -1.0
+        m0 = mids[i - 1] if i >= 1 and mids[i - 1] is not None else mids[i]
+        mh = mids[min(i + h, len(mids) - 1)]
+        if m0 is None or mh is None or mark is None:
+            raise ValueError(f"no mid at block {i}: cannot split this simulation")
+        out["spread"] += s * (m0 - px) * sz
+        out["markout"] += s * (mh - m0) * sz
+        out["inventory"] += s * (mark - mh) * sz
+    out["net"] = out["spread"] + out["markout"] + out["inventory"] - out["fees"]
+    out["check"] = out["net"] - float(pnl["net"])
+    out["position"] = float(pnl["position"])
+    return out
+
+
+# --- sweeps ---------------------------------------------------------------
+
+def _strategy_class(name):
+    if name in BASELINES:
+        return BASELINES[name]
+    mod, _, attr = name.partition(":")
+    if not attr:
+        raise ValueError(f"strategy {name!r}: use one of {sorted(BASELINES)} or 'module:Class'")
+    return getattr(importlib.import_module(mod), attr)
+
+
+def _archive_paths(d):
+    d = Path(d)
+    m = json.loads((d / "manifest.json").read_text())
+    paths = {"coin": m["market"], "sz_decimals": m["sz_decimals"]}
+    for s, key in (("diffs", "diffs"), ("fills", "fills"), ("statuses", "statuses"),
+                   ("checkpoint", "checkpoints")):
+        paths[key] = [str(d / f["path"]) for f in m["files"] if f["stream"] == s]
+    paths["statuses"] = paths["statuses"] or None
+    return m, paths
+
+
+def _load(spec):
+    """A NodeReplay from a window spec, or for an archive its paths."""
+    if "fixture" in spec:
+        return hl_replay.NodeReplay(**hl_replay.node_fixture_paths(spec["fixture"]))
+    if "paths" in spec:
+        return hl_replay.NodeReplay(**spec["paths"])
+    if "archive" in spec:
+        return _archive_paths(spec["archive"])[1]
+    raise ValueError(f"window {spec.get('label')!r}: give 'fixture', 'paths' or 'archive'")
+
+
+def _bounds(spec):
+    if "archive" in spec:
+        m, _ = _archive_paths(spec["archive"])
+        return m["market"], m["from_block"] - 1, m["to_block"]
+    r = _load(spec)
+    return r._coin, r._session.node_bounds[0], r._session.node_bounds[1]
+
+
+_CACHE: dict = {}
+
+
+def _run(job):
+    """One variant on one window, in a worker process."""
+    key = json.dumps(job["window"], sort_keys=True)
+    if key not in _CACHE:
+        _CACHE.clear()  # one window per worker at a time
+        _CACHE[key] = _load(job["window"])
+    r = _CACHE[key]
+    strat = _strategy_class(job["strategy"])(**job["params"])
+    opts = dict(job["simulate"])
+    if isinstance(r, dict):  # an archive: stream it, one interval in memory
+        from . import data
+        mids = []
+
+        def windows():
+            for w in data.node_segments(r):
+                mids.extend(_mids(w, mids[-1] if mids else None))
+                yield w
+
+        sim = hl_replay.simulate_segments(windows(), strat, **opts)
+        parts = decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids)
+    else:
+        sim = r.simulate(strat, **opts)
+        parts = decompose(r, sim, horizon_blocks=job["horizon_blocks"])
+    row = {"window": job["window"].get("label"), "params": job["params"],
+           "fills": sim.fills.height, "blocks": sim.blocks}
+    row.update({k: float(sim.pnl[k]) for k in ("net", "gross", "fees", "position")})
+    row.update({k: parts[k] for k in ("spread", "markout", "inventory")})
+    return row
+
+
+def _grid(grid):
+    keys = sorted(grid)
+    for values in itertools.product(*(grid[k] for k in keys)):
+        yield dict(zip(keys, values))
+
+
+def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None = None) -> dict:
+    """Run every variant of a strategy over training windows in parallel,
+    choose one on them, and report it on held-out windows.
+
+    ``config`` is a dict or the path of a JSON file::
+
+        {"strategy": "inventory_skew",            # a BASELINES name or "module:Class"
+         "grid": {"size": [0.5, 1], "skew": [0, 0.002]},
+         "simulate": {"latency": 2, "maker_fee": 0.00015, "taker_fee": 0.00045},
+         "select": "net",                          # the training metric to maximize
+         "horizon_blocks": 10,                     # markout horizon of decompose
+         "train": [{"label": "2026-12-16 BTC", "archive": "hl-data/btc-2026-12-16"}],
+         "test":  [{"label": "2026-12-17 BTC", "archive": "hl-data/btc-2026-12-17"}]}
+
+    A window is ``{"fixture": "SOL"}``, ``{"paths": <NodeReplay arguments>}``
+    or ``{"archive": <a fetch_node directory>}`` (streamed interval by
+    interval). Test windows must not overlap any training window of the
+    same market. The result holds the config and its SHA-256, every
+    training row, the chosen parameters, the held-out rows of the chosen
+    variant only, and ``variants_tried``: report it with any result, since
+    the best of many variants is biased upward. Running the saved
+    ``config`` again gives the same rows. With ``out``, the result is
+    written there as JSON.
+    """
+    if not isinstance(config, dict):
+        config = json.loads(Path(config).read_text())
+    cfg = json.loads(json.dumps(config))  # plain JSON, a copy
+    for k in ("strategy", "grid", "train", "test"):
+        if k not in cfg:
+            raise ValueError(f"the sweep config needs {k!r} (see hl_replay.kit.sweep)")
+    if not cfg["test"]:
+        raise ValueError("give at least one held-out test window: a result chosen and reported on "
+                         "the same data overstates it")
+    select = cfg.get("select", "net")
+    sim_opts = cfg.get("simulate", {})
+    horizon = int(cfg.get("horizon_blocks", 10))
+    variants = list(_grid(cfg["grid"]))
+    if not variants:
+        raise ValueError("the grid is empty")
+    train_b = [(_bounds(w), w.get("label")) for w in cfg["train"]]
+    for w in cfg["test"]:
+        (c, lo, hi) = _bounds(w)
+        for (c2, lo2, hi2), lab in train_b:
+            if c == c2 and lo < hi2 and lo2 < hi:
+                raise ValueError(f"test window {w.get('label')!r} overlaps training window {lab!r} "
+                                 f"(blocks {max(lo, lo2)}..{min(hi, hi2)}): hold it out")
+    jobs = [{"window": w, "strategy": cfg["strategy"], "params": p, "simulate": sim_opts,
+             "horizon_blocks": horizon} for w in cfg["train"] for p in variants]
+    train = _map(jobs, workers)
+    score = {}
+    for row in train:
+        score.setdefault(json.dumps(row["params"], sort_keys=True), []).append(row[select])
+    best = max(variants, key=lambda p: (sum(score[json.dumps(p, sort_keys=True)]), -variants.index(p)))
+    test = _map([{"window": w, "strategy": cfg["strategy"], "params": best, "simulate": sim_opts,
+                  "horizon_blocks": horizon} for w in cfg["test"]], workers)
+    blob = json.dumps(cfg, sort_keys=True).encode()
+    result = {
+        "schema": 1,
+        "hl_replay_version": hl_replay.__version__,
+        "config": cfg,
+        "config_sha256": hashlib.sha256(blob).hexdigest(),
+        "variants_tried": len(variants),
+        "selected_on": select,
+        "chosen": best,
+        "train": train,
+        "test": test,
+        "caveats": [
+            f"The chosen variant is the best of {len(variants)} on the training windows; only the "
+            "test rows are an estimate, and they too vary from day to day.",
+            "Fills lean conservative and other traders do not react (docs/limits.md).",
+        ],
+    }
+    if out is not None:
+        Path(out).write_text(json.dumps(result, indent=1) + "\n")
+    return result
+
+
+def _map(jobs, workers):
+    if workers == 1 or len(jobs) == 1:
+        return [_run(j) for j in jobs]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    n = workers or min(len(jobs), os.cpu_count() or 1)
+    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+        return list(ex.map(_run, jobs))
