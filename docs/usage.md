@@ -3,11 +3,10 @@
 ## Install
 
 ```text
-pip install hl-replay     # Python: NodeReplay, OxfordReplay, Live, check, extract (needs Python 3.9+)
-cargo install --locked hl-replay   # the `hl-replay` command: check, extract, own-orders, export, live, serve (Rust 1.85+)
+pip install hl-replay     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, extract, and the `hl-replay` command
 ```
 
-The two are independent: the Python wheel does not install the command, and the command does not need Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
+The wheel carries the `hl-replay` command (check, extract, own-orders, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.85+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
 
 ```text
 FIX=$(python3 -c 'import hl_replay, pathlib; print(pathlib.Path(hl_replay.node_fixture_paths()["diffs"]).parent)')

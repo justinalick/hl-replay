@@ -1,0 +1,44 @@
+# Results and tools
+
+Detail that used to be on the README, which now keeps to what a stranger can do in five minutes.
+
+## What the evidence does not show
+
+- **Orders that pay a priority fee are untested.** They took 23.3% of maker fill notional in the node test, and the test cannot hold them out ([fidelity-node.md](fidelity-node.md)).
+- **"0 false fills" is a consistency check, not a result.** 99.7% of copies sit at or behind the real order, where they can only fill on a trade that would have filled it ([why](fidelity.md#false-fills-a-consistency-check)).
+- Nobody reacts to your orders (an opt-in first-order impact model aside). Files load whole: an hour of BTC needs 2 GB. Benchmarks come from shared cloud VMs: on a slower one the same hour measures 102 / 366 ns, for 0.3.0 and 0.5.4 alike ([recheck](benchmarks.md#rechecked-on-054-2026-12-18)).
+
+## What the rules are worth
+
+Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap, Holm; before priority fees):
+
+| Question | Answer, pooled |
+|---|---|
+| What does Hyperliquid's cancels-before-takers rule change? | Mostly **who** trades: **10.3%** of maker notional would move to quotes that canceled, **at most 0.9%** is added; those fills mark **-0.49 bps** worse at 1 s [-0.63, -0.36] ([cancel-first.md](cancel-first.md)). |
+| What is the front of the queue worth? | **+0.125 bps** at 10 s versus the back [+0.094, +0.156], unchanged when rerun with the corrected sampling start ([queue-value.md](queue-value.md)). |
+| What does one block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill [-0.087, -0.068] ([latency.md](latency.md)). |
+
+## Execution tools (experimental)
+
+Twelve offline tools ([guide](execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them, in Python and in its `hl-replay` command; a cargo build needs `cargo install --locked hl-replay --features tools`.
+
+`hl-replay matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](execution-tools.md#check-recorded-orders), [reconstruct historical fills](execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](execution-tools.md#forecast-maker-fills). Use [matching verification](execution-tools.md#12--compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
+
+## How it works
+
+```mermaid
+flowchart LR
+    N["node files"] --> M["read + checkpoints<br/>src/node"] --> D
+    A["Oxford files"] --> B["join<br/>src/oxford"] --> C["reconcile<br/>src/reconcile"] --> D["block replay<br/>src/replay"]
+    D --> E["book"]
+    D --> F["simulator"]
+    D --> G["studies"]
+    D --> H["Python, hftbacktest"]
+```
+
+1. **Check:** node checkpoints, or 28 cross-checks of Oxford's three files; any failure stops the run.
+2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer prices, O(1) book updates.
+3. **Simulate:** a hypothetical order fills when trades consume the queue ahead of it or cross its price.
+
+Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs and targeted tests 8 seeded priority-fee bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](correctness.md)). Every number we had to correct: [corrections.md](corrections.md). Design: [DESIGN.md](../DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+

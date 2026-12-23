@@ -5,7 +5,7 @@ A node writes every coin into one file per stream per hour, and the node's READM
 ## Run it
 
 ```text
-cargo install --locked hl-replay   # 0.5.1 or later
+pip install hl-replay   # the wheel carries the command from 0.8.0; or cargo install --locked hl-replay
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints           # first: which windows are clean
 hl-replay extract ~/hl/data --checkpoints ~/l4_checkpoints \
     --market BTC --market ETH --from 1260150001 --to 1260190000 --out ~/archive/btc-eth-0412

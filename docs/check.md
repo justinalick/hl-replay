@@ -9,7 +9,7 @@
 ## Install and run
 
 ```text
-cargo install --locked hl-replay # the command line (Rust 1.85+); not installed by pip
+pip install hl-replay            # the `hl-replay` command comes with the wheel (0.8.0 and later)
 hl-replay check ~/hl/data        # or any directory, or one file
 hl-replay check ~/hl/data --json # the same report for scripts
 hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints  # checkpoints kept apart, named by height

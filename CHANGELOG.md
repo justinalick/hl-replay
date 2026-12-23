@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### The command line in the wheel
+
+- `pip install hl-replay` now installs the `hl-replay` command: `check`, `extract`, `export hftbacktest`, `own-orders`, `live`, `priority-fees` and the execution tools, the same code as `cargo install hl-replay --features tools`, with no Rust needed, on Linux, macOS and Windows. A new CI job builds the wheel, installs it into a clean environment outside the checkout and runs `check`, `extract` and `export` there on each of the three systems (`scripts/check_wheel_cli.py`). `serve` still needs a cargo build with `--features server` and says so.
+- Python: `hl_replay.cli.main(argv)` and `hl_replay.cli.run(args)` run the command line in-process and return its exit status. `python -m hl_replay` is unchanged (the Python research commands).
+- Rust: the command line moved from the binary into the library as `hl_replay::cli::run`, behind a new default feature `cli` (no extra dependencies). The `hl-replay` binary requires it. Builds with `default-features = false` drop it.
+- The README now keeps to what a stranger can do in five minutes (under 800 words); the studies, the execution tools and how it works moved to [docs/results.md](docs/results.md).
+
 ## 0.7.0 (2026-12-23)
 
 ### Breaking
