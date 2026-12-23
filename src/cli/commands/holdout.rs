@@ -109,7 +109,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         return Err("holdout needs recorded order statuses".into());
     }
     let loaded = files.load(&market, w).map_err(|e| e.to_string())?;
-    crate::warn_beyond_data(&loaded);
+    crate::cli::warn_beyond_data(&loaded);
     let Loaded::Node { data, checkpoints } = loaded else {
         return Err("expected node recording".into());
     };
