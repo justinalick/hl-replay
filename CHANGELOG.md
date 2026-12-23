@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.0 (unreleased)
+
+### A docs site and notebooks
+
+- Four tutorials as notebooks in `docs/notebooks`, one each for the researcher, the bot builder and the node operator, plus one on the metrics. They run on bundled data, with an "Open in Colab" link and stored outputs. A new CI job, `notebooks and docs site`, executes every notebook on the built wheel with `nbval` and fails if any output changes.
+- `mkdocs.yml` builds a site with:
+  - the tutorials and the existing guides
+  - an API reference generated from the docstrings (`docs/api.md`)
+  - a "how to cite" page with BibTeX and reproducibility steps (`docs/cite.md`)
+  - a guide to adding a data source or strategy (`docs/extending.md`)
+- `mkdocs build --strict` runs in CI. Links that leave `docs/` are pointed at GitHub by `scripts/mkdocs_hooks.py`, so a link broken inside the docs still fails the build.
+
 ## 0.12.0 (unreleased)
 
 ### Microstructure metrics

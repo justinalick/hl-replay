@@ -1,0 +1,46 @@
+site_name: hl-replay
+site_description: Execution simulator for Hyperliquid's order-by-order (L4) book
+repo_url: https://github.com/justinalick/hl-replay
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+hooks:
+  - scripts/mkdocs_hooks.py
+theme:
+  name: material
+  features: [navigation.sections, content.code.copy]
+plugins:
+  - search
+  - mkdocs-jupyter:
+      execute: false
+      include_source: true
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: sphinx
+            show_source: false
+            members_order: source
+            show_root_heading: true
+            heading_level: 2
+not_in_nav: |
+  /*.md
+  /*.json
+  /*.tsv
+nav:
+  - Home: index.md
+  - Tutorials:
+      - "Researcher: a citable result on a laptop": notebooks/01-researcher.ipynb
+      - "Bot builder: a quoting strategy with queue position and fees": notebooks/02-bot-builder.ipynb
+      - "Node operator: answers from your own hours": notebooks/03-node-operator.ipynb
+      - "Microstructure metrics as tidy frames": notebooks/04-metrics.ipynb
+  - Guides:
+      - Usage: usage.md
+      - Data sources: data.md
+      - Open 2026 dataset: dataset.md
+      - Research kit: kit.md
+      - Metrics: metrics.md
+      - Limits: limits.md
+      - Adding a data source or strategy: extending.md
+  - API reference: api.md
+  - How to cite: cite.md
