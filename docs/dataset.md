@@ -21,10 +21,12 @@ part = data.fetch_node("SOL", "2026-12-16", dest="hl-data", blocks=(1260150001, 
 
 | Archive | Market | Day (UTC) | Blocks | Intervals | Streams | Pseudonyms | Size |
 |---|---|---|---|---|---|---|---|
-| `btc-2026-12-16` | BTC | 2026-12-16, 19:05 to 20:53 | 1260140001 to 1260230000 | 9 | diffs, fills, statuses | see manifest | see manifest |
-| `eth-2026-12-16` | ETH | same | same | 9 | diffs, fills, statuses | see manifest | see manifest |
-| `sol-2026-12-16` | SOL | same | same | 9 | diffs, fills, statuses | see manifest | see manifest |
-| `xyzgold-2026-12-17` | xyz:GOLD (HIP-3) | 2026-12-17, 03:31 to 04:43 | 1260570001 to 1260630000 | 6 | diffs, fills, statuses | 213 | see manifest |
+| `btc-2026-12-16` | BTC | 2026-12-16, 19:05 to 20:51 | 1260140001 to 1260230000 | 9 | diffs, fills, statuses | 8,198 | 293 MB |
+| `eth-2026-12-16` | ETH | same | same | 9 | diffs, fills, statuses | 2,487 | 111 MB |
+| `sol-2026-12-16` | SOL | same | same | 9 | diffs, fills, statuses | 1,543 | 73 MB |
+| `xyzgold-2026-12-17` | xyz:GOLD (HIP-3) | 2026-12-17, 03:31 to 04:42 | 1260570001 to 1260630000 | 6 | diffs, fills, statuses | 213 | 9 MB |
+
+Replayed before publication with hl-replay 0.7.0, every checkpoint matched and no block went unchecked: BTC 9 of 9 checkpoints, 6,873,114 events, 56,265 fills; ETH 9 of 9, 2,874,117 events, 13,742 fills; SOL 9 of 9, 2,290,470 events, 6,555 fills; xyz:GOLD 6 of 6, 173,341 events, 615 fills (the `verified` entry of each manifest).
 
 Each archive is one directory: per interval, one gzip file each of book diffs, fills and order statuses, in the node's own line format (`{"local_time", "block_time", "block_number", "events"}`), and one L4 checkpoint per 10,000 blocks. `manifest.json` lists every file with its block range, event count, size and SHA-256, the fields removed, and the result of replaying the archive with hl-replay before it was published (every checkpoint matched, no block unchecked).
 
