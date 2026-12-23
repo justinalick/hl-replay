@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 (unreleased)
+
+### Fixed
+
+- A node window whose size cuts with no fill came mostly from reduce-only orders was refused as "fills are missing". Hyperliquid shrinks a reduce-only order as the position closes. In a 12-minute ETH window (2026-12-16), one account's reduce-only quotes made 137 of 143 such cuts, and the fills were complete. When statuses mark an order reduce-only, its cuts no longer count toward the 5% limit. Cuts on other orders still do. New counter: `resizes_reduce_only` in the node `report`, and in Rust a new public field on `NodeReport`, which breaks struct literals.
+
+### An open 2026 dataset (built, not yet published)
+
+- `hl_replay.data.fetch_node(market, day, dest)` downloads one archive of the hl-replay node dataset and returns the arguments of `NodeReplay`; every file is checked against the SHA-256 and size in the archive's manifest, a good file already on disk is kept (an interrupted fetch resumes), and `blocks=` fetches only the 10,000-block intervals you need. `base_url=` reads a mirror URL or a local directory. Until the dataset is published there is no default address and the error says so. `data.node_segments(paths)` yields the archive one interval at a time.
+- `scripts/build_dataset.py` builds the archives from a private recording: one market per archive, addresses replaced by per-archive pseudonyms, `hash`, `cloid`, `builder` and the fills' position fields removed, a leak scan that refuses any address or 64-hex string left, markets on a private exclusion list (`HL_DATASET_EXCLUDE`) refused, and a replay of every interval against its checkpoints before the manifest is written. Byte-identical on rebuild.
+- `docs/dataset.md`: what is in it, a datasheet, the privacy note (pseudonyms can be reversed by matching public trades) and what the maintainer must decide before publication. `coverage()` lists the dataset with `published: false`.
+
 ## 0.8.0 (2026-12-23)
 
 ### The command line in the wheel

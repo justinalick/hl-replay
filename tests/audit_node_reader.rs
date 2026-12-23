@@ -393,3 +393,69 @@ fn raw_statuses_cannot_repeat_or_rewind_a_selected_block() {
         .unwrap();
     assert!(e.to_string().contains("block 5 after block 5"), "{e}");
 }
+
+/// 2026-12-23: a 12-minute ETH window (2026-12-16) was refused for 143 size
+/// cuts in 2,057 updates though its fills were complete: 137 were one
+/// account's reduce-only quotes, which Hyperliquid shrinks as the position
+/// closes. Cuts on orders the statuses mark reduce-only do not count toward
+/// `MAX_RESIZE_SHARE`; the same cuts on other orders are still refused.
+#[test]
+fn reduce_only_cuts_do_not_count_as_missing_fills() {
+    let fills = fixture_fills();
+    let mut cut = 0;
+    let mut oids = Vec::new();
+    let kept: Vec<String> = fills
+        .lines()
+        .map(|l| {
+            if cut < 200 && l.contains("\"crossed\":false") {
+                cut += 1;
+                let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+                for e in v["events"].as_array().unwrap() {
+                    if e[1]["crossed"] == serde_json::Value::Bool(false) {
+                        oids.push(e[1]["oid"].as_u64().unwrap());
+                    }
+                }
+                v["events"] = serde_json::Value::Array(Vec::new());
+                v.to_string()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    let kept = kept.join("\n");
+    // Half the orders say so when they open, half only in a later status,
+    // as an order resting from the seeding checkpoint does.
+    let statuses = |reduce_only: bool| {
+        let events: Vec<String> = oids
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let status = if i % 2 == 0 { "open" } else { "reduceOnlyCanceled" };
+                format!(
+                    r#"["m",{{"status":"{status}","order":{{"coin":"SOL","oid":{o},"tif":"Alo","reduceOnly":{reduce_only}}}}}]"#
+                )
+            })
+            .collect();
+        line(SEED + 1, 0, &events.join(","))
+    };
+    let load = |reduce_only: bool| {
+        let d = NodeReader::new("SOL", scale())
+            .statuses(statuses(reduce_only).as_bytes())
+            .unwrap()
+            .read(diffs(), kept.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let report = d.report.clone();
+        verified_replay(
+            &d,
+            &[checkpoint(SEED), checkpoint(END)],
+            ReplayConfig::default(),
+        )
+        .map(|_| report)
+        .map_err(|e| e.to_string())
+    };
+    let e = load(false).err().unwrap();
+    assert!(e.contains("update diffs have no fill"), "{e}");
+    let r = load(true).unwrap();
+    assert!(r.resizes_reduce_only > 0);
+    assert_eq!(r.resizes_reduce_only, r.resizes - 9, "{r:?}");
+}

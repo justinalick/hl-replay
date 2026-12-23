@@ -1,0 +1,282 @@
+"""Build one archive of the hl-replay open dataset from a private node recording.
+
+    python3 scripts/build_dataset.py RECORDING OUT --market BTC --market ETH \
+        --from 1260140000 --to 1260230000 --day 2026-12-16
+
+RECORDING is a node recording directory: the node's hourly files compressed
+with zstd (`diffs_*.jsonl.zst`, `fills_*.jsonl.zst`, `statuses_*.jsonl.zst`)
+and its L4 checkpoints `l4_abci_<height>.json.zst`. For each market it writes
+`OUT/<slug>-<day>/` in the layout `hl_replay.NodeReplay.from_node_dir` reads:
+one file per stream per checkpoint interval and one file per checkpoint,
+gzip -9 with no timestamps so a rebuild is byte-identical.
+
+Every address becomes a pseudonym `0x000...N`, numbered by first appearance,
+with one numbering per archive (market and day), so pseudonyms do not link a
+trader across markets or days. The fields `hash`, `cloid` and `builder` are
+dropped everywhere; `startPosition`, `closedPnl`, `dir` and `builderFee` are
+dropped from fills, because a position history fingerprints its owner. The
+script then refuses to finish if any 40-hex address or 64-hex hash is left.
+Pseudonymized is not anonymized: see docs/dataset.md.
+
+It needs the `zstd` command. It never reads the network.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
+LEAK = re.compile(rb"0x[0-9a-fA-F]{40}")
+HASH = re.compile(rb"[0-9a-fA-F]{64}")
+DROP = {"hash", "cloid", "builder"}
+DROP_FILL = {"startPosition", "closedPnl", "dir", "builderFee"}
+STREAMS = (
+    ("diffs", "node_raw_book_diffs"),
+    ("fills", "node_fills"),
+    ("statuses", "node_order_statuses"),
+)
+INTERVAL = 10_000
+# Markets that must never be published: a private list, kept out of git,
+# because naming them would say which markets the maintainer trades.
+EXCLUDE_ENV = "HL_DATASET_EXCLUDE"
+
+
+def excluded() -> set[str]:
+    raw = os.environ.get(EXCLUDE_ENV)
+    if raw is None:
+        raise SystemExit(f"set {EXCLUDE_ENV} to the comma-separated markets that must never be "
+                         f"published (an empty string if there are none): docs/dataset.md")
+    return {m.strip() for m in raw.split(",") if m.strip()}
+
+
+class Pseudonyms:
+    def __init__(self):
+        self.map: dict[str, str] = {}
+
+    def __call__(self, a: str) -> str:
+        a = a.lower()
+        p = self.map.get(a)
+        if p is None:
+            p = self.map[a] = "0x%040x" % (len(self.map) + 1)
+        return p
+
+
+def scrub(x, ps, drop=DROP):
+    if isinstance(x, dict):
+        return {k: scrub(v, ps) for k, v in x.items() if k not in drop}
+    if isinstance(x, list):
+        return [scrub(v, ps) for v in x]
+    if isinstance(x, str) and ADDR.match(x):
+        return ps(x)
+    return x
+
+
+def coin_of(stream, e):
+    if stream == "diffs":
+        return e["coin"]
+    if stream == "fills":
+        return e[1]["coin"]
+    return e["order"]["coin"]
+
+
+def scrub_event(stream, e, ps):
+    if stream == "fills":
+        user, body = e
+        return [scrub(user, ps), scrub(body, ps, DROP | DROP_FILL)]
+    return scrub(e, ps)
+
+
+def slug(coin):
+    return coin.replace(":", "")
+
+
+class GzOut:
+    def __init__(self, path: Path):
+        self.path = path
+        self.raw = open(path, "wb")
+        self.gz = gzip.GzipFile(filename="", mode="wb", fileobj=self.raw, compresslevel=9, mtime=0)
+        self.blocks = 0
+        self.events = 0
+
+    def line(self, s: bytes):
+        self.gz.write(s + b"\n")
+
+    def close(self):
+        self.gz.close()
+        self.raw.close()
+
+
+def hour_files(rec: Path, stream: str):
+    def key(p):
+        m = re.search(r"_(\d{8})_(\d+)\.jsonl\.zst$", p.name)
+        return (m.group(1), int(m.group(2))) if m else (p.name, 0)
+
+    return sorted(rec.glob(f"{stream}_*.jsonl.zst"), key=key)
+
+
+def lines(rec, stream, lo, hi):
+    """Yield parsed lines with lo < block_number <= hi, in order, once each."""
+    last = lo
+    for f in hour_files(rec, stream):
+        p = subprocess.Popen(["zstd", "-dcq", str(f)], stdout=subprocess.PIPE)
+        try:
+            for raw in p.stdout:
+                d = json.loads(raw)
+                b = d["block_number"]
+                if b <= last:
+                    continue
+                if b > hi:
+                    break
+                if b != last + 1:
+                    raise SystemExit(f"{f.name}: block {b} follows {last}: a gap, not publishable")
+                last = b
+                yield d
+        finally:
+            p.kill()
+            p.wait()
+        if last >= hi:
+            return
+    if last != hi:
+        raise SystemExit(f"{stream}: the recording stops at block {last}, before {hi}")
+
+
+def build(rec: Path, out: Path, coins, lo, hi, day):
+    never = excluded()
+    for c in coins:
+        if c in never:
+            raise SystemExit(f"{c} is on the {EXCLUDE_ENV} list and is never published")
+    if lo % INTERVAL or hi % INTERVAL or hi <= lo:
+        raise SystemExit("--from and --to must be checkpoint heights (multiples of 10000), from < to")
+    dirs = {c: out / f"{slug(c).lower()}-{day}" for c in coins}
+    for d in dirs.values():
+        d.mkdir(parents=True, exist_ok=False)
+    ps = {c: Pseudonyms() for c in coins}
+    files = {c: [] for c in coins}
+    have = {s for s, _ in STREAMS if hour_files(rec, s)}
+    for stream, name in STREAMS:
+        if stream not in have:
+            continue
+        writers, start = None, None
+        for d in lines(rec, stream, lo, hi):
+            b = d["block_number"]
+            if writers is None:
+                start = b
+                end = start + INTERVAL - 1
+                writers = {
+                    c: GzOut(dirs[c] / f"{slug(c).lower()}_{start}_{end}_{name}.jsonl.gz") for c in coins
+                }
+            by = {c: [] for c in coins}
+            for e in d["events"]:
+                c = coin_of(stream, e)
+                if c in by:
+                    by[c].append(scrub_event(stream, e, ps[c]))
+            for c, w in writers.items():
+                row = {"local_time": d["local_time"], "block_time": d["block_time"], "block_number": b, "events": by[c]}
+                w.line(json.dumps(row, separators=(",", ":")).encode())
+                w.blocks += 1
+                w.events += len(by[c])
+            if b == end:
+                for c, w in writers.items():
+                    w.close()
+                    files[c].append({"stream": stream, "path": w.path.name, "from": start, "to": end,
+                                     "blocks": w.blocks, "events": w.events})
+                writers = None
+        assert writers is None, (stream, "interval left open")
+    for h in range(lo, hi + 1, INTERVAL):
+        src = rec / f"l4_abci_{h}.json.zst"
+        if not src.exists():
+            raise SystemExit(f"missing checkpoint {src.name}")
+        books = json.loads(subprocess.run(["zstd", "-dcq", str(src)], capture_output=True, check=True).stdout)
+        for c in coins:
+            keep = [[k, scrub(sides, ps[c])] for k, sides in books if k == c]
+            if not keep:
+                raise SystemExit(f"checkpoint {h} has no book for {c}")
+            p = dirs[c] / f"{slug(c).lower()}_{h}_l4_checkpoint.json.gz"
+            w = GzOut(p)
+            w.line(json.dumps(keep, separators=(",", ":")).encode())
+            w.close()
+            files[c].append({"stream": "checkpoint", "path": p.name, "height": h,
+                             "orders": sum(len(s) for s in keep[0][1])})
+    return dirs, files, ps
+
+
+def sha256(p: Path):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def leak_scan(path: Path, pseudonyms: int):
+    """Fail on any 40-hex address that is not a pseudonym, or any 64-hex string."""
+    with gzip.open(path, "rb") as f:
+        for no, line in enumerate(f, 1):
+            for m in LEAK.finditer(line):
+                v = int(m.group(0), 16)
+                if not 1 <= v <= pseudonyms:
+                    raise SystemExit(f"{path.name} line {no}: an address is left: not publishable")
+            if HASH.search(line):
+                raise SystemExit(f"{path.name} line {no}: a 64-hex string is left: not publishable")
+
+
+SZ_DECIMALS = {"BTC": 5, "ETH": 4, "SOL": 2, "xyz:GOLD": 4}
+
+
+def verify(d: Path, coin: str, files):
+    """Replay the archive with hl-replay: every checkpoint must match."""
+    import hl_replay
+
+    by = {s: [str(d / f["path"]) for f in files if f["stream"] == s] for s, _ in STREAMS}
+    cks = [str(d / f["path"]) for f in files if f["stream"] == "checkpoint"]
+    r = hl_replay.NodeReplay(by["diffs"], by["fills"], cks, coin, SZ_DECIMALS[coin],
+                             statuses=by["statuses"] or None)
+    return {"report": r.report, "checkpoints": len(cks), "hl_replay": hl_replay.__version__}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("recording", type=Path)
+    ap.add_argument("out", type=Path)
+    ap.add_argument("--market", action="append", required=True)
+    ap.add_argument("--from", dest="lo", type=int, required=True)
+    ap.add_argument("--to", dest="hi", type=int, required=True)
+    ap.add_argument("--day", required=True, help="UTC date of the window, for the directory name")
+    ap.add_argument("--no-verify", action="store_true")
+    a = ap.parse_args(argv)
+    dirs, files, ps = build(a.recording, a.out, a.market, a.lo, a.hi, a.day)
+    for c, d in dirs.items():
+        n = len(ps[c].map)
+        for f in files[c]:
+            p = d / f["path"]
+            leak_scan(p, n)
+            f["bytes"] = p.stat().st_size
+            f["sha256"] = sha256(p)
+        m = {
+            "format": "hl-replay-dataset",
+            "version": 1,
+            "market": c,
+            "day": a.day,
+            "from_block": a.lo + 1,
+            "to_block": a.hi,
+            "sz_decimals": SZ_DECIMALS.get(c),
+            "pseudonyms": n,
+            "dropped_fields": sorted(DROP) + [f"fills.{k}" for k in sorted(DROP_FILL)],
+            "files": files[c],
+        }
+        if not a.no_verify:
+            m["verified"] = verify(d, c, files[c])
+        (d / "manifest.json").write_text(json.dumps(m, indent=1) + "\n")
+        print(f"{d}: {len(files[c])} files, {n} pseudonyms" + ("" if a.no_verify else ", verified"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
