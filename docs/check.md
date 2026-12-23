@@ -68,7 +68,7 @@ if report["problems"] or not report["clocks"] or any(
 
 ## What it reports
 
-On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hl-replay`, the directory `hl_replay/fixture/node` inside the installed package, see [usage.md](usage.md#install)):
+On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hl-replay`, run `hl-replay check "$FIX"` with `FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')`, which prints the same with that path):
 
 ```text
 $ hl-replay check tests/fixtures/node

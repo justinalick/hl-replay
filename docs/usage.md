@@ -9,13 +9,13 @@ pip install hl-replay     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, 
 The wheel carries the `hl-replay` command (check, extract, own-orders, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.85+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
 
 ```text
-FIX=$(python3 -c 'import hl_replay, pathlib; print(pathlib.Path(hl_replay.node_fixture_paths()["diffs"]).parent)')
+FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')
 hl-replay check "$FIX"
-hl-replay extract "$FIX" --coins SOL --out /tmp/sol
-hl-replay own-orders "$FIX" --checkpoints "$FIX" --coin SOL --user 0x000000000000000000000000000000000000000f
+hl-replay extract "$FIX" --market SOL --out sol
+hl-replay own-orders "$FIX" --market SOL --user 0x000000000000000000000000000000000000000f
 ```
 
-A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_paths("xyz:GOLD")` in Python, from the release after 0.5.2; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
 
 ## Data without a node
 
@@ -72,7 +72,7 @@ curl -s -X POST localhost:3001/info -H 'Content-Type: application/json' -d '{"ty
 mv /tmp/l4_now.json ~/l4_checkpoints/$(head -c 40 /tmp/l4_now.json | grep -o '[0-9]\+' | head -1).json
 ```
 
-A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape; it is fixed on main (CHANGELOG, Unreleased). Info-server snapshots with `includeUsers` carry every user's address: keep them private.
+A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape. Info-server snapshots with `includeUsers` carry every user's address: keep them private.
 
 Rust:
 
