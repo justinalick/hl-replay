@@ -349,6 +349,7 @@ impl Session {
         );
         let mut reason: Vec<Option<&str>> = Vec::with_capacity(n);
         let mut height: Vec<Option<u64>> = Vec::with_capacity(n);
+        let mut ahead_of: Vec<Option<u64>> = Vec::with_capacity(n);
         let sz = |s: hl_replay::Sz| s.0 as f64 / self.sz_div;
         for e in ev {
             ts.push(e.ts_ns);
@@ -360,6 +361,10 @@ impl Session {
                 Side::Ask => "ask",
             });
             px.push(e.px.0 as f64 / self.px_div);
+            ahead_of.push(match e.kind {
+                EventKind::Add { insert_before, .. } => insert_before,
+                _ => None,
+            });
             let (k, b, a, r) = match e.kind {
                 EventKind::Add { sz: s, .. } => ("add", None, Some(sz(s)), None),
                 EventKind::Fill { before, after } => {
@@ -403,6 +408,7 @@ impl Session {
         d.set_item("size_after", after)?;
         d.set_item("remove_reason", reason)?;
         d.set_item("class", class)?;
+        d.set_item("insert_before", ahead_of)?;
         Ok(d)
     }
 

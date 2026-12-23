@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0 (unreleased)
+
+### Microstructure metrics
+
+- `hl_replay.metrics`: `order_lifetimes`, `cancel_to_fill`, `depth_survival`, `queue_fill_curve` and `markouts`, each a tidy Polars frame with a written definition, a hand-computed test and a named limit ([docs/metrics.md](docs/metrics.md)). No wallet-level labels. The metrics' own rebuilt book is tested equal to the replay's, queue order included.
+- `events()` gains an `insert_before` column: for an add that paid for post-only priority (node data), the oid it was placed in front of. Without it the queue order of such adds could not be rebuilt from the events.
+
 ## 0.11.0 (unreleased)
 
 ### A strategy research kit

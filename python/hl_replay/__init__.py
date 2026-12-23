@@ -778,7 +778,10 @@ class _Replay:
         ``remove_reason`` (fill, cancel, system_cancel, unknown), and ``class`` (lead,
         maker, cancel, taker: where the event runs inside its block; lead
         events are the exchange's own, such as TWAP slices, and a modify
-        carries the class of the order it places).
+        carries the class of the order it places), and ``insert_before``
+        (for an add that paid for post-only priority, node data only: the
+        oid of the order it was placed directly in front of; null when it
+        joins the back of its level).
         """
         return pl.DataFrame(self._session.events())
 
