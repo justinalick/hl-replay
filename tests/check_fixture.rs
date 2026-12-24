@@ -391,6 +391,96 @@ fn window_checks_rewinds_even_after_the_requested_end() {
     assert!(err.to_string().contains("two different copies"), "{err}");
 }
 
+/// Files are read ahead of the one being passed, each by its own thread.
+/// What comes out is what reading them one after another gives: blocks in
+/// order, the first error in file order, a copy checked wherever it sits.
+#[test]
+fn window_over_many_hours_reads_ahead_in_file_order() {
+    let dir = Dir::new("read-ahead");
+    let line = |b: u64, t: u64| format!(r#"{{"block_number":{b},"block_time":"{t}","events":[]}}"#);
+    let hour = |h: u64| -> Vec<String> { (0..3).map(|i| line(100 + h * 3 + i, h)).collect() };
+    let mut files = Vec::new();
+    let mut want = String::new();
+    for h in 0..8 {
+        let mut rows = hour(h);
+        want.extend(rows.iter().map(|r| format!("{r}\n")));
+        if h == 5 {
+            // A restart rewrote a block of the first hour, unchanged.
+            rows.push(line(101, 0));
+        }
+        files.push(dir.hour("fills", u32::try_from(h).unwrap(), &rows));
+    }
+    let mut out = String::new();
+    WindowReader::new(&files, 100, 123)
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, want);
+
+    // A differing copy in the last file fails the window before its final
+    // block is passed, and is named by its file and line.
+    let mut rows = hour(7);
+    rows.push(line(101, 9));
+    files[7] = dir.hour("fills", 7, &rows);
+    let mut out = String::new();
+    let err = WindowReader::new(&files, 100, 123)
+        .read_to_string(&mut out)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("line 4: block 101 has two different copies") && err.contains("/7"),
+        "{err}"
+    );
+    assert!(!out.contains(&line(123, 7)), "final block passed");
+
+    // An earlier file's error comes first, though the later file was read
+    // while it was still being passed.
+    let mut rows = hour(2);
+    rows.insert(1, "not json".to_owned());
+    files[2] = dir.hour("fills", 2, &rows);
+    let err = WindowReader::new(&files, 100, 123)
+        .read_to_string(&mut String::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/2") && err.contains("line 2"), "{err}");
+
+    // A narrow window still sees a copy in a file read only for copies.
+    files[0] = dir.hour("fills", 0, &[line(99, 0), line(104, 8)]);
+    let err = WindowReader::new(&files[..2], 103, 104)
+        .read_to_string(&mut String::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("block 104 has two different copies"), "{err}");
+}
+
+/// Window lines cross from the reading thread in batches; a line longer
+/// than a batch is passed whole, and a reader dropped early leaves nothing
+/// waiting.
+#[test]
+fn window_passes_long_lines_whole_and_can_be_dropped_early() {
+    let dir = Dir::new("long-lines");
+    let line = |b: u64, n: usize| {
+        format!(
+            r#"{{"local_time":"x","block_time":"{b}","block_number":{b},"events":[{}]}}"#,
+            vec!["0"; n].join(",")
+        )
+    };
+    let rows: Vec<String> = (0..40)
+        .map(|i| line(200 + i, if i % 3 == 0 { 200_000 } else { 7 }))
+        .collect();
+    let file = dir.hour("fills", 1, &rows);
+    let mut out = String::new();
+    WindowReader::new([&file], 200, 239)
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, rows.join("\n") + "\n");
+
+    let mut reader = WindowReader::new([&file, &file], 200, 239).into_buf_read();
+    let mut row = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut row).unwrap();
+    assert_eq!(row.trim_end(), rows[0]);
+    drop(reader);
+}
+
 fn empty_block(height: u64) -> String {
     format!(r#"{{"block_number":{height},"block_time":"2026-12-16T19:16:30.966","events":[]}}"#)
 }

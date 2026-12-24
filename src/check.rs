@@ -54,6 +54,9 @@ use std::fmt::Write as _;
 use std::hash::Hasher;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use rustc_hash::{FxHashMap, FxHasher};
 use serde::{Deserialize, Serialize};
@@ -325,27 +328,41 @@ struct Head<'a> {
 /// (block time and events, not the write time).
 fn parse_line(line: &[u8]) -> Result<(u64, u64, &str), String> {
     let h: Head<'_> = serde_json::from_slice(line).map_err(|e| e.to_string())?;
-    let mut hasher = FxHasher::default();
-    hasher.write(h.block_time.as_bytes());
-    hasher.write_u8(0);
-    hasher.write(h.events.get().as_bytes());
-    Ok((h.block_number, hasher.finish(), h.block_time))
+    let hash = content_hash(h.block_time.as_bytes(), h.events.get().as_bytes());
+    Ok((h.block_number, hash, h.block_time))
 }
 
-/// [`parse_line`]'s block number and hash without parsing the events, for
-/// a line in the node's own layout:
-/// `{"local_time":"..","block_time":"..","block_number":N,"events":[..]}`.
-/// `None` for anything else, which the caller then parses in full. The
-/// hash covers the same bytes as [`parse_line`]'s, so the two agree on
-/// every line both accept.
-///
-/// A window read only needs the height of lines outside the window and of
-/// the tail it scans for rewound copies. Validating their events cost
-/// about 6.7 s per hour of three-coin book diffs, more than decoding them
-/// (3.9 s), and made 0.7.0's longer tail scan (finding N9) slower than
-/// 0.6.0's whole read. Every line a reader returns is parsed in full by
-/// its consumer, and `check` still validates every line.
+/// [`parse_line`]'s hash of a line's block time and events.
+fn content_hash(time: &[u8], events: &[u8]) -> u64 {
+    let mut hasher = FxHasher::default();
+    hasher.write(time);
+    hasher.write_u8(0);
+    hasher.write(events);
+    hasher.finish()
+}
+
+/// [`parse_line`]'s block number and hash without parsing the events.
+#[cfg(test)]
 fn fast_head(line: &[u8]) -> Option<(u64, u64)> {
+    let (block, time, events) = fast_parts(line)?;
+    Some((block, content_hash(time, events)))
+}
+
+/// A line's block number, block time and events without parsing the
+/// events, for a line in the node's own layout:
+/// `{"local_time":"..","block_time":"..","block_number":N,"events":[..]}`.
+/// `None` for anything else, which the caller then parses in full.
+/// [`content_hash`] of the two slices is [`parse_line`]'s hash, so the two
+/// agree on every line both accept.
+///
+/// A window read only needs the height of lines outside the window, and
+/// the height and hash of copies of window blocks. Validating their events
+/// cost about 6.7 s per hour of three-coin book diffs, more than decoding
+/// them (3.9 s), and made 0.7.0's longer tail scan (finding N9) slower than
+/// 0.6.0's whole read. Hashing reads every byte of the events, so lines
+/// outside the window are not hashed either. Every line a reader returns is
+/// parsed in full by its consumer, and `check` still validates every line.
+fn fast_parts(line: &[u8]) -> Option<(u64, &[u8], &[u8])> {
     const TIME: &[u8] = b"\"block_time\":\"";
     const NUMBER: &[u8] = b",\"block_number\":";
     const EVENTS: &[u8] = b",\"events\":";
@@ -369,11 +386,7 @@ fn fast_head(line: &[u8]) -> Option<(u64, u64)> {
     if !(events.first() == Some(&b'[') && events.last() == Some(&b']')) {
         return None;
     }
-    let mut hasher = FxHasher::default();
-    hasher.write(time);
-    hasher.write_u8(0);
-    hasher.write(events);
-    Some((block, hasher.finish()))
+    Some((block, time, events))
 }
 
 fn is_blank(line: &[u8]) -> bool {
@@ -1505,6 +1518,123 @@ impl CheckReport {
     }
 }
 
+/// Files a [`WindowReader`] reads ahead of the one whose lines it is
+/// passing. A narrow window in an hourly directory is three files a stream
+/// (its hour and one neighbour each side), most of them outside the window
+/// and read only for conflicting copies: read together, they cost the time
+/// of the largest and not of their sum.
+const READ_AHEAD: usize = 2;
+
+/// Batches a reading thread may finish before the reader takes one. With
+/// [`BATCH_BYTES`], it bounds what a file's window lines hold in memory
+/// while the reader is busy with an earlier file.
+const BATCHES_AHEAD: usize = 4;
+
+/// The window lines a reading thread passes at a time, in bytes; a longer
+/// line is passed alone.
+const BATCH_BYTES: usize = 1 << 18;
+
+/// One line of a block in `from..=scan_to`.
+struct Hit {
+    /// One-based line number in its file.
+    no: usize,
+    block: u64,
+    hash: u64,
+    /// The line in [`Batch::bytes`].
+    start: usize,
+    end: usize,
+}
+
+/// Consecutive window lines of one file.
+#[derive(Default)]
+struct Batch {
+    bytes: Vec<u8>,
+    hits: Vec<Hit>,
+}
+
+/// What a reading thread sends, in file order.
+enum Scanned {
+    Batch(Batch),
+    /// The file was read to its end: the highest block on any of its
+    /// lines, in the window or not.
+    End(Option<u64>),
+    /// The error at this point of the file; nothing follows it.
+    Failed(io::Error),
+}
+
+/// A file being read by its own thread.
+struct Scan {
+    rx: Receiver<Scanned>,
+    file: String,
+}
+
+/// Read `path` to its end, sending every line of a block in `from..=to`
+/// in order, and return the highest block on any line. Every line is read
+/// for its block number, so a copy of a window block anywhere in the file
+/// is sent; only window lines are hashed. Stops early, with no error, when
+/// the reader is gone.
+fn scan_file(
+    path: &Path,
+    from: u64,
+    to: u64,
+    tx: &SyncSender<Scanned>,
+    cancel: &AtomicBool,
+) -> io::Result<Option<u64>> {
+    let file = path.to_string_lossy();
+    let mut lines = Lines::new(
+        node::open(path).map_err(|e| io::Error::other(e.to_string()))?,
+        path,
+    );
+    let mut batch = Batch::default();
+    let mut high = None;
+    while let Some((no, last)) = lines.advance()? {
+        if no % 4096 == 0 && cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let line = &lines.cur;
+        // The last line of each file is parsed in full: it is the one a
+        // cut-off write or a truncated hour leaves damaged.
+        let fast = if last { None } else { fast_parts(line) };
+        let (b, h) = match fast {
+            Some((b, time, events)) => (
+                b,
+                (from..=to).contains(&b).then(|| content_hash(time, events)),
+            ),
+            None => match parse_line(line) {
+                Ok((b, h, _)) => (b, Some(h)),
+                Err(_) if last => continue,
+                Err(e) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{file}: line {no}: {e}"),
+                    ));
+                }
+            },
+        };
+        high = high.max(Some(b));
+        let Some(hash) = h.filter(|_| (from..=to).contains(&b)) else {
+            continue;
+        };
+        let full = !batch.hits.is_empty() && batch.bytes.len() + line.len() > BATCH_BYTES;
+        if full && tx.send(Scanned::Batch(std::mem::take(&mut batch))).is_err() {
+            return Ok(high);
+        }
+        let start = batch.bytes.len();
+        batch.bytes.extend_from_slice(line);
+        batch.hits.push(Hit {
+            no,
+            block: b,
+            hash,
+            start,
+            end: batch.bytes.len(),
+        });
+    }
+    if !batch.hits.is_empty() {
+        let _ = tx.send(Scanned::Batch(batch));
+    }
+    Ok(high)
+}
+
 /// The lines of one stream for blocks `from..=to`, read from `files` in
 /// order, each block exactly once and in order: the input that
 /// [`crate::node::NodeReader`] needs, from files with rewinds, repeats or
@@ -1517,6 +1647,12 @@ impl CheckReport {
 /// missing from the window are an error at the end. Before returning the
 /// final block, the reader scans the rest of the supplied files for
 /// conflicting repeats and, with [`WindowReader::scan_to`], for gaps.
+///
+/// Each file is read by a thread of its own, the one being passed and up
+/// to two after it at a time, so the hours read only for copies cost the
+/// time of the largest and not of their sum. Lines, checks and errors come
+/// in the order that reading one file after another gives. A file that
+/// is still being written is opened earlier than it would be read in turn.
 ///
 /// An error while reading a file (a cut-off `.gz`, a damaged `.zst`) is
 /// passed on as it is. Only when every file was read to its end without
@@ -1542,8 +1678,18 @@ impl CheckReport {
 /// # Ok(()) }
 /// ```
 pub struct WindowReader {
+    /// Files not yet opened.
     files: VecDeque<PathBuf>,
-    lines: Option<Lines<Box<dyn BufRead>>>,
+    /// Files being read, in order: the one whose lines are passed now and
+    /// up to [`READ_AHEAD`] after it.
+    scans: VecDeque<Scan>,
+    /// Lines of the file at the front of `scans`, and the next to take.
+    batch: Batch,
+    at: usize,
+    /// The line last returned by `next_block`, in `batch.bytes`.
+    cur: std::ops::Range<usize>,
+    /// Tells this reader's threads to stop when it is dropped.
+    cancel: Arc<AtomicBool>,
     file: String,
     from: u64,
     to: u64,
@@ -1566,7 +1712,11 @@ impl WindowReader {
                 .into_iter()
                 .map(|p| p.as_ref().to_path_buf())
                 .collect(),
-            lines: None,
+            scans: VecDeque::new(),
+            batch: Batch::default(),
+            at: 0,
+            cur: 0..0,
+            cancel: Arc::new(AtomicBool::new(false)),
             file: String::new(),
             from,
             to,
@@ -1624,43 +1774,66 @@ impl WindowReader {
         )
     }
 
-    /// Leave the next in-window line in `lines.cur`, checking every copy.
+    /// Start reading files, until [`READ_AHEAD`] are open past the first.
+    fn read_ahead(&mut self) -> io::Result<()> {
+        while self.scans.len() <= READ_AHEAD {
+            let Some(path) = self.files.pop_front() else {
+                break;
+            };
+            let file = path.to_string_lossy().into_owned();
+            let (tx, rx) = sync_channel(BATCHES_AHEAD);
+            let (from, to) = (self.from, self.scan_to);
+            let cancel = Arc::clone(&self.cancel);
+            std::thread::Builder::new()
+                .name("hl-replay-window".to_owned())
+                .spawn(move || {
+                    let end = scan_file(&path, from, to, &tx, &cancel);
+                    let _ = tx.send(end.map_or_else(Scanned::Failed, Scanned::End));
+                })?;
+            self.scans.push_back(Scan { rx, file });
+        }
+        Ok(())
+    }
+
+    /// Leave the next in-window line in `cur`, checking every copy.
     fn next_block(&mut self) -> io::Result<Option<u64>> {
         loop {
-            if self.lines.is_none() {
-                let Some(p) = self.files.pop_front() else {
-                    return Ok(None);
-                };
-                self.file = p.to_string_lossy().into_owned();
-                self.lines = Some(Lines::new(
-                    node::open(&p).map_err(|e| io::Error::other(e.to_string()))?,
-                    &p,
-                ));
+            if let Some(hit) = self.batch.hits.get(self.at) {
+                self.at += 1;
+                self.cur = hit.start..hit.end;
+                let (no, b, h) = (hit.no, hit.block, hit.hash);
+                if *self.seen.entry(b).or_insert(h) != h {
+                    return Err(self.err(format!(
+                        "line {no}: block {b} has two different copies; not merged"
+                    )));
+                }
+                return Ok(Some(b));
             }
-            let lines = self.lines.as_mut().expect("set above");
-            let Some((no, last)) = lines.advance()? else {
-                self.lines = None;
-                continue;
+            self.read_ahead()?;
+            let Some(scan) = self.scans.front() else {
+                return Ok(None);
             };
-            // The last line of each file is parsed in full: it is the one a
-            // cut-off write or a truncated hour leaves damaged.
-            let fast = if last { None } else { fast_head(&lines.cur) };
-            let (b, h) =
-                match fast.map_or_else(|| parse_line(&lines.cur).map(|(b, h, _)| (b, h)), Ok) {
-                    Ok(bh) => bh,
-                    Err(_) if last => continue,
-                    Err(e) => return Err(self.err(format!("line {no}: {e}"))),
-                };
-            self.high = self.high.max(Some(b));
-            if b < self.from || b > self.scan_to {
-                continue;
+            self.file.clone_from(&scan.file);
+            // A thread that ends without its last message has panicked: an
+            // error, never the end of the file.
+            let next = scan
+                .rx
+                .recv()
+                .map_err(|_| self.err("the reading thread stopped"))?;
+            match next {
+                Scanned::Batch(batch) => {
+                    self.batch = batch;
+                    self.at = 0;
+                }
+                Scanned::End(high) => {
+                    self.high = self.high.max(high);
+                    self.scans.pop_front();
+                }
+                Scanned::Failed(e) => {
+                    self.scans.pop_front();
+                    return Err(e);
+                }
             }
-            if *self.seen.entry(b).or_insert(h) != h {
-                return Err(self.err(format!(
-                    "line {no}: block {b} has two different copies; not merged"
-                )));
-            }
-            return Ok(Some(b));
         }
     }
 
@@ -1674,7 +1847,7 @@ impl WindowReader {
             }
             self.out.clear();
             self.out
-                .extend_from_slice(&self.lines.as_ref().expect("line read above").cur);
+                .extend_from_slice(&self.batch.bytes[self.cur.clone()]);
             if self.out.last() != Some(&b'\n') {
                 self.out.push(b'\n');
             }
@@ -1711,6 +1884,12 @@ impl WindowReader {
                 self.to
             ),
         ))
+    }
+}
+
+impl Drop for WindowReader {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
