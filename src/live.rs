@@ -743,7 +743,7 @@ impl Tail {
             self.hashes.pop_front();
             self.hash_base += 1;
         }
-        self.next = Some(b + 1);
+        self.next = Some(b.saturating_add(1));
         self.out.push_back(Got {
             block: b,
             line,
@@ -1049,6 +1049,8 @@ impl BlockMarket<'_> {
 struct Delivery {
     waiting: VecDeque<(u64, u64)>,
     catchup: Vec<Book>,
+    /// Height the catch-up books stand at.
+    catchup_at: u64,
 }
 
 /// A live view of a running node's books.
@@ -1360,7 +1362,9 @@ impl Live {
     /// significant figures for a fractional price, an order value of at
     /// least $10), as [`crate::sim::Simulator::with_order_rules`] rejects
     /// it offline; also when `latency` blocks after the head would pass
-    /// the largest block height.
+    /// the largest block height, and while no book is being served
+    /// ([`Health::Serving`]): every stop drops the open orders, so one
+    /// placed during a stop would have no block to arrive in.
     pub fn place_order(
         &mut self,
         coin: &str,
@@ -1377,6 +1381,14 @@ impl Live {
         scale.check_order(px, sz).map_err(|e| {
             LiveError::Config(format!("{coin}: Hyperliquid rejects this order: {e}"))
         })?;
+        if !matches!(self.health, Health::Serving { .. }) {
+            // A reseed replays the log without it, so it would arrive in
+            // whatever block comes first afterwards, not `latency` blocks
+            // after the head.
+            return Err(LiveError::Config(format!(
+                "{coin}: no book is being served, so the order has no head to arrive after"
+            )));
+        }
         let at = self
             .head
             .unwrap_or(0)
@@ -1460,6 +1472,7 @@ impl Live {
             self.delivery.waiting.retain(|&(b, _)| b > verified);
             if !self.delivery.waiting.is_empty() {
                 self.delivery.catchup.clone_from(&self.base);
+                self.delivery.catchup_at = verified;
             }
         }
         let (height, ts_ns) = if let Some(stamp) = self.delivery.waiting.pop_front() {
@@ -1475,6 +1488,10 @@ impl Live {
             self.delivery.catchup.clear();
         }
         let mut markets = Vec::with_capacity(self.books.len());
+        let caught_to = self.delivery.catchup_at;
+        if catching {
+            self.delivery.catchup_at = height;
+        }
         let books = if self.delivery.catchup.is_empty() {
             &mut self.books
         } else {
@@ -1485,7 +1502,11 @@ impl Live {
             let events = &log[start..];
             let events = &events[..events.partition_point(|e| e.block == Some(height))];
             if catching && !self.delivery.waiting.is_empty() {
-                for e in events {
+                // The checkpoint can be below blocks published before the
+                // stop: those are not waiting, and their events still
+                // stand between the checkpoint and this block.
+                let skipped = log.partition_point(|e| e.block <= Some(caught_to));
+                for e in log[skipped..start].iter().chain(events) {
                     book.apply(e)
                         .map_err(|err| LiveError::Config(err.to_string()))?;
                 }
@@ -1684,7 +1705,7 @@ impl Live {
                     notes,
                 ),
                 Trouble::Malformed(at, m) => {
-                    let need = at.max(self.head.unwrap_or(0) + 1);
+                    let need = at.max(self.head.unwrap_or(0).saturating_add(1));
                     self.stop(format!("malformed line in {m}"), need, notes);
                 }
             }
@@ -2039,7 +2060,7 @@ impl Live {
             return;
         };
         let others_ahead = self.tails.iter().any(|t| !t.out.is_empty());
-        let block = self.head.map_or(0, |h| h + 1);
+        let block = self.head.map_or(0, |h| h.saturating_add(1));
         let waited = now.duration_since(w.last_line);
         if waited >= self.cfg.stall && self.stall_noted != Some((w.stream, block)) {
             let _ = others_ahead;
@@ -2073,7 +2094,9 @@ impl Live {
             {
                 continue;
             }
-            if let Some(h) = height_in_name(&p) {
+            // No block follows the largest height, so no checkpoint named
+            // with it can seed (and `h + 1` below never overflows).
+            if let Some(h) = height_in_name(&p).filter(|&h| h < u64::MAX) {
                 let floor = self.base_height.unwrap_or(0);
                 if self.base_height.is_none() || h > floor {
                     self.pending.entry(h).or_insert_with(|| p.clone());
@@ -2100,7 +2123,7 @@ impl Live {
         }
         let Some(head) = self.head else { return };
         let need = match &self.health {
-            Health::Serving { verified } => verified + 1,
+            Health::Serving { verified } => verified.saturating_add(1),
             Health::Resyncing { need, .. } => *need,
         };
         if need > head {
@@ -2185,15 +2208,11 @@ impl Live {
             }
             if let Some(d) = book.snapshot().diff(&ck.snapshot()) {
                 let coin = &self.cfg.markets[k].0;
-                notes.push(Note::Stopped {
-                    reason: format!(
-                        "{coin}: book after block {h} differs from the checkpoint: {d}"
-                    ),
-                });
-                self.health = Health::Resyncing {
-                    reason: format!("{coin}: checkpoint {h} mismatch"),
-                    need: h,
-                };
+                // Through `stop`, so that hypothetical orders queued on the
+                // refuted book are dropped as on any other stop.
+                let reason =
+                    format!("{coin}: book after block {h} differs from the checkpoint: {d}");
+                self.stop(reason, h, notes);
                 self.seed(h, cks, notes);
                 return;
             }
