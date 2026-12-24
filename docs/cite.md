@@ -37,7 +37,7 @@ A citation names the code. These steps let a reader rerun it.
    `Simulation.assumptions` dict also records it, with the latency, fees and
    fill rules used.
 2. **Record the data.** For the Oxford data, record the coin and hour you
-   passed to `data.fetch_oxford`. For an open-dataset archive, record the
+   passed to `data.fetch_oxford`. For an archive built with `scripts/build_dataset.py`, record the
    `manifest.json` sha256. For your own node, record the block range and
    the checkpoints that `check` verified.
 3. **Save the sweep config.** `kit.sweep` returns `config_sha256` and

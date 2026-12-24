@@ -73,9 +73,8 @@ produce one. Pick the first that fits.
    - L4 checkpoints
 
    `NodeReplay(diffs, fills, checkpoints, coin, sz_decimals, statuses=...)`
-   loads them. `hl-replay check` verifies them. This is how the
-   [open dataset](dataset.md) is built: `scripts/build_dataset.py` cuts and
-   pseudonymizes node output into that layout.
+   loads them. `hl-replay check` verifies them. `scripts/build_dataset.py` cuts and pseudonymizes node output into that
+   layout ([build and share an archive](build-an-archive.md)).
 2. **A downloadable archive.** Add a fetcher to `hl_replay/data.py` next to
    `fetch_oxford` and `fetch_node`. A fetcher must:
    - check every file's sha256 and size against a manifest

@@ -1,6 +1,6 @@
 # Build and share an archive of your own node data
 
-You recorded a window from your own node ([Record a short node window](record-a-node-window.md)). This page turns it into a small archive that someone else can fetch and replay. It is the same script and layout as hl-replay's own [2026 dataset](dataset.md), which is not yet published.
+You recorded a window from your own node ([Record a short node window](record-a-node-window.md)). This page turns it into a small archive that someone else can fetch and replay.
 
 Two tools, two purposes:
 
@@ -9,7 +9,7 @@ Two tools, two purposes:
 | A small copy for yourself | [`hl-replay extract`](extract.md) | Kept as recorded. Private |
 | An archive to hand to someone else | `scripts/build_dataset.py` (below), read with `hl_replay.data.fetch_node` | Replaced by pseudonyms, identifying fields removed |
 
-Read the [privacy note](dataset.md#privacy) before you share anything. Pseudonyms are reversible, and whether Hyperliquid's terms let you redistribute what your node recorded is your question to answer: this project found nothing either way on the node's data and could not read the terms pages with its tools (December 2026).
+Read the [privacy note](dataset.md#privacy) before you share anything. Pseudonyms are reversible, and whether Hyperliquid's terms let you redistribute what your node recorded is your question to answer: the interface terms, read in full on 2026-12-24, say nothing either way on the node's data.
 
 ## Build
 
@@ -50,7 +50,7 @@ part = data.fetch_node("SOL", "2026-12-16", dest="hl-data", base_url="https://ex
                        blocks=(1260150001, 1260160000))   # only the intervals covering these blocks
 ```
 
-For an archive of your own the reader always passes `base_url=`: `fetch_node` has no default address while hl-replay's dataset is unpublished. Every file is checked against the size and SHA-256 in the manifest; a second fetch keeps files that already match, so an interrupted download resumes. Plain `http://` is refused except for localhost. The manifest is not signed: an archive is as trustworthy as the host you fetched it from, and the replay's checkpoint check proves the files are consistent with each other, not that they are what the chain did.
+For an archive of your own the reader always passes `base_url=`: `fetch_node` has no default address, because hl-replay hosts no archives. Every file is checked against the size and SHA-256 in the manifest; a second fetch keeps files that already match, so an interrupted download resumes. Plain `http://` is refused except for localhost. The manifest is not signed: an archive is as trustworthy as the host you fetched it from, and the replay's checkpoint check proves the files are consistent with each other, not that they are what the chain did.
 
 For many hours, `hl_replay.data.node_segments(paths)` and `NodeReplay.segments_from_archive` replay one interval at a time ([usage.md](usage.md#many-hours-with-the-memory-of-one)).
 
@@ -62,7 +62,7 @@ A few counts in a good replay's `report` can be above zero: `removes_unexplained
 
 ## Before you share
 
-The [privacy note](dataset.md#privacy) applies to your archive as it does to ours: pseudonymized is not anonymized, and matching one fill to a public trade reveals the address behind a pseudonym.
+The [privacy note](dataset.md#privacy) applies to your archive: pseudonymized is not anonymized, and matching one fill to a public trade reveals the address behind a pseudonym.
 
 - **Leave out every market you trade** (`HL_DATASET_EXCLUDE`) and **your own addresses in every market** (`HL_DATASET_EXCLUDE_ADDRESSES`). Your own flow is the easiest to recognize.
 - **Never share the raw recording,** an `extract` archive, or an info-server snapshot made with `includeUsers`: they carry real addresses.

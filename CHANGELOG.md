@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **No 2026 node dataset is distributed.** The docs, ROADMAP, `coverage()` and `fetch_node`'s messages no longer say one is coming. `hl_replay.data.coverage()` drops its "hl-replay node dataset" entry (five entries now, not six) and `hl_replay.data.NODE_ARCHIVES` is empty. `fetch_node` is unchanged for archives someone else hosts or built: it needs `base_url`, as before. docs/dataset.md says what to use instead and keeps the privacy note.
+- docs/record-a-node-window.md is corrected from a real two-hour recording on 2026-12-24: the peer file that worked, starting the visor from a script, the steady lag behind the tip, spot servers being reclaimed, peer upload as the main cost, and repeated blocks after a restart.
+
 ## 0.11.0 (2026-12-24)
 
 Your own order latency measured instead of assumed, and the fixes from three audits (Rust, Python research tools, a second cold-start test). The version is 0.11.0 because results and interfaces change:

@@ -202,23 +202,6 @@ def coverage() -> list[dict]:
             "notes": ["Times to the minute; hl_replay/fixture/node_hip3/README.md has the exact span."],
         },
     ]
-    open_node = {
-        "source": "hl-replay node dataset",
-        "name": "hl-replay open node dataset (pseudonymized, 2026)",
-        "coins": sorted({c for c, _ in NODE_ARCHIVES}),
-        "start": "2026-12-16T19:05:00Z",
-        "end": "2026-12-17T04:45:00Z",
-        "archives": [{"market": c, "day": d} for c, d in NODE_ARCHIVES],
-        "published": NODE_DATASET_URL is not None,
-        "notes": [
-            "Recorded by the hl-replay maintainers' node, current matching rules, with order statuses.",
-            "Not published yet: fetch_node needs base_url until it is (docs/dataset.md).",
-            "Pseudonymized, not anonymized: matching a fill to a public trade reveals the address.",
-        ],
-        "fetch": "hl_replay.data.fetch_node",
-        "replay": "hl_replay.NodeReplay(**paths)",
-        "docs": ["docs/dataset.md"],
-    }
     node = {
         "source": "your node",
         "name": "Your own Hyperliquid non-validator node",
@@ -227,14 +210,14 @@ def coverage() -> list[dict]:
         "end": None,
         "notes": [
             "Everything from 2026, including every block after the priority-fee cutover "
-            f"({PRIORITY_FEES_FROM}), needs your own node, apart from the few hours of the hl-replay "
-            "node dataset above.",
+            f"({PRIORITY_FEES_FROM}), needs your own node: hl-replay distributes no 2026 "
+            "dataset beyond the bundled fixtures (docs/dataset.md).",
             "A node records from when you start it; it cannot fetch the past.",
         ],
         "docs": ["docs/record-a-node-window.md", "docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
         "replay": "hl_replay.NodeReplay",
     }
-    out = [oxford, *bundled, open_node, node]
+    out = [oxford, *bundled, node]
     for entry in out:
         entry["schema"] = SCHEMA
     return out
@@ -440,11 +423,10 @@ def fetch_oxford(
     return result(final)
 
 
-# The hl-replay open node dataset (docs/dataset.md): where it is served
-# from once it is published. Until then, pass base_url to fetch_node.
+# hl-replay distributes no node dataset (docs/dataset.md), so fetch_node has
+# no default address: it reads archives that someone else hosts or built.
 NODE_DATASET_URL = None
-# The archives built so far (market, UTC day); docs/dataset.md has their blocks.
-NODE_ARCHIVES = (("BTC", "2026-12-16"), ("ETH", "2026-12-16"), ("SOL", "2026-12-16"), ("xyz:GOLD", "2026-12-17"))
+NODE_ARCHIVES = ()
 _NODE_FORMAT = "hl-replay-dataset"
 _NODE_STREAMS = ("diffs", "fills", "statuses")
 
@@ -462,12 +444,14 @@ def fetch_node(
     timeout: float = 60,
     max_bytes: int | None = None,
 ) -> dict:
-    """Download one archive of the hl-replay open node dataset: a market's
-    blocks on one UTC day, recorded by the maintainers' node and
-    pseudonymized (docs/dataset.md). Returns the keyword arguments of
+    """Fetch one archive of pseudonymized node data from a mirror or a
+    directory: a market's blocks on one UTC day, in the layout
+    ``scripts/build_dataset.py`` writes (docs/build-an-archive.md).
+    hl-replay hosts no such archives (docs/dataset.md), so ``base_url`` is
+    required. Returns the keyword arguments of
     :class:`hl_replay.NodeReplay`::
 
-        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data")
+        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data", base_url=mirror)
         r = hl_replay.NodeReplay(**paths)   # every checkpoint checked on load
 
     ``blocks=(first, last)`` fetches only the checkpoint intervals that
@@ -485,9 +469,10 @@ def fetch_node(
     """
     base = base_url if base_url is not None else NODE_DATASET_URL
     if base is None:
-        raise FetchError("the hl-replay open node dataset is not published yet, so there is no default "
-                         "address: pass base_url= a mirror URL or a directory of archives built with "
-                         "scripts/build_dataset.py (docs/dataset.md)")
+        raise FetchError("hl-replay distributes no node dataset, so there is no default address: pass "
+                         "base_url= a mirror URL or a directory of archives built with "
+                         "scripts/build_dataset.py (docs/build-an-archive.md), or record your own "
+                         "window (docs/record-a-node-window.md)")
     if not isinstance(market, str) or not market:
         raise ValueError(f"market must be a name such as 'BTC' or 'xyz:GOLD', not {market!r}")
     if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -497,7 +482,7 @@ def fetch_node(
     try:
         m = json.loads(src.read(f"{name}/manifest.json"))
     except FetchError as e:
-        raise FetchError(f"no archive {name} at {src}: {e}. coverage() lists the published archives") from e
+        raise FetchError(f"no archive {name} at {src}: {e}") from e
     except ValueError as e:
         raise FetchError(f"{name}/manifest.json at {src} is not JSON ({e})") from e
     if m.get("format") != _NODE_FORMAT or m.get("version") != 1:
@@ -561,7 +546,7 @@ def node_segments(paths: dict):
     order, for :func:`hl_replay.simulate_segments`, so a long archive needs
     the memory of one interval::
 
-        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data")
+        paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data", base_url=mirror)
         sim = hl_replay.simulate_segments(data.node_segments(paths), MyQuoter())
     """
     import hl_replay

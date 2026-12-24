@@ -114,7 +114,7 @@ def test_a_plain_http_mirror_is_refused_off_this_machine(tmp_path):
 
 
 def test_errors_say_what_to_do(mirror, tmp_path):
-    with pytest.raises(data.FetchError, match="not published yet.*base_url"):
+    with pytest.raises(data.FetchError, match="distributes no node dataset.*base_url"):
         data.fetch_node("SOL", DAY, tmp_path)
     with pytest.raises(data.FetchError, match="no archive btc-2026-12-16"):
         data.fetch_node("BTC", DAY, tmp_path, base_url=mirror)

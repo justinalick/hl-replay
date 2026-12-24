@@ -1,4 +1,4 @@
-"""Build one archive of the hl-replay open dataset from a private node recording.
+"""Build one shareable archive from a private node recording.
 
     python3 scripts/build_dataset.py RECORDING OUT --market BTC --market ETH \
         --from 1260140000 --to 1260230000 --day 2026-12-16
