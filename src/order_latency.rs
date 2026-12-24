@@ -766,7 +766,99 @@ enum Lag {
     No(&'static str),
 }
 
+/// When the node had each chain block, for placing a send time among
+/// *all* chain blocks, not only those that touch one coin
+/// ([`Scan::chain_clock`]). `own-orders --sent` counts its lag with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainClock {
+    heights: Vec<u64>,
+    clock_ns: Vec<u64>,
+    gap_cum: Vec<u32>,
+    basis: Basis,
+    wanted_node_write: bool,
+}
+
+impl ChainClock {
+    /// The clock the blocks are placed by.
+    #[must_use]
+    pub fn basis(&self) -> Basis {
+        self.basis
+    }
+
+    /// The lines carry node write times, but they were not used: the node
+    /// wrote the file while catching up (median write lag over
+    /// [`MAX_WRITE_LAG_NS`]), so block stamps stand in and lags read short.
+    #[must_use]
+    pub fn fell_back(&self) -> bool {
+        self.wanted_node_write && self.basis == Basis::BlockTime
+    }
+
+    /// Height of the last chain block the node had at `ns`; `None` when
+    /// `ns` is before the first block read.
+    #[must_use]
+    pub fn seen_height(&self, ns: u64) -> Option<u64> {
+        let n = self.clock_ns.partition_point(|&c| c <= ns);
+        n.checked_sub(1).map(|i| self.heights[i])
+    }
+
+    /// Blocks are missing from the file between heights `a` and `b`, so a
+    /// count of blocks across them means nothing.
+    #[must_use]
+    pub fn gap_between(&self, a: u64, b: u64) -> bool {
+        let at = |h: u64| {
+            self.heights
+                .partition_point(|&x| x <= h)
+                .checked_sub(1)
+                .map(|i| self.gap_cum[i])
+        };
+        at(a) != at(b)
+    }
+}
+
 impl Scan {
+    /// The basis `want` gives on this data: node write time when every
+    /// line has one and the node was not catching up, else block time.
+    fn pick_basis(&self, want: Option<Basis>) -> Basis {
+        let has_local = !self.local_ns.is_empty();
+        let (_, behind) = self.write_lag();
+        match want {
+            Some(Basis::NodeWrite) if has_local => Basis::NodeWrite,
+            None if has_local && !behind => Basis::NodeWrite,
+            _ => Basis::BlockTime,
+        }
+    }
+
+    /// Node write time minus block stamp per block, sorted, and whether
+    /// its median says the node was catching up.
+    fn write_lag(&self) -> (Vec<i128>, bool) {
+        let mut write_lag: Vec<i128> = self
+            .local_ns
+            .iter()
+            .zip(&self.block_ns)
+            .map(|(&l, &b)| i128::from(l) - i128::from(b))
+            .collect();
+        write_lag.sort_unstable();
+        let behind = write_lag
+            .get(write_lag.len() / 2)
+            .is_some_and(|&m| m > MAX_WRITE_LAG_NS);
+        (write_lag, behind)
+    }
+
+    /// Every chain block read and when the node had it, on the basis
+    /// [`measure`] would pick for `want` (`None`: node write time unless
+    /// the node was catching up).
+    #[must_use]
+    pub fn chain_clock(&self, want: Option<Basis>) -> ChainClock {
+        let basis = self.pick_basis(want);
+        ChainClock {
+            heights: self.heights.clone(),
+            clock_ns: self.clock(basis).to_vec(),
+            gap_cum: self.gap_cum.clone(),
+            basis,
+            wanted_node_write: want != Some(Basis::BlockTime) && !self.local_ns.is_empty(),
+        }
+    }
+
     fn clock(&self, basis: Basis) -> &[u64] {
         match basis {
             Basis::NodeWrite => &self.local_ns,
@@ -1056,22 +1148,8 @@ pub const SHIFTS_MS: [i64; 6] = [-100, -50, -20, 20, 50, 100];
 /// the same block.
 #[must_use]
 pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport {
-    let has_local = !scan.local_ns.is_empty();
-    let mut write_lag: Vec<i128> = scan
-        .local_ns
-        .iter()
-        .zip(&scan.block_ns)
-        .map(|(&l, &b)| i128::from(l) - i128::from(b))
-        .collect();
-    write_lag.sort_unstable();
-    let behind = write_lag
-        .get(write_lag.len() / 2)
-        .is_some_and(|&m| m > MAX_WRITE_LAG_NS);
-    let basis = match cfg.basis {
-        Some(Basis::NodeWrite) if has_local => Basis::NodeWrite,
-        None if has_local && !behind => Basis::NodeWrite,
-        _ => Basis::BlockTime,
-    };
+    let basis = scan.pick_basis(cfg.basis);
+    let (mut write_lag, behind) = scan.write_lag();
     let feed = if basis == Basis::NodeWrite {
         i128::from(cfg.feed_delay_ns)
     } else {
