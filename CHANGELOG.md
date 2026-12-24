@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+Fixes from an audit of the Python research tools (kit, metrics, execution tools, data loaders, bindings). Each has a test in `python/tests/test_audit_python_tools.py` that failed before it.
+
+- **Breaking: block lookups outside the verified range raise.** On node data, `cost`, `book_at`, `l2_at` and `save_l4` with a `block` before the seed checkpoint or after the last checkpoint compared now raise `ValueError`, as `cost_series` always did. Before, `cost` answered with the seed or the last book and only a `UserWarning`, and `book_at`, `l2_at` and `save_l4` did the same with no warning at all: `book_at(block=h)` for a height past the data returned the last book as if it were block `h`'s. Lookups by `time_ns` are unchanged.
+- **`kit.PassiveThenCross` crosses at any latency.** It cancelled at block `patience` and sent its IOC only one block later and only if nothing was open; with `latency` 2 or more the cancel had not landed yet, so the IOC was never sent and the baseline was passive-only under a "then cross" name. With `patience=1` it never cancelled or crossed at any latency. It now sends the IOC once the cancel has landed. Results at `latency=1` with `patience` 2 or more are unchanged; results at higher latency change wherever the passive order had not filled.
+- **`kit.InventorySkew` moves both quotes**, as documented. The quote that reduces the position stayed at the touch whatever the spread; only the quote that adds to it moved. It now steps inside the spread, never closer than one `tick` to the other side. Results change for any nonzero `skew` (the tutorial notebook's row and sweep are regenerated); `skew=0` is unchanged.
+- **`metrics.queue_fill_curve` keeps tied orders in one bin.** Bins were cut by row position, so orders with the same size ahead (many join an empty level) were split across neighbouring bins by row order, and the fill rates of those bins depended on it. Tied orders now share a bin; bins can differ in count and be fewer than `bins`. On the xyz:GOLD fixture with 4 bins the counts move from 3,814 each to 3,815 / 3,813 / 3,815 / 3,813 and no fill changes bin.
+- `kit.decompose` gains `horizon_truncated`: the number of fills fewer than `horizon_blocks` blocks before the end, whose markout is measured to the last block instead. They were included without a count.
+- `kit.sweep` checks its config before running anything: an empty `train` list raised `KeyError`, and an unknown or non-numeric `select` raised only after every training run had finished.
+- `data.fetch_node` removes its temporary `.part` file when a download fails; a file missing from the mirror left an empty one in the destination.
+- docs/kit.md says `InventorySkew`'s `tick` must be the market's price step (the default 0.001 suits SOL).
+
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
 
 ## 0.10.1 (2026-12-24)
