@@ -19,6 +19,8 @@
 //!    export to hftbacktest's L3 feed format. [`queue_value`]: what a place
 //!    in the queue is worth. [`latency`]: how fast makers react, and what
 //!    each extra block of latency costs a fixed quoter.
+//!    [`order_latency`]: your own latency in blocks, measured from your
+//!    order log and node files, for the simulator's setting.
 //!
 //! ```
 //! use std::num::NonZeroU64;
@@ -86,6 +88,7 @@ pub mod levels;
 pub mod live;
 pub mod market;
 pub mod multi;
+pub mod order_latency;
 
 pub mod node;
 pub mod num;
