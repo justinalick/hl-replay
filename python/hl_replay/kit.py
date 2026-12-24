@@ -334,7 +334,7 @@ def _run(job):
     row = {"window": job["window"].get("label"), "params": job["params"],
            "fills": sim.fills.height, "blocks": sim.blocks}
     row.update({k: float(sim.pnl[k]) for k in ("net", "gross", "fees", "position")})
-    row.update({k: parts[k] for k in ("spread", "markout", "inventory")})
+    row.update({k: parts[k] for k in ("spread", "markout", "inventory", "horizon_truncated")})
     return row
 
 
