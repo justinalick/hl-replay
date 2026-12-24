@@ -82,7 +82,7 @@ That is the docs' sort rule, seen in 860,000 placements, and a check that rates 
 
 The two hours differ by under 2 points in the share that paid. Rates are small: the median payer on BTC pays 0.0008 bp, and nobody paid more than 0.12 bp. Paying is concentrated at the touch.
 
-**What a rate buys** (`examples/priority_effect.rs`): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
+**What a rate buys** (`examples/priority_effect.rs`; computed before the node reader's class fix of 2026-12-24 ([corrections](corrections.md)) and not yet rerun): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
 
 | rate, bp | size it outbid at placement | size that outbid it later | size ahead after placement | probes with any fill |
 |---:|---:|---:|---:|---:|
