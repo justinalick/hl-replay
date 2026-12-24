@@ -456,6 +456,46 @@ fn window_over_many_hours_reads_ahead_in_file_order() {
     assert!(err.contains("block 104 has two different copies"), "{err}");
 }
 
+/// Review of PR 144: the reading thread dropped the window lines it held
+/// when it met a damaged line, so the lines before the damage were never
+/// passed or checked, and a conflict among them was reported as the later
+/// damage.
+#[test]
+fn window_lines_before_a_damaged_line_are_passed_and_checked_first() {
+    let dir = Dir::new("before-damage");
+    let line = |b: u64, t: u64| format!(r#"{{"block_number":{b},"block_time":"{t}","events":[]}}"#);
+    let bad = "not json".to_owned();
+    let rows = [
+        line(100, 0),
+        line(101, 1),
+        line(101, 9),
+        bad.clone(),
+        line(102, 2),
+    ];
+    let file = dir.hour("fills", 1, &rows);
+    let mut out = String::new();
+    let err = WindowReader::new([&file], 100, 102)
+        .read_to_string(&mut out)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(out, format!("{}\n{}\n", rows[0], rows[1]));
+    assert!(
+        err.contains("line 3: block 101 has two different copies"),
+        "{err}"
+    );
+
+    // Without the conflict, the lines before the damage are still passed.
+    let rows = [line(100, 0), line(101, 1), bad, line(102, 2)];
+    let file = dir.hour("fills", 1, &rows);
+    let mut out = String::new();
+    let err = WindowReader::new([&file], 100, 102)
+        .read_to_string(&mut out)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(out, format!("{}\n{}\n", rows[0], rows[1]));
+    assert!(err.contains("line 3"), "{err}");
+}
+
 /// Window lines cross from the reading thread in batches; a line longer
 /// than a batch is passed whole, and a reader dropped early leaves nothing
 /// waiting.

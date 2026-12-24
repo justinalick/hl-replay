@@ -1580,12 +1580,30 @@ fn scan_file(
     tx: &SyncSender<Scanned>,
     cancel: &AtomicBool,
 ) -> io::Result<Option<u64>> {
+    // Window lines read before an error are sent before it: the reader
+    // passes and checks them first, as when it read the file itself.
+    let mut batch = Batch::default();
+    let end = scan_lines(path, from, to, tx, cancel, &mut batch);
+    if !batch.hits.is_empty() {
+        let _ = tx.send(Scanned::Batch(batch));
+    }
+    end
+}
+
+/// [`scan_file`], leaving the lines not yet sent in `batch`.
+fn scan_lines(
+    path: &Path,
+    from: u64,
+    to: u64,
+    tx: &SyncSender<Scanned>,
+    cancel: &AtomicBool,
+    batch: &mut Batch,
+) -> io::Result<Option<u64>> {
     let file = path.to_string_lossy();
     let mut lines = Lines::new(
         node::open(path).map_err(|e| io::Error::other(e.to_string()))?,
         path,
     );
-    let mut batch = Batch::default();
     let mut high = None;
     while let Some((no, last)) = lines.advance()? {
         if no % 4096 == 0 && cancel.load(Ordering::Relaxed) {
@@ -1616,7 +1634,7 @@ fn scan_file(
             continue;
         };
         let full = !batch.hits.is_empty() && batch.bytes.len() + line.len() > BATCH_BYTES;
-        if full && tx.send(Scanned::Batch(std::mem::take(&mut batch))).is_err() {
+        if full && tx.send(Scanned::Batch(std::mem::take(batch))).is_err() {
             return Ok(high);
         }
         let start = batch.bytes.len();
@@ -1628,9 +1646,6 @@ fn scan_file(
             start,
             end: batch.bytes.len(),
         });
-    }
-    if !batch.hits.is_empty() {
-        let _ = tx.send(Scanned::Batch(batch));
     }
     Ok(high)
 }
