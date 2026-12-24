@@ -67,6 +67,12 @@ fn load_oxford(
     let diffs = parse_diffs(&oxford::read_gz(&diffs).map_err(err)?, coin, scale).map_err(err)?;
     let trades =
         oxford::parse_trades(&oxford::read_gz(&trades).map_err(err)?, coin, scale).map_err(err)?;
+    if diffs.is_empty() && trades.is_empty() {
+        return Err(PyValueError::new_err(format!(
+            "no {coin} rows in the book diffs or trades: the files hold another coin, or are \
+             empty. Pass coin= the coin they were fetched for (it defaults to BTC)"
+        )));
+    }
     let joined = oxford::join(&diffs, &statuses, &trades, scale);
     let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
     let seed = joined.seeded_book().map_err(err)?;

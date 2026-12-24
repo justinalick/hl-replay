@@ -410,7 +410,8 @@ impl NodeDir {
     ///
     /// [`SourceError`] when a stream is missing or a file cannot be read.
     pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
-        let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)?
+        let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)
+            .map_err(|e| crate::node::io_at(&self.checkpoints, e))?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .map(|e| e.path())
@@ -633,7 +634,8 @@ pub(crate) fn hour_number(path: &Path) -> Option<u32> {
 /// `hourly/{date}/{hour}[.ext]`, in time order.
 fn hourly_files(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
     let mut out = Vec::new();
-    let mut days: Vec<PathBuf> = std::fs::read_dir(dir)?
+    let mut days: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| crate::node::io_at(dir, e))?
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .map(|e| e.path())

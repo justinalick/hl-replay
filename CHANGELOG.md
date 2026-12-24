@@ -21,7 +21,38 @@ Fixes from an audit of the Python research tools (kit, metrics, execution tools,
 - `kit.sweep` checks its config before running anything: an empty `train` list raised `KeyError`, and an unknown or non-numeric `select` raised only after every training run had finished.
 - `data.fetch_node` removes its temporary `.part` file when a download fails; a file missing from the mirror left an empty one in the destination.
 - docs/kit.md says `InventorySkew`'s `tick` must be the market's price step (the default 0.001 suits SOL).
+- **Loading a short window from an hourly node directory is 1.4 to 1.7 times faster**, with the same checks. A window's own hour and one hour each side are still read to their end for a restart's rewritten copy of a window block. They are now read at the same time, one thread a file and at most three files a stream at once (`check::WindowReader`), and a line outside the window is read for its block number without hashing its events. Lines, errors and output are the same as reading the files in turn. On a synthetic three-hour, three-coin directory built from the SOL fixture (`scripts/bench_window_load.py`; 1.7 GB of plain files, 4-core cloud VM, warm cache, median of 7), `export hftbacktest` of one 10,000-block checkpoint interval:
 
+  | Files | 0.6.0 | 0.10.1 | now |
+  |---|---|---|---|
+  | plain | 1.53 s | 1.15 s | 0.83 s |
+  | `.gz` | 1.68 s | 2.27 s | 1.34 s |
+  | `.zst` | 2.17 s | 3.38 s | 1.98 s |
+
+  The output file is byte-for-byte the same in all nine runs. On one core the time is unchanged. Not measured: real recordings, a cold disk cache (where reading the bytes, not decoding them, sets the time), or more than three hours. A file that is still being written is opened up to two files earlier than before.
+
+Fixes from an audit of the Rust side after 0.10.1. Each has a test that failed before it (`tests/audit_0_10_1_*.rs`).
+
+- **Live: `poll_block` could publish a wrong book after a reseed.** When serving stopped and a checkpoint below blocks already published seeded it again, catch-up skipped the events between that checkpoint and the first block still waiting, so the book handed out for a block was not the book after that block, and the next call failed. `Live::book` was right throughout. Catch-up now applies every event since the checkpoint.
+- **Live: a checkpoint mismatch drops hypothetical orders**, like every other stop. Before, they stayed resting with a queue counted on the refuted book.
+- **Live: `place_order` is refused while no book is served** (`LiveError::Config`). Before, the order survived the reseed and arrived in whatever block came first afterwards, not `latency` blocks after the head.
+- **Node reader: `scheduledCancel` is a cancel run at the head of the block** (`RemoveReason::Cancel`, `Class::Lead`), as DESIGN.md section 5 says and the Oxford join already did. Before, its remove was `Unknown`, classed as a user cancel and counted in `removes_unexplained`.
+- **Node reader: an order the matching engine cancels or clips takes the class of the event before it in its block** (DESIGN.md section 7, as the Oxford join). Before, it was always `Class::Taker`, which could split one batch into two and move where a hypothetical order lands in that block. On the bundled SOL fixture 7 of 264,238 events change class and no pinned result moves; on xyz:GOLD none change. Simulated numbers from the private node recordings (the 60.5% node fill test, "what a rate buys", the later forecast rows, the segmented-run fill counts) were computed before this fix and are marked as awaiting a rerun where they appear ([docs/corrections.md](docs/corrections.md)).
+- **Node reader: order statuses that skip a block are an error.** Before, a lost statuses line was accepted and its orders' adds were silently classed by guess.
+- **A resume cut inside a block is reported as a gap** (`Gap::BlockReversal` with equal heights, or `Gap::TimeReversal` with equal times on data without heights). Before, `Replay::resume` and `Simulator::resume` replayed the block as two, shifting every later block index and running hypothetical actions in the wrong batch. The shipped callers (`simulate_segments`, `NodeDir::segments`) cut at checkpoint heights and were not affected.
+- `hl-replay check` reads a checkpoint's height from its file name as the loader does (the last run of six or more digits; it took the first), counts a second rewind that starts before the first has caught up, and no longer counts blocks written late into a gap as repeats.
+- A block height or checkpoint height of `u64::MAX` in the input no longer overflows (`Live`, `verified_replay`).
+- Docs: `Ctx::events` and a block's event range restart at each window after `Runner::resume`.
+
+- **Fixes from a second cold-start test** (0.10.1 from PyPI and crates.io in clean environments, following only the README and the docs site; every tutorial and documented command ran as written).
+  - README links are absolute, so they work on docs.rs and PyPI as well as GitHub (on docs.rs every relative link was dead). It gains PyPI, crates.io and docs.rs badges and a short "How it works" that names the four source files to read first.
+  - The docs site's menu lists the node guides (check, extract, live, websocket server, own orders, priority fees, multi-market, hftbacktest export) and the evidence pages (results, correctness, fidelity, benchmarks, execution tools, corrections). Before, they were built but reachable only through links inside other pages. The home page says what to read after a tutorial and that the 2026 dataset is not yet published.
+  - The PyPI page links the docs site, the tutorials, the research kit and the metrics.
+  - `hl-replay --help` and each command's help link the docs site, not GitHub's source view.
+  - A file or directory that cannot be opened is named in the error (`from_node_dir` on a wrong path said only "io: No such file or directory").
+  - `OxfordReplay` on files of another coin says so, instead of failing reconciliation on a taker's trades.
+  - `own-orders` says when a given address is not 0x and 40 hex digits (it counts them and never prints one).
+  - docs/usage.md gives the requests that save market metadata without a clone (`scripts/fetch_markets.sh` is not in the wheel). docs/data.md no longer says node data is never fetched. The link to "Compare matching engines" in docs/results.md lands on its section on the site and on GitHub.
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
 
 ## 0.10.1 (2026-12-24)
@@ -37,7 +68,7 @@ Fixes from a review and an independent audit of 0.7.0 to 0.10.0, and the first c
 - `scripts/build_dataset.py`: market exclusions match ignoring case, and a name without a dex prefix matches the market in every dex. A second private list, `HL_DATASET_EXCLUDE_ADDRESSES` (required, empty if none), fails the build on any event of a listed address in any market. docs/dataset.md no longer says pseudonyms stop linking across archives.
 - The zstd test fixture's made-up node lines use pseudonym addresses (`0x000...N`), like the node fixtures, instead of random 40-hex strings.
 
-**Still can't do:** download the open node dataset (`fetch_node` has no default address until it is published; build archives from your own node with `scripts/build_dataset.py`); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet); sign a dataset manifest; measure a 24-hour segmented run.
+**Still can't do:** download the open node dataset (`fetch_node` has no default address until it is published; build archives from your own node with `scripts/build_dataset.py`); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet; hosted since, see Unreleased); sign a dataset manifest; measure a 24-hour segmented run.
 
 ## 0.10.0 (2026-12-23)
 
@@ -206,7 +237,7 @@ An independent audit of the PRs merged from 2026-12-18 to 2026-12-21 found the i
 
 ### Portable matching checks
 
-- `hl-replay matching` exports eleven bid scenarios by default and fourteen ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12--compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.
+- `hl-replay matching` exports eleven bid scenarios by default and fourteen ask and replacement scenarios with `--suite v3`, runs the simulator and checks another engine's JSON results. Schema 3 reports differences by order and field. The [guide](docs/execution-tools.md#12-compare-matching-engines) includes an independent Python comparison. Existing matching behavior and the seven single-order cases are unchanged.
 
 ### Replay integrity
 

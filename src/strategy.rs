@@ -360,6 +360,10 @@ impl Ctx<'_, '_> {
 
     /// The event prefix applied so far, including the current block.
     /// The full replay is accessible outside callbacks via [`Runner::sim`].
+    /// After [`Runner::resume`] it is the prefix of the current window's
+    /// events only (earlier windows are no longer in memory), so a
+    /// strategy that must act the same in one run and in segments should
+    /// not count or index into it.
     ///
     /// Inside a callback, the prefix is reachable:
     ///
@@ -560,7 +564,11 @@ impl<'a, S: Strategy> Runner<'a, S> {
         })
     }
 
-    /// Continue a suspended run over the events that follow it.
+    /// Continue a suspended run over the events that follow it, which must
+    /// start at a new block ([`crate::replay::Replay::resume`]). The
+    /// strategy sees the same blocks and books as in one run;
+    /// [`Ctx::events`] and [`crate::replay::Block`]'s event range restart
+    /// at this window.
     pub fn resume(carry: RunnerCarry<S>, events: &'a [crate::event::Event]) -> Self {
         Self {
             sim: Simulator::resume(carry.sim, events),

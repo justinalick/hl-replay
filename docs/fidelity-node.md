@@ -1,5 +1,7 @@
 # Fidelity on node data: held-out orders under the 2026 rules
 
+> **Awaiting a rerun.** The numbers on this page were computed before the node reader's class fix of 2026-12-24 ([corrections](corrections.md)) and not yet rerun. The fix changes the class of a few events per ten thousand blocks on the public fixtures, so a small change is expected.
+
 **Answer.** On BTC, ETH and SOL from our own mainnet node (2026-12-16, 19:00 to 21:00 UTC, with order statuses), the simulator recovers **60.5% [54.6, 65.6]** of the real maker fill notional of held-out resting orders. The Oxford test (December 2025, before priority fees) gave 61.2% [55.3, 67.1] ([fidelity.md](fidelity.md)). Under the pessimistic reading of the 400 ms post-only window (every same-level add in the window goes ahead) it is **58.1%** [51.7, 63.5]. **0 of 4,510,939** held-out orders that never traded got a predicted fill, including the 379 twins placed ahead of the real order's place, the only ones that could have.
 
 The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here.

@@ -22,12 +22,31 @@ pip install hl-replay     # Python 3.9+, Linux, macOS or Windows, no Rust
 | Anyone | Order lifetimes, cancel-to-fill, depth survival, markouts | [Metrics tutorial](notebooks/04-metrics.ipynb) |
 
 Every tutorial runs on data that ships with the package, in Colab or on your
-laptop. CI executes each one and fails if any output changes.
+laptop (`pip install hl-replay jupyter`, then download the notebook from its
+page). CI executes each one and fails if any output changes.
+
+## Then
+
+- **Write a strategy:** [the `Context` a strategy sees](extending.md#a-strategy),
+  [baselines, a PnL split and held-out sweeps](kit.md), [API reference](api.md).
+- **Get more data:** [what exists without a node](data.md). December 2025
+  (Oxford) downloads today. The [open 2026 dataset](dataset.md) is built but
+  **not yet published**, so 2026 beyond the two bundled 12-minute fixtures
+  needs your own node.
+- **Run it on your node:** [setup and checkpoints](usage.md#from-your-node),
+  then [check](check.md), [extract](extract.md), [live books](live.md),
+  [your own orders](own-orders.md) and the [hftbacktest export](hftbacktest.md).
+  The `hl-replay` command comes with the pip install.
+- **Judge it:** [correctness](correctness.md), [the fill model held out](fidelity.md),
+  [benchmarks](benchmarks.md), [every number we had to correct](corrections.md).
+- **Rust:** `cargo add hl-replay`; API on [docs.rs](https://docs.rs/hl-replay).
+  The crate carries no data: take the fixtures from the pip package or a clone.
 
 ## What to keep in mind
 
 - Every replayed book must match the node's checkpoint, or the run fails.
 - Simulated fills lean conservative: measured USD fill recall is 60.5% for
-  BTC, ETH and SOL ([fidelity on node data](fidelity-node-results.md)).
+  BTC, ETH and SOL ([fidelity on node data](fidelity-node-results.md);
+  figure [awaiting a rerun](corrections.md)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are untested. See [limits](limits.md).

@@ -222,4 +222,6 @@ What this shows:
 
 **Not yet measured: 24 continuous hours.** No 24-hour recording exists yet. At BTC's rate, a whole-file run over 24 hours would need about 10 GB, more than an 8 GB laptop has. The segmented run should stay near 300 MB, but that is an extrapolation until a 24-hour run is measured.
 
+The fill counts in this table were computed before the node reader's class fix of 2026-12-24 ([corrections](corrections.md)) and not yet rerun; memory and time do not depend on it.
+
 Reproduce: fetch an archive with `hl_replay.data.fetch_node` (see [the dataset](dataset.md); until it is published, build one with `scripts/build_dataset.py` from your own node's files), then run `python3 scripts/bench_segments.py <archive dir>`.

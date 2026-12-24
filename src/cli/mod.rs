@@ -28,9 +28,11 @@ hl-replay: check and replay Hyperliquid node output
 
 Markets: every command names a market as --market COIN=szDecimals
 (--market SOL=2, --market xyz:GOLD=4), or --market COIN with
---markets <dir> (saved meta/perpDexs info: scripts/fetch_markets.sh) or
-for BTC, ETH and SOL, which are built in. szDecimals comes from the meta
-info request; HIP-3 coins take their dex prefix.
+--markets <dir> (saved meta/perpDexs info: scripts/fetch_markets.sh, or
+the requests under Install in the usage guide) or for BTC, ETH and
+SOL, which are built in. szDecimals comes from the meta info request;
+HIP-3 coins take their dex prefix.
+Guide: https://justinalick.github.io/hl-replay/usage/
 
 Usage:
   hl-replay check <dir or file> [--checkpoints <dir>] [--clocks] [--json]
@@ -184,13 +186,13 @@ Usage:
   hl-replay --version
   hl-replay --help
 
-Docs: https://github.com/justinalick/hl-replay/blob/main/docs/check.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/own-orders.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/hftbacktest.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/extract.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/live.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/server.md
-      https://github.com/justinalick/hl-replay/blob/main/docs/priority-fees.md";
+Docs: https://justinalick.github.io/hl-replay/check/
+      https://justinalick.github.io/hl-replay/own-orders/
+      https://justinalick.github.io/hl-replay/hftbacktest/
+      https://justinalick.github.io/hl-replay/extract/
+      https://justinalick.github.io/hl-replay/live/
+      https://justinalick.github.io/hl-replay/server/
+      https://justinalick.github.io/hl-replay/priority-fees/";
 
 /// The command being run, so a usage error shows only its section. Set on
 /// every [`run`]: the Python package can run several commands in one
@@ -241,7 +243,7 @@ fn help_for(cmd: Option<&str>) -> String {
         })
         .unwrap_or_default();
     format!(
-        "Usage:\n{}{markets}\n\nDocs: https://github.com/justinalick/hl-replay/blob/main/docs/{doc}.md\n\
+        "Usage:\n{}{markets}\n\nDocs: https://justinalick.github.io/hl-replay/{doc}/\n\
          All commands: hl-replay --help",
         out.join("\n")
     )
@@ -579,8 +581,24 @@ fn own_oids(
         oids.extend(found);
     }
     if oids.is_empty() {
+        // Count, never echo: addresses stay out of every output.
+        let malformed = users
+            .iter()
+            .filter(|u| {
+                let hex = u.strip_prefix("0x").or_else(|| u.strip_prefix("0X"));
+                !hex.is_some_and(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .count();
+        let hint = if malformed > 0 {
+            format!(
+                " ({malformed} of the {} given addresses are not 0x followed by 40 hex digits)",
+                users.len()
+            )
+        } else {
+            String::new()
+        };
         return Err(OwnErr::Fail(format!(
-            "no {coin} orders found for the given addresses or export"
+            "no {coin} orders found for the given addresses or export{hint}"
         )));
     }
     Ok(oids)
