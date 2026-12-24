@@ -63,5 +63,5 @@ result["variants_tried"], result["chosen"], result["test"]
 
 ## Limits
 
-- Fills lean conservative: the simulator recalls 60.5% of real fill volume on BTC, ETH and SOL and makes no false fills ([fidelity-node-results.md](fidelity-node-results.md), [limits.md](limits.md)). Priority-fee orders are untested. Other traders do not react to yours.
+- Fills lean conservative: the simulator recalls 60.5% of real fill volume on BTC, ETH and SOL and makes no false fills (figure [awaiting a rerun](corrections.md); [fidelity-node-results.md](fidelity-node-results.md), [limits.md](limits.md)). Priority-fee orders are untested. Other traders do not react to yours.
 - Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row.
