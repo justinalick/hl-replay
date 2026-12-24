@@ -11,6 +11,7 @@
   - Rows of the send log that match none of your orders are counted (`sent_rows`, `sent_unmatched`). A rejected order never reaches the book, so it used to vanish from every count.
   - An oid on two lines of the send log is an error (`read_sent`, and `ValueError` in Python). The later line used to win silently.
   - An order with no row in the log is set apart as `no send time in your log`, not `send time does not fit`, and one sent before the first block of the window as `sent before the data starts`; neither counts toward the clock warning.
+  - A send log in seconds, milliseconds or microseconds raises a warning that names the unit, as `order-latency` does. Nothing is converted: every order then falls before the data.
   - **Breaking (Rust):** `own::own_orders` and `own_orders_unverified` take `clock: Option<&order_latency::ChainClock>` after `sent` (build it with `Scan::chain_clock`; `None` keeps the old counting, flagged). `OwnReport` gains `lag_basis`, `sent_rows`, `sent_unmatched` and `warnings`. Python: `OwnOrders` gains the same four attributes.
   - Still can't do: apply a clock offset, or detect a clock that runs behind (`order-latency` bounds the offset from answer times); count rejected orders by reason (order statuses are not read here).
 

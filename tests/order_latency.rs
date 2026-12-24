@@ -701,3 +701,34 @@ fn own_orders_does_not_blame_the_clock_for_sends_before_the_data() {
         }
     }
 }
+
+/// A send log in milliseconds is not converted: every order falls before
+/// the data, and the report says which unit it saw instead of leaving
+/// "compared 0" unexplained.
+#[test]
+fn own_orders_names_the_unit_of_a_send_log_that_is_not_in_ns() {
+    let b = blocks();
+    let mut sent = log_k_blocks_back(&b, 5, 0);
+    for s in sent.values_mut() {
+        s.place_ns /= 1_000_000;
+    }
+    let oids: FxHashSet<u64> = sent.keys().copied().collect();
+    let clock = scanned(&oids, false).chain_clock(None);
+    let sol = Market::perp("SOL", 2);
+    let loaded = sol_files().load(&sol, Window::default()).unwrap();
+    for clock in [Some(&clock), None] {
+        let w = loaded.verify(ReplayConfig::default()).unwrap();
+        let cfg = OwnConfig { max_k: 1 };
+        let rep = own::own_orders(w, sol.scale, &oids, &sent, clock, None, cfg).unwrap();
+        assert_eq!(rep.compared, 0);
+        assert!(rep.excluded[own::reason::BEFORE_DATA] > 600);
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains("look like milliseconds")),
+            "{:?}",
+            rep.warnings
+        );
+        assert!(rep.to_text().contains("warning: the send times look like"));
+    }
+}

@@ -1124,7 +1124,11 @@ fn warnings(
 /// The unit the log's send times seem to be in, if not ns: a time in ns
 /// since the epoch has 19 digits from 2001 to 2262.
 fn wrong_unit(log: &[LogRow]) -> Option<&'static str> {
-    let mut sent: Vec<u64> = log.iter().map(|r| r.sent_ns).collect();
+    unit_of(log.iter().map(|r| r.sent_ns).collect())
+}
+
+/// [`wrong_unit`] on bare send times.
+pub(crate) fn unit_of(mut sent: Vec<u64>) -> Option<&'static str> {
     sent.sort_unstable();
     match *sent.get(sent.len() / 2)? {
         0..100_000_000_000 => Some("seconds"),

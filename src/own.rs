@@ -660,11 +660,7 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
         ..OwnReport::default()
     };
     let when = When::new(clock, block_ts, &block_h);
-    if report.send_times {
-        report.lag_basis = Some(when.basis());
-        report.sent_rows = sent.len();
-        report.sent_unmatched = sent.keys().filter(|o| !oids.contains(o)).count();
-    }
+    note_send_log(&mut report, &when, sent, oids);
     let mut unknown = FxHashSet::default();
     let why = reasons(events, &blocks, oids, &mut unknown);
     let mut keep: FxHashSet<u64> = oids
@@ -848,7 +844,34 @@ fn set_apart(
         *report.excluded.entry(why).or_default() += 1;
     }
     if report.send_times {
-        report.warnings = lag_warnings(when, clock, misfit, with_time);
+        report
+            .warnings
+            .extend(lag_warnings(when, clock, misfit, with_time));
+    }
+}
+
+/// What the send log itself says before any order is placed: its size, the
+/// rows that match no order given, and a unit that is not ns.
+fn note_send_log<S: BuildHasher, T: BuildHasher>(
+    report: &mut OwnReport,
+    when: &When<'_>,
+    sent: &HashMap<u64, Sent, T>,
+    oids: &HashSet<u64, S>,
+) {
+    if !report.send_times {
+        return;
+    }
+    report.lag_basis = Some(when.basis());
+    report.sent_rows = sent.len();
+    report.sent_unmatched = sent.keys().filter(|o| !oids.contains(o)).count();
+    let times = sent.values().map(|s| s.place_ns).collect();
+    if let Some(unit) = crate::order_latency::unit_of(times) {
+        report.warnings.push(format!(
+            "the send times look like {unit} since the epoch, not nanoseconds: nothing is \
+             converted, so every order falls before the data (\"{}\"). Multiply them out \
+             and run again",
+            reason::BEFORE_DATA
+        ));
     }
 }
 
