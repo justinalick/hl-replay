@@ -161,7 +161,7 @@ print(parity(replay, "probe.jsonl"))
 
 Run `python -m hl_replay parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
 
-### 12 • Compare matching engines
+### 12: Compare matching engines
 
 The [original seven cases](../src/public_data/matching-v1.json) check single bids, including the 400 ms priority cutoff. The [eleven multi-order cases](../src/public_data/matching-v2.json) check how orders interact. All outcomes are hand-calculated examples of the simulator's rules. Agreement cannot establish how the exchange would handle a real order.
 

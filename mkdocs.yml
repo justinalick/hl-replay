@@ -43,5 +43,22 @@ nav:
       - Metrics: metrics.md
       - Limits: limits.md
       - Adding a data source or strategy: extending.md
+  - Your node:
+      - "Check: which blocks are safe to replay": check.md
+      - "Extract: keep only what you replay": extract.md
+      - Live books from a running node: live.md
+      - Websocket server: server.md
+      - Replay your own orders: own-orders.md
+      - Priority fees: priority-fees.md
+      - Several markets and HIP-3: multi-market.md
+      - hftbacktest export: hftbacktest.md
+  - Evidence:
+      - Results and tools: results.md
+      - Correctness: correctness.md
+      - "Fill model, held out": fidelity.md
+      - Fill model on 2026 node data: fidelity-node.md
+      - Benchmarks: benchmarks.md
+      - Execution tools: execution-tools.md
+      - Corrections: corrections.md
   - API reference: api.md
   - How to cite: cite.md

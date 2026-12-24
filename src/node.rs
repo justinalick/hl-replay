@@ -90,6 +90,13 @@ impl From<std::io::Error> for NodeError {
     }
 }
 
+/// The same I/O error with the path it happened at in front, so "No such
+/// file or directory" says which file or directory.
+#[allow(clippy::needless_pass_by_value)] // called from map_err, which hands over the error
+pub(crate) fn io_at(path: &Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
 fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
     NodeError::Record {
         file,
@@ -126,7 +133,7 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 /// first frame header is missing, damaged or not zstd.
 pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
     let path = path.as_ref();
-    open_file(std::fs::File::open(path)?, path)
+    open_file(std::fs::File::open(path).map_err(|e| io_at(path, e))?, path)
 }
 
 /// [`open`] for a file already open: `path` names it, picks the format
@@ -2119,6 +2126,15 @@ mod tests {
             (both[0].report.blocks, both[1].report.blocks_with_events),
             (2, 1)
         );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_named() {
+        let Err(e) = open("no/such/dir/19.gz") else {
+            panic!("opened a missing file");
+        };
+        let msg = e.to_string();
+        assert!(msg.contains("19.gz"), "{msg}");
     }
 
     #[test]

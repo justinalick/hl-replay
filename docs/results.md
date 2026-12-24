@@ -22,7 +22,7 @@ Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap
 
 Twelve offline tools ([guide](execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them, in Python and in its `hl-replay` command; a cargo build needs `cargo install --locked hl-replay --features tools`.
 
-`hl-replay matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](execution-tools.md#check-recorded-orders), [reconstruct historical fills](execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](execution-tools.md#forecast-maker-fills). Use [matching verification](execution-tools.md#12--compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
+`hl-replay matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](execution-tools.md#check-recorded-orders), [reconstruct historical fills](execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](execution-tools.md#forecast-maker-fills). Use [matching verification](execution-tools.md#12-compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
 
 ## How it works
 

@@ -15,7 +15,20 @@ hl-replay extract "$FIX" --market SOL --out sol
 hl-replay own-orders "$FIX" --market SOL --user 0x000000000000000000000000000000000000000f
 ```
 
-A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Without a clone, save that metadata with one `perpDexs` request, one `meta` request for the main dex, and one `meta` request for **every** HIP-3 dex `perpDexs` lists, saved as `meta_<name>.json` (`--markets` reads them all, and stops on a missing one, whichever coin you replay):
+
+```text
+mkdir markets
+info() { curl -sSf -X POST https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' -d "$1"; }
+info '{"type":"perpDexs"}' > markets/perpDexs.json
+info '{"type":"meta"}' > markets/meta.json
+python3 -c 'import json; [print(d["name"]) for d in json.load(open("markets/perpDexs.json"))[1:] if d]' |
+  while read -r dex; do info "{\"type\":\"meta\",\"dex\":\"$dex\"}" > "markets/meta_$dex.json"; done
+```
+
+(Not run in CI: it calls the public API. It is `scripts/fetch_markets.sh` from the repository, inline.)
+
+Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
 
 ## Data without a node
 
