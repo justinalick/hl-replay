@@ -15,7 +15,7 @@ Each line of node output carries two times:
 
 Your strategy can react to a block only once it can read it. So the block you "sent after" is the last one your node had **written** when you sent, not the last one **stamped**. On the bundled SOL fixture (10,000 blocks from our own non-validator node), the node wrote a block a median 245 ms after its stamp (99th percentile 2.3 s), and blocks came 67 ms apart. When the node finished writing a block, about three later ones were already stamped.
 
-Counting from block stamps treats those unseen blocks as seen and reports a latency that is too short. The same made-up orders (each sent 30 ms before the stamp of the block it landed in) read:
+Counting from block stamps treats those unseen blocks as seen and reports a latency that is too short. The same made-up orders read as follows. They are the 702 orders of pseudonym `0x…0f` in the fixture, each given a send time 30 ms before the stamp of the block it landed in; `tests/order_latency.rs` builds the log and pins these numbers.
 
 | Counted from | median | 90th percentile | mean |
 |---|---:|---:|---:|

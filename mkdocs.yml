@@ -51,6 +51,7 @@ nav:
       - Live books from a running node: live.md
       - Websocket server: server.md
       - Replay your own orders: own-orders.md
+      - Measure your order latency: order-latency.md
       - Priority fees: priority-fees.md
       - Several markets and HIP-3: multi-market.md
       - hftbacktest export: hftbacktest.md

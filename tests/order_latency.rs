@@ -365,6 +365,13 @@ fn the_cli_reports_without_oids_unless_asked() {
     let (code, text, _) = run(&[]);
     assert_eq!(code, Some(0));
     assert!(text.contains("simulator latency:"), "{text}");
+    // The example numbers of docs/order-latency.md.
+    assert!(
+        text.contains(
+            "replay blocks p50 4 p90 15 p99 23 mean 6.49; chain blocks p50 5 p90 17 p99 26"
+        ),
+        "{text}"
+    );
     assert!(
         text.contains("your clock minus block time lies in [-30, 40] ms"),
         "{text}"
