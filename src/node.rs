@@ -897,6 +897,10 @@ pub struct NodeReader {
     from: Option<u64>,
     to: Option<u64>,
     has_statuses: bool,
+    /// Lowest and highest block of the window the statuses had a line for.
+    status_span: Option<(u64, u64)>,
+    /// Whether the statuses had any line, inside the window or not.
+    status_lines: bool,
 }
 
 /// One coin a [`NodeReader`] keeps, and what the statuses said about it.
@@ -930,6 +934,8 @@ impl NodeReader {
             from: None,
             to: None,
             has_statuses: false,
+            status_span: None,
+            status_lines: false,
         };
         for &(coin, scale) in coins {
             if r.index.contains_key(coin) {
@@ -970,7 +976,10 @@ impl NodeReader {
     ///
     /// Returns [`NodeError`] on a malformed line, a selected block that
     /// repeats or comes after a higher one, or selected blocks that do not
-    /// increase by one.
+    /// increase by one. Statuses that start after the first block read,
+    /// stop before the last, or have lines but none in the window are
+    /// refused by [`Self::read`] and [`Self::read_many`], which know the
+    /// diffs. Statuses with no line at all count as none given.
     pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
         const F: &str = "statuses";
         self.has_statuses = true;
@@ -983,6 +992,7 @@ impl NodeReader {
             }
             let l: Line<&RawValue> = serde_json::from_str(&line).map_err(|e| rec(F, i + 1, e))?;
             let b = l.block_number;
+            self.status_lines = true;
             let before = highest;
             highest = Some(before.map_or(b, |h| h.max(b)));
             if self.from.is_some_and(|f| b < f) || self.to.is_some_and(|t| b > t) {
@@ -1006,6 +1016,10 @@ impl NodeReader {
                 ));
             }
             selected = Some(b);
+            self.status_span = Some(
+                self.status_span
+                    .map_or((b, b), |(lo, hi)| (lo.min(b), hi.max(b))),
+            );
             for raw in l.events {
                 let st = status_event(raw, i + 1)?;
                 let Some(&k) = self.index.get(st.order.coin) else {
@@ -1140,11 +1154,38 @@ impl NodeReader {
             }
         }
         if let Some((first, last)) = states.first().and_then(|s| s.first.zip(s.last)) {
+            self.statuses_cover(first, last)?;
             // A later restart can still repeat blocks we already used.
             reject_rewinds("diffs", diffs, first, last)?;
             reject_rewinds("fills", fills, first, last)?;
         }
         Ok(states.into_iter().map(State::finish).collect())
+    }
+
+    /// The gap check in [`Self::statuses`] sees only holes between two
+    /// lines. Statuses that start late or stop early would leave the same
+    /// adds to be classed by guess. Statuses with no line at all count as
+    /// none given, which the report shows as guessed order types.
+    fn statuses_cover(&self, first: u64, last: u64) -> Result<(), NodeError> {
+        if !self.status_lines
+            || self
+                .status_span
+                .is_some_and(|(lo, hi)| lo <= first && last <= hi)
+        {
+            return Ok(());
+        }
+        let have = self.status_span.map_or_else(
+            || "no block of the window".to_owned(),
+            |(lo, hi)| format!("blocks {lo} to {hi}"),
+        );
+        Err(rec(
+            "statuses",
+            0,
+            format!(
+                "statuses cover {have}, the diffs cover blocks {first} to {last}: \
+                 statuses are missing blocks at the start or end of the window"
+            ),
+        ))
     }
 
     /// Read diff and fill files by path (see [`open`]).

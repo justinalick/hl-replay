@@ -357,3 +357,39 @@ fn a_system_cancel_takes_the_class_of_the_action_that_caused_it() {
         (vec![Class::Lead, Class::Lead, Class::Maker], 1)
     );
 }
+
+/// The gap check inside `statuses` sees only a hole between two lines.
+/// Statuses that start after the diffs, stop before them, or have lines
+/// but none in the window lose the same times in force and cancel
+/// reasons, so the read must refuse them too. Statuses with no line at
+/// all keep their old meaning: none given, order types guessed.
+#[test]
+fn statuses_missing_at_the_edges_of_the_window_are_an_error() {
+    let l = |b: u64| {
+        format!(
+            r#"{{"local_time":"x","block_time":"2026-12-16T00:00:00.{:03}","block_number":{b},"events":[]}}"#,
+            b % 1000
+        )
+    };
+    let blocks = |r: std::ops::RangeInclusive<u64>| r.map(l).collect::<Vec<_>>().join("\n");
+    let read = |statuses: &str| {
+        let data = blocks(101..=104);
+        NodeReader::new("SOL", Scale::perp(2))
+            .statuses(statuses.as_bytes())
+            .unwrap()
+            .read(data.as_bytes(), data.as_bytes())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    read(&blocks(101..=104)).expect("statuses for every block");
+    read(&blocks(100..=105)).expect("statuses wider than the diffs");
+    read("").expect("no statuses lines at all count as none given");
+    for (name, st) in [
+        ("late start", blocks(102..=104)),
+        ("early end", blocks(101..=103)),
+        ("another hour", blocks(200..=203)),
+    ] {
+        let e = read(&st).expect_err(name);
+        assert!(e.contains("statuses are missing blocks"), "{name}: {e}");
+    }
+}

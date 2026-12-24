@@ -425,7 +425,8 @@ fn an_order_placed_while_not_serving_does_not_arrive_blocks_late() {
 
 /// A line whose `block_number` is `u64::MAX` reaches `b + 1` in
 /// `Tail::line` (and `head + 1` after it): a panic in a debug build, a
-/// wrap to block 0 in release.
+/// wrap to block 0 in release. Without the fix this test fails only in a
+/// debug build (`cargo test`); a release build wraps and still passes.
 ///
 /// Right answer (module doc and `LiveError`: "bad data only stops
 /// serving"): `Health::Resyncing`, no panic.
@@ -461,7 +462,7 @@ fn a_block_number_at_the_u64_limit_stops_serving_without_a_panic() {
 }
 
 /// A checkpoint file named with height `u64::MAX` reaches `h + 1` in
-/// `Live::open`.
+/// `Live::open`. As above, only a debug build fails without the fix.
 ///
 /// Right answer: the file is ignored or reported (`Note::BadCheckpoint`),
 /// and `open` returns.
