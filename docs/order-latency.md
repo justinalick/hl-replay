@@ -24,7 +24,7 @@ Counting from block stamps treats those unseen blocks as seen and reports a late
 
 Lags are in replay blocks. A backtest run at latency 1 on the strength of the second row would be acting on blocks its node had not yet received.
 
-`own-orders --sent` counts from block stamps (it works on replayed events, which carry only `block_time`), so its measured lag and fitted `k` read short in the same way. Use this command for the latency itself, and `own-orders` for whether the fill model reproduces your fills.
+`own-orders --sent` counts the same way since 0.11.0 (before, it counted from block stamps over the coin's blocks and read short). It has none of the clock checks below, so use this command for the latency itself, and `own-orders` for whether the fill model reproduces your fills.
 
 ## Run it
 
