@@ -149,7 +149,12 @@ fn send_times_measure_the_lag_and_fit_k() {
     }
     assert_eq!(k2.orders + 1, base1.orders);
     // The order added in the first two blocks has no send time.
-    assert_eq!(rep.excluded.get(reason::BAD_SEND_TIME), Some(&1));
+    assert_eq!(rep.excluded.get(reason::NO_SEND_TIME), Some(&1));
+    assert_eq!(rep.excluded.get(reason::BAD_SEND_TIME), None);
+    // No chain clock was passed: the report says what the lag was counted
+    // by and that it reads short.
+    assert_eq!(rep.lag_basis, Some(own::lag_basis::COIN_BLOCKS));
+    assert_eq!(rep.warnings.len(), 1, "{:?}", rep.warnings);
     // The fit finds the real latency, possibly tied with k = 1: one block
     // earlier changes nothing for these orders.
     assert!(rep.tied_k.contains(&2), "{:?}", rep.tied_k);
