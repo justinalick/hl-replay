@@ -860,24 +860,42 @@ class _Replay:
 
         return json.loads(self._session.priority_fees(alo_rates))
 
+    def _in_verified_range(self, block) -> None:
+        """Refuse a block height the data was not verified at. Node data
+        is checked from the seed checkpoint to the last one compared; a
+        height outside them has no book in this replay, and answering with
+        the seed or the last book would put another block's book under the
+        height asked for."""
+        bounds = self._session.node_bounds
+        if block is None or not bounds:
+            return
+        try:
+            height = index(block)
+        except TypeError:
+            return  # not an integer: the lookup itself reports it
+        if not bounds[0] <= height <= bounds[1]:
+            raise ValueError(
+                f"block {height} is outside the verified range {bounds[0]}..={bounds[1]} of this "
+                f"replay (its seed checkpoint and the last checkpoint compared): there is no book "
+                f"for it here. Load data that covers the block")
+
     def cost(self, side: str, *, block=None, time_ns=None, **kwargs) -> dict:
         """Walk the reconstructed book at a block or timestamp without mutation.
 
-        Outside the tape this can return the seed or last available book.
-        For strict node-height bounds use NodeReplay.cost_series.
+        On node data ``block`` must lie in the verified range, from the seed
+        checkpoint to the last checkpoint compared, as for
+        :meth:`NodeReplay.cost_series`: a height outside it raises
+        ``ValueError``. A ``time_ns`` has no such bound: before the first
+        event it gives the seed book (with a warning, since that book
+        carries no time), and after the last event the last book, so check
+        the returned ``time_ns``.
         """
         import json
+        self._in_verified_range(block)
         result = json.loads(self._session.cost_json(_cost_request(side, **kwargs), block, time_ns))
-        import warnings
+        if time_ns is not None and result["time_ns"] is None:
+            import warnings
 
-        bounds = self._session.node_bounds
-        if block is not None and bounds and not bounds[0] <= index(block) <= bounds[1]:
-            warnings.warn(
-                f"block {block} outside verified range {bounds[0]}..{bounds[1]}. "
-                "This cost uses the seed or last available book. Use cost_series for strict bounds.",
-                stacklevel=2,
-            )
-        elif time_ns is not None and result["time_ns"] is None:
             warnings.warn(
                 "No coin event at or before the requested time. "
                 "Cost uses the seed book without an observed timestamp.",
@@ -898,21 +916,30 @@ class _Replay:
         ``side``, ``px``, ``sz``, ``oid``, ``level`` (0 = best),
         ``place`` (0 = front of the queue) and ``size_ahead``. The frame's
         rebuilt state is checked only where the data has checkpoints; build
-        the replay with checkpoints to have every window verified.
+        the replay with checkpoints to have every window verified. On node
+        data a ``block`` outside the verified range (seed checkpoint to
+        last checkpoint compared) raises ``ValueError``; a ``time_ns``
+        before the first event gives the seed book and one after the last
+        event the last book.
         """
+        self._in_verified_range(block)
         cols, _height, _ts = self._session.book_at(block, time_ns)
         return pl.DataFrame(cols)
 
     def l2_at(self, depth: int = 10, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
         """The best ``depth`` price levels per side after the block:
-        ``side``, ``px``, ``sz`` (total) and ``orders`` (count)."""
+        ``side``, ``px``, ``sz`` (total) and ``orders`` (count). Blocks
+        and times are bounded as in :meth:`book_at`."""
+        self._in_verified_range(block)
         return pl.DataFrame(self._session.l2_at(depth, block, time_ns))
 
     def save_l4(self, path: str, coin: str, block: int | None = None, time_ns: int | None = None) -> int | None:
         """Write the book after the block as a node L4 checkpoint
         (``hl-node compute-l4-snapshots`` layout; gzip if ``path`` ends in
         ``.gz``), so it can seed a later replay. Returns the block height,
-        when the data has heights."""
+        when the data has heights. Blocks and times are bounded as in
+        :meth:`book_at`; nothing is written for a block outside the range."""
+        self._in_verified_range(block)
         return self._session.save_l4(str(path), coin, block, time_ns)
 
     def save_hftbacktest(self, path: str | PathLike[str], feed_latency_ns: int = 0) -> dict[str, int]:

@@ -7,8 +7,8 @@ Who it is for: someone testing a quoting or execution strategy who wants a fair 
 | Baseline | What it does | Parameters |
 |---|---|---|
 | `kit.JoinTouch` | Rests `size` at the best bid and best ask and moves with them | `size`, `requote` (blocks between updates) |
-| `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position` | `size`, `skew`, `max_position`, `tick`, `requote` |
-| `kit.PassiveThenCross` | Rests the whole order at the touch for `patience` blocks, then sends what is left as one IOC at `limit` | `side`, `size`, `limit`, `patience` |
+| `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position`. The quote that reduces the position steps inside the spread, never closer than one `tick` to the other side | `size`, `skew`, `max_position`, `tick` (the market's price step: the default 0.001 suits SOL, and a price off the market's grid raises), `requote` |
+| `kit.PassiveThenCross` | Rests the whole order at the touch for `patience` blocks, cancels it, and once the cancel has landed (`latency` blocks later) sends what is left as one IOC at `limit` | `side`, `size`, `limit`, `patience` |
 
 `PassiveThenCross` is the `fallback` arm of `hl_replay.policies.compare`, written as a `Strategy` so it can be swept. For a paired comparison of execution arms (IOC, slices, passive, fallback) on the same intent, use `policies.compare` and `policies.paired` ([execution-tools.md](execution-tools.md)).
 
@@ -31,7 +31,7 @@ For each fill of size q at price p (s = +1 for a buy, -1 for a sell), m0 the mid
 - **inventory** = Σ s (M − mh) q: what holding the position did after that;
 - **fees**: maker, taker and post-only priority fees (a rebate is negative).
 
-spread + markout + inventory − fees is `sim.pnl["net"]` exactly (`check` is the difference). Blocks are those that touch the coin, as in `sim.fills["block"]`. On the fixture, `JoinTouch` earns almost nothing from the spread (it joins the queue at the touch), loses on markout and ends up long: its net is mostly inventory, which is luck, not edge. That is what the split is for.
+spread + markout + inventory − fees is `sim.pnl["net"]` exactly (`check` is the difference). Blocks are those that touch the coin, as in `sim.fills["block"]`. A fill fewer than `horizon_blocks` blocks before the end is marked at the last block instead, a shorter horizon; `horizon_truncated` counts those fills (0 in this example). On the fixture, `JoinTouch` earns almost nothing from the spread (it joins the queue at the touch), loses on markout and ends up long: its net is mostly inventory, which is luck, not edge. That is what the split is for.
 
 ## Sweeps
 
@@ -57,7 +57,7 @@ result["variants_tried"], result["chosen"], result["test"]
   - `spread`, `markout`, `inventory`, `fees` and `net`, as `decompose` defines them
   - `gross`
 
-  `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`.
+  `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`. The config is checked before anything runs: an empty `train` list or a `select` that is not a numeric row field raises.
 - Workers are started with `spawn`: in a script, call `sweep` under `if __name__ == "__main__":`. A custom strategy must be importable (`"mypackage.module:Class"`).
 
 ## Limits
