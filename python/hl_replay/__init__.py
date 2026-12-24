@@ -25,6 +25,7 @@ import polars as pl
 
 from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
 from ._hl_replay import oids_in_export
+from ._hl_replay import order_latency_json as _order_latency_json
 from ._hl_replay import simulate_segments as _simulate_segments
 from ._hl_replay import archive_files, archive_segments, extract_json
 from ._hl_replay import Markets
@@ -54,6 +55,7 @@ __all__ = [
     "fixture_paths",
     "node_fixture_dir",
     "node_fixture_paths",
+    "order_latency",
     "read_replica",
 ]
 __version__ = "0.10.1"
@@ -1018,6 +1020,80 @@ def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
             out.append((int(oid), int(v[0]), None if len(v) < 2 or v[1] is None else int(v[1])))
         else:
             out.append((int(oid), int(v), None))
+    return out
+
+
+_LOG_COLUMNS = ("oid", "sent_ns", "ack_ns", "cancel_sent_ns", "cancel_ack_ns")
+
+
+def _log_csv(sent) -> str:
+    """An order log as the CSV text ``hl-replay order-latency --sent`` reads."""
+    if isinstance(sent, (str, PathLike)):
+        return Path(sent).read_text()
+    rows = sent.to_dicts() if isinstance(sent, pl.DataFrame) else list(sent)
+    lines = [",".join(_LOG_COLUMNS)]
+    for r in rows:
+        if "oid" not in r or "sent_ns" not in r:
+            raise ValueError("each order needs 'oid' and 'sent_ns'")
+        lines.append(",".join("" if r.get(c) is None else str(int(r[c])) for c in _LOG_COLUMNS))
+    return "\n".join(lines) + "\n"
+
+
+def order_latency(
+    diffs: str | PathLike | list[str | PathLike],
+    coin: str,
+    sent,
+    fills: str | PathLike | list[str | PathLike] | None = None,
+    *,
+    clock_offset_ms: float = 0.0,
+    feed_delay_ms: float = 0.0,
+    basis: str | None = None,
+    per_order: bool = False,
+) -> dict:
+    """Measure your order latency in blocks, for ``simulate(latency=...)``.
+
+    ``diffs`` are the node's raw book diff files over the time you traded
+    (``--batch-by-block``, oldest first); no checkpoint is needed. ``sent``
+    is your order log: a CSV path (header naming ``oid``, ``sent_ns`` and
+    optionally ``ack_ns``, ``cancel_sent_ns``, ``cancel_ack_ns``), a polars
+    DataFrame with those columns, or a list of dicts. Times are ns since
+    the epoch on your clock. With ``fills`` (the node's fills over the same
+    blocks) orders that only took and cancels are measured too.
+
+    An order's lag is the number of blocks from the last one your node had
+    written when you sent it to the one it landed in. ``result["place"]
+    ["replay_blocks"]`` is the distribution in the simulator's unit and
+    ``result["sim_latency"]`` its p50, p90 and p99: run a backtest at the
+    median and again at p90.
+
+    The answer assumes your clock and the node's agree; ``clock_offset_ms``
+    (yours minus the node's) corrects a known difference and
+    ``feed_delay_ms`` adds the time from the node writing a line to your
+    strategy reading it. Neither is measured: ``result["sensitivity"]``
+    shows how far the lag moves if the clocks are off, and
+    ``result["clock"]`` what the data rules out. ``basis="block_time"``
+    counts from the chain's block stamps instead, which reads too short
+    (it is what ``result["block_time_basis"]`` shows for comparison).
+    ``per_order=True`` keeps one row per order, with oids: keep it private.
+    See docs/order-latency.md for what this can't tell you.
+    """
+    import json
+
+    raw = _order_latency_json(
+        [str(p) for p in _paths(diffs)],
+        coin,
+        _log_csv(sent),
+        None if fills is None else [str(p) for p in _paths(fills)],
+        round(clock_offset_ms * 1e6),
+        round(feed_delay_ms * 1e6),
+        basis,
+    )
+    out = json.loads(raw)
+    if not per_order:
+        out.pop("orders", None)
+    for series in (out["place"], out["cancel"]):
+        for key in ("replay_blocks", "chain_blocks"):
+            series[key] = {int(k): v for k, v in series[key].items()}
     return out
 
 

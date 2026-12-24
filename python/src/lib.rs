@@ -1196,6 +1196,54 @@ fn check_json(path: PathBuf, checkpoints: Option<PathBuf>, clocks: bool) -> PyRe
     }
 }
 
+/// Measure order latency in blocks from an order log (CSV text) and node
+/// files; the report as JSON, with `sim_latency` added (backlog B8).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+#[pyo3(signature = (diffs, coin, log_csv, fills = None, clock_offset_ns = 0, feed_delay_ns = 0, basis = None))]
+fn order_latency_json(
+    py: Python<'_>,
+    diffs: Vec<PathBuf>,
+    coin: &str,
+    log_csv: &str,
+    fills: Option<Vec<PathBuf>>,
+    clock_offset_ns: i64,
+    feed_delay_ns: u64,
+    basis: Option<&str>,
+) -> PyResult<String> {
+    use hl_replay::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
+    let basis = match basis {
+        None => None,
+        Some("node_write") => Some(Basis::NodeWrite),
+        Some("block_time") => Some(Basis::BlockTime),
+        Some(b) => {
+            return Err(PyValueError::new_err(format!(
+                "basis is 'node_write' or 'block_time', not {b:?}"
+            )));
+        }
+    };
+    let log = read_log(log_csv.as_bytes()).map_err(PyValueError::new_err)?;
+    py.detach(|| {
+        let oids: std::collections::HashSet<u64> = log.iter().map(|r| r.oid).collect();
+        let fills = match fills.filter(|f| !f.is_empty()) {
+            Some(f) => Some(node::open_many(&f).map_err(err)?),
+            None => None,
+        };
+        let scanned =
+            scan(node::open_many(&diffs).map_err(err)?, fills, coin, &oids).map_err(err)?;
+        let cfg = LatencyConfig {
+            basis,
+            clock_offset_ns,
+            feed_delay_ns,
+        };
+        let rep = measure(&scanned, &log, cfg);
+        let mut v = serde_json::to_value(&rep).map_err(err)?;
+        let q = |p| rep.place.quantile(p).map(std::num::NonZeroU64::get);
+        v["sim_latency"] = serde_json::json!({"p50": q(0.5), "p90": q(0.9), "p99": q(0.99)});
+        serde_json::to_string(&v).map_err(err)
+    })
+}
+
 /// Native module.
 /// The files a node data directory holds for a block range: hourly diffs,
 /// fills and statuses, and the checkpoints from the seed (the last one
@@ -1675,6 +1723,7 @@ fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_segments, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
+    m.add_function(wrap_pyfunction!(order_latency_json, m)?)?;
     m.add_function(wrap_pyfunction!(oids_in_export, m)?)?;
     m.add_function(wrap_pyfunction!(export_hftbacktest_node, m)?)?;
     m.add_function(wrap_pyfunction!(extract_json, m)?)?;
