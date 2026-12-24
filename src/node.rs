@@ -899,6 +899,8 @@ struct CoinCfg {
     scale: Scale,
     tifs: FxHashMap<u64, Tif>,
     cancels: FxHashMap<u64, RemoveReason>,
+    /// Orders the exchange canceled on a schedule (`scheduledCancel`).
+    scheduled: FxHashSet<u64>,
     reduce_only: FxHashSet<u64>,
 }
 
@@ -932,6 +934,7 @@ impl NodeReader {
                 scale,
                 tifs: FxHashMap::default(),
                 cancels: FxHashMap::default(),
+                scheduled: FxHashSet::default(),
                 reduce_only: FxHashSet::default(),
             });
         }
@@ -958,12 +961,14 @@ impl NodeReader {
     ///
     /// # Errors
     ///
-    /// Returns [`NodeError`] on a malformed line, or a selected block that
-    /// repeats or comes after a higher one.
+    /// Returns [`NodeError`] on a malformed line, a selected block that
+    /// repeats or comes after a higher one, or selected blocks that do not
+    /// increase by one.
     pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
         const F: &str = "statuses";
         self.has_statuses = true;
         let mut highest: Option<u64> = None;
+        let mut selected: Option<u64> = None;
         for (i, line) in r.lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
@@ -983,6 +988,17 @@ impl NodeReader {
                     format!("block {b} after block {h}: repeated or rewound statuses"),
                 ));
             }
+            // The file has a line for every block, also an empty one. A
+            // lost line would lose its orders' times in force and cancel
+            // reasons without a trace: their adds would be guessed.
+            if let Some(p) = selected.filter(|&p| p.checked_add(1) != Some(b)) {
+                return Err(rec(
+                    F,
+                    i + 1,
+                    format!("block {b} after block {p}: statuses are missing blocks between"),
+                ));
+            }
+            selected = Some(b);
             for raw in l.events {
                 let st = status_event(raw, i + 1)?;
                 let Some(&k) = self.index.get(st.order.coin) else {
@@ -1195,6 +1211,12 @@ fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
         }
         "canceled" => {
             cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
+        }
+        // A cancel its owner asked for ahead of time, run by the exchange
+        // at the head of the block (DESIGN.md section 5, as the Oxford join).
+        "scheduledCancel" => {
+            cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
+            cfg.scheduled.insert(st.order.oid);
         }
         s if s.ends_with("anceled") => {
             cfg.cancels
@@ -1443,6 +1465,19 @@ impl<'r> State<'r> {
                         .map_err(|err| bad(&err))?,
                 }
             };
+            // A side effect has no category of its own: an order the
+            // matching engine cancels or clips takes the class of the event
+            // before it in the block (DESIGN.md section 7, as the Oxford
+            // join), the head of the block when it comes first.
+            let class = match kind {
+                EventKind::Resize { .. }
+                | EventKind::Remove {
+                    reason: RemoveReason::SystemCancel(_),
+                } => self.events[before..]
+                    .last()
+                    .map_or(Class::Lead, |p| p.class),
+                _ => class,
+            };
             let removed = match kind {
                 EventKind::Remove {
                     reason: RemoveReason::Unknown | RemoveReason::Cancel,
@@ -1489,6 +1524,7 @@ impl<'r> State<'r> {
         if let Cow::Owned(c) = &mut self.r {
             c.tifs.remove(&oid);
             c.cancels.remove(&oid);
+            c.scheduled.remove(&oid);
             c.reduce_only.remove(&oid);
         }
         out
@@ -1505,9 +1541,11 @@ impl<'r> State<'r> {
             self.report.removes_unexplained += usize::from(self.has_statuses);
             RemoveReason::Unknown
         };
-        let class = match reason {
-            RemoveReason::SystemCancel(_) => Class::Taker,
-            _ => Class::Cancel,
+        // A cancel by the matching engine gets its class in `block`.
+        let class = if self.r.scheduled.contains(&oid) {
+            Class::Lead
+        } else {
+            Class::Cancel
         };
         (EventKind::Remove { reason }, class)
     }
@@ -1650,7 +1688,7 @@ fn seed_and_window<'c>(
         ));
     };
     {
-        if first != seed.height + 1 {
+        if seed.height.checked_add(1) != Some(first) {
             return Err(violation(
                 "seed",
                 None,
@@ -1659,7 +1697,7 @@ fn seed_and_window<'c>(
                     "checkpoint is the book after block {}, so the data must start at block {}, \
                      not {first}",
                     seed.height,
-                    seed.height + 1
+                    seed.height.saturating_add(1)
                 ),
             ));
         }

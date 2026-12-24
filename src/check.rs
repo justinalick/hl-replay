@@ -664,10 +664,10 @@ impl StreamScan {
     fn line_inner(&mut self, b: u64, h: u64, file: &str, no: usize, fr: &mut FileReport) {
         match self.max {
             Some(m) if b <= m => {
-                // A repeat; a rewind if the previous line was at the top.
-                self.repeats += 1;
-                fr.repeats += 1;
-                if self.prev == Some(m) {
+                // At or below the top: a rewind if the writer went back
+                // from the previous line, also when that line was itself
+                // below the top (a second restart before catching up).
+                if self.prev.is_some_and(|p| b <= p) {
                     self.rewind_count += 1;
                     fr.rewinds += 1;
                     if self.rewinds.len() < LIST_LIMIT {
@@ -679,18 +679,28 @@ impl StreamScan {
                         });
                     }
                 }
-                match self.recent.get(b) {
-                    Some(old) if old == h => {}
-                    Some(_) => self.conflict(b),
+                // A repeat only if the block was read before: one written
+                // late, into a gap, has no earlier copy.
+                let seen = match self.recent.get(b) {
+                    Some(old) if old == h => true,
+                    Some(_) => {
+                        self.conflict(b);
+                        true
+                    }
                     None => {
-                        // Not seen (a gap filled by the repeat) or too
-                        // old to compare.
-                        if self.runs.iter().any(|r| r.from <= b && b <= r.to) {
+                        // Not seen, or too old to compare.
+                        let old = self.runs.iter().any(|r| r.from <= b && b <= r.to);
+                        if old {
                             self.conflict(b);
                         } else {
                             self.recent.insert(b, h);
                         }
+                        old
                     }
+                };
+                if seen {
+                    self.repeats += 1;
+                    fr.repeats += 1;
                 }
                 self.push_run(b);
             }
@@ -834,11 +844,7 @@ fn hour_of(path: &Path) -> Option<(u32, u32, String)> {
 
 /// The last run of at least six digits in a file name.
 fn height_in_name(path: &Path) -> Option<u64> {
-    let name = path.file_name()?.to_str()?;
-    name.rsplit(|c: char| !c.is_ascii_digit())
-        .rfind(|s| s.len() >= 6)?
-        .parse()
-        .ok()
+    crate::source::height_in_name(path)
 }
 
 fn checkpoint_kind(path: &Path) -> Option<&'static str> {
@@ -1303,7 +1309,7 @@ fn assemble(
         problems += usize::try_from(s.conflict_count).unwrap_or(usize::MAX);
         problems += s.malformed_count;
         problems += s.files.iter().filter(|f| f.error.is_some()).count();
-        if s.rewind_count > 0 && s.conflict_count == 0 {
+        if s.rewind_count > 0 && s.repeats > 0 && s.conflict_count == 0 {
             notes.push(format!(
                 "{}: {} rewind(s); every repeated block matched its earlier copy",
                 s.stream.name(),

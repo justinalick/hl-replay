@@ -373,6 +373,7 @@ fn raw_statuses_cannot_repeat_or_rewind_a_selected_block() {
         st(100, "Gtc"),
         st(99, "Gtc"),
         st(101, "Alo"),
+        st(102, "Alo"),
         st(103, "Gtc"),
     ])
     .unwrap();
@@ -384,7 +385,11 @@ fn raw_statuses_cannot_repeat_or_rewind_a_selected_block() {
         vec![st(100, "Alo"), st(102, "Alo"), st(101, "Gtc")],
     ] {
         let e = read(&bad).err().unwrap().to_string();
-        assert!(e.contains("repeated or rewound statuses"), "{e}");
+        // 101, 103, 102 is refused at 103 already: block 102 is missing there.
+        assert!(
+            e.contains("repeated or rewound statuses") || e.contains("statuses are missing blocks"),
+            "{e}"
+        );
     }
     // Without a window every block is selected.
     let e = NodeReader::new("SOL", scale())
