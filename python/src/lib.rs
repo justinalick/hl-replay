@@ -282,13 +282,26 @@ impl Session {
 
     /// Replay `oids` as twins at k = 1..=max_k and compare with their real
     /// fills; the report as JSON (ROADMAP M29).
-    #[pyo3(signature = (oids, sent, max_k = 6))]
+    ///
+    /// `diffs` are the raw diff files and `coin` their coin: with send
+    /// times, they give the chain clock the times are placed by.
+    #[pyo3(signature = (oids, sent, max_k = 6, diffs = Vec::new(), coin = ""))]
     fn own_orders(
         &self,
         oids: Vec<u64>,
         sent: Vec<(u64, u64, Option<u64>)>,
         max_k: u64,
+        diffs: Vec<PathBuf>,
+        coin: &str,
     ) -> PyResult<String> {
+        let clock = if sent.is_empty() || diffs.is_empty() {
+            None
+        } else {
+            let r = node::open_many(&diffs).map_err(err)?;
+            let none = std::collections::HashSet::<u64>::new();
+            let scan = hl_replay::order_latency::scan(r, None, coin, &none).map_err(err)?;
+            Some(scan.chain_clock(None))
+        };
         let oids: std::collections::HashSet<u64> = oids.into_iter().collect();
         let sent: std::collections::HashMap<u64, hl_replay::own::Sent> = sent
             .into_iter()
@@ -309,6 +322,7 @@ impl Session {
             self.scale,
             &oids,
             &sent,
+            clock.as_ref(),
             self.paid.as_deref().map(Vec::as_slice),
             hl_replay::own::OwnConfig {
                 max_k: max_k.max(1),

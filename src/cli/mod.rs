@@ -628,6 +628,18 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
             .map_err(|e| OwnErr::Fail(format!("{f}: {e}")))?,
     };
     let fail = |e: &dyn std::fmt::Display| OwnErr::Fail(e.to_string());
+    // Send times are placed among every chain block by the time the node
+    // wrote it, which the joined events do not keep: read the diffs again.
+    let clock = if sent.is_empty() {
+        None
+    } else {
+        let r = hl_replay::node::open_many(&files.diffs)
+            .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
+        let none = rustc_hash::FxHashSet::default();
+        let scan = hl_replay::order_latency::scan(r, None, &coin, &none)
+            .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
+        Some(scan.chain_clock(None))
+    };
     let loaded = files.load(&market, w).map_err(|e| fail(&e))?;
     warn_beyond_data(&loaded);
     let paid = match &loaded {
@@ -646,6 +658,7 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
         market.scale,
         &oids,
         &sent,
+        clock.as_ref(),
         paid.as_deref(),
         own::OwnConfig { max_k: o.max_k },
     )

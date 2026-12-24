@@ -53,6 +53,7 @@ fn a_traders_own_orders_replay_and_k1_is_the_real_timing() {
         &oids,
         &FxHashMap::default(),
         None,
+        None,
         OwnConfig::default(),
     )
     .unwrap();
@@ -106,6 +107,7 @@ fn send_times_measure_the_lag_and_fit_k() {
         &oids,
         &FxHashMap::default(),
         None,
+        None,
         OwnConfig { max_k: 1 },
     )
     .unwrap();
@@ -133,7 +135,8 @@ fn send_times_measure_the_lag_and_fit_k() {
         }
     }
     let w = loaded.verify(ReplayConfig::default()).unwrap();
-    let rep = own::own_orders(w, sol.scale, &oids, &sent, None, OwnConfig::default()).unwrap();
+    let rep =
+        own::own_orders(w, sol.scale, &oids, &sent, None, None, OwnConfig::default()).unwrap();
     eprintln!("{}", rep.to_text());
     assert!(rep.send_times);
     assert_eq!(rep.lag_blocks.keys().copied().collect::<Vec<_>>(), vec![2]);

@@ -23,6 +23,18 @@
 //! the best `k` is a fit. Blocks are the replay's blocks (blocks that touch
 //! the coin), as everywhere in the simulator; [`OwnReport::lag_heights`]
 //! gives the same lag in chain blocks.
+//!
+//! "When you sent it" is placed among the blocks by a clock. Pass a
+//! [`ChainClock`] built from the raw diffs
+//! ([`crate::order_latency::Scan::chain_clock`]): it holds every chain
+//! block, not only the coin's, and the time the node *wrote* each one. An
+//! order is sent after the last block the node had by then. Without one,
+//! the blocks' own stamps over the coin's blocks stand in, and both lags
+//! are wrong in known directions ([`OwnReport::lag_basis`],
+//! [`OwnReport::warnings`]): a block is stamped a few blocks before any
+//! node has it, so the replay lag reads short, and the chain lag is counted
+//! from the last block that touched the coin, so it reads long on a quiet
+//! coin.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::BuildHasher;
@@ -36,6 +48,7 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::fidelity::{Fate, Truth, block_of_events, exact_place, truths};
 use crate::node::NodeError;
 use crate::num::Scale;
+use crate::order_latency::{Basis, ChainClock};
 use crate::reconcile::Reconciled;
 use crate::replay::ReplayError;
 use crate::sim::{Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
@@ -153,7 +166,8 @@ pub fn oids_in_export(json: &str, coin: &str) -> Result<FxHashSet<u64>, serde_js
 ///
 /// # Errors
 ///
-/// A message naming the bad line.
+/// A message naming the bad line. An oid on two lines is an error: one of
+/// the two times would be dropped without a word.
 pub fn read_sent(r: impl BufRead) -> Result<FxHashMap<u64, Sent>, String> {
     let mut out = FxHashMap::default();
     for (i, line) in r.lines().enumerate() {
@@ -179,13 +193,13 @@ pub fn read_sent(r: impl BufRead) -> Result<FxHashMap<u64, Sent>, String> {
             None | Some("") => None,
             Some(s) => Some(s.parse().map_err(|_| bad("cancel_sent_ns"))?),
         };
-        out.insert(
-            oid,
-            Sent {
-                place_ns,
-                cancel_ns,
-            },
-        );
+        let row = Sent {
+            place_ns,
+            cancel_ns,
+        };
+        if out.insert(oid, row).is_some() {
+            return Err(bad("this oid is on an earlier line too"));
+        }
     }
     Ok(out)
 }
@@ -219,6 +233,11 @@ pub mod reason {
     /// The send time is after the order reached the book, or before the
     /// window: the clocks disagree, or the time belongs to another order.
     pub const BAD_SEND_TIME: &str = "send time does not fit";
+    /// Send times were given, but none for this order.
+    pub const NO_SEND_TIME: &str = "no send time in your log";
+    /// Blocks are missing from the diffs between the send and the add, so
+    /// the blocks between them cannot be counted.
+    pub const GAP: &str = "blocks missing between send and add";
 }
 
 /// One of your orders, and its twin at each `k`.
@@ -251,9 +270,14 @@ pub struct OwnOrder {
     /// there; the gap to a twin's fills at the real timing is the cost of
     /// where the simulator places a new order.
     pub exact_filled: f64,
-    /// Replay blocks from the last block before you sent it to its add.
+    /// Replay blocks (blocks that touch the coin) after the last block the
+    /// node had when you sent it, up to and including its add: the `k`
+    /// that would have landed a simulated order in the same block.
     pub lag_blocks: Option<u64>,
-    /// The same lag in chain blocks.
+    /// The same lag in chain blocks. Counted from the last *chain* block
+    /// before the send when a [`ChainClock`] was given
+    /// ([`OwnReport::lag_basis`]); otherwise from the last block that
+    /// touched the coin, which reads long on a quiet coin.
     pub lag_heights: Option<u64>,
     /// The twin at `k = 1, 2, ...`.
     pub twins: Vec<Twin>,
@@ -347,6 +371,19 @@ pub struct OwnReport {
     pub lag_blocks: BTreeMap<u64, usize>,
     /// With send times: orders by measured lag in chain blocks.
     pub lag_heights: BTreeMap<u64, usize>,
+    /// With send times: the clock a send time was placed by
+    /// ([`lag_basis`]). Only [`lag_basis::NODE_WRITE`] counts what you
+    /// lived; the other two read short.
+    pub lag_basis: Option<&'static str>,
+    /// With send times: rows of the send log.
+    pub sent_rows: usize,
+    /// Rows of the send log whose oid is not among the orders given: with
+    /// orders picked by address, an order that never reached this coin's
+    /// book in these blocks (rejected, filled in full on arrival, another
+    /// coin, outside the window). They are in no other count.
+    pub sent_unmatched: usize,
+    /// What makes the measured lag or the fitted `k` doubtful.
+    pub warnings: Vec<String>,
     /// The orders compared, in order of their add.
     pub orders: Vec<OwnOrder>,
 }
@@ -377,6 +414,18 @@ impl OwnReport {
         }
         for (r, n) in &self.excluded {
             let _ = writeln!(s, "  not compared, {r}: {n}");
+        }
+        if self.send_times {
+            let _ = writeln!(
+                s,
+                "send-log rows: {}  with none of the given orders: {} (an order that never \
+                 reached this coin's book in these blocks: rejected, filled in full on arrival, \
+                 another coin, outside the window)",
+                self.sent_rows, self.sent_unmatched
+            );
+        }
+        if let Some(b) = self.lag_basis {
+            let _ = writeln!(s, "send times placed by: {b}");
         }
         if !self.lag_blocks.is_empty() {
             let _ = writeln!(s, "measured lag (replay blocks: orders):");
@@ -439,8 +488,24 @@ impl OwnReport {
             }
             let _ = writeln!(s);
         }
+        for w in &self.warnings {
+            let _ = writeln!(s, "warning: {w}");
+        }
         s
     }
+}
+
+/// The clock behind [`OwnReport::lag_blocks`].
+pub mod lag_basis {
+    /// When the node wrote each chain block (`local_time`), over every
+    /// chain block.
+    pub const NODE_WRITE: &str = "node write time";
+    /// Each chain block's own stamp, over every chain block: the node was
+    /// catching up, or the lines carry no write time. Reads short.
+    pub const BLOCK_TIME: &str = "block time";
+    /// The stamps of the blocks that touch the coin: no chain clock was
+    /// given. The replay lag reads short and the chain lag long.
+    pub const COIN_BLOCKS: &str = "block time, the coin's blocks only";
 }
 
 /// Settings for [`own_orders`].
@@ -530,6 +595,10 @@ struct Plan {
 /// of blocks where a taker paid a priority fee
 /// (`NodeData::paid_taker_blocks`), as for [`Simulator::with_paid_takers`].
 ///
+/// With send times, pass `clock`, built from the same raw diffs
+/// ([`crate::order_latency::Scan::chain_clock`]); without it the lag reads
+/// short and the report says so ([`OwnReport::warnings`]).
+///
 /// # Errors
 ///
 /// [`ReplayError`] if the replay fails.
@@ -538,6 +607,7 @@ pub fn own_orders<S: BuildHasher, T: BuildHasher>(
     scale: Scale,
     oids: &HashSet<u64, S>,
     sent: &HashMap<u64, Sent, T>,
+    clock: Option<&ChainClock>,
     paid_takers: Option<&[u64]>,
     cfg: OwnConfig,
 ) -> Result<OwnReport, ReplayError> {
@@ -550,6 +620,7 @@ pub fn own_orders<S: BuildHasher, T: BuildHasher>(
         scale,
         oids,
         sent,
+        clock,
         paid_takers,
         cfg,
     )
@@ -571,6 +642,7 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     scale: Scale,
     oids: &HashSet<u64, S>,
     sent: &HashMap<u64, Sent, T>,
+    clock: Option<&ChainClock>,
     paid_takers: Option<&[u64]>,
     cfg: OwnConfig,
 ) -> Result<OwnReport, ReplayError> {
@@ -583,6 +655,12 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
         send_times: !sent.is_empty(),
         ..OwnReport::default()
     };
+    let when = When::new(clock, block_ts, &block_h);
+    if report.send_times {
+        report.lag_basis = Some(when.basis());
+        report.sent_rows = sent.len();
+        report.sent_unmatched = sent.keys().filter(|o| !oids.contains(o)).count();
+    }
     let mut unknown = FxHashSet::default();
     let why = reasons(events, &blocks, oids, &mut unknown);
     let mut keep: FxHashSet<u64> = oids
@@ -598,18 +676,16 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     let exact = exact_place(&start, events, &blocks, &keep)
         .map_err(|err| ReplayError::Book { seq: u64::MAX, err })?;
     let (lag, bad_time) = if report.send_times {
-        measure_lag(&keep, &truth, sent, &block_ts, &block_h)
+        measure_lag(&keep, &truth, sent, &when, &block_h)
     } else {
         (FxHashMap::default(), Vec::new())
     };
-    for oid in bad_time {
-        keep.remove(&oid);
-        *report.excluded.entry(reason::BAD_SEND_TIME).or_default() += 1;
-    }
+    let with_time = keep.iter().filter(|o| sent.contains_key(o)).count();
+    set_apart(&mut report, &mut keep, bad_time, &when, clock, with_time);
     let planner = Planner {
         lag: &lag,
         sent,
-        block_ts: &block_ts,
+        when: &when,
         send_times: report.send_times,
     };
     let plan_for = |oid: u64, t: &Truth, k: u64| planner.plan(oid, t, k);
@@ -667,48 +743,163 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     Ok(report)
 }
 
-/// Per order with a usable send time: the block it was sent after and its
-/// lag in chain blocks; and the orders whose send time does not fit.
+/// Places a send time among the replay's blocks.
+struct When<'a> {
+    /// Every chain block, and the height of each replay block; `None`
+    /// without a clock, or on data without heights.
+    chain: Option<(&'a ChainClock, Vec<u64>)>,
+    /// Stamp of each replay block.
+    block_ts: Vec<u64>,
+}
+
+impl<'a> When<'a> {
+    fn new(clock: Option<&'a ChainClock>, block_ts: Vec<u64>, block_h: &[Option<u64>]) -> Self {
+        let heights: Option<Vec<u64>> = block_h.iter().copied().collect();
+        Self {
+            chain: clock.zip(heights),
+            block_ts,
+        }
+    }
+
+    fn basis(&self) -> &'static str {
+        match &self.chain {
+            Some((c, _)) if c.basis() == Basis::NodeWrite => lag_basis::NODE_WRITE,
+            Some(_) => lag_basis::BLOCK_TIME,
+            None => lag_basis::COIN_BLOCKS,
+        }
+    }
+
+    /// The last replay block the node had at `ns`, and the height of the
+    /// last chain block it had (with a clock). `None`: `ns` is before the
+    /// first replay block.
+    fn seen(&self, ns: u64) -> Option<(u64, Option<u64>)> {
+        let last = |n: usize| n.checked_sub(1).and_then(|b| u64::try_from(b).ok());
+        match &self.chain {
+            Some((c, heights)) => {
+                let h = c.seen_height(ns)?;
+                last(heights.partition_point(|&x| x <= h)).map(|b| (b, Some(h)))
+            }
+            None => last(self.block_ts.partition_point(|&t| t <= ns)).map(|b| (b, None)),
+        }
+    }
+}
+
+/// Per order with a usable send time: the replay block it was sent after
+/// and its lag in chain blocks; and the orders set apart, with the reason.
 #[allow(clippy::type_complexity)]
 fn measure_lag<T: BuildHasher>(
     keep: &FxHashSet<u64>,
     truth: &FxHashMap<u64, Truth>,
     sent: &HashMap<u64, Sent, T>,
-    block_ts: &[u64],
+    when: &When<'_>,
     block_h: &[Option<u64>],
-) -> (FxHashMap<u64, (u64, Option<u64>)>, Vec<u64>) {
+) -> (FxHashMap<u64, (u64, Option<u64>)>, Vec<(u64, &'static str)>) {
     let mut lag = FxHashMap::default();
     let mut bad = Vec::new();
     for &oid in keep {
         let t = &truth[&oid];
-        match sent
-            .get(&oid)
-            .and_then(|s| last_block_by(block_ts, s.place_ns))
-        {
-            Some(sb) if sb < t.add_block => {
-                let hb = match (block_h[ix(sb)], block_h[ix(t.add_block)]) {
+        let Some(s) = sent.get(&oid) else {
+            bad.push((oid, reason::NO_SEND_TIME));
+            continue;
+        };
+        let add_h = block_h[ix(t.add_block)];
+        match when.seen(s.place_ns) {
+            Some((sb, seen_h)) if sb < t.add_block => {
+                // With a clock: from the last chain block before the send.
+                // Without: from the last block that touched the coin.
+                let from = seen_h.or(block_h[ix(sb)]);
+                if let (Some((c, _)), Some(a), Some(b)) = (&when.chain, from, add_h) {
+                    if c.gap_between(a, b) {
+                        bad.push((oid, reason::GAP));
+                        continue;
+                    }
+                }
+                let hb = match (from, add_h) {
                     (Some(a), Some(b)) => b.checked_sub(a),
                     _ => None,
                 };
                 lag.insert(oid, (sb, hb));
             }
-            _ => bad.push(oid),
+            _ => bad.push((oid, reason::BAD_SEND_TIME)),
         }
     }
     (lag, bad)
 }
 
-/// The last block that ended at or before `ns`.
-fn last_block_by(block_ts: &[u64], ns: u64) -> Option<u64> {
-    let n = block_ts.partition_point(|&t| t <= ns);
-    n.checked_sub(1).and_then(|b| u64::try_from(b).ok())
+/// Drop the orders whose send time cannot be used, count them by reason
+/// and note what that says about the clock.
+fn set_apart(
+    report: &mut OwnReport,
+    keep: &mut FxHashSet<u64>,
+    bad_time: Vec<(u64, &'static str)>,
+    when: &When<'_>,
+    clock: Option<&ChainClock>,
+    with_time: usize,
+) {
+    let mut misfit = 0usize;
+    for (oid, why) in bad_time {
+        keep.remove(&oid);
+        misfit += usize::from(why == reason::BAD_SEND_TIME);
+        *report.excluded.entry(why).or_default() += 1;
+    }
+    if report.send_times {
+        report.warnings = lag_warnings(when, clock, misfit, with_time);
+    }
+}
+
+/// What makes the measured lag doubtful.
+#[allow(clippy::cast_precision_loss)] // counts far below 2^52
+fn lag_warnings(
+    when: &When<'_>,
+    clock: Option<&ChainClock>,
+    misfit: usize,
+    with_time: usize,
+) -> Vec<String> {
+    let mut w = Vec::new();
+    match when.basis() {
+        lag_basis::COIN_BLOCKS => w.push(
+            "send times were placed by the stamps of the blocks that touch the coin (no chain \
+             clock: the raw diffs were not given, or the data has no block heights). A block is \
+             stamped a few blocks before a node has it, so the measured lag and the best k read \
+             short, and the chain-block lag is counted from the last block that touched the \
+             coin, so it reads long on a quiet coin"
+                .to_owned(),
+        ),
+        lag_basis::BLOCK_TIME => w.push(
+            if clock.is_some_and(ChainClock::fell_back) {
+                "the node wrote these files while catching up, so its write times say nothing \
+                 about when a live node had each block; send times were placed by block stamps. \
+                 A block is stamped a few blocks before a node has it, so the measured lag and \
+                 the best k read short"
+            } else {
+                "the diffs carry no node write times, so send times were placed by block \
+                 stamps. A block is stamped a few blocks before a node has it, so the measured \
+                 lag and the best k read short"
+            }
+            .to_owned(),
+        ),
+        _ => {}
+    }
+    // A clock a few blocks fast pushes only the shortest lags past their
+    // block, so a small share already tells; one stray row in a large log
+    // does not.
+    if misfit >= 3 && misfit * 100 >= with_time {
+        w.push(format!(
+            "{misfit} of {with_time} send times are not before the block that holds the order \
+             (\"{}\"): your clock is ahead of the node's, or the times are in another unit or \
+             belong to other orders. The lag of the rest is probably short too; measure the \
+             offset with `hl-replay order-latency` and correct the log",
+            reason::BAD_SEND_TIME
+        ));
+    }
+    w
 }
 
 /// Where each twin lands at each `k`.
 struct Planner<'a, T> {
     lag: &'a FxHashMap<u64, (u64, Option<u64>)>,
     sent: &'a HashMap<u64, Sent, T>,
-    block_ts: &'a [u64],
+    when: &'a When<'a>,
     send_times: bool,
 }
 
@@ -726,9 +917,9 @@ impl<T: BuildHasher> Planner<'_, T> {
                     .sent
                     .get(&oid)
                     .and_then(|s| s.cancel_ns)
-                    .and_then(|ns| last_block_by(self.block_ts, ns))
+                    .and_then(|ns| self.when.seen(ns))
                 {
-                    Some(cb) if self.send_times => cb + k,
+                    Some((cb, _)) if self.send_times => cb + k,
                     _ => shifted(c),
                 };
                 Some(at.max(live))

@@ -822,6 +822,7 @@ fn checked_own_orders_account_for_every_oid() {
         Scale::perp(2),
         &oids,
         &HashMap::new(),
+        None,
         Some(&data.paid_taker_blocks),
         OwnConfig { max_k: 3 },
     )
@@ -922,6 +923,7 @@ fn checked_own_orders_with_send_times_land_k_blocks_after_the_send() {
         Scale::perp(2),
         &oids,
         &sent,
+        None,
         Some(&data.paid_taker_blocks),
         OwnConfig { max_k: 3 },
     )
@@ -929,9 +931,12 @@ fn checked_own_orders_with_send_times_land_k_blocks_after_the_send() {
     assert!(rep.send_times);
     let excluded: usize = rep.excluded.values().sum();
     assert_eq!(rep.compared + excluded, rep.given, "{:?}", rep.excluded);
+    // Orders left out of the send log are set apart under their own reason
+    // (until 0.11.0 they were counted as "send time does not fit").
     assert!(
-        rep.excluded[reason::BAD_SEND_TIME] >= 1 && rep.excluded[reason::BAD_SEND_TIME] <= without
+        rep.excluded[reason::NO_SEND_TIME] >= 1 && rep.excluded[reason::NO_SEND_TIME] <= without
     );
+    assert!(!rep.excluded.contains_key(reason::BAD_SEND_TIME));
     assert!(rep.compared > 200, "compared {}", rep.compared);
     assert!(
         rep.lag_blocks.keys().all(|&l| l == 1 || l == 2),

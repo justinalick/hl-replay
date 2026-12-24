@@ -195,7 +195,16 @@ fn on_block_time_it_agrees_with_own_orders_order_by_order() {
             )
         })
         .collect();
-    let own = own::own_orders(w, sol.scale, &oids, &sent, None, OwnConfig { max_k: 1 }).unwrap();
+    let own = own::own_orders(
+        w,
+        sol.scale,
+        &oids,
+        &sent,
+        None,
+        None,
+        OwnConfig { max_k: 1 },
+    )
+    .unwrap();
     let (mut compared, mut longer) = (0, 0);
     for o in &own.orders {
         let (replay, chain) = mine[&o.oid];
@@ -397,4 +406,261 @@ fn the_cli_reports_without_oids_unless_asked() {
     assert_eq!(code, Some(2));
     assert!(err.contains("--basis is node-write or block-time"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn sol_files() -> NodeFiles {
+    NodeFiles {
+        diffs: vec![format!("{NODE}/{DIFFS}").into()],
+        fills: vec![format!("{NODE}/{FILLS}").into()],
+        statuses: vec![],
+        checkpoints: vec![
+            format!("{NODE}/sol_1260150000_l4_checkpoint.json.gz").into(),
+            format!("{NODE}/sol_1260160000_l4_checkpoint.json.gz").into(),
+        ],
+        heights: None,
+    }
+}
+
+/// A send log with every order sent 1 ms after the node wrote the block
+/// `K` chain blocks before its landing block, moved by `shift_ns`.
+fn log_k_blocks_back(b: &[Block], k: usize, shift_ns: i64) -> HashMap<u64, Sent> {
+    let mut sent = HashMap::new();
+    for (i, blk) in b.iter().enumerate().skip(40) {
+        for &oid in &blk.adds {
+            let ns = b[i - k].written_ns + 1_000_000;
+            sent.insert(
+                oid,
+                Sent {
+                    place_ns: ns.checked_add_signed(shift_ns).unwrap(),
+                    cancel_ns: None,
+                },
+            );
+        }
+    }
+    sent
+}
+
+/// `own-orders --sent` with the chain clock counts what `order-latency`
+/// counts, order by order, in replay blocks and in chain blocks: from the
+/// last chain block the node had written when the order was sent. Without
+/// the clock (0.10.1 and before) the same log reads short and the report
+/// now says so.
+#[test]
+fn own_orders_with_the_chain_clock_counts_the_lag_order_latency_counts() {
+    const K: usize = 5;
+    let b = blocks();
+    let sent = log_k_blocks_back(&b, K, 0);
+    let oids: FxHashSet<u64> = sent.keys().copied().collect();
+    let log: Vec<LogRow> = sent
+        .iter()
+        .map(|(&oid, s)| LogRow {
+            oid,
+            sent_ns: s.place_ns,
+            ..LogRow::default()
+        })
+        .collect();
+    let scan = scanned(&oids, false);
+    let rep = measure(&scan, &log, LatencyConfig::default());
+    assert_eq!(rep.basis, Basis::NodeWrite);
+    let mine: HashMap<u64, (u64, u64)> = rep
+        .orders
+        .iter()
+        .map(|o| (o.oid, (o.replay_blocks, o.chain_blocks)))
+        .collect();
+
+    let sol = Market::perp("SOL", 2);
+    let loaded = sol_files().load(&sol, Window::default()).unwrap();
+    let clock = scan.chain_clock(None);
+    assert_eq!(clock.basis(), Basis::NodeWrite);
+    assert!(!clock.fell_back());
+    let run = |clock| {
+        let w = loaded.verify(ReplayConfig::default()).unwrap();
+        own::own_orders(
+            w,
+            sol.scale,
+            &oids,
+            &sent,
+            clock,
+            None,
+            OwnConfig { max_k: 1 },
+        )
+        .unwrap()
+    };
+    let own = run(Some(&clock));
+    assert_eq!(own.lag_basis, Some(own::lag_basis::NODE_WRITE));
+    assert!(own.warnings.is_empty(), "{:?}", own.warnings);
+    assert_eq!((own.sent_rows, own.sent_unmatched), (sent.len(), 0));
+    assert!(own.compared > 600, "{}", own.compared);
+    for o in &own.orders {
+        let (replay, chain) = mine[&o.oid];
+        assert_eq!(o.lag_blocks, Some(replay), "oid {}", o.oid);
+        assert_eq!(o.lag_heights, Some(chain), "oid {}", o.oid);
+        assert_eq!(chain, K as u64);
+        // The twin at k lands k replay blocks after the block seen.
+        assert_eq!(o.twins[0].live_block + replay, o.add_block + 1);
+    }
+    assert_eq!(
+        own.lag_heights.keys().copied().collect::<Vec<_>>(),
+        vec![K as u64]
+    );
+
+    // The old counting on the same log: block stamps, the coin's blocks.
+    let old = run(None);
+    assert_eq!(old.lag_basis, Some(own::lag_basis::COIN_BLOCKS));
+    assert!(
+        old.warnings.iter().any(|w| w.contains("read short")),
+        "{:?}",
+        old.warnings
+    );
+    // (orders, sum of their replay lags)
+    let total = |r: &own::OwnReport| {
+        r.lag_blocks.iter().fold((0u64, 0u64), |(n, s), (&l, &c)| {
+            (n + c as u64, s + l * c as u64)
+        })
+    };
+    let ((n_old, sum_old), (n_new, sum_new)) = (total(&old), total(&own));
+    // The old mean is more than 2 replay blocks short of the true one.
+    assert!(
+        (sum_old + 2 * n_old) * n_new < sum_new * n_old,
+        "{sum_old}/{n_old} against {sum_new}/{n_new}"
+    );
+    assert!(
+        old.to_text()
+            .contains("warning: send times were placed by the stamps")
+    );
+    assert!(
+        own.to_text()
+            .contains("send times placed by: node write time")
+    );
+}
+
+/// A clock a quarter second fast sets most orders apart as "send time does
+/// not fit" and shortens the lag of the rest. Until 0.11.0 nothing said
+/// so; now a warning does. Rows of the log that match no order given
+/// (rejected orders, say) are counted.
+#[test]
+fn own_orders_flags_a_fast_clock_and_counts_log_rows_without_an_order() {
+    let b = blocks();
+    let mut sent = log_k_blocks_back(&b, 5, 250_000_000);
+    let oids: FxHashSet<u64> = sent.keys().copied().collect();
+    // 15 orders the exchange refused: in the log, never in the book.
+    for i in 0..15u64 {
+        sent.insert(
+            u64::MAX - 100 - i,
+            Sent {
+                place_ns: b[500].written_ns,
+                cancel_ns: None,
+            },
+        );
+    }
+    let clock = scanned(&oids, false).chain_clock(None);
+    let sol = Market::perp("SOL", 2);
+    let loaded = sol_files().load(&sol, Window::default()).unwrap();
+    let w = loaded.verify(ReplayConfig::default()).unwrap();
+    let rep = own::own_orders(
+        w,
+        sol.scale,
+        &oids,
+        &sent,
+        Some(&clock),
+        None,
+        OwnConfig { max_k: 1 },
+    )
+    .unwrap();
+    assert_eq!(rep.sent_rows, oids.len() + 15);
+    assert_eq!(rep.sent_unmatched, 15);
+    let misfit = rep.excluded[own::reason::BAD_SEND_TIME];
+    // Sent "after" the block that holds them: a clock ahead is the only
+    // way. The rest read 250 ms (three to four blocks) short of 5.
+    assert!(misfit >= 10, "{misfit} of {}", oids.len());
+    assert!(
+        rep.lag_heights.keys().all(|&l| l < 5),
+        "{:?}",
+        rep.lag_heights
+    );
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("your clock is ahead")),
+        "{:?}",
+        rep.warnings
+    );
+    let text = rep.to_text();
+    assert!(text.contains("with none of the given orders: 15"), "{text}");
+    assert!(text.contains("warning: "), "{text}");
+}
+
+/// The xyz:GOLD fixture was written by a node catching up: its write times
+/// are no clock, the chain clock falls back to block stamps, and
+/// `own-orders` says the lag reads short.
+#[test]
+fn own_orders_says_so_when_the_node_was_catching_up() {
+    let diffs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/node_hip3/xyzGOLD_1260580001_1260590000_node_raw_book_diffs.jsonl.gz"
+    );
+    let none = FxHashSet::default();
+    let scan = scan(
+        hl_replay::node::open(diffs).unwrap(),
+        None,
+        "xyz:GOLD",
+        &none,
+    )
+    .unwrap();
+    let clock = scan.chain_clock(None);
+    assert_eq!(clock.basis(), Basis::BlockTime);
+    assert!(clock.fell_back());
+    assert!(!scan.chain_clock(Some(Basis::BlockTime)).fell_back());
+}
+
+/// The command line: `own-orders --sent` places send times by the node's
+/// write times over every chain block, counts log rows with no order, and
+/// refuses a log that names an oid twice (the last row used to win).
+#[test]
+fn the_own_orders_cli_counts_from_node_write_time_and_refuses_duplicate_rows() {
+    let b = blocks();
+    let dir = std::env::temp_dir().join(format!("hlr-own-sent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut text = String::from("oid,sent_ns\n");
+    let mut last = String::new();
+    for (oid, s) in log_k_blocks_back(&b, 5, 0) {
+        last = format!("{oid},{}", s.place_ns);
+        let _ = writeln!(text, "{last}");
+    }
+    // Three orders that never reached the book.
+    for i in 0..3u64 {
+        let _ = writeln!(text, "{},{}", u64::MAX - 100 - i, b[500].written_ns);
+    }
+    let run = |name: &str, body: &str| {
+        let csv = dir.join(name);
+        std::fs::write(&csv, body).unwrap();
+        let f = sol_files();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hl-replay"));
+        c.args(["own-orders", "--market", "SOL", "--max-k", "1", "--json"]);
+        c.args(["--user", USER, "--sent"]).arg(&csv);
+        c.arg("--diffs").arg(&f.diffs[0]);
+        c.arg("--fills").arg(&f.fills[0]);
+        for ck in &f.checkpoints {
+            c.arg("--checkpoint").arg(ck);
+        }
+        let out = c.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (code, out, err) = run("sent.csv", &text);
+    assert_eq!(code, Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["lag_basis"], "node write time");
+    assert_eq!(v["sent_unmatched"], 3);
+    assert_eq!(v["warnings"].as_array().unwrap().len(), 0, "{out}");
+    let heights = v["lag_heights"].as_object().unwrap();
+    assert_eq!(heights.keys().collect::<Vec<_>>(), vec!["5"], "{out}");
+
+    let (code, _, err) = run("twice.csv", &format!("{text}{last}\n"));
+    assert_eq!(code, Some(2));
+    assert!(err.contains("this oid is on an earlier line too"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

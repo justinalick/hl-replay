@@ -974,6 +974,13 @@ class OwnOrders:
     ``excluded`` (reasons orders were not compared), ``lag_blocks`` and
     ``lag_heights`` (measured lag, with send times) are as in the Rust
     ``own::OwnReport``; ``text`` is the CLI's summary, which has no oid.
+
+    With send times, read ``lag_basis`` and ``warnings`` before the lag:
+    only ``"node write time"`` counts the blocks you lived through, the
+    other bases read short and a warning says why. ``sent_rows`` is the
+    size of your send log and ``sent_unmatched`` the rows that matched
+    none of the orders (an order that never reached this coin's book in
+    these blocks, such as a rejected one).
     """
 
     def __init__(self, raw: dict) -> None:
@@ -995,6 +1002,10 @@ class OwnOrders:
         self.send_times: bool = raw["send_times"]
         self.lag_blocks = {int(k): v for k, v in raw["lag_blocks"].items()}
         self.lag_heights = {int(k): v for k, v in raw["lag_heights"].items()}
+        self.lag_basis: str | None = raw["lag_basis"]
+        self.sent_rows: int = raw["sent_rows"]
+        self.sent_unmatched: int = raw["sent_unmatched"]
+        self.warnings: list[str] = list(raw["warnings"])
 
 
 def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
@@ -1234,7 +1245,11 @@ class NodeReplay(_Replay):
         ``{oid: sent_ns}`` or ``{oid: (sent_ns, cancel_sent_ns)}``, or a
         frame with those columns. With it, ``k`` is a latency fitted to
         your fills and your real lag is measured; without it, ``k = 1`` is
-        the real timing and larger ``k`` delays the twin.
+        the real timing and larger ``k`` delays the twin. A send time is
+        placed after the last chain block your node had written by then
+        (the diffs are read once more for that); check ``lag_basis`` and
+        ``warnings`` on the result. An oid given twice raises
+        ``ValueError``.
         """
         import json
 
@@ -1250,7 +1265,15 @@ class NodeReplay(_Replay):
             picked.update(oids_in_export(text, self._coin))
         if not picked:
             raise ValueError("no orders: give users, orders or oids that match this coin")
-        raw = json.loads(self._session.own_orders(sorted(picked), _sent_rows(sent), max_k))
+        rows = _sent_rows(sent)
+        seen: set[int] = set()
+        for row in rows:
+            if row[0] in seen:
+                raise ValueError(f"send times: oid {row[0]} is given twice")
+            seen.add(row[0])
+        raw = json.loads(
+            self._session.own_orders(sorted(picked), rows, max_k, list(self._diffs), self._coin)
+        )
         return OwnOrders(raw)
 
     @classmethod
