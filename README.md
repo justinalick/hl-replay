@@ -59,14 +59,14 @@ hl-replay --help                                                                
 
 - **Bundled:** 12 minutes of SOL and of the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of Oxford BTC.
 - **Free download:** any window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) with `hl_replay.data.fetch_oxford`, checked and with a manifest ([data](https://justinalick.github.io/hl-replay/data/)).
-- **Your node:** no 2026 dataset is distributed, so current rules need a node ([record a window](https://justinalick.github.io/hl-replay/record-a-node-window/)). Any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
+- **Your node:** no 2026 dataset is distributed: [record a window](https://justinalick.github.io/hl-replay/record-a-node-window/). Any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
 
 ## Evidence
 
 | | |
 |---|---|
 | **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data. It errs toward too few fills ([fidelity](https://justinalick.github.io/hl-replay/fidelity/)). |
+| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure [awaiting a rerun](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills ([fidelity](https://justinalick.github.io/hl-replay/fidelity/)). |
 | **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 

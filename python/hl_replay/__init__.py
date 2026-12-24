@@ -358,9 +358,9 @@ def extract(
         text = extract_json(
             data_list, _home(out), list(coins), from_block, to_block,
             None if cks is None else str(cks), sz_decimals,
-            None if diffs is None else [str(p) for p in diffs],
-            None if fills is None else [str(p) for p in fills],
-            None if statuses is None else [str(p) for p in statuses],
+            None if diffs is None else [_home(p) for p in diffs],
+            None if fills is None else [_home(p) for p in fills],
+            None if statuses is None else [_home(p) for p in statuses],
             verify,
         )
     return json.loads(text)

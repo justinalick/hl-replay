@@ -1,13 +1,13 @@
 # Strategy research kit
 
-Who it is for: someone testing a quoting or execution strategy who wants a fair comparison: against simple baselines, across parameters, with the PnL split into where it came from, and judged on data the parameters were not chosen on. What they do today: write a `Strategy`, run `simulate` once, and read one net number. What it does not do: optimize for you, model other traders reacting to your orders, or close the gap to real fills (it recalls 60.5% of real fill volume on BTC, ETH and SOL, [fidelity-node-results.md](fidelity-node-results.md)).
+Who it is for: someone testing a quoting or execution strategy who wants a fair comparison: against simple baselines, across parameters, with the PnL split into where it came from, and judged on data the parameters were not chosen on. What they do today: write a `Strategy`, run `simulate` once, and read one net number. What it does not do: optimize for you, model other traders reacting to your orders, or close the gap to real fills (it recalls 60.5% of real fill volume on BTC, ETH and SOL, a figure [awaiting a rerun](corrections.md), [fidelity-node-results.md](fidelity-node-results.md)).
 
 ## Baselines
 
 | Baseline | What it does | Parameters |
 |---|---|---|
 | `kit.JoinTouch` | Rests `size` at the best bid and best ask and moves with them | `size`, `requote` (blocks between updates) |
-| `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position`. The quote that reduces the position steps inside the spread, never closer than one `tick` to the other side | `size`, `skew`, `max_position`, `tick` (the market's price step: the default 0.001 suits SOL, and a price off the market's grid raises), `requote` |
+| `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position`. The quote that reduces the position steps inside the spread, never closer than one `tick` to the other side. With latency that quote can reach the other side by the time it lands, and a post-only order that would cross is rejected, so expect more rejected orders than `JoinTouch` (on the SOL fixture at latency 2 and size 0.3: 226, 231 and 237 at `skew` 0.002, 0.005 and 0.05, against 88) | `size`, `skew`, `max_position`, `tick` (the market's price step: the default 0.001 suits SOL, and a price off the market's grid raises), `requote` |
 | `kit.PassiveThenCross` | Rests the whole order at the touch for `patience` blocks, cancels it, and once the cancel has landed (`latency` blocks later) sends what is left as one IOC at `limit` | `side`, `size`, `limit`, `patience` |
 
 `PassiveThenCross` is the `fallback` arm of `hl_replay.policies.compare`, written as a `Strategy` so it can be swept. For a paired comparison of execution arms (IOC, slices, passive, fallback) on the same intent, use `policies.compare` and `policies.paired` ([execution-tools.md](execution-tools.md)).
@@ -55,6 +55,7 @@ result["variants_tried"], result["chosen"], result["test"]
 - **The result:** `config`, `config_sha256`, `variants_tried`, `windows` (for each window: its market, the checkpoint it starts from, its last block and, for an archive, `files_sha256` over the manifest SHA-256s of the files it read; compare these before calling two results reruns of one another), `chosen` (the parameters), `train` (one row per variant and window), `test` (one row per test window, for the chosen variant) and `caveats`. Each row holds:
   - `window`, `params`, `blocks`, `fills`, `position`
   - `spread`, `markout`, `inventory`, `fees` and `net`, as `decompose` defines them
+  - `horizon_truncated`, the fills whose markout ran to the end of the window instead of the full horizon. Read it against `fills` before comparing `markout` across rows: in a short held-out window most fills can be cut short, and such a fill's markout runs to the last block, so it holds what would otherwise be that fill's inventory term
   - `gross`
 
   `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`. The config is checked before anything runs: an empty `train` list or a `select` that is not a numeric row field raises.
@@ -62,5 +63,5 @@ result["variants_tried"], result["chosen"], result["test"]
 
 ## Limits
 
-- Fills lean conservative: the simulator recalls 60.5% of real fill volume on BTC, ETH and SOL and makes no false fills ([fidelity-node-results.md](fidelity-node-results.md), [limits.md](limits.md)). Priority-fee orders are untested. Other traders do not react to yours.
+- Fills lean conservative: the simulator recalls 60.5% of real fill volume on BTC, ETH and SOL and makes no false fills (figure [awaiting a rerun](corrections.md); [fidelity-node-results.md](fidelity-node-results.md), [limits.md](limits.md)). Priority-fee orders are untested. Other traders do not react to yours.
 - Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row.
