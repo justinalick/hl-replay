@@ -1768,7 +1768,8 @@ impl WindowReader {
     /// file was read cleanly to its end before it and holds no later block:
     /// the files end early, and every block before it was passed. `None`
     /// while reading, after a complete window, and after any other error
-    /// (a damaged file, a conflicting copy, a malformed line, a gap).
+    /// (a damaged file, a conflicting copy, a malformed line, a gap, a
+    /// block held only out of order).
     #[must_use]
     pub fn ran_out(&self) -> Option<u64> {
         self.ran_out
@@ -1891,6 +1892,21 @@ impl WindowReader {
             }
             self.pos = 0;
             return Ok(true);
+        }
+        // The files hold `want`, on a line before the block that precedes
+        // it (5, 7, 6): the data did not end, it is out of order. Audit
+        // finding (2026-12-24): this was reported as files that ran out,
+        // which a load with no end takes as leave to stop at an earlier
+        // checkpoint.
+        if self.seen.contains_key(&want) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "block {want} is in the files only before block {}, out of order; \
+                     not reordered (run `hl-replay check`)",
+                    want - 1
+                ),
+            ));
         }
         // Review finding R1 (2026-12-21): a later block in the files makes
         // this a gap, not the end of the data.
