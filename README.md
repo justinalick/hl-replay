@@ -87,6 +87,6 @@ What the matching rules are worth (cancel-first, queue value, latency), the exec
 
 ## Cite, status and license
 
-Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.10.1 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
+Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.11.0 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/node/README.md)).

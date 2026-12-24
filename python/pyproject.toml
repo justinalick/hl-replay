@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hl-replay"
-version = "0.10.1"
+version = "0.11.0"
 description = "Execution simulator for Hyperliquid's order-by-order (L4) book: replay your own node's files or the Oxford L4 dataset, verified against L4 checkpoints, with exact queue position and simulated fills"
 readme = "README.md"
 license = "MIT OR Apache-2.0"

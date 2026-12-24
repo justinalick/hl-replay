@@ -36,6 +36,8 @@ hl-replay order-latency ~/hl/data --market SOL --sent orders.csv --from 12601500
 hl-replay order-latency --diffs diffs.jsonl.gz --fills fills.jsonl.gz --market SOL --sent orders.csv
 ```
 
+The hour file your node is still writing can end in a line cut off mid-write. That last line is skipped, in the diffs and in the fills, as the replay does. The skip also applies to a complete `.gz` whose text ends in a cut-off line (the replay, and so `own-orders`, refuses that file), while a damaged gzip stream is still an error.
+
 The log is CSV with a header. Times are ns since the Unix epoch on your clock.
 
 | Column | Needed | Meaning |

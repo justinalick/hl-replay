@@ -10,7 +10,7 @@ and GitHub's "Cite this repository" button turns it into APA or BibTeX.
   author  = {Alick, Justin},
   title   = {hl-replay: execution simulator for Hyperliquid's order-by-order (L4) book},
   url     = {https://github.com/justinalick/hl-replay},
-  version = {0.10.1},
+  version = {0.11.0},
   year    = {2026},
   license = {MIT OR Apache-2.0}
 }

@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-24)
+
+Your own order latency measured instead of assumed, and the fixes from three audits (Rust, Python research tools, a second cold-start test). The version is 0.11.0 because results and interfaces change:
+
+- **Breaking (Python):** on node data, `cost`, `book_at`, `l2_at` and `save_l4` raise `ValueError` for a `block` outside the verified range. An oid given twice in `own_orders(sent=...)` raises.
+- **Breaking (Rust):** `own::own_orders` and `own_orders_unverified` take a chain clock, `OwnReport` has four more fields, and `own::read_sent` refuses a repeated oid.
+- **Refused now, accepted before:** order statuses that skip a block or miss the start or end of the window; a resume cut inside a block; `Live::place_order` while no book is served; a block written before the one that precedes it.
+- **Numbers that move:** `own-orders --sent` lags and fitted `k` (they read short before), `kit.PassiveThenCross` at latency 2 or more, `kit.InventorySkew` with a nonzero skew, `metrics.queue_fill_curve` bin edges, and on node data the class of orders the matching engine cancels or clips.
+
+Each is described below.
 
 - **New: `hl-replay order-latency`** (Python `hl_replay.order_latency`, Rust `hl_replay::order_latency`; roadmap backlog B8) measures the simulator's `latency` from your own orders instead of assuming it. Give it your node's raw book diffs and a log of when you sent each order; it reports, per order, the blocks from the last one your node had written at the send to the one the order landed in, in replay blocks (the simulator's unit) and chain blocks, with the median and 90th percentile to run a backtest at. No checkpoint is needed. With the fills it also measures orders that only took, and cancels. Details and limits: docs/order-latency.md.
   - It counts from the node's write time (`local_time`), not the block stamp. On the SOL fixture the node wrote a block a median 245 ms after its stamp, about three blocks, so counting from stamps reads far too short (median 1 against 4 on the same made-up orders). The report prints both, and a floor that needs no order log: the blocks already stamped when your node writes one.
@@ -67,6 +76,8 @@ Fixes from an audit of the Rust side after 0.10.1. Each has a test that failed b
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
 - **A block written before the one that precedes it is an error, not the end of the data.** For a file holding blocks 5, 7, 6 and a window ending at 7, `check::WindowReader` passed 5 and 6, then reported that the files ran out at block 7, though they hold it. A load with no end takes "ran out" as leave to stop at an earlier checkpoint, so out-of-order data could shorten a window without a word. It now fails with the block number, and `ran_out` stays `None`. A block present but out of order, which in some layouts used to fail with "block N is missing, but the files hold block M after it", now fails with "block N is in the files only before block N-1, out of order": the same error kind, truer text. The reader still does not reorder. Found by the 0.10.1 audit.
 
+**Still can't do:** check `order-latency` or the new `own-orders --sent` counting against a real order log (none is public); rerun the node-recording numbers marked "awaiting a rerun" in [docs/corrections.md](docs/corrections.md) (the recordings are private); download an open node dataset (none is distributed; build an archive from your own node, [docs/build-an-archive.md](docs/build-an-archive.md)); vouch for the node steps of [docs/record-a-node-window.md](docs/record-a-node-window.md), which were not run end to end; refuse an out-of-range `block` in the Rust API (`snapshot::book_at` hands back the last book with its stamp; the check is in the Python methods); sign a dataset manifest; measure a 24-hour segmented run.
+
 ## 0.10.1 (2026-12-24)
 
 Fixes from a review and an independent audit of 0.7.0 to 0.10.0, and the first crate since 0.6.0.
@@ -80,7 +91,7 @@ Fixes from a review and an independent audit of 0.7.0 to 0.10.0, and the first c
 - `scripts/build_dataset.py`: market exclusions match ignoring case, and a name without a dex prefix matches the market in every dex. A second private list, `HL_DATASET_EXCLUDE_ADDRESSES` (required, empty if none), fails the build on any event of a listed address in any market. docs/dataset.md no longer says pseudonyms stop linking across archives.
 - The zstd test fixture's made-up node lines use pseudonym addresses (`0x000...N`), like the node fixtures, instead of random 40-hex strings.
 
-**Still can't do:** download the open node dataset (`fetch_node` has no default address until it is published; build archives from your own node with `scripts/build_dataset.py`); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet; hosted since, see Unreleased); sign a dataset manifest; measure a 24-hour segmented run.
+**Still can't do:** download the open node dataset (`fetch_node` has no default address until it is published; build archives from your own node with `scripts/build_dataset.py`); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet; hosted since, see 0.11.0); sign a dataset manifest; measure a 24-hour segmented run.
 
 ## 0.10.0 (2026-12-23)
 
