@@ -15,7 +15,16 @@ hl-replay extract "$FIX" --market SOL --out sol
 hl-replay own-orders "$FIX" --market SOL --user 0x000000000000000000000000000000000000000f
 ```
 
-A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Without a clone, two requests save that metadata (add one `meta` request with `"dex": "<name>"`, saved as `meta_<name>.json`, per HIP-3 dex you replay):
+
+```text
+mkdir markets
+curl -sSf -X POST https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' -d '{"type":"perpDexs"}' > markets/perpDexs.json
+curl -sSf -X POST https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' -d '{"type":"meta"}' > markets/meta.json
+curl -sSf -X POST https://api.hyperliquid.xyz/info -H 'Content-Type: application/json' -d '{"type":"meta","dex":"xyz"}' > markets/meta_xyz.json
+```
+
+Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GOLD=4` and `--coin`/`--sz-decimals 4`, which still work.
 
 ## Data without a node
 
