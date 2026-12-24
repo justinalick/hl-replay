@@ -44,7 +44,7 @@ r = hl_replay.OxfordReplay(*paths, coin="BTC")
 
 ## From your node
 
-Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)) with the book diffs and fills written one block per line:
+No node yet? [Record a short node window](record-a-node-window.md) goes from renting a server to a verified replay. Run a non-validator ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)) with the book diffs and fills written one block per line:
 
 ```text
 hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block

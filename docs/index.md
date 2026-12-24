@@ -32,7 +32,7 @@ page). CI executes each one and fails if any output changes.
 - **Get more data:** [what exists without a node](data.md). December 2025
   (Oxford) downloads today. The [open 2026 dataset](dataset.md) is built but
   **not yet published**, so 2026 beyond the two bundled 12-minute fixtures
-  needs your own node.
+  needs your own node ([record a short window](record-a-node-window.md)).
 - **Run it on your node:** [setup and checkpoints](usage.md#from-your-node),
   then [check](check.md), [extract](extract.md), [live books](live.md),
   [your own orders](own-orders.md) and the [hftbacktest export](hftbacktest.md).

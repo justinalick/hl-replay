@@ -278,8 +278,8 @@ def check(
     """
     import json
 
-    cks = None if checkpoints is None else str(checkpoints)
-    return json.loads(check_json(str(path), cks, clocks=clocks))
+    cks = None if checkpoints is None else _home(checkpoints)
+    return json.loads(check_json(_home(path), cks, clocks=clocks))
 
 
 def export_hftbacktest(
@@ -304,12 +304,12 @@ def export_hftbacktest(
     are atomic per file, so a later rename failure can leave a mixed set.
     Feed latency must be nonnegative.
     """
-    out = Path(out_dir)
+    out = Path(out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     coins = list(markets)
     paths = [str(out / ("".join(c if c.isascii() and (c.isalnum() or c == "-") else "_" for c in coin) + ".npy"))
              for coin in coins]
-    reports = export_hftbacktest_node(str(data_dir), str(checkpoints_dir), [(c, markets[c]) for c in coins], paths,
+    reports = export_hftbacktest_node(_home(data_dir), _home(checkpoints_dir), [(c, markets[c]) for c in coins], paths,
                                       from_block, to_block, feed_latency_ns)
     return {c: {"file": p, **r} for c, p, r in zip(coins, paths, reports)}
 
@@ -345,8 +345,8 @@ def extract(
     """
     import json
 
-    data_list = [] if data is None else [str(p) for p in _paths(data)]
-    cks = None if checkpoints is None else Path(checkpoints)
+    data_list = [] if data is None else [_home(p) for p in _paths(data)]
+    cks = None if checkpoints is None else Path(checkpoints).expanduser()
     with tempfile.TemporaryDirectory() as tmp:
         if cks is not None and cks.is_dir() and any(cks.rglob("*.parquet")):
             conv = Path(tmp) / "checkpoints"
@@ -358,11 +358,11 @@ def extract(
                     (conv / p.name).symlink_to(p.resolve())
             cks = conv
         text = extract_json(
-            data_list, str(out), list(coins), from_block, to_block,
+            data_list, _home(out), list(coins), from_block, to_block,
             None if cks is None else str(cks), sz_decimals,
-            None if diffs is None else [str(p) for p in diffs],
-            None if fills is None else [str(p) for p in fills],
-            None if statuses is None else [str(p) for p in statuses],
+            None if diffs is None else [_home(p) for p in diffs],
+            None if fills is None else [_home(p) for p in fills],
+            None if statuses is None else [_home(p) for p in statuses],
             verify,
         )
     return json.loads(text)
@@ -1133,6 +1133,12 @@ class OxfordReplay(_Replay):
 
 
 
+def _home(path) -> str:
+    """A path as a string, with a leading ``~`` expanded: the native loaders
+    take paths literally."""
+    return str(Path(path).expanduser())
+
+
 class NodeReplay(_Replay):
     """One coin from your own Hyperliquid node, reconciled on load.
 
@@ -1302,7 +1308,7 @@ class NodeReplay(_Replay):
         the last checkpoint: pass ``to_block`` on a node still writing. If loose files accompany hourly streams or both layouts contain the same
         stream, pass the ordered files explicitly to NodeReplay.
         """
-        f = node_dir_files(str(data_dir), str(checkpoints_dir), from_block, to_block)
+        f = node_dir_files(_home(data_dir), _home(checkpoints_dir), from_block, to_block)
         r = cls(f["diffs"], f["fills"], f["checkpoints"], coin, sz_decimals, f["statuses"],
                 to_block=f["to_block"])
         r._loader = "NodeReplay.from_node_dir"
@@ -1322,7 +1328,7 @@ class NodeReplay(_Replay):
         ``from_block`` to ``to_block`` (default: all of it). ``sz_decimals``
         defaults to the one the archive recorded.
         """
-        f = archive_files(str(archive), from_block, to_block)
+        f = archive_files(_home(archive), from_block, to_block)
         if coin not in f["coins"]:
             raise ValueError(f"{coin} is not in this archive (it has {', '.join(f['coins'])})")
         if sz_decimals is None:
@@ -1342,7 +1348,7 @@ class NodeReplay(_Replay):
         sz_decimals: int | None = None,
     ) -> Iterator[NodeReplay]:
         """Like :meth:`from_archive`, one checkpoint interval at a time."""
-        for lo, hi in archive_segments(str(archive)):
+        for lo, hi in archive_segments(_home(archive)):
             yield cls.from_archive(archive, coin, sz_decimals, lo, hi)
 
     @classmethod
@@ -1363,7 +1369,7 @@ class NodeReplay(_Replay):
         one was checked against. A simulation does not carry over from one
         to the next.
         """
-        for lo, hi in node_dir_segments(str(data_dir), str(checkpoints_dir), from_block, to_block):
+        for lo, hi in node_dir_segments(_home(data_dir), _home(checkpoints_dir), from_block, to_block):
             yield cls.from_node_dir(data_dir, checkpoints_dir, coin, sz_decimals, lo, hi)
 
 

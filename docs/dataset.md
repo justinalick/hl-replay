@@ -30,7 +30,7 @@ Replayed before publication with hl-replay 0.7.0, every checkpoint matched and n
 
 Each archive is one directory: per interval, one gzip file each of book diffs, fills and order statuses, in the node's own line format (`{"local_time", "block_time", "block_number", "events"}`), and one L4 checkpoint per 10,000 blocks. `manifest.json` lists every file with its block range, event count, size and SHA-256, the fields removed, and the result of replaying the archive with hl-replay before it was published (every checkpoint matched, no block unchecked).
 
-The archives are rebuilt from the private recording by `scripts/build_dataset.py`. The script is deterministic: the same recording gives the same bytes.
+The archives are rebuilt from the private recording by `scripts/build_dataset.py` ([how to build one from your own node's files](build-an-archive.md)). The script is deterministic: the same recording gives the same bytes.
 
 ## Datasheet
 

@@ -231,7 +231,7 @@ def coverage() -> list[dict]:
             "node dataset above.",
             "A node records from when you start it; it cannot fetch the past.",
         ],
-        "docs": ["docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
+        "docs": ["docs/record-a-node-window.md", "docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
         "replay": "hl_replay.NodeReplay",
     }
     out = [oxford, *bundled, open_node, node]
