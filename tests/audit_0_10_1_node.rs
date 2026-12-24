@@ -164,7 +164,6 @@ fn blocks_written_late_are_not_repeats() {
 /// not hold". Here the files hold block 7 (before block 6): the window
 /// 5..=7 is complete, or at worst an out-of-order error, never "ran out".
 #[test]
-#[ignore = "open: WindowReader reports a block it holds, written out of order, as ran out"]
 fn window_reader_does_not_report_a_held_block_as_ran_out() {
     let dir = Dir::new("late-window");
     let lines: Vec<String> = [5, 7, 6].iter().map(|&b| line(b, "")).collect();
@@ -174,6 +173,32 @@ fn window_reader_does_not_report_a_held_block_as_ran_out() {
     let res = std::io::Read::read_to_string(&mut r, &mut s);
     println!("{res:?} ran_out {:?}", r.get_ref().ran_out());
     assert_eq!(r.get_ref().ran_out(), None, "block 7 is in the file");
+    // It is an error that names the block and the order, after the blocks
+    // in order were passed; the reader does not reorder.
+    let err = res.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let err = err.to_string();
+    assert!(
+        err.contains("block 7 is in the files only before block 6"),
+        "{err}"
+    );
+    assert_eq!(s, format!("{}\n{}\n", lines[0], lines[2]));
+
+    // Files that do end early still say so, and a missing block with a
+    // later one held is still a gap.
+    let lines: Vec<String> = [5, 6].iter().map(|&b| line(b, "")).collect();
+    let p = dir.hour("raw_book_diffs", 0, &lines);
+    let mut r = WindowReader::new([&p], 5, 7).into_buf_read();
+    assert!(std::io::Read::read_to_string(&mut r, &mut String::new()).is_err());
+    assert_eq!(r.get_ref().ran_out(), Some(7));
+    let lines: Vec<String> = [5, 8, 6].iter().map(|&b| line(b, "")).collect();
+    let p = dir.hour("raw_book_diffs", 0, &lines);
+    let mut r = WindowReader::new([&p], 5, 8).into_buf_read();
+    let err = std::io::Read::read_to_string(&mut r, &mut String::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("block 7 is missing"), "{err}");
+    assert_eq!(r.get_ref().ran_out(), None);
 }
 
 /// `hl-replay check` and the loader must read the same height from a

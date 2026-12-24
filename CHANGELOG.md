@@ -46,6 +46,7 @@ Fixes from an audit of the Rust side after 0.10.1. Each has a test that failed b
   - `own-orders` says when a given address is not 0x and 40 hex digits (it counts them and never prints one).
   - docs/usage.md gives the requests that save market metadata without a clone (`scripts/fetch_markets.sh` is not in the wheel). docs/data.md no longer says node data is never fetched. The link to "Compare matching engines" in docs/results.md lands on its section on the site and on GitHub.
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
+- **A block written before the one that precedes it is an error, not the end of the data.** For a file holding blocks 5, 7, 6 and a window ending at 7, `check::WindowReader` passed 5 and 6, then reported that the files ran out at block 7, though they hold it. A load with no end takes "ran out" as leave to stop at an earlier checkpoint, so out-of-order data could shorten a window without a word. It now fails with the block number, and `ran_out` stays `None`. The reader still does not reorder. Found by the 0.10.1 audit.
 
 ## 0.10.1 (2026-12-24)
 
