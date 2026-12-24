@@ -28,7 +28,7 @@ hl-replay: check and replay Hyperliquid node output
 Markets: every command names a market as --market COIN=szDecimals
 (--market SOL=2, --market xyz:GOLD=4), or --market COIN with
 --markets <dir> (saved meta/perpDexs info: scripts/fetch_markets.sh, or
-the curl requests under Install in the usage guide) or for BTC, ETH and
+the requests under Install in the usage guide) or for BTC, ETH and
 SOL, which are built in. szDecimals comes from the meta info request;
 HIP-3 coins take their dex prefix.
 Guide: https://justinalick.github.io/hl-replay/usage/
