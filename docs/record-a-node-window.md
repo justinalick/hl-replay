@@ -27,6 +27,12 @@ curl https://binaries.hyperliquid.xyz/Mainnet/hl-visor > ~/hl-visor && chmod a+x
 # Verify the binary before you run it: the node README gives the public key and the two gpg commands
 # (gpg --import pub_key.asc; gpg --verify hl-visor.asc hl-visor).
 
+# Required on Mainnet: at least one peer in ~/override_gossip_config.json, or the node never syncs.
+# List peers that were recently available:
+curl -X POST --header "Content-Type: application/json" --data '{ "type": "gossipRootIps" }' https://api.hyperliquid.xyz/info
+# and write one or more of them (the README also lists root peers run by validators):
+echo '{ "root_node_ips": [{"Ip": "1.2.3.4"}], "try_new_peers": false, "chain": "Mainnet" }' > ~/override_gossip_config.json
+
 ~/hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
@@ -40,7 +46,7 @@ The node is live when its log shows `applied block <height>` lines at the chain'
 ~/hl/data/node_order_statuses_by_block/hourly/{date}/{hour}
 ```
 
-Slow to sync? The node README describes `override_gossip_config.json` with `root_node_ips`, and lists peers to try.
+The peer file is not optional: the node README says "To run a non-validator on Mainnet, there must be at least one IP address in `~/override_gossip_config.json`". `1.2.3.4` above is a placeholder. The README's own example of the file is in its validator section and also sets `reserved_peer_ips`; the shape here leaves that out, which was not tested. If sync is slow, try other peers from the list.
 
 Watch the disk. The README says the network writes about 100 GB of logs a day; these three streams for a few hours are a small part of that, but a 500 GB disk fills within days.
 
@@ -72,6 +78,7 @@ Then replay it. Every checkpoint must match the rebuilt book exactly, order by o
 ```python
 import hl_replay
 r = hl_replay.NodeReplay.from_node_dir("~/hl/data", "~/l4_checkpoints", "SOL", 2)   # 2 = SOL's szDecimals
+# Up to 0.10.1 a leading ~ is not expanded here: pass os.path.expanduser("~/hl/data") and so on.
 print(r.report)   # blocks, events, checkpoints_checked, ...
 ```
 

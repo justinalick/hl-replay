@@ -39,3 +39,22 @@ def test_a_missing_checkpoint_directory_is_named(tmp_path):
     with pytest.raises(RuntimeError, match="no_such_checkpoints"):
         hl_replay.NodeReplay.from_node_dir(hl_replay.node_fixture_dir(), str(missing), "SOL", 2)
 
+
+
+def test_a_tilde_path_is_expanded(tmp_path, monkeypatch):
+    """`~/hl/data` is what every guide writes; the native loaders took it literally."""
+    import shutil
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    shutil.copytree(hl_replay.node_fixture_dir(), tmp_path / "fx")
+    direct = hl_replay.NodeReplay.from_node_dir(tmp_path / "fx", tmp_path / "fx", "SOL", 2)
+    assert hl_replay.NodeReplay.from_node_dir("~/fx", "~/fx", "SOL", 2).report == direct.report
+    (seg,) = list(hl_replay.NodeReplay.segments_from_node_dir("~/fx", "~/fx", "SOL", 2))
+    assert seg.report == direct.report
+    hl_replay.extract("~/fx", "~/arc", ["SOL"])
+    assert hl_replay.NodeReplay.from_archive("~/arc", "SOL").report == direct.report
+    assert len(list(hl_replay.NodeReplay.segments_from_archive("~/arc", "SOL"))) == 1
+    assert hl_replay.check("~/fx", "~/fx")["problems"] == hl_replay.check(tmp_path / "fx")["problems"]
+    out = hl_replay.export_hftbacktest("~/fx", "~/fx", {"SOL": 2}, "~/feeds")
+    assert (tmp_path / "feeds" / "SOL.npy").is_file() and out["SOL"]["file"].startswith(str(tmp_path))

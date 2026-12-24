@@ -205,11 +205,12 @@ def coverage() -> list[dict]:
     mirror = {
         "source": "node archive mirror",
         "name": "A node archive someone else hosts (hl-replay distributes none)",
-        "coins": "whatever the mirror holds",
+        "coins": [],
         "start": None,
         "end": None,
         "published": False,
         "notes": [
+            "Markets and days: whatever the mirror holds; none are listed here.",
             "hl-replay distributes no node data. fetch_node reads an archive that you or someone else "
             "built with scripts/build_dataset.py and hosts; it has no default address (docs/dataset.md).",
             "Pseudonymized is not anonymized: matching a fill to a public trade reveals the address.",
@@ -443,6 +444,8 @@ def fetch_oxford(
 # distributes no node data (docs/dataset.md). Pass base_url to fetch_node.
 # Kept as a name because 0.9.0 exported it.
 NODE_DATASET_URL = None
+# Kept, empty, for code that imported it from 0.9.0 to 0.10.1: no archive is published.
+NODE_ARCHIVES = ()
 _NODE_FORMAT = "hl-replay-dataset"
 _NODE_STREAMS = ("diffs", "fills", "statuses")
 
