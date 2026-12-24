@@ -24,6 +24,7 @@ classifiers = [
 hl-replay = "hl_replay.cli:main"
 
 [project.urls]
+Documentation = "https://justinalick.github.io/hl-replay/"
 Repository = "https://github.com/justinalick/hl-replay"
 
 [tool.maturin]

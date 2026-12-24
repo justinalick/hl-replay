@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
+
 ## 0.10.1 (2026-12-24)
 
 Fixes from a review and an independent audit of 0.7.0 to 0.10.0, and the first crate since 0.6.0.

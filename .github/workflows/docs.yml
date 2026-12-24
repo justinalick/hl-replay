@@ -1,0 +1,57 @@
+name: Docs site
+
+# Builds the docs site from main and publishes it to GitHub Pages at
+# https://justinalick.github.io/hl-replay/. Notebooks are rendered from
+# their stored outputs (CI's "notebooks and docs site" job checks that
+# those outputs are current); they are not executed here.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The API reference imports the package, so the site is built
+      # against a wheel of this commit, with the same pins as CI.
+      - name: Build the wheel
+        run: pip install "maturin>=1.7,<2" && maturin build --release -m python/Cargo.toml -o "$RUNNER_TEMP/wheels"
+      - name: Install it with the site tools
+        run: pip install "$RUNNER_TEMP"/wheels/*.whl "polars==2.2.0" ipykernel "mkdocs==1.6.1" "mkdocs-material==9.8.3" "mkdocstrings[python]==1.0.8" "mkdocstrings-python==2.0.12" "mkdocs-jupyter==0.27.0"
+      - name: Build the site
+        run: NO_MKDOCS_2_WARNING=1 mkdocs build --strict -d "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    name: deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

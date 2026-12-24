@@ -6,6 +6,8 @@
 
 hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
 
+Docs, tutorials and API reference: **[justinalick.github.io/hl-replay](https://justinalick.github.io/hl-replay/)**
+
 ## Try it
 
 ```text

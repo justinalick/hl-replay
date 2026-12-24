@@ -1,4 +1,5 @@
 site_name: hl-replay
+site_url: https://justinalick.github.io/hl-replay/
 site_description: Execution simulator for Hyperliquid's order-by-order (L4) book
 repo_url: https://github.com/justinalick/hl-replay
 edit_uri: edit/main/docs/
