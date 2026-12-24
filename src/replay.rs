@@ -169,7 +169,9 @@ impl Observer for () {}
 /// A discontinuity in the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
-    /// Time went backwards between blocks.
+    /// Time went backwards between blocks, or, on data without heights, a
+    /// resumed replay's events continue the block the replay before it
+    /// ended with (equal times).
     TimeReversal {
         /// First event of the later block.
         seq: u64,
@@ -196,7 +198,8 @@ pub enum Gap {
         /// This height.
         next: u64,
     },
-    /// Block height went backwards.
+    /// Block height went backwards, or a resumed replay's events continue
+    /// the block the replay before it ended with (equal heights).
     BlockReversal {
         /// First event of the later block.
         seq: u64,
@@ -379,7 +382,11 @@ impl<'a> Replay<'a> {
         })
     }
 
-    /// Continue a suspended replay over the events that follow it.
+    /// Continue a suspended replay over the events that follow it. The
+    /// windows must meet between two blocks: events that continue the last
+    /// block applied (the same time and height) are reported as a gap ([`Gap::BlockReversal`],
+    /// [`Gap::TimeReversal`]), because that block has already ended and
+    /// hypothetical actions due in it have run.
     #[must_use]
     pub fn resume(carry: ReplayCarry, events: &'a [Event]) -> Self {
         Self {
@@ -500,14 +507,19 @@ impl<'a> Replay<'a> {
     fn gap(&self, seq: u64, ts: u64, block: Option<u64>) -> Option<Gap> {
         let (prev_ts, prev_block) = self.prev?;
         if let (Some(prev), Some(next)) = (prev_block, block) {
-            if next < prev {
+            // The same time and height as the block before can only follow
+            // a resume cut inside that block: one replay never ends a block
+            // before its last event.
+            if next < prev || (next == prev && ts == prev_ts) {
                 return Some(Gap::BlockReversal { seq, prev, next });
             }
             if self.cfg.check_heights && next - prev > 1 {
                 return Some(Gap::MissingBlocks { seq, prev, next });
             }
         }
-        if ts < prev_ts {
+        // Without heights, the same time is the same cut inside a block.
+        let same_block = ts == prev_ts && prev_block.is_none() && block.is_none();
+        if ts < prev_ts || same_block {
             return Some(Gap::TimeReversal { seq, prev_ts, ts });
         }
         // Node data: heights were checked when the files were read, and

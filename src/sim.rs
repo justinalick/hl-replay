@@ -770,7 +770,8 @@ impl<'a> Simulator<'a> {
 
     /// Continue a suspended simulation over the events that follow it:
     /// the same fills, in the same blocks, as one simulation over both
-    /// windows' events.
+    /// windows' events. The windows must meet between two blocks
+    /// ([`Replay::resume`]): a cut inside a block is reported as a gap.
     #[must_use]
     pub fn resume(carry: SimCarry, events: &'a [Event]) -> Self {
         Self {
