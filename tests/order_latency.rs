@@ -671,3 +671,33 @@ fn the_own_orders_cli_counts_from_node_write_time_and_refuses_duplicate_rows() {
     assert!(err.contains("this oid is on an earlier line too"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A send time before the first block read is "sent before the data
+/// starts", with and without the chain clock, and is no sign of a fast
+/// clock: no warning about one.
+#[test]
+fn own_orders_does_not_blame_the_clock_for_sends_before_the_data() {
+    let b = blocks();
+    let mut sent = log_k_blocks_back(&b, 5, 0);
+    let oids: FxHashSet<u64> = sent.keys().copied().collect();
+    let mut early = 0;
+    for s in sent.values_mut().take(12) {
+        s.place_ns = b[0].stamp_ns - 1_000_000_000;
+        early += 1;
+    }
+    let clock = scanned(&oids, false).chain_clock(None);
+    let sol = Market::perp("SOL", 2);
+    let loaded = sol_files().load(&sol, Window::default()).unwrap();
+    for clock in [Some(&clock), None] {
+        let w = loaded.verify(ReplayConfig::default()).unwrap();
+        let cfg = OwnConfig { max_k: 1 };
+        let rep = own::own_orders(w, sol.scale, &oids, &sent, clock, None, cfg).unwrap();
+        assert_eq!(rep.excluded.get(own::reason::BEFORE_DATA), Some(&early));
+        // (Without the clock this log, built from write times, is placed
+        // by stamps and misfits for that reason: only the clocked run can
+        // show that the early rows do not raise the warning.)
+        if clock.is_some() {
+            assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
+        }
+    }
+}

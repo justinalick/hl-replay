@@ -230,9 +230,13 @@ pub mod reason {
     pub const CROSSED: &str = "crossed on arrival";
     /// A twin at the largest `k` would land after the data ends.
     pub const TOO_LATE: &str = "too close to the end of the data";
-    /// The send time is after the order reached the book, or before the
-    /// window: the clocks disagree, or the time belongs to another order.
+    /// The send time is not before the block that holds the order: the
+    /// clocks disagree, or the time belongs to another order.
     pub const BAD_SEND_TIME: &str = "send time does not fit";
+    /// Sent before the first block of the window (or of the diffs): the
+    /// block it was sent after is not in the data. Says nothing about
+    /// your clock.
+    pub const BEFORE_DATA: &str = "sent before the data starts";
     /// Send times were given, but none for this order.
     pub const NO_SEND_TIME: &str = "no send time in your log";
     /// Blocks are missing from the diffs between the send and the add, so
@@ -820,7 +824,8 @@ fn measure_lag<T: BuildHasher>(
                 };
                 lag.insert(oid, (sb, hb));
             }
-            _ => bad.push((oid, reason::BAD_SEND_TIME)),
+            None => bad.push((oid, reason::BEFORE_DATA)),
+            Some(_) => bad.push((oid, reason::BAD_SEND_TIME)),
         }
     }
     (lag, bad)
