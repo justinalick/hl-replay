@@ -57,7 +57,7 @@ for s in (kit.JoinTouch(size=0.5), kit.InventorySkew(size=0.5, skew=0.002, max_p
     rows.append({"baseline": type(s).__name__, "fills": d["fills"],
                  **{k: round(d[k], 4) for k in ("spread", "markout", "inventory", "fees", "net")}})
 pl.DataFrame(rows)""",
-"#md`spread + markout + inventory - fees = net`. A quoter whose net comes from `inventory` was lucky, not good.\n\n## A sweep that is judged on data it was not chosen on\n\nThe bundled data is one day, so this cuts it in two at a checkpoint written from the replayed book: the first half trains, the second is held out. With the open dataset, use different days.",
+"#md`spread + markout + inventory - fees = net`. A quoter whose net comes from `inventory` was lucky, not good.\n\n## A sweep that is judged on data it was not chosen on\n\nThe bundled data is one day, so this cuts it in two at a checkpoint written from the replayed book: the first half trains, the second is held out. With recordings of your own, use different days.",
 """import tempfile, pathlib
 fx = hl_replay.node_fixture_paths()
 mid = 1_260_155_000

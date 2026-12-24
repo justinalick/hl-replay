@@ -12,6 +12,10 @@ Fixes from an audit of the Python research tools (kit, metrics, execution tools,
 - `kit.sweep` checks its config before running anything: an empty `train` list raised `KeyError`, and an unknown or non-numeric `select` raised only after every training run had finished.
 - `data.fetch_node` removes its temporary `.part` file when a download fails; a file missing from the mirror left an empty one in the destination.
 - docs/kit.md says `InventorySkew`'s `tick` must be the market's price step (the default 0.001 suits SOL).
+- **No 2026 dataset will be published.** The maintainer withdrew it on 2026-12-24 ("lets avoid publishing market data"). The docs, `coverage()` and the error messages no longer say one is coming: hl-replay distributes no 2026 data beyond the two bundled 12-minute fixtures, and current-rules data comes from your own node.
+  - New guide, [docs/record-a-node-window.md](docs/record-a-node-window.md): what to rent, what to run, roughly what it costs and how to check the result. The hl-replay steps run in CI on the fixtures; the node steps are from the node's README and were not rerun for the guide.
+  - [docs/dataset.md](docs/dataset.md) is now a guide to building and sharing an archive of your own node data with `scripts/build_dataset.py`, with the privacy section kept. The table of archives and the datasheet are gone.
+  - `data.fetch_node` stays as a reader of an archive someone else hosts. Without `base_url=` it says it has no default address and that hl-replay distributes no node data. `data.coverage()` replaces its unpublished-dataset entry with a "node archive mirror" entry that names no markets or days.
 - **Fixes from a second cold-start test** (0.10.1 from PyPI and crates.io in clean environments, following only the README and the docs site; every tutorial and documented command ran as written).
   - README links are absolute, so they work on docs.rs and PyPI as well as GitHub (on docs.rs every relative link was dead). It gains PyPI, crates.io and docs.rs badges and a short "How it works" that names the four source files to read first.
   - The docs site's menu lists the node guides (check, extract, live, websocket server, own orders, priority fees, multi-market, hftbacktest export) and the evidence pages (results, correctness, fidelity, benchmarks, execution tools, corrections). Before, they were built but reachable only through links inside other pages. The home page says what to read after a tutorial and that the 2026 dataset is not yet published.
@@ -36,7 +40,7 @@ Fixes from a review and an independent audit of 0.7.0 to 0.10.0, and the first c
 - `scripts/build_dataset.py`: market exclusions match ignoring case, and a name without a dex prefix matches the market in every dex. A second private list, `HL_DATASET_EXCLUDE_ADDRESSES` (required, empty if none), fails the build on any event of a listed address in any market. docs/dataset.md no longer says pseudonyms stop linking across archives.
 - The zstd test fixture's made-up node lines use pseudonym addresses (`0x000...N`), like the node fixtures, instead of random 40-hex strings.
 
-**Still can't do:** download the open node dataset (`fetch_node` has no default address until it is published; build archives from your own node with `scripts/build_dataset.py`); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet; hosted since, see Unreleased); sign a dataset manifest; measure a 24-hour segmented run.
+**Still can't do:** download the open node dataset (`fetch_node` has no default address; build archives from your own node with `scripts/build_dataset.py`. The dataset was withdrawn after this release, see Unreleased); browse the docs site online (`mkdocs build` runs in CI, but the site is not hosted yet; hosted since, see Unreleased); sign a dataset manifest; measure a 24-hour segmented run.
 
 ## 0.10.0 (2026-12-23)
 
@@ -75,6 +79,8 @@ Four features in one release: many hours in bounded memory, a strategy research 
 - A node window whose size cuts with no fill came mostly from reduce-only orders was refused as "fills are missing". Hyperliquid shrinks a reduce-only order as the position closes. In a 12-minute ETH window (2026-12-16), one account's reduce-only quotes made 137 of 143 such cuts, and the fills were complete. When statuses mark an order reduce-only, its cuts no longer count toward the 5% limit. Cuts on other orders still do. New counter: `resizes_reduce_only` in the node `report`, and in Rust a new public field on `NodeReport`, which breaks struct literals.
 
 ### An open 2026 dataset (built, not yet published)
+
+(Withdrawn on 2026-12-24 and never published: see Unreleased.)
 
 - `hl_replay.data.fetch_node(market, day, dest)` downloads one archive of the hl-replay node dataset and returns the arguments of `NodeReplay`; every file is checked against the SHA-256 and size in the archive's manifest, a good file already on disk is kept (an interrupted fetch resumes), and `blocks=` fetches only the 10,000-block intervals you need. `base_url=` reads a mirror URL or a local directory. Until the dataset is published there is no default address and the error says so. `data.node_segments(paths)` yields the archive one interval at a time.
 - `scripts/build_dataset.py` builds the archives from a private recording: one market per archive, addresses replaced by per-archive pseudonyms, `hash`, `cloid`, `builder` and the fills' position fields removed, a leak scan that refuses any address or 64-hex string left, markets on a private exclusion list (`HL_DATASET_EXCLUDE`) refused, and a replay of every interval against its checkpoints before the manifest is written. Byte-identical on rebuild.

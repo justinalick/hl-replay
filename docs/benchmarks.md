@@ -198,7 +198,7 @@ HL_REPLAY_DATA=data/oxford_h0 cargo test --release --test alloc
 
 ## Memory across hours
 
-`hl_replay.simulate_segments` runs one strategy across checkpoint intervals and keeps only one interval's events in memory. `scripts/bench_segments.py ARCHIVE` runs the same quoter (it joins the touch with one lot each side and re-quotes every 200 blocks, at latency 2) over a whole [open-dataset](dataset.md) archive twice, each run in its own process:
+`hl_replay.simulate_segments` runs one strategy across checkpoint intervals and keeps only one interval's events in memory. `scripts/bench_segments.py ARCHIVE` runs the same quoter (it joins the touch with one lot each side and re-quotes every 200 blocks, at latency 2) over a whole multi-interval [archive](dataset.md) twice, each run in its own process:
 
 - **whole:** one `NodeReplay` over every interval, then `simulate`
 - **segments:** `simulate_segments(data.node_segments(paths), ...)`
@@ -222,4 +222,4 @@ What this shows:
 
 **Not yet measured: 24 continuous hours.** No 24-hour recording exists yet. At BTC's rate, a whole-file run over 24 hours would need about 10 GB, more than an 8 GB laptop has. The segmented run should stay near 300 MB, but that is an extrapolation until a 24-hour run is measured.
 
-Reproduce: fetch an archive with `hl_replay.data.fetch_node` (see [the dataset](dataset.md); until it is published, build one with `scripts/build_dataset.py` from your own node's files), then run `python3 scripts/bench_segments.py <archive dir>`.
+Reproduce: build an archive from your own node's files with `scripts/build_dataset.py`, or cut one with `hl-replay extract` ([dataset.md](dataset.md); hl-replay distributes no node data), then run `python3 scripts/bench_segments.py <archive dir>`.

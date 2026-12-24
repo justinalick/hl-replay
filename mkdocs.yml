@@ -38,7 +38,8 @@ nav:
   - Guides:
       - Usage: usage.md
       - Data sources: data.md
-      - Open 2026 dataset: dataset.md
+      - Record a node window: record-a-node-window.md
+      - Build and share an archive: dataset.md
       - Research kit: kit.md
       - Metrics: metrics.md
       - Limits: limits.md

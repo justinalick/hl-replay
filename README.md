@@ -59,7 +59,7 @@ hl-replay --help                                                                
 
 - **Bundled:** 12 minutes of SOL and of the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of Oxford BTC.
 - **Free download:** any window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) with `hl_replay.data.fetch_oxford`, checked and with a manifest ([data](https://justinalick.github.io/hl-replay/data/)).
-- **Your node:** any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
+- **Your node:** no 2026 dataset is distributed, so current rules need a node ([record a window](https://justinalick.github.io/hl-replay/record-a-node-window/)). Any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
 
 ## Evidence
 
