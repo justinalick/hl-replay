@@ -427,7 +427,8 @@ fn window_over_many_hours_reads_ahead_in_file_order() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("line 4: block 101 has two different copies") && err.contains("/7"),
+        err.contains("line 4: block 101 has two different copies")
+            && err.starts_with(&*files[7].to_string_lossy()),
         "{err}"
     );
     assert!(!out.contains(&line(123, 7)), "final block passed");
@@ -441,7 +442,10 @@ fn window_over_many_hours_reads_ahead_in_file_order() {
         .read_to_string(&mut String::new())
         .unwrap_err()
         .to_string();
-    assert!(err.contains("/2") && err.contains("line 2"), "{err}");
+    assert!(
+        err.starts_with(&*files[2].to_string_lossy()) && err.contains("line 2"),
+        "{err}"
+    );
 
     // A narrow window still sees a copy in a file read only for copies.
     files[0] = dir.hour("fills", 0, &[line(99, 0), line(104, 8)]);
