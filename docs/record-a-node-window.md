@@ -1,8 +1,8 @@
 # Record a short node window
 
-hl-replay ships two 12-minute fixtures from 2026, and its [open dataset](dataset.md) is not yet published. To replay the current rules (priority fees, HIP-3 markets) on more than that, you record a window yourself: rent a server for a few hours, run a Hyperliquid non-validator node, keep its files, shut the server down. This page is the whole trip.
+hl-replay ships two 12-minute fixtures from 2026, and distributes no other [2026 data](dataset.md). To replay the current rules (priority fees, HIP-3 markets) on more than that, you record a window yourself: rent a server for a few hours, run a Hyperliquid non-validator node, keep its files, shut the server down. This page is the whole trip.
 
-**What was and was not checked.** The hl-replay commands below (`check`, `extract`, the replay) run in CI on the bundled fixtures. The node commands are copied from the node's own README ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node), read 2026-12-24) and from this project's notes on its own recordings; they were **not** rerun for this page, because that needs a rented server. Prices are rough and change: check them before you rent. If the node's README disagrees with this page, the README wins.
+**What was and was not checked.** The hl-replay commands below (`check`, `extract`, the replay) run in CI on the bundled fixtures. The node commands are those of the node's own README ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node), read 2026-12-24). The setup, the peer file, the run command, the file layout and the checkpoint command were run on a rented server on 2026-12-24 for a two-hour recording, and the notes below say where that run differed from the README. Checking and extracting that recording with the commands in steps 4 and 5 is not reported here yet. Prices are rough and change: check them before you rent. If the node's README disagrees with this page, the README wins.
 
 ## 1. Rent
 
@@ -13,7 +13,7 @@ hl-replay ships two 12-minute fixtures from 2026, and its [open dataset](dataset
 | Ports 4001 and 4002 open to the public | Gossip. Without them the node is deprioritized by its peers |
 | Tokyo, if you care about timing | The README recommends it for the lowest latency. For a replay any region works |
 
-A server of that size costs about $1 an hour on demand at the large clouds (an AWS `r6i.4xlarge` lists at $1.01 in US East, more in Tokyo), and about a third of that on spot or preemptible pricing. A spot server can be taken away mid-recording, which costs you the window but nothing else. Add a few cents an hour for the disk, and the provider's egress price for whatever you download at the end (see step 5: extract first, so that it is megabytes).
+A server of that size costs about $1 an hour on demand at the large clouds (an AWS `r6i.4xlarge` lists at $1.01 in US East, more in Tokyo), and about a third of that on spot or preemptible pricing. A spot server can be taken away at any moment: one of ours was reclaimed 8 minutes after launch (2026-12-24). Copy each finished hour file and each checkpoint off the server as soon as it is complete (to object storage, every ten minutes or so), and a reclaimed server costs you only the hour in progress. Add a few cents an hour for the disk, the provider's egress price for what the node itself uploads to its peers (about 20 GB an hour on that run, which cost more than twice the server once the free allowance was used), and the provider's egress price for whatever you download at the end (see step 5: extract first, so that it is megabytes).
 
 Budget **4 to 6 hours** for a 2-hour window: the node must sync before it writes anything useful. One of this project's sessions cost about $2.60 in total and took 50 minutes to sync because peers were full ([notes](https://github.com/justinalick/hl-replay/blob/main/docs/reviews/m25-decision.md)); other operators report nodes stuck for days ([node #179](https://github.com/hyperliquid-dex/node/issues/179)). Set a hard time limit before you start (for example `sudo shutdown -h +360`, and a billing alert), so that a stuck node cannot run up a bill.
 
@@ -31,14 +31,14 @@ curl https://binaries.hyperliquid.xyz/Mainnet/hl-visor > ~/hl-visor && chmod a+x
 # List peers that were recently available:
 curl -X POST --header "Content-Type: application/json" --data '{ "type": "gossipRootIps" }' https://api.hyperliquid.xyz/info
 # and write one or more of them (the README also lists root peers run by validators):
-echo '{ "root_node_ips": [{"Ip": "1.2.3.4"}], "try_new_peers": false, "chain": "Mainnet" }' > ~/override_gossip_config.json
+echo '{ "root_node_ips": [{"Ip": "1.2.3.4"}, {"Ip": "5.6.7.8"}], "try_new_peers": true, "chain": "Mainnet", "reserved_peer_ips": [] }' > ~/override_gossip_config.json
 
 ~/hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
-Run it under `tmux`, `screen` or a systemd unit so it survives your SSH session. The four flags are what hl-replay reads: one line per block of book diffs, fills and order statuses. Add `--serve-info` if you want checkpoints on demand (step 3, second way).
+Run it under `tmux`, `screen` or a systemd unit so it survives your SSH session. Put the command in a small script (`exec ~/hl-visor run-non-validator ...`) and start that: on our run the visor would not start when the command line of the shell above it contained the visor's own name, as `tmux new -d 'hl-visor ...'` does. The four flags are what hl-replay reads: one line per block of book diffs, fills and order statuses. Add `--serve-info` if you want checkpoints on demand (step 3, second way).
 
-The node is live when its log shows `applied block <height>` lines at the chain's pace. From then on it writes one file per stream per hour:
+The node is live when its log shows `applied block <height>` lines at the chain's pace. It may never reach the chain's newest block: on two of our runs (2026-12-17 and 2026-12-24) the node held steady 70 to 75 seconds behind. That changes nothing in the files, which hold the same blocks written later, so start counting once the lag is steady and do not wait for it to reach zero. From then on it writes one file per stream per hour:
 
 ```text
 ~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}
@@ -46,13 +46,15 @@ The node is live when its log shows `applied block <height>` lines at the chain'
 ~/hl/data/node_order_statuses_by_block/hourly/{date}/{hour}
 ```
 
-The peer file is not optional: the node README says "To run a non-validator on Mainnet, there must be at least one IP address in `~/override_gossip_config.json`". `1.2.3.4` above is a placeholder. The README's own example of the file is in its validator section and also sets `reserved_peer_ips`; the shape here leaves that out, which was not tested. If sync is slow, try other peers from the list.
+`{date}` is `20261224` and `{hour}` has no leading zero (`hourly/20261224/8`).
+
+The peer file is not optional: the node README says "To run a non-validator on Mainnet, there must be at least one IP address in `~/override_gossip_config.json`". The addresses above are placeholders. The shape shown is the one that worked on our 2026-12-24 run: every root peer from the README plus those the `gossipRootIps` request returned, `try_new_peers` true and an empty `reserved_peer_ips`. On that run the first start produced no blocks for seven minutes; a restart with a freshly fetched peer list did, six minutes later. A restart makes the node write some blocks a second time (about 8,770 repeated lines in one hour file for us), which `hl-replay check` reports and the directory loader reads through (step 4).
 
 Watch the disk. The README says the network writes about 100 GB of logs a day; these three streams for a few hours are a small part of that, but a 500 GB disk fills within days.
 
 ## 3. Make checkpoints
 
-A replay starts from one full book (an L4 checkpoint) and is checked against every later one. You need **at least two**, and the window you can replay is the blocks between the first and the last. The node saves its state every 10,000 blocks (about 12 minutes), so record for at least half an hour after it goes live.
+A replay starts from one full book (an L4 checkpoint) and is checked against every later one. You need **at least two**, and the window you can replay is the blocks between the first and the last. The node saves its state every 10,000 blocks (about 12 minutes), so record for at least half an hour after it goes live. The first saved state after a start can fall between those heights (ours came at 1269265000, then 1269270000, then 1269280000), so list the directory and use the heights that are there.
 
 ```text
 mkdir -p ~/l4_checkpoints
@@ -61,7 +63,7 @@ ls ~/hl/data/periodic_abci_states/*/            # {height}.rmp, one per 10,000 b
     ~/hl/data/periodic_abci_states/20261216/1260150000.rmp ~/l4_checkpoints/1260150000.json
 ```
 
-Repeat for each saved state in your window, and name each output by its height: the file does not record its own block. `hl-node` is downloaded by `hl-visor`; where it sits depends on the visor version, so `find ~ -name hl-node` if it is not beside the visor. The second way (an info-server `fileSnapshot` at the current height) and the naming rules are in [Making checkpoints](usage.md#making-checkpoints).
+Repeat for each saved state in your window, and name each output by its height: the file does not record its own block. `hl-node` is downloaded by `hl-visor`; on our 2026-12-24 run it sat at `~/hl-node`, beside the visor; `find ~ -name hl-node` if it is elsewhere. Wait until a state file is about a minute old before you read it, so that the node has finished writing it. The second way (an info-server `fileSnapshot` at the current height) and the naming rules are in [Making checkpoints](usage.md#making-checkpoints).
 
 ## 4. Check the result
 
