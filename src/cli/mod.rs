@@ -4,6 +4,7 @@
 //! function. The `hl-replay` binary only calls [`run`].
 
 mod commands;
+mod order_latency;
 use std::process::ExitCode;
 
 /// Audit finding N9 and review finding R2b (2026-12-21): a load with no
@@ -60,6 +61,29 @@ Usage:
         --json                JSON report; --per-order adds one row per
                               order (oids, prices: keep it private)
       Exit 0 on a report, 2 on a usage, I/O or verification error.
+  hl-replay order-latency <node data dir> --market <COIN> --sent <log.csv> [options]
+  hl-replay order-latency --diffs <f>... [--fills <f>...] --market <COIN> --sent <log.csv> [options]
+      Measure your order latency in blocks, for the simulator's latency
+      setting: for each order in your log, the blocks from the last one
+      your node had written when you sent it to the one it landed in.
+      Needs the raw book diffs only (no checkpoint); with the fills it
+      also measures orders that only took, and cancels. The log is CSV
+      with a header naming oid, sent_ns and optionally ack_ns,
+      cancel_sent_ns, cancel_ack_ns (ns since the epoch, your clock); a
+      file without a header is read as oid,sent_ns,cancel_sent_ns.
+        --clock-offset-ms <x>  your clock minus the node's, if you know it
+                               (default 0: assumed equal, not measured)
+        --feed-delay-ms <x>    node write to your strategy reading the line
+        --basis <b>            node-write (default) or block-time (reads
+                               short: blocks are stamped before a node
+                               has them)
+        --from <block> --to <block>   blocks to read from a directory
+        --json                 JSON report with sim_latency; --per-order
+                               adds one row per order (oids: private)
+      Prints the lag distribution in replay and chain blocks, how far it
+      moves if your clock is off, and what the data says about the
+      clocks. Exit 0 on a report, 2 on an error or when no order could be
+      measured.
   hl-replay export hftbacktest <node data dir> [--checkpoints <dir>]
           --market <COIN[=N]>... [--markets <dir>] [--from <block>] [--to <block>]
           [--out <dir>] [--feed-latency-ns <ns>] [--json [--audit]]
@@ -242,6 +266,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
             "forecast",
             "check",
             "own-orders",
+            "order-latency",
             "export",
             "extract",
             "live",
@@ -261,6 +286,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
         }
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
+        Some("order-latency") => order_latency::run(&args[1..]),
         Some("export") => export(&args[1..]),
         Some("extract") => extract(&args[1..]),
         Some("live") => live(&args[1..]),
