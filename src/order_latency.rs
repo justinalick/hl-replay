@@ -213,6 +213,10 @@ pub struct Scan {
     /// Breaks in the block heights up to and including index `i`.
     gap_cum: Vec<u32>,
     repeated: usize,
+    /// Repeats whose stamp or events differ from the copy kept.
+    conflicts: usize,
+    /// Hash of each kept line from its `block_time` on.
+    sigs: Vec<u64>,
     has_fills: bool,
     /// oid -> index of the block with its `new` diff.
     rested: FxHashMap<u64, usize>,
@@ -262,8 +266,12 @@ pub fn scan<S: BuildHasher>(
             msg,
         };
         let l: DiffLine = serde_json::from_str(&line).map_err(|e| rec(e.to_string()))?;
+        let sig = line_sig(&line);
         if s.heights.last().is_some_and(|&h| l.block_number <= h) {
             s.repeated += 1;
+            if let Ok(at) = s.heights.binary_search(&l.block_number) {
+                s.conflicts += usize::from(s.sigs[at] != sig);
+            }
             continue;
         }
         if s.heights.last().is_some_and(|&h| l.block_number != h + 1) {
@@ -271,6 +279,7 @@ pub fn scan<S: BuildHasher>(
         }
         let at = s.heights.len();
         s.heights.push(l.block_number);
+        s.sigs.push(sig);
         s.block_ns.push(parse_time_ns(l.block_time).map_err(rec)?);
         match l.local_time.and_then(|t| parse_time_ns(t).ok()) {
             Some(t) if local_ok => {
@@ -333,6 +342,16 @@ pub fn scan<S: BuildHasher>(
     Ok(s)
 }
 
+/// A line's content without its `local_time`: two copies of one block
+/// must agree on it.
+fn line_sig(line: &str) -> u64 {
+    use std::hash::Hasher;
+    let from = line.find("\"block_time\"").unwrap_or(0);
+    let mut h = rustc_hash::FxHasher::default();
+    h.write(line[from..].trim_end().as_bytes());
+    h.finish()
+}
+
 /// Why an order or a cancel in your log has no measured lag.
 pub mod reason {
     /// No `new` diff and no taker fill for the oid in the scanned blocks:
@@ -344,7 +363,8 @@ pub mod reason {
     /// Sent before the first block of the files was there to see.
     pub const BEFORE_DATA: &str = "sent before the data starts";
     /// The landing block was already there to see when you say you sent
-    /// it: your clock runs behind the basis clock, or the oid is wrong.
+    /// it: the logged send time is too late, so your clock runs ahead of
+    /// the basis clock, or the oid is wrong.
     pub const NOT_AFTER_SEND: &str = "landed in a block already seen at its send time";
     /// Block heights skip between the send and the landing.
     pub const GAP: &str = "gap in the data between send and landing";
@@ -494,6 +514,9 @@ pub struct LatencyReport {
     pub gaps: u32,
     /// Lines skipped as repeats of a block already read.
     pub repeated_lines: usize,
+    /// Of them, repeats whose stamp or events differ from the first copy.
+    /// The first copy was used; which one is right is not known.
+    pub conflicting_repeats: usize,
     /// `local_time - block_time` of the files in ms (p50, p99): how long
     /// after its stamp a block reached your node's disk. `None` without
     /// `local_time`.
@@ -582,8 +605,8 @@ impl LatencyReport {
         if self.gaps > 0 || self.repeated_lines > 0 {
             let _ = writeln!(
                 s,
-                "gaps in heights: {}  repeated lines skipped: {}",
-                self.gaps, self.repeated_lines
+                "gaps in heights: {}  repeated lines skipped: {} ({} with different content)",
+                self.gaps, self.repeated_lines, self.conflicting_repeats
             );
         }
         for (name, ser) in [("orders", &self.place), ("cancels", &self.cancel)] {
@@ -622,7 +645,7 @@ impl LatencyReport {
                 );
             }
         }
-        if let Some((p50, p90, mean)) = self.block_time_basis {
+        if let Some((p50 @ Some(_), p90, mean)) = self.block_time_basis {
             let _ = writeln!(
                 s,
                 "\non block time instead the orders would read p50 {} p90 {} mean {:.2}: too short, do not use",
@@ -631,7 +654,7 @@ impl LatencyReport {
                 mean.unwrap_or(0.0)
             );
         }
-        if !self.sensitivity.is_empty() {
+        if self.place.measured > 0 {
             let _ = writeln!(s, "\nif your clock is off (orders, replay blocks):");
             let _ = writeln!(
                 s,
@@ -943,7 +966,7 @@ fn warnings(
     write_lag: &[i128],
     behind: bool,
     place: &Series,
-    clock: &ClockChecks,
+    you_minus_chain_ms: (Option<f64>, Option<f64>),
 ) -> Vec<String> {
     let mut w = Vec::new();
     if behind {
@@ -972,11 +995,11 @@ fn warnings(
         .unwrap_or(0);
     if early > 0 {
         w.push(format!(
-            "{early} of {} orders landed in a block already seen at their send time, which can't happen: your clock runs behind the basis clock, the offset is wrong, or oids are mismatched. The orders still measured are biased the same way: do not use these numbers",
+            "{early} of {} orders landed in a block already seen at their send time, which can't happen: the logged send times are too late, so your clock runs ahead of the basis clock, the offset is wrong, or oids are mismatched. The orders still measured are biased the same way: do not use these numbers",
             early + place.measured
         ));
     }
-    match (clock.you_minus_chain_min_ms, clock.you_minus_chain_max_ms) {
+    match you_minus_chain_ms {
         (Some(lo), Some(hi)) if lo > hi => w.push(format!(
             "no single clock difference fits every order (needs at least {lo:.0} ms and at most {hi:.0} ms): a clock drifted, or oids are mismatched"
         )),
@@ -988,6 +1011,12 @@ fn warnings(
         )),
         _ => {}
     }
+    if scan.conflicts > 0 {
+        w.push(format!(
+            "{} blocks appear twice with different content; the first copy was used. Run `hl-replay check`",
+            scan.conflicts
+        ));
+    }
     if scan.gap_cum.last().is_some_and(|&g| g > 0) {
         w.push("block heights skip inside the files: run `hl-replay check`".into());
     }
@@ -998,6 +1027,19 @@ fn warnings(
         ));
     }
     w
+}
+
+/// The unit the log's send times seem to be in, if not ns: a time in ns
+/// since the epoch has 19 digits from 2001 to 2262.
+fn wrong_unit(log: &[LogRow]) -> Option<&'static str> {
+    let mut sent: Vec<u64> = log.iter().map(|r| r.sent_ns).collect();
+    sent.sort_unstable();
+    match *sent.get(sent.len() / 2)? {
+        0..100_000_000_000 => Some("seconds"),
+        100_000_000_000..100_000_000_000_000 => Some("milliseconds"),
+        100_000_000_000_000..100_000_000_000_000_000 => Some("microseconds"),
+        _ => None,
+    }
 }
 
 /// Offsets tried in [`LatencyReport::sensitivity`], in ms.
@@ -1070,7 +1112,21 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
         .map(|w| i128::from(w[1]) - i128::from(w[0]))
         .collect();
     let clock = scan.clock_checks(log, basis, shift);
-    let warnings = warnings(scan, basis, &write_lag, behind, &place, &clock);
+    // The stamp check is on your clock as corrected by the offset given.
+    let off = ms(i128::from(cfg.clock_offset_ns));
+    let bounds = (
+        clock.you_minus_chain_min_ms.map(|x| x - off),
+        clock.you_minus_chain_max_ms.map(|x| x - off),
+    );
+    let mut warnings = warnings(scan, basis, &write_lag, behind, &place, bounds);
+    if let Some(unit) = wrong_unit(log) {
+        warnings.insert(
+            0,
+            format!(
+                "the send times look like {unit} since the epoch, not ns: nothing below means anything until the log is in ns"
+            ),
+        );
+    }
     LatencyReport {
         coin: scan.coin.clone(),
         basis,
@@ -1086,6 +1142,7 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
         replay_blocks: scan.touch_cum.last().copied().unwrap_or(0),
         gaps: scan.gap_cum.last().copied().unwrap_or(0),
         repeated_lines: scan.repeated,
+        conflicting_repeats: scan.conflicts,
         write_lag_ms: quantiles_ms(&mut write_lag, &[0.5, 0.99]).map(|q| [q[0], q[1]]),
         block_interval_ms: quantiles_ms(&mut gaps, &[0.5]).map(|q| q[0]),
         floor_replay_blocks: scan.floor(),
@@ -1242,7 +1299,7 @@ mod tests {
             stamp(T0 + 1_250_000_000),
             stamp(T0 + 1_000_000_000)
         );
-        // A repeat of block 12 is skipped.
+        // Block 12 again, with other events, is skipped and counted.
         d.push_str(diffs(&["", "", &o]).lines().nth(2).unwrap());
         d.push('\n');
         let s = scan_of(&d, None, &[4, 5, 6, 7]);
@@ -1256,6 +1313,7 @@ mod tests {
         let r = measure(&s, &log, LatencyConfig::default());
         assert_eq!(r.gaps, 1);
         assert_eq!(r.repeated_lines, 1);
+        assert_eq!(r.conflicting_repeats, 1);
         assert_eq!(r.place.measured, 0);
         assert_eq!(
             r.place.excluded,
@@ -1453,6 +1511,99 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
+    }
+
+    #[test]
+    fn a_second_different_copy_of_a_block_is_counted_and_warned() {
+        let o = new(9, "SOL");
+        let mine = new(5, "SOL");
+        let mut d = diffs(&[&o, &o, &o, &mine]);
+        // Block 11 again, written later, same content: a plain repeat.
+        let again = diffs(&["", &o])
+            .lines()
+            .nth(1)
+            .unwrap()
+            .replace("19:16:30.35", "19:16:39.35");
+        assert_ne!(again, d.lines().nth(1).unwrap());
+        d.push_str(&again);
+        d.push('\n');
+        // Block 12 again with other events: a conflict.
+        d.push_str(diffs(&["", "", &mine]).lines().nth(2).unwrap());
+        d.push('\n');
+        let r = measure(
+            &scan_of(&d, None, &[5]),
+            &[row(5, T0 + 360_000_000)],
+            LatencyConfig::default(),
+        );
+        assert_eq!((r.repeated_lines, r.conflicting_repeats), (2, 1));
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("1 blocks appear twice with different content"))
+        );
+        assert_eq!(r.place.chain_blocks, BTreeMap::from([(2, 1)]));
+    }
+
+    #[test]
+    fn a_clock_ahead_is_called_ahead_and_the_right_offset_clears_it() {
+        let o = new(9, "SOL");
+        let mine = new(5, "SOL");
+        let d = diffs(&[&o, &o, &o, &o, &o, &o, &mine, &o]);
+        let s = scan_of(&d, None, &[5]);
+        // Landed in block 16 (stamped +600 ms, written +850). Truly sent
+        // at +580 having seen block 13; logged by a clock 400 ms ahead.
+        let log = [row(5, T0 + 980_000_000)];
+        let r = measure(&s, &log, LatencyConfig::default());
+        assert_eq!(r.place.measured, 0);
+        let text = r.warnings.join("\n");
+        assert!(
+            text.contains("your clock runs ahead of the basis clock"),
+            "{text}"
+        );
+        assert!(
+            text.contains("runs ahead of the chain's by at least"),
+            "{text}"
+        );
+        assert!(!text.contains("behind"), "{text}");
+        // With the offset given, the lag is right and no clock warning is left.
+        let cfg = LatencyConfig {
+            clock_offset_ns: 400_000_000,
+            ..LatencyConfig::default()
+        };
+        let r = measure(&s, &log, cfg);
+        assert_eq!(r.place.chain_blocks, BTreeMap::from([(3, 1)]));
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("only 1 orders measured"));
+    }
+
+    #[test]
+    fn send_times_in_another_unit_are_named() {
+        let o = new(9, "SOL");
+        let mine = new(5, "SOL");
+        let s = scan_of(&diffs(&[&o, &o, &o, &mine]), None, &[5]);
+        for (div, unit) in [
+            (1_000, "microseconds"),
+            (1_000_000, "milliseconds"),
+            (1_000_000_000, "seconds"),
+        ] {
+            let r = measure(
+                &s,
+                &[row(5, (T0 + 260_000_000) / div)],
+                LatencyConfig::default(),
+            );
+            assert_eq!(r.place.excluded, BTreeMap::from([(reason::BEFORE_DATA, 1)]));
+            assert!(
+                r.warnings[0].contains(&format!("look like {unit}")),
+                "{:?}",
+                r.warnings
+            );
+            let text = r.to_text();
+            assert!(
+                !text.contains("on block time instead") && !text.contains("shift ms"),
+                "{text}"
+            );
+        }
+        assert_eq!(wrong_unit(&[row(5, T0)]), None);
     }
 
     #[test]

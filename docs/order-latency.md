@@ -46,7 +46,7 @@ The log is CSV with a header. Times are ns since the Unix epoch on your clock.
 | `cancel_sent_ns` | no | When you sent its cancel. Measured only with the fills |
 | `cancel_ack_ns` | no | Read, not used yet |
 
-A file with no header is read as `oid,sent_ns,cancel_sent_ns`, the file `own-orders --sent` takes.
+A file with no header is read as `oid,sent_ns,cancel_sent_ns`, the file `own-orders --sent` takes. Times in seconds, milliseconds or microseconds are not converted: every order then falls before the data, and the report says which unit it thinks it saw.
 
 Options: `--fills` adds orders that only took liquidity (they leave no book diff; their first taker fill marks the block) and makes cancels measurable. `--clock-offset-ms x` is your clock minus the node's, if you know it. `--feed-delay-ms x` is the time from the node writing a line to your strategy having read it. `--basis block-time` counts from block stamps. `--json` prints the report with `sim_latency`; `--per-order` adds one row per order, with oids, so keep that output private. The text and the default JSON hold no oid, price or address.
 
@@ -65,7 +65,7 @@ r["warnings"], r["sensitivity"], r["clock"]
 
 The simulator takes one constant latency, not a distribution. Run your backtest at the median and again at the 90th percentile, and trust a result only if it holds at both. Rust: `report.sim_config(0.5)` and `report.sim_config(0.9)` give the two `SimConfig`s. Python: `simulate(..., latency=r["sim_latency"]["p50"])`.
 
-`chain_blocks` is the same lag in chain blocks, the unit [live mode](live.md)'s `place(latency=...)` takes.
+`chain_blocks` is the same lag in chain blocks, the unit [live mode](live.md)'s `place(latency=...)` takes. It is also the one to set beside wall-clock time. On a quiet coin few blocks touch it, so the replay lag sits at 1 or 2 whatever your delay: an order that took five chain blocks to land has replay lag 1 if none of the four before it touched the coin. That is right for the simulator, which only steps on blocks that touch the coin, and says little about how fast you are.
 
 ## Reading the report
 
@@ -102,7 +102,7 @@ simulator latency: 4 blocks (median), 15 (90th percentile). Run both.
 
 - **The floor line** needs no order log. It counts how many blocks were already stamped each time the node wrote one. An order sent the instant you read a block can't land in a block stamped earlier, so on this node no strategy that reads the node's files can have latency under about 4. The simulator's default of 1 is not reachable from a node like this one.
 - **If your clock is off** reruns the measurement with your clock moved. Here 20 ms moves the median by a block. Blocks come about 70 ms apart, so a clock error of tens of ms is a whole block of latency.
-- **Clock checks** use only facts that must hold: an order can't land before it was sent, and its answer can't arrive before its block was stamped. With `ack_ns` they bound your clock against the chain's from both sides. A crossed or one-sided bound is printed as a `WARNING`.
+- **Clock checks** use only facts that must hold: an order can't land before it was sent, and its answer can't arrive before its block was stamped. With `ack_ns` they bound your clock against the chain's from both sides. The bounds are printed as logged; the warnings apply `--clock-offset-ms` first. A crossed or one-sided bound is printed as a `WARNING`.
 - **Warnings** are printed first and are in `warnings` in the JSON. Read them before any number.
 
 ## What it can't tell you
@@ -115,6 +115,7 @@ simulator latency: 4 blocks (median), 15 (90th percentile). Run both.
 - **Why an order was slow.** The lag mixes your network path, the API server, the proposer and your node's own delay in writing blocks. It is the right number for a backtest that reads the same node, and it does not split into parts.
 - **Latency you would have at another time, size or venue path.** The sample is the orders you sent. Latency is worst when the chain is busiest, which is when it matters most, and one constant `k` can't carry that. The simulator has no per-order latency draw.
 - **Modifies.** A modify lands as a new oid; log that oid with the modify's send time to measure it as a placement.
+- **Which copy of a block is right.** A node restart can write a block twice. A repeat is skipped; if its stamp or events differ from the first copy, the report counts it and warns, and still uses the first. `own-orders` refuses such files. Run `hl-replay check`.
 - **Gaps.** No lag is measured across a break in block heights; such orders are counted under `gap in the data`. Run [`hl-replay check`](check.md) first.
 
 ## Orders not measured
