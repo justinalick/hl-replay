@@ -56,7 +56,7 @@ __all__ = [
     "node_fixture_paths",
     "read_replica",
 ]
-__version__ = "0.10.0"
+__version__ = "0.10.1"
 
 
 def __getattr__(name: str):

@@ -74,10 +74,10 @@ hl-replay --help                                                                
 
 ## More
 
-What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](docs/results.md). Guides: [usage](docs/usage.md), [check](docs/check.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Every number we had to correct: [corrections](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve` (crates.io is at 0.6.0 until the next release).
+What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](docs/results.md). Guides: [usage](docs/usage.md), [check](docs/check.md), [live](docs/live.md), [websocket server](docs/server.md), [priority fees](docs/priority-fees.md), [multi-market](docs/multi-market.md), [hftbacktest export](docs/hftbacktest.md). Every number we had to correct: [corrections](docs/corrections.md). Design: [DESIGN.md](DESIGN.md). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve`.
 
 ## Cite, status and license
 
-Cite with [CITATION.cff](CITATION.cff). Version 0.10.0 ([CHANGELOG](CHANGELOG.md), [ROADMAP](ROADMAP.md), [contributing](CONTRIBUTING.md)).
+Cite with [CITATION.cff](CITATION.cff). Version 0.10.1 ([CHANGELOG](CHANGELOG.md), [ROADMAP](ROADMAP.md), [contributing](CONTRIBUTING.md)).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](tests/fixtures/node/README.md)).
