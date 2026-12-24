@@ -257,3 +257,24 @@ def test_a_failed_fetch_leaves_no_part_file(tmp_path):
         data.fetch_node("SOL", "2026-12-16", dest, base_url=tmp_path / "mirror")
     left = sorted(x.name for x in (dest / "sol-2026-12-16").iterdir())
     assert left == [p.name]
+
+
+def test_sweep_rows_say_how_many_fills_had_a_short_markout_horizon():
+    # A horizon longer than the window truncates every fill's markout, and a short
+    # held-out window is where a reader most needs to see that in the row itself.
+    config = {
+        "strategy": "join_touch",
+        "grid": {"size": [0.3]},
+        "simulate": {"latency": 2},
+        "horizon_blocks": 10**6,
+        "train": [{"label": "SOL", "fixture": "SOL"}],
+        "test": [{"label": "GOLD", "fixture": "xyz:GOLD"}],
+    }
+    result = kit.sweep(config, workers=1)
+    for row in result["train"] + result["test"]:
+        assert row["fills"] > 0 and row["horizon_truncated"] == row["fills"]
+    config["horizon_blocks"] = 1
+    for row in kit.sweep(config, workers=1)["train"]:
+        assert 0 <= row["horizon_truncated"] < row["fills"]
+    with pytest.raises(ValueError, match="select"):
+        kit.sweep({**config, "select": "horizon_truncated"}, workers=1)
