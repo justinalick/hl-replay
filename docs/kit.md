@@ -1,6 +1,6 @@
 # Strategy research kit
 
-Who it is for: someone testing a quoting or execution strategy who wants a fair comparison: against simple baselines, across parameters, with the PnL split into where it came from, and judged on data the parameters were not chosen on. What they do today: write a `Strategy`, run `simulate` once, and read one net number. What it does not do: optimize for you, model other traders reacting to your orders, or close the gap to real fills (it recalls 60.5% of real fill volume on BTC, ETH and SOL, [fidelity-node-results.md](fidelity-node-results.md)).
+Who it is for: someone testing a quoting or execution strategy who wants a fair comparison: against simple baselines, across parameters, with the PnL split into where it came from, and judged on data the parameters were not chosen on. What they do today: write a `Strategy`, run `simulate` once, and read one net number. What it does not do: optimize for you, model other traders reacting to your orders, or close the gap to real fills (it recalls 60.5% of real fill volume on BTC, ETH and SOL, a figure [awaiting a rerun](corrections.md), [fidelity-node-results.md](fidelity-node-results.md)).
 
 ## Baselines
 
