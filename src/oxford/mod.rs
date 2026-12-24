@@ -55,6 +55,9 @@ impl From<std::io::Error> for IngestError {
 /// Returns [`IngestError`] if the file cannot be read or is not valid gzip.
 pub fn read_gz(path: &Path) -> Result<Vec<u8>, IngestError> {
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(path)?).read_to_end(&mut out)?;
+    let at = |e| crate::node::io_at(path, e);
+    flate2::read::GzDecoder::new(std::fs::File::open(path).map_err(at)?)
+        .read_to_end(&mut out)
+        .map_err(at)?;
     Ok(out)
 }
