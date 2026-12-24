@@ -234,8 +234,11 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
     its end: ``ahead`` is the size resting before it at its price when it
     joined (price-time priority), and it counts as filled if any of it
     trades within ``horizon_ms`` of its add. Orders are put in ``bins``
-    groups of equal count by ``ahead``. Columns: ``bin``, ``ahead_min``,
-    ``ahead_max``, ``orders``, ``filled``, ``fill_rate``.
+    groups of equal count by ``ahead``, except that orders with the same
+    ``ahead`` always share a group (many join an empty level, with nothing
+    ahead): groups can then differ in count and be fewer than ``bins``.
+    Columns: ``bin``, ``ahead_min``, ``ahead_max``, ``orders``, ``filled``,
+    ``fill_rate``.
 
     Limit: real orders, so the curve mixes who placed them: an order
     cancelled a moment after its add never had a chance to fill, which
@@ -267,7 +270,10 @@ def _curve(ev, seed, h, bins):
         return pl.DataFrame(schema={"bin": pl.Int64, "ahead_min": pl.Float64, "ahead_max": pl.Float64,
                                     "orders": pl.Int64, "filled": pl.Int64, "fill_rate": pl.Float64})
     d = pl.DataFrame(obs, schema={"ahead": pl.Float64, "filled": pl.Boolean}, orient="row").sort("ahead")
-    d = d.with_columns((pl.int_range(pl.len()) * bins // pl.len()).alias("bin"))
+    # Equal-count bins by rank, with tied orders given the rank of the first
+    # of them: orders with the same size ahead are never cut across bins.
+    first = pl.col("ahead").rank("min").cast(pl.Int64) - 1
+    d = d.with_columns((first * bins // pl.len()).rank("dense").cast(pl.Int64).alias("bin") - 1)
     return (d.group_by("bin", maintain_order=True)
             .agg(pl.col("ahead").min().alias("ahead_min"), pl.col("ahead").max().alias("ahead_max"),
                  pl.len().cast(pl.Int64).alias("orders"), pl.col("filled").sum().cast(pl.Int64).alias("filled"))
