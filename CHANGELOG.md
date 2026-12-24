@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Loading a short window from an hourly node directory is 1.4 to 1.7 times faster**, with the same checks. A window's own hour and one hour each side are still read to their end for a restart's rewritten copy of a window block. They are now read at the same time, one thread a file and at most three files a stream at once (`check::WindowReader`), and a line outside the window is read for its block number without hashing its events. Lines, errors and output are the same as reading the files in turn. On a synthetic three-hour, three-coin directory built from the SOL fixture (`scripts/bench_window_load.py`; 1.7 GB of plain files, 4-core cloud VM, warm cache, median of 7), `export hftbacktest` of one 10,000-block checkpoint interval:
+
+  | Files | 0.6.0 | 0.10.1 | now |
+  |---|---|---|---|
+  | plain | 1.53 s | 1.15 s | 0.83 s |
+  | `.gz` | 1.68 s | 2.27 s | 1.34 s |
+  | `.zst` | 2.17 s | 3.38 s | 1.98 s |
+
+  The output file is byte-for-byte the same in all nine runs. On one core the time is unchanged. Not measured: real recordings, a cold disk cache (where reading the bytes, not decoding them, sets the time), or more than three hours. A file that is still being written is opened up to two files earlier than before.
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
 
 ## 0.10.1 (2026-12-24)
