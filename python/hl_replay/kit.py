@@ -92,24 +92,31 @@ class JoinTouch(_Quoter):
 
 
 class InventorySkew(_Quoter):
-    """:class:`JoinTouch` that leans against its inventory: with a long
-    position it stops bidding past ``max_position`` and moves both quotes
-    down by ``skew`` price units per unit held (and up when short), the
-    linear skew of Avellaneda and Stoikov (2008) without the volatility
-    term. ``tick`` rounds the skewed prices to the market's grid."""
+    """:class:`JoinTouch` that leans against its inventory: it moves both
+    quotes down by ``skew`` price units per unit held when long (and up when
+    short), the linear skew of Avellaneda and Stoikov (2008) without the
+    volatility term, and stops bidding (or offering) past ``max_position``.
+    The quote that adds to the position backs away from the touch; the one
+    that reduces it steps inside the spread, but never closer than one
+    ``tick`` to the other side, so a post-only quote does not cross (on a
+    one-tick spread it stays at the touch). ``tick`` is the market's price
+    step, which the skewed prices are rounded to: the default 0.001 suits
+    SOL; a price off the market's grid raises."""
 
     def __init__(self, size: float, skew: float = 0.0, max_position: float = float("inf"),
                  tick: float = 0.001, requote: int = 1):
         super().__init__(size, requote)
         self.skew, self.max_position, self.tick = float(skew), float(max_position), float(tick)
+        if not self.tick > 0:
+            raise ValueError("tick must be positive")
 
     def quotes(self, ctx):
         if ctx.best_bid is None or ctx.best_ask is None:
             return None, None
         shift = self.skew * self.position
         r = lambda p: round(round(p / self.tick) * self.tick, 10)
-        bid = min(r(ctx.best_bid - shift), ctx.best_bid)
-        ask = max(r(ctx.best_ask - shift), ctx.best_ask)
+        bid = min(r(ctx.best_bid - shift), r(ctx.best_ask - self.tick))
+        ask = max(r(ctx.best_ask - shift), r(ctx.best_bid + self.tick))
         if self.position >= self.max_position:
             bid = None
         if self.position <= -self.max_position:
@@ -121,7 +128,9 @@ class PassiveThenCross(hl_replay.Strategy):
     """Buy (or sell) ``size`` by resting at the touch for ``patience``
     blocks, then sending what is left as one IOC at ``limit``. The
     ``fallback`` arm of :func:`hl_replay.policies.compare`, as a Strategy,
-    started at the first block."""
+    started at the first block. The cancel is sent at block ``patience``
+    (block 2 when ``patience`` is 1) and the IOC once the cancel has
+    landed, ``latency`` blocks later, so the two never overlap."""
 
     def __init__(self, side: str, size: float, limit: float, patience: int = 50):
         if side not in ("buy", "sell"):
@@ -131,6 +140,7 @@ class PassiveThenCross(hl_replay.Strategy):
         self.side, self.size, self.limit, self.patience = side, float(size), float(limit), int(patience)
         self.left = float(size)
         self.calls = 0
+        self.cancelled = False
         self.crossed = False
 
     def on_block(self, ctx):
@@ -145,10 +155,12 @@ class PassiveThenCross(hl_replay.Strategy):
             if touch is not None:
                 px = min(touch, self.limit) if self.side == "buy" else max(touch, self.limit)
                 ctx.submit(book_side, px, self.size, "alo")
-        elif self.calls == self.patience:
-            for oid in list(ctx.open):
-                ctx.cancel(oid)
-        elif self.calls == self.patience + 1 and not ctx.open:
+        elif not self.cancelled:
+            if self.calls >= self.patience:
+                for oid in list(ctx.open):
+                    ctx.cancel(oid)
+                self.cancelled = True
+        elif not ctx.open:  # the cancel has landed: nothing of ours rests or is on its way
             ctx.submit(book_side, self.limit, round(self.left, 10), "ioc")
             self.crossed = True
 
@@ -179,6 +191,12 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     - ``inventory`` = sum s * (M - mh) * q, what holding the position did after that;
     - ``fees`` = maker, taker and post-only priority fees paid (a rebate is negative).
 
+    A fill fewer than ``horizon_blocks`` blocks before the end has no mid
+    that far ahead: its ``mh`` is the last block's mid, a shorter horizon,
+    and ``horizon_truncated`` counts such fills. With many of them,
+    ``markout`` understates what a full horizon would show; use a shorter
+    horizon or a longer window.
+
     ``spread + markout + inventory - fees`` is ``sim.pnl["net"]``; ``check``
     is the difference (rounding only). Blocks count those that touch the
     coin, as in ``sim.fills["block"]``. Mids are carried forward over blocks
@@ -193,12 +211,13 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     pnl = sim.pnl
     mark = pnl.get("mark")
     out = {"spread": 0.0, "markout": 0.0, "inventory": 0.0, "fees": float(pnl["fees"]),
-           "fills": sim.fills.height, "horizon_blocks": h}
+           "fills": sim.fills.height, "horizon_blocks": h, "horizon_truncated": 0}
     f = sim.fills
     for i, side, px, sz in zip(f["block"], f["side"], f["px"], f["sz"]):
         s = 1.0 if side == "bid" else -1.0
         m0 = mids[i - 1] if i >= 1 and mids[i - 1] is not None else mids[i]
         mh = mids[min(i + h, len(mids) - 1)]
+        out["horizon_truncated"] += i + h > len(mids) - 1
         if m0 is None or mh is None or mark is None:
             raise ValueError(f"no mid at block {i}: cannot split this simulation")
         out["spread"] += s * (m0 - px) * sz
@@ -285,6 +304,8 @@ def _bounds(spec):
 
 
 _CACHE: dict = {}
+# The numeric fields of a sweep row, any of which ``select`` can maximize.
+_SELECTABLE = frozenset({"net", "gross", "fees", "position", "spread", "markout", "inventory", "fills", "blocks"})
 
 
 def _run(job):
@@ -361,7 +382,11 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     if not cfg["test"]:
         raise ValueError("give at least one held-out test window: a result chosen and reported on "
                          "the same data overstates it")
+    if not cfg["train"]:
+        raise ValueError("give at least one training window: the variant is chosen on them")
     select = cfg.get("select", "net")
+    if select not in _SELECTABLE:
+        raise ValueError(f"select {select!r} is not a numeric row field: use one of {sorted(_SELECTABLE)}")
     sim_opts = cfg.get("simulate", {})
     horizon = int(cfg.get("horizon_blocks", 10))
     variants = list(_grid(cfg["grid"]))
