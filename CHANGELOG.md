@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Fixes from an audit of the Rust side after 0.10.1. Each has a test that failed before it (`tests/audit_0_10_1_*.rs`).
+
+- **Live: `poll_block` could publish a wrong book after a reseed.** When serving stopped and a checkpoint below blocks already published seeded it again, catch-up skipped the events between that checkpoint and the first block still waiting, so the book handed out for a block was not the book after that block, and the next call failed. `Live::book` was right throughout. Catch-up now applies every event since the checkpoint.
+- **Live: a checkpoint mismatch drops hypothetical orders**, like every other stop. Before, they stayed resting with a queue counted on the refuted book.
+- **Live: `place_order` is refused while no book is served** (`LiveError::Config`). Before, the order survived the reseed and arrived in whatever block came first afterwards, not `latency` blocks after the head.
+- **Node reader: `scheduledCancel` is a cancel run at the head of the block** (`RemoveReason::Cancel`, `Class::Lead`), as DESIGN.md section 5 says and the Oxford join already did. Before, its remove was `Unknown`, classed as a user cancel and counted in `removes_unexplained`.
+- **Node reader: an order the matching engine cancels or clips takes the class of the event before it in its block** (DESIGN.md section 7, as the Oxford join). Before, it was always `Class::Taker`, which could split one batch into two and move where a hypothetical order lands in that block. No number on the bundled fixtures changes; results on other node recordings with order statuses can.
+- **Node reader: order statuses that skip a block are an error.** Before, a lost statuses line was accepted and its orders' adds were silently classed by guess.
+- **A resume cut inside a block is reported as a gap** (`Gap::BlockReversal` with equal heights, or `Gap::TimeReversal` with equal times on data without heights). Before, `Replay::resume` and `Simulator::resume` replayed the block as two, shifting every later block index and running hypothetical actions in the wrong batch. The shipped callers (`simulate_segments`, `NodeDir::segments`) cut at checkpoint heights and were not affected.
+- `hl-replay check` reads a checkpoint's height from its file name as the loader does (the last run of six or more digits; it took the first), counts a second rewind that starts before the first has caught up, and no longer counts blocks written late into a gap as repeats.
+- A block height or checkpoint height of `u64::MAX` in the input no longer overflows (`Live`, `verified_replay`).
+- Docs: `Ctx::events` and a block's event range restart at each window after `Runner::resume`.
+
 - **The docs site is hosted** at https://justinalick.github.io/hl-replay/. A new workflow, `docs.yml`, builds it from main with `mkdocs build --strict` and publishes it to GitHub Pages on every push to main. Before, 0.10.0 only built the site in CI and published it nowhere.
 
 ## 0.10.1 (2026-12-24)
