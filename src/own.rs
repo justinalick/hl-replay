@@ -1078,8 +1078,8 @@ fn summarize(rows: &[OwnOrder], max_k: u64) -> Vec<KSummary> {
             if s.orders > 0 {
                 s.agreement = (s.both_filled + s.neither) as f64 / s.orders as f64;
             }
-            s.size_error = (s.real_filled > 0.0).then(|| abs_err / s.real_filled);
-            s.first_fill_error_blocks = (ff_n > 0).then(|| ff_err / ff_n as f64);
+            s.size_error = (s.real_filled > 0.0).then_some(abs_err / s.real_filled);
+            s.first_fill_error_blocks = (ff_n > 0).then_some(ff_err / ff_n as f64);
             s
         })
         .collect()

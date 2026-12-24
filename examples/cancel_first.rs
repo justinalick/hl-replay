@@ -232,7 +232,7 @@ fn share(e: Option<Estimate>, value: Option<f64>) -> String {
 
 /// Size of the joint arm over the size that traded.
 fn joint_share(r: &Report) -> Option<f64> {
-    (r.baseline.size > 0.0).then(|| r.after_all_joint.size / r.baseline.size)
+    (r.baseline.size > 0.0).then_some(r.after_all_joint.size / r.baseline.size)
 }
 
 /// Side-balanced markout of the joint arm minus that of the fills that

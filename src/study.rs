@@ -82,7 +82,7 @@ impl Markout {
     /// this horizon: there is nothing to average, and zero would read as a
     /// measured value.
     pub fn bps(&self) -> Option<f64> {
-        (self.notional > 0.0).then(|| self.pnl / self.notional * 1e4)
+        (self.notional > 0.0).then_some(self.pnl / self.notional * 1e4)
     }
 
     /// Profit after a maker fee `maker_rate` (a fraction of notional,
@@ -273,7 +273,7 @@ impl Span {
     /// Size of the joint arm as a share of the size that traded. `None`
     /// if nothing traded.
     pub fn share(&self) -> Option<f64> {
-        (self.baseline.size > 0.0).then(|| self.joint.size / self.baseline.size)
+        (self.baseline.size > 0.0).then_some(self.joint.size / self.baseline.size)
     }
 
     /// Side-balanced markout of the joint arm minus that of the fills that
@@ -285,7 +285,7 @@ impl Span {
 
     /// [`Self::share`] for the joint arm plus unfilled IOC takers.
     pub fn share_ioc(&self) -> Option<f64> {
-        (self.baseline.size > 0.0).then(|| self.joint_ioc.size / self.baseline.size)
+        (self.baseline.size > 0.0).then_some(self.joint_ioc.size / self.baseline.size)
     }
 
     /// [`Self::gap_bps`] for the joint arm plus unfilled IOC takers.

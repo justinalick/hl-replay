@@ -22,7 +22,7 @@ impl Counts {
     #[allow(clippy::cast_precision_loss)]
     fn summary(&self) -> Value {
         // Incidence uses the original cohort, not the shrinking risk set.
-        let rate = |n: usize| (self.orders > 0).then(|| n as f64 / self.orders as f64);
+        let rate = |n: usize| (self.orders > 0).then_some(n as f64 / self.orders as f64);
         let mut curve = Vec::with_capacity(self.exits.len() - 1);
         let (mut filled, mut removed) = (0, 0);
         for (delay, &(fills, removals)) in self.exits.iter().enumerate().skip(1) {

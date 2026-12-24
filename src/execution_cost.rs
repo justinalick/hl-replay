@@ -228,7 +228,7 @@ pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
     }
     let pd = scale.px_decimals;
     let sd = scale.sz_decimals;
-    let vwap = (filled > 0).then(|| gross as f64 / filled as f64);
+    let vwap = (filled > 0).then_some(gross as f64 / filled as f64);
     let cost = |reference: Option<f64>| {
         vwap.zip(reference)
             .map(|(v, m)| 10000. * sign as f64 * (v - m) / m)

@@ -37,7 +37,7 @@ pub(super) fn score(test: &[Row], probabilities: &[f64]) -> Value {
         "log_loss": log_loss / n,
         "brier": brier / n,
         "mean_probability": probabilities.iter().sum::<f64>() / n,
-        "average_precision": (positives > 0).then(|| weighted / positives as f64)
+        "average_precision": (positives > 0).then_some(weighted / positives as f64)
     })
 }
 
