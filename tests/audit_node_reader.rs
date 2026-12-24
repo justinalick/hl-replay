@@ -309,11 +309,18 @@ fn alo_ask_at_our_price(statuses: Option<&str>) -> Sz {
 /// fills nothing.
 #[test]
 fn with_statuses_a_post_only_ask_does_not_fill_us() {
-    let st = line(
-        103,
-        1200,
-        r#"["m",{"status":"open","order":{"coin":"SOL","oid":50,"tif":"Alo"}}]"#,
-    );
+    // The statuses file has a line for every block, also an empty one.
+    let st = [
+        line(101, 1000, ""),
+        line(102, 1100, ""),
+        line(
+            103,
+            1200,
+            r#"["m",{"status":"open","order":{"coin":"SOL","oid":50,"tif":"Alo"}}]"#,
+        ),
+        line(104, 1300, ""),
+    ]
+    .join("\n");
     assert_eq!(alo_ask_at_our_price(Some(&st)), Sz(0));
 }
 
@@ -441,7 +448,10 @@ fn reduce_only_cuts_do_not_count_as_missing_fills() {
                 )
             })
             .collect();
-        line(SEED + 1, 0, &events.join(","))
+        // One line per block of the window, as the node writes them.
+        let mut lines = vec![line(SEED + 1, 0, &events.join(","))];
+        lines.extend((SEED + 2..=END).map(|b| line(b, 0, "")));
+        lines.join("\n")
     };
     let load = |reduce_only: bool| {
         let d = NodeReader::new("SOL", scale())
