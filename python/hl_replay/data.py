@@ -528,11 +528,15 @@ def fetch_node(
             continue
         tmp = out / f".{rel}.part"
         h, n = hashlib.sha256(), 0
-        with open(tmp, "wb") as fh:
-            for chunk in src.chunks(f"{name}/{rel}"):
-                h.update(chunk)
-                n += len(chunk)
-                fh.write(chunk)
+        try:
+            with open(tmp, "wb") as fh:
+                for chunk in src.chunks(f"{name}/{rel}"):
+                    h.update(chunk)
+                    n += len(chunk)
+                    fh.write(chunk)
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # nothing half-written is left behind
+            raise
         if n != f["bytes"] or h.hexdigest() != f["sha256"]:
             tmp.unlink()
             raise FetchError(f"{name}/{rel}: got {n} bytes with SHA-256 {h.hexdigest()}, the manifest says "

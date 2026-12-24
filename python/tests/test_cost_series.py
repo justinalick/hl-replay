@@ -133,10 +133,10 @@ def test_crossed_sample_aborts_series_without_poisoning_replay(tmp_path):
     assert [row["quote"] for row in valid] == ["12", "12"]
 
 
-def test_scalar_cost_before_seed_warns_and_keeps_seed_response(replay):
-    expected = replay.cost("buy", block=100, size=1)
-    with pytest.warns(UserWarning):
-        assert replay.cost("buy", block=99, size=1) == expected
+def test_scalar_cost_before_seed_raises_like_the_series(replay):
+    assert replay.cost("buy", block=100, size=1)["block"] is None  # the seed checkpoint itself
+    with pytest.raises(ValueError, match="outside the verified range"):
+        replay.cost("buy", block=99, size=1)
 
 
 def test_public_sol_fixture_rejects_zero_height():
@@ -157,9 +157,9 @@ def test_empty_batch_validates_request_without_pricing_seed(replay):
     assert replay.cost_series("buy", blocks=[], size=1, limit_bps=50) == []
 
 
-def test_scalar_warns_on_carry_and_undated_seed(replay):
-    with pytest.warns(UserWarning, match="verified"):
-        assert replay.cost("buy", block=105, size=1)["block"] == 101
+def test_scalar_refuses_a_carry_and_warns_on_an_undated_seed(replay):
+    with pytest.raises(ValueError, match="outside the verified range"):
+        replay.cost("buy", block=105, size=1)
     with pytest.warns(UserWarning, match="seed"):
         assert replay.cost("buy", time_ns=1, size=1)["time_ns"] is None
 
