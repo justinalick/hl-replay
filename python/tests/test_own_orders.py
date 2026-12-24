@@ -5,6 +5,7 @@ come from the fixture itself.
 """
 import gzip
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 import polars as pl
@@ -109,3 +110,28 @@ def test_send_log_rows_without_an_order_and_duplicates(replay, paths):
 def test_nothing_picked_raises(replay):
     with pytest.raises(ValueError):
         replay.own_orders(users=["0x" + "e" * 40])
+
+
+def test_a_running_nodes_cut_off_last_line(paths, tmp_path):
+    """Plain hour files whose last line is cut off mid-write: the replay
+    loads them, and so do own_orders with send times and order_latency
+    (0.11.0 audit: both raised "EOF while parsing a string")."""
+    cut = '{"local_time":"2026-12-16T19:28:19.5","block_num'
+    for name, key in (("node_raw_book_diffs_by_block", "diffs"), ("node_fills_by_block", "fills")):
+        hour = tmp_path / name / "hourly" / "20261216"
+        hour.mkdir(parents=True)
+        with gzip.open(paths[key], "rt") as f:
+            (hour / "19").write_text(f.read() + cut)
+    ckpts = str(Path(paths["diffs"]).parent)
+    r = hl_replay.NodeReplay.from_node_dir(tmp_path, ckpts, "SOL", 2)
+    sent = _sent_5_blocks_back(paths)
+    own = r.own_orders(users=[USER], sent=sent, max_k=1)
+    assert own.lag_basis == "node write time" and own.lag_heights == {5: own.compared}
+    diffs = tmp_path / "node_raw_book_diffs_by_block" / "hourly" / "20261216" / "19"
+    log = [{"oid": o, "sent_ns": t} for o, t in sent.items()]
+    lat = hl_replay.order_latency(diffs, "SOL", log)
+    assert lat["chain_blocks"] == 10_000 and lat["place"]["chain_blocks"] == {5: len(log)}
+    # The same text with a newline after it is a complete, bad line.
+    diffs.write_text(diffs.read_text() + "\n")
+    with pytest.raises(Exception, match="diffs line 10001"):
+        hl_replay.order_latency(diffs, "SOL", log)

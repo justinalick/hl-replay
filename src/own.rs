@@ -95,16 +95,28 @@ pub fn oids_of_users(
     to: Option<u64>,
 ) -> Result<FxHashSet<u64>, NodeError> {
     let mut out = FxHashSet::default();
-    for (i, line) in diffs.lines().enumerate() {
-        let line = line?;
+    let mut diffs = diffs;
+    let (mut buf, mut i) = (String::new(), 0usize);
+    while let Some(complete) = crate::order_latency::next_line(&mut diffs, &mut buf)? {
+        i += 1;
+        let line = buf.trim_end_matches(['\n', '\r']);
         if line.trim().is_empty() {
             continue;
         }
-        let l: DiffLine<'_> = serde_json::from_str(&line).map_err(|e| NodeError::Record {
-            file: "diffs",
-            line: i + 1,
-            msg: e.to_string(),
-        })?;
+        let l: DiffLine<'_> = match serde_json::from_str(line) {
+            Ok(l) => l,
+            // A node still writing the file can cut its last line off:
+            // skipped, as the replay's loader does. Any other bad line is
+            // an error.
+            Err(_) if !complete => break,
+            Err(e) => {
+                return Err(NodeError::Record {
+                    file: "diffs",
+                    line: i,
+                    msg: e.to_string(),
+                });
+            }
+        };
         if let Some(b) = l.block_number {
             if from.is_some_and(|f| b < f) {
                 continue;
@@ -1245,5 +1257,27 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(s, [7].into_iter().collect());
+    }
+
+    #[test]
+    fn a_cut_off_last_diffs_line_is_skipped_and_other_bad_lines_are_errors() {
+        let l = r#"{"block_number":1,"events":[{"user":"0xab","oid":7,"coin":"SOL","side":"B","px":"1","raw_book_diff":"remove"}]}"#;
+        let cut = r#"{"local_time":"2026-12-16T19:28:19.5","block_num"#;
+        let run =
+            |text: String| oids_of_users(text.as_bytes(), "SOL", &["0xab".to_owned()], None, None);
+        assert_eq!(
+            run(format!("{l}\n{cut}")).unwrap(),
+            [7].into_iter().collect()
+        );
+        for (text, line) in [(format!("{l}\n{cut}\n"), 2), (format!("{cut}\n{l}\n"), 1)] {
+            match run(text) {
+                Err(NodeError::Record {
+                    file: "diffs",
+                    line: n,
+                    ..
+                }) => assert_eq!(n, line),
+                other => panic!("line {line}: {other:?}"),
+            }
+        }
     }
 }

@@ -732,3 +732,66 @@ fn own_orders_names_the_unit_of_a_send_log_that_is_not_in_ns() {
         assert!(rep.to_text().contains("warning: the send times look like"));
     }
 }
+
+/// A node's own directory while the node runs: plain hourly files whose
+/// last line is cut off mid-write. The replay loads it, so `order-latency`
+/// and `own-orders --sent` must read it too (0.11.0 audit: both stopped
+/// with "EOF while parsing a string").
+#[test]
+fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
+    use std::io::{Read, Write};
+    let b = blocks();
+    let dir = std::env::temp_dir().join(format!("hlr-cut-tail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cut = br#"{"local_time":"2026-12-16T19:28:19.5","block_num"#;
+    for (name, src) in [
+        ("node_raw_book_diffs_by_block", DIFFS),
+        ("node_fills_by_block", FILLS),
+    ] {
+        let hour = dir.join(name).join("hourly/20261216");
+        std::fs::create_dir_all(&hour).unwrap();
+        let mut text = Vec::new();
+        hl_replay::node::open(format!("{NODE}/{src}"))
+            .unwrap()
+            .read_to_end(&mut text)
+            .unwrap();
+        let mut f = std::fs::File::create(hour.join("19")).unwrap();
+        f.write_all(&text).unwrap();
+        f.write_all(cut).unwrap();
+    }
+    let csv = dir.join("sent.csv");
+    let mut text = String::from("oid,sent_ns\n");
+    for (oid, s) in log_k_blocks_back(&b, 5, 0) {
+        let _ = writeln!(text, "{oid},{}", s.place_ns);
+    }
+    std::fs::write(&csv, text).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+            .arg(args[0])
+            .arg(&dir)
+            .args(&args[1..])
+            .args(["--market", "SOL", "--json", "--sent"])
+            .arg(&csv)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {err}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let lat = run(&["order-latency"]);
+    assert_eq!(lat["chain_blocks"], 10_000);
+    assert_eq!(lat["place"]["chain_blocks"]["5"], lat["place"]["measured"]);
+    let own = run(&[
+        "own-orders",
+        "--checkpoints",
+        NODE,
+        "--user",
+        USER,
+        "--max-k",
+        "1",
+    ]);
+    assert_eq!(own["lag_basis"], "node write time");
+    assert_eq!(own["lag_heights"].as_object().unwrap().len(), 1);
+    assert!(own["compared"].as_u64().unwrap() > 600);
+    let _ = std::fs::remove_dir_all(&dir);
+}

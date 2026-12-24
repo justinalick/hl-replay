@@ -200,7 +200,7 @@ struct FillEv<'a> {
 
 /// The chain blocks of the scanned files and where your orders landed in
 /// them. Built by [`scan`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     coin: String,
     heights: Vec<u64>,
@@ -229,6 +229,17 @@ pub struct Scan {
     traded: FxHashSet<(u64, usize)>,
 }
 
+/// Read the next line into `buf`, newline included. `None` at the end;
+/// `Some(false)` for a last line with no newline after it, which a node
+/// still writing the file may have cut off.
+pub(crate) fn next_line(r: &mut impl BufRead, buf: &mut String) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    Ok(match r.read_line(buf)? {
+        0 => None,
+        _ => Some(buf.ends_with('\n')),
+    })
+}
+
 /// Read the node's raw book diffs (`--batch-by-block` lines, oldest first)
 /// and note where each order of `oids` on `coin` landed and was removed.
 /// With `fills` (the node's fills over the same blocks), orders that only
@@ -238,6 +249,12 @@ pub struct Scan {
 /// A line whose height is not above the last one read is skipped as a
 /// repeat (a node restart writes some blocks twice). A break in heights is
 /// kept as a gap; no lag is measured across one.
+///
+/// A node appends to its current hour file, so the last line can be cut
+/// off mid-write. A last line with no newline after it that does not
+/// parse is skipped, in the diffs and in the fills, as the replay's loader
+/// does. A malformed line anywhere else, or one that ends in a newline, is
+/// an error.
 ///
 /// # Errors
 ///
@@ -255,18 +272,26 @@ pub fn scan<S: BuildHasher>(
     };
     let mut local_ok = true;
     let (mut touches, mut gaps, mut local_max) = (0u64, 0u32, 0u64);
-    for (i, line) in diffs.lines().enumerate() {
-        let line = line?;
+    let mut diffs = diffs;
+    let (mut buf, mut i) = (String::new(), 0usize);
+    while let Some(complete) = next_line(&mut diffs, &mut buf)? {
+        i += 1;
+        let line = buf.trim_end_matches(['\n', '\r']);
         if line.trim().is_empty() {
             continue;
         }
         let rec = |msg: String| NodeError::Record {
             file: "diffs",
-            line: i + 1,
+            line: i,
             msg,
         };
-        let l: DiffLine = serde_json::from_str(&line).map_err(|e| rec(e.to_string()))?;
-        let sig = line_sig(&line);
+        let l: DiffLine = match serde_json::from_str(line) {
+            Ok(l) => l,
+            // Cut off mid-write: the file's last line, no newline yet.
+            Err(_) if !complete => break,
+            Err(e) => return Err(rec(e.to_string())),
+        };
+        let sig = line_sig(line);
         if s.heights.last().is_some_and(|&h| l.block_number <= h) {
             s.repeated += 1;
             if let Ok(at) = s.heights.binary_search(&l.block_number) {
@@ -314,32 +339,51 @@ pub fn scan<S: BuildHasher>(
         s.local_ns.clear();
     }
     if let Some(fills) = fills {
-        for (i, line) in fills.lines().enumerate() {
-            let line = line?;
-            if line.trim().is_empty() {
+        scan_fills(&mut s, fills, coin, oids)?;
+    }
+    Ok(s)
+}
+
+/// The fills half of [`scan`]: which of `oids` traded in which block.
+fn scan_fills<S: BuildHasher>(
+    s: &mut Scan,
+    mut fills: Box<dyn BufRead>,
+    coin: &str,
+    oids: &HashSet<u64, S>,
+) -> Result<(), NodeError> {
+    let (mut buf, mut i) = (String::new(), 0usize);
+    while let Some(complete) = next_line(&mut fills, &mut buf)? {
+        i += 1;
+        let line = buf.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let l: FillLine = match serde_json::from_str(line) {
+            Ok(l) => l,
+            Err(_) if !complete => break,
+            Err(e) => {
+                return Err(NodeError::Record {
+                    file: "fills",
+                    line: i,
+                    msg: e.to_string(),
+                });
+            }
+        };
+        let Ok(at) = s.heights.binary_search(&l.block_number) else {
+            continue;
+        };
+        for (_, f) in l.events {
+            if f.coin != coin || !oids.contains(&f.oid) {
                 continue;
             }
-            let l: FillLine = serde_json::from_str(&line).map_err(|e| NodeError::Record {
-                file: "fills",
-                line: i + 1,
-                msg: e.to_string(),
-            })?;
-            let Ok(at) = s.heights.binary_search(&l.block_number) else {
-                continue;
-            };
-            for (_, f) in l.events {
-                if f.coin != coin || !oids.contains(&f.oid) {
-                    continue;
-                }
-                s.traded.insert((f.oid, at));
-                if f.crossed {
-                    let first = s.took.entry(f.oid).or_insert(at);
-                    *first = (*first).min(at);
-                }
+            s.traded.insert((f.oid, at));
+            if f.crossed {
+                let first = s.took.entry(f.oid).or_insert(at);
+                *first = (*first).min(at);
             }
         }
     }
-    Ok(s)
+    Ok(())
 }
 
 /// A line's content without its `local_time`: two copies of one block
@@ -1289,6 +1333,46 @@ mod tests {
             oid,
             sent_ns,
             ..LogRow::default()
+        }
+    }
+
+    /// A node still writing its hour file can leave the last line cut off.
+    /// Only that line is forgiven: no newline after it, nothing behind it.
+    #[test]
+    fn a_cut_off_last_line_is_skipped_and_any_other_bad_line_is_an_error() {
+        let mine = new(5, "SOL");
+        let d = diffs(&["", &mine, ""]);
+        let whole = scan_of(&d, None, &[5]);
+        let cut = r#"{"local_time":"2026-12-16T19:28:19.5","block_num"#;
+        let oids: HashSet<u64> = HashSet::from([5]);
+        let run = |diffs: String, fills: Option<String>| {
+            let fills = fills.map(|f| Box::new(std::io::Cursor::new(f)) as Box<dyn BufRead>);
+            scan(diffs.as_bytes(), fills, "SOL", &oids)
+        };
+        // Cut off at the end, in the diffs and in the fills: as if absent.
+        let fill = format!(
+            "{{\"block_number\":11,\"events\":[[\"0x01\",{}]]}}\n",
+            r#"{"coin":"SOL","oid":5,"crossed":false}"#
+        );
+        let with_fills = run(d.clone(), Some(fill.clone())).unwrap();
+        assert_eq!(run(format!("{d}{cut}"), None).unwrap(), whole);
+        assert_eq!(
+            run(format!("{d}{cut}"), Some(format!("{fill}{cut}"))).unwrap(),
+            with_fills
+        );
+        // The same text with a newline after it is a complete, bad line.
+        for (diffs, fills, file, line) in [
+            (format!("{d}{cut}\n"), None, "diffs", 4),
+            (format!("{cut}\n{d}"), None, "diffs", 1),
+            (d.clone(), Some(format!("{fill}{cut}\n")), "fills", 2),
+            (d.clone(), Some(format!("{cut}\n{fill}")), "fills", 1),
+        ] {
+            match run(diffs, fills) {
+                Err(NodeError::Record {
+                    file: f, line: l, ..
+                }) => assert_eq!((f, l), (file, line)),
+                other => panic!("{file} line {line}: {other:?}"),
+            }
         }
     }
 
