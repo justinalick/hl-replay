@@ -247,9 +247,8 @@ def _archive_paths(d, blocks=None):
     d = Path(d)
     if not (d / "manifest.json").is_file():
         raise FileNotFoundError(
-            f"no archive at {str(d)!r}: build one with scripts/build_dataset.py, or fetch one with "
-            f"hl_replay.data.fetch_node(market, day, dest, base_url=...), and give the directory it "
-            f"wrote (<market>-<day>). hl-replay distributes no node data (docs/dataset.md)")
+            f"no archive at {str(d)!r}: fetch it first with hl_replay.data.fetch_node(market, day, dest) "
+            f"and give the directory it wrote (dest/<market>-<day>)")
     m = json.loads((d / "manifest.json").read_text())
     by = {s: [f for f in m["files"] if f["stream"] == s] for s in ("diffs", "fills", "statuses", "checkpoint")}
     keep = [i for i, f in enumerate(by["diffs"])

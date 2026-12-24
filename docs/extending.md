@@ -73,8 +73,8 @@ produce one. Pick the first that fits.
    - L4 checkpoints
 
    `NodeReplay(diffs, fills, checkpoints, coin, sz_decimals, statuses=...)`
-   loads them. `hl-replay check` verifies them. This is how a
-   [shareable archive](dataset.md) is built: `scripts/build_dataset.py` cuts and
+   loads them. `hl-replay check` verifies them. This is how the
+   [open dataset](dataset.md) is built: `scripts/build_dataset.py` cuts and
    pseudonymizes node output into that layout.
 2. **A downloadable archive.** Add a fetcher to `hl_replay/data.py` next to
    `fetch_oxford` and `fetch_node`. A fetcher must:
@@ -94,5 +94,5 @@ produce one. Pick the first that fits.
    - be listed in [data sources](data.md) with its limits
 
 Never commit raw recordings or anything that identifies a wallet. The
-[privacy note](dataset.md#privacy) explains why pseudonyms are not
+[dataset privacy note](dataset.md#privacy) explains why pseudonyms are not
 anonymity.

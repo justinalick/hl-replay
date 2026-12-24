@@ -118,7 +118,7 @@ sim = hl_replay.simulate_segments(windows, MyQuoter(), latency=2, maker_fee=0.00
 sim.assumptions["segments"]        # every interval: seed height, verified to, checkpoints compared
 ```
 
-It works the same with `NodeReplay.segments_from_archive(...)` and `hl_replay.data.node_segments(paths)` for an archive read with `fetch_node` ([dataset.md](dataset.md)). A gap is never crossed: if an interval does not start at the checkpoint the one before ended at, or its seed is not the book the run carried, it raises and names the missing blocks. To go on past a gap, run each side as its own simulation and label them. Rust: `Runner::suspend` and `Runner::resume` (and the same on `Simulator` and `Replay`).
+It works the same with `NodeReplay.segments_from_archive(...)` and `hl_replay.data.node_segments(paths)` for the [open dataset](dataset.md). A gap is never crossed: if an interval does not start at the checkpoint the one before ended at, or its seed is not the book the run carried, it raises and names the missing blocks. To go on past a gap, run each side as its own simulation and label them. Rust: `Runner::suspend` and `Runner::resume` (and the same on `Simulator` and `Replay`).
 
 Measured memory: [benchmarks.md](benchmarks.md#memory-across-hours).
 

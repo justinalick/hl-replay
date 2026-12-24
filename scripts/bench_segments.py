@@ -4,7 +4,7 @@ two give the same fills.
 
     python3 scripts/bench_segments.py ARCHIVE_DIR
 
-ARCHIVE_DIR is one archive built by scripts/build_dataset.py (docs/dataset.md), as
+ARCHIVE_DIR is one archive of the open dataset (docs/dataset.md), as
 hl_replay.data.fetch_node writes it. Each mode runs in its own process, so
 its peak resident set is its own. Prints one JSON object.
 """

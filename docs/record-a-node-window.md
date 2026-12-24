@@ -1,6 +1,6 @@
 # Record a short node window
 
-hl-replay distributes no 2026 data beyond two 12-minute test fixtures. To replay the current rules (priority fees, HIP-3 markets) you record a window yourself: rent a server for a few hours, run a Hyperliquid non-validator node, keep its files, shut the server down. This page is the whole trip.
+hl-replay ships two 12-minute fixtures from 2026, and its [open dataset](dataset.md) is not yet published. To replay the current rules (priority fees, HIP-3 markets) on more than that, you record a window yourself: rent a server for a few hours, run a Hyperliquid non-validator node, keep its files, shut the server down. This page is the whole trip.
 
 **What was and was not checked.** The hl-replay commands below (`check`, `extract`, the replay) run in CI on the bundled fixtures. The node commands are copied from the node's own README ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node), read 2026-12-24) and from this project's notes on its own recordings; they were **not** rerun for this page, because that needs a rented server. Prices are rough and change: check them before you rent. If the node's README disagrees with this page, the README wins.
 
@@ -98,5 +98,5 @@ On the bundled fixture, 12 minutes of one coin shrink from 41.4 MB of lines to 2
 ## What you now have, and what you must not do with it
 
 - A verified window of current-rules L4 data with order statuses, in the node's own format: everything in the [usage guide](usage.md) works on it.
-- **The files carry real trader addresses.** Treat them as private. If you want to share a window, read [Build and share an archive](dataset.md) first: it pseudonymizes, and explains why that is still not anonymous.
+- **The files carry real trader addresses.** Treat them as private. If you want to share a window, read [Build and share an archive](build-an-archive.md) first: it pseudonymizes, and the [privacy note](dataset.md#privacy) explains why that is still not anonymous.
 - Nothing from before the node went live. A node records from the moment it syncs; history has to come from someone who recorded it.

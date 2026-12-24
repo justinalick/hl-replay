@@ -113,21 +113,8 @@ def test_a_plain_http_mirror_is_refused_off_this_machine(tmp_path):
         data.fetch_node("SOL", DAY, tmp_path, base_url="http://mirror.example/hl")
 
 
-def test_coverage_promises_no_dataset():
-    cov = data.coverage()
-    text = json.dumps(cov).lower()
-    for promise in ("not yet published", "until it is published", "open 2026 dataset", "zenodo.org/records/0"):
-        assert promise not in text
-    mirror_entry = next(c for c in cov if c["source"] == "node archive mirror")
-    assert mirror_entry["start"] is None and mirror_entry["end"] is None
-    assert any("distributes no node data" in n for n in mirror_entry["notes"])
-    assert not [c for c in cov if c["source"] == "hl-replay node dataset"]
-    assert data.NODE_DATASET_URL is None and data.NODE_ARCHIVES == ()
-    assert mirror_entry["coins"] == []
-
-
 def test_errors_say_what_to_do(mirror, tmp_path):
-    with pytest.raises(data.FetchError, match="no default address.*distributes no node data.*base_url"):
+    with pytest.raises(data.FetchError, match="not published yet.*base_url"):
         data.fetch_node("SOL", DAY, tmp_path)
     with pytest.raises(data.FetchError, match="no archive btc-2026-12-16"):
         data.fetch_node("BTC", DAY, tmp_path, base_url=mirror)

@@ -30,9 +30,9 @@ page). CI executes each one and fails if any output changes.
 - **Write a strategy:** [the `Context` a strategy sees](extending.md#a-strategy),
   [baselines, a PnL split and held-out sweeps](kit.md), [API reference](api.md).
 - **Get more data:** [what exists without a node](data.md). December 2025
-  (Oxford) downloads today. hl-replay distributes **no 2026 dataset**: beyond
-  the two bundled 12-minute fixtures, current-rules data comes from your own
-  node. [Record a short window](record-a-node-window.md) is the recipe.
+  (Oxford) downloads today. The [open 2026 dataset](dataset.md) is built but
+  **not yet published**, so 2026 beyond the two bundled 12-minute fixtures
+  needs your own node ([record a short window](record-a-node-window.md)).
 - **Run it on your node:** [setup and checkpoints](usage.md#from-your-node),
   then [check](check.md), [extract](extract.md), [live books](live.md),
   [your own orders](own-orders.md) and the [hftbacktest export](hftbacktest.md).
