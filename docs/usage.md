@@ -6,7 +6,7 @@
 pip install hl-replay     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, extract, and the `hl-replay` command
 ```
 
-The wheel carries the `hl-replay` command (check, extract, own-orders, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.85+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
+The wheel carries the `hl-replay` command (check, extract, own-orders, order-latency, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.85+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
 
 ```text
 FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')
@@ -138,6 +138,8 @@ print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best
 ```
 
 CLI: `hl-replay own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
+
+To set the simulator's `latency` from your own orders instead of assuming it, `hl-replay order-latency <data dir> --market SOL --sent orders.csv` (Python `hl_replay.order_latency`) reports how many blocks passed between the last block your node had written when you sent each order and the block it landed in. It needs the raw book diffs and your send times, no checkpoint. Read its limits first, above all that it trusts your clock: [order-latency.md](order-latency.md).
 
 ## From the Oxford dataset
 

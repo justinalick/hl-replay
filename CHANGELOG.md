@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New: `hl-replay order-latency`** (Python `hl_replay.order_latency`, Rust `hl_replay::order_latency`; roadmap backlog B8) measures the simulator's `latency` from your own orders instead of assuming it. Give it your node's raw book diffs and a log of when you sent each order; it reports, per order, the blocks from the last one your node had written at the send to the one the order landed in, in replay blocks (the simulator's unit) and chain blocks, with the median and 90th percentile to run a backtest at. No checkpoint is needed. With the fills it also measures orders that only took, and cancels. Details and limits: docs/order-latency.md.
+  - It counts from the node's write time (`local_time`), not the block stamp. On the SOL fixture the node wrote a block a median 245 ms after its stamp, about three blocks, so counting from stamps reads far too short (median 1 against 4 on the same made-up orders). The report prints both, and a floor that needs no order log: the blocks already stamped when your node writes one.
+  - It trusts your clock and can't check it. The report shows how far the lag moves if the clock is off by 20, 50 and 100 ms (20 ms moves the median a block), what the data rules out, and warnings: an order that landed before it was sent, an answer that arrived before its block's stamp, a node that was catching up (then it falls back to block stamps and says the result reads short).
+  - Not validated on a real order log: none is public. Tests use send times built from the fixture's clocks, and check the replay-block lag order by order against `own-orders`.
+- docs/own-orders.md now says that `own-orders --sent` counts lag from block stamps, so its measured lag and fitted `k` read short, and that its `lag_heights` counts from the last block that touches the coin, so it reads long on a quiet coin. The code is unchanged; use `order-latency` for latency.
+
+**Still can't do (order latency):** confirm your clock agrees with the node's; measure rejected orders or IOCs that did not trade (they leave no diff or fill; order statuses are not read); draw a latency per order in the simulator (it takes one constant); split the lag into network, exchange and node delay.
+
 Fixes from an audit of the Python research tools (kit, metrics, execution tools, data loaders, bindings). Each has a test in `python/tests/test_audit_python_tools.py` that failed before it.
 
 - **Breaking: block lookups outside the verified range raise.** On node data, `cost`, `book_at`, `l2_at` and `save_l4` with a `block` before the seed checkpoint or after the last checkpoint compared now raise `ValueError`, as `cost_series` always did. Before, `cost` answered with the seed or the last book and only a `UserWarning`, and `book_at`, `l2_at` and `save_l4` did the same with no warning at all: `book_at(block=h)` for a height past the data returned the last book as if it were block `h`'s. Lookups by `time_ns` are unchanged.

@@ -86,6 +86,8 @@ Node data records the block your order reached the book. It does not record when
 
 `k` counts **replay blocks**, the blocks that touch the coin, as everywhere in the simulator. `lag_heights` gives the measured lag in chain blocks. On a busy coin the two are close. On a quiet one, one replay block can span many chain blocks.
 
+**The measured lag here reads short, and `lag_heights` can read long.** This command works on replayed events, which carry the chain's block stamp, not the time your node wrote the block. A block is stamped before any node can read it (a median 245 ms, about three blocks, on the SOL fixture), so "the last block before you sent" includes blocks you had not seen, and the lag and the fitted `k` come out too short for a strategy that reads a node. `lag_heights` counts from the last block that touches the coin, not the last block, so on a quiet coin it is longer than the true chain lag. To measure latency for the simulator, use [`hl-replay order-latency`](order-latency.md), which counts from your node's write time over every block and needs no checkpoint. Use `own-orders` for what it is for: whether the fill model reproduces your fills.
+
 ## Orders not compared
 
 Every order given is either compared or counted under one reason:
@@ -110,7 +112,7 @@ Without order statuses, every removal that isn't a fill is taken as your cancel.
 
 - Taker orders (IOC, or GTC that crossed) aren't compared. The book data shows only the resting part, and a twin's taker fills would need the book you actually hit, impact included.
 - Orders that paid a priority fee aren't compared. The simulator's orders never pay one.
-- Without send times there is no latency to fit. The best `k` only says whether the model is biased.
+- Without send times there is no latency to fit. The best `k` only says whether the model is biased. With them, the lag is counted from block stamps and reads short ([order-latency.md](order-latency.md) measures it properly).
 - One window at a time. An order that outlives the window is compared as "live" up to its end. Use windows that start before and end after the orders you care about.
 - First order only. Nobody in history reacts to the twin, as with every hypothetical order (DESIGN.md section 7).
 - Send times are matched by `oid`. Matching by `cloid` would need the order statuses' `cloid` field, which isn't read yet.

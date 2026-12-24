@@ -515,7 +515,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B5 | HIP-3 and multi-coin replay in one run | HIP-3 markets are where microstructure is most interesting | M2 | 1 |
 | B6 | Depth reliability metrics module (order lifetimes, cancel-to-fill, depth surviving N blocks) | Turns replay into research output; no wallet-level labels | M2 | 2 |
 | B7 | Example strategies: inventory-skewed quoter (Avellaneda-Stoikov style) with PnL attribution | Shows the simulator doing real work | M3 | 1 |
-| B8 | Latency model calibration from observed submit-to-ack gaps | Replaces assumed latency with measured | M3 | 1 |
+| B8 | Latency model calibration from observed submit-to-ack gaps. **Done 2026-12-24** as `hl-replay order-latency` (docs/order-latency.md): lag in blocks from the user's own send log, counted from the node's write time; not validated on a real order log, and it trusts the user's clock | Replaces assumed latency with measured | M3 | 1 |
 | B9 | Queue position inference for L2-only data | Extends usefulness to venues and periods without L4 | M3 | 2 |
 | B10 | Compact binary replay format with fast loader | Faster repeated runs on large datasets | M2 | 1 |
 | B11 | Streaming mode: tail a live node and maintain the book in real time | Bridges research and live monitoring | B1 | 2 |

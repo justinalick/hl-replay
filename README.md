@@ -43,7 +43,7 @@ shape: (1, 4)
 └────────────┴───────────────────────────────┴────────┴──────┘
 ```
 
-`latency` counts chain blocks (at least 1) from the decision to the order resting: `on_start` decides before the first block, so with `latency=2` the bid rests from the second. CI runs this from a clean wheel install and fails if the output changes. Every result carries `sim.assumptions` and `sim.caveats`, the limits that apply to it ([limits](docs/limits.md)).
+`latency` counts blocks that touch the coin (at least 1; [measure yours](docs/order-latency.md)) from the decision to the order resting: `on_start` decides before the first block, so with `latency=2` the bid rests from the second. CI runs this from a clean wheel install and fails if the output changes. Every result carries `sim.assumptions` and `sim.caveats`, the limits that apply to it ([limits](docs/limits.md)).
 
 The same install gives the `hl-replay` command, tested from a clean install on Linux, macOS and Windows:
 
