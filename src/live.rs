@@ -2767,6 +2767,10 @@ pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
 /// a file of that name was already there, which is kept as it is (so
 /// pruning never deletes a file live mode did not write).
 fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String> {
+    // The node may run in another directory, so it gets the real path. The
+    // caller gets the path under the directory as given, which is how the
+    // directory scan names the file; behind a symlink the two differ.
+    let given = dir;
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
     // Per process, so two views sharing a directory don't write one file.
     let tmp = dir.join(format!("{REQUEST_PREFIX}{}.json.tmp", std::process::id()));
@@ -2804,7 +2808,8 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
             return Err(e);
         }
     };
-    let out = dir.join(format!("{height}{SNAPSHOT_SUFFIX}"));
+    let name = format!("{height}{SNAPSHOT_SUFFIX}");
+    let out = dir.join(&name);
     // A hard link fails if `out` exists, so a file already there (another
     // view's, or one the user filed under this name) is never replaced.
     // Where links are not supported, fall back to checking first.
@@ -2814,11 +2819,11 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
         Err(_) if out.exists() => false,
         Err(_) => {
             std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
-            return Ok((out, true));
+            return Ok((given.join(name), true));
         }
     };
     let _ = std::fs::remove_file(&tmp);
-    Ok((out, created))
+    Ok((given.join(name), created))
 }
 
 /// The height of an info-server snapshot file: `[height, books]` (what

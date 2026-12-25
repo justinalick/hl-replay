@@ -287,6 +287,13 @@ fn a_snapshot_cut_short_is_asked_for_again() {
     n.write_both("16", SEED + 1, SEED + 100);
     let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
     let mut cfg = n.cfg();
+    // The info server gets the real path; the directory was given by another.
+    #[cfg(unix)]
+    {
+        let link = n.dir.path().join("link");
+        std::os::unix::fs::symlink(n.ck(), &link).unwrap();
+        cfg.checkpoints = link;
+    }
     cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
     let mut live = Live::open(cfg).unwrap();
     let mut notes = Vec::new();
