@@ -1259,6 +1259,13 @@ fn live_exit(r: Result<(), LiveEnd>) -> ExitCode {
     }
 }
 
+/// Opens the node's directory. Every failure here exits 1, a missing
+/// directory included: after a reboot this may start before the node has
+/// written anything, and a service manager must try again.
+fn open_live(cfg: hl_replay::live::LiveConfig) -> Result<hl_replay::live::Live, LiveEnd> {
+    hl_replay::live::Live::open(cfg).map_err(|e| LiveEnd::Failed(e.to_string()))
+}
+
 /// The endpoint of `--metrics`, if asked for.
 fn start_monitor(out: &LiveOut) -> Result<Option<hl_replay::monitor::Monitor>, LiveEnd> {
     let Some(cfg) = out.monitor.clone() else {
@@ -1542,7 +1549,7 @@ fn live_run(args: &[String]) -> Result<(), LiveEnd> {
     use std::time::{Duration, Instant};
     let (cfg, out) = parse_live(args)?;
     let monitor = start_monitor(&out)?;
-    let mut live = hl_replay::live::Live::open(cfg)?;
+    let mut live = open_live(cfg)?;
     if let Some(e) = live.watch_error() {
         eprintln!("note: can't watch the data directory ({e}); polling every 2 ms instead");
     }
@@ -1653,7 +1660,7 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     let (cfg, out) = parse_live(&rest).map_err(|e| e.replacen("live:", "serve:", 1))?;
     let idle = cfg.poll_every;
     let monitor = start_monitor(&out)?;
-    let mut live = hl_replay::live::Live::open(cfg)?;
+    let mut live = open_live(cfg)?;
     let mut server = Server::bind(scfg.clone())
         .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
     eprintln!(

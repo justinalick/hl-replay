@@ -569,3 +569,49 @@ fn silent_clients_are_dropped_and_status_repeats() {
         "{text}"
     );
 }
+
+/// A client that stops reading is dropped once it is `max_buffer` behind,
+/// long before it would be for silence.
+#[test]
+fn a_client_that_stops_reading_is_dropped() {
+    let w = Writer::new("slow");
+    let mut live = idle_view(&w);
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        max_buffer: 1 << 20,
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let client = std::thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        for sub in [
+            json!({"type": "l4Book", "coin": "SOL"}),
+            json!({"type": "l2Book", "coin": "SOL", "nLevels": 100}),
+        ] {
+            let m = json!({"method": "subscribe", "subscription": sub}).to_string();
+            ws.send(Message::text(m)).unwrap();
+        }
+        rx.recv().unwrap();
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    while server.counts().messages < 4 {
+        assert!(Instant::now() < until);
+        server.service(&live, &[]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut at = SEED + 10;
+    while server.counts().dropped == 0 {
+        assert!(at < END, "still connected after {:?}", server.counts());
+        w.write(at + 1, at + 10);
+        at += 10;
+        while live.head().unwrap().0 < at {
+            let p = live.poll().unwrap();
+            server.service(&live, &p.notes);
+        }
+    }
+    assert_eq!(server.clients(), 0);
+    tx.send(()).unwrap();
+    client.join().unwrap();
+}

@@ -1,0 +1,41 @@
+# systemd unit for `hl-replay serve` beside a Hyperliquid non-validator node.
+# Guide: docs/running-live.md. Change the user, paths and markets, then:
+#   sudo cp hl-replay-serve.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now hl-replay-serve
+[Unit]
+Description=hl-replay: checked L4 books from the local Hyperliquid node
+Documentation=https://justinalick.github.io/hl-replay/running-live/
+After=network.target
+# Never give up restarting.
+StartLimitIntervalSec=0
+
+[Service]
+# The node's own user: the node writes the snapshots, this process deletes them.
+User=hl
+ExecStart=/usr/local/bin/hl-replay serve /home/hl/hl/data \
+    --checkpoints /home/hl/l4 --info-server 127.0.0.1:3001 --snapshot-every 600 \
+    --market SOL=2 --market xyz:GOLD=4 \
+    --listen 127.0.0.1:8000 --max-clients 32 --max-buffer-mb 64 \
+    --metrics 127.0.0.1:9184 --max-age 120
+Restart=always
+RestartSec=5
+# A wrong command line exits 2. Restarting can't fix that.
+RestartPreventExitStatus=2
+
+# The node must win any fight for the machine.
+MemoryMax=4G
+CPUWeight=50
+OOMScoreAdjust=500
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ReadWritePaths=/home/hl/l4
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

@@ -50,6 +50,7 @@ nav:
       - "Extract: keep only what you replay": extract.md
       - Live books from a running node: live.md
       - Websocket server: server.md
+      - "Leave it running: service, alerts, proxy": running-live.md
       - Replay your own orders: own-orders.md
       - Measure your order latency: order-latency.md
       - Priority fees: priority-fees.md

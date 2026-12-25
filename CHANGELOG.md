@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **`live` and `serve` can be left running** ([docs/running-live.md](docs/running-live.md): what is promised, what has been tested, a systemd unit, alert rules, an nginx configuration). `scripts/live_soak.py` runs `serve` against a fake node that keeps its own book and breaks things in ten ways: 2,200,521 blocks (48.9 hours of chain time in under 10 minutes), 440 faults, 4,618 books compared, 0 wrong. The longest run on a real mainnet node is still 4 hours. Bugs fixed, each with a test that failed before:
+  - Compressing a finished hour while it is followed (`16.gz` appearing beside `16`) ended the process.
+  - With one stream stalled, the others were read ahead without limit, and memory with them. Now at most 64 MB of lines per stream (`LiveConfig::max_read_ahead`).
+  - After a stop, the next snapshot was asked for only when due, up to `--snapshot-every` later, and a failed request was retried after 120 s. Now at once, and every 10 s.
+  - A checkpoint read while it was still being written was refused for good. It is read again when it changes.
+  - A restart hours after the last checkpoint caught up from that checkpoint, serving old books meanwhile. With `--info-server` it starts from a new snapshot if the last is over 10,000 blocks behind. A restart soon after one no longer takes another (about 330 MB on mainnet).
+  - Snapshots left by a killed run stayed on disk for ever. The next run deletes them.
+  - `Stats::latency_ns` and `cost_ns` kept the first million blocks, not the last million as documented.
+  - `serve`: one connection that never finished its handshake kept a CPU core busy and held a client's place for ever. A client whose machine is gone is now dropped after 60 s.
+- **New: `--metrics <addr:port>`** for `live` and `serve` (Rust `hl_replay::monitor`): `/healthz` is 200 only while a book is served, the read loop runs and the newest block is younger than `--max-age` seconds (default 120); `/metrics` is Prometheus text.
+- `serve`: `--max-buffer-mb`; `status` is repeated every 10 seconds and carries `headAgeMs` and `sinceLastBlockMs`.
+- `live` and `serve` exit 1 when something fails that a restart may cure, a node directory not written yet included, and 2 only for a command line that can't work. Every failure was 2.
+- **Breaking (Rust):** `live::LiveConfig`, `live::Stats` and `server::ServerConfig` have new public fields. Build them with `LiveConfig::new` and `..ServerConfig::default()`.
+
+  **Still can't do (running live):** show a run longer than 4 hours on a real node, serve through a stop, switch between two nodes, or report metrics from Python's `Live`.
 - **The node numbers marked "awaiting a rerun" are rerun and none moved** (2026-12-25, at 6c7e6a2, after 0.11.0's node reader class fix). Held-out fill test: 60.5% [54.6, 65.6], 58.1% pessimistic, 0 false fills, every rate and interval as before; 8 orders that `scheduledCancel` removed are now held out as canceled (4,510,947 untraded orders, was 4,510,939), and `study/fidelity-node/node_sums.json.gz` and the results table are regenerated. "What a rate buys" (docs/priority-fees.md), the later SOL, ETH and BTC forecast rows (docs/execution-tools.md) and the segmented-run fill counts (docs/benchmarks.md) are identical. The marks are removed and docs/corrections.md records the outcome.
 - **No 2026 node dataset is distributed.** The docs, ROADMAP, `coverage()` and `fetch_node`'s messages no longer say one is coming. `hl_replay.data.coverage()` drops its "hl-replay node dataset" entry (five entries now, not six) and `hl_replay.data.NODE_ARCHIVES` is empty. `fetch_node` is unchanged for archives someone else hosts or built: it needs `base_url`, as before. docs/dataset.md says what to use instead and keeps the privacy note.
 - docs/record-a-node-window.md is corrected from a real two-hour recording on 2026-12-24: the peer file that worked, starting the visor from a script, the steady lag behind the tip, spot servers being reclaimed, peer upload as the main cost, and repeated blocks after a restart.

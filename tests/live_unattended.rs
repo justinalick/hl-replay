@@ -359,3 +359,29 @@ fn kept_snapshots_stay_kept() {
     });
     assert!(kept.exists());
 }
+
+/// After a reboot `hl-replay live` can start before the node has written
+/// anything. That exits 1, so a service manager tries again; 2 is kept for
+/// a command that can never work.
+#[test]
+fn a_node_that_has_not_written_yet_is_worth_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |market: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+            .arg("live")
+            .arg(dir.path())
+            .arg("--checkpoints")
+            .arg(dir.path().join("l4"))
+            .args(market)
+            .output()
+            .unwrap()
+    };
+    let o = run(&["--market", "SOL=2"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(
+        said.contains("no node_raw_book_diffs_by_block/hourly"),
+        "{said}"
+    );
+    assert_eq!(run(&[]).status.code(), Some(2));
+}

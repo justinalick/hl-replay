@@ -8,7 +8,7 @@ hl-replay serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD
     --info-server 127.0.0.1:3001 --listen 127.0.0.1:8000
 ```
 
-The options are those of `hl-replay live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) and `--max-clients <n>` (default 256). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
+The options are those of `hl-replay live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) `--max-clients <n>` (default 256), `--max-buffer-mb <n>` (default 64) and, as for `live`, `--metrics <addr:port>` with `--max-age <seconds>`. To leave it running as a service, with alerts and a proxy: [running-live.md](running-live.md). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
 
 ## Requests
 
@@ -23,7 +23,7 @@ The request format is the one Hyperliquid's API and `order_book_server` use:
 |---|---|---|
 | `l2Book` | `coin`, `nLevels` (1 to 100, default 20) | the top levels after every poll that read new blocks |
 | `l4Book` | `coin` | one `Snapshot`, then one `Updates` per block that changed the coin's book |
-| `status` | none | serving or not, at subscribe and on every seed, match or stop |
+| `status` | none | serving or not, at subscribe, on every seed, match, stop or stall, and every 10 seconds |
 | `orderQueue` | `coin`, `oid` | an order's price, size and the size ahead of it, at subscribe and when any of them changes |
 
 Every reply has the shape `{"channel": ..., "data": ...}`. A subscribe or unsubscribe is answered on `subscriptionResponse` with the request echoed back. A bad request is answered on `error` with a message. Bad requests include an unknown coin, `nSigFigs` or `mantissa`, `trades`, and a repeat subscription.
@@ -50,13 +50,15 @@ Every book message carries `height` (the block), `verified` (the height of the l
     {"coin": "SOL", "oid": 301877, "side": "B", "px": "84.11", "raw_book_diff": "remove"}]}}}
 
 {"channel": "status", "data": {"serving": true, "verified": 1260150000, "blocksSinceVerified": 5001,
-  "head": 1260155001, "time": ..., "markets": ["SOL"]}}
+  "head": 1260155001, "time": ..., "headAgeMs": 412, "sinceLastBlockMs": 35, "markets": ["SOL"]}}
 {"channel": "status", "data": {"serving": false, "reason": "...", "needCheckpointAtOrAfter": 1260157000, ...}}
 
 {"channel": "orderQueue", "data": {"coin": "SOL", "oid": 301889, "height": 1260155001,
   "verified": 1260150000, "blocksSinceVerified": 5001,
   "resting": true, "side": "B", "px": "84.12", "sz": "10", "ahead": "0"}}
 ```
+
+`headAgeMs` is the age of the newest block by its block time, and `sinceLastBlockMs` the time since the server last read one. A book can be exact and old: check them.
 
 Snapshot orders are best price first, and in queue order within a level. Apply the `book_diffs` of an `Updates` in the order given. `new` rests an order at the back of its level, or directly in front of `insertBefore` (a post-only order that paid for priority). `update` changes a resting order's size, by a fill or a cut that is not a trade. `remove` takes the order off the book. A client that does this from the snapshot holds the server's book exactly; the test below checks that.
 
@@ -91,7 +93,7 @@ Hyperliquid's [`order_book_server`](https://github.com/hyperliquid-dex/order_boo
 
 ## How it runs
 
-One thread runs everything. After each poll of the node's files, the server accepts connections, sends what changed, then answers new requests with the state as of that block. All sockets are non-blocking. The book is only read between polls, so no lock is taken and a client never sees a half-applied block. Each message is built once per poll and shared by every client that needs it. A client that falls more than 64 MiB behind is disconnected.
+One thread runs everything. After each poll of the node's files, the server accepts connections, sends what changed, then answers new requests with the state as of that block. All sockets are non-blocking. The book is only read between polls, so no lock is taken and a client never sees a half-applied block. Each message is built once per poll and shared by every client that needs it. A client that falls more than `--max-buffer-mb` (default 64) behind is disconnected, as is one that sends nothing for 60 seconds, not even an answer to the pings the server sends every 15 (websocket libraries answer them unasked), and one that has not finished its handshake in 10. A client may hold 1,000 subscriptions, and a request may be 64 KiB.
 
 Tests: `tests/server_fixture.rs` (run with `cargo test --features server`) feeds the public SOL node fixture to the server as if a node were writing it. A websocket client rebuilds the L4 book from one `Snapshot` and about 7,000 `Updates`. It ends equal, order by order and in queue order, to the batch replay that matched the closing checkpoint. A second test files a wrong checkpoint: the client gets the `STOPPED` error, no `Updates` on top of its old book, and a fresh `Snapshot` once the next checkpoint matches.
 

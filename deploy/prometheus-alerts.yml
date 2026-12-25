@@ -1,0 +1,55 @@
+# Prometheus alerting rules for `hl-replay live|serve --metrics`.
+# Guide: docs/running-live.md. Tested by deploy/prometheus-alerts.test.yml.
+groups:
+  - name: hl-replay
+    rules:
+      - alert: HlReplayDown
+        expr: up{job="hl-replay"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "hl-replay can't be scraped"
+      - alert: HlReplayNotServing
+        expr: hl_replay_serving == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "No book is served: waiting for a checkpoint. Read the STOPPED line in the log"
+      - alert: HlReplayBehind
+        expr: time() - hl_replay_head_block_time_seconds > 120
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "The newest block is {{ $value | humanizeDuration }} old. Check the node first"
+      - alert: HlReplayMismatch
+        expr: increase(hl_replay_checkpoint_mismatches_total[1h]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "A served book differed from a checkpoint. Books since the last match may be wrong"
+      - alert: HlReplayUnchecked
+        expr: hl_replay_blocks_since_verified > 20000
+        for: 1m
+        labels: {severity: warn}
+        annotations:
+          summary: "{{ $value }} blocks since a checkpoint matched. Serving stops at --max-unverified (30000)"
+      - alert: HlReplayStopsOften
+        expr: increase(hl_replay_stops_total[1h]) > 3
+        labels: {severity: warn}
+        annotations:
+          summary: "Serving stopped more than 3 times in an hour. The node is losing blocks"
+      - alert: HlReplayRestarts
+        expr: resets(hl_replay_blocks_total[1h]) > 2
+        labels: {severity: warn}
+        annotations:
+          summary: "hl-replay restarted more than twice in an hour"
+      - alert: HlReplayBadCheckpoint
+        expr: increase(hl_replay_bad_checkpoints_total[1h]) > 0
+        labels: {severity: warn}
+        annotations:
+          summary: "A checkpoint file could not be read"
+      - alert: HlReplayMemory
+        expr: process_resident_memory_bytes{job="hl-replay"} > 3e9
+        for: 5m
+        labels: {severity: warn}
+        annotations:
+          summary: "hl-replay holds {{ $value | humanize1024 }}B. The unit kills it at 4G"

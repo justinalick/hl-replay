@@ -1,0 +1,34 @@
+# promtool test rules deploy/prometheus-alerts.test.yml
+rule_files: [prometheus-alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: healthy
+    interval: 1m
+    input_series:
+      - {series: 'up{job="hl-replay"}', values: '1x70'}
+      - {series: 'hl_replay_serving{job="hl-replay"}', values: '1x70'}
+      - {series: 'hl_replay_head_block_time_seconds{job="hl-replay"}', values: '-75+60x70'}
+      - {series: 'hl_replay_blocks_since_verified{job="hl-replay"}', values: '8700x70'}
+      - {series: 'hl_replay_checkpoint_mismatches_total{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_stops_total{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_bad_checkpoints_total{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_blocks_total{job="hl-replay"}', values: '0+750x70'}
+      - {series: 'process_resident_memory_bytes{job="hl-replay"}', values: '240e6x70'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS)', eval_time: 70m}
+  - name: everything wrong at once
+    interval: 1m
+    input_series:
+      - {series: 'up{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_serving{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_head_block_time_seconds{job="hl-replay"}', values: '0x70'}
+      - {series: 'hl_replay_blocks_since_verified{job="hl-replay"}', values: '25000x70'}
+      - {series: 'hl_replay_checkpoint_mismatches_total{job="hl-replay"}', values: '0x65 1x5'}
+      - {series: 'hl_replay_stops_total{job="hl-replay"}', values: '0+1x70'}
+      - {series: 'hl_replay_bad_checkpoints_total{job="hl-replay"}', values: '0x65 1x5'}
+      - {series: 'hl_replay_blocks_total{job="hl-replay"}', values: '0+750x60 0 750 0 750 0 750 0 750 0 750'}
+      - {series: 'process_resident_memory_bytes{job="hl-replay"}', values: '3.5e9x70'}
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="firing"})'
+        eval_time: 70m
+        exp_samples: [{value: 9}]

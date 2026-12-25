@@ -454,6 +454,19 @@ Who: bot builders who run a node and want the book in another process or languag
 - [x] Tests: a websocket client rebuilds the book from the stream alone and ends equal to the batch replay verified at the closing checkpoint; a checkpoint mismatch stops the stream and a later checkpoint restarts it with a snapshot (tests/server_fixture.rs, run in CI with `--features server`)
 - [x] Measured: node write to client receive, p50 and p99, on a real node. Done as: examples/serve_latency.rs; mainnet SOL, 6,755 blocks: server hop (book to client) p50 0.38 ms, p99 1.92 ms; node write to client p50 92 ms, p99 1.24 s, dominated by a node fed in bursts by one slow peer (docs/server.md#latency)
 
+### M35. Leave live mode running
+
+Status: requested by the maintainer on 2026-12-25: "hl-replay should also be a production ready for L4 monitoring". Under rule 19 it starts without an approval issue.
+
+Who: node operators who leave `live` or `serve` running unattended. Why: until now the evidence was one 4-hour run that someone watched.
+
+- [x] A written promise, each line with how it is checked and what is not shown (docs/running-live.md)
+- [x] Faults of an unattended run found and fixed, each with a test that failed before (tests/live_unattended.rs, tests/server_fixture.rs)
+- [x] Health check and metrics (`--metrics`, src/monitor.rs, tests/monitor.rs)
+- [x] A day or more of chain time against a fake node with its own book that misbehaves (scripts/live_soak.py): 2,200,521 blocks (48.9 hours of chain time in under 10 minutes), 440 faults, 4,618 books compared, 0 wrong
+- [x] Service unit, alert rules with a test, proxy configuration (deploy/)
+- [ ] 24 hours or more on a real mainnet node. Not called production ready before this passes
+
 ### Considered for v0.6 and rejected
 
 | Idea | Why not |
