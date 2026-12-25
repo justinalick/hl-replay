@@ -1,6 +1,6 @@
 # Fidelity: how well the simulator predicts orders it has not seen
 
-**Answer.** On real resting orders held out of Oxford replays (December 2025, before priority fees), the simulator recovers **61.2% [55.3, 67.1]** of the real maker fill notional. It errs on the side of fewer fills, not more. **0 of 2,382,411** orders that never traded got a predicted fill, but read that as a consistency check, not a measure of invented fills: 99.7% of twins sit at or behind the real order's place, and there a twin can fill only on a trade that would have reached the real order too, so only a simulator bug could fill it (see [False fills](#false-fills-a-consistency-check)). On 2026 node data under the priority-fee rules the same test gives **60.5% [54.6, 65.6]** (BTC, ETH, SOL, one evening, with order statuses; rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](corrections.md)), but post-only orders that paid a priority fee took 23.3% of maker fills there and cannot be held out ([fidelity-node.md](fidelity-node.md)). Resting orders that sit before an Oxford window and are never touched inside it change the queue the simulator reports, never its fills (**0 of 1,155,257** orders changed).
+**Answer.** On real resting orders held out of Oxford replays (December 2025, before priority fees), the simulator recovers **61.2% [55.3, 67.1]** of the real maker fill notional. It errs on the side of fewer fills, not more. Both recall figures are floors for an order you add yourself: most of the miss is taker size the test deletes by hiding the real order ([why](#why-the-held-out-test-is-a-floor)). **0 of 2,382,411** orders that never traded got a predicted fill, but read that as a consistency check, not a measure of invented fills: 99.7% of twins sit at or behind the real order's place, and there a twin can fill only on a trade that would have reached the real order too, so only a simulator bug could fill it (see [False fills](#false-fills-a-consistency-check)). On 2026 node data under the priority-fee rules the same test gives **60.5% [54.6, 65.6]** (BTC, ETH, SOL, one evening, with order statuses; rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](corrections.md)), but post-only orders that paid a priority fee took 23.3% of maker fills there and cannot be held out ([fidelity-node.md](fidelity-node.md)). Resting orders that sit before an Oxford window and are never touched inside it change the queue the simulator reports, never its fills (**0 of 1,155,257** orders changed).
 
 Plan committed before any sample hour ran: [fidelity-plan.md](fidelity-plan.md) (commit 3bc1539). Full tables: [fidelity-results.md](fidelity-results.md). Data: Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, doi:10.5281/zenodo.18184441, CC BY 4.0), 120 coin-hours of BTC, ETH and SOL on 10 days of December 2025, 20,000 orders drawn per hour. Intervals are 95%, wild cluster bootstrap-t with days as clusters.
 
@@ -22,7 +22,7 @@ Order-level disagreement, the Brier score of a yes/no prediction, is 0.3%, but t
 **Where the missing 39% goes.**
 
 - **Placement: 6.4 points** (67.6 − 61.2). Within its block, the simulator puts a new order after that batch's historical post-only adds. Half the twins (50.8%) end up behind more queue than the real order had, and 48.9% sit exactly where it was. Twins ahead of the real place: 0.3%.
-- **Flow the data cannot show: 32.4 points** (100 − 67.6). Even at the exact place, a twin can only fill on trades it can see: trades on orders behind it, or through its price. A taker that stopped inside the real order leaves no trace once that order is hidden. A hypothetical order meets the same limit, because it is never in the history either. An exploratory follow-up puts 22.2 of these points on fills that left no trace at all ([below](#exploratory-how-much-of-the-real-fill-left-a-trace)).
+- **Flow the data cannot show: 32.4 points** (100 − 67.6). Even at the exact place, a twin can only fill on trades it can see: trades on orders behind it, or through its price. A taker that stopped inside the real order leaves no trace once that order is hidden. This is a limit of the test, not of the simulator: hiding the order deletes the taker size that hit it, while an order you add to a recorded market deletes nothing ([why the held-out test is a floor](#why-the-held-out-test-is-a-floor)). Through 0.11.0 this page said a hypothetical order meets the same limit. That was wrong ([corrections](corrections.md)). An exploratory follow-up puts 22.1 of these points on fills that left no trace at all ([below](#exploratory-how-much-of-the-real-fill-left-a-trace)).
 
 **By queue ahead at add (reliability).** Recall rises from **35.0%** for orders with nothing ahead of them to **69.8%** for those behind more than $1M. Orders at the front of a new level are where flow most often stops in the order itself.
 
@@ -40,32 +40,54 @@ Order-level disagreement, the Brier score of a yes/no prediction, is 0.3%, but t
 
 A twin at or behind its real order's place fills only on a trade that reached past the real order's place or through its price, and either would have filled the real order. So for an order that never traded, such a twin cannot fill unless the simulator has a bug (a print-through or an ordering error), and the 0 of 2,382,411 says there was none. Only the 0.3% of twins placed ahead of the real order can fill where it did not, and their false fills were not reported separately in this run; that count needs a rerun on the per-order outputs. The same holds for `own-orders`' "0 false fills", which uses the same design.
 
+## Why the held-out test is a floor
+
+The test hides a real order and asks the simulator to find its fills in what is left. What is left no longer holds the taker size that order absorbed. Take three bids at one price, in queue order A (2), X (3), D (5), and a taker that sells 4. A fills 2 and X fills 2. Hide X: the record now shows one trade, 2 on A, and nothing behind X's place. A twin at X's exact place fills 0 of the real 2, and no simulator could do better from that record.
+
+Now the case the simulator is for. X was never there. The record shows A fill 2 and D fill 2. Add a hypothetical order H behind A: 2 traded on an order behind H, so H fills 2. That is what the exchange would have done with H in the book. The taker's 4 is all in the record, because it traded on someone.
+
+So at its exact place a twin of a hidden order gets what an order directly behind the real one would have got, which is only the size that went past it. An added order gets the size that reached its place.
+
+- **Checked on a small matching engine** (`tests/conserved_flow.rs`): random books and flow are run twice, with an order X and without it. A hypothetical order added to the run without X fills, block by block, exactly what X filled in the run with it, whenever no taker was cut off at a limit at X's price or better. Where one was, the hypothetical fills less, by no more than the size cut off. The held-out twin of X in the run with X gets exactly the size that traded past X. On the 512 seeded cases: X really filled 9,451 lots, the hypothetical order 9,330 (98.7%), the held-out twin 5,193 (54.9%). It also passed 200,000 random cases.
+- **On the node data**, the miss splits the same way ([order by order](fidelity-node.md#where-the-missing-395-points-go)): 36.3 of the 39.5 points are size that did not go past the real order, and 3.2 are placement. Of the 63.7% that did go past, the simulator's twin gets 60.5, which is 95%. An independent replay of the exact-place number in plain Python agrees on all 32,429 orders that traded.
+
+What still makes a simulated order fill less than a real one would have:
+
+- **Placement in its block.** A simulated order goes after its block's recorded post-only adds. That is the 3.2 points (node) and 6.4 points (Oxford) above.
+- **Takers cut off at their limit.** An IOC that ran out of book at its limit shows only what it traded. With your order there it would have traded more. How much that is on real data is not measured here.
+- **Behavior is held fixed**, as everywhere in a replay.
+
+This is not a new headline number. Real data has no record of what an order that was never sent would have filled, so the conserved-flow case can be checked only on a synthetic engine. A test that credited the hidden order's own fills back to its twin would score near 100% at the exact place by construction, so it is not run. The held-out numbers stay as reported.
+
 ## What this means for a user
 
 - The simulator showed no fill-ordering bug on 2.4 M held-out Oxford orders. That is not evidence that it cannot invent fills ahead of the real queue, which this test barely exercised.
-- Predicted fill size is low by about a third overall. It's low by about two thirds at the front of a new level and for GTC orders that rest. Treat simulated fill rates as conservative, with the miss concentrated where takers stop in your order.
+- The 61.2% and 60.5% are floors for the order you simulate, not estimates of its error. Most of the miss is taker size the test deletes by hiding the real order ([next section](#why-the-held-out-test-is-a-floor)). Your order is not in the recording, so nothing is deleted for it. What does carry over is the in-block placement rule (3.2 points on node data, 6.4 on Oxford) and takers the recording cut off at their limit price.
+- Simulated fills still lean low, never high, for those two reasons.
 - Behavior is held fixed. How others would react to your order is not tested here.
 
 ## Deviations from the plan
 
 - **Per-hour outputs.** The plan says the per-hour outputs go under `study/fidelity/`. The raw per-order outputs (about 78 MB, with Oxford order ids) stay on the run machine. The repo has the per-hour sums that the report is built from (`study/fidelity/fidelity_sums.json.gz`, 120 hours, with the run manifest), so every number here can be rebuilt from the repo.
-- **Exploratory follow-up**, added after the results were seen: the trace measure below (`fidelity::visible_fills`, `examples/holdout_visibility`, run at a8588d8 on the same 120 hours and orders, 0 failed). It has no interval and is labeled exploratory wherever it appears.
+- **Exploratory follow-up**, added after the results were seen: the trace measure below (`fidelity::visible_fills`, `examples/holdout_visibility`, first run at a8588d8, rerun at 14e29ec after a fix to the measure, on the same 120 hours and orders, 0 failed). It has no interval and is labeled exploratory wherever it appears.
 
 ## Exploratory: how much of the real fill left a trace
 
-Not preregistered. For each real fill of a sampled order, it asks whether the same block also traded, on the same side, an order queued behind it or at a worse price. If not, the taker stopped inside the order, and nothing in the market without the order shows that fill. "With a trace" is an upper bound on what any simulator could credit: it counts the whole fill once any trade went past the order, while a twin can only fill on the size that went past.
+Not preregistered. For each real fill of a sampled order, it asks whether the same block also traded, on the same side, an order queued behind it or at a worse price. If not, the taker stopped inside the order, and nothing in the market without the order shows that fill. "With a trace" is generous in total: it counts the whole fill once any trade went past the order, while a twin can only fill on the size that went past. It is not a ceiling order by order. A twin keeps its full size after a fill the real order took with no trace, so it can catch up on later trades.
 
 | Real fill notional (pooled, USD) | Real | With a trace | Twin | Exact place |
 |---|---:|---:|---:|---:|
-| Post-only, filled (11,788 orders) | 93.5 M | 94.0% | 75.5% | 83.6% |
-| GTC, filled (1,292) | 8.0 M | 48.2% | 19.8% | 19.8% |
+| Post-only, filled (11,788 orders) | 93.5 M | 94.1% | 75.5% | 83.6% |
+| GTC, filled (1,292) | 8.0 M | 48.3% | 19.8% | 19.8% |
 | Post-only, canceled after partial fills | 16.3 M | 0.0% | 0.0% | 0.0% |
-| All | 118.0 M | **77.8%** | **61.2%** | **67.6%** |
+| All | 118.0 M | **77.9%** | **61.2%** | **67.6%** |
 
 The twin and exact-place columns match P1 and S3 above, which serves as a check that the two runs agree.
 
-- **22.2 points of the 38.8-point miss left no trace at all.** No simulator that sees the market without the order can recover them, and a hypothetical order meets the same limit. The rest (16.6 points) had a trace: 6.4 points are placement, and the remainder is size that a trace shows only in part.
-- **GTC orders:** about half their fill notional left no trace (all coins: BTC 67%, ETH 36%, SOL 45% with a trace). At the exact place the twin recovers no more than the simulator's own twin, so placement plays no part. GTC orders that came to rest are few (1,292 filled) and lumpy: on 2025-12-30, the twin recovered $79k of $1.18 M with a trace.
+Through 0.11.0 the trace column read 77.8% (94.0% and 48.2% in the first two rows). The measure took "queued behind" from the order of adds, missed takers that rest through the order's price, and counted trades from before the order was added in its block. Fixed with a failing test for each, it moves by 0.1 point here ([corrections](corrections.md)). On node data, where priority adds reorder the queue, it moves more: the old reading gives 76.5% and the fixed one 74.9% ([fidelity-node.md](fidelity-node.md#where-the-missing-395-points-go)).
+
+- **22.1 points of the 38.8-point miss left no trace at all.** No simulator that sees the market without the order can recover them. An order that was never in the market loses nothing this way ([above](#why-the-held-out-test-is-a-floor)). The rest (16.7 points) had a trace: 6.4 points are placement, and the remainder is size that a trace shows only in part.
+- **GTC orders:** about half their fill notional left no trace (all coins: BTC 67%, ETH 37%, SOL 45% with a trace). At the exact place the twin recovers no more than the simulator's own twin, so placement plays no part. GTC orders that came to rest are few (1,292 filled) and lumpy: on 2025-12-30, the twin recovered $79k of $1.18 M with a trace.
 - **Partial fills before a cancel** ($16.3 M) almost never leave a trace ($390), as section "By fate" predicts.
 
 What this does not show: why takers stop inside GTC orders more often. One reading is that a GTC order improving the price often sits alone at a new level and gets hit by a taker sized to it. That is untested.
