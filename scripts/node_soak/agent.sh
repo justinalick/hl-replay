@@ -47,10 +47,13 @@ while true; do
     put last_restart $(date +%s); put prog_at $(date +%s)
   fi
   BN=; LAG=; p=$(probe) && read -r BN LAG <<<"$p"
-  [ "$BN" = "$(get prog)" ] || { put prog "$BN"; put prog_at $now; }
+  # A node catching up reports blocks in its log before it writes any out.
+  at="$BN $(tail -c 300000 ~/node.log 2>/dev/null | grep -a 'applied block' | tail -n 1 | cksum)"
+  [ "$at" = "$(get prog)" ] || { put prog "$at"; put prog_at $now; }
   since_r=$(( now - $(num last_restart) )); since_p=$(( now - $(num prog_at) ))
-  if [ -z "$BN" ]; then [ $since_r -ge 1200 ] && node_restart "no blocks after ${since_r}s"
-  elif [ $since_p -ge 480 ] && [ $since_r -ge 480 ]; then node_restart "no progress for ${since_p}s"; fi
+  if [ -z "$BN" ] && [ $since_r -ge 420 ] && tail -n 300 ~/node.log | grep -aq 'could not read abci state'; then
+    node_restart "no state from its peers after ${since_r}s"
+  elif [ $since_p -ge 480 ] && [ $since_r -ge 1200 ]; then node_restart "no progress for ${since_p}s"; fi
   if [ -z "$(get started)" ] && [ -n "$LAG" ] && [ "$LAG" -lt 110 ]; then
     n=$(( $(num steady) + 1 )); put steady $n
     if [ $n -ge 10 ]; then # ten minutes near the tip

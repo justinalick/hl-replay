@@ -23,11 +23,13 @@ p.add_argument("--rev", required=True); p.add_argument("--restart", required=Tru
 p.add_argument("--tag", default="hl-replay-soak"); p.add_argument("--type", default="r6a.4xlarge")
 p.add_argument("--az", default="ap-northeast-1a"); p.add_argument("--ami", default="ami-007f48aa12f9dbe17")
 p.add_argument("--boundary", help="permissions boundary policy for the role, if your account needs one"); p.add_argument("--role-prefix", default="")
+p.add_argument("--label", action="append", default=[], help="KEY=VALUE tag for everything created; repeat it")
 p.add_argument("action", choices=["plan", "launch", "status", "teardown"])
 a = p.parse_args()
 s = boto3.Session(profile_name=a.profile, region_name="ap-northeast-1")
 ec2, iam, s3 = s.client("ec2"), s.client("iam"), s.client("s3")
 here, role, prefix = pathlib.Path(__file__).parent, a.role_prefix + a.tag, "soak-24h"
+tags = [{"Key": "Name", "Value": a.tag}] + [dict(zip(("Key", "Value"), x.split("=", 1))) for x in a.label]
 mine = [{"Name": "tag:Name", "Values": [a.tag]}]
 
 
@@ -71,20 +73,21 @@ elif a.action == "launch":
     trust = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
     acct = s.client("sts").get_caller_identity()["Account"]
     bound = {"PermissionsBoundary": f"arn:aws:iam::{acct}:policy/{a.boundary}"} if a.boundary else {}
-    iam.create_role(RoleName=role, AssumeRolePolicyDocument=json.dumps(trust), **bound)
+    iam.create_role(RoleName=role, AssumeRolePolicyDocument=json.dumps(trust), Tags=tags, **bound)
     iam.put_role_policy(RoleName=role, PolicyName="write-results", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{a.bucket}/{prefix}/*"}]}))
-    iam.create_instance_profile(InstanceProfileName=role)
+    iam.create_instance_profile(InstanceProfileName=role, Tags=tags)
     iam.add_role_to_instance_profile(InstanceProfileName=role, RoleName=role)
     vpc = ec2.describe_vpcs(Filters=[{"Name": "is-default", "Values": ["true"]}])["Vpcs"][0]["VpcId"]
-    sg = ec2.create_security_group(GroupName=a.tag, Description="node gossip in, nothing else", VpcId=vpc)["GroupId"]
+    sg = ec2.create_security_group(GroupName=a.tag, Description="node gossip in, nothing else", VpcId=vpc,
+        TagSpecifications=[{"ResourceType": "security-group", "Tags": tags}])["GroupId"]
     ec2.authorize_security_group_ingress(GroupId=sg, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 4001, "ToPort": 4002, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}])
     time.sleep(12)  # the instance profile takes a moment to be visible to EC2
     i = ec2.run_instances(ImageId=a.ami, InstanceType=a.type, MinCount=1, MaxCount=1, UserData=ud, SecurityGroupIds=[sg],
         Placement={"AvailabilityZone": a.az}, IamInstanceProfile={"Name": role}, InstanceInitiatedShutdownBehavior="terminate",
         MetadataOptions={"HttpTokens": "required"},
         BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 600, "VolumeType": "gp3", "DeleteOnTermination": True}}],
-        TagSpecifications=[{"ResourceType": t, "Tags": [{"Key": "Name", "Value": a.tag}]} for t in ("instance", "volume")])["Instances"][0]
+        TagSpecifications=[{"ResourceType": t, "Tags": tags} for t in ("instance", "volume", "network-interface")])["Instances"][0]
     print("launched", i["InstanceId"], i["LaunchTime"])
 elif a.action == "status":
     for i in boxes(): print(i["InstanceId"], i["InstanceType"], i["State"]["Name"], i.get("InstanceLifecycle", "on-demand"), i["LaunchTime"])

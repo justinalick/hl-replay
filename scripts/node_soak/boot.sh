@@ -1,6 +1,8 @@
 #!/bin/bash
 # EC2 user-data (root). The box terminates itself: shutdown behaviour is "terminate".
 shutdown -h +1680
+# The timer does not survive a reboot, so a rebooted server ends at once.
+printf '#!/bin/sh\nshutdown -h now\n' > /var/lib/cloud/scripts/per-boot/end.sh; chmod +x /var/lib/cloud/scripts/per-boot/end.sh
 exec > >(tee -a /var/log/soak-boot.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
 U=/home/ubuntu
