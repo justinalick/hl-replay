@@ -1,0 +1,341 @@
+//! Live mode left running for weeks: what a node, an operator's cron jobs
+//! and restarts do to it. Each test but the last, a guard on pruning,
+//! failed before the change it came with.
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, Read as _, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use hl_replay::Scale;
+use hl_replay::live::{Health, Live, LiveConfig, Note};
+use hl_replay::node::open;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
+const SEED: u64 = 1_260_150_000;
+const END: u64 = 1_260_160_000;
+const STREAMS: [&str; 2] = ["raw_book_diffs", "fills"];
+
+fn lines(kind: &str) -> Vec<String> {
+    open(format!("{DIR}/sol_{}_{END}_node_{kind}.jsonl.gz", SEED + 1))
+        .unwrap()
+        .lines()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn checkpoint_json(h: u64) -> String {
+    let mut s = String::new();
+    open(format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"))
+        .unwrap()
+        .read_to_string(&mut s)
+        .unwrap();
+    s
+}
+
+/// A node data directory being written.
+struct Node {
+    dir: tempfile::TempDir,
+    diffs: Vec<String>,
+    fills: Vec<String>,
+}
+
+impl Node {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("checkpoints")).unwrap();
+        let n = Self {
+            dir,
+            diffs: lines("raw_book_diffs"),
+            fills: lines("fills"),
+        };
+        for s in STREAMS {
+            fs::create_dir_all(n.hour(s, "16").parent().unwrap()).unwrap();
+        }
+        n
+    }
+
+    fn ck(&self) -> PathBuf {
+        self.dir.path().join("checkpoints")
+    }
+
+    fn hour(&self, stream: &str, name: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join(format!("node_{stream}_by_block/hourly/20260206/{name}"))
+    }
+
+    fn text(&self, stream: &str, from: u64, to: u64) -> String {
+        let all = if stream == "fills" {
+            &self.fills
+        } else {
+            &self.diffs
+        };
+        let i = |b: u64| usize::try_from(b - SEED - 1).unwrap();
+        all[i(from)..=i(to)]
+            .iter()
+            .flat_map(|l| [l, "\n"])
+            .collect()
+    }
+
+    fn write(&self, stream: &str, hour: &str, from: u64, to: u64) {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.hour(stream, hour))
+            .unwrap()
+            .write_all(self.text(stream, from, to).as_bytes())
+            .unwrap();
+    }
+
+    fn write_both(&self, hour: &str, from: u64, to: u64) {
+        for s in STREAMS {
+            self.write(s, hour, from, to);
+        }
+    }
+
+    fn file_seed(&self) {
+        fs::write(
+            self.ck().join(format!("{SEED}.json")),
+            checkpoint_json(SEED),
+        )
+        .unwrap();
+    }
+
+    fn cfg(&self) -> LiveConfig {
+        let mut c = LiveConfig::new(self.dir.path(), self.ck(), &[("SOL", Scale::perp(2))]);
+        c.stall = Duration::from_secs(60);
+        c
+    }
+}
+
+fn poll_until(live: &mut Live, notes: &mut Vec<Note>, done: impl Fn(&Live, &[Note]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !done(live, notes) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out at {:?} {:?}: {notes:?}",
+            live.head(),
+            live.health()
+        );
+        notes.extend(live.poll().unwrap().notes);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn age(p: &Path, by: Duration) {
+    fs::File::options()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(SystemTime::now() - by)
+        .unwrap();
+}
+
+/// An info server that always answers with the checkpoint at the height
+/// `at` holds, and counts the requests.
+fn info_server(at: Arc<AtomicU64>, asked: Arc<AtomicU64>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !req.ends_with(b"}") {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0);
+                req.extend_from_slice(&buf[..n]);
+            }
+            let req = String::from_utf8(req).unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+            let h = at.load(Ordering::SeqCst);
+            fs::write(
+                body["outPath"].as_str().unwrap(),
+                format!("[{h}, {}]", checkpoint_json(h)),
+            )
+            .unwrap();
+            asked.fetch_add(1, Ordering::SeqCst);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
+                .unwrap();
+        }
+    });
+    addr
+}
+
+/// The node stops writing fills for hours while diffs go on: the diffs
+/// wait on disk, not in memory, and the book is right once fills resume.
+#[test]
+fn a_stream_that_stops_does_not_fill_memory() {
+    let n = Node::new();
+    n.file_seed();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let mut cfg = n.cfg();
+    cfg.max_read_ahead = 1 << 20;
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    n.write("raw_book_diffs", "16", SEED + 101, END);
+    let waiting = fs::metadata(n.hour("raw_book_diffs", "16")).unwrap().len();
+    assert!(waiting > 10 << 20, "{waiting}");
+    for _ in 0..50 {
+        notes.extend(live.poll().unwrap().notes);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // At most the limit plus one 4 MB read.
+    for (stream, bytes) in live.read_ahead() {
+        assert!(bytes <= 5 << 20, "{stream} holds {bytes} bytes");
+    }
+    n.write("fills", "16", SEED + 101, END);
+    fs::write(n.ck().join(format!("{END}.json")), checkpoint_json(END)).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert_eq!(live.counts().stopped, 0, "{notes:?}");
+    assert!(live.read_ahead().all(|(_, b)| b == 0));
+}
+
+/// `compute-l4-snapshots` takes seconds to write a file: one seen half
+/// written is read again when it is whole.
+#[test]
+fn a_checkpoint_seen_half_written_is_read_again() {
+    let n = Node::new();
+    n.file_seed();
+    n.write_both("16", SEED + 1, END);
+    let whole = checkpoint_json(END);
+    let p = n.ck().join(format!("{END}.json"));
+    let mut live = Live::open(n.cfg()).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    fs::write(&p, &whole[..whole.len() / 2]).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.counts().bad_checkpoints == 1
+    });
+    fs::write(&p, &whole).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert_eq!(live.counts().bad_checkpoints, 1, "{notes:?}");
+}
+
+/// A cron job compresses the hour just finished while live mode is still
+/// at its end: the half-written copy is not the next hour.
+#[test]
+fn a_compressed_copy_of_the_open_hour_is_not_read() {
+    let n = Node::new();
+    n.file_seed();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let mut live = Live::open(n.cfg()).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.head().is_some_and(|h| h.0 == SEED + 100) && l.book("SOL").is_some()
+    });
+    for s in STREAMS {
+        fs::write(n.hour(s, "16.gz"), b"\x1f\x8b\x08 not finished").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    notes.extend(live.poll().unwrap().notes);
+    n.write_both("17", SEED + 101, SEED + 200);
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.head().is_some_and(|h| h.0 == SEED + 200)
+    });
+    // And a restart with both copies there reads the whole one.
+    let mut live = Live::open(n.cfg()).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.head().is_some_and(|h| h.0 == SEED + 200) && l.book("SOL").is_some()
+    });
+    assert!(
+        !notes
+            .iter()
+            .any(|n| matches!(n, Note::Repeat { .. } | Note::Stopped { .. })),
+        "{notes:?}"
+    );
+}
+
+/// Serving stops on a gap: the info server is asked at once, not when the
+/// next snapshot is due (or two minutes after the last).
+#[test]
+fn a_stop_asks_the_info_server_at_once() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    at.store(END, Ordering::SeqCst);
+    // Blocks 101 to 199 never come.
+    n.write_both("16", SEED + 200, END);
+    let t = Instant::now();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(live.counts().stopped, 1);
+}
+
+/// A restart soon after a match does not take another snapshot of hundreds
+/// of megabytes, so a crash loop can't fill the disk; and what an earlier
+/// run left is deleted once a later checkpoint has matched.
+#[test]
+fn restarts_do_not_leave_snapshots_behind() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
+    let mut notes = Vec::new();
+    for _ in 0..5 {
+        // Dropped without warning, as a killed process is.
+        let mut live = Live::open(cfg.clone()).unwrap();
+        poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+        for _ in 0..20 {
+            notes.extend(live.poll().unwrap().notes);
+        }
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "{notes:?}");
+    let left = n.ck().join(format!("{SEED}.l4_snapshot.json"));
+    let mine = n.ck().join(format!("{}.l4_snapshot.json", SEED - 1));
+    fs::write(&mine, "not listed: the user's own file").unwrap();
+    let request = n.ck().join("info_l4_snapshot.1.json.tmp");
+    fs::write(&request, "killed while asking").unwrap();
+    for p in [&left, &mine, &request] {
+        age(p, Duration::from_secs(7_200));
+    }
+    let mut live = Live::open(cfg).unwrap();
+    assert!(!request.exists());
+    assert!(left.exists());
+    n.write_both("16", SEED + 101, END);
+    fs::write(n.ck().join(format!("{END}.json")), checkpoint_json(END)).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert!(!left.exists(), "an abandoned snapshot was kept");
+    assert!(mine.exists(), "the user's file was deleted");
+}
+
+/// Snapshots a run was told to keep are not abandoned ones.
+#[test]
+fn kept_snapshots_stay_kept() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(info_server(at, asked));
+    cfg.prune_snapshots = false;
+    drop(Live::open(cfg).unwrap());
+    let kept = n.ck().join(format!("{SEED}.l4_snapshot.json"));
+    age(&kept, Duration::from_secs(7_200));
+    let mut live = Live::open(n.cfg()).unwrap();
+    n.write_both("16", SEED + 101, END);
+    fs::write(n.ck().join(format!("{END}.json")), checkpoint_json(END)).unwrap();
+    poll_until(&mut live, &mut Vec::new(), |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert!(kept.exists());
+}

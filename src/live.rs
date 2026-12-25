@@ -150,6 +150,10 @@ pub struct LiveConfig {
     /// When not watching: how long [`Live::run`] sleeps when there is
     /// nothing new.
     pub poll_every: Duration,
+    /// Bytes of lines held per stream while another stream is behind.
+    /// Past it the stream is left on disk until the others catch up, so a
+    /// node that stops writing one stream can't fill memory with the rest.
+    pub max_read_ahead: usize,
 }
 
 impl LiveConfig {
@@ -175,6 +179,7 @@ impl LiveConfig {
             watch: true,
             rescan_every: Duration::from_millis(100),
             poll_every: Duration::from_millis(2),
+            max_read_ahead: 64 << 20,
         }
     }
 }
@@ -337,9 +342,13 @@ pub struct Stats {
     pub events: u64,
     /// Per block: from the node writing the block's last line
     /// (`local_time`) to the book holding it. Only blocks read while the
-    /// node was writing them (not catch-up), at most the last 1,000,000.
+    /// node was writing them (not catch-up), the last 1,000,000, in no
+    /// particular order.
     pub latency_ns: Vec<u64>,
-    /// Per block: time to decode and apply it, once its lines were read.
+    /// Blocks `latency_ns` was measured on since [`Live::open`].
+    pub latency_seen: u64,
+    /// Per block: time to decode and apply it, once its lines were read;
+    /// the last 1,000,000 blocks, in no particular order.
     pub cost_ns: Vec<u64>,
     /// Total time reading, splitting and hashing new lines, over polls that
     /// found some (divide by `blocks` for a per-block figure).
@@ -366,6 +375,16 @@ impl Stats {
 }
 
 const MAX_SAMPLES: usize = 1_000_000;
+
+/// Keep the last `cap` samples: `seen` counts those before this one.
+fn keep_last(v: &mut Vec<u64>, seen: u64, x: u64, cap: usize) {
+    if v.len() < cap {
+        v.push(x);
+    } else {
+        let i = usize::try_from(seen % cap as u64).expect("below cap");
+        v[i] = x;
+    }
+}
 
 /// A hypothetical order's state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -499,6 +518,8 @@ struct Tail {
     hashes: VecDeque<u64>,
     hash_base: u64,
     out: VecDeque<Got>,
+    /// Bytes of the lines in `out`.
+    queued: usize,
     last_line: Instant,
     last_list: Option<Instant>,
     caught_up: bool,
@@ -524,6 +545,7 @@ impl Tail {
             hashes: VecDeque::new(),
             hash_base: 0,
             out: VecDeque::new(),
+            queued: 0,
             last_line: Instant::now(),
             last_list: None,
             caught_up: false,
@@ -547,6 +569,7 @@ impl Tail {
         self.next = None;
         self.hashes.clear();
         self.out.clear();
+        self.queued = 0;
         self.partial.clear();
         self.caught_up = false;
         if let Some(p) = files.get(pick) {
@@ -567,8 +590,7 @@ impl Tail {
     }
 
     fn open(&mut self, p: PathBuf) -> io::Result<()> {
-        let name = p.to_string_lossy();
-        let growing = !(name.ends_with(".gz") || name.ends_with(".zst"));
+        let growing = growing(&p);
         let src: Box<dyn Read> = if growing {
             Box::new(File::open(&p)?)
         } else {
@@ -601,10 +623,27 @@ impl Tail {
         })
     }
 
-    /// Read what is new; returns problems found.
-    fn poll(&mut self, notes: &mut Vec<Note>, trouble: &mut Vec<Trouble>) -> io::Result<()> {
+    /// Take the oldest line read.
+    fn pop(&mut self) -> Option<Got> {
+        let g = self.out.pop_front()?;
+        self.queued -= g.line.len();
+        Some(g)
+    }
+
+    /// Read what is new, up to `cap` bytes of lines waiting; returns
+    /// problems found.
+    fn poll(
+        &mut self,
+        cap: usize,
+        notes: &mut Vec<Note>,
+        trouble: &mut Vec<Trouble>,
+    ) -> io::Result<()> {
         let now = Instant::now();
         for _ in 0..64 {
+            if self.queued >= cap && !self.out.is_empty() {
+                // The rest stays on disk until the other streams catch up.
+                return Ok(());
+            }
             let Some(src) = self.src.as_mut() else {
                 if let Some(p) = self.next_file(now)? {
                     self.open(p)?;
@@ -744,6 +783,7 @@ impl Tail {
             self.hash_base += 1;
         }
         self.next = Some(b.saturating_add(1));
+        self.queued += line.len();
         self.out.push_back(Got {
             block: b,
             line,
@@ -817,7 +857,9 @@ fn arrival_points(events: &[Event], takers_last: bool) -> (usize, usize) {
     (alo, taker)
 }
 
-fn hour_key(path: &Path) -> Option<(&Path, u32, &Path)> {
+/// Day directory and hour. A compressed copy of an hour has its key, so it
+/// is never read as the hour after it.
+fn hour_key(path: &Path) -> Option<(&Path, u32)> {
     let hour = path
         .file_name()?
         .to_string_lossy()
@@ -825,31 +867,38 @@ fn hour_key(path: &Path) -> Option<(&Path, u32, &Path)> {
         .next()?
         .parse()
         .ok()?;
-    Some((path.parent()?, hour, path))
+    Some((path.parent()?, hour))
 }
 
-/// `hourly/{date}/{hour}[.ext]` under `dir`, in time order.
+/// An empty list when `r` failed because the directory is gone: retention
+/// may delete a day between listing it and reading it.
+fn list(r: io::Result<std::fs::ReadDir>) -> io::Result<Vec<PathBuf>> {
+    match r {
+        Ok(d) => Ok(d.filter_map(Result::ok).map(|e| e.path()).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `hourly/{date}/{hour}[.ext]` under `dir`, in time order, one file per
+/// hour: the plain one while an operator's compressed copy sits (or is
+/// still being written) next to it.
 fn hourly(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    if !dir.is_dir() {
-        return Ok(out);
-    }
-    let mut days: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    let mut days = list(std::fs::read_dir(dir))?;
+    days.retain(|p| p.is_dir());
     days.sort();
     for day in days {
-        let mut hours: Vec<(u32, PathBuf)> = std::fs::read_dir(&day)?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
+        let mut hours: Vec<(u32, PathBuf)> = list(std::fs::read_dir(&day))?
+            .into_iter()
             .filter_map(|p| {
-                let (_, hour, _) = hour_key(&p)?;
+                let (_, hour) = hour_key(&p)?;
                 Some((hour, p))
             })
             .collect();
+        // "9" sorts before "9.gz".
         hours.sort();
+        hours.dedup_by_key(|h| h.0);
         out.extend(hours.into_iter().map(|(_, p)| p));
     }
     Ok(out)
@@ -919,6 +968,23 @@ fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
     Ok(lo)
 }
 
+/// About the last block of a node file: the last line start found within
+/// 1 MB of its end (its first block, for a compressed one).
+fn near_last_block(p: &Path) -> io::Result<Option<u64>> {
+    if !growing(p) {
+        return first_block(p);
+    }
+    let mut f = File::open(p)?;
+    let at = line_before(&mut f, u64::MAX)?;
+    block_at(&mut f, at)
+}
+
+/// Whether the node may still append to this file (it is not compressed).
+fn growing(p: &Path) -> bool {
+    let name = p.to_string_lossy();
+    !(name.ends_with(".gz") || name.ends_with(".zst"))
+}
+
 /// The first block number in a node file, if it has a whole first line.
 fn first_block(p: &Path) -> io::Result<Option<u64>> {
     let mut r = node::open(p).map_err(|e| io::Error::other(e.to_string()))?;
@@ -945,7 +1011,13 @@ fn stream_dir(root: &Path, stream: &str) -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
-type Loaded = (u64, PathBuf, Result<Vec<Checkpoint>, String>);
+/// Height, file, the file as it was when read, and what it held.
+type Loaded = (
+    u64,
+    PathBuf,
+    Option<FileStamp>,
+    Result<Vec<Checkpoint>, String>,
+);
 
 /// Waits as [`Live::wait`] does; from [`Live::waiter`].
 #[derive(Clone, Debug)]
@@ -1053,6 +1125,48 @@ struct Delivery {
     catchup_at: u64,
 }
 
+/// Start from a fresh info-server snapshot rather than a checkpoint more
+/// than this many blocks behind the node's files.
+const MAX_START_BEHIND: u64 = 10_000;
+
+/// Length and modification time of a file.
+type FileStamp = (u64, Option<SystemTime>);
+
+fn stamp(p: &Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
+/// What [`Live`] has reported since it was opened, by kind of [`Note`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveCounts {
+    /// [`Note::Seeded`].
+    pub seeded: u64,
+    /// [`Note::Verified`].
+    pub verified: u64,
+    /// [`Note::Stopped`].
+    pub stopped: u64,
+    /// [`Note::Stall`].
+    pub stalls: u64,
+    /// [`Note::BadCheckpoint`], failed info-server requests included.
+    pub bad_checkpoints: u64,
+}
+
+impl LiveCounts {
+    fn add(&mut self, notes: &[Note]) {
+        for n in notes {
+            match n {
+                Note::Seeded { .. } => self.seeded += 1,
+                Note::Verified { .. } => self.verified += 1,
+                Note::Stopped { .. } => self.stopped += 1,
+                Note::Stall { .. } => self.stalls += 1,
+                Note::BadCheckpoint { .. } => self.bad_checkpoints += 1,
+                Note::Repeat { .. } | Note::Rollover { .. } | Note::Truncated { .. } => {}
+            }
+        }
+    }
+}
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
@@ -1081,8 +1195,16 @@ pub struct Live {
     queued: Vec<Note>,
     /// Info-server snapshots this view wrote, by height.
     own_snapshots: BTreeMap<u64, PathBuf>,
+    /// Checkpoint files that could not be read, as they were then: read
+    /// again if they change (one still being written when first seen).
+    unreadable: FxHashMap<PathBuf, FileStamp>,
     last_scan: Option<Instant>,
     last_snapshot: Option<Instant>,
+    /// The last request to the info server failed: ask again sooner.
+    snapshot_failed: bool,
+    /// Serving stopped since the last request: ask now.
+    snapshot_now: bool,
+    counts: LiveCounts,
     snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
     stall_noted: Option<(Stream, u64)>,
     scratch: Vec<Event>,
@@ -1099,6 +1221,7 @@ impl Live {
     ///
     /// [`LiveError::Config`] when a needed stream is missing or no market
     /// is given; [`LiveError::Io`] when a directory cannot be read.
+    #[allow(clippy::too_many_lines)] // mostly the initial field values
     pub fn open(cfg: LiveConfig) -> Result<Self, LiveError> {
         if cfg.markets.is_empty() {
             return Err(LiveError::Config("give at least one market".into()));
@@ -1164,6 +1287,10 @@ impl Live {
             loading: None,
             last_scan: None,
             last_snapshot: None,
+            snapshot_failed: false,
+            snapshot_now: false,
+            unreadable: FxHashMap::default(),
+            counts: LiveCounts::default(),
             snapshot_job: None,
             stall_noted: None,
             scratch: Vec::new(),
@@ -1176,6 +1303,7 @@ impl Live {
             own_snapshots: BTreeMap::new(),
             cfg,
         };
+        remove_abandoned_requests(&live.cfg.checkpoints);
         live.start_watch();
         live.scan_checkpoints(true)?;
         live.snapshot_first()?;
@@ -1205,9 +1333,11 @@ impl Live {
         Ok(live)
     }
 
-    /// With an info server and no checkpoint the files reach, ask it for
-    /// one now and start right after it, instead of at the top of the
-    /// newest hour (minutes of catch-up on mainnet). On failure, start as
+    /// With an info server and no recent checkpoint the files reach, ask it
+    /// for one now and start right after it, instead of at the top of the
+    /// newest hour, or hours back at the last checkpoint of a run that
+    /// ended then (each hour behind is minutes of catch-up on mainnet, and
+    /// the books served meanwhile are that old). On failure, start as
     /// without; [`Self::poll`] asks again on its schedule and says why.
     fn snapshot_first(&mut self) -> io::Result<()> {
         let Some(addr) = self.cfg.info_server.clone() else {
@@ -1215,21 +1345,49 @@ impl Live {
         };
         let files = hourly(&self.tails[0].dir)?;
         let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
-        if self
+        let usable = self
             .pending
             .keys()
-            .any(|&h| first_diff.is_some_and(|f| f <= h + 1))
-        {
-            return Ok(());
-        }
-        if let Ok((p, created)) = take_info_snapshot(&addr, &self.cfg.checkpoints) {
-            if created {
-                self.note_own_snapshot(p);
+            .rev()
+            .copied()
+            .find(|&h| first_diff.is_some_and(|f| f <= h + 1));
+        if let Some(h) = usable {
+            let tip = files.last().map(|p| near_last_block(p)).transpose()?;
+            if tip.flatten().is_none_or(|t| t <= h + MAX_START_BEHIND) {
+                // A restart soon after a match: no need for another file of
+                // hundreds of MB until the next one is due.
+                self.last_snapshot = Some(Instant::now());
+                return Ok(());
             }
-            self.last_snapshot = Some(Instant::now());
-            self.scan_checkpoints(true)?;
+        }
+        self.last_snapshot = Some(Instant::now());
+        match take_info_snapshot(&addr, &self.cfg.checkpoints) {
+            Ok((p, created)) => {
+                if created {
+                    self.note_own_snapshot(p);
+                }
+                self.scan_checkpoints(true)?;
+            }
+            Err(reason) => {
+                self.snapshot_failed = true;
+                self.queued.push(Note::BadCheckpoint {
+                    file: PathBuf::from(&addr),
+                    reason,
+                });
+            }
         }
         Ok(())
+    }
+
+    /// Notes counted since [`Self::open`].
+    #[must_use]
+    pub fn counts(&self) -> LiveCounts {
+        self.counts
+    }
+
+    /// Bytes of lines read and waiting for another stream, by stream.
+    pub fn read_ahead(&self) -> impl Iterator<Item = (&'static str, usize)> + '_ {
+        self.tails.iter().map(|t| (t.stream.name(), t.queued))
     }
 
     /// The markets, in the order given.
@@ -1531,6 +1689,12 @@ impl Live {
     }
 
     fn poll_inner(&mut self, single: bool) -> Result<Progress, LiveError> {
+        let p = self.poll_once(single)?;
+        self.counts.add(&p.notes);
+        Ok(p)
+    }
+
+    fn poll_once(&mut self, single: bool) -> Result<Progress, LiveError> {
         let mut p = Progress::default();
         self.scan_checkpoints(false)?;
         p.notes.append(&mut self.queued);
@@ -1551,7 +1715,7 @@ impl Live {
         let t0 = Instant::now();
         let before: usize = self.tails.iter().map(|t| t.out.len()).sum();
         for t in &mut self.tails {
-            t.poll(&mut p.notes, &mut trouble)?;
+            t.poll(self.cfg.max_read_ahead, &mut p.notes, &mut trouble)?;
         }
         // Count reading time only for polls that found lines.
         if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
@@ -1689,6 +1853,7 @@ impl Live {
             reason: reason.clone(),
         });
         self.health = Health::Resyncing { reason, need };
+        self.snapshot_now = true;
     }
 
     fn troubles(&mut self, trouble: Vec<Trouble>, notes: &mut Vec<Note>) {
@@ -1720,7 +1885,7 @@ impl Live {
                 while let Some(g) = t.out.front() {
                     if g.line.is_empty() {
                         let b = g.block;
-                        t.out.pop_front();
+                        t.pop();
                         if !t.repeating {
                             t.repeating = true;
                             p.notes.push(Note::Repeat {
@@ -1768,7 +1933,7 @@ impl Live {
                 // be decoded.
                 for t in &mut self.tails {
                     while t.out.front().is_some_and(|g| g.block < hi) {
-                        t.out.pop_front();
+                        t.pop();
                     }
                 }
                 self.stop(
@@ -1783,7 +1948,7 @@ impl Live {
                 .iter_mut()
                 .map(|t| {
                     t.repeating = false;
-                    t.out.pop_front().expect("front")
+                    t.pop().expect("front")
                 })
                 .collect();
             self.block(&got, &mut p.notes);
@@ -1884,19 +2049,28 @@ impl Live {
         if !matches!(self.health, Health::Serving { .. }) {
             self.trim_waiting_log(b);
         }
-        self.stats.blocks += 1;
         let done = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-        if self.stats.cost_ns.len() < MAX_SAMPLES {
-            self.stats
-                .cost_ns
-                .push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
-        }
+        let cost = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        keep_last(
+            &mut self.stats.cost_ns,
+            self.stats.blocks,
+            cost,
+            MAX_SAMPLES,
+        );
+        self.stats.blocks += 1;
         if got.iter().all(|g| g.fresh) {
             let written = got.iter().map(|g| g.written_ns).max().unwrap_or(0);
-            if written > 0 && self.stats.latency_ns.len() < MAX_SAMPLES {
-                self.stats.latency_ns.push(done.saturating_sub(written));
+            if written > 0 {
+                let late = done.saturating_sub(written);
+                keep_last(
+                    &mut self.stats.latency_ns,
+                    self.stats.latency_seen,
+                    late,
+                    MAX_SAMPLES,
+                );
+                self.stats.latency_seen += 1;
             }
         }
     }
@@ -2084,6 +2258,17 @@ impl Live {
             return Ok(());
         }
         self.last_scan = Some(t);
+        // One still being written when it was read is worth another try.
+        let changed: Vec<PathBuf> = self
+            .unreadable
+            .iter()
+            .filter(|(p, was)| stamp(p).is_some_and(|now| now != **was))
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in changed {
+            self.unreadable.remove(&p);
+            self.tried.remove(&p);
+        }
         for e in std::fs::read_dir(&self.cfg.checkpoints)?.filter_map(Result::ok) {
             let p = e.path();
             let name = p.to_string_lossy();
@@ -2148,13 +2333,14 @@ impl Live {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker();
         std::thread::spawn(move || {
+            let was = stamp(&path);
             let r: Result<Vec<Checkpoint>, String> = markets
                 .iter()
                 .map(|(c, s)| {
                     node::read_checkpoint_file(&path, c, *s, Some(h)).map_err(|e| e.to_string())
                 })
                 .collect();
-            let _ = tx.send((h, path, r));
+            let _ = tx.send((h, path, was, r));
             if let Some(w) = wake {
                 let _ = w.send(());
             }
@@ -2165,7 +2351,7 @@ impl Live {
 
     fn receive_checkpoint(&mut self, notes: &mut Vec<Note>) {
         let Some(rx) = &self.loading else { return };
-        let (h, path, r) = match rx.try_recv() {
+        let (h, path, was, r) = match rx.try_recv() {
             Ok(x) => x,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
@@ -2177,6 +2363,9 @@ impl Live {
         let cks = match r {
             Ok(c) => c,
             Err(reason) => {
+                if let Some(was) = was {
+                    self.unreadable.insert(path.clone(), was);
+                }
                 notes.push(Note::BadCheckpoint { file: path, reason });
                 return;
             }
@@ -2229,6 +2418,31 @@ impl Live {
     fn note_own_snapshot(&mut self, p: PathBuf) {
         if let Some(h) = height_in_name(&p) {
             self.own_snapshots.insert(h, p);
+            // Files asked to be kept are never listed, so no later run
+            // takes them for abandoned ones.
+            if self.cfg.prune_snapshots {
+                self.write_manifest(|_| true);
+            }
+        }
+    }
+
+    /// Rewrite the list of info-server snapshots in the checkpoint
+    /// directory: this view's, and those listed by others that `keep`.
+    /// It is how a later run knows which files an earlier one left.
+    fn write_manifest(&self, keep: impl Fn(&str) -> bool) {
+        let path = self.cfg.checkpoints.join(MANIFEST);
+        let mut names: std::collections::BTreeSet<String> = self
+            .own_snapshots
+            .values()
+            .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+            .collect();
+        names.extend(manifest(&path).into_iter().filter(|n| keep(n)));
+        let mut text = names.into_iter().collect::<Vec<_>>().join("\n");
+        text.push('\n');
+        // Losing the list only means files are kept.
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
         }
     }
 
@@ -2244,6 +2458,18 @@ impl Live {
                 let _ = std::fs::remove_file(p);
             }
         }
+        // Those an earlier run listed and left when it ended. A view still
+        // running prunes its own within about one interval, so only old
+        // files are abandoned.
+        let abandoned = (self.cfg.snapshot_every * 3).max(ABANDONED);
+        let dir = &self.cfg.checkpoints;
+        for n in manifest(&dir.join(MANIFEST)) {
+            let p = dir.join(&n);
+            if height_in_name(&p).is_some_and(|k| k < h) && older_than(&p, abandoned) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        self.write_manifest(|n| dir.join(n).exists());
     }
 
     fn trim_log(&mut self, h: u64) {
@@ -2310,6 +2536,7 @@ impl Live {
             match rx.try_recv() {
                 Ok(Ok((p, created))) => {
                     self.snapshot_job = None;
+                    self.snapshot_failed = false;
                     self.last_scan = None;
                     if created {
                         self.note_own_snapshot(p);
@@ -2317,6 +2544,7 @@ impl Live {
                 }
                 Ok(Err(reason)) => {
                     self.snapshot_job = None;
+                    self.snapshot_failed = true;
                     notes.push(Note::BadCheckpoint {
                         file: PathBuf::from(&addr),
                         reason,
@@ -2330,15 +2558,17 @@ impl Live {
         let due = self
             .last_snapshot
             .is_none_or(|t| t.elapsed() >= self.cfg.snapshot_every);
-        // Ask at once when waiting for a seed.
+        // Ask at once when serving stops, then every 2 minutes until a seed
+        // comes; soon again after a failure (a node restarting).
         let waiting = matches!(self.health, Health::Resyncing { .. }) && self.head.is_some();
-        let retry = waiting
-            && self
-                .last_snapshot
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(120));
-        if !due && !retry {
+        let again = Duration::from_secs(if self.snapshot_failed { 10 } else { 120 });
+        let retry = (waiting || self.snapshot_failed)
+            && self.last_snapshot.is_some_and(|t| t.elapsed() > again);
+        let ask = due || retry || (waiting && self.snapshot_now);
+        if !ask {
             return;
         }
+        self.snapshot_now = false;
         self.last_snapshot = Some(Instant::now());
         let dir = self.cfg.checkpoints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2351,6 +2581,66 @@ impl Live {
         });
         self.snapshot_job = Some(rx);
     }
+}
+
+/// List, in the checkpoint directory, of the info-server snapshots live
+/// mode wrote there: one file name a line.
+const MANIFEST: &str = ".hl-replay-snapshots";
+
+/// Files of an earlier run older than this (or three snapshot intervals)
+/// are abandoned.
+const ABANDONED: Duration = Duration::from_secs(3_600);
+
+/// Names in a snapshot list that live mode could have written: never a
+/// path, or another kind of file.
+fn manifest(p: &Path) -> Vec<String> {
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter(|n| {
+            n.strip_suffix(SNAPSHOT_SUFFIX)
+                .is_some_and(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_digit()))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn older_than(p: &Path, age: Duration) -> bool {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|a| a > age)
+}
+
+/// Delete unfinished info-server files (hundreds of MB each) that a run
+/// killed while asking left behind.
+fn remove_abandoned_requests(dir: &Path) {
+    for p in list(std::fs::read_dir(dir)).unwrap_or_default() {
+        let ours = p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n.starts_with(REQUEST_PREFIX) && n.ends_with(".json.tmp")
+        });
+        if ours && older_than(&p, ABANDONED) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+const SNAPSHOT_SUFFIX: &str = ".l4_snapshot.json";
+const REQUEST_PREFIX: &str = "info_l4_snapshot.";
+
+/// Connect to `addr`, giving each address it resolves to 5 s.
+fn connect(addr: &str) -> io::Result<std::net::TcpStream> {
+    use std::net::ToSocketAddrs as _;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for a in addr.to_socket_addrs()? {
+        match std::net::TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// Ask the node's info server for an L4 snapshot with its height, wait
@@ -2369,7 +2659,7 @@ pub fn info_snapshot(addr: &str, dir: &Path) -> Result<PathBuf, String> {
 fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String> {
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
     // Per process, so two views sharing a directory don't write one file.
-    let tmp = dir.join(format!("info_l4_snapshot.{}.json.tmp", std::process::id()));
+    let tmp = dir.join(format!("{REQUEST_PREFIX}{}.json.tmp", std::process::id()));
     let body = serde_json::json!({
         "type": "fileSnapshot",
         "request": {"type": "l4Snapshots", "includeUsers": true, "includeTriggerOrders": false},
@@ -2377,8 +2667,9 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
         "includeHeightInOutput": true,
     })
     .to_string();
-    let mut s = std::net::TcpStream::connect(addr).map_err(|e| format!("{addr}: {e}"))?;
+    let mut s = connect(addr).map_err(|e| format!("{addr}: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(120)))
+        .and_then(|()| s.set_write_timeout(Some(Duration::from_secs(10))))
         .map_err(|e| e.to_string())?;
     write!(
         s,
@@ -2403,7 +2694,7 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
             return Err(e);
         }
     };
-    let out = dir.join(format!("{height}.l4_snapshot.json"));
+    let out = dir.join(format!("{height}{SNAPSHOT_SUFFIX}"));
     // A hard link fails if `out` exists, so a file already there (another
     // view's, or one the user filed under this name) is never replaced.
     // Where links are not supported, fall back to checking first.
@@ -2466,6 +2757,29 @@ mod tests {
             assert_eq!(snapshot_height(&p).ok(), h, "{text}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long run reports its recent blocks, not its first million.
+    #[test]
+    fn samples_keep_the_last_ones() {
+        let mut v = Vec::new();
+        for x in 0..25 {
+            keep_last(&mut v, x, x, 10);
+        }
+        v.sort_unstable();
+        assert_eq!(v, (15..25).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_snapshot_list_names_only_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(MANIFEST);
+        std::fs::write(
+            &p,
+            "12.l4_snapshot.json\n../13.l4_snapshot.json\nmine.json\n.l4_snapshot.json\n",
+        )
+        .unwrap();
+        assert_eq!(manifest(&p), ["12.l4_snapshot.json"]);
     }
 
     fn gz(text: &[u8]) -> Vec<u8> {
