@@ -353,6 +353,67 @@ pub struct Stats {
     /// Total time reading, splitting and hashing new lines, over polls that
     /// found some (divide by `blocks` for a per-block figure).
     pub read_ns: u64,
+    /// Every block's latency (as `latency_ns`) since [`Live::open`].
+    pub latency_hist: Histogram,
+    /// Every block's cost (as `cost_ns`) since [`Live::open`].
+    pub cost_hist: Histogram,
+}
+
+/// Upper bounds of the [`Histogram`] buckets, ns: 50 us to 60 s.
+const BUCKETS: [u64; 16] = [
+    50_000,
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_500_000,
+    5_000_000,
+    10_000_000,
+    25_000_000,
+    50_000_000,
+    100_000_000,
+    250_000_000,
+    1_000_000_000,
+    2_500_000_000,
+    10_000_000_000,
+    60_000_000_000,
+];
+
+/// Durations counted by size, in constant memory.
+#[derive(Clone, Debug, Default)]
+pub struct Histogram {
+    /// One count per bucket, and one for anything longer.
+    counts: [u64; BUCKETS.len() + 1],
+    sum_ns: u64,
+}
+
+impl Histogram {
+    fn add(&mut self, ns: u64) {
+        self.counts[BUCKETS.partition_point(|&b| b < ns)] += 1;
+        self.sum_ns = self.sum_ns.saturating_add(ns);
+    }
+
+    /// Durations counted.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+
+    /// Their sum, ns.
+    #[must_use]
+    pub fn sum_ns(&self) -> u64 {
+        self.sum_ns
+    }
+
+    /// For each bucket, its upper bound in ns (`None`: no bound) and how
+    /// many durations were at most that.
+    pub fn cumulative(&self) -> impl Iterator<Item = (Option<u64>, u64)> + '_ {
+        let mut n = 0;
+        self.counts.iter().enumerate().map(move |(i, c)| {
+            n += c;
+            (BUCKETS.get(i).copied(), n)
+        })
+    }
 }
 
 impl Stats {
@@ -1129,6 +1190,10 @@ struct Delivery {
 /// than this many blocks behind the node's files.
 const MAX_START_BEHIND: u64 = 10_000;
 
+/// Shortest time between two requests to the info server that its schedule
+/// did not ask for: a snapshot is hundreds of MB on mainnet.
+const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(10);
+
 /// Length and modification time of a file.
 type FileStamp = (u64, Option<SystemTime>);
 
@@ -1146,6 +1211,8 @@ pub struct LiveCounts {
     pub verified: u64,
     /// [`Note::Stopped`].
     pub stopped: u64,
+    /// Checkpoints the book differed from (each is a stop too).
+    pub mismatches: u64,
     /// [`Note::Stall`].
     pub stalls: u64,
     /// [`Note::BadCheckpoint`], failed info-server requests included.
@@ -1205,6 +1272,7 @@ pub struct Live {
     /// Serving stopped since the last request: ask now.
     snapshot_now: bool,
     counts: LiveCounts,
+    last_block: Option<Instant>,
     snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
     stall_noted: Option<(Stream, u64)>,
     scratch: Vec<Event>,
@@ -1291,6 +1359,7 @@ impl Live {
             snapshot_now: false,
             unreadable: FxHashMap::default(),
             counts: LiveCounts::default(),
+            last_block: None,
             snapshot_job: None,
             stall_noted: None,
             scratch: Vec::new(),
@@ -1383,6 +1452,12 @@ impl Live {
     #[must_use]
     pub fn counts(&self) -> LiveCounts {
         self.counts
+    }
+
+    /// Time since a block was last read, if one was.
+    #[must_use]
+    pub fn since_last_block(&self) -> Option<Duration> {
+        self.last_block.map(|t| t.elapsed())
     }
 
     /// Bytes of lines read and waiting for another stream, by stream.
@@ -1838,6 +1913,8 @@ impl Live {
 
     fn stop(&mut self, reason: String, need: u64, notes: &mut Vec<Note>) {
         if let Health::Resyncing { need: n, .. } = &mut self.health {
+            // A checkpoint asked for before this one came is too old now.
+            self.snapshot_now |= need > *n;
             *n = (*n).max(need);
             return;
         }
@@ -2049,6 +2126,11 @@ impl Live {
         if !matches!(self.health, Health::Serving { .. }) {
             self.trim_waiting_log(b);
         }
+        self.time_block(t0, got);
+    }
+
+    /// Record how long a block took, started at `t0`.
+    fn time_block(&mut self, t0: Instant, got: &[Got]) {
         let done = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
@@ -2059,7 +2141,9 @@ impl Live {
             cost,
             MAX_SAMPLES,
         );
+        self.stats.cost_hist.add(cost);
         self.stats.blocks += 1;
+        self.last_block = Some(Instant::now());
         if got.iter().all(|g| g.fresh) {
             let written = got.iter().map(|g| g.written_ns).max().unwrap_or(0);
             if written > 0 {
@@ -2070,6 +2154,7 @@ impl Live {
                     late,
                     MAX_SAMPLES,
                 );
+                self.stats.latency_hist.add(late);
                 self.stats.latency_seen += 1;
             }
         }
@@ -2327,6 +2412,12 @@ impl Live {
         for h in stale {
             self.pending.remove(&h);
         }
+        if self.cfg.prune_snapshots && matches!(self.health, Health::Resyncing { .. }) {
+            // Too old to seed from, for this run or the next.
+            for (_, p) in split_below(&mut self.own_snapshots, need) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
         let Some((h, path)) = pick else { return };
         self.pending.remove(&h);
         let markets = self.cfg.markets.clone();
@@ -2363,7 +2454,14 @@ impl Live {
         let cks = match r {
             Ok(c) => c,
             Err(reason) => {
-                if let Some(was) = was {
+                if self.own_snapshots.get(&h) == Some(&path) {
+                    // Cut short by the info server: worth nothing, and in
+                    // the way of a whole one at the same height.
+                    self.own_snapshots.remove(&h);
+                    let _ = std::fs::remove_file(&path);
+                    self.tried.remove(&path);
+                    self.snapshot_failed = true;
+                } else if let Some(was) = was {
                     self.unreadable.insert(path.clone(), was);
                 }
                 notes.push(Note::BadCheckpoint { file: path, reason });
@@ -2401,6 +2499,7 @@ impl Live {
                 // refuted book are dropped as on any other stop.
                 let reason =
                     format!("{coin}: book after block {h} differs from the checkpoint: {d}");
+                self.counts.mismatches += 1;
                 self.stop(reason, h, notes);
                 self.seed(h, cks, notes);
                 return;
@@ -2452,11 +2551,8 @@ impl Live {
         if !self.cfg.prune_snapshots {
             return;
         }
-        let old: Vec<u64> = self.own_snapshots.range(..h).map(|(&k, _)| k).collect();
-        for k in old {
-            if let Some(p) = self.own_snapshots.remove(&k) {
-                let _ = std::fs::remove_file(p);
-            }
+        for (_, p) in split_below(&mut self.own_snapshots, h) {
+            let _ = std::fs::remove_file(p);
         }
         // Those an earlier run listed and left when it ended. A view still
         // running prunes its own within about one interval, so only old
@@ -2558,13 +2654,21 @@ impl Live {
         let due = self
             .last_snapshot
             .is_none_or(|t| t.elapsed() >= self.cfg.snapshot_every);
-        // Ask at once when serving stops, then every 2 minutes until a seed
-        // comes; soon again after a failure (a node restarting).
+        // Ask at once when serving stops (but not within 10 s of the last
+        // request), then every 2 minutes until a seed comes; soon again
+        // after a failure (a node restarting, a file cut short).
         let waiting = matches!(self.health, Health::Resyncing { .. }) && self.head.is_some();
-        let again = Duration::from_secs(if self.snapshot_failed { 10 } else { 120 });
+        let again = if self.snapshot_failed {
+            MIN_SNAPSHOT_GAP
+        } else {
+            Duration::from_secs(120)
+        };
         let retry = (waiting || self.snapshot_failed)
             && self.last_snapshot.is_some_and(|t| t.elapsed() > again);
-        let ask = due || retry || (waiting && self.snapshot_now);
+        let soon = self
+            .last_snapshot
+            .is_none_or(|t| t.elapsed() > MIN_SNAPSHOT_GAP);
+        let ask = due || retry || (waiting && self.snapshot_now && soon);
         if !ask {
             return;
         }
@@ -2581,6 +2685,12 @@ impl Live {
         });
         self.snapshot_job = Some(rx);
     }
+}
+
+/// Take the entries below `h` out of `m`.
+fn split_below(m: &mut BTreeMap<u64, PathBuf>, h: u64) -> BTreeMap<u64, PathBuf> {
+    let keep = m.split_off(&h);
+    std::mem::replace(m, keep)
 }
 
 /// List, in the checkpoint directory, of the info-server snapshots live

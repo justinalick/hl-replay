@@ -18,6 +18,7 @@
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use tungstenite::handshake::MidHandshake;
 use tungstenite::handshake::server::{NoCallback, ServerHandshake};
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{HandshakeError, Message, Utf8Bytes, WebSocket};
+use tungstenite::{Bytes, HandshakeError, Message, Utf8Bytes, WebSocket};
 
 use crate::event::{EventKind, Side};
 use crate::live::{Health, Live, Note};
@@ -44,8 +45,38 @@ pub struct ServerConfig {
     pub listen: String,
     /// Connections beyond this are closed at once.
     pub max_clients: usize,
-    /// Bytes queued for one client before it is disconnected.
+    /// Bytes queued for one client before it is disconnected. All clients
+    /// together can hold `max_clients` times this.
     pub max_buffer: usize,
+    /// Subscriptions one client may hold.
+    pub max_subscriptions: usize,
+    /// How long a connection may take to finish its websocket handshake.
+    pub handshake_timeout: Duration,
+    /// How often each client is sent a websocket ping.
+    pub ping_every: Duration,
+    /// A client heard from (a request or a pong) longer ago than this is
+    /// disconnected: its machine or network is gone.
+    pub client_timeout: Duration,
+    /// How often `status` is sent when nothing changed.
+    pub status_every: Duration,
+}
+
+/// Longest request a client may send.
+const MAX_REQUEST: usize = 64 << 10;
+
+/// What a [`Server`] has done since it was bound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerCounts {
+    /// Clients that finished the handshake.
+    pub accepted: u64,
+    /// Connections closed because [`ServerConfig::max_clients`] were open.
+    pub refused: u64,
+    /// Clients disconnected for not answering pings or falling behind.
+    pub dropped: u64,
+    /// Messages queued for clients.
+    pub messages: u64,
+    /// Their bytes.
+    pub bytes: u64,
 }
 
 impl Default for ServerConfig {
@@ -54,6 +85,11 @@ impl Default for ServerConfig {
             listen: "127.0.0.1:8000".into(),
             max_clients: 256,
             max_buffer: 64 << 20,
+            max_subscriptions: 1_000,
+            handshake_timeout: Duration::from_secs(10),
+            ping_every: Duration::from_secs(15),
+            client_timeout: Duration::from_secs(60),
+            status_every: Duration::from_secs(10),
         }
     }
 }
@@ -140,6 +176,13 @@ struct Client {
     peer: SocketAddr,
     subs: Vec<Sub>,
     dead: bool,
+    /// Disconnected by the server, not by the client.
+    dropped: bool,
+    /// Last request, pong or connection.
+    heard: Instant,
+    pinged: Instant,
+    messages: u64,
+    bytes: u64,
 }
 
 impl Client {
@@ -147,12 +190,39 @@ impl Client {
         if self.dead {
             return;
         }
+        self.messages += 1;
+        self.bytes += text.len() as u64;
         match self.ws.write(Message::Text(text)) {
             Ok(()) => {}
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
             Err(e) => {
                 eprintln!("server: dropping client {}: {e}", self.peer);
                 self.dead = true;
+                self.dropped = matches!(e, tungstenite::Error::WriteBufferFull(_));
+            }
+        }
+    }
+
+    /// Ping when due; drop a client not heard from.
+    fn keep_alive(&mut self, now: Instant, cfg: &ServerConfig) {
+        if self.dead {
+            return;
+        }
+        let quiet = now.duration_since(self.heard);
+        if quiet > cfg.client_timeout {
+            eprintln!(
+                "server: dropping client {}: no answer for {:.0} s",
+                self.peer,
+                quiet.as_secs_f64()
+            );
+            self.dead = true;
+            self.dropped = true;
+        } else if now.duration_since(self.pinged) >= cfg.ping_every {
+            self.pinged = now;
+            match self.ws.write(Message::Ping(Bytes::new())) {
+                Ok(()) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => self.dead = true,
             }
         }
     }
@@ -168,11 +238,15 @@ type Pending = MidHandshake<ServerHandshake<TcpStream, NoCallback>>;
 pub struct Server {
     cfg: ServerConfig,
     listener: TcpListener,
-    pending: Vec<(Pending, SocketAddr)>,
+    pending: Vec<(Pending, SocketAddr, Instant)>,
     clients: Vec<Client>,
     /// Head and health at the last service, to see what changed.
     last_head: Option<u64>,
     last_serving: Option<bool>,
+    last_status: Instant,
+    /// When a failing accept was last reported.
+    last_complaint: Option<Instant>,
+    counts: ServerCounts,
 }
 
 /// Messages built once per service and shared by every client.
@@ -202,11 +276,25 @@ fn verification(live: &Live, height: u64) -> (Option<u64>, Option<u64>) {
     }
 }
 
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Milliseconds from block time `ts_ns` to now, 0 if it is ahead.
+fn age_ms(ts_ns: u64) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    millis(now.saturating_sub(Duration::from_nanos(ts_ns)))
+}
+
 fn status_value(live: &Live) -> Value {
     let (head, ts) = live.head().unwrap_or((0, 0));
     let mut v = json!({
         "head": live.head().map(|_| head),
         "time": live.head().map(|_| ts / 1_000_000),
+        "headAgeMs": live.head().map(|_| age_ms(ts)),
+        "sinceLastBlockMs": live.since_last_block().map(millis),
         "markets": live.markets().iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
     });
     match live.health() {
@@ -381,6 +469,9 @@ impl Server {
             clients: Vec::new(),
             last_head: None,
             last_serving: None,
+            last_status: Instant::now(),
+            last_complaint: None,
+            counts: ServerCounts::default(),
         })
     }
 
@@ -399,11 +490,65 @@ impl Server {
         self.clients.len()
     }
 
+    /// What was done so far.
+    #[must_use]
+    pub fn counts(&self) -> ServerCounts {
+        self.counts
+    }
+
+    /// Append the server's metrics in Prometheus text form, for
+    /// [`crate::monitor::Monitor::update`].
+    #[allow(clippy::cast_precision_loss)] // counts shown as Prometheus floats
+    pub fn metrics(&self, out: &mut String) {
+        let c = self.counts;
+        for (name, kind, help, v) in [
+            (
+                "hl_replay_clients",
+                "gauge",
+                "Websocket clients connected.",
+                self.clients.len() as u64,
+            ),
+            (
+                "hl_replay_clients_accepted_total",
+                "counter",
+                "Clients that finished the handshake.",
+                c.accepted,
+            ),
+            (
+                "hl_replay_clients_refused_total",
+                "counter",
+                "Connections closed at --max-clients.",
+                c.refused,
+            ),
+            (
+                "hl_replay_clients_dropped_total",
+                "counter",
+                "Clients disconnected for not answering or falling behind.",
+                c.dropped,
+            ),
+            (
+                "hl_replay_messages_total",
+                "counter",
+                "Messages queued for clients.",
+                c.messages,
+            ),
+            (
+                "hl_replay_message_bytes_total",
+                "counter",
+                "Bytes of those messages.",
+                c.bytes,
+            ),
+        ] {
+            crate::monitor::metric(out, name, kind, help, [(String::new(), v as f64)]);
+        }
+    }
+
     /// Accept connections, answer requests and send what changed since the
     /// last call. `notes` are those of the [`Live::poll`] just run. Returns
     /// whether any socket had work, so an idle caller can sleep.
     pub fn service(&mut self, live: &Live, notes: &[Note]) -> bool {
-        let mut busy = self.accept();
+        let now = Instant::now();
+        let mut busy = self.accept(now);
         let mut cache = Cache::default();
         let head = live.head().map(|h| h.0);
         let serving = matches!(live.health(), Health::Serving { .. });
@@ -412,9 +557,16 @@ impl Server {
             || notes.iter().any(|n| {
                 matches!(
                     n,
-                    Note::Seeded { .. } | Note::Verified { .. } | Note::Stopped { .. }
+                    Note::Seeded { .. }
+                        | Note::Verified { .. }
+                        | Note::Stopped { .. }
+                        | Note::Stall { .. }
                 )
-            });
+            })
+            || now.duration_since(self.last_status) >= self.cfg.status_every;
+        if changed {
+            self.last_status = now;
+        }
         let status = changed.then(|| Utf8Bytes::from(status_value(live).to_string()));
         let stopped: Vec<Utf8Bytes> = notes
             .iter()
@@ -451,12 +603,18 @@ impl Server {
                 c.send(m);
             }
             // New requests are answered with the state as of now.
-            busy |= read_requests(c, live, &mut cache);
+            busy |= read_requests(c, live, &mut cache, self.cfg.max_subscriptions);
+            c.keep_alive(now, &self.cfg);
             match c.ws.flush() {
                 Ok(()) => {}
-                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => busy = true,
+                // The rest goes out on the next calls: a client that reads
+                // slowly must not keep this loop from sleeping.
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(_) => c.dead = true,
             }
+            self.counts.messages += std::mem::take(&mut c.messages);
+            self.counts.bytes += std::mem::take(&mut c.bytes);
+            self.counts.dropped += u64::from(c.dead && c.dropped);
         }
         self.last_head = head;
         self.last_serving = Some(serving);
@@ -470,13 +628,14 @@ impl Server {
         busy || self.clients.len() != before
     }
 
-    fn accept(&mut self) -> bool {
+    fn accept(&mut self, now: Instant) -> bool {
         let mut busy = false;
         loop {
             match self.listener.accept() {
                 Ok((stream, peer)) => {
                     busy = true;
                     if self.clients.len() + self.pending.len() >= self.cfg.max_clients {
+                        self.counts.refused += 1;
                         eprintln!(
                             "server: refusing {peer}: {} clients already",
                             self.cfg.max_clients
@@ -487,24 +646,35 @@ impl Server {
                         continue;
                     }
                     let _ = stream.set_nodelay(true);
-                    self.handshake(Ok(stream), peer);
+                    self.handshake(Ok(stream), peer, now);
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => {
-                    eprintln!("server: accept: {e}");
+                    // Out of file descriptors, say: said once a minute.
+                    if self
+                        .last_complaint
+                        .is_none_or(|t| now.duration_since(t) > Duration::from_secs(60))
+                    {
+                        self.last_complaint = Some(now);
+                        eprintln!("server: accept: {e}");
+                    }
                     break;
                 }
             }
         }
-        for (mid, peer) in std::mem::take(&mut self.pending) {
-            busy = true;
-            self.handshake(Err(mid), peer);
+        for (mid, peer, since) in std::mem::take(&mut self.pending) {
+            if now.duration_since(since) < self.cfg.handshake_timeout {
+                self.handshake(Err(mid), peer, since);
+            }
         }
         busy
     }
 
-    fn handshake(&mut self, start: Result<TcpStream, Pending>, peer: SocketAddr) {
-        let config = WebSocketConfig::default().max_write_buffer_size(self.cfg.max_buffer);
+    fn handshake(&mut self, start: Result<TcpStream, Pending>, peer: SocketAddr, since: Instant) {
+        let config = WebSocketConfig::default()
+            .max_write_buffer_size(self.cfg.max_buffer)
+            .max_message_size(Some(MAX_REQUEST))
+            .max_frame_size(Some(MAX_REQUEST));
         let r = match start {
             Ok(stream) => tungstenite::accept_with_config(stream, Some(config)),
             Err(mid) => mid.handshake(),
@@ -512,14 +682,21 @@ impl Server {
         match r {
             Ok(ws) => {
                 eprintln!("server: client {peer} connected");
+                self.counts.accepted += 1;
+                let now = Instant::now();
                 self.clients.push(Client {
                     ws,
                     peer,
                     subs: Vec::new(),
                     dead: false,
+                    dropped: false,
+                    heard: now,
+                    pinged: now,
+                    messages: 0,
+                    bytes: 0,
                 });
             }
-            Err(HandshakeError::Interrupted(mid)) => self.pending.push((mid, peer)),
+            Err(HandshakeError::Interrupted(mid)) => self.pending.push((mid, peer, since)),
             Err(HandshakeError::Failure(e)) => eprintln!("server: handshake with {peer}: {e}"),
         }
     }
@@ -594,19 +771,23 @@ fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8
     }
 }
 
-fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache) -> bool {
+fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache, max_subs: usize) -> bool {
     let mut busy = false;
     loop {
         match c.ws.read() {
             Ok(Message::Text(t)) => {
                 busy = true;
-                request(c, live, cache, t.as_str());
+                c.heard = Instant::now();
+                request(c, live, cache, t.as_str(), max_subs);
             }
             Ok(Message::Close(_)) => {
                 c.dead = true;
                 return true;
             }
-            Ok(_) => busy = true,
+            Ok(_) => {
+                busy = true;
+                c.heard = Instant::now();
+            }
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => return busy,
             Err(_) => {
                 c.dead = true;
@@ -616,7 +797,7 @@ fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache) -> bool {
     }
 }
 
-fn request(c: &mut Client, live: &Live, cache: &mut Cache, text: &str) {
+fn request(c: &mut Client, live: &Live, cache: &mut Cache, text: &str, max_subs: usize) {
     let Ok(req) = serde_json::from_str::<Request>(text) else {
         c.send_value(&error_value(&format!(
             "Error parsing JSON into valid websocket request: {text}"
@@ -644,6 +825,11 @@ fn request(c: &mut Client, live: &Live, cache: &mut Cache, text: &str) {
             c.subs.remove(i);
             c.send_value(&json!({"channel": "subscriptionResponse",
                 "data": {"method": "unsubscribe", "subscription": raw}}));
+        }
+        (Request::Subscribe { .. }, None) if c.subs.len() >= max_subs => {
+            c.send_value(&error_value(&format!(
+                "Too many subscriptions: {max_subs} is the most one connection may hold"
+            )));
         }
         (Request::Subscribe { .. }, None) => {
             c.send_value(&json!({"channel": "subscriptionResponse",

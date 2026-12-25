@@ -455,3 +455,117 @@ fn a_stop_is_announced_and_followed_by_a_fresh_snapshot() {
     assert_eq!(seen.last_height, END);
     assert_eq!(seen.book.unwrap().snapshot(), batch_book_at_end());
 }
+
+/// A live view serving the seed's book, with nothing being written.
+fn idle_view(w: &Writer) -> Live {
+    w.checkpoint(SEED);
+    w.write(SEED + 1, SEED + 10);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while live.book("SOL").is_none() {
+        assert!(Instant::now() < until);
+        live.poll().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    live
+}
+
+/// Connections that never finish the handshake neither keep the loop from
+/// sleeping nor hold a client's place for good.
+#[test]
+fn half_open_connections_are_closed() {
+    let w = Writer::new("half-open");
+    let live = idle_view(&w);
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        max_clients: 2,
+        handshake_timeout: Duration::from_millis(300),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let _silent = [
+        std::net::TcpStream::connect(addr).unwrap(),
+        std::net::TcpStream::connect(addr).unwrap(),
+    ];
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(server.service(&live, &[]), "accepting is work");
+    assert!(!server.service(&live, &[]), "waiting for them is not");
+    std::thread::sleep(Duration::from_millis(350));
+    server.service(&live, &[]);
+    let client = std::thread::spawn(move || tungstenite::connect(format!("ws://{addr}")).is_ok());
+    let until = Instant::now() + Duration::from_secs(10);
+    while server.clients() == 0 {
+        assert!(Instant::now() < until, "both places still taken");
+        server.service(&live, &[]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(client.join().unwrap());
+    assert_eq!(server.counts().refused, 0);
+}
+
+/// A client whose machine is gone stops answering pings and is dropped;
+/// one that reads is kept, and hears `status` though nothing changes.
+#[test]
+fn silent_clients_are_dropped_and_status_repeats() {
+    let w = Writer::new("silent");
+    let live = idle_view(&w);
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        ping_every: Duration::from_millis(50),
+        client_timeout: Duration::from_millis(600),
+        status_every: Duration::from_millis(100),
+        max_subscriptions: 1,
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let status = json!({"method": "subscribe", "subscription": {"type": "status"}}).to_string();
+    let book = json!({"method": "subscribe", "subscription": {"type": "l4Book", "coin": "SOL"}})
+        .to_string();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut gone, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        gone.send(Message::text(status.clone())).unwrap();
+        ws.send(Message::text(status)).unwrap();
+        ws.send(Message::text(book)).unwrap();
+        let mut seen = Seen::default();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1_500) {
+            if let Message::Text(m) = ws.read().unwrap() {
+                seen.take(&serde_json::from_str(m.as_str()).unwrap());
+            }
+        }
+        tx.send(seen).unwrap();
+        drop(gone);
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut most = 0;
+    let seen = loop {
+        assert!(Instant::now() < until);
+        server.service(&live, &[]);
+        most = most.max(server.clients());
+        if let Ok(s) = rx.try_recv() {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(most, 2);
+    assert_eq!(server.counts().dropped, 1);
+    assert!(seen.status.len() >= 10, "{}", seen.status.len());
+    let last = seen.status.last().unwrap();
+    assert_eq!(last["serving"], true);
+    assert!(last["headAgeMs"].as_u64().is_some(), "{last}");
+    assert!(
+        last["sinceLastBlockMs"].as_u64().unwrap() >= 1_000,
+        "{last}"
+    );
+    assert!(seen.errors[0].contains("Too many subscriptions"));
+    let mut text = String::new();
+    server.metrics(&mut text);
+    assert!(
+        text.contains("\nhl_replay_clients_dropped_total 1\n"),
+        "{text}"
+    );
+}

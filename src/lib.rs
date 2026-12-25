@@ -87,6 +87,7 @@ pub mod latency;
 pub mod levels;
 pub mod live;
 pub mod market;
+pub mod monitor;
 pub mod multi;
 pub mod order_latency;
 

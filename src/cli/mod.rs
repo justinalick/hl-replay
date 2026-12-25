@@ -118,6 +118,7 @@ Usage:
           [--depth <n>] [--every-ms <ms>] [--for <seconds>] [--json]
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
+          [--metrics <addr:port>] [--max-age <seconds>]
       Follow a running node's by-block files and keep a verified L4 book
       per market. Starts from the newest checkpoint the files reach (or
       waits for one), prints the top --depth levels (default 5) at most
@@ -131,17 +132,23 @@ Usage:
       every --snapshot-every seconds (default 600) and deletes each one it
       took once a later one matched (--keep-snapshots keeps them). Stops after --for
       seconds, then prints latency (node write to book) and per-block
-      cost. Exit 0, or 2 on a usage or I/O error.
+      cost. --metrics answers /healthz (200 while a book is served and its
+      newest block is under --max-age seconds old, default 120; else 503
+      and why) and /metrics (Prometheus). Exit 0, 1 when it failed while
+      running (restart it), 2 on a usage error.
   hl-replay serve <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
           [--listen <addr:port>] [--max-clients <n>] [--for <seconds>]
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
+          [--metrics <addr:port>] [--max-age <seconds>] [--max-buffer-mb <n>]
       Live mode behind a websocket server (default --listen 127.0.0.1:8000):
       l2Book and l4Book in the message format of Hyperliquid's
       order_book_server (no user addresses), plus status and orderQueue
       channels. Every book message carries verified (the last checkpoint
-      matched) and blocksSinceVerified. Needs a build with
-      --features server. Exit 0, or 2 on a usage or I/O error.
+      matched) and blocksSinceVerified. A client more than --max-buffer-mb
+      (default 64) behind is disconnected. Needs a build with
+      --features server. Exit codes and --metrics as for live. Running it
+      as a service: docs/running-live.md.
   hl-replay live --demo <node fixture dir> [--speed <x>] [--market <COIN[=N]>]...
       No node? Plays a recorded node fixture (the repository's
       tests/fixtures/node, or the one pip installs, whose path Python's
@@ -1215,10 +1222,56 @@ fn extract(args: &[String]) -> ExitCode {
 }
 
 fn live(args: &[String]) -> ExitCode {
-    match live_run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => usage(&e),
+    live_exit(live_run(args))
+}
+
+/// Why `live` or `serve` ended.
+enum LiveEnd {
+    /// The command can't work as given: exit 2, with the help.
+    Usage(String),
+    /// Something failed while running, which a restart may cure: exit 1.
+    Failed(String),
+}
+
+impl From<String> for LiveEnd {
+    fn from(e: String) -> Self {
+        Self::Usage(e)
     }
+}
+
+impl From<hl_replay::live::LiveError> for LiveEnd {
+    fn from(e: hl_replay::live::LiveError) -> Self {
+        match e {
+            hl_replay::live::LiveError::Config(m) => Self::Usage(m),
+            hl_replay::live::LiveError::Io(e) => Self::Failed(e.to_string()),
+        }
+    }
+}
+
+fn live_exit(r: Result<(), LiveEnd>) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(LiveEnd::Usage(e)) => usage(&e),
+        Err(LiveEnd::Failed(e)) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The endpoint of `--metrics`, if asked for.
+fn start_monitor(out: &LiveOut) -> Result<Option<hl_replay::monitor::Monitor>, LiveEnd> {
+    let Some(cfg) = out.monitor.clone() else {
+        return Ok(None);
+    };
+    let listen = cfg.listen.clone();
+    let m = hl_replay::monitor::Monitor::bind(cfg)
+        .map_err(|e| LiveEnd::Failed(format!("--metrics {listen}: {e}")))?;
+    eprintln!(
+        "health and metrics on http://{0}/healthz and http://{0}/metrics",
+        m.local_addr()
+    );
+    Ok(Some(m))
 }
 
 /// What `hl-replay live` prints and for how long.
@@ -1229,8 +1282,10 @@ struct LiveOut {
     every: std::time::Duration,
     secs: Option<u64>,
     json: bool,
+    monitor: Option<hl_replay::monitor::MonitorConfig>,
 }
 
+#[allow(clippy::too_many_lines)] // one arm per option
 fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut), String> {
     use std::time::Duration;
     let (mut root, mut checkpoints, mut market_args) = (None, None, Vec::new());
@@ -1241,7 +1296,9 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
         every: Duration::from_secs(1),
         secs: None,
         json: false,
+        monitor: None,
     };
+    let (mut metrics, mut max_age) = (None, None);
     let (mut statuses, mut info, mut snap_every, mut max_unverified) = (None, None, 600, None);
     let (mut demo, mut speed) = (None::<String>, 1.0_f64);
     let mut keep_snapshots = false;
@@ -1266,6 +1323,10 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
             "--snapshot-every" => snap_every = num(it.next(), "--snapshot-every")?,
             "--max-unverified" => max_unverified = Some(num(it.next(), "--max-unverified")?),
             "--keep-snapshots" => keep_snapshots = true,
+            "--metrics" => {
+                metrics = Some(it.next().cloned().ok_or("--metrics needs addr:port")?);
+            }
+            "--max-age" => max_age = Some(num(it.next(), "--max-age")?),
             "--demo" => {
                 demo = Some(
                     it.next()
@@ -1287,6 +1348,22 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
                 }
             }
         }
+    }
+    match (metrics, max_age) {
+        (Some(listen), age) => {
+            let mut m = hl_replay::monitor::MonitorConfig {
+                listen,
+                ..Default::default()
+            };
+            if let Some(s) = age {
+                m.max_age = Duration::from_secs(s);
+            }
+            out.monitor = Some(m);
+        }
+        (None, Some(_)) => {
+            return Err("live: --max-age sets the health check of --metrics: give both".into());
+        }
+        (None, None) => {}
     }
     if let Some(dir) = &demo {
         if root.is_some() || checkpoints.is_some() {
@@ -1460,11 +1537,12 @@ fn live_summary(s: &hl_replay::live::Stats, json: bool) {
     }
 }
 
-fn live_run(args: &[String]) -> Result<(), String> {
+fn live_run(args: &[String]) -> Result<(), LiveEnd> {
     use hl_replay::live::Health;
     use std::time::{Duration, Instant};
     let (cfg, out) = parse_live(args)?;
-    let mut live = hl_replay::live::Live::open(cfg).map_err(|e| e.to_string())?;
+    let monitor = start_monitor(&out)?;
+    let mut live = hl_replay::live::Live::open(cfg)?;
     if let Some(e) = live.watch_error() {
         eprintln!("note: can't watch the data directory ({e}); polling every 2 ms instead");
     }
@@ -1478,7 +1556,10 @@ fn live_run(args: &[String]) -> Result<(), String> {
         if until.is_some_and(|u| now >= u) {
             break;
         }
-        let p = live.poll().map_err(|e| e.to_string())?;
+        let p = live.poll()?;
+        if let Some(m) = &monitor {
+            m.update(&live, |_| {});
+        }
         for n in &p.notes {
             if out.json {
                 println!("{}", serde_json::json!({ "note": n.to_string() }));
@@ -1509,7 +1590,7 @@ fn live_run(args: &[String]) -> Result<(), String> {
     }
     if let Some(mut d) = out.demo {
         d.stop()
-            .map_err(|e| format!("live --demo: the writer failed: {e}"))?;
+            .map_err(|e| LiveEnd::Failed(format!("live --demo: the writer failed: {e}")))?;
     }
     live_summary(live.stats(), out.json);
     Ok(())
@@ -1529,14 +1610,11 @@ fn serve(args: &[String]) -> ExitCode {
 
 #[cfg(feature = "server")]
 fn serve(args: &[String]) -> ExitCode {
-    match serve_run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => usage(&e),
-    }
+    live_exit(serve_run(args))
 }
 
 #[cfg(feature = "server")]
-fn serve_run(args: &[String]) -> Result<(), String> {
+fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     use hl_replay::server::{Server, ServerConfig};
     use std::time::{Duration, Instant};
     let mut scfg = ServerConfig::default();
@@ -1544,41 +1622,54 @@ fn serve_run(args: &[String]) -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--listen" => scfg
-                .listen
-                .clone_from(it.next().ok_or("--listen needs addr:port")?),
+            "--listen" => scfg.listen.clone_from(
+                it.next()
+                    .ok_or_else(|| "--listen needs addr:port".to_owned())?,
+            ),
             "--max-clients" => {
                 scfg.max_clients = it
                     .next()
                     .and_then(|v| v.parse().ok())
-                    .ok_or("--max-clients needs a whole number")?;
+                    .ok_or_else(|| "--max-clients needs a whole number".to_owned())?;
+            }
+            "--max-buffer-mb" => {
+                scfg.max_buffer = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|&n: &usize| (1..=4096).contains(&n))
+                    .ok_or_else(|| "--max-buffer-mb needs a whole number, 1 to 4096".to_owned())?
+                    << 20;
             }
             "--help" | "-h" => {
                 println!("{}", help_for(Some("serve")));
                 return Ok(());
             }
             "--depth" | "--every-ms" | "--json" => {
-                return Err(format!("serve: {a} is an option of live, not serve"));
+                return Err(format!("serve: {a} is an option of live, not serve").into());
             }
             _ => rest.push(a.clone()),
         }
     }
     let (cfg, out) = parse_live(&rest).map_err(|e| e.replacen("live:", "serve:", 1))?;
     let idle = cfg.poll_every;
-    let mut live = hl_replay::live::Live::open(cfg).map_err(|e| e.to_string())?;
-    let mut server =
-        Server::bind(scfg.clone()).map_err(|e| format!("serve: listen on {}: {e}", scfg.listen))?;
+    let monitor = start_monitor(&out)?;
+    let mut live = hl_replay::live::Live::open(cfg)?;
+    let mut server = Server::bind(scfg.clone())
+        .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
     eprintln!(
         "serving on ws://{}",
         server.local_addr().map_err(|e| e.to_string())?
     );
     let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
     while until.is_none_or(|u| Instant::now() < u) {
-        let p = live.poll().map_err(|e| e.to_string())?;
+        let p = live.poll()?;
         for n in &p.notes {
             eprintln!("{n}");
         }
         let busy = server.service(&live, &p.notes);
+        if let Some(m) = &monitor {
+            m.update(&live, |out| server.metrics(out));
+        }
         if p.blocks == 0 && p.notes.is_empty() && !busy {
             // Wakes at once on a node write; at most `idle` so new clients
             // and requests are still answered.

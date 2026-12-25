@@ -279,6 +279,26 @@ fn a_stop_asks_the_info_server_at_once() {
     assert_eq!(live.counts().stopped, 1);
 }
 
+/// The info server's answer to a stop is a file cut short: it is asked
+/// again in seconds, not at the next interval.
+#[test]
+fn a_snapshot_cut_short_is_asked_for_again() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    // The file is whole when the server answers and cut before it is read.
+    let p = n.ck().join(format!("{SEED}.l4_snapshot.json"));
+    let whole = fs::read_to_string(&p).unwrap();
+    fs::write(&p, &whole[..whole.len() / 2]).unwrap();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    assert_eq!(live.counts().bad_checkpoints, 1, "{notes:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
 /// A restart soon after a match does not take another snapshot of hundreds
 /// of megabytes, so a crash loop can't fill the disk; and what an earlier
 /// run left is deleted once a later checkpoint has matched.
