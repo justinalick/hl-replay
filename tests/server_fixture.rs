@@ -493,14 +493,15 @@ fn half_open_connections_are_closed() {
     assert!(!server.service(&live, &[]), "waiting for them is not");
     std::thread::sleep(Duration::from_millis(350));
     server.service(&live, &[]);
-    let client = std::thread::spawn(move || tungstenite::connect(format!("ws://{addr}")).is_ok());
+    // The thread hands the connection back, so it stays open until counted.
+    let client = std::thread::spawn(move || tungstenite::connect(format!("ws://{addr}")));
     let until = Instant::now() + Duration::from_secs(10);
     while server.clients() == 0 {
         assert!(Instant::now() < until, "both places still taken");
         server.service(&live, &[]);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(client.join().unwrap());
+    client.join().unwrap().unwrap();
     assert_eq!(server.counts().refused, 0);
 }
 
