@@ -45,11 +45,45 @@ Intervals are 95% percentile bootstrap over five-minute buckets of add time. The
 | Added and removed in one block (share of maker fills) | 6.4% | 4.3% |
 | Paid-priority adds (share of maker fills) | none (before fees) | **23.3%** |
 
-The miss has the same shape as on Oxford: most of it is flow at the exact place that the data does not show once the order is hidden, not placement.
+The miss has the same shape as on Oxford: most of it is flow at the exact place that the data does not show once the order is hidden, not placement. The next section takes it apart order by order.
 
 - **Partial fills before a cancel** ($31.2 M of the $277.4 M real fill notional) get 0%, as on Oxford: a partial fill means a taker stopped inside the order, which leaves nothing behind it. Orders still resting and partly filled at the end of a window ($0.9 M) get 0% for the same reason.
 - **The 400 ms window** is worth at most 2.4 points (60.5% default, 58.1% pessimistic): only proven payers jump the twin by default, every in-window add does in the bound.
 - **GOLD** is thin: 224 traded orders and $257k of fills in 70 minutes, and the interval runs from 5% to 44%. It shows the test runs on a HIP-3 market; it does not show the simulator is as good there.
+
+## Where the missing 39.5 points go
+
+Added 2026-12-25, exploratory: not in the plan, and run after the results were seen. **36.3 of the 39.5 points are trades the test removed when it hid the order. 3.2 are the simulator's placement.** No fill-model defect turned up.
+
+Hiding an order hides the trades that hit it. At the order's exact queue place a twin can fill only on size that traded *past* the order: behind it at its price, at a worse price, or left over in a taker that came to rest through its price. That is all the data without the order holds, and it comes to 63.7% of the real fill notional. The simulator's twin gets 60.5%, which is 95% of it.
+
+| Pooled BTC, ETH, SOL | Orders | Real fills (USD) | With a trace | Exact place | Twin | No trace (pts) | Trace, in part (pts) | Placement (pts) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **All** | 32,429 | 277.4 M | 74.9% | 63.7% | 60.5% | **25.1** | **11.3** | **3.2** |
+| BTC | 23,383 | 238.9 M | 74.5% | 63.2% | 60.1% | 21.9 | 9.8 | 2.7 |
+| ETH | 5,052 | 26.1 M | 74.3% | 60.5% | 55.7% | 2.4 | 1.3 | 0.4 |
+| SOL | 3,994 | 12.5 M | 83.8% | 79.8% | 78.8% | 0.7 | 0.2 | 0.0 |
+| Post-only, filled | 23,967 | 202.9 M | 93.4% | 83.6% | 79.3% | 4.9 | 7.1 | 3.2 |
+| Post-only, canceled after partial fills | 6,019 | 31.0 M | 0.1% | 0.0% | 0.0% | 11.2 | 0.0 | 0.0 |
+| GTC that came to rest, filled | 2,418 | 42.5 M | 43.4% | 16.5% | 16.5% | 8.7 | 4.1 | 0.0 |
+| Nothing ahead at add | 3,667 | 20.1 M | 61.1% | 44.5% | 38.0% | 2.8 | 1.2 | 0.5 |
+| Queue ahead at add | 28,762 | 257.3 M | 76.0% | 65.2% | 62.3% | 22.2 | 10.0 | 2.7 |
+
+"With a trace" is the share of real fill notional that traded in a block where a taker went on past the order (`fidelity::visible_fills`). The three columns of points split each row's miss and are in points of the pooled real fill notional, so each column adds up over coins, and over order type and fate once the two small groups left out of the table are counted (GTC orders canceled or still resting, 0.4 points).
+
+- **No trace, 25.1 points.** The taker stopped inside the order or exactly at its end. Nothing else in the book moved because of that size, so with the order hidden the size is gone. Every fill of an order that was later canceled is of this kind (11.2 points).
+- **A trace, in part, 11.3 points.** A taker went past the order, but by less than the order had filled. The twin gets the size that went past, not the order's own fill.
+- **Placement, 3.2 points.** The simulator puts a new post-only order behind every post-only add of its block. 1,371 twins stood behind queue that their real order was ahead of and filled less (3.07 points); 46 stood at the same place or ahead and still filled less (0.08 points), by paid adds that went ahead of a twin that pays no fee.
+- **GTC orders are a few very large orders.** 34 GTC orders with $250,000 or more of real fills hold $31.5 M of the $43.6 M GTC fill notional and 10.3 points of the miss. Their twins get 9.1%. The largest were eaten over many blocks by takers much smaller than the order, each of which stopped inside it.
+- **The miss is concentrated.** The 10 orders with the largest miss make 7.5 points of it, the 100 largest 17.1 and the 1,000 largest 31.3. 20,674 of the 32,429 orders that traded have no miss at all.
+
+**Is the exact-place number right?** It is the ceiling everything above rests on, so it was rebuilt without this crate. `scripts/fidelity_node_trace.py check` keeps its own book in plain Python (one list per price level) from the raw events and counts the size that traded past each order. It agrees with `holdout_node` on all 32,429 traded orders (0 differ).
+
+**What this means for a hypothetical order.** It does not lose this size. An order that was never in the market took nothing out of the data: the takers that would have hit it traded with the orders behind it or at worse prices, and the simulator reads those fills. `tests/conserved_flow.rs` checks that against a matching engine ([fidelity.md](fidelity.md#why-the-held-out-test-is-a-floor)). So 60.5% is a floor for the test, not the share of your fills the simulator finds. What carries over to a hypothetical order is placement (the 3.2 points), takers dropped at their limit price, and how others would have reacted.
+
+"With a trace" is not a ceiling order by order. A twin that missed early fills still has its size when a later taker goes far past, so on some orders the exact place fills more than the trace. The 27 orders where the Python check and `visible_fills` disagree about a trace all traded in the block that canceled them, where the twin is already cut off.
+
+Sums: `study/fidelity-node/trace_sums.json` (no order ids, prices or addresses). From node data: `cargo run --release --example holdout_trace_node -- <node dir> <checkpoints dir> <COIN> <LABEL> --from <block> --to <block> [--dump FILE.gz]` per window (2 to 3 minutes for 50,000 blocks of BTC), then `scripts/fidelity_node_trace.py sums <holdout_node outputs> <trace outputs> <sums.json>` and `report <sums.json>`.
 
 ## What this does not show
 

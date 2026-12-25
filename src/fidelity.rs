@@ -578,11 +578,18 @@ pub fn drop_untouched(book: &Book, events: &[Event]) -> Result<Book, BookError> 
 }
 
 /// How much of each order's real fill size left a trace in the rest of the
-/// book: a fill, in the same block and on the same side, of another order
-/// at a worse price or of an order added later at the same price. Flow
+/// book: in the block of the fill, another order on the same side traded
+/// at a worse price or behind it in the queue at its price, or an order
+/// that could take came to rest on the other side through its price. Flow
 /// that stopped inside the order leaves no such trace, so no simulator
 /// that sees the market without the order can credit it. An exploratory
 /// diagnostic, not part of the preregistered plan.
+///
+/// "Behind" is read from the queue, not from the time of the add: under
+/// priority fees a later post-only add can stand ahead (`insertBefore`).
+/// Through 0.11.0 it was read from the order of the adds, which counted such
+/// an add as behind, missed a trace between two orders of the starting
+/// book, and did not count a taker that came to rest.
 ///
 /// # Errors
 /// If the book rejects an event.
@@ -592,55 +599,112 @@ pub fn visible_fills(
     oids: &[u64],
 ) -> Result<FxHashMap<u64, u64>, BookError> {
     let set: FxHashSet<u64> = oids.iter().copied().collect();
-    let blocks = block_of_events(events);
-    let mut added: FxHashMap<u64, usize> = FxHashMap::default();
+    let trades = |e: &Event| {
+        matches!(
+            e.kind,
+            EventKind::Fill { .. }
+                | EventKind::Remove {
+                    reason: RemoveReason::Fill
+                }
+        )
+    };
+    let ahead_of = |book: &Book, oid: u64| -> Option<FxHashSet<u64>> {
+        let (side, px, _) = book.order(oid)?;
+        let level = book.level_orders(side, px);
+        Some(
+            level
+                .into_iter()
+                .map(|(o, _)| o)
+                .take_while(|&o| o != oid)
+                .collect(),
+        )
+    };
     let mut book = start.clone();
-    let mut fills: Vec<(usize, u64)> = Vec::new();
-    for (i, e) in events.iter().enumerate() {
-        if let EventKind::Add { .. } = e.kind {
-            added.entry(e.oid).or_insert(i);
-        }
-        let t = match e.kind {
-            EventKind::Fill { before, after } => before.0.saturating_sub(after.0),
-            EventKind::Remove {
-                reason: RemoveReason::Fill,
-            } => book.size_of(e.oid).map_or(0, |s| s.0),
-            _ => 0,
-        };
-        if t > 0 {
-            fills.push((i, t));
-        }
-        book.apply(e)?;
-    }
     let mut out: FxHashMap<u64, u64> = oids.iter().map(|&o| (o, 0)).collect();
-    let mut at = 0;
-    while at < fills.len() {
-        let blk = blocks[fills[at].0];
-        let end = at
-            + fills[at..]
-                .iter()
-                .take_while(|f| blocks[f.0] == blk)
-                .count();
-        for &(i, t) in &fills[at..end] {
-            let e = &events[i];
+    let (mut at, mut index) = (0, 0);
+    while let Some(b) = next_block(events, at, index) {
+        let block = &events[b.start..b.end];
+        (at, index) = (b.end, index + 1);
+        // The orders of `oids` that trade in this block.
+        let mine: FxHashSet<u64> = block
+            .iter()
+            .filter(|e| trades(e) && set.contains(&e.oid))
+            .map(|e| e.oid)
+            .collect();
+        if mine.is_empty() {
+            for e in block {
+                book.apply(e)?;
+            }
+            continue;
+        }
+        // Who stands ahead of each of them: at the start of the block, or
+        // when it is added inside it.
+        let mut ahead: FxHashMap<u64, FxHashSet<u64>> = mine
+            .iter()
+            .filter_map(|&o| Some((o, ahead_of(&book, o)?)))
+            .collect();
+        let mut fills: Vec<(usize, u64)> = Vec::new();
+        let mut rests: Vec<usize> = Vec::new();
+        for (i, e) in block.iter().enumerate() {
+            let t = match e.kind {
+                EventKind::Fill { before, after } => before.0.saturating_sub(after.0),
+                EventKind::Remove {
+                    reason: RemoveReason::Fill,
+                } => book.size_of(e.oid).map_or(0, |s| s.0),
+                _ => 0,
+            };
+            if t > 0 {
+                fills.push((i, t));
+            }
+            book.apply(e)?;
+            if let EventKind::Add { insert_before, .. } = e.kind {
+                if e.class == Class::Taker {
+                    rests.push(i);
+                }
+                // A priority add in front of the order, or of one ahead of
+                // it, is ahead of it.
+                if let Some(x) = insert_before {
+                    for (o, a) in &mut ahead {
+                        if x == *o || a.contains(&x) {
+                            a.insert(e.oid);
+                        }
+                    }
+                }
+                if mine.contains(&e.oid) {
+                    if let Some(a) = ahead_of(&book, e.oid) {
+                        ahead.insert(e.oid, a);
+                    }
+                }
+            }
+        }
+        for &(i, t) in &fills {
+            let e = &block[i];
             if !set.contains(&e.oid) {
                 continue;
             }
-            let mine = added.get(&e.oid).copied().unwrap_or(0);
-            let seen = fills[at..end].iter().any(|&(k, _)| {
-                let o = &events[k];
-                o.oid != e.oid
+            let worse = |px: Px| match e.side {
+                Side::Bid => px < e.px,
+                Side::Ask => px > e.px,
+            };
+            let in_front = |o: u64| ahead.get(&e.oid).is_some_and(|a| a.contains(&o));
+            // Only what comes after the fill counts: under price-time
+            // priority nothing behind the order or through its price trades
+            // before it does, and in a block of several batches an earlier
+            // batch can trade at its price before the order is added.
+            let seen = fills.iter().any(|&(k, _)| {
+                let o = &block[k];
+                k > i
+                    && o.oid != e.oid
                     && o.side == e.side
-                    && (match e.side {
-                        Side::Bid => o.px < e.px,
-                        Side::Ask => o.px > e.px,
-                    } || (o.px == e.px && added.get(&o.oid).copied().unwrap_or(0) > mine))
+                    && (worse(o.px) || (o.px == e.px && !in_front(o.oid)))
+            }) || rests.iter().any(|&k| {
+                let o = &block[k];
+                k > i && o.side != e.side && (o.px == e.px || worse(o.px))
             });
             if seen {
                 *out.entry(e.oid).or_default() += t;
             }
         }
-        at = end;
     }
     Ok(out)
 }
@@ -804,5 +868,95 @@ mod tests {
         let v = visible_fills(&Book::default(), &ev, &[1, 2]).unwrap();
         assert_eq!(v[&1], 1, "only the block-30 fill shows behind order 1");
         assert_eq!(v[&2], 1, "only the block-50 fill goes through order 2");
+    }
+    /// Under priority fees an order added later can stand ahead: a post-only
+    /// add that paid goes in front of the order it names (`insertBefore`).
+    /// Its fill is not a trace of the order behind it.
+    #[test]
+    fn a_priority_add_ahead_of_the_order_is_not_a_trace() {
+        let mut jump = add(20, 3, 100, 4);
+        jump.kind = EventKind::Add {
+            sz: Sz(4),
+            insert_before: Some(2),
+        };
+        let ev = numbered(vec![
+            add(10, 1, 100, 2),
+            add(10, 2, 100, 5),
+            jump, // queue: 1, 3, 2
+            gone(30, 1, 100, RemoveReason::Fill),
+            gone(30, 3, 100, RemoveReason::Fill),
+            fill(30, 2, 100, 5, 4), // the taker stops in 2
+        ]);
+        let v = visible_fills(&Book::default(), &ev, &[2, 3]).unwrap();
+        assert_eq!(v[&2], 0, "3 traded ahead of 2, not behind it");
+        assert_eq!(v[&3], 4, "2 is behind 3");
+    }
+
+    /// Orders in the starting book have no add in the events; the queue
+    /// says which is behind.
+    #[test]
+    fn a_trace_among_orders_of_the_starting_book() {
+        let mut b = Book::default();
+        b.add(1, Side::Bid, Px(100), Sz(2), None).unwrap();
+        b.add(2, Side::Bid, Px(100), Sz(3), None).unwrap();
+        let ev = numbered(vec![
+            gone(10, 1, 100, RemoveReason::Fill),
+            fill(10, 2, 100, 3, 1),
+        ]);
+        let v = visible_fills(&b, &ev, &[1, 2]).unwrap();
+        assert_eq!((v[&1], v[&2]), (2, 0));
+    }
+
+    /// A taker that fills the order and comes to rest through its price
+    /// had size left for it: the simulator reads that too
+    /// ([`crate::sim::Queue::on_event`]).
+    #[test]
+    fn a_taker_that_rests_through_the_order_is_a_trace() {
+        let rest = |px| {
+            let k = EventKind::Add {
+                sz: Sz(7),
+                insert_before: None,
+            };
+            ev(20, 9, Side::Ask, px, k, Class::Taker)
+        };
+        for (px, seen) in [(100, 2), (99, 2), (101, 0)] {
+            let e = numbered(vec![
+                add(10, 1, 100, 2),
+                gone(20, 1, 100, RemoveReason::Fill),
+                rest(px),
+            ]);
+            let v = visible_fills(&Book::default(), &e, &[1]).unwrap();
+            assert_eq!(v[&1], seen, "ask resting at {px}");
+        }
+        // A post-only ask at the order's price says nothing about a taker.
+        let e = numbered(vec![
+            add(10, 1, 100, 2),
+            gone(20, 1, 100, RemoveReason::Fill),
+            ev(
+                20,
+                9,
+                Side::Ask,
+                100,
+                EventKind::Add {
+                    sz: Sz(7),
+                    insert_before: None,
+                },
+                Class::Maker,
+            ),
+        ]);
+        assert_eq!(visible_fills(&Book::default(), &e, &[1]).unwrap()[&1], 0);
+    }
+    /// A block can run several batches. A trade in an earlier batch, before
+    /// the order was even added, is not a trace of it.
+    #[test]
+    fn a_trade_before_the_order_in_its_block_is_not_a_trace() {
+        let ev = numbered(vec![
+            add(10, 1, 100, 2),
+            gone(20, 1, 100, RemoveReason::Fill), // first batch: 1 is filled
+            add(20, 2, 100, 5),                   // second batch: 2 is added
+            fill(20, 2, 100, 5, 4),               // and a taker stops in it
+        ]);
+        let v = visible_fills(&Book::default(), &ev, &[2]).unwrap();
+        assert_eq!(v[&2], 0);
     }
 }
