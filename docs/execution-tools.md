@@ -365,7 +365,7 @@ The public SOL comparison motivated the online method. Its fixed correction **in
 | Later BTC | 2061 / 375995 | Fixed | +0.1915 | 0.2907 | 0.0049387 | 0.0255567 |
 | Later BTC | 2061 / 375995 | Online | -0.0466 | 0.1449 | 0.0049452 | 0.0252963 |
 
-Bias and binned error are in percentage points. The later SOL, ETH and BTC rows were computed before the node reader's class fix of 2026-12-24 ([corrections](corrections.md)) and not yet rerun. On the later SOL, ETH and BTC recording, the online method lowered binned error for each market. Only ETH improved on both Brier and log loss. BTC switched from overprediction to a larger average underprediction. No fixed fit cleared the calibration gate, and none of the three later online log-loss intervals excluded zero. Retain the raw results for comparison. These experiments leave cross-day performance unresolved.
+Bias and binned error are in percentage points. The later SOL, ETH and BTC rows were rerun on 2026-12-25 after the node reader's class fix of 2026-12-24 and every figure is unchanged ([corrections](corrections.md)). On the later SOL, ETH and BTC recording, the online method lowered binned error for each market. Only ETH improved on both Brier and log loss. BTC switched from overprediction to a larger average underprediction. No fixed fit cleared the calibration gate, and none of the three later online log-loss intervals excluded zero. Retain the raw results for comparison. These experiments leave cross-day performance unresolved.
 
 ## Review and release gates
 

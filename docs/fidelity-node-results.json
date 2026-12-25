@@ -58,7 +58,7 @@
    "false_fills": 0,
    "false_fills_ahead": 0,
    "order_recall": 0.7565325236282769,
-   "orders": 2531095,
+   "orders": 2531097,
    "pess": 0.5784869877252988,
    "pess_ci": [
     0.5036421534217972,
@@ -71,7 +71,7 @@
     0.6559815130916604
    ],
    "traded": 23383,
-   "untraded": 2507712
+   "untraded": 2507714
   },
   "ETH": {
    "ahead_twins": 17,
@@ -84,7 +84,7 @@
    "false_fills": 0,
    "false_fills_ahead": 0,
    "order_recall": 0.610055423594616,
-   "orders": 1096852,
+   "orders": 1096856,
    "pess": 0.5039869317429629,
    "pess_ci": [
     0.4253461404061441,
@@ -97,7 +97,7 @@
     0.6224036275538907
    ],
    "traded": 5052,
-   "untraded": 1091800
+   "untraded": 1091804
   },
   "SOL": {
    "ahead_twins": 1,
@@ -110,7 +110,7 @@
    "false_fills": 0,
    "false_fills_ahead": 0,
    "order_recall": 0.584877315973961,
-   "orders": 915421,
+   "orders": 915423,
    "pess": 0.7821155211045894,
    "pess_ci": [
     0.5707476630072283,
@@ -123,7 +123,7 @@
     0.8537087815403187
    ],
    "traded": 3994,
-   "untraded": 911427
+   "untraded": 911429
   },
   "xyz:GOLD": {
    "ahead_twins": 30,
@@ -218,7 +218,7 @@
    "false_fills": 0,
    "false_fills_ahead": 0,
    "order_recall": 0.7125720805451911,
-   "orders": 4543368,
+   "orders": 4543376,
    "pess": 0.5806266340902849,
    "pess_ci": [
     0.5170349925332642,
@@ -231,7 +231,7 @@
     0.6558980396656527
    ],
    "traded": 32429,
-   "untraded": 4510939
+   "untraded": 4510947
   }
  },
  "timing": {
@@ -277,7 +277,7 @@
   },
   {
    "adds": 1485045,
-   "candidates": 1092753,
+   "candidates": 1092755,
    "coin": "BTC",
    "eligible_traded_usd": 118646662.95708,
    "excluded_crossed": 6,
@@ -292,7 +292,7 @@
     "insert_before": 229917,
     "modify_halves": 458767,
     "priority_fills": 2981,
-    "removes_unexplained": 2,
+    "removes_unexplained": 0,
     "resizes": 321,
     "seeds": 0
    },
@@ -302,7 +302,7 @@
    "paid_priority_traded_usd": 34787210.50502,
    "paid_taker_blocks": 923,
    "px_decimals": 1,
-   "sampled": 1092753,
+   "sampled": 1092755,
    "statuses": true,
    "sz_decimals": 5,
    "window_ns": [
@@ -347,7 +347,7 @@
   },
   {
    "adds": 601777,
-   "candidates": 459279,
+   "candidates": 459283,
    "coin": "ETH",
    "eligible_traded_usd": 11575716.563190002,
    "excluded_crossed": 0,
@@ -362,7 +362,7 @@
     "insert_before": 91677,
     "modify_halves": 137444,
     "priority_fills": 516,
-    "removes_unexplained": 4,
+    "removes_unexplained": 0,
     "resizes": 23,
     "seeds": 0
    },
@@ -372,7 +372,7 @@
    "paid_priority_traded_usd": 6890593.487389999,
    "paid_taker_blocks": 224,
    "px_decimals": 2,
-   "sampled": 459279,
+   "sampled": 459283,
    "statuses": true,
    "sz_decimals": 4,
    "window_ns": [
@@ -452,7 +452,7 @@
   },
   {
    "adds": 479566,
-   "candidates": 386334,
+   "candidates": 386336,
    "coin": "SOL",
    "eligible_traded_usd": 4165989.1144200005,
    "excluded_crossed": 1,
@@ -467,7 +467,7 @@
     "insert_before": 57797,
     "modify_halves": 123830,
     "priority_fills": 114,
-    "removes_unexplained": 2,
+    "removes_unexplained": 0,
     "resizes": 60,
     "seeds": 0
    },
@@ -477,7 +477,7 @@
    "paid_priority_traded_usd": 577159.5998800001,
    "paid_taker_blocks": 39,
    "px_decimals": 4,
-   "sampled": 386334,
+   "sampled": 386336,
    "statuses": true,
    "sz_decimals": 2,
    "window_ns": [

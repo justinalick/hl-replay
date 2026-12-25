@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The node numbers marked "awaiting a rerun" are rerun and none moved** (2026-12-25, at 6c7e6a2, after 0.11.0's node reader class fix). Held-out fill test: 60.5% [54.6, 65.6], 58.1% pessimistic, 0 false fills, every rate and interval as before; 8 orders that `scheduledCancel` removed are now held out as canceled (4,510,947 untraded orders, was 4,510,939), and `study/fidelity-node/node_sums.json.gz` and the results table are regenerated. "What a rate buys" (docs/priority-fees.md), the later SOL, ETH and BTC forecast rows (docs/execution-tools.md) and the segmented-run fill counts (docs/benchmarks.md) are identical. The marks are removed and docs/corrections.md records the outcome.
 - **No 2026 node dataset is distributed.** The docs, ROADMAP, `coverage()` and `fetch_node`'s messages no longer say one is coming. `hl_replay.data.coverage()` drops its "hl-replay node dataset" entry (five entries now, not six) and `hl_replay.data.NODE_ARCHIVES` is empty. `fetch_node` is unchanged for archives someone else hosts or built: it needs `base_url`, as before. docs/dataset.md says what to use instead and keeps the privacy note.
 - docs/record-a-node-window.md is corrected from a real two-hour recording on 2026-12-24: the peer file that worked, starting the visor from a script, the steady lag behind the tip, spot servers being reclaimed, peer upload as the main cost, and repeated blocks after a restart.
 

@@ -66,7 +66,7 @@ hl-replay --help                                                                
 | | |
 |---|---|
 | **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure [awaiting a rerun](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills ([fidelity](https://justinalick.github.io/hl-replay/fidelity/)). |
+| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills ([fidelity](https://justinalick.github.io/hl-replay/fidelity/)). |
 | **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 
