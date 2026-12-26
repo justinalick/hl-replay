@@ -199,7 +199,7 @@ def main():
     while (now := time.monotonic()) < start + a.seconds:
         code, why = get(a.metrics + "/healthz")
         _, text = get(a.metrics + "/metrics")
-        values = {k: float(v) for k, _, v in (x.rpartition(" ") for x in text.splitlines()) if k and k[0] != "#" and "_bucket" not in k}
+        values = {k: float(v) for k, _, v in (x.rpartition(" ") for x in text.splitlines()) if k and k[0] != "#"}
         write("metrics", health=code, why=why.strip() if code != 200 else None, values=values)
         time.sleep(max(0, 10 - (time.monotonic() - now)))
 
