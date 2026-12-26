@@ -77,7 +77,8 @@ while true; do
   at="$BN $(tail -c 300000 ~/node.log 2>/dev/null | grep -a 'applied block' | tail -n 1 | cksum)"
   [ "$at" = "$(get prog)" ] || { put prog "$at"; put prog_at $now; }
   since_r=$(( now - $(num last_restart) )); since_p=$(( now - $(num prog_at) ))
-  if [ -z "$BN" ] && [ $since_r -ge 420 ] && tail -n 300 ~/node.log | grep -aq 'could not read abci state'; then
+  if [ -z "$BN" ] && [ $since_r -ge 420 ] && tail -n 300 ~/node.log | grep -aq 'could not read abci state' \
+    && ! grep -aqE 'saved initial local abci state|initializing with local abci_state' ~/node.log; then
     node_restart "no state from its peers after ${since_r}s"
   elif [ $since_p -ge 480 ] && [ $since_r -ge 1200 ]; then node_restart "no progress for ${since_p}s"; fi
   if [ -z "$(get started)" ] && [ -n "$LAG" ] && [ "$LAG" -lt 110 ]; then
