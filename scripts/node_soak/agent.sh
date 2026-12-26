@@ -4,7 +4,7 @@
 export PATH=/snap/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin AWS_DEFAULT_REGION=ap-northeast-1 TERM=xterm
 cd ~ || exit 1
 . ~/env.sh
-DEST=s3://$BUCKET/$PREFIX; D=~/hl/data; ST=~/state; mkdir -p $ST ~/out
+DEST=s3://$BUCKET/$PREFIX; D=~/hl/data; ST=~/state; mkdir -p $ST ~/out ~/keep
 SYNC_MIN=180       # give up if the node is not in sync by then
 RUN_SECS=86400     # the measured run
 HARD_MIN=1640      # 27 h 20 min after boot, before the shutdown timer
@@ -15,7 +15,30 @@ num(){ local v; v=$(get $1); echo "${v:-0}"; }
 put(){ echo "$2" > $ST/$1; }
 IFACE=$(ip route show default | awk '{print $5; exit}')
 
-node_restart(){ log "node restart: $1"; ~/restart.sh >> ~/restart.log 2>&1; put last_restart $(date +%s); put restarts $(( $(num restarts) + 1 )); }
+save(){ zstd -q -f "$1" -o "$1.zst" && timeout 120 aws s3 cp "$1.zst" "$DEST/keep/$(basename "$1").zst" --only-show-errors; rm -f "$1" "$1.zst"; }
+
+why(){ # what the node and the server were doing before a restart
+  local f; f=~/keep/node-$(date -u +%H%M%S).txt
+  { uptime; free -m; ss -tn | grep -c ':400[12]'; ps aux --sort=-%cpu | head -n 8 | cut -c1-160; sudo dmesg | tail -n 30; tail -c 5000000 ~/node.log; } > "$f" 2>&1
+  save "$f"
+}
+
+stops(){ # the raw lines around each block that stopped serving, once
+  local b s f k
+  for b in $(sudo journalctl -u hl-replay-serve --no-pager -o cat | grep STOPPED | grep -oE 'block [0-9]+:' | grep -oE '[0-9]+' | sort -u); do
+    grep -qx "$b" $ST/stops 2>/dev/null && continue
+    echo "$b" >> $ST/stops; log "saving blocks around $b"
+    for s in raw_book_diffs fills order_statuses; do
+      f=~/keep/$b.$s
+      for k in $(find $D/node_${s}_by_block/hourly -type f ! -name '*.gz' -mmin -90); do
+        nice grep -aE "\"block_number\":($((b-1))|$b|$((b+1)))," "$k"
+      done > "$f"
+      save "$f"
+    done
+  done
+}
+
+node_restart(){ log "node restart: $1"; why; ~/restart.sh >> ~/restart.log 2>&1; put last_restart $(date +%s); put restarts $(( $(num restarts) + 1 )); }
 
 probe(){ # "block lag_seconds" from the newest raw-diffs hour file
   local f l bt bn
@@ -31,12 +54,13 @@ copy(){
   journalctl -u hl-replay-serve --no-pager -o short-iso > ~/out/serve.log 2>/dev/null || sudo journalctl -u hl-replay-serve --no-pager -o short-iso > ~/out/serve.log
   systemctl show hl-replay-serve -p NRestarts,ActiveState,MemoryPeak > ~/out/unit.txt
   cp ~/agent.log ~/out/agent.log
+  tail -c 20000000 ~/node.log > ~/out/node.log
   jq -n --arg now "$(date -u +%FT%TZ)" --arg block "$BN" --arg lag_s "$LAG" --arg started "$(get started)" --arg tx_gb "$tx" \
     --arg node_restarts "$(num restarts)" --arg disk "$(df -h / | awk 'NR==2{print $3"/"$2}')" --arg end "$(get end)" '$ARGS.named' > ~/out/status.json
   for f in ~/out/*; do zstd -q -f "$f" -o /tmp/up.zst && aws s3 cp /tmp/up.zst "$DEST/$(basename "$f").zst" --only-show-errors; done
 }
 
-finish(){ log "end: $1"; put end "$1"; copy; sudo shutdown -h now; sleep 900; }
+finish(){ log "end: $1"; put end "$1"; copy; flock -w 300 $ST/lock true; sudo shutdown -h now; sleep 900; }
 
 log "agent start"; i=0
 while true; do
@@ -46,6 +70,8 @@ while true; do
     log setup; rm -rf ~/src; ~/setup.sh > ~/setup.log 2>&1; log "setup rc=$?"; cp ~/setup.log ~/out/
     put last_restart $(date +%s); put prog_at $(date +%s)
   fi
+  echo "$(date -u +%FT%TZ) $(cut -d' ' -f1-3 /proc/loadavg) $(awk '/MemAvailable/{print $2}' /proc/meminfo) $(ss -tn | grep -c ':400[12]')" >> ~/out/sys.log
+  [ -n "$(get started)" ] && { flock -n 9 && stops; } 9> $ST/lock &
   BN=; LAG=; p=$(probe) && read -r BN LAG <<<"$p"
   # A node catching up reports blocks in its log before it writes any out.
   at="$BN $(tail -c 300000 ~/node.log 2>/dev/null | grep -a 'applied block' | tail -n 1 | cksum)"

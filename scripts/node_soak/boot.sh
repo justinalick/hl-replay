@@ -7,6 +7,7 @@ exec > >(tee -a /var/log/soak-boot.log) 2>&1
 export DEBIAN_FRONTEND=noninteractive
 U=/home/ubuntu
 { echo "BUCKET=__BUCKET__"; echo "PREFIX=__PREFIX__"; echo "REV=__REV__"; echo "BOOT=$(date +%s)"; } > $U/env.sh
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades # they restart services
 for n in 1 2 3 4 5; do
   apt-get -qq -o DPkg::Lock::Timeout=300 update && apt-get -qq -o DPkg::Lock::Timeout=300 install -y zstd jq tmux unzip git build-essential python3 >/dev/null && break; sleep 20
 done

@@ -6,8 +6,9 @@
 `plan` changes nothing. `launch` costs money: about $75 to $100, mostly what
 the node uploads to its peers. The server deletes itself and its disk when it
 shuts down, which it does after 28 hours at the latest. The logs, the metrics
-and the comparisons go to the bucket, which must exist; the node's data, which
-has trader addresses, never leaves the server.
+and the comparisons go to the bucket, which must exist. So do the node's log and
+its lines for the blocks around a stop, which have trader addresses: keep the
+bucket private. The rest of the node's data never leaves the server.
 
 restart.sh is yours: it starts the node, or stops and starts it again, by
 running ~/run.sh, with the peers you trust (docs/record-a-node-window.md).
@@ -20,6 +21,7 @@ from botocore.exceptions import ClientError
 p = argparse.ArgumentParser()
 p.add_argument("--profile", required=True); p.add_argument("--bucket", required=True)
 p.add_argument("--rev", required=True); p.add_argument("--restart", required=True)
+p.add_argument("--prefix", default="soak-24h", help="folder in the bucket; a new one keeps an earlier run's results")
 p.add_argument("--tag", default="hl-replay-soak"); p.add_argument("--type", default="r6a.4xlarge")
 p.add_argument("--az", default="ap-northeast-1a"); p.add_argument("--ami", default="ami-007f48aa12f9dbe17")
 p.add_argument("--boundary", help="permissions boundary policy for the role, if your account needs one"); p.add_argument("--role-prefix", default="")
@@ -28,7 +30,7 @@ p.add_argument("action", choices=["plan", "launch", "status", "teardown"])
 a = p.parse_args()
 s = boto3.Session(profile_name=a.profile, region_name="ap-northeast-1")
 ec2, iam, s3 = s.client("ec2"), s.client("iam"), s.client("s3")
-here, role, prefix = pathlib.Path(__file__).parent, a.role_prefix + a.tag, "soak-24h"
+here, role, prefix = pathlib.Path(__file__).parent, a.role_prefix + a.tag, a.prefix
 tags = [{"Key": "Name", "Value": a.tag}] + [dict(zip(("Key", "Value"), x.split("=", 1))) for x in a.label]
 mine = [{"Name": "tag:Name", "Values": [a.tag]}]
 
