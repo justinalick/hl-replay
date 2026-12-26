@@ -27,6 +27,8 @@ struct Print<'a> {
     side: &'a str,
     px: &'a str,
     sz: &'a str,
+    #[serde(default, borrow)]
+    dir: Option<&'a RawValue>,
     tid: u64,
     #[serde(rename = "twapId")]
     twap_id: Option<u64>,
@@ -50,6 +52,7 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
     let mut flows = Flows::new();
     let mut seen = HashSet::new();
     let mut twap = 0_usize;
+    let mut off_book = 0_usize;
     let mut groups = 0_usize;
     for line in reader.lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -67,6 +70,12 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
             let f: Print<'_> = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
             if !seen.insert(f.tid) {
                 return Err(format!("duplicate crossed trade id at block {height}"));
+            }
+            // A position handed over away from the book (a backstop
+            // liquidation) is no volume a resting order could have met.
+            if hl_replay::node::off_book(f.dir) {
+                off_book += 1;
+                continue;
             }
             let ask = match f.side {
                 "A" | "Ask" => true,
@@ -97,7 +106,8 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
         }
     }
     let metadata = json!({
-        "crossed_prints":seen.len(), "twap_prints":twap, "ordinary_prints":seen.len()-twap,
+        "crossed_prints":seen.len()-off_book, "twap_prints":twap,
+        "ordinary_prints":seen.len()-off_book-twap, "off_book_prints":off_book,
         "active_blocks":flows.len(), "price_groups":groups
     });
     Ok((flows, metadata))
@@ -135,6 +145,22 @@ mod tests {
                 .unwrap()
                 .push(json!([null,{"coin":"X","crossed":false,"tid":1,"px":"masked"}]));
         }
+    }
+
+    #[test]
+    fn volume_away_from_the_book_is_counted_apart() {
+        let sell = json!({"coin":"X","crossed":true,"side":"A","px":"12","sz":"1","tid":1,"dir":"Close Long"});
+        let mut taken_over = sell.clone();
+        taken_over["tid"] = json!(2);
+        taken_over["px"] = json!("9");
+        taken_over["dir"] = json!("Liquidated Cross Long");
+        let input = block(7, &json!([[null, sell], [null, taken_over]]));
+        let (flows, stats) = collect(input.as_bytes(), "X", Scale::perp(2)).unwrap();
+        assert_eq!(flows[&7].len(), 1);
+        assert_eq!(flows[&7][0].sz, Sz(100));
+        assert_eq!(stats["crossed_prints"], 1);
+        assert_eq!(stats["ordinary_prints"], 1);
+        assert_eq!(stats["off_book_prints"], 1);
     }
 
     #[test]

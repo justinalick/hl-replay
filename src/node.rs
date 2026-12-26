@@ -776,11 +776,36 @@ struct FillEv<'a> {
     sz: &'a str,
     oid: u64,
     crossed: bool,
+    #[serde(default, borrow)]
+    dir: Option<&'a RawValue>,
     tid: u64,
     #[serde(rename = "twapId", default)]
     twap_id: Option<IgnoredAny>,
     #[serde(rename = "priorityGas", default, borrow)]
     priority_gas: Option<&'a RawValue>,
+}
+
+/// Whether a fill's `dir` is one no order book trade has: the position
+/// changed hands with no resting order, so the diffs say nothing of it. Seen
+/// on mainnet: a liquidation taken over by the backstop ("Liquidated Isolated
+/// Long") and "Net Child Vaults". The list is of what book trades say, so a
+/// kind of transfer not seen yet counts as one. A fill with no `dir` does not.
+#[doc(hidden)]
+#[must_use]
+pub fn off_book(dir: Option<&RawValue>) -> bool {
+    dir.is_some_and(|d| {
+        !matches!(
+            d.get().trim_matches('"'),
+            "Open Long"
+                | "Open Short"
+                | "Close Long"
+                | "Close Short"
+                | "Long > Short"
+                | "Short > Long"
+                | "Buy"
+                | "Sell"
+        )
+    })
 }
 
 /// Whether a fill's `priorityGas` is above zero (number or string).
@@ -833,6 +858,10 @@ pub struct NodeReport {
     pub resizes_reduce_only: usize,
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
+    /// Fills that never touched the book, left out of
+    /// [`Self::fills_unmatched`]: no `update` diff, and a `dir` no book trade
+    /// has (a backstop liquidation, a netting between vaults).
+    pub fills_off_book: usize,
     /// Adds whose time in force no data gave, taken as post-only (ALO):
     /// most resting orders are, and a post-only add never trades with a
     /// hypothetical order (Hyperliquid would reject it), so the guess
@@ -1381,15 +1410,16 @@ impl LiveDecoder {
 
     /// Hand out coin `k`'s events decoded so far (their `seq` keeps
     /// counting across calls), its unmatched maker fills since the last
-    /// call, and whether a taker of those blocks paid a priority fee.
-    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> (usize, bool) {
+    /// call with the first one's order, and whether a taker of those blocks paid a priority fee.
+    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> (Option<(usize, u64)>, bool) {
         let st = &mut self.states[k];
         st.seq_base += st.events.len() as u64;
         out.clear();
         std::mem::swap(out, &mut st.events);
         let paid = !st.paid_taker_blocks.is_empty();
         st.paid_taker_blocks.clear();
-        (std::mem::take(&mut st.report.fills_unmatched), paid)
+        let n = std::mem::take(&mut st.report.fills_unmatched);
+        (st.unmatched_oid.take().map(|oid| (n, oid)), paid)
     }
 
     /// Counts so far for coin `k`.
@@ -1403,6 +1433,8 @@ struct MakerFill {
     oid: u64,
     sz: Sz,
     class: Class,
+    /// Either side's `dir` says it was no book trade ([`off_book`]).
+    off_book: bool,
 }
 
 struct State<'r> {
@@ -1419,6 +1451,9 @@ struct State<'r> {
     last: Option<u64>,
     events: Vec<Event>,
     report: NodeReport,
+    /// The first order counted in `fills_unmatched` since the last
+    /// [`LiveDecoder::take`].
+    unmatched_oid: Option<u64>,
     /// Oids that traded as the aggressor in the current block.
     takers: FxHashSet<u64>,
     /// Orders emptied by a fill: their remove is a fill's.
@@ -1437,6 +1472,7 @@ impl<'r> State<'r> {
             last: None,
             events: Vec::new(),
             report: NodeReport::default(),
+            unmatched_oid: None,
             takers: FxHashSet::default(),
             emptied: FxHashMap::default(),
         }
@@ -1444,7 +1480,7 @@ impl<'r> State<'r> {
 
     fn block_fills(&mut self, fills: &[&FillEv], line: usize) -> Result<Vec<MakerFill>, NodeError> {
         self.takers.clear();
-        let mut taker_class: FxHashMap<u64, Class> = FxHashMap::default();
+        let mut taker_class: FxHashMap<u64, (Class, bool)> = FxHashMap::default();
         for f in fills {
             if f.crossed {
                 if paid(f.priority_gas) {
@@ -1457,7 +1493,7 @@ impl<'r> State<'r> {
                 } else {
                     Class::Taker
                 };
-                taker_class.insert(f.tid, c);
+                taker_class.insert(f.tid, (c, off_book(f.dir)));
             }
         }
         let mut out = Vec::new();
@@ -1470,11 +1506,15 @@ impl<'r> State<'r> {
                 .scale
                 .parse_sz(f.sz)
                 .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
-            let class = taker_class.get(&f.tid).copied().unwrap_or(Class::Taker);
+            let (class, taker_off) = taker_class
+                .get(&f.tid)
+                .copied()
+                .unwrap_or((Class::Taker, false));
             out.push(MakerFill {
                 oid: f.oid,
                 sz,
                 class,
+                off_book: taker_off || off_book(f.dir),
             });
         }
         Ok(out)
@@ -1554,7 +1594,14 @@ impl<'r> State<'r> {
                 class,
             });
         }
-        self.report.fills_unmatched += maker.len();
+        for m in maker {
+            if m.off_book {
+                self.report.fills_off_book += 1;
+            } else {
+                self.report.fills_unmatched += 1;
+                self.unmatched_oid.get_or_insert(m.oid);
+            }
+        }
         if std::mem::take(&mut self.paid_block) {
             self.paid_taker_blocks.push(ts);
         }
@@ -2045,6 +2092,34 @@ mod tests {
         let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
         assert_eq!(a.snapshot(), b.snapshot());
         assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());
+    }
+
+    /// A backstop liquidation and a netting between vaults are written as
+    /// fills with a maker side, but no order rested and no diff follows
+    /// (both stopped `serve` on mainnet, 2026-12-26). A book trade whose
+    /// diff is missing is still refused, and so is a fill with no `dir`.
+    #[test]
+    fn fills_away_from_the_book_need_no_diff() {
+        let fill = |dir: &str| {
+            line(
+                101,
+                &format!(
+                    r#"["u",{{"coin":"SOL","px":"9.0","sz":"1.0","side":"A","oid":8,"crossed":false,"tid":3{dir}}}],
+                       ["v",{{"coin":"SOL","px":"9.0","sz":"1.0","side":"B","oid":8,"crossed":true,"tid":3{dir}}}]"#
+                ),
+            )
+        };
+        let counts = |dir: &str| {
+            let r = data(&[line(101, "")], &[fill(dir)]).report;
+            assert_eq!(check_fills(&r).is_ok(), r.fills_unmatched == 0);
+            (r.fills_unmatched, r.fills_off_book)
+        };
+        assert_eq!(counts(r#","dir":"Liquidated Isolated Long""#), (0, 1));
+        assert_eq!(counts(r#","dir":"Net Child Vaults""#), (0, 1));
+        assert_eq!(counts(r#","dir":"Close Long""#), (1, 0));
+        assert_eq!(counts(r#","dir":"Long > Short""#), (1, 0));
+        assert_eq!(counts(r#","dir":null"#), (1, 0));
+        assert_eq!(counts(""), (1, 0));
     }
 
     #[test]

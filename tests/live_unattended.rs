@@ -1,5 +1,5 @@
 //! Live mode left running for weeks: what a node, an operator's cron jobs
-//! and restarts do to it. Each test but the last, a guard on pruning,
+//! and restarts do to it. Each test but `kept_snapshots_stay_kept`
 //! failed before the change it came with.
 
 use std::fs::{self, OpenOptions};
@@ -427,4 +427,38 @@ fn an_info_server_that_does_not_hang_up_is_not_waited_for() {
     let mut notes = Vec::new();
     poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
     assert!(began.elapsed() < Duration::from_secs(30), "{notes:?}");
+}
+
+/// A liquidation the backstop takes over is two fills and no diff. It
+/// stopped `serve` on mainnet (2026-12-26). The same fill with the `dir` of
+/// a book trade still stops it, and the note names the order.
+#[test]
+fn a_fill_away_from_the_book_does_not_stop_serving() {
+    for (dir, stops) in [("Liquidated Isolated Long", 0), ("Close Long", 1)] {
+        let mut n = Node::new();
+        let events: Vec<String> = [("A", false), ("B", true)]
+            .iter()
+            .map(|(side, crossed)| {
+                format!(
+                    r#"["0x0",{{"coin":"SOL","px":"50.0","sz":"1.0","side":"{side}","time":1,"dir":"{dir}","oid":77,"crossed":{crossed},"tid":5}}]"#
+                )
+            })
+            .collect();
+        let l = &mut n.fills[499];
+        let sep = if l.ends_with("[]}") { "" } else { "," };
+        let cut = l.len() - 2;
+        assert_eq!(&l[cut..], "]}");
+        l.insert_str(cut, &format!("{sep}{}", events.join(",")));
+        n.file_seed();
+        n.write_both("16", SEED + 1, SEED + 100);
+        let mut live = Live::open(n.cfg()).unwrap();
+        let mut notes = Vec::new();
+        poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+        n.write_both("16", SEED + 101, END);
+        poll_until(&mut live, &mut notes, |l, _| {
+            l.head().is_some_and(|(b, _)| b == END)
+        });
+        assert_eq!(live.counts().stopped, stops, "{dir}: {notes:?}");
+        assert_eq!(format!("{notes:?}").contains("order 77"), stops == 1);
+    }
 }

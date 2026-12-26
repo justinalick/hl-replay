@@ -13,6 +13,10 @@
   - Snapshots left by a killed run stayed on disk for ever. The next run deletes them.
   - `Stats::latency_ns` and `cost_ns` kept the first million blocks, not the last million as documented.
   - `serve`: one connection that never finished its handshake kept a CPU core busy and held a client's place for ever. A client whose machine is gone is now dropped after 60 s.
+- **Fixed: a liquidation taken over by the backstop, or a netting between vaults, stopped `live` and `serve` and made a recorded replay refuse the window.** The node writes both as fills with a maker side, but no order rested and no diff follows, so they read as "maker fills have no update diff". It stopped a real mainnet run twice in 11 seconds of a sell-off on 2026-12-26 (each over in about 5 seconds, from a new checkpoint); no book was wrong. A fill with no diff is now let through when its `dir` is one no book trade has, and counted in `fills_off_book` (`NodeReport`, Python `report`). A book trade with no diff is refused as before, and the message names the order.
+  - `holdout`'s crossed tape counted such a fill as volume at its price, which could fill a hypothetical order. It is left out now and counted as `off_book_prints`.
+  - **Breaking (Rust):** `node::NodeReport` has a new public field.
+  - Not checked: how auto-deleveraging is written. It passes if either side's `dir` is not a book trade's.
 - **New: `--metrics <addr:port>`** for `live` and `serve` (Rust `hl_replay::monitor`): `/healthz` is 200 only while a book is served, the read loop runs and the newest block is younger than `--max-age` seconds (default 120); `/metrics` is Prometheus text.
 - `serve`: `--max-buffer-mb`; `status` is repeated every 10 seconds and carries `headAgeMs` and `sinceLastBlockMs`.
 - `live` and `serve` exit 1 when something fails that a restart may cure, a node directory not written yet included, and 2 only for a command line that can't work. Every failure was 2.

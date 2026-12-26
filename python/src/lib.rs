@@ -203,6 +203,7 @@ fn load_node(
             ("insert_before", r.insert_before),
             ("fills", r.fills),
             ("fills_unmatched", r.fills_unmatched),
+            ("fills_off_book", r.fills_off_book),
             ("resizes", r.resizes),
             ("resizes_reduce_only", r.resizes_reduce_only),
             ("adds_tif_guessed", r.adds_tif_guessed),

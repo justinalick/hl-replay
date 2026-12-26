@@ -194,6 +194,18 @@ class Exchange:
                 if best is None or (self.mid + step - best) * step < 0:
                     self.mid += step
 
+    def hand_over(self, fills, ms):
+        """A position taken over away from the book: two fills, no diff."""
+        oid, self.next_oid = self.next_oid, self.next_oid + 1
+        for s, crossed in (("A", "false"), ("B", "true")):
+            fills.append(
+                f'["{USER}",{{"coin":"SOL","px":"{dec(self.mid, PX)}","sz":"1.00","side":"{s}",'
+                f'"time":{ms},"startPosition":"0.0","dir":"Liquidated Isolated Long",'
+                f'"closedPnl":"0.0","oid":{oid},"crossed":{crossed},"fee":"0.0",'
+                f'"tid":{self.tid},"feeToken":"USDC","twapId":null}}]'
+            )
+        self.tid += 1
+
     def best(self, side):
         levels = self.book[side]
         return None if not levels else (max(levels) if side == "B" else min(levels))
@@ -212,6 +224,8 @@ class Exchange:
                 self.diff(diffs, oid, side, px, '"remove"')
         if rng.random() < 0.15:
             self.trade(diffs, fills, ns // 1_000_000)
+        if rng.random() < 0.01:
+            self.hand_over(fills, ns // 1_000_000)
         head = f'{{"local_time":"{iso(time.time_ns())}","block_time":"{iso(ns)}","block_number":{self.height},"events":['
         return head + ",".join(diffs) + "]}\n", head + ",".join(fills) + "]}\n"
 

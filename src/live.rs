@@ -2092,9 +2092,11 @@ impl Live {
                 self.scratch.clear();
                 continue;
             }
-            if unmatched > 0 {
+            if let Some((n, oid)) = unmatched {
                 self.stop(
-                    format!("block {b}: {unmatched} maker fills have no update diff"),
+                    format!(
+                        "block {b}: {n} maker fills have no update diff, the first of order {oid}"
+                    ),
                     b,
                     notes,
                 );

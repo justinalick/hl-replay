@@ -316,6 +316,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             "fills": report.fills,
             "resizes": report.resizes,
             "fills_unmatched": report.fills_unmatched,
+            "fills_off_book": report.fills_off_book,
             "adds_tif_guessed": report.adds_tif_guessed,
             "priority_fills": report.priority_fills,
             "removes_unexplained": report.removes_unexplained,
