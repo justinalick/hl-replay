@@ -6,13 +6,34 @@
 
 | Promise | How it is checked | Not shown |
 |---|---|---|
-| No wrong book is served without a warning. A book in doubt is withdrawn, and every message says how far it is from the last matched checkpoint | A fake node with its own order book, which shares no code with hl-replay, compares digests with a websocket client's book: 4,618 compared over 48.9 hours of chain time (2,200,521 blocks, 2026-12-25), 0 wrong | Blocks after the last matched checkpoint are only checked by the book's own rules ([live.md](live.md#what-is-served)) |
-| It recovers alone from a node restart, lost or repeated blocks, a line cut in half, a stalled stream, a dead info server, half a snapshot, and its own `kill -9` | The same run: 440 faults, 176 stops, each over within 1.0 seconds | How long a stop lasts on mainnet: a real snapshot is about 330 MB and takes seconds, not milliseconds |
-| Memory does not grow with time | The same run: 17 MB, the same in the middle and at the end. On mainnet, 237 MB flat for 4 hours with four markets | Longer than 4 hours on a real node |
+| No wrong book is served without a warning. A book in doubt is withdrawn, and every message says how far it is from the last matched checkpoint | A fake node with its own order book, which shares no code with hl-replay, compares digests with a websocket client's book: 4,618 compared over 48.9 hours of chain time (2,200,521 blocks, 2026-12-25), 0 wrong. On mainnet for 24 hours: 140 of 140 checkpoints matched and 536 of 536 books compared were equal | Blocks after the last matched checkpoint are only checked by the book's own rules ([live.md](live.md#what-is-served)) |
+| It recovers alone from a node restart, lost or repeated blocks, a line cut in half, a stalled stream, a dead info server, half a snapshot, and its own `kill -9` | The same run: 440 faults, 176 stops, each over within 1.0 seconds. On mainnet: 5 restarts of the node and 3 stops, over in 5, 5 and 6 seconds | A day on mainnet with no stop. The causes of the 3 are fixed, but only tested on made-up faults |
+| Memory does not grow with time | The same run: 17 MB, the same in the middle and at the end. On mainnet with four markets, 237 MB flat for 4 hours in one run | That it stays flat for a day: in the 24-hour run it rose in steps from about 250 to 445 MB (peak 786 MB), half of it while catching up after an outage, and never fell back. The likely cause, a buffer that never shrank, is fixed since |
 | One bad client can't hurt the others | Tests: a client that stops reading, one that never finishes its handshake, one that vanishes, one that subscribes too often | A public, hostile network. Keep it behind a proxy |
 | You can tell from outside whether it works | `/healthz` and `/metrics`, tested with the alert rules below | |
 
-**The longest run on a real mainnet node is still 4 hours** ([live.md](live.md#latency-and-cost)). The long run above uses made-up data: one small market, blocks written as fast as they are read. It tests the logic and the memory, not the load of mainnet. Until a run of a day or more on a real node is reported here, treat this as well tested, not proven.
+**The one 24-hour run on a real mainnet node did not pass.** The test was: every checkpoint matches, any stop recovers by itself, memory stays flat, nobody touches it. Memory did not stay flat, and two bugs in hl-replay caused all three stops. Treat this as well tested, not proven. The long run with made-up data tests the logic, not the load of mainnet.
+
+### The 24 hours on mainnet
+
+2026-12-25 07:44 to 2026-12-26 07:45 UTC, BTC, ETH, SOL and xyz:GOLD, on a 16 vCPU server that also ran the node; 1,207,192 blocks and 100 million events. The code was main before the fixes named below.
+
+| | |
+|---|---|
+| Checkpoints | 140 of 140 matched; 8 more requests failed because the node was down |
+| Books compared with a fresh start, by an independent client | 536 of 536 equal |
+| Missing blocks | 0. About 13,800 were written twice after node restarts, with the same content, and dropped |
+| Stops | 3, over in 5, 5 and 6 seconds with nobody's help |
+| `/healthz` unhealthy | about 88 minutes, 6% of the day: apart from the start, always because the newest block was over 2 minutes old |
+| Restarts of hl-replay | 0 |
+| Newest block's age | median 0.84 s; at worst 39 minutes, while the node was down |
+| Written by the node to in the book | mean 357 ms. No percentiles: the watcher did not save them |
+
+- **The node was the weak part.** It stalled at 00:00 and again from 03:56 to 05:01, and a watchdog restarted it five times. Why is not known. hl-replay keeps serving its last exact book meanwhile, so a client must look at the age ([below](#what-a-client-must-do)).
+- **Two stops were a bug.** hl-replay took a liquidation handed to the backstop, and a netting between vaults, for trades with missing data. Fixed.
+- **The third was a second bug.** It asked for checkpoints by the clock while the node caught up at many times the chain's speed, and reached its own limit of 30,000 blocks without one. Fixed.
+- **Memory.** The events since the last checkpoint are kept to start over from: about 58 MB between two checkpoints at that day's pace, 200 MB at the 30,000-block limit. The buffer never shrank after the outage. It does now. That fits the size of the rise, but a slow leak is not ruled out.
+- The two fixes for the stops have tests that reproduce them. None of the three has run on a real node yet.
 
 Repeat the long run yourself (about 5 minutes for 27 hours of chain time):
 
@@ -91,6 +112,7 @@ The endpoint has no password. Keep it on localhost or a private network.
 
 ## Still can't do
 
+- Show a clean day on a real node ([what happened](#the-24-hours-on-mainnet)).
 - Serve through a stop: there is no book between a gap and the next checkpoint. Two nodes, each with its own hl-replay, are the way to cover it; nothing here switches between them.
 - Tell a wrong checkpoint from a wrong book.
 - Get past a finished compressed hour that is damaged: it exits 1 naming the file. Delete the file.

@@ -465,7 +465,7 @@ Who: node operators who leave `live` or `serve` running unattended. Why: until n
 - [x] Health check and metrics (`--metrics`, src/monitor.rs, tests/monitor.rs)
 - [x] A day or more of chain time against a fake node with its own book that misbehaves (scripts/live_soak.py): 2,200,521 blocks (48.9 hours of chain time in under 10 minutes), 440 faults, 4,618 books compared, 0 wrong
 - [x] Service unit, alert rules with a test, proxy configuration (deploy/)
-- [ ] 24 hours or more on a real mainnet node. Not called production ready before this passes
+- [ ] 24 hours or more on a real mainnet node. Not called production ready before this passes. First try 2026-12-25 to 26 failed: 140 of 140 checkpoints and 536 of 536 books matched, but two bugs caused three stops (both fixed since) and memory rose from about 250 to 445 MB
 
 ### Considered for v0.6 and rejected
 

@@ -2312,7 +2312,7 @@ impl Live {
         let cut = b - keep;
         for l in &mut self.log {
             let i = l.partition_point(|e| e.block.is_some_and(|x| x < cut));
-            l.drain(..i);
+            drop_front(l, i);
         }
         self.log_from = Some(cut);
         self.pending.retain(|&h, _| h + 1 >= cut);
@@ -2578,7 +2578,7 @@ impl Live {
     fn trim_log(&mut self, h: u64) {
         for l in &mut self.log {
             let i = l.partition_point(|e| e.block.is_some_and(|b| b <= h));
-            l.drain(..i);
+            drop_front(l, i);
         }
         self.log_from = Some(h + 1);
     }
@@ -2700,6 +2700,16 @@ impl Live {
             }
         });
         self.snapshot_job = Some(rx);
+    }
+}
+
+/// Drop the first `n` events. A log grows to hundreds of MB while a node
+/// catches up; give that back once it has held far less.
+fn drop_front(log: &mut Vec<Event>, n: usize) {
+    let used = log.len();
+    log.drain(..n);
+    if log.capacity() / 4 > used.max(4096) {
+        log.shrink_to(used * 2);
     }
 }
 
@@ -2915,6 +2925,36 @@ mod tests {
             assert_eq!(snapshot_height(&p).ok(), h, "{text}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The log of a catch-up is given back once the pace is normal again,
+    /// and a log at a steady size is left alone.
+    #[test]
+    fn a_log_that_was_large_once_gives_the_memory_back() {
+        let e = Event {
+            ts_ns: 0,
+            block: Some(1),
+            seq: 0,
+            oid: 1,
+            side: crate::Side::Bid,
+            px: crate::Px(1),
+            kind: crate::EventKind::Add {
+                sz: crate::Sz(1),
+                insert_before: None,
+            },
+            class: crate::event::Class::Maker,
+        };
+        let mut log = vec![e; 1_000_000];
+        drop_front(&mut log, 1_000_000);
+        assert!(log.capacity() >= 1_000_000);
+        let mut steady = 0;
+        for _ in 0..3 {
+            log.extend(std::iter::repeat_n(e, 50_000));
+            drop_front(&mut log, 50_000);
+            assert!((50_000..=100_000).contains(&log.capacity()));
+            steady += log.capacity();
+        }
+        assert_eq!(steady, 3 * log.capacity());
     }
 
     /// A long run reports its recent blocks, not its first million.
