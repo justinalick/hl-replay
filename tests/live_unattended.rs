@@ -392,3 +392,39 @@ fn a_node_that_has_not_written_yet_is_worth_a_retry() {
     );
     assert_eq!(run(&[]).status.code(), Some(2));
 }
+
+/// A server that answers and then keeps the connection open does not hold
+/// up the start until the read times out.
+#[test]
+fn an_info_server_that_does_not_hang_up_is_not_waited_for() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(listener.local_addr().unwrap().to_string());
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !req.ends_with(b"}") {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+            }
+            let req = String::from_utf8(req).unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+            let text = format!("[{SEED}, {}]", checkpoint_json(SEED));
+            fs::write(body["outPath"].as_str().unwrap(), text).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nnull")
+                .unwrap();
+            open.push(s);
+        }
+    });
+    let began = Instant::now();
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    assert!(began.elapsed() < Duration::from_secs(30), "{notes:?}");
+}

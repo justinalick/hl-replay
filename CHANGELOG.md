@@ -9,6 +9,7 @@
   - A checkpoint read while it was still being written was refused for good. It is read again when it changes.
   - A restart hours after the last checkpoint caught up from that checkpoint, serving old books meanwhile. With `--info-server` it starts from a new snapshot if the last is over 10,000 blocks behind. A restart soon after one no longer takes another (about 330 MB on mainnet).
   - With the checkpoint directory behind a symlink (or on Windows), a snapshot the info server cut short was not deleted, and the next one was asked for only after 2 minutes.
+  - An info server or proxy that answered and kept the connection open held up the start for two minutes, and its snapshot was thrown away. The answer now ends at its `Content-Length`.
   - Snapshots left by a killed run stayed on disk for ever. The next run deletes them.
   - `Stats::latency_ns` and `cost_ns` kept the first million blocks, not the last million as documented.
   - `serve`: one connection that never finished its handshake kept a CPU core busy and held a client's place for ever. A client whose machine is gone is now dropped after 60 s.

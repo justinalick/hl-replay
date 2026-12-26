@@ -2792,8 +2792,7 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
         body.len()
     )
     .map_err(|e| e.to_string())?;
-    let mut resp = String::new();
-    s.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let resp = read_response(&mut s).map_err(|e| e.to_string())?;
     if !resp.starts_with("HTTP/1.1 200") && !resp.starts_with("HTTP/1.0 200") {
         return Err(format!(
             "info server answered: {}",
@@ -2824,6 +2823,34 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     };
     let _ = std::fs::remove_file(&tmp);
     Ok((given.join(name), created))
+}
+
+/// An HTTP response: up to its `Content-Length`, or else up to the end of
+/// the stream. Asking for `Connection: close` does not make every server or
+/// proxy close it.
+fn read_response(s: &mut impl Read) -> io::Result<String> {
+    let mut resp = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        if let Some(i) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&resp[..i]);
+            let length = head.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())?
+            });
+            if length.is_some_and(|n| resp.len() - (i + 4) >= n) {
+                break;
+            }
+        }
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => resp.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(String::from_utf8_lossy(&resp).into_owned())
 }
 
 /// The height of an info-server snapshot file: `[height, books]` (what
