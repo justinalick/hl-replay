@@ -17,6 +17,7 @@
   - `holdout`'s crossed tape counted such a fill as volume at its price, which could fill a hypothetical order. It is left out now and counted as `off_book_prints`.
   - **Breaking (Rust):** `node::NodeReport` has a new public field.
   - Not checked: how auto-deleveraging is written. It passes if either side's `dir` is not a book trade's.
+- **Fixed: a node catching up after a long outage caused one more stop.** `live` and `serve` asked the info server for a checkpoint only every `--snapshot-every` seconds, while `--max-unverified` counts blocks. On the mainnet run of 2026-12-26 the node wrote over 30,000 blocks between two checkpoints and serving stopped for 6 seconds. A checkpoint is now also asked for when the book is half of `--max-unverified` past the last one.
 - **New: `--metrics <addr:port>`** for `live` and `serve` (Rust `hl_replay::monitor`): `/healthz` is 200 only while a book is served, the read loop runs and the newest block is younger than `--max-age` seconds (default 120); `/metrics` is Prometheus text.
 - `serve`: `--max-buffer-mb`; `status` is repeated every 10 seconds and carries `headAgeMs` and `sinceLastBlockMs`.
 - `live` and `serve` exit 1 when something fails that a restart may cure, a node directory not written yet included, and 2 only for a command line that can't work. Every failure was 2.

@@ -131,7 +131,9 @@ pub struct LiveConfig {
     pub max_unverified: u64,
     /// The node's info server (`127.0.0.1:3001`), to ask for checkpoints.
     pub info_server: Option<String>,
-    /// How often to ask the info server for a checkpoint.
+    /// How often to ask the info server for a checkpoint. It is asked
+    /// sooner when the book is half of [`Self::max_unverified`] past the
+    /// last one, as when a node catches up.
     pub snapshot_every: Duration,
     /// Delete the info-server snapshots this view took itself once a
     /// later checkpoint has matched (each is hundreds of MB on mainnet:
@@ -1271,6 +1273,8 @@ pub struct Live {
     snapshot_failed: bool,
     /// Serving stopped since the last request: ask now.
     snapshot_now: bool,
+    /// The newest block read when the info server was last asked.
+    asked_at_block: u64,
     counts: LiveCounts,
     last_block: Option<Instant>,
     snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
@@ -1357,6 +1361,7 @@ impl Live {
             last_snapshot: None,
             snapshot_failed: false,
             snapshot_now: false,
+            asked_at_block: 0,
             unreadable: FxHashMap::default(),
             counts: LiveCounts::default(),
             last_block: None,
@@ -2670,12 +2675,21 @@ impl Live {
         let soon = self
             .last_snapshot
             .is_none_or(|t| t.elapsed() > MIN_SNAPSHOT_GAP);
-        let ask = due || retry || (waiting && self.snapshot_now && soon);
+        // A node catching up writes hours of blocks in minutes: ask by
+        // blocks too, or the book goes unverified for longer than allowed.
+        let far = match (&self.health, self.head) {
+            (Health::Serving { verified }, Some(b)) => {
+                b.saturating_sub(self.asked_at_block.max(*verified)) > self.cfg.max_unverified / 2
+            }
+            _ => false,
+        };
+        let ask = due || retry || (soon && (far || (waiting && self.snapshot_now)));
         if !ask {
             return;
         }
         self.snapshot_now = false;
         self.last_snapshot = Some(Instant::now());
+        self.asked_at_block = self.head.unwrap_or(0);
         let dir = self.cfg.checkpoints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker();

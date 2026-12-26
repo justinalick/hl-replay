@@ -462,3 +462,32 @@ fn a_fill_away_from_the_book_does_not_stop_serving() {
         assert_eq!(format!("{notes:?}").contains("order 77"), stops == 1);
     }
 }
+
+/// A node catching up after an outage writes blocks far faster than the
+/// chain: checkpoints are asked for by blocks too, not only by the clock.
+/// By the clock alone the book went 30,000 blocks unverified and serving
+/// stopped, minutes after a mainnet node came back (2026-12-26).
+#[test]
+fn a_fast_catch_up_is_verified_on_the_way() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.max_unverified = 12_000;
+    cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    at.store(END, Ordering::SeqCst);
+    n.write_both("16", SEED + 101, SEED + 7_000);
+    poll_until(&mut live, &mut notes, |_, _| {
+        asked.load(Ordering::SeqCst) == 2
+    });
+    n.write_both("16", SEED + 7_001, END);
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+    assert_eq!(live.counts().stopped, 0, "{notes:?}");
+    // Once: not again for the same blocks.
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
