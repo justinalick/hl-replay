@@ -126,6 +126,9 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 /// silent end of data. A bad first frame header fails here, as
 /// [`NodeError::Io`]; later ones fail on read.
 ///
+/// A compressed file that unpacks to more than 64 MiB plus 200 times its
+/// size (real ones: under 30 times) fails on read, as `InvalidData`.
+///
 /// # Errors
 ///
 /// Returns the I/O error if the file cannot be opened, a record error for
@@ -140,6 +143,15 @@ pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
 /// and goes into messages. For a reader that must decode the very bytes
 /// it checked (live prevalidation, audit finding R4b).
 pub(crate) fn open_file(f: std::fs::File, path: &Path) -> Result<Box<dyn BufRead>, NodeError> {
+    open_within(f, path, crate::unpack::LIMIT)
+}
+
+fn open_within(
+    f: std::fs::File,
+    path: &Path,
+    limit: crate::unpack::Limit,
+) -> Result<Box<dyn BufRead>, NodeError> {
+    use crate::unpack::limited;
     let name = path.to_string_lossy();
     if name.ends_with(".lz4") {
         return Err(rec(
@@ -149,12 +161,14 @@ pub(crate) fn open_file(f: std::fs::File, path: &Path) -> Result<Box<dyn BufRead
         ));
     }
     Ok(if name.ends_with(".gz") {
-        Box::new(BufReader::with_capacity(
-            1 << 20,
-            flate2::read::MultiGzDecoder::new(f),
-        ))
+        let r = limited(f, limit, |f| {
+            Ok::<_, NodeError>(flate2::read::MultiGzDecoder::new(f))
+        })?;
+        Box::new(BufReader::with_capacity(1 << 20, r))
     } else if name.ends_with(".zst") {
-        let z = ZstFrames::new(BufReader::new(f), name.as_ref())?;
+        let z = limited(f, limit, |f| {
+            ZstFrames::new(BufReader::new(f), name.as_ref())
+        })?;
         Box::new(BufReader::with_capacity(1 << 20, z))
     } else {
         Box::new(BufReader::with_capacity(1 << 20, f))
@@ -651,6 +665,69 @@ fn ck_order(o: &CkOrder, scale: Scale) -> Result<Option<CheckpointOrder>, String
     }))
 }
 
+/// The height a checkpoint file states, if it does, and its raw books by
+/// coin. The three formats are described at [`read_checkpoint`].
+fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
+    let body = text.trim_start();
+    // `includeHeightInOutput` makes the info server write `[height, books]`.
+    let height_first = body
+        .strip_prefix('[')
+        .and_then(|t| t.trim_start().bytes().next())
+        .is_some_and(|c| c.is_ascii_digit());
+    Ok(if body.starts_with('{') {
+        let snap: InfoSnapshot = serde_json::from_str(text)?;
+        (Some(snap.height), snap.books)
+    } else if height_first {
+        let (h, books) = serde_json::from_str(text)?;
+        (Some(h), books)
+    } else {
+        (None, serde_json::from_str(text)?)
+    })
+}
+
+type RawBooks<'a> = (Option<u64>, Vec<(&'a str, &'a RawValue)>);
+
+/// The bids and asks of one book: `[bids, asks]` (`compute-l4-snapshots`,
+/// and the info server as nodes write it) or `{"book_orders": [bids, asks],
+/// ..}`. An order is bare or `[user, order]` (with users).
+fn book_sides(raw: &RawValue) -> serde_json::Result<BookSides<'_>> {
+    if raw.get().trim_start().starts_with('{') {
+        serde_json::from_str::<InfoBook>(raw.get()).map(|b| b.book_orders)
+    } else {
+        serde_json::from_str(raw.get())
+    }
+}
+
+type BookSides<'a> = (Vec<InfoOrder<'a>>, Vec<InfoOrder<'a>>);
+
+/// Orders resting in every book of a checkpoint file, by coin. Untriggered
+/// stop and take-profit orders do not rest and are not counted.
+///
+/// # Errors
+///
+/// As [`read_checkpoint`], and if the file states a height that is not
+/// `height`.
+pub(crate) fn count_resting(path: &Path, height: u64) -> Result<Vec<(String, u64)>, NodeError> {
+    const F: &str = "checkpoint";
+    let mut text = String::new();
+    open(path)?.read_to_string(&mut text)?;
+    let (stated, books) = checkpoint_books(&text).map_err(|e| rec(F, 0, e))?;
+    if let Some(h) = stated.filter(|&h| h != height) {
+        return Err(rec(F, 0, format!("named for height {height}, says {h}")));
+    }
+    books
+        .into_iter()
+        .map(|(coin, raw)| {
+            let (bids, asks) = book_sides(raw).map_err(|e| rec(F, 0, format!("{coin}: {e}")))?;
+            let resting = bids.iter().chain(&asks).filter(|o| {
+                let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
+                !o.is_trigger
+            });
+            Ok((coin.to_owned(), resting.count() as u64))
+        })
+        .collect()
+}
+
 /// Read one coin's checkpoint.
 ///
 /// `height` is required for `compute-l4-snapshots` output, which does not
@@ -670,24 +747,7 @@ pub fn read_checkpoint(
     const F: &str = "checkpoint";
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
-    let first = text.trim_start().as_bytes().first().copied();
-    // `includeHeightInOutput` makes the info server write `[height, books]`.
-    let height_first = first == Some(b'[')
-        && text
-            .trim_start()
-            .get(1..)
-            .and_then(|t| t.trim_start().bytes().next())
-            .is_some_and(|c| c.is_ascii_digit());
-    let (file_h, books): (Option<u64>, Vec<(&str, &RawValue)>) = if first == Some(b'{') {
-        let snap: InfoSnapshot = serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
-        (Some(snap.height), snap.books)
-    } else if height_first {
-        let (h, books): (u64, Vec<(&str, &RawValue)>) =
-            serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?;
-        (Some(h), books)
-    } else {
-        (None, serde_json::from_str(&text).map_err(|e| rec(F, 0, e))?)
-    };
+    let (file_h, books) = checkpoint_books(&text).map_err(|e| rec(F, 0, e))?;
     let h = match (file_h, height) {
         (Some(f), Some(g)) if f != g => {
             return Err(rec(F, 0, format!("height {g} given, file says {f}")));
@@ -707,16 +767,7 @@ pub fn read_checkpoint(
         .find(|(c, _)| *c == coin)
         .ok_or_else(|| rec(F, 0, no_book(coin, books.iter().map(|(c, _)| *c))))?
         .1;
-    // A book is `[bids, asks]` (compute-l4-snapshots, and the info server
-    // as nodes write it) or `{"book_orders": [bids, asks], ..}`; an order
-    // is bare or `[user, order]` (with users).
-    let (b, a): (Vec<InfoOrder<'_>>, Vec<InfoOrder<'_>>) =
-        if raw.get().trim_start().starts_with('{') {
-            let book: InfoBook = serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?;
-            book.book_orders
-        } else {
-            serde_json::from_str(raw.get()).map_err(|e| rec(F, 0, e))?
-        };
+    let (b, a) = book_sides(raw).map_err(|e| rec(F, 0, e))?;
     let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
         let mut out = Vec::with_capacity(v.len());
         for o in v {
@@ -2134,6 +2185,29 @@ fn sz_hint(coin: &str, e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_files_are_held_to_their_limit() {
+        use crate::unpack::{LIMIT, tests as unpack};
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let dir = tempfile::tempdir().unwrap();
+        let text = unpack::text();
+        let zst = compress_to_vec(&text[..], CompressionLevel::Fastest);
+        for (name, bytes) in [("16.gz", unpack::packed()), ("16.zst", zst)] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let read = |limit| {
+                let f = std::fs::File::open(&p).unwrap();
+                let mut out = Vec::new();
+                let mut r = open_within(f, &p, limit).unwrap();
+                r.read_to_end(&mut out).map(|_| out)
+            };
+            assert_eq!(read(LIMIT).unwrap(), text, "{name}");
+            let e = read(unpack::TIGHT).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{name}: {e}");
+            assert!(e.to_string().contains("times its size"), "{name}: {e}");
+        }
+    }
 
     #[test]
     fn missing_book_names_the_hip3_coin() {

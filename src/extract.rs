@@ -813,7 +813,8 @@ impl Archive {
     ///
     /// [`ExtractError::Invalid`] when the manifest is missing (an extract
     /// that did not finish), is not an hl-replay archive, or has a version
-    /// this build does not read; [`ExtractError::Io`] when a file listed
+    /// this build does not read, or names a file outside the archive;
+    /// [`ExtractError::Io`] when a file listed
     /// in it is missing.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ExtractError> {
         #[derive(Deserialize)]
@@ -854,6 +855,16 @@ impl Archive {
             serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
         let a = Self { dir, manifest };
         for p in a.paths() {
+            // A name inside the directory: not absolute, no `..`.
+            if !Path::new(p)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(invalid(format!(
+                    "{}: {p:?} is not a path inside the archive",
+                    path.display()
+                )));
+            }
             if !a.dir.join(p).is_file() {
                 return Err(invalid(format!(
                     "{}: listed in the manifest, missing",
