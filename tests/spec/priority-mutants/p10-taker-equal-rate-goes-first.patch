@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index a289c55..d7708e0 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -149,7 +149,7 @@ pub(crate) fn outranked_until(
+ ) -> Option<u64> {
+     takers
+         .into_iter()
+-        .filter(|&(_, r)| r.is_none_or(|r| r >= rate))
++        .filter(|&(_, r)| r.is_none_or(|r| r > rate))
+         .map(|(seq, _)| seq)
+         .max()
+ }
