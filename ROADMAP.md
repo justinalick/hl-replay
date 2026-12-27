@@ -498,10 +498,10 @@ Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the acc
 
 Why: in the default mode each simulated order is filled on its own, so a ladder fills on the same trades several times. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Anyone who quotes more than one level gets a flattering backtest. 0.12.0 only documents it ([limits](docs/limits.md#no_reaction)).
 
-- [ ] By default, orders of one strategy share each traded lot, in price-time order; filling each order on its own stays available by name, because the held-out tests need it
-- [ ] A property test: on any block sequence, what all simulated resting orders fill at a price or better is never more than what traded there or could have
-- [ ] A strategy with at most one order open per side gives byte-identical fills on the SOL, GOLD and Oxford fixtures, and so do the held-out tests
-- [ ] The latency bench is within 5% of 0.12.0
+- [x] By default, orders of one strategy share each traded lot, in price-time order; filling each order on its own stays available by name, because the held-out tests need it (`SimConfig::flow`, `flow=` in Python and live mode)
+- [x] A property test: on any block sequence, what all simulated resting orders fill at a price or better is never more than what traded there or could have: `resting_orders_never_fill_more_than_traded` in `tests/spec.rs`, and the reference matcher shares too
+- [x] A strategy with at most one order open per side gives byte-identical fills on the SOL, GOLD and Oxford fixtures, and so do the held-out tests: `tests/shared_flow.rs`, and `holdout_node`, `study_sums` and `latency_sums` before and after compared byte for byte
+- [x] The latency bench is within 5% of 0.12.0: medians of five alternating runs are p50 62 ns against 63, and p99 153 ns against 154
 
 ### M38. 2026 data for someone without a node (underway)
 

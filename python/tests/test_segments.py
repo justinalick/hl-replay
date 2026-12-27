@@ -86,7 +86,7 @@ def test_the_flow_option_reaches_every_window(windows):
         assert b.assumptions["options"]["flow"] == flow
         total[flow] = a.fills["sz"].sum()
     # The ladder's factor in docs/limits.md.
-    assert total["per_order"] / total["shared"] == pytest.approx(1.90, abs=0.005)
+    assert total["per_order"] / total["shared"] == pytest.approx(1.82, abs=0.005)
 
 
 def test_a_gap_is_never_crossed(windows):

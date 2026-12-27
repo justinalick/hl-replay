@@ -202,16 +202,14 @@ fn a_ladder_fills_each_lot_once() {
         let fills = outcome(&f.run(s, 2, flow, impact)).1;
         (fills.iter().map(|x| x.sz.0).sum::<u64>(), fills)
     };
-    for n in [1, 3, 5, 10] {
+    // The factors in docs/limits.md, in hundredths.
+    for (n, factor) in [(1, 100), (3, 145), (5, 182), (10, 275)] {
         let (shared, fills) = run(n, Flow::Shared, false);
         let (alone, _) = run(n, Flow::PerOrder, false);
         println!("{n} bids: {shared} lots shared, {alone} each on its own");
         // Post-only orders take nothing, so impact mode adds nothing.
         assert!(fills == run(n, Flow::Shared, true).1, "{n} bids");
-        if n == 1 {
-            assert_eq!(shared, alone);
-        } else {
-            assert!(10 * alone > 13 * shared, "{n} bids: {alone} vs {shared}");
-        }
+        let hundredths = (200 * alone / shared).div_ceil(2);
+        assert_eq!(hundredths, factor, "{n} bids");
     }
 }

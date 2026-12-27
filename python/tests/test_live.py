@@ -87,6 +87,10 @@ def test_live_checks_the_flow_option(tmp_path):
     ck = tmp_path / "ck"
     ck.mkdir()
     shutil.copy(FIX / f"sol_{SEED}_l4_checkpoint.json.gz", ck)
+    for s in ("raw_book_diffs", "fills"):
+        d = tmp_path / f"node_{s}_by_block" / "hourly" / "20260206"
+        d.mkdir(parents=True)
+        (d / "16").touch()
     hyperghost.Live(tmp_path, ck, {"SOL": 2}, flow="per_order")
     try:
         hyperghost.Live(tmp_path, ck, {"SOL": 2}, flow="alone")
