@@ -310,6 +310,14 @@ fn render(live: &Live, out: &mut String) {
         live.read_ahead()
             .map(|(s, b)| (format!("{{stream=\"{s}\"}}"), b as f64)),
     );
+    metric(
+        out,
+        "hl_replay_memory_bytes",
+        "gauge",
+        "Memory reserved, by what it holds. process_resident_memory_bytes minus these is code, a snapshot being read, and what the allocator keeps.",
+        live.memory()
+            .map(|(part, b)| (format!("{{part=\"{part}\"}}"), b as f64)),
+    );
     histogram(
         out,
         "hl_replay_write_to_book_seconds",

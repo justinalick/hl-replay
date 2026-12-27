@@ -37,6 +37,11 @@ impl<V> SortedLevels<V> {
         }
     }
 
+    /// Bytes reserved on the heap.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.v.capacity() * size_of::<(i64, V)>()
+    }
+
     /// Levels the index can hold before its storage grows.
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {

@@ -439,6 +439,15 @@ impl Book {
         self.zero_sized
     }
 
+    /// Bytes reserved on the heap (the index's table is estimated).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.nodes.capacity() * size_of::<Node>()
+            + self.free.capacity() * size_of::<u32>()
+            + (self.index.capacity() * 8 / 7).next_power_of_two() * (size_of::<(u64, u32)>() + 1)
+            + self.bids.heap_bytes()
+            + self.asks.heap_bytes()
+    }
+
     /// Orders the book can hold before its storage grows.
     #[cfg(test)]
     pub(crate) fn order_capacity(&self) -> usize {

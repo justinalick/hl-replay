@@ -22,6 +22,10 @@ RestartSec=5
 # A wrong command line exits 2. Restarting can't fix that.
 RestartPreventExitStatus=2
 
+# Give freed memory back. By default glibc keeps the large buffers a checkpoint
+# frees, and the process grows for days (docs/running-live.md#memory).
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+
 # The node must win any fight for the machine.
 MemoryMax=4G
 CPUWeight=50

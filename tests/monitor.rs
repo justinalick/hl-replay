@@ -144,6 +144,13 @@ fn healthy_only_while_serving_a_recent_book() {
     ] {
         assert!((value(&t, name) - v).abs() < 1e-9, "{name}: {t}");
     }
+    for (part, size) in live.memory() {
+        let shown = value(&t, &format!("hl_replay_memory_bytes{{part=\"{part}\"}}"));
+        let size = u32::try_from(size).unwrap();
+        assert!((shown - f64::from(size)).abs() < 1e-9, "{part}: {t}");
+        // Nothing that lives between two blocks is empty by now.
+        assert!(size > 0, "{part}");
+    }
     // Every sample line has a HELP and TYPE before it.
     for l in t.lines().filter(|l| !l.starts_with('#') && *l != "mine 7") {
         let name = l.split(['{', ' ']).next().unwrap();

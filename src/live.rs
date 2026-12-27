@@ -344,13 +344,13 @@ pub struct Stats {
     pub events: u64,
     /// Per block: from the node writing the block's last line
     /// (`local_time`) to the book holding it. Only blocks read while the
-    /// node was writing them (not catch-up), the last 1,000,000, in no
+    /// node was writing them (not catch-up), the last 100,000, in no
     /// particular order.
     pub latency_ns: Vec<u64>,
     /// Blocks `latency_ns` was measured on since [`Live::open`].
     pub latency_seen: u64,
     /// Per block: time to decode and apply it, once its lines were read;
-    /// the last 1,000,000 blocks, in no particular order.
+    /// the last 100,000 blocks, in no particular order.
     pub cost_ns: Vec<u64>,
     /// Total time reading, splitting and hashing new lines, over polls that
     /// found some (divide by `blocks` for a per-block figure).
@@ -437,7 +437,7 @@ impl Stats {
     }
 }
 
-const MAX_SAMPLES: usize = 1_000_000;
+const MAX_SAMPLES: usize = 100_000;
 
 /// Keep the last `cap` samples: `seen` counts those before this one.
 fn keep_last(v: &mut Vec<u64>, seen: u64, x: u64, cap: usize) {
@@ -1468,6 +1468,45 @@ impl Live {
     /// Bytes of lines read and waiting for another stream, by stream.
     pub fn read_ahead(&self) -> impl Iterator<Item = (&'static str, usize)> + '_ {
         self.tails.iter().map(|t| (t.stream.name(), t.queued))
+    }
+
+    /// Bytes this view has reserved, by what they hold. A process uses more:
+    /// its code, its threads, a snapshot while it is read, and what the
+    /// allocator keeps after a free. If the process grows and these don't,
+    /// the growth is there.
+    pub fn memory(&self) -> impl Iterator<Item = (&'static str, usize)> + '_ {
+        let vec = |v: &Vec<u64>| v.capacity() * size_of::<u64>();
+        let books = |b: &[Book]| b.iter().map(Book::heap_bytes).sum();
+        let lines = |t: &Tail| {
+            t.buf.capacity()
+                + t.partial.capacity()
+                + t.out.capacity() * size_of::<Got>()
+                + t.out.iter().map(|g| g.line.capacity()).sum::<usize>()
+        };
+        [
+            ("books", books(&self.books)),
+            ("books_at_checkpoint", books(&self.base)),
+            (
+                "events_since_checkpoint",
+                self.log
+                    .iter()
+                    .map(|l| l.capacity() * size_of::<Event>())
+                    .sum(),
+            ),
+            ("lines", self.tails.iter().map(lines).sum()),
+            (
+                "copy_hashes",
+                self.tails
+                    .iter()
+                    .map(|t| t.hashes.capacity() * size_of::<u64>())
+                    .sum(),
+            ),
+            (
+                "timings",
+                vec(&self.stats.latency_ns) + vec(&self.stats.cost_ns),
+            ),
+        ]
+        .into_iter()
     }
 
     /// The markets, in the order given.
@@ -2708,8 +2747,8 @@ impl Live {
 fn drop_front(log: &mut Vec<Event>, n: usize) {
     let used = log.len();
     log.drain(..n);
-    if log.capacity() / 4 > used.max(4096) {
-        log.shrink_to(used * 2);
+    if log.capacity() / 2 > used.max(4096) {
+        log.shrink_to(used);
     }
 }
 
