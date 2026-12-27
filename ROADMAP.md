@@ -489,11 +489,11 @@ The order is by how much an item changes what a user or a reviewer can conclude.
 
 ### M36. How good is the fill model, for an order never sent (underway)
 
-Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the accuracy of an order you add, and 36.3 of the 39.5 missing points come from the test itself ([fidelity-node](docs/fidelity-node.md#where-the-missing-395-points-go)). Orders that paid a priority fee took 23.3% of maker fill notional and are untested. All of the 2026 perp evidence is two hours of one evening.
+Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the accuracy of an order you add, and 36.3 of the 39.5 missing points come from the test itself ([fidelity-node](docs/fidelity-node.md#where-the-missing-395-points-go)). Orders that paid a priority fee took 23.3% of maker fill notional and were untested in 0.12.0. All of the 2026 perp evidence is two hours of one evening.
 
 - [ ] In-block placement is reported as a bracket: today's rule and a first-in-block bound, both run on the same node hours, with the over-fill of the second stated
 - [ ] A written design for testing an order that was never sent, with the ideas rejected and why. It needs real orders at random; it runs only if the maintainer says so, outside this repository, since order submission stays a non-goal here
-- [ ] Orders that paid a priority fee are held out, each copy paying the rate its order paid; the method is committed before any private data is run and the result is published whatever it is
+- [x] Orders that paid a priority fee are held out, each copy paying the rate its order paid; the method is committed before any private data is run and the result is published whatever it is: 68.2% [64.7, 71.2] of the fill notional of those that paid to go ahead ([fidelity-paid](docs/fidelity-paid.md))
 - [ ] The held-out test runs on every recorded 2026 hour that passes its checkpoints, with intervals over days, or the page says how many days are missing and what they would cost
 
 ### M37. Several of your orders share the market
