@@ -62,6 +62,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
+use crate::price_index::PriceIndex;
 use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
 /// Hyperliquid's post-only priority window: the tail of each level made of
@@ -452,6 +453,12 @@ impl Queue {
     }
 
     /// Count the historical order `oid` of size `sz` ahead of this one.
+    /// Free the lists only a resting order's queue needs. The counters stay.
+    fn retire(&mut self) {
+        self.ahead_oids = FxHashSet::default();
+        self.behind = Vec::new();
+    }
+
     fn go_ahead(&mut self, oid: u64, sz: u64) {
         self.ahead += sz;
         self.ahead_oids.insert(oid);
@@ -659,6 +666,14 @@ struct State {
     orders: Vec<SimOrder>,
     queues: Vec<Option<Queue>>,
     resting: Vec<OrderId>,
+    /// Place of every resting order in `resting`, by id. Stale for others.
+    slots: Vec<usize>,
+    /// The resting orders by side and price, to find those an event reaches.
+    by_price: PriceIndex<OrderId>,
+    /// Reused buffer: places in `resting` of the orders an event reaches.
+    reached: Vec<usize>,
+    /// Orders whose queue became owed size in this block.
+    owing: Vec<OrderId>,
     /// Reused ordering buffer, independent of swap removals during matching.
     impact_order: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
@@ -956,6 +971,7 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        self.st.slots.push(0);
         self.st.hidden.push(hidden);
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
@@ -1016,6 +1032,7 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        self.st.slots.push(0);
         let hidden = self.st.hidden[id.0 as usize];
         self.st.hidden.push(hidden);
         if self.breaks_rules(px, sz) {
@@ -1141,8 +1158,8 @@ impl State {
     }
 
     fn rest(&mut self, book: &Book, id: OrderId, sz: Sz, ts_ns: u64) {
-        let o = &mut self.orders[id.0 as usize];
-        o.status = Status::Resting;
+        self.orders[id.0 as usize].status = Status::Resting;
+        let o = self.orders[id.0 as usize];
         let hidden = self.hidden[id.0 as usize];
         let q = if self.cfg.impact {
             let ahead = book
@@ -1189,7 +1206,9 @@ impl State {
         self.queues[id.0 as usize] = Some(q);
         self.rested_at[id.0 as usize] = self.next_rest;
         self.next_rest += 1;
+        self.slots[id.0 as usize] = self.resting.len();
         self.resting.push(id);
+        self.by_price.insert(o.side, o.px, id);
     }
 
     /// The historical orders at the back of `q`'s level that a new order
@@ -1395,8 +1414,41 @@ impl State {
         if done {
             order.status = Status::Filled;
             self.resting.swap_remove(slot);
+            if let Some(moved) = self.resting.get(slot) {
+                self.slots[moved.0 as usize] = slot;
+            }
+            self.stop_following(id);
         }
         done
+    }
+
+    /// `id` no longer rests: no event can reach its queue.
+    fn stop_following(&mut self, id: OrderId) {
+        let o = &self.orders[id.0 as usize];
+        self.by_price.remove(o.side, o.px, id);
+        if let Some(q) = self.queues[id.0 as usize].as_mut() {
+            q.retire();
+        }
+    }
+
+    /// Offer the event to the queue of the resting order `id`. Returns what
+    /// it fills.
+    fn offer(
+        &mut self,
+        id: OrderId,
+        e: &Event,
+        (traded, left): (u64, u64),
+        pool: Option<&mut u64>,
+    ) -> u64 {
+        let queue = self.queues[id.0 as usize]
+            .as_mut()
+            .expect("resting orders have a queue");
+        let owed = queue.owed;
+        let filled = queue.on_flow(e, traded, left, pool);
+        if owed == 0 && queue.owed > 0 {
+            self.owing.push(id);
+        }
+        filled
     }
 
     /// Impact mode: the event's flow goes to the resting orders in price
@@ -1408,7 +1460,8 @@ impl State {
             _ => traded,
         };
         let mut order = std::mem::take(&mut self.impact_order);
-        order.clone_from(&self.resting);
+        order.clear();
+        self.by_price.reached(e, traded, |id| order.push(id));
         // Each resting order has a unique arrival index, so ties are impossible.
         order.sort_unstable_by_key(|id| {
             let o = &self.orders[id.0 as usize];
@@ -1419,13 +1472,9 @@ impl State {
             (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
         });
         for &id in &order {
-            let queue = self.queues[id.0 as usize]
-                .as_mut()
-                .expect("resting orders have a queue");
-            let filled = queue.on_flow(e, traded, left, Some(&mut pool));
+            let filled = self.offer(id, e, (traded, left), Some(&mut pool));
             if filled > 0 {
-                let slot = self.resting.iter().position(|&r| r == id).expect("resting");
-                self.record_fill(slot, filled, e);
+                self.record_fill(self.slots[id.0 as usize], filled, e);
             }
         }
         self.impact_order = order;
@@ -1435,7 +1484,12 @@ impl State {
         let o = &mut self.orders[id.0 as usize];
         if o.status == Status::Resting {
             o.status = Status::Canceled;
-            self.resting.retain(|&r| r != id);
+            let slot = self.slots[id.0 as usize];
+            self.resting.remove(slot);
+            for (i, r) in self.resting.iter().enumerate().skip(slot) {
+                self.slots[r.0 as usize] = i;
+            }
+            self.stop_following(id);
         } else {
             o.cancel_missed = true;
         }
@@ -1500,17 +1554,32 @@ impl Observer for State {
             self.on_event_impact(book, e);
             return;
         }
-        let mut slot = 0;
-        while slot < self.resting.len() {
-            let id = self.resting[slot];
-            let queue = self.queues[id.0 as usize]
-                .as_mut()
-                .expect("resting orders have a queue");
-            let filled = queue.on_event(book, e);
-            if filled == 0 || !self.record_fill(slot, filled, e) {
-                slot += 1;
-            }
+        if self.resting.is_empty() {
+            return;
         }
+        let sizes = event_sizes(book, e);
+        // Fills are recorded in the order of `resting`, so visit the
+        // orders the event can reach in that order.
+        let mut reached = std::mem::take(&mut self.reached);
+        reached.clear();
+        self.by_price
+            .reached(e, sizes.0, |id| reached.push(self.slots[id.0 as usize]));
+        reached.sort_unstable();
+        let mut at = 0;
+        while let Some(&slot) = reached.get(at) {
+            let filled = self.offer(self.resting[slot], e, sizes, None);
+            if filled > 0 && self.record_fill(slot, filled, e) {
+                // The last resting order took the place of the filled one.
+                // If the event reaches it too, it is next.
+                let last = self.resting.len();
+                if slot != last && reached.last() == Some(&last) {
+                    reached.pop();
+                    continue;
+                }
+            }
+            at += 1;
+        }
+        self.reached = reached;
     }
 
     fn on_batch_end(&mut self, book: &Book, b: &Batch) {
@@ -1524,8 +1593,11 @@ impl Observer for State {
     }
 
     fn on_block_end(&mut self, _book: &Book, _block: &Block) {
-        for q in self.queues.iter_mut().flatten() {
-            q.end_block();
+        // Ending a block does nothing to a queue that is owed nothing.
+        for id in self.owing.drain(..) {
+            if let Some(q) = self.queues[id.0 as usize].as_mut() {
+                q.end_block();
+            }
         }
     }
 }
@@ -2903,5 +2975,226 @@ mod tests {
             (Tif::Alo, Status::Resting)
         );
         assert!(s.fills().is_empty(), "a modify never takes liquidity");
+    }
+
+    /// A splitmix64 stream for the seeded tests below.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % n
+        }
+        fn side(&mut self) -> Side {
+            if self.below(2) == 0 { BID } else { ASK }
+        }
+        fn px(&mut self) -> i64 {
+            95 + i64::try_from(self.below(11)).unwrap()
+        }
+    }
+
+    /// Random valid events at eleven prices, both sides overlapping, so
+    /// that every way an event can reach a queue is common.
+    fn busy_tape(rng: &mut Rng, blocks: u64) -> Vec<Event> {
+        let mut ev = Ev(Vec::new());
+        let mut live: Vec<(u64, Side, i64, u64)> = Vec::new();
+        let mut oid = 0;
+        for b in 1..=blocks {
+            let ts = PRIORITY_FEES_LIVE_NS + b * 100_000_000;
+            for _ in 0..rng.below(12) {
+                if live.len() < 5 || rng.below(5) < 2 {
+                    oid += 1;
+                    let (side, px, sz) = (rng.side(), rng.px(), 1 + rng.below(30));
+                    let same: Vec<u64> = live
+                        .iter()
+                        .filter(|o| (o.1, o.2) == (side, px))
+                        .map(|o| o.0)
+                        .collect();
+                    let insert_before = (!same.is_empty() && rng.below(3) == 0)
+                        .then(|| same[usize::try_from(rng.below(same.len() as u64)).unwrap()]);
+                    let class = if insert_before.is_none() && rng.below(3) == 0 {
+                        Class::Taker
+                    } else {
+                        Class::Maker
+                    };
+                    let kind = EventKind::Add {
+                        sz: Sz(sz),
+                        insert_before,
+                    };
+                    ev.push(ts, oid, side, px, kind, class);
+                    live.push((oid, side, px, sz));
+                    continue;
+                }
+                let i = usize::try_from(rng.below(live.len() as u64)).unwrap();
+                let (o, side, px, sz) = live[i];
+                match rng.below(6) {
+                    0..=2 if sz > 1 => {
+                        let after = 1 + rng.below(sz - 1);
+                        ev.fill(ts, o, side, px, sz, after);
+                        live[i].3 = after;
+                    }
+                    0..=3 => {
+                        ev.gone(ts, o, side, px, RemoveReason::Fill);
+                        live.swap_remove(i);
+                    }
+                    4 => {
+                        ev.gone(ts, o, side, px, RemoveReason::Cancel);
+                        live.swap_remove(i);
+                    }
+                    _ => {
+                        ev.gone(ts, o, side, px, RemoveReason::SystemCancel(0));
+                        live.swap_remove(i);
+                    }
+                }
+            }
+        }
+        ev.0
+    }
+
+    /// The simulator as it was before the price index: every event is
+    /// offered to every resting order, and every queue ends every block.
+    struct OfferAll(State);
+
+    impl Observer for OfferAll {
+        fn on_phase(&mut self, book: &Book, b: &Batch, phase: Class) {
+            self.0.on_phase(book, b, phase);
+        }
+        fn on_event(&mut self, book: &Book, e: &Event) {
+            let st = &mut self.0;
+            if st.cfg.impact {
+                let (traded, left) = st.effective_sizes(book, e);
+                let mut pool = match e.kind {
+                    EventKind::Add { sz, .. } => sz.0,
+                    _ => traded,
+                };
+                let mut order = st.resting.clone();
+                order.sort_unstable_by_key(|id| {
+                    let o = &st.orders[id.0 as usize];
+                    let px = if o.side == BID { -o.px.0 } else { o.px.0 };
+                    (o.side == ASK, px, st.rested_at[id.0 as usize])
+                });
+                for id in order {
+                    let q = st.queues[id.0 as usize].as_mut().unwrap();
+                    let filled = q.on_flow(e, traded, left, Some(&mut pool));
+                    if filled > 0 {
+                        let slot = st.resting.iter().position(|&r| r == id).unwrap();
+                        st.record_fill(slot, filled, e);
+                    }
+                }
+                return;
+            }
+            let mut slot = 0;
+            while slot < st.resting.len() {
+                let id = st.resting[slot];
+                let filled = st.queues[id.0 as usize].as_mut().unwrap().on_event(book, e);
+                if filled == 0 || !st.record_fill(slot, filled, e) {
+                    slot += 1;
+                }
+            }
+        }
+        fn on_batch_end(&mut self, book: &Book, b: &Batch) {
+            self.0.on_batch_end(book, b);
+        }
+        fn on_block_end(&mut self, _: &Book, _: &Block) {
+            for q in self.0.queues.iter_mut().flatten() {
+                q.end_block();
+            }
+        }
+    }
+
+    /// Random orders of every kind on a random tape. Returns everything a
+    /// caller can read, block by block.
+    fn trade_at_random(seed: u64, offer_all: bool) -> (String, usize, u64) {
+        use std::fmt::Write as _;
+        let mut rng = Rng(seed);
+        let ev = busy_tape(&mut rng, 150);
+        let cfg = SimConfig {
+            latency: NonZeroU64::new(1 + rng.below(2)).unwrap(),
+            cancel_timing: if rng.below(2) == 0 {
+                CancelTiming::BeforeTakers
+            } else {
+                CancelTiming::AfterTakers
+            },
+            impact: seed % 2 == 1,
+        };
+        let replay = Replay::new(Book::default(), &ev, ReplayConfig::default());
+        let mut s = Simulator::unverified(replay, cfg);
+        if rng.below(2) == 0 {
+            s = s.assume_window_adds_paid();
+        }
+        let mut log = String::new();
+        loop {
+            let open: Vec<_> = s.open_orders().collect();
+            write!(log, "{open:?}").unwrap();
+            for &id in &open {
+                write!(log, "{:?}", s.queue_position(id)).unwrap();
+                match rng.below(20) {
+                    0 => s.cancel(id),
+                    1 => {
+                        s.modify(id, Px(rng.px()), Sz(1 + rng.below(40)));
+                    }
+                    _ => {}
+                }
+            }
+            for _ in 0..rng.below(3) {
+                let tif = [Tif::Alo, Tif::Gtc, Tif::Gtc, Tif::Ioc];
+                let tif = tif[usize::try_from(rng.below(4)).unwrap()];
+                s.submit(rng.side(), Px(rng.px()), Sz(rng.below(40)), tif);
+            }
+            let stepped = if offer_all {
+                let mut all = OfferAll(std::mem::take(&mut s.st));
+                let stepped = s.replay.step_observed(&mut all);
+                s.st = all.0;
+                stepped
+            } else {
+                s.step()
+            };
+            match stepped {
+                None => break,
+                Some(b) => b.unwrap(),
+            };
+        }
+        write!(log, "{:?}{:?}{}", s.orders(), s.fills(), s.anomalies()).unwrap();
+        (log, s.fills().len(), s.anomalies())
+    }
+
+    #[test]
+    fn price_index_changes_no_result() {
+        let (mut fills, mut anomalies) = ([0; 2], [0; 2]);
+        for seed in 0..200 {
+            let got = trade_at_random(seed, false);
+            assert!(got == trade_at_random(seed, true), "seed {seed}");
+            let mode = usize::try_from(seed % 2).unwrap();
+            fills[mode] += got.1;
+            anomalies[mode] += got.2;
+        }
+        // The comparison is worth something only if much happened, in
+        // both the plain and the impact mode.
+        assert!(fills.iter().all(|&n| n > 2_000), "{fills:?}");
+        assert!(anomalies.iter().all(|&n| n > 25), "{anomalies:?}");
+    }
+
+    #[test]
+    fn orders_that_end_leave_the_index() {
+        let mut ev = Ev(Vec::new());
+        ev.add(10, 1, BID, 100, 5);
+        ev.add(20, 2, BID, 90, 5);
+        ev.fill(30, 1, BID, 100, 5, 1);
+        ev.add(40, 3, BID, 89, 5);
+        let mut s = sim(&ev.0, 1, CancelTiming::BeforeTakers);
+        let filled = s.submit(BID, Px(101), Sz(2), Tif::Alo);
+        let canceled = s.submit(BID, Px(99), Sz(2), Tif::Alo);
+        s.step().unwrap().unwrap();
+        assert_eq!(s.st.resting.len(), 2);
+        s.cancel(canceled);
+        while let Some(b) = s.step() {
+            b.unwrap();
+        }
+        assert_eq!(s.order(filled).status, Status::Filled);
+        assert_eq!(s.order(canceled).status, Status::Canceled);
+        assert!(s.st.resting.is_empty() && s.st.by_price.is_empty());
     }
 }
