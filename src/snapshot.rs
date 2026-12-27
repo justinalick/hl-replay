@@ -4,9 +4,9 @@
 //! it back, or L2 (price, size, order count per level) as CSV.
 //!
 //! ```no_run
-//! # use hl_replay::reconcile::Reconciled;
-//! # fn f(window: Reconciled<'_>, scale: hl_replay::num::Scale) {
-//! use hl_replay::snapshot::{At, book_at, write_l4};
+//! # use hyperghost::reconcile::Reconciled;
+//! # fn f(window: Reconciled<'_>, scale: hyperghost::num::Scale) {
+//! use hyperghost::snapshot::{At, book_at, write_l4};
 //! let (book, stamp) = book_at(window, At::Block(1_260_155_000)).unwrap();
 //! let mut out = std::fs::File::create("sol_1260155000.json").unwrap();
 //! write_l4(&mut out, &book, "SOL", scale).unwrap();

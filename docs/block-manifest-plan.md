@@ -1,6 +1,6 @@
 # Block manifest: design draft
 
-Status: draft for ROADMAP M42. The format is version 1 but not frozen. There is a prototype, [scripts/block_manifest.py](../scripts/block_manifest.py), and no `hl-replay` command yet.
+Status: draft for ROADMAP M42. The format is version 1 but not frozen. There is a prototype, [scripts/block_manifest.py](../scripts/block_manifest.py), and no `hyperghost` command yet.
 
 Two people who replay the same node files with different readers can compare books only where they have a checkpoint, 10,000 blocks apart in the bundled fixtures. A block manifest is a small file with one line per block that says what a reader saw and which book it had. Comparing two of them names the first block where the readers differ, and whether they differ in coverage, in events or only in the book.
 
@@ -13,7 +13,7 @@ Scope: recorded `--batch-by-block` node files for one coin. Off by default. No l
 JSON Lines: a header, then exactly one line for every block from `from` to `to`, in order. Compact JSON (no spaces), keys in the order shown, `\n` line ends, ASCII. Two correct writers given the same inputs produce the same bytes, so `cmp` or `sha256sum` settles the equal case.
 
 ```json
-{"format":"hl-replay block manifest","version":1,"coin":"TEST","from":101,"to":107,"streams":["diffs","fills","statuses"],"start":{"block":100,"orders":3,"levels":2,"digest":"f3b4f3a10ba927efd9c16200d9d5a0ea"},"seeded":[100,106],"checked":[]}
+{"format":"hyperghost block manifest","version":1,"coin":"TEST","from":101,"to":107,"streams":["diffs","fills","statuses"],"start":{"block":100,"orders":3,"levels":2,"digest":"f3b4f3a10ba927efd9c16200d9d5a0ea"},"seeded":[100,106],"checked":[]}
 {"block":102,"time_ns":"1767225600200000000","diffs":{"events":1,"digest":"703e4df9cdcf380bbeed054cf6ad6bba"},"fills":{"events":2,"digest":"69527148bf5b67403774cfaef5bb1eb0"},"statuses":{"events":0},"book":{"orders":5,"levels":3,"digest":"b913e6169394ddbf19956f4811546b9b"}}
 {"block":104,"time_ns":"1767225600400000000","diffs":null,"fills":{"events":0},"statuses":{"events":0},"book":null}
 ```
@@ -39,7 +39,7 @@ A stream has one of three states in a block:
 
 `book` is the book after the block, or `null` where it is unknown: before the first checkpoint, and from a block whose diffs are missing until the next checkpoint.
 
-A block that is in a file twice, as after a node restart, counts once if both copies have the same `block_time` and `events`, the rule `hl-replay check` uses. Two different copies fail the run.
+A block that is in a file twice, as after a node restart, counts once if both copies have the same `block_time` and `events`, the rule `hyperghost check` uses. Two different copies fail the run.
 
 ## The bytes that are hashed
 
@@ -73,7 +73,7 @@ The book's digest is the sum of its level digests, each read as a big-endian 128
 
 The sum is why every block can carry the whole book: a writer subtracts the old digest and adds the new one for the levels a block touched, instead of hashing 12,000 orders again. A reader that keeps no running sum can hash every level and gets the same number.
 
-**What the digests leave out.** `user`, `hash`, `cloid`, `builder` and `local_time`, all other fields of fills and statuses (fees, positions, direction, TWAP id, priority fee), and hl-replay's own reading of an event (its class, trade or size cut). Leaving out `user` is deliberate: the bundled fixtures carry pseudonyms, so their manifests can match a recording of the same blocks made by anyone's node.
+**What the digests leave out.** `user`, `hash`, `cloid`, `builder` and `local_time`, all other fields of fills and statuses (fees, positions, direction, TWAP id, priority fee), and hyperghost's own reading of an event (its class, trade or size cut). Leaving out `user` is deliberate: the bundled fixtures carry pseudonyms, so their manifests can match a recording of the same blocks made by anyone's node.
 
 ## Test vector
 
@@ -99,10 +99,10 @@ The bundled fixtures, 10,000 blocks each, with both checkpoints given:
 
 | Fixture | Streams | SHA-256 of the manifest (uncompressed) |
 |---|---|---|
-| SOL, 1260150001 to 1260160000 | diffs, fills | `42cfdede68c57ced0a0187b8002397407f871fbef1bab6bcd3e09f0ae1eee95a` |
-| xyz:GOLD, 1260580001 to 1260590000 | diffs, fills, statuses | `2f2fb451af33c8a439bfa34d6f4a48e314399383b96c96513d88e427accc27fa` |
+| SOL, 1260150001 to 1260160000 | diffs, fills | `9ff7fb56bb26e4b2ba597c5389a1ba37017cb489e081dea117db6ea61158623c` |
+| xyz:GOLD, 1260580001 to 1260590000 | diffs, fills, statuses | `b2cdd9bb9bcf14fdc997adc04c8d5cb274ef2b40a8159f5e4f3b74ae123533c4` |
 
-Two programs produce these files byte for byte: the Python prototype, which uses nothing from hl-replay, and `tests/block_manifest.rs`, which takes diffs and books from hl-replay's own reader. That is evidence that the text above is complete. It is weaker than a reader written by someone else from this page alone, since both were written together.
+Two programs produce these files byte for byte: the Python prototype, which uses nothing from hyperghost, and `tests/block_manifest.rs`, which takes diffs and books from hyperghost's own reader. That is evidence that the text above is complete. It is weaker than a reader written by someone else from this page alone, since both were written together.
 
 The files themselves (about 2 MB each, 0.5 MB gzipped) are not committed while the format can still change. To make one:
 
@@ -177,6 +177,6 @@ M42 asks for a digest of the levels each block changed, plus the whole book at t
 
 ## Left to build
 
-- `hl-replay manifest write`, `compare` and `show` in Rust, with the format unchanged, streaming instead of holding the files in memory. Behind the existing `tools` feature, which already has SHA-256. Nothing else in the replay path changes, so speed and output without it stay as they are.
+- `hyperghost manifest write`, `compare` and `show` in Rust, with the format unchanged, streaming instead of holding the files in memory. Behind the existing `tools` feature, which already has SHA-256. Nothing else in the replay path changes, so speed and output without it stay as they are.
 - The prototype reads `compute-l4-snapshots` checkpoints and plain or `.gz` files only. The command should take what the other commands take: info-server snapshots, `.zst` and whole node directories.
 - Publish the two fixture manifests when the format is frozen, ideally after someone else's reader has reproduced one from this page.

@@ -18,10 +18,10 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::next_block;
-use hl_replay::{Class, EventKind, RemoveReason, Scale, Side};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::next_block;
+use hyperghost::{Class, EventKind, RemoveReason, Scale, Side};
 use serde_json::json;
 
 fn main() -> ExitCode {

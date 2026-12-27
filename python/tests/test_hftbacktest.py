@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
+import hyperghost
 
 
 def _records(path):
@@ -28,11 +28,11 @@ def _records(path):
 
 @pytest.fixture(scope="module")
 def paths():
-    return hl_replay.node_fixture_paths()
+    return hyperghost.node_fixture_paths()
 
 
 def test_replay_saves_an_hftbacktest_feed(paths, tmp_path):
-    r = hl_replay.NodeReplay(**paths)
+    r = hyperghost.NodeReplay(**paths)
     rep = r.save_hftbacktest(tmp_path / "sol.npy")
     assert rep == {
         "records": 276_584,
@@ -52,7 +52,7 @@ def test_replay_saves_an_hftbacktest_feed(paths, tmp_path):
     assert arr.dtype.names == ("ev", "exch_ts", "local_ts", "px", "qty", "order_id", "ival", "fval")
     assert len(arr) == n
 
-    ox = hl_replay.OxfordReplay(*hl_replay.fixture_paths())
+    ox = hyperghost.OxfordReplay(*hyperghost.fixture_paths())
     rep = ox.save_hftbacktest(tmp_path / "btc.npy", feed_latency_ns=5)
     assert rep["insert_before_adds"] == 0
     _, data = _records(tmp_path / "btc.npy")
@@ -69,17 +69,17 @@ def test_export_from_a_node_dir_matches_the_replay(paths, tmp_path):
     cks.mkdir()
     for c in paths["checkpoints"]:
         shutil.copy(c, cks / Path(c).name)
-    out = hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, tmp_path / "out")
+    out = hyperghost.export_hftbacktest(data, cks, {"SOL": 2}, tmp_path / "out")
     assert out["SOL"]["file"].endswith("SOL.npy")
     assert out["SOL"]["insert_before_adds"] == 16_451
 
-    hl_replay.NodeReplay(**paths).save_hftbacktest(tmp_path / "same.npy")
+    hyperghost.NodeReplay(**paths).save_hftbacktest(tmp_path / "same.npy")
     assert _records(out["SOL"]["file"]) == _records(tmp_path / "same.npy")
 
     # No checkpoint after the seed: refused, and no file left.
     first = int(str(paths["checkpoints"][0]).split("_")[-3])
     with pytest.raises(RuntimeError, match="fewer than two checkpoints"):
-        hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, tmp_path / "short", to_block=first + 10)
+        hyperghost.export_hftbacktest(data, cks, {"SOL": 2}, tmp_path / "short", to_block=first + 10)
     assert not (tmp_path / "short" / "SOL.npy").exists()
 
 
@@ -129,17 +129,17 @@ def test_second_segment_failure_preserves_previous_feed(tmp_path):
     data, cks = _tiny_recording(tmp_path, bad_end=True)
     feed = _prior_feed(tmp_path)
     # Verify that the first segment actually exports a record.
-    first = hl_replay.export_hftbacktest(
+    first = hyperghost.export_hftbacktest(
         data, cks, {"SOL": 2}, tmp_path / "first", to_block=101
     )
     assert first["SOL"]["records"] == 1
     with pytest.raises(RuntimeError, match="102"):
-        hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, feed.parent)
+        hyperghost.export_hftbacktest(data, cks, {"SOL": 2}, feed.parent)
     _assert_untouched(feed)
     empty = tmp_path / "empty"
     empty.mkdir()
     with pytest.raises(RuntimeError, match="102"):
-        hl_replay.export_hftbacktest(data, cks, {"SOL": 2}, empty)
+        hyperghost.export_hftbacktest(data, cks, {"SOL": 2}, empty)
     assert list(empty.iterdir()) == []
 
 
@@ -153,7 +153,7 @@ def test_duplicate_sanitized_destinations_fail_before_writing(tmp_path):
     feed = out / "xyz_GOLD.npy"
     feed.write_bytes(b"previous feed")
     with pytest.raises((ValueError, RuntimeError), match="duplicate"):
-        hl_replay.export_hftbacktest(data, cks, markets, out)
+        hyperghost.export_hftbacktest(data, cks, markets, out)
     _assert_untouched(feed)
 
 
@@ -173,11 +173,11 @@ def test_unsafe_feed_clocks_preserve_output(tmp_path, time, latency, segmented):
     feed = _prior_feed(tmp_path)
     if segmented:
         with pytest.raises((ValueError, RuntimeError)):
-            hl_replay.export_hftbacktest(
+            hyperghost.export_hftbacktest(
                 data, cks, {"SOL": 2}, feed.parent, feed_latency_ns=latency
             )
     else:
-        replay = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2)
+        replay = hyperghost.NodeReplay.from_node_dir(data, cks, "SOL", 2)
         with pytest.raises((ValueError, RuntimeError)):
             replay.save_hftbacktest(feed, feed_latency_ns=latency)
     _assert_untouched(feed)
@@ -185,7 +185,7 @@ def test_unsafe_feed_clocks_preserve_output(tmp_path, time, latency, segmented):
 
 def test_last_usable_local_timestamp_is_exact(tmp_path):
     data, cks = _tiny_recording(tmp_path, "2262-04-11T23:47:16.854775805")
-    replay = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2)
+    replay = hyperghost.NodeReplay.from_node_dir(data, cks, "SOL", 2)
     feed = _prior_feed(tmp_path)
     replay.save_hftbacktest(feed, feed_latency_ns=1)
     count, records = _records(feed)

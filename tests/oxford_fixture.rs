@@ -5,12 +5,12 @@ use std::path::Path;
 
 use std::collections::{HashMap, HashSet};
 
-use hl_replay::oxford::{
+use hyperghost::oxford::{
     self,
     status::{status_id, tif_id},
 };
-use hl_replay::reconcile::{Report, replay_oxford};
-use hl_replay::{Class, EventKind, RemoveReason, Side, Sz};
+use hyperghost::reconcile::{Report, replay_oxford};
+use hyperghost::{Class, EventKind, RemoveReason, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -226,7 +226,7 @@ fn modifies_carry_the_class_of_the_order_they_place() {
         }
     }
     // The status that removed the order, for a cancel its owner asked for.
-    let owner_cancel = |e: &hl_replay::Event| {
+    let owner_cancel = |e: &hyperghost::Event| {
         let r = terminal.get(&e.oid)?;
         let by_owner = [status_id::CANCELED, status_id::SCHEDULED_CANCEL].contains(&r.status_id);
         (matches!(e.kind, EventKind::Remove { .. }) && by_owner).then_some(r.status_id)
@@ -392,7 +392,7 @@ fn corrupted_fixture_fails_readably() {
 /// check of v0.1.1 and names the check that now catches it.
 struct Sites {
     f: common::Fixture,
-    ev: Vec<hl_replay::Event>,
+    ev: Vec<hyperghost::Event>,
     trades: Vec<oxford::Trade>,
     /// The trade behind each fill event, by event index.
     trade_of: HashMap<usize, usize>,
@@ -442,7 +442,7 @@ impl Sites {
 #[test]
 fn swapped_adds_fail() {
     let s = Sites::new();
-    let is_add = |e: &hl_replay::Event| matches!(e.kind, EventKind::Add { .. });
+    let is_add = |e: &hyperghost::Event| matches!(e.kind, EventKind::Add { .. });
     let i = (1..s.ev.len())
         .find(|&i| {
             let (a, b) = (&s.ev[i - 1], &s.ev[i]);

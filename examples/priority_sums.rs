@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `--one-run` first relabels the events so that every block is one sorted
-//! run ([`hl_replay::relabel::one_run`], `docs/sorted-labels.md`), after the
+//! run ([`hyperghost::relabel::one_run`], `docs/sorted-labels.md`), after the
 //! checks below, and adds what it changed as `relabeled`.
 //!
 //! The hour is reconciled and the queue model is checked first; either
@@ -18,11 +18,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::validate_queue_model;
-use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS};
+use hyperghost::Scale;
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::validate_queue_model;
+use hyperghost::study::{self, Arm, DEFAULT_HORIZONS_NS};
 use serde_json::json;
 
 fn main() -> ExitCode {
@@ -84,7 +84,7 @@ fn run(
     if v.mismatch_count > 0 {
         return Err(format!("queue model: {} mismatches", v.mismatch_count).into());
     }
-    let relabeled = one_run.then(|| hl_replay::relabel::one_run(&mut joined.events));
+    let relabeled = one_run.then(|| hyperghost::relabel::one_run(&mut joined.events));
     let iocs = study::unfilled_iocs(&statuses, scale)?;
     let mut windows = Vec::new();
     for n in [1u64, 2, 4, 8] {

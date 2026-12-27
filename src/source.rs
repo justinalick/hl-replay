@@ -1,12 +1,12 @@
-//! One way in for every data source: point hl-replay at your node's data
+//! One way in for every data source: point hyperghost at your node's data
 //! directory, at a set of node-format files (your own or a vendor's), or
 //! at the Oxford L4 files, and get the same verified replay.
 //!
 //! ```no_run
-//! use hl_replay::node::verified_replay;
-//! use hl_replay::num::Scale;
-//! use hl_replay::replay::ReplayConfig;
-//! use hl_replay::source::{Market, NodeDir, Source, Window};
+//! use hyperghost::node::verified_replay;
+//! use hyperghost::num::Scale;
+//! use hyperghost::replay::ReplayConfig;
+//! use hyperghost::source::{Market, NodeDir, Source, Window};
 //!
 //! let node = NodeDir::new("/home/me/hl/data", "/home/me/l4_checkpoints");
 //! let sol = Market::perp("SOL", 2);
@@ -344,7 +344,8 @@ fn looks_like_checkpoint(p: &Path) -> bool {
     let ext_ok = [".json", ".json.gz", ".json.zst", ".parquet", ".rmp"]
         .iter()
         .any(|e| name.ends_with(e));
-    let other = name.starts_with("hl-replay-archive")
+    let other = name.starts_with("hyperghost-archive")
+        || name.starts_with("hl-replay-archive")
         || name.starts_with("meta")
         || name.starts_with("perpdexs");
     ext_ok && !other
@@ -360,7 +361,7 @@ fn looks_like_checkpoint(p: &Path) -> bool {
 /// side, are read and checked for rewinds into it (see [`NodeDir::files`];
 /// list every hour in a [`NodeFiles`] to check them all). A directory without that
 /// layout is searched for files named by stream (`*raw_book_diffs*`,
-/// `*node_fills*`, `*order_statuses*`), as `hl-replay check` reads it.
+/// `*node_fills*`, `*order_statuses*`), as `hyperghost check` reads it.
 #[derive(Clone, Debug)]
 pub struct NodeDir {
     /// The node's data directory.

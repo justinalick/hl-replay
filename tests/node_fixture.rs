@@ -2,10 +2,10 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::node::{Checkpoint, NodeData, NodeReader, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{SimConfig, Simulator, Tif, validate_queue_model};
-use hl_replay::{Scale, Side, Sz};
+use hyperghost::node::{Checkpoint, NodeData, NodeReader, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{SimConfig, Simulator, Tif, validate_queue_model};
+use hyperghost::{Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -110,7 +110,7 @@ fn simulator_runs_on_verified_node_data() {
 #[test]
 fn zst_files_decompress() {
     use std::io::BufRead;
-    let r = hl_replay::node::open("tests/fixtures/blocks_500.jsonl.zst").unwrap();
+    let r = hyperghost::node::open("tests/fixtures/blocks_500.jsonl.zst").unwrap();
     let lines: Vec<String> = r.lines().map(Result::unwrap).collect();
     assert_eq!(lines.len(), 500);
     assert_eq!(lines[499], r#"{"block_number":499,"events":[]}"#);

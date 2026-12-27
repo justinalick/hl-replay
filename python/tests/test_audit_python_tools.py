@@ -8,15 +8,15 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-import hl_replay
-from hl_replay import data, kit, metrics
+import hyperghost
+from hyperghost import data, kit, metrics
 
 SEED, END = 1_260_150_000, 1_260_160_000
 
 
 @pytest.fixture(scope="module")
 def sol():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 
 
 # --- kit.PassiveThenCross ---------------------------------------------------
@@ -199,7 +199,7 @@ def test_queue_fill_curve_keeps_tied_orders_in_one_bin():
 
 def test_queue_fill_curve_bins_do_not_overlap_on_the_fixtures():
     for market in ("SOL", "xyz:GOLD"):
-        r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths(market))
+        r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths(market))
         c = metrics.queue_fill_curve(r, horizon_ms=5000, bins=10)
         spans = c.select("ahead_min", "ahead_max").rows()
         assert all(a_max < b_min for (_, a_max), (b_min, _) in zip(spans, spans[1:]))
@@ -240,7 +240,7 @@ def test_block_lookups_inside_the_verified_range_still_work(sol):
 def test_a_failed_fetch_leaves_no_part_file(tmp_path):
     """`fetch_node` says nothing is left half-written, but a file missing
     from the mirror left an empty `.<name>.part` in the destination."""
-    fx = hl_replay.node_fixture_paths()
+    fx = hyperghost.node_fixture_paths()
     d = tmp_path / "mirror" / "sol-2026-12-16"
     d.mkdir(parents=True)
     p = Path(fx["diffs"])
@@ -250,7 +250,7 @@ def test_a_failed_fetch_leaves_no_part_file(tmp_path):
              {"stream": "fills", "path": "missing.jsonl.gz", "from": SEED + 1, "to": END, "bytes": 1,
               "sha256": "0" * 64}]
     (d / "manifest.json").write_text(json.dumps(
-        {"format": "hl-replay-dataset", "version": 1, "market": "SOL", "day": "2026-12-16",
+        {"format": "hyperghost-dataset", "version": 1, "market": "SOL", "day": "2026-12-16",
          "from_block": SEED + 1, "to_block": END, "sz_decimals": 2, "files": files}))
     dest = tmp_path / "dest"
     with pytest.raises(data.FetchError):

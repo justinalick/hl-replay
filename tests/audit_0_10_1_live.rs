@@ -7,11 +7,11 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hl_replay::book::Book;
-use hl_replay::live::{Health, Live, LiveConfig, Note, VirtualState};
-use hl_replay::node::{NodeReader, open, read_checkpoint_file};
-use hl_replay::snapshot::decimal;
-use hl_replay::{Scale, Side, Sz};
+use hyperghost::book::Book;
+use hyperghost::live::{Health, Live, LiveConfig, Note, VirtualState};
+use hyperghost::node::{NodeReader, open, read_checkpoint_file};
+use hyperghost::snapshot::decimal;
+use hyperghost::{Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -41,7 +41,7 @@ struct Writer {
 impl Writer {
     fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
-            "hl-replay-audit-live-{name}-{}",
+            "hyperghost-audit-live-{name}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -254,7 +254,7 @@ fn poll_block_catch_up_after_a_reseed_below_published_blocks_serves_the_labeled_
     }
     // 4. A correct checkpoint at SEED+250 (at or after the bad block).
     file_checkpoint(&w, SEED + 250, &offline_book(SEED + 250));
-    let mut frames: Vec<(u64, hl_replay::book::Snapshot)> = Vec::new();
+    let mut frames: Vec<(u64, hyperghost::book::Snapshot)> = Vec::new();
     let mut failure = None;
     while frames.last().map(|f| f.0) != Some(SEED + 320) {
         assert!(
@@ -333,7 +333,7 @@ fn a_checkpoint_mismatch_drops_hypothetical_orders_like_any_other_stop() {
     });
     // A bid well below the market: it rests and nothing fills it.
     let best = live.book("SOL").unwrap().best_bid().unwrap();
-    let px = hl_replay::Px(best.0 - 1_000);
+    let px = hyperghost::Px(best.0 - 1_000);
     let id = live.place("SOL", Side::Bid, px, Sz(1_000), 1).unwrap();
     w.blocks(SEED + 501, SEED + 510);
     poll_until(&mut live, &mut notes, |l, _| {
@@ -385,9 +385,9 @@ fn an_order_placed_while_not_serving_does_not_arrive_blocks_late() {
     let placed = live.place_order(
         "SOL",
         Side::Bid,
-        hl_replay::Px(600_000),
+        hyperghost::Px(600_000),
         Sz(100),
-        hl_replay::sim::Tif::Ioc,
+        hyperghost::sim::Tif::Ioc,
         1,
     );
     let id = match placed {

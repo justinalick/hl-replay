@@ -16,12 +16,12 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::Side;
-use hl_replay::num::Sz;
-use hl_replay::priority::{AloRates, read_replica};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{OrderId, SimConfig, Simulator, Status, Tif};
-use hl_replay::source::{Loaded, NodeDir, Source, Window};
+use hyperghost::Side;
+use hyperghost::num::Sz;
+use hyperghost::priority::{AloRates, read_replica};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::source::{Loaded, NodeDir, Source, Window};
 
 #[derive(Default)]
 struct Row {
@@ -108,11 +108,11 @@ fn main() {
     );
     let coin = pos[2].clone();
     let asset: u32 = pos[3].parse().expect("asset id");
-    let scale = hl_replay::Scale::for_coin(&coin).expect("BTC, ETH or SOL");
-    let mut market = hl_replay::Market::perp(&coin, scale.sz_decimals);
+    let scale = hyperghost::Scale::for_coin(&coin).expect("BTC, ETH or SOL");
+    let mut market = hyperghost::Market::perp(&coin, scale.sz_decimals);
     market.asset = asset;
     let rates = read_replica(
-        hl_replay::node::open_many(&pos[4..]).expect("replica files"),
+        hyperghost::node::open_many(&pos[4..]).expect("replica files"),
         &[asset],
     )
     .expect("replica_cmds");

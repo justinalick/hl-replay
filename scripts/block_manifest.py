@@ -5,7 +5,7 @@ Writes one line per block saying what a reader saw in each stream and which
 book it had after the block, and compares two such files down to the first
 block where they differ. The format, with the exact bytes hashed, is in
 docs/block-manifest-plan.md. Standard library only; nothing here uses
-hl-replay, so it can serve as a second reader.
+hyperghost, so it can serve as a second reader.
 
 A manifest is NOT anonymous: the digest of a small block can be tested
 against guessed contents. Don't share one made from data you keep private.
@@ -32,7 +32,7 @@ import re
 import sys
 from decimal import Decimal
 
-FORMAT = "hl-replay block manifest"
+FORMAT = "hyperghost block manifest"
 VERSION = 1
 TAG = "hlbm1"
 STREAMS = ("diffs", "fills", "statuses")

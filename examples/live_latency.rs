@@ -2,7 +2,7 @@
 //! fixture at its recorded block pace (about 14 blocks a second), each line
 //! stamped with the time it is written, as the node stamps `local_time`,
 //! while `Live` follows it. Prints node write to book updated, and decode
-//! plus apply per block, as `hl-replay live --for` does.
+//! plus apply per block, as `hyperghost live --for` does.
 //!
 //! ```text
 //! cargo run --release --example live_latency -- [--blocks 3000] [--poll]
@@ -14,9 +14,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hl_replay::Scale;
-use hl_replay::live::demo::Demo;
-use hl_replay::live::{Live, Stats};
+use hyperghost::Scale;
+use hyperghost::live::demo::Demo;
+use hyperghost::live::{Live, Stats};
 
 #[allow(clippy::cast_precision_loss)] // durations far below 2^52 ns
 fn main() {

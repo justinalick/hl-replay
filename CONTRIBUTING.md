@@ -26,7 +26,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 The tests need Rust 1.91.1 or later; the libraries build on 1.87 (CI checks both).
 
-The tests of live mode (`tests/live_fixture.rs`) give up after 20 seconds without progress. On a machine under heavy load, allow more: `HL_REPLAY_TEST_DEADLINE_S=60 cargo test --test live_fixture`.
+The tests of live mode (`tests/live_fixture.rs`) give up after 20 seconds without progress. On a machine under heavy load, allow more: `HYPERGHOST_TEST_DEADLINE_S=60 cargo test --test live_fixture`.
 
 ## Data
 

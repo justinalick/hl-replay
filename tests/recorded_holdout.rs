@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 
 fn holdout(dir: &str, coin: &str, decimals: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(["holdout", dir, coin, decimals])
         .output()
         .unwrap()
@@ -88,7 +88,7 @@ fn mismatched_end_checkpoint_suppresses_the_report() {
     for name in [seed, end] {
         std::fs::copy(source.join(seed), temp.join(name)).unwrap();
     }
-    let forecast = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let forecast = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(["forecast", temp.to_str().unwrap(), "xyz:GOLD", "4"])
         .output()
         .unwrap();
@@ -105,7 +105,7 @@ fn mismatched_end_checkpoint_suppresses_the_report() {
 fn reconstruction_keeps_submitted_and_observed_results_separate() {
     let dir = "tests/fixtures/node_hip3";
     let replica = format!("{dir}/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz");
-    let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args([
             "holdout",
             dir,

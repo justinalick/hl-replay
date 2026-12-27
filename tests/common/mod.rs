@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use hl_replay::Scale;
-use hl_replay::oxford::{self, Joined, RawDiff, StatusRecord, Trade, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
+use hyperghost::Scale;
+use hyperghost::oxford::{self, Joined, RawDiff, StatusRecord, Trade, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
 
 pub const DIR: &str = "tests/fixtures/oxford";
 pub const DIFFS: &str = "btc_20251201_00_book_diffs.jsonl.gz";
@@ -24,11 +24,11 @@ pub fn load() -> Fixture {
 }
 
 /// The committed fixture, or the BTC extract in the directory named by the
-/// `HL_REPLAY_DATA` environment variable (the three files that
+/// `HYPERGHOST_DATA` environment variable (the three files that
 /// `scripts/extract_oxford_fixture.py` writes). For the tests that hold on
 /// any data, not the ones that pin the fixture's numbers.
 pub fn load_env() -> Fixture {
-    match std::env::var_os("HL_REPLAY_DATA") {
+    match std::env::var_os("HYPERGHOST_DATA") {
         Some(dir) => load_dir(Path::new(&dir)),
         None => load(),
     }

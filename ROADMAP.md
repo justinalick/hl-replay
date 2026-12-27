@@ -1,4 +1,4 @@
-# hl-replay roadmap
+# hyperghost roadmap
 
 This file is the plan of record. Contributors, human or agent, work from it.
 
@@ -17,8 +17,8 @@ Status: set by the maintainer on 2026-12-23. **It overrides rule 3's backlog loc
 
 Order, one release each, after 0.7.0 ships the unreleased work (reviewed and fixed first):
 
-1. **The command line in the wheel.** `pip install hl-replay` gives a working `hl-replay` command, no Rust. Done when a clean-venv CI job runs `check`, `extract` and `export` on Linux, macOS and Windows.
-2. **An open 2026 dataset.** Dropped: no 2026 dataset is distributed. Since then someone else published one (July 2026, ten perps, CC BY 4.0), and `hl_replay.data.fetch_july_2026` reads it. What shipped: the builder (`scripts/build_dataset.py`), a reader for archives others host (`hl_replay.data.fetch_node` with `base_url`), and a guide to recording your own window (docs/record-a-node-window.md).
+1. **The command line in the wheel.** `pip install hyperghost` gives a working `hyperghost` command, no Rust. Done when a clean-venv CI job runs `check`, `extract` and `export` on Linux, macOS and Windows.
+2. **An open 2026 dataset.** Dropped: no 2026 dataset is distributed. Since then someone else published one (July 2026, ten perps, CC BY 4.0), and `hyperghost.data.fetch_july_2026` reads it. What shipped: the builder (`scripts/build_dataset.py`), a reader for archives others host (`hyperghost.data.fetch_node` with `base_url`), and a guide to recording your own window (docs/record-a-node-window.md).
 3. **Bounded-memory replay across many hours,** identical to the whole-file path. Done when 24 continuous hours of one market run on an 8 GB laptop with peak memory published; a gap stops the run or splits it into labeled segments, never silently.
 4. **A strategy research kit** on the existing policy tools: parallel sweeps over `simulate`, three documented baselines (join the touch, inventory-skewed quoter, passive-then-cross), results split into spread, markout, fees and inventory. Done when a sweep reproduces from a saved config and reports use held-out days and the number of variants tried.
 5. **Microstructure metrics** as tidy Polars frames (order lifetimes, cancel-to-fill, depth surviving N blocks, queue-position fill curves, markouts), no wallet labels. Done when each has a written definition, a hand-computed test and a named limit.
@@ -67,7 +67,7 @@ Rules added: the README stays under 800 words and opens with what a stranger can
 - [x] `cargo doc` builds with no warnings; public API documented
 - [x] Tag v0.1.0 (GitHub release; wheels build on Linux, macOS and Windows)
 - [x] Publish to crates.io and PyPI (0.1.1 on both, 2026-12-13; yanked the same day in favor of 0.1.2)
-- [x] Writeup published on justinalick.com (2026-12-13, with the 0.1.2 numbers: justinalick.com/writing/hl-replay/)
+- [x] Writeup published on justinalick.com (2026-12-13, with the 0.1.2 numbers: justinalick.com/writing/hyperghost/)
 
 ## Milestones (v0.2)
 
@@ -103,7 +103,7 @@ An animated replay of the book for a visitor on justinalick.com: limit orders ad
 - [x] Shows the depth ladder by price level, with adds, cancels and fills marked differently, a trade tape, and taker sweeps visible as they cross levels; play, pause, scrub and speed controls
 - [x] Static files only: no server, no third-party CDN, and it works under the site's content security policy (`style-src 'self'`, no inline scripts)
 - [x] Oxford dataset attribution (CC BY 4.0) on the page; README links to it with a screenshot
-- [x] Hosted on justinalick.com through the site's normal PR and deploy path (justinalick.com/projects/hl-replay/viewer/, copied from 46e4a95)
+- [x] Hosted on justinalick.com through the site's normal PR and deploy path (justinalick.com/projects/hyperghost/viewer/, copied from 46e4a95)
 
 
 ### M7. Block ground truth from public node fills (B1, scoped down)
@@ -304,7 +304,7 @@ Folds in the 2026-12-16 audit of 0.3.0 (main 6f30c2d). Each finding below gets a
 
 ## Milestones (v0.5, usable on 2026 data)
 
-Status: set by the maintainer's instructions of 2026-12-17 ([docs/reviews/usability-2026-12-17.md](docs/reviews/usability-2026-12-17.md); findings are issues 36 to 45, label `usability-review`). They replace the v0.5 plan of 2026-12-16 (fidelity, then streaming), which moves to v0.6. Direction, in the maintainer's words: "hl-replay is a tool for users, not only a correctness showcase. Its rigor stays. It's no longer the goal on its own."
+Status: set by the maintainer's instructions of 2026-12-17 ([docs/reviews/usability-2026-12-17.md](docs/reviews/usability-2026-12-17.md); findings are issues 36 to 45, label `usability-review`). They replace the v0.5 plan of 2026-12-16 (fidelity, then streaming), which moves to v0.6. Direction, in the maintainer's words: "hyperghost is a tool for users, not only a correctness showcase. Its rigor stays. It's no longer the goal on its own."
 
 M23 shipped 0.4.0 on 2026-12-16. Its two open items move: the one-toolchain benchmark rerun to M26, the timed cold read to rule 18's stranger test in M24. M21's three deferred items (the paid relabel sample, issue 30) move to v0.6 with the studies.
 
@@ -316,15 +316,15 @@ Studies are frozen. No new studies or study reruns on Oxford data until M26 ship
 
 Ship as 0.4.1 on crates.io and PyPI as soon as M24 is done. Don't wait for M25.
 
-- [ ] U1 ([#36](https://github.com/justinalick/hl-replay/issues/36)): the fixture ships in the wheel, or `hl_replay.fixture_paths()` downloads it to a cache; the CC BY 4.0 attribution travels with it
+- [ ] U1 ([#36](https://github.com/justinalick/hyperghost/issues/36)): the fixture ships in the wheel, or `hyperghost.fixture_paths()` downloads it to a cache; the CC BY 4.0 attribution travels with it
 - [ ] U1: a CI job installs the built wheel into a clean virtual environment outside the repo checkout and runs the README quick start and the `Chase` strategy example word for word; any failure fails CI
-- [ ] U2 ([#37](https://github.com/justinalick/hl-replay/issues/37)): `python/README.md` matches `docs/usage.md`, including `Strategy`, `simulate`, `fills`, `orders` and `pnl`
+- [ ] U2 ([#37](https://github.com/justinalick/hyperghost/issues/37)): `python/README.md` matches `docs/usage.md`, including `Strategy`, `simulate`, `fills`, `orders` and `pnl`
 - [ ] U2: a CI check fails if a Python name shown in `docs/usage.md` is missing from `python/README.md`
-- [ ] U3 ([#38](https://github.com/justinalick/hl-replay/issues/38)): above the results table, a 10-line example that answers the headline question ("would my order have filled, when, and what was ahead of it?"), with its real output pasted in; the output comes from a CI-checked run
+- [ ] U3 ([#38](https://github.com/justinalick/hyperghost/issues/38)): above the results table, a 10-line example that answers the headline question ("would my order have filled, when, and what was ahead of it?"), with its real output pasted in; the output comes from a CI-checked run
 - [ ] U3: next to the headline question, the invisible-queue caveat: resting orders that never traded or got cancelled aren't visible, so real queues were longer and simulated fill rates are an upper bound. Fill-rate outputs in the API docs say the same
 - [ ] U3: the first screen states the data scope in one line, and the scope changes as M25 and M26 ship
 - [ ] U3: the README stays within the five-minute budget (rule 14)
-- [ ] U4 ([#39](https://github.com/justinalick/hl-replay/issues/39)): the unreconciled path is unreachable through the public API (for example, a `Reconciled<T>` type only `replay_oxford` can produce), or an issue documents why that can't be done
+- [ ] U4 ([#39](https://github.com/justinalick/hyperghost/issues/39)): the unreconciled path is unreachable through the public API (for example, a `Reconciled<T>` type only `replay_oxford` can produce), or an issue documents why that can't be done
 - [ ] 0.4.1 on crates.io and PyPI, checked as a stranger (rule 18); CHANGELOG opens with "Still can't do" (rule 16)
 
 ### M25. 2026 data feasibility gate (D1, D3, D4)
@@ -347,7 +347,7 @@ Budget: 2 weekends. If it overruns, cut in this order (rule 13): the benchmark r
 - [x] Book honors `insert_before`. Level 3 reconciliation (full L4 equality, queue order included) runs at every checkpoint and is fatal on mismatch. Level 2 checks are rebuilt on the node streams and listed in `docs/correctness.md`
 - [x] Public 2026 fixture: a few minutes of one coin cut from the 2026-12-16 recording, with addresses replaced by numeric ids, plus the checkpoints that bound it. It is the only node data ever committed (maintainer's choice above). CI replays it and reconciles at every checkpoint in it
 - [x] Hypothetical orders: priority-fee placement (ALO 400 ms tail, IOC buckets at 8 bps and above, per DESIGN.md section 10) is modeled or explicitly refused. The cutover date is a cited constant. Earlier data stays plain FIFO
-- [x] Python: `hl_replay.NodeReplay(...)`, with the same frames and the same `simulate` as `OxfordReplay`. The invisible-queue caveat is dropped for node data only
+- [x] Python: `hyperghost.NodeReplay(...)`, with the same frames and the same `simulate` as `OxfordReplay`. The invisible-queue caveat is dropped for node data only
 - [x] Hot path still allocation-free (node fixture in `tests/alloc.rs`). Benchmark on node data, one toolchain: the public node fixture ([benchmarks.md](docs/benchmarks.md#node-data-050)). and two recorded hours of BTC, ETH and SOL from our own node, timed on the machine that holds the recording (only timings published)
 - [ ] Ship as 0.5.0, checked as a stranger (rule 18). Removes `Simulator::new` (#39)
 
@@ -365,9 +365,9 @@ Rules 1 to 4, 6, 8, 9, 11 and 12 apply. In addition:
 
 ## Milestones (v0.6, for people who run a node)
 
-Status: requested by the maintainer on 2026-12-17: "i want hl-replay to actually be a functionally useful package for the public", "assume the user can run a node", and "expand the roadmap for other features that would be useful for other users in the public to use the repo". Starts after M26 ships 0.5.0. Ranked by value to that user against effort; under rule 19 each starts without a separate approval issue.
+Status: requested by the maintainer on 2026-12-17: "i want [hyperghost] to actually be a functionally useful package for the public", "assume the user can run a node", and "expand the roadmap for other features that would be useful for other users in the public to use the repo". Starts after M26 ships 0.5.0. Ranked by value to that user against effort; under rule 19 each starts without a separate approval issue.
 
-**Who this is for.** Someone who runs a non-validating node with `--write-raw-book-diffs --write-order-statuses --write-fills --batch-by-block` and wants to know whether an order would have filled, when, and what was ahead of it, on current Hyperliquid rules. Every milestone ships a `hl-replay` command-line subcommand and a how-to page in `docs/` that starts from that user's question, and is checked as a stranger (rule 18).
+**Who this is for.** Someone who runs a non-validating node with `--write-raw-book-diffs --write-order-statuses --write-fills --batch-by-block` and wants to know whether an order would have filled, when, and what was ahead of it, on current Hyperliquid rules. Every milestone ships a `hyperghost` command-line subcommand and a how-to page in `docs/` that starts from that user's question, and is checked as a stranger (rule 18).
 
 **What already exists, so we don't rebuild it.** Hyperliquid's `order_book_server` keeps a live L4 book from node output, but Hyperliquid's own docs say it "is not actively maintained" and recommend forking it or writing "an implementation from scratch to incorporate details such as ALO priority fees" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency)); it has no license file (DESIGN.md section 1). Its repository did add `insertBefore` handling for ALO priority placements on 2026-07-15 ([PR 12](https://github.com/hyperliquid-dex/order_book_server/pull/12)); the docs page, last updated 2026-11-12, still calls it not actively maintained. It compares its book with a node snapshot and exits on a difference. Vendors (0xArchive, Dwellir, Hydromancer) sell L4 history and streams. hftbacktest has queue-position fill models, but its Hyperliquid collector and converter take `l2Book` and trades only ([PR 174](https://github.com/nkaz001/hftbacktest/pull/174), [PR 217](https://github.com/nkaz001/hftbacktest/pull/217)). None of them simulates a hypothetical order against an exact, reconciled L4 queue under Hyperliquid's block rules; that stays the reason this project exists.
 
@@ -375,21 +375,21 @@ Status: requested by the maintainer on 2026-12-17: "i want hl-replay to actually
 
 Not repeated here: bounded-memory streaming (the old M25; M26 already requires streaming ingest), the fidelity rerun on 2026 data (the old M24, owned by the fill-model validation work) and M21's deferred relabel sample (issue 30). Their criteria are in ROADMAP.md at 746d17d. The kill rule below replaces the one rule 13 moved to v0.6.
 
-### M27. Check a node's data before trusting it (`hl-replay check`)
+### M27. Check a node's data before trusting it (`hyperghost check`)
 
 Who: every node operator, before any replay. Why: the node's writers drop or rewind data without an error. A by-block writer stalled silently for 70.6 s and "permanently dropp[ed] 985 blocks, no error logged" ([node #154](https://github.com/hyperliquid-dex/node/issues/154)); crash loops leave "scattered gaps in `node_fills` / `node_order_statuses` / `node_raw_book_diffs`" ([node #160](https://github.com/hyperliquid-dex/node/issues/160)); a low-memory restart makes by-block output start again at an earlier block in the same file ([node #136](https://github.com/hyperliquid-dex/node/issues/136)).
 
-- [x] `hl-replay check <data dir>` lists, per stream and hour: first and last block, missing blocks, rewinds, duplicate blocks, blocks present in one stream and not another, and the checkpoints found
+- [x] `hyperghost check <data dir>` lists, per stream and hour: first and last block, missing blocks, rewinds, duplicate blocks, blocks present in one stream and not another, and the checkpoints found
 - [x] It prints the replayable windows: gap-free in all three streams and bounded by a checkpoint, with block ranges and times; `--json` gives the same report for scripts
 - [x] A rewind (an earlier block number after a later one, as in node #136) is reported with both block numbers, and the replay keeps the last complete copy of each block or refuses, per a documented rule; never silently merges. Done as: every copy must match (then the first, equal to the last, is replayed), otherwise refuse; docs/check.md
 - [x] Tests on the public node fixture with injected gaps, rewinds and a truncated last line; each is reported, none panics
-- [x] Python: `hl_replay.check(path) -> dict`, same report
+- [x] Python: `hyperghost.check(path) -> dict`, same report
 
-### M28. Keep only what you replay (`hl-replay extract`), folds in B10
+### M28. Keep only what you replay (`hyperghost extract`), folds in B10
 
 Who: operators who can't keep the node's output. Why: the node README says "the network will generate around 100 GB of logs per day, so it is recommended to archive or delete old files" ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node)); one hour of raw book diffs reached 5.15 GB in node #154.
 
-- [x] `hl-replay extract --coins BTC,ETH --from ... --to ...` streams the all-coin hourly files into a per-coin compressed archive with the checkpoints that bound it, in bounded memory. Done as: one archive holding the coins named (run once per coin for per-coin archives), one gzip file per stream per checkpoint interval, verified against every checkpoint after writing; Python `hl_replay.extract`, `NodeReplay.from_archive`; docs/extract.md
+- [x] `hyperghost extract --coins BTC,ETH --from ... --to ...` streams the all-coin hourly files into a per-coin compressed archive with the checkpoints that bound it, in bounded memory. Done as: one archive holding the coins named (run once per coin for per-coin archives), one gzip file per stream per checkpoint interval, verified against every checkpoint after writing; Python `hyperghost.extract`, `NodeReplay.from_archive`; docs/extract.md
 - [x] Replaying the archive gives the same digest as replaying the raw files, in a CI test on the node fixture. Done as: the same events, counts, priority-fee blocks and checkpoints, and byte-identical lines (tests/extract_fixture.rs, python/tests/test_extract.py)
 - [x] Size and speed on one recorded hour are stated in `docs/benchmarks.md` (raw against extracted, bytes and seconds), measured, not estimated. Done on 50,000 blocks of our three-coin recording (the all-coin case is not measured)
 - [x] The format is versioned and documented; a reader refuses a version it doesn't know (docs/extract.md; tested)
@@ -402,7 +402,7 @@ Who: anyone who trades on Hyperliquid and runs a node. Why: it is the test a use
 - [x] Re-run those orders as hypothetical orders at latency k = 0 to 5 blocks; report per order whether the simulator's fill matches the real one (filled or not, block, size), and the k that matches best. Done as k = 1 to 6 (the simulator's latency is at least 1: an order can't land in the block it reacted to); without send times k is a delay check, with `--sent` a fitted latency and the measured lag per order; ties reported
 - [x] The match rate and its known causes of disagreement (market impact of the real order, priority fees, invisible orders) are written in `docs/` with the limits stated (docs/own-orders.md; exact-place fills separate placement cost from flow seen only because the order was there)
 - [x] Tests use the pseudonymized node fixture: one id is treated as "the user", and real fills come from the fixture itself (pseudonym 0x…0f; tests/own_orders.rs, python/tests/test_own_orders.py)
-- [x] `hl-replay own-orders` and `NodeReplay.own_orders(...)`
+- [x] `hyperghost own-orders` and `NodeReplay.own_orders(...)`
 
 ### M30. Many coins and HIP-3 markets in one run, folds in B5
 
@@ -416,11 +416,11 @@ Who: HIP-3 traders and anyone quoting several coins. Why: the node writes every 
 
 ### M31. A live L4 book from a running node, B11
 
-Who: bot builders who need the book and their queue place now, not after the fact. Why: Hyperliquid's own docs send node operators to an unmaintained, unlicensed example and tell them to write their own with ALO priority fees (above). Hyperliquid's public websocket has no L4 feed (issue [#45](https://github.com/justinalick/hl-replay/issues/45)).
+Who: bot builders who need the book and their queue place now, not after the fact. Why: Hyperliquid's own docs send node operators to an unmaintained, unlicensed example and tell them to write their own with ALO priority fees (above). Hyperliquid's public websocket has no L4 feed (issue [#45](https://github.com/justinalick/hyperghost/issues/45)).
 
-- [x] Tails the by-block files as the node writes them, seeds from an info-server `fileSnapshot` `l4Snapshots` request or a checkpoint, and applies `insert_before`. Done as: `live::Live`, `hl-replay live`, `--info-server` asks for snapshots and files them by height; docs/live.md
+- [x] Tails the by-block files as the node writes them, seeds from an info-server `fileSnapshot` `l4Snapshots` request or a checkpoint, and applies `insert_before`. Done as: `live::Live`, `hyperghost live`, `--info-server` asks for snapshots and files them by height; docs/live.md
 - [x] Re-checks against a fresh snapshot on a schedule; on mismatch, gap or rewind (M27's rules) it stops serving and resyncs, and says so; it never serves an unverified book. Done as: every checkpoint that appears is compared (background read); blocks since the last match are reported as `blocks_since_verified`, not as verified; no checkpoint for 30,000 blocks stops serving
-- [x] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid. Done as: `hl_replay.Live.updates()`, `queue_ahead`, `watch_cloid`/`cloid_oid`, and hypothetical resting orders (`place`)
+- [x] Python iterator of book updates and the queue position of the user's own resting orders by oid or cloid. Done as: `hyperghost.Live.updates()`, `queue_ahead`, `watch_cloid`/`cloid_oid`, and hypothetical resting orders (`place`)
 - [x] A test replays the fixture as if live (files growing line by line), including a rewind and a stall. Done as: tests/live_fixture.rs (partial lines, hour rollover, restart rewind, stall, gap, conflicting copy, mismatch, no-checkpoint limit) and python/tests/test_live.py
 - [x] No server: a library and a CLI subcommand that prints the book. A websocket server was out of scope here; M34 added one at the maintainer's request
 
@@ -428,7 +428,7 @@ Who: bot builders who need the book and their queue place now, not after the fac
 
 Who: users of hftbacktest, an open-source HFT and market-making backtester. Why: its Hyperliquid support is L2 snapshots and trades (see above), whose third-party adapter states that snapshots omit "individual order priority" ([hftbacktest-hyperliquid](https://github.com/spyrux/hftbacktest-hyperliquid)). This project's export already passes inside the hftbacktest crate on Oxford data (docs/correctness.md).
 
-- [x] `hl-replay export hftbacktest` takes node data, one coin or several (M30). Done as: `--market COIN=szDecimals` repeated, one `.npy` per market, read one checkpoint interval at a time with each verified before it is written; also `--oxford`; Python `export_hftbacktest` and `save_hftbacktest`; docs/hftbacktest.md
+- [x] `hyperghost export hftbacktest` takes node data, one coin or several (M30). Done as: `--market COIN=szDecimals` repeated, one `.npy` per market, read one checkpoint interval at a time with each verified before it is written; also `--oxford`; Python `export_hftbacktest` and `save_hftbacktest`; docs/hftbacktest.md
 - [x] The existing crate test runs on the node fixture; every fill-rule difference is listed as it is for Oxford. Done as: hftbacktest rebuilds the node checkpoint's 11,939 orders; 3,755 test orders, two new named differences (priority adds, earlier batches)
 - [x] Where the L3 format can't express an `insert_before` placement, the export says how many orders it affects. Done as: `insert_before_adds` and `orders_jumped` in the report (fixture: 16,451 and 55,385)
 
@@ -436,7 +436,7 @@ Who: users of hftbacktest, an open-source HFT and market-making backtester. Why:
 
 Who: makers deciding whether to pay for ALO priority. Why: Hyperliquid's docs say "Gossip priority fees can be read from the `replica_cmds` files recorded by nodes" ([Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)); M26 models priority placement for a hypothetical order but not what fee competing orders paid.
 
-- [x] Parse priority rates from `replica_cmds` for the replayed coins and report their distribution by level distance and time, in USDC as the docs define it. Done as: `src/priority.rs`, `hl-replay priority-fees`, Python `read_replica` and `priority_fees`; run on BTC, ETH and SOL for 2026-12-16 19:00 to 21:00 UTC (docs/priority-fees.md). Every one of the 863,661 `insertBefore` adds whose order was read had paid, and more than the order it jumped wherever that rate was known
+- [x] Parse priority rates from `replica_cmds` for the replayed coins and report their distribution by level distance and time, in USDC as the docs define it. Done as: `src/priority.rs`, `hyperghost priority-fees`, Python `read_replica` and `priority_fees`; run on BTC, ETH and SOL for 2026-12-16 19:00 to 21:00 UTC (docs/priority-fees.md). Every one of the 863,661 `insertBefore` adds whose order was read had paid, and more than the order it jumped wherever that rate was known
 - [x] A hypothetical order's priority rate can be set from that distribution; the queue effect is shown in the `simulate` output. Done as: `Simulator::with_alo_priority(own_rate, rates)`, Python `simulate(alo_rate_bps=..., alo_rates=...)` with `priority_jumped`, `priority_passed` and `alo_priority_fees`; `examples/priority_effect.rs` measures it per rate
 - [x] Docs state that fees are deducted whether or not the order fills, per the same page (docs/priority-fees.md, the CLI help, the Python docstrings)
 
@@ -446,7 +446,7 @@ Status: requested by the maintainer on 2026-12-17: "Do items 1-4, and websocket 
 
 Who: bot builders who run a node and want the book in another process or language without linking Rust or Python. Why: `order_book_server` is the only server that reads node output, and it stops on a mismatch instead of serving again from the next checkpoint. Its messages also don't say how far the book is from the last check (see "What already exists" above).
 
-- [x] `hl-replay serve`, behind the cargo feature `server` (`cargo install hl-replay --features server`), so the library and the default build gain no dependency. Done as: `server::Server` in src/server.rs, one thread, non-blocking sockets serviced after each `Live::poll`
+- [x] `hyperghost serve`, behind the cargo feature `server` (`cargo install hyperghost --features server`), so the library and the default build gain no dependency. Done as: `server::Server` in src/server.rs, one thread, non-blocking sockets serviced after each `Live::poll`
 - [x] `l2Book` and `l4Book` (one `Snapshot`, then `Updates` per block) in `order_book_server`'s request and message format, so its clients need few changes. No user addresses and no order statuses are sent. Every book message carries `verified` and `blocksSinceVerified`. Done as: docs/server.md lists each difference
 - [x] A `status` channel (serving or not, why, the checkpoint needed) and an `orderQueue` channel (size ahead of one resting order). A stop is sent to book subscribers as an `error`; `l4Book` starts again with a fresh `Snapshot` once a checkpoint matches, including after a mismatch that reseeds within one poll
 - [x] Tests: a websocket client rebuilds the book from the stream alone and ends equal to the batch replay verified at the closing checkpoint; a checkpoint mismatch stops the stream and a later checkpoint restarts it with a snapshot (tests/server_fixture.rs, run in CI with `--features server`)
@@ -454,7 +454,7 @@ Who: bot builders who run a node and want the book in another process or languag
 
 ### M35. Leave live mode running
 
-Status: requested by the maintainer on 2026-12-25: "hl-replay should also be a production ready for L4 monitoring". Under rule 19 it starts without an approval issue.
+Status: requested by the maintainer on 2026-12-25: "[hyperghost] should also be a production ready for L4 monitoring". Under rule 19 it starts without an approval issue.
 
 Who: node operators who leave `live` or `serve` running unattended. Why: until now the evidence was one 4-hour run that someone watched.
 
@@ -505,7 +505,7 @@ Why: in the default mode each simulated order is filled on its own, so a ladder 
 
 ### M38. 2026 data for someone without a node (underway)
 
-Why: with 0.12.0 the only 2026 windows a stranger can replay are two bundled 12-minute fixtures. The project distributes no 2026 dataset (maintainer, 2026-12-24). Someone else does: [Zenodo record 24563234](https://zenodo.org/records/24563234) holds July 2026 for ten perps, and `hl_replay.data.fetch_july_2026` reads it ([data](docs/data.md#an-hour-of-july-2026)), without checkpoints and for that month only.
+Why: with 0.12.0 the only 2026 windows a stranger can replay are two bundled 12-minute fixtures. The project distributes no 2026 dataset (maintainer, 2026-12-24). Someone else does: [Zenodo record 24563234](https://zenodo.org/records/24563234) holds July 2026 for ten perps, and `hyperghost.data.fetch_july_2026` reads it ([data](docs/data.md#an-hour-of-july-2026)), without checkpoints and for that month only.
 
 - [ ] Each possible source is checked against its own page and license, and either works with one documented command or is listed with the reason it doesn't
 - [ ] A person with only the public docs gets an hour of a 2026 market replaying, checkpoints matched where the source has them; time and cost are written down
@@ -545,12 +545,12 @@ Why: a reviewer has five minutes. The README is 963 words against this file's li
 Why: an outside user replayed the public SOL fixture with their own reader and asked for this. Today two readers can compare only at checkpoints, 10,000 blocks apart. `check` lists missing block ranges per stream but no counts or contents per block, the `extract` manifest has block, event and byte counts per interval file, the replay's own digest covers level totals and not the queue order, and `matching --verify-trace` finds the first differing block only for small synthetic cases.
 
 - [ ] An optional file with one line per block. Per stream: present with events, present and empty, or missing; the event count; a digest of the ordered events. For the book: a digest of the queue at every level the block changed, and of the whole book at the start and at each checkpoint
-- [x] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hl-replay and gives the same file on the SOL and xyz:GOLD fixtures
+- [x] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hyperghost and gives the same file on the SOL and xyz:GOLD fixtures
 - [ ] A compare command names the first differing block and which part differs: coverage, events or book. Tests: a dropped block, two swapped events, one order moved in its queue
 - [ ] Off by default, and replay speed and output are unchanged without it
 - [ ] The file is published for the bundled fixtures only. The docs warn that it is not anonymous: a digest of a small block can be tested against guessed contents, so a user should not share one made from data they keep private
 
-Started 2026-12-27: [design draft](docs/block-manifest-plan.md) and a prototype in plain Python (`scripts/block_manifest.py`) with `write`, `compare` and `show`. The draft has every line cover the whole book, not only the levels the block changed, and says why. There is no `hl-replay` command yet, and the format is not frozen.
+Started 2026-12-27: [design draft](docs/block-manifest-plan.md) and a prototype in plain Python (`scripts/block_manifest.py`) with `write`, `compare` and `show`. The draft has every line cover the whole book, not only the levels the block changed, and says why. There is no `hyperghost` command yet, and the format is not frozen.
 
 Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
 
@@ -560,14 +560,14 @@ Scope: one weekend, recorded files only. No signing, no hosted service, no live 
 
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
-Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hl-replay/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hl-replay` wheel. Budget: 1 weekend; nothing else is added to it.
+Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hyperghost/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hyperghost` wheel. Budget: 1 weekend; nothing else is added to it.
 
-- [x] `mcp/`: a separate Python package (`hl-replay-mcp`) on the bindings, with four read-only tools: load a window, the book after each block, simulate one order, queue position block by block
+- [x] `mcp/`: a separate Python package (`hyperghost-mcp`) on the bindings, with four read-only tools: load a window, the book after each block, simulate one order, queue position block by block
 - [x] Reconcile or refuse: a window that fails reconciliation is refused and no tool serves anything from it; tested on a fixture with one trade removed
 - [x] Tool descriptions and every simulation result state the known limits: December 2025 model, invisible queue (size ahead is a lower bound), circular queue validation, provisional in-block labels (issue 30), no reaction to the order
 - [x] Tests on the fixture, including one through an in-process MCP client, run in CI with the binding tests
 - [x] `plugin/`: Claude Code plugin (server config and two skills, simulate-fills and fetch-oxford) and `.claude-plugin/marketplace.json`; `claude plugin validate` passes on both
-- [ ] Publishing `hl-replay-mcp` to PyPI is a separate decision; until then the plugin installs the server from this repository with `uvx`
+- [ ] Publishing `hyperghost-mcp` to PyPI is a separate decision; until then the plugin installs the server from this repository with `uvx`
 
 ## Execution tools (maintainer override, 2026-12-19)
 
@@ -605,7 +605,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B5 | HIP-3 and multi-coin replay in one run | HIP-3 markets are where microstructure is most interesting | M2 | 1 |
 | B6 | Depth reliability metrics module (order lifetimes, cancel-to-fill, depth surviving N blocks) | Turns replay into research output; no wallet-level labels | M2 | 2 |
 | B7 | Example strategies: inventory-skewed quoter (Avellaneda-Stoikov style) with PnL attribution | Shows the simulator doing real work | M3 | 1 |
-| B8 | Latency model calibration from observed submit-to-ack gaps. **Done 2026-12-24** as `hl-replay order-latency` (docs/order-latency.md): lag in blocks from the user's own send log, counted from the node's write time; not validated on a real order log, and it trusts the user's clock | Replaces assumed latency with measured | M3 | 1 |
+| B8 | Latency model calibration from observed submit-to-ack gaps. **Done 2026-12-24** as `hyperghost order-latency` (docs/order-latency.md): lag in blocks from the user's own send log, counted from the node's write time; not validated on a real order log, and it trusts the user's clock | Replaces assumed latency with measured | M3 | 1 |
 | B9 | Queue position inference for L2-only data | Extends usefulness to venues and periods without L4 | M3 | 2 |
 | B10 | Compact binary replay format with fast loader | Faster repeated runs on large datasets | M2 | 1 |
 | B11 | Streaming mode: tail a live node and maintain the book in real time | Bridges research and live monitoring | B1 | 2 |
@@ -614,7 +614,7 @@ Each item lists why it matters and what it depends on. Effort is in weekends.
 | B14 | Agent-based stress harness for HIP-3 parameters | Margin and OI cap sizing before deployment | M3, B5 | 3 |
 | B15 | Executable specification of the matching rules, checked against the engine | Links the engine to a reviewable spec | M2 | 2 |
 | B16 | Cancel-first study across days and coins with significance tests | Turns a one-hour point estimate into a result with an interval | M3 | 1 |
-| B17 | Approved in issue 34, 2026-12-16 (section above). Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hl-replay (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
+| B17 | Approved in issue 34, 2026-12-16 (section above). Claude Code plugin: `.claude-plugin/plugin.json` and a marketplace file, a skill for using hyperghost (fetch an Oxford slice, replay, simulate fills), an MCP server over the Python bindings (replay, simulate order, queue position) and slash commands | Lets researchers drive the library from Claude Code; low value to the hiring-manager audience, so it waits for corrected semantics | M6 | 1 |
 | B18 | Queue-position value curve: fill probability and 1 s, 10 s and 60 s markout by queue position at entry, per coin, on the M9 sample, with the method committed before the run | Puts a number on the trade-off behind every quoting decision, using the exact queue the engine already checks (theory: Moallemi and Yuan, "A Model for Queue Position Valuation in a Limit Order Book", 2016) | M9 | 1 |
 | B19 | Latency in blocks, measured then priced: the distribution of blocks makers take to cancel or requote after a sweep, then one fixed quoter (folds in B7) run at k = 0 to 5 with fills and markout per extra block, reported as a bound | Replaces the assumed `k` with one measured from Oxford data, and answers what one block of latency is worth | M9 | 1.5 |
 | B20 | Light executable spec (smaller B15): a slow, plain reference matcher checked against the engine by a proptest over random block sequences | Model-based testing links the engine to rules a reviewer can read in one sitting | M2 | 1 |

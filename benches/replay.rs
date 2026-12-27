@@ -1,5 +1,5 @@
 //! Throughput of each stage (criterion), on the committed fixture or on the
-//! extract in the directory named by `HL_REPLAY_DATA` (see
+//! extract in the directory named by `HYPERGHOST_DATA` (see
 //! `docs/benchmarks.md`).
 
 // criterion's macros generate undocumented items.
@@ -8,12 +8,12 @@
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{OrderId, SimConfig, Simulator, Tif};
-use hl_replay::strategy::{Ctx, NoOp, Runner, Strategy};
-use hl_replay::{Px, Side, Sz};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{OrderId, SimConfig, Simulator, Tif};
+use hyperghost::strategy::{Ctx, NoOp, Runner, Strategy};
+use hyperghost::{Px, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -21,7 +21,7 @@ mod common;
 fn benches(c: &mut Criterion) {
     let f = common::load();
     let n_events = f.joined.events.len() as u64;
-    let name = if std::env::var_os("HL_REPLAY_DATA").is_some() {
+    let name = if std::env::var_os("HYPERGHOST_DATA").is_some() {
         "extract"
     } else {
         "fixture"

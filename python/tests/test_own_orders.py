@@ -11,19 +11,19 @@ from datetime import datetime, timezone
 import polars as pl
 import pytest
 
-import hl_replay
+import hyperghost
 
 USER = "0x000000000000000000000000000000000000000f"
 
 
 @pytest.fixture(scope="module")
 def paths():
-    return hl_replay.node_fixture_paths()
+    return hyperghost.node_fixture_paths()
 
 
 @pytest.fixture(scope="module")
 def replay(paths):
-    return hl_replay.NodeReplay(**paths)
+    return hyperghost.NodeReplay(**paths)
 
 
 def test_by_address(replay):
@@ -123,15 +123,15 @@ def test_a_running_nodes_cut_off_last_line(paths, tmp_path):
         with gzip.open(paths[key], "rt") as f:
             (hour / "19").write_text(f.read() + cut)
     ckpts = str(Path(paths["diffs"]).parent)
-    r = hl_replay.NodeReplay.from_node_dir(tmp_path, ckpts, "SOL", 2)
+    r = hyperghost.NodeReplay.from_node_dir(tmp_path, ckpts, "SOL", 2)
     sent = _sent_5_blocks_back(paths)
     own = r.own_orders(users=[USER], sent=sent, max_k=1)
     assert own.lag_basis == "node write time" and own.lag_heights == {5: own.compared}
     diffs = tmp_path / "node_raw_book_diffs_by_block" / "hourly" / "20261216" / "19"
     log = [{"oid": o, "sent_ns": t} for o, t in sent.items()]
-    lat = hl_replay.order_latency(diffs, "SOL", log)
+    lat = hyperghost.order_latency(diffs, "SOL", log)
     assert lat["chain_blocks"] == 10_000 and lat["place"]["chain_blocks"] == {5: len(log)}
     # The same text with a newline after it is a complete, bad line.
     diffs.write_text(diffs.read_text() + "\n")
     with pytest.raises(Exception, match="diffs line 10001"):
-        hl_replay.order_latency(diffs, "SOL", log)
+        hyperghost.order_latency(diffs, "SOL", log)

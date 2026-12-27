@@ -1,6 +1,6 @@
-# hl-replay-mcp
+# hyperghost-mcp
 
-An [MCP](https://modelcontextprotocol.io) server over the [hl-replay](https://github.com/justinalick/hl-replay) Python bindings. It lets an agent load one coin's hour of the Oxford L4 Hyperliquid dataset, read the replayed book, and simulate one hypothetical order with exact queue position, per-block batch matching and latency in blocks.
+An [MCP](https://modelcontextprotocol.io) server over the [hyperghost](https://github.com/justinalick/hyperghost) Python bindings. It lets an agent load one coin's hour of the Oxford L4 Hyperliquid dataset, read the replayed book, and simulate one hypothetical order with exact queue position, per-block batch matching and latency in blocks.
 
 ## Tools
 
@@ -20,17 +20,17 @@ Every simulation result carries the model's limits, and the tool descriptions st
 
 ## Run
 
-Needs Python 3.10+ and [uv](https://docs.astral.sh/uv/). `hl-replay` comes from PyPI as a wheel.
+Needs Python 3.10+ and [uv](https://docs.astral.sh/uv/). `hyperghost` comes from PyPI as a wheel.
 
 ```
-uvx --from "git+https://github.com/justinalick/hl-replay@main#subdirectory=mcp" hl-replay-mcp
+uvx --from "git+https://github.com/justinalick/hyperghost@main#subdirectory=mcp" hyperghost-mcp
 ```
 
-Relative paths resolve against `HL_REPLAY_DATA`, or the working directory. In Claude Code, the plugin in [`plugin/`](../plugin) starts this server and adds two skills:
+Relative paths resolve against `HYPERGHOST_DATA`, or the working directory. In Claude Code, the plugin in [`plugin/`](../plugin) starts this server and adds two skills:
 
 ```
-/plugin marketplace add justinalick/hl-replay
-/plugin install hl-replay@hl-replay
+/plugin marketplace add justinalick/hyperghost
+/plugin install hyperghost@hyperghost
 ```
 
 Data: [`scripts/extract_oxford_fixture.py`](../scripts/extract_oxford_fixture.py) cuts an hour (`--seconds 3590`). The Oxford L4 dataset is by Albers, Cucuringu, Howison and Shestopaloff ([doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under CC BY 4.0.

@@ -10,7 +10,7 @@
         docs/limits.md and python/README.md, and each Python block of
         docs/execution-tools.md on its own unless an HTML comment starting
         "<!-- not run:" precedes it. README.md's "Try it" block must print
-        exactly the text block that follows it. PYTHON must have hl-replay
+        exactly the text block that follows it. PYTHON must have hyperghost
         installed from a wheel, not from this checkout.
 
 Only blocks fenced as ```python run. An example that needs the network (a
@@ -33,7 +33,7 @@ NOT_RUN = re.compile(r"<!-- not run: [^>]+-->\s*\Z")
 # Pages whose Python blocks are independent examples, each run separately.
 SEPARATE = ("docs/execution-tools.md",)
 # Names reached through the module, a replay, a simulation or a context.
-NAME = re.compile(r"\b(?:hl_replay|r|sim|ctx)\.([A-Za-z_]\w*)")
+NAME = re.compile(r"\b(?:hyperghost|r|sim|ctx)\.([A-Za-z_]\w*)")
 
 
 def blocks(path: Path) -> list[tuple[str, str]]:
@@ -75,11 +75,11 @@ def run_code(python: str, code: str, where: str) -> str:
 
 def run(python: str) -> int:
     probe = subprocess.run(
-        [python, "-I", "-c", "import hl_replay; print(hl_replay.__file__)"],
+        [python, "-I", "-c", "import hyperghost; print(hyperghost.__file__)"],
         capture_output=True, text=True, cwd=tempfile.gettempdir(), check=True,
     ).stdout.strip()
     if Path(probe).resolve().is_relative_to(ROOT):
-        raise SystemExit(f"hl_replay imports from the checkout ({probe}); install the wheel")
+        raise SystemExit(f"hyperghost imports from the checkout ({probe}); install the wheel")
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     m = re.search(r"^## Try it\n.*?^```python\n(.*?)^```\n\s*^```text\n(.*?)^```", readme, re.M | re.S)

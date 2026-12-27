@@ -1,16 +1,16 @@
-"""M27: hl_replay.check gives the same report as `hl-replay check --json`."""
+"""M27: hyperghost.check gives the same report as `hyperghost check --json`."""
 
 from pathlib import Path
 
 import pytest
 
-import hl_replay
+import hyperghost
 
-NODE = Path(hl_replay.__file__).parent / "fixture" / "node"
+NODE = Path(hyperghost.__file__).parent / "fixture" / "node"
 
 
 def test_bundled_node_fixture_is_clean():
-    r = hl_replay.check(NODE)
+    r = hyperghost.check(NODE)
     assert r["problems"] == 0
     assert [s["stream"] for s in r["streams"]] == ["diffs", "fills"]
     (w,) = r["windows"]
@@ -24,7 +24,7 @@ def test_gap_is_reported(tmp_path):
     d.mkdir(parents=True)
     line = '{{"local_time":"x","block_time":"2026-12-16T19:00:00.{:09d}","block_number":{},"events":[]}}'
     (d / "19").write_text("\n".join(line.format(b, b) for b in [1, 2, 3, 7, 8]) + "\n")
-    r = hl_replay.check(tmp_path)
+    r = hyperghost.check(tmp_path)
     (s,) = r["streams"]
     assert s["missing"] == [{"from": 4, "to": 6}]
     assert s["missing_blocks"] == 3
@@ -41,21 +41,21 @@ def test_checkpoint_directory_kept_apart(tmp_path):
             (cks / f.name.split("_")[1]).write_bytes(f.read_bytes())
         elif f.name.endswith(".gz"):
             (data / f.name).write_bytes(f.read_bytes())
-    assert hl_replay.check(data)["windows"] == []
-    r = hl_replay.check(data, checkpoints=cks)
+    assert hyperghost.check(data)["windows"] == []
+    r = hyperghost.check(data, checkpoints=cks)
     assert r["problems"] == 0
     assert [w["verify_at"] for w in r["windows"]] == [[1260160000]]
 
 
 def test_missing_path_raises():
     with pytest.raises(RuntimeError):
-        hl_replay.check("/nonexistent/hl-replay")
+        hyperghost.check("/nonexistent/hyperghost")
 
 
 def test_clocks_are_opt_in_and_preserve_coverage():
-    original = hl_replay.check(NODE)
+    original = hyperghost.check(NODE)
     assert "clocks" not in original
-    report = hl_replay.check(NODE, clocks=True)
+    report = hyperghost.check(NODE, clocks=True)
     clocks = report.pop("clocks")
     assert report == original
     assert [c["stream"] for c in clocks] == ["diffs", "fills"]
@@ -77,7 +77,7 @@ def test_clock_reversal_and_bad_time_in_statuses(tmp_path):
         json.dumps(dict(block_number=h, block_time=t, events=[])) + "\n"
         for h, t in enumerate(times, 10)
     ))
-    audit, = hl_replay.check(tmp_path, clocks=True)["clocks"]
+    audit, = hyperghost.check(tmp_path, clocks=True)["clocks"]
     assert audit["stream"] == "statuses"
     assert audit["comparisons"] == audit["invalid"] == audit["reversals"] == 1
     assert audit["first_reversal"]["line"] == 2

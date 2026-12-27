@@ -1,4 +1,4 @@
-"""hl_replay.kit: baselines, the PnL split (checked by hand on one fill),
+"""hyperghost.kit: baselines, the PnL split (checked by hand on one fill),
 and sweeps that reproduce from their saved config and report held-out
 windows only."""
 
@@ -8,13 +8,13 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-import hl_replay
-from hl_replay import kit
+import hyperghost
+from hyperghost import kit
 
 
 @pytest.fixture(scope="module")
 def sol():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 
 
 @pytest.mark.parametrize("strategy", [

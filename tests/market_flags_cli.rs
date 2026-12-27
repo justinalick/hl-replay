@@ -11,7 +11,7 @@ const MARKETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/marke
 const USER: &str = "0x0000000000000000000000000000000000000001";
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let o = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(args)
         .output()
         .unwrap();

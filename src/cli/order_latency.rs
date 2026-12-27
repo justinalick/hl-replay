@@ -1,11 +1,11 @@
-//! `hl-replay order-latency`: measure your order latency in blocks.
+//! `hyperghost order-latency`: measure your order latency in blocks.
 
 use std::io::BufRead;
 use std::process::ExitCode;
 
-use hl_replay::node;
-use hl_replay::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
-use hl_replay::source::{NodeDir, Window};
+use hyperghost::node;
+use hyperghost::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
+use hyperghost::source::{NodeDir, Window};
 
 use super::{current_command, help_for, parse_market, usage};
 

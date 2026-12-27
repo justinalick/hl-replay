@@ -1,4 +1,4 @@
-//! `hl-replay serve` (feature `server`) on the committed node fixture: a
+//! `hyperghost serve` (feature `server`) on the committed node fixture: a
 //! websocket client rebuilds the L4 book from one `Snapshot` and the
 //! per-block `Updates` alone, and ends equal to the batch replay that
 //! matched the closing checkpoint. Also: `l2Book`, `status`,
@@ -12,12 +12,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use hl_replay::book::Book;
-use hl_replay::live::{Live, LiveConfig, Note};
-use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::server::{Server, ServerConfig};
-use hl_replay::{Scale, Side};
+use hyperghost::book::Book;
+use hyperghost::live::{Live, LiveConfig, Note};
+use hyperghost::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::server::{Server, ServerConfig};
+use hyperghost::{Scale, Side};
 use serde_json::{Value, json};
 use tungstenite::Message;
 
@@ -49,7 +49,7 @@ struct Writer {
 impl Writer {
     fn new(name: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("hl-replay-serve-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hyperghost-serve-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let ck = root.join("checkpoints");
         fs::create_dir_all(&ck).unwrap();
@@ -102,7 +102,7 @@ impl Drop for Writer {
     }
 }
 
-fn batch_book_at_end() -> hl_replay::book::Snapshot {
+fn batch_book_at_end() -> hyperghost::book::Snapshot {
     let base = format!("{DIR}/sol_{}_{END}", SEED + 1);
     let d = NodeReader::new("SOL", scale())
         .read_files(
@@ -566,7 +566,7 @@ fn silent_clients_are_dropped_and_status_repeats() {
     let mut text = String::new();
     server.metrics(&mut text);
     assert!(
-        text.contains("\nhl_replay_clients_dropped_total 1\n"),
+        text.contains("\nhyperghost_clients_dropped_total 1\n"),
         "{text}"
     );
 }

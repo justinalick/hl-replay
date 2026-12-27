@@ -4,12 +4,12 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::fidelity::{self, HoldoutOpts};
-use hl_replay::node::{self, NodeReader, read_checkpoint_file};
-use hl_replay::priority::{self, AloRates};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{SimConfig, Simulator, Status, Tif};
-use hl_replay::{EventKind, Scale, Side, Sz};
+use hyperghost::fidelity::{self, HoldoutOpts};
+use hyperghost::node::{self, NodeReader, read_checkpoint_file};
+use hyperghost::priority::{self, AloRates};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{SimConfig, Simulator, Status, Tif};
+use hyperghost::{EventKind, Scale, Side, Sz};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const DIR: &str = "tests/fixtures/node_hip3";

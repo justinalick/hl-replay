@@ -4,7 +4,7 @@ The files in this directory are a small extract of:
 
 > J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange," Zenodo, 2026. [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441). Accompanying paper: SSRN 6465720.
 
-The dataset is licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). This extract is redistributed under the same license. The authors do not endorse hl-replay.
+The dataset is licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). This extract is redistributed under the same license. The authors do not endorse hyperghost.
 
 ## What was extracted
 

@@ -8,12 +8,12 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hl_replay::check::Stream;
-use hl_replay::live::{Health, Live, LiveConfig, Note, VirtualState};
-use hl_replay::node::{NodeReader, open, ranked_takers, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{Liquidity, SimConfig, Simulator, Status, Tif};
-use hl_replay::{Px, Scale, Side, Sz};
+use hyperghost::check::Stream;
+use hyperghost::live::{Health, Live, LiveConfig, Note, VirtualState};
+use hyperghost::node::{NodeReader, open, ranked_takers, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{Liquidity, SimConfig, Simulator, Status, Tif};
+use hyperghost::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -33,11 +33,11 @@ fn lines(kind: &str) -> Vec<String> {
 }
 
 /// How long a test waits for live mode to get somewhere: 20 s, or
-/// `HL_REPLAY_TEST_DEADLINE_S` seconds (for a machine under heavy load).
+/// `HYPERGHOST_TEST_DEADLINE_S` seconds (for a machine under heavy load).
 fn test_deadline() -> Duration {
     static DEADLINE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *DEADLINE.get_or_init(|| {
-        let set = std::env::var("HL_REPLAY_TEST_DEADLINE_S").ok();
+        let set = std::env::var("HYPERGHOST_TEST_DEADLINE_S").ok();
         Duration::from_secs(set.map_or(20, |s| s.parse().expect("whole seconds")))
     })
 }
@@ -71,7 +71,7 @@ struct Writer {
 impl Writer {
     fn new(name: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("hl-replay-live-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hyperghost-live-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let ck = root.join("checkpoints");
         fs::create_dir_all(&ck).unwrap();
@@ -191,7 +191,7 @@ fn head_is(b: u64) -> impl Fn(&Live, &[Note]) -> bool {
     move |l, _| l.head().is_some_and(|h| h.0 == b)
 }
 
-fn batch_book_at_end() -> hl_replay::book::Snapshot {
+fn batch_book_at_end() -> hyperghost::book::Snapshot {
     let base = format!("{DIR}/sol_{}_{END}", SEED + 1);
     let d = NodeReader::new("SOL", scale())
         .read_files(
@@ -684,12 +684,12 @@ fn paying_post_only_orders_live_match_the_simulator() {
     let (diffs, fills) = (read("node_raw_book_diffs"), read("node_fills"));
     let replica = read("replica_cmds");
     assert_eq!(diffs.len(), replica.len());
-    let rates = hl_replay::priority::read_replica(replica.join("\n").as_bytes(), &[110_003])
+    let rates = hyperghost::priority::read_replica(replica.join("\n").as_bytes(), &[110_003])
         .unwrap()
         .rate_map();
     let top = *rates.values().max().unwrap();
 
-    let root = std::env::temp_dir().join(format!("hl-replay-live-rates-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-live-rates-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let ck = root.join("ck");
     // The node writes 08:03:58Z; Windows allows no colon in a name.
@@ -701,7 +701,7 @@ fn paying_post_only_orders_live_match_the_simulator() {
     let seed = format!("{GOLD}/xyzGOLD_{FROM}_l4_checkpoint.json.gz");
     fs::copy(&seed, ck.join("xyzGOLD_1260580000_l4_checkpoint.json.gz")).unwrap();
     let mut cfg = LiveConfig::new(&root, &ck, &[(COIN, Scale::perp(4))]);
-    let mut source = hl_replay::live::PriorityFeed::new(root.join("replica_cmds"), &[110_003]);
+    let mut source = hyperghost::live::PriorityFeed::new(root.join("replica_cmds"), &[110_003]);
     source.wait = Duration::from_secs(20);
     cfg.priority = Some(source);
     let append = |p: PathBuf, lines: &[String]| {
@@ -723,7 +723,7 @@ fn paying_post_only_orders_live_match_the_simulator() {
         check_heights: false,
         ..ReplayConfig::default()
     };
-    let replay = hl_replay::replay::Replay::new(c.book(0, 0).unwrap(), &d.events, every_block);
+    let replay = hyperghost::replay::Replay::new(c.book(0, 0).unwrap(), &d.events, every_block);
     let mut sim = Simulator::unverified(replay, SimConfig::default()).with_alo_priority(0, rates);
     let mut sim_head = FROM;
 
@@ -822,7 +822,7 @@ fn missing_rates_are_said_and_buy_no_place() {
         fs::create_dir_all(&day).unwrap();
         fs::write(day.join("1260150000"), "").unwrap();
         let mut cfg = w.cfg();
-        let mut rates = hl_replay::live::PriorityFeed::new(w.root.join("replica_cmds"), &[5]);
+        let mut rates = hyperghost::live::PriorityFeed::new(w.root.join("replica_cmds"), &[5]);
         rates.wait = Duration::from_millis(1);
         cfg.priority = Some(rates);
         let mut live = Live::open(cfg).unwrap();
@@ -866,7 +866,7 @@ fn rates_live_cannot_apply_are_refused() {
     assert!(place(Tif::Alo, 0).is_ok());
 }
 
-fn fixture_data() -> hl_replay::node::NodeData {
+fn fixture_data() -> hyperghost::node::NodeData {
     let base = format!("{DIR}/sol_{}_{END}", SEED + 1);
     NodeReader::new("SOL", scale())
         .read_files(
@@ -876,7 +876,7 @@ fn fixture_data() -> hl_replay::node::NodeData {
         .unwrap()
 }
 
-fn fixture_checkpoint(h: u64) -> hl_replay::node::Checkpoint {
+fn fixture_checkpoint(h: u64) -> hyperghost::node::Checkpoint {
     read_checkpoint_file(
         format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
         "SOL",
@@ -892,7 +892,7 @@ fn simulate(
     orders: &[(Side, Px, Sz, Tif)],
     head: u64,
     end: u64,
-) -> Vec<hl_replay::sim::OrderId> {
+) -> Vec<hyperghost::sim::OrderId> {
     let step_to = |h: u64, sim: &mut Simulator<'_>| loop {
         if sim.step().unwrap().unwrap().height == Some(h) {
             break;
@@ -919,7 +919,7 @@ fn exists(p: &Path) -> bool {
 #[test]
 fn events_after_rebuilds_the_live_book() {
     struct Follower {
-        book: Option<hl_replay::book::Book>,
+        book: Option<hyperghost::book::Book>,
         upto: u64,
         restarts: u32,
     }
@@ -1225,8 +1225,8 @@ fn stream_matches_every_block_and_fill() {
             expected.apply(want).unwrap();
         }
         assert_eq!(
-            hl_replay::snapshot::l2(m.book, 3),
-            hl_replay::snapshot::l2(&expected, 3)
+            hyperghost::snapshot::l2(m.book, 3),
+            hyperghost::snapshot::l2(&expected, 3)
         );
         fills += m.executions().count();
         next += 1;

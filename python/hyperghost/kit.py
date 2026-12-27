@@ -3,10 +3,10 @@ parameter sweeps that report on held-out windows.
 
 ::
 
-    from hl_replay import kit
-    import hl_replay
+    from hyperghost import kit
+    import hyperghost
 
-    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
     sim = r.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015)
     kit.decompose(r, sim)         # spread + markout + inventory - fees = net
 
@@ -17,7 +17,7 @@ The baselines are :class:`JoinTouch`, :class:`InventorySkew` and
 strategies to run: none of them models other traders reacting, and fills
 lean conservative (docs/limits.md). For paired execution experiments on
 one intent (IOC, slices, passive with fallback), use
-:func:`hl_replay.policies.compare`; :class:`PassiveThenCross` is its
+:func:`hyperghost.policies.compare`; :class:`PassiveThenCross` is its
 ``fallback`` arm as a Strategy, so that it can be swept. See docs/kit.md.
 """
 
@@ -30,12 +30,12 @@ import json
 import os
 from pathlib import Path
 
-import hl_replay
+import hyperghost
 
 __all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decompose", "sweep"]
 
 
-class _Quoter(hl_replay.Strategy):
+class _Quoter(hyperghost.Strategy):
     """Track own orders and position; subclasses choose the quotes."""
 
     def __init__(self, size: float, requote: int = 1):
@@ -124,10 +124,10 @@ class InventorySkew(_Quoter):
         return bid, ask
 
 
-class PassiveThenCross(hl_replay.Strategy):
+class PassiveThenCross(hyperghost.Strategy):
     """Buy (or sell) ``size`` by resting at the touch for ``patience``
     blocks, then sending what is left as one IOC at ``limit``. The
-    ``fallback`` arm of :func:`hl_replay.policies.compare`, as a Strategy,
+    ``fallback`` arm of :func:`hyperghost.policies.compare`, as a Strategy,
     started at the first block. The cancel is sent at block ``patience``
     (block 2 when ``patience`` is 1) and the IOC once the cancel has
     landed, ``latency`` blocks later, so the two never overlap."""
@@ -200,7 +200,7 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     ``spread + markout + inventory - fees`` is ``sim.pnl["net"]``; ``check``
     is the difference (rounding only). Blocks count those that touch the
     coin, as in ``sim.fills["block"]``. Mids are carried forward over blocks
-    with one side empty. For :func:`hl_replay.simulate_segments`, pass
+    with one side empty. For :func:`hyperghost.simulate_segments`, pass
     ``replay=None`` and ``mids`` collected from each window (``sweep`` does).
     """
     h = int(horizon_blocks)
@@ -247,7 +247,7 @@ def _archive_paths(d, blocks=None):
     d = Path(d)
     if not (d / "manifest.json").is_file():
         raise FileNotFoundError(
-            f"no archive at {str(d)!r}: fetch it first with hl_replay.data.fetch_node(market, day, dest) "
+            f"no archive at {str(d)!r}: fetch it first with hyperghost.data.fetch_node(market, day, dest) "
             f"and give the directory it wrote (dest/<market>-<day>)")
     m = json.loads((d / "manifest.json").read_text())
     by = {s: [f for f in m["files"] if f["stream"] == s] for s in ("diffs", "fills", "statuses", "checkpoint")}
@@ -287,9 +287,9 @@ def _resolved(spec, role):
 def _load(spec):
     """A NodeReplay from a window spec, or for an archive its paths."""
     if "fixture" in spec:
-        return hl_replay.NodeReplay(**hl_replay.node_fixture_paths(spec["fixture"]))
+        return hyperghost.NodeReplay(**hyperghost.node_fixture_paths(spec["fixture"]))
     if "paths" in spec:
-        return hl_replay.NodeReplay(**spec["paths"])
+        return hyperghost.NodeReplay(**spec["paths"])
     if "archive" in spec:
         return _archive_paths(spec["archive"], spec.get("blocks"))[1]
     raise ValueError(f"window {spec.get('label')!r}: give 'fixture', 'paths' or 'archive'")
@@ -326,7 +326,7 @@ def _run(job):
                 mids.extend(_mids(w, mids[-1] if mids else None))
                 yield w
 
-        sim = hl_replay.simulate_segments(windows(), strat, **opts)
+        sim = hyperghost.simulate_segments(windows(), strat, **opts)
         parts = decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids)
     else:
         sim = r.simulate(strat, **opts)
@@ -378,7 +378,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     cfg = json.loads(json.dumps(config))  # plain JSON, a copy
     for k in ("strategy", "grid", "train", "test"):
         if k not in cfg:
-            raise ValueError(f"the sweep config needs {k!r} (see hl_replay.kit.sweep)")
+            raise ValueError(f"the sweep config needs {k!r} (see hyperghost.kit.sweep)")
     if not cfg["test"]:
         raise ValueError("give at least one held-out test window: a result chosen and reported on "
                          "the same data overstates it")
@@ -418,7 +418,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     blob = json.dumps(cfg, sort_keys=True).encode()
     result = {
         "schema": 1,
-        "hl_replay_version": hl_replay.__version__,
+        "hyperghost_version": hyperghost.__version__,
         "config": cfg,
         "config_sha256": hashlib.sha256(blob).hexdigest(),
         "variants_tried": len(variants),

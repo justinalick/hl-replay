@@ -4,7 +4,7 @@
 
 ## Addendum, 2026-12-27: corrected in-block labels
 
-The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hl-replay/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures. In parentheses, the 0.4.0 ones.
+The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hyperghost/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures. In parentheses, the 0.4.0 ones.
 
 | | BTC | ETH | SOL | pooled |
 |---|---:|---:|---:|---:|
@@ -257,7 +257,7 @@ BTC, 2025-12-01 00:00 and 01:00 UTC, the joint arm without unfilled IOCs, with 5
 | Markout of those fills, 1 s, bps | -0.07 [-0.89, +0.74] | -0.51 [-0.95, -0.08] |
 | Gap at 1 s, bps | -1.17 [-2.59, +0.25] | -0.53 [-1.00, -0.05] |
 
-Both hours had a higher share than any day in the sample, and the first hour's markouts hung on one minute. The full tables are in the [0.1.2 version of this document](https://github.com/justinalick/hl-replay/blob/v0.1.2/docs/cancel-first.md). Version 0.1.1 led with "about 1.2 bps worse than average, roughly $14 k per hour", which was withdrawn in 0.1.2.
+Both hours had a higher share than any day in the sample, and the first hour's markouts hung on one minute. The full tables are in the [0.1.2 version of this document](https://github.com/justinalick/hyperghost/blob/v0.1.2/docs/cancel-first.md). Version 0.1.1 led with "about 1.2 bps worse than average, roughly $14 k per hour", which was withdrawn in 0.1.2.
 
 ## Results, committed fixture (180 s, runs in CI)
 

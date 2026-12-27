@@ -1,4 +1,4 @@
-//! Keep only what you replay (ROADMAP M28, `hl-replay extract`).
+//! Keep only what you replay (ROADMAP M28, `hyperghost extract`).
 //!
 //! A node writes about 100 GB of output a day, every coin in one file per
 //! hour. [`extract`] reads it once, keeps the coins you name and the blocks
@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! <archive>/
-//!   hl-replay-archive.json                         the manifest, written last
+//!   hyperghost-archive.json                         the manifest, written last
 //!   checkpoints/<height>_l4_checkpoint.json.gz     compute-l4-snapshots format, your coins only
 //!   node_raw_book_diffs_by_block/<from>_<to>.jsonl.gz
 //!   node_fills_by_block/<from>_<to>.jsonl.gz
@@ -66,11 +66,15 @@ use crate::node::{self, NodeError};
 use crate::source::{Loaded, NodeFiles, Source, SourceError, Window};
 
 /// The manifest's `format` field.
-pub const FORMAT: &str = "hl-replay-archive";
+pub const FORMAT: &str = "hyperghost-archive";
 /// The archive format version this build writes and reads.
 pub const VERSION: u32 = 1;
 /// The manifest's file name inside an archive.
-pub const MANIFEST: &str = "hl-replay-archive.json";
+pub const MANIFEST: &str = "hyperghost-archive.json";
+/// [`FORMAT`] and [`MANIFEST`] as versions up to 0.12.0 wrote them, still
+/// read.
+const OLD_FORMAT: &str = "hl-replay-archive";
+const OLD_MANIFEST: &str = "hl-replay-archive.json";
 
 /// Errors from extracting or opening an archive.
 #[derive(Debug)]
@@ -155,7 +159,7 @@ impl Input {
                 (Some(_), "l4") => {
                     return Err(invalid(format!(
                         "{}: .parquet checkpoints are read by the Python package \
-                         (hl_replay.extract converts them); the command line reads JSON checkpoints",
+                         (hyperghost.extract converts them); the command line reads JSON checkpoints",
                         p.display()
                     )));
                 }
@@ -265,14 +269,14 @@ pub struct Verified {
     pub events: u64,
 }
 
-/// An archive's manifest (`hl-replay-archive.json`).
+/// An archive's manifest (`hyperghost-archive.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     /// Always [`FORMAT`].
     pub format: String,
     /// The format version, [`VERSION`] for this build.
     pub version: u32,
-    /// The hl-replay that wrote it.
+    /// The hyperghost that wrote it.
     pub written_by: String,
     /// Coins kept.
     pub coins: Vec<String>,
@@ -740,7 +744,7 @@ pub fn extract(
     let m = Manifest {
         format: FORMAT.to_owned(),
         version: VERSION,
-        written_by: format!("hl-replay {}", env!("CARGO_PKG_VERSION")),
+        written_by: format!("hyperghost {}", env!("CARGO_PKG_VERSION")),
         coins,
         sz_decimals: o.sz_decimals.clone(),
         from_block: from,
@@ -781,7 +785,7 @@ fn not_reached(first: u64, from: u64, short: Option<&Shortfall>) -> ExtractError
     }
     invalid(format!(
         "the data does not reach checkpoint {first} from block {from} in every stream \
-         ({ends}run `hl-replay check`)"
+         ({ends}run `hyperghost check`)"
     ))
 }
 
@@ -812,7 +816,7 @@ impl Archive {
     /// # Errors
     ///
     /// [`ExtractError::Invalid`] when the manifest is missing (an extract
-    /// that did not finish), is not an hl-replay archive, or has a version
+    /// that did not finish), is not a hyperghost archive, or has a version
     /// this build does not read, or names a file outside the archive;
     /// [`ExtractError::Io`] when a file listed
     /// in it is missing.
@@ -823,7 +827,10 @@ impl Archive {
             version: u32,
         }
         let dir = dir.as_ref().to_path_buf();
-        let path = dir.join(MANIFEST);
+        let mut path = dir.join(MANIFEST);
+        if !path.exists() && dir.join(OLD_MANIFEST).exists() {
+            path = dir.join(OLD_MANIFEST);
+        }
         let text = fs::read_to_string(&path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 invalid(format!(
@@ -836,7 +843,7 @@ impl Archive {
         })?;
         let head: Head =
             serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-        if head.format != FORMAT {
+        if head.format != FORMAT && head.format != OLD_FORMAT {
             return Err(invalid(format!(
                 "{}: format {:?}, not {FORMAT:?}",
                 path.display(),
@@ -845,7 +852,7 @@ impl Archive {
         }
         if head.version != VERSION {
             return Err(invalid(format!(
-                "{}: archive format version {}; this hl-replay {} reads version {VERSION} only",
+                "{}: archive format version {}; this hyperghost {} reads version {VERSION} only",
                 path.display(),
                 head.version,
                 env!("CARGO_PKG_VERSION")

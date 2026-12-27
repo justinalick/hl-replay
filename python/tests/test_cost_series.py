@@ -3,7 +3,7 @@
 import json
 from decimal import Decimal
 
-import hl_replay as h
+import hyperghost as h
 import pytest
 
 

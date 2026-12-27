@@ -1,15 +1,15 @@
-# hl-replay
+# hyperghost
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output
-or the public Oxford L4 dataset, checks it against the node's own book
-checkpoints, and fills hypothetical orders against the real flow with exact
+hyperghost rebuilds Hyperliquid's order-by-order (L4) book from a node's output
+or a public L4 dataset, checks it (against the node's own checkpoints where
+there are any), and fills hypothetical orders against the real flow with exact
 queue position and latency in blocks. It is free and open: you need no node,
 vendor or account to start.
 
 ```text
-pip install hl-replay     # Python 3.9+, Linux, macOS or Windows, no Rust
+pip install hyperghost     # Python 3.9+, Linux, macOS or Windows, no Rust
 ```
 
 ## Start with the tutorial for your task
@@ -22,7 +22,7 @@ pip install hl-replay     # Python 3.9+, Linux, macOS or Windows, no Rust
 | Anyone | Order lifetimes, cancel-to-fill, depth survival, markouts | [Metrics tutorial](notebooks/04-metrics.ipynb) |
 
 Every tutorial runs on data that ships with the package, in Colab or on your
-laptop (`pip install hl-replay jupyter`, then download the notebook from its
+laptop (`pip install hyperghost jupyter`, then download the notebook from its
 page). CI executes each one and fails if any output changes.
 
 ## Then
@@ -36,10 +36,10 @@ page). CI executes each one and fails if any output changes.
 - **Run it on your node:** [setup and checkpoints](usage.md#from-your-node),
   then [check](check.md), [extract](extract.md), [live books](live.md),
   [your own orders](own-orders.md) and the [hftbacktest export](hftbacktest.md).
-  The `hl-replay` command comes with the pip install.
+  The `hyperghost` command comes with the pip install.
 - **Judge it:** [correctness](correctness.md), [the fill model held out](fidelity.md),
   [benchmarks](benchmarks.md), [every number we had to correct](corrections.md).
-- **Rust:** `cargo add hl-replay`; API on [docs.rs](https://docs.rs/hl-replay).
+- **Rust:** `cargo add hyperghost`; API on [docs.rs](https://docs.rs/hyperghost).
   The crate carries no data: take the fixtures from the pip package or a clone.
 
 ## What to keep in mind

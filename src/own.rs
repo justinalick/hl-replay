@@ -928,7 +928,7 @@ fn lag_warnings(
             "{misfit} of {with_time} send times are not before the block that holds the order \
              (\"{}\"): your clock is ahead of the node's, or the times are in another unit or \
              belong to other orders. The lag of the rest is probably short too; measure the \
-             offset with `hl-replay order-latency` and correct the log",
+             offset with `hyperghost order-latency` and correct the log",
             reason::BAD_SEND_TIME
         ));
     }

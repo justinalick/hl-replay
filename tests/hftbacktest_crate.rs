@@ -10,7 +10,7 @@
 //!
 //! **Does a resting order fill at the same time in both simulators?** The
 //! same post-only orders of one lot go to hftbacktest's simulator and to
-//! hl-replay's. Most fill at the same block time in both. Every other order
+//! hyperghost's. Most fill at the same block time in both. Every other order
 //! falls under one of three differences between the two fill rules, and the
 //! test checks it against the data:
 //!
@@ -20,20 +20,20 @@
 //!    so an order that rests alone at a better price is passed over
 //!    (`fill_bid_between` and `fill_ask_between` in its
 //!    `backtest/models/queue.rs`; a shortcut taken when fewer backtest
-//!    orders rest than there are prices to walk does fill it). hl-replay
+//!    orders rest than there are prices to walk does fill it). hyperghost
 //!    fills the order at that trade: the aggressor would have reached it
 //!    first.
 //! 2. *hftbacktest fills it earlier, against a post-only order.*
 //!    hftbacktest matches a backtest order with any order added at a price
 //!    that crosses it. Hyperliquid rejects a post-only order that would
-//!    cross (DESIGN.md S5), so hl-replay fills nothing and history stays
+//!    cross (DESIGN.md S5), so hyperghost fills nothing and history stays
 //!    as it was. When the post-only order arrives in the block where the
-//!    test order goes live, hl-replay sorts the test order behind it and
+//!    test order goes live, hyperghost sorts the test order behind it and
 //!    rejects the test order instead.
 //! 3. *hftbacktest fills it earlier, against a TWAP slice.* A TWAP slice
 //!    runs at the head of its block, before the block's own orders
 //!    (DESIGN.md section 7). A test order that goes live in that block is
-//!    behind the slice in hl-replay. hftbacktest has no blocks: it got the
+//!    behind the slice in hyperghost. hftbacktest has no blocks: it got the
 //!    order a nanosecond earlier, so the slice trades with it.
 //!
 //! Node data from 2026 adds two more:
@@ -46,7 +46,7 @@
 //!    behind the test order there. The export counts these adds
 //!    (`ExportReport::insert_before_adds`).
 //! 5. *hftbacktest fills it earlier, in an earlier batch.* A block can
-//!    hold several batches. hl-replay places the test order in the last
+//!    hold several batches. hyperghost places the test order in the last
 //!    one (the conservative choice, `sim`), so a trade through its price in
 //!    an earlier batch misses it; hftbacktest has no batches.
 
@@ -61,11 +61,11 @@ use hftbacktest::backtest::models::{
 use hftbacktest::backtest::{Backtest, DataSource, ExchangeKind, L3AssetBuilder};
 use hftbacktest::depth::{HashMapMarketDepth, L3MarketDepth, MarketDepth};
 use hftbacktest::types::{Bot, ElapseResult, OrdType, Side as HbtSide, Status, TimeInForce};
-use hl_replay::hftbacktest::{Converter, NpyWriter, convert};
-use hl_replay::node::{self, NodeReader};
-use hl_replay::replay::{Replay, ReplayConfig, next_block};
-use hl_replay::sim::{self, OrderId, SimConfig, Simulator, Tif};
-use hl_replay::{Book, Class, Event, EventKind, Px, Scale, Side, Sz};
+use hyperghost::hftbacktest::{Converter, NpyWriter, convert};
+use hyperghost::node::{self, NodeReader};
+use hyperghost::replay::{Replay, ReplayConfig, next_block};
+use hyperghost::sim::{self, OrderId, SimConfig, Simulator, Tif};
+use hyperghost::{Book, Class, Event, EventKind, Px, Scale, Side, Sz};
 use rustc_hash::FxHashMap;
 
 #[allow(missing_docs, dead_code)]
@@ -155,7 +155,7 @@ fn node() -> Case {
     }
 }
 
-/// Write the export of `case` to a file, the way `hl-replay export
+/// Write the export of `case` to a file, the way `hyperghost export
 /// hftbacktest` does, and return its path.
 fn export(case: &Case, name: &str) -> String {
     let mut c = Converter::new(&case.seed, case.scale, 0);
@@ -183,7 +183,7 @@ fn source(path: &str) -> DataSource<hftbacktest::types::Event> {
 #[cfg(windows)]
 fn source(path: &str) -> DataSource<hftbacktest::types::Event> {
     let bytes = std::fs::read(path).unwrap();
-    let events: Vec<_> = hl_replay::hftbacktest::read_npy(&bytes)
+    let events: Vec<_> = hyperghost::hftbacktest::read_npy(&bytes)
         .unwrap()
         .into_iter()
         .map(|e| hftbacktest::types::Event {
@@ -275,7 +275,7 @@ struct TestOrder {
     px: Px,
     /// Time of the block it goes live in.
     live_ns: u64,
-    /// Its handle in hl-replay's simulator.
+    /// Its handle in hyperghost's simulator.
     id: OrderId,
 }
 
@@ -328,7 +328,7 @@ impl TestOrder {
 impl TestOrder {
     /// An add that paid for ALO priority (it carries `insertBefore`) came
     /// to the order's level by time `until`, inside the order's priority
-    /// window. hl-replay puts it ahead of the order, which paid no fee;
+    /// window. hyperghost puts it ahead of the order, which paid no fee;
     /// hftbacktest appends it behind.
     fn jumped_by_priority(&self, events: &[Event], until: u64) -> bool {
         let end = until.min(self.live_ns + sim::ALO_PRIORITY_WINDOW_NS - 1);
@@ -383,18 +383,18 @@ struct Tally {
     later: u32,
     /// Difference 2: hftbacktest fills it against a post-only order.
     earlier_post_only: u32,
-    /// Difference 2, in the block where the order goes live: hl-replay
+    /// Difference 2, in the block where the order goes live: hyperghost
     /// rejects the order.
     rejected: u32,
     /// Difference 3: hftbacktest fills it against a TWAP slice.
     earlier_twap: u32,
     /// Difference 4 (node data from 2026): an add that paid for ALO
-    /// priority went in front of the order in hl-replay; hftbacktest put
+    /// priority went in front of the order in hyperghost; hftbacktest put
     /// it behind.
     earlier_priority: u32,
     /// Difference 5 (node data): a trade went through the order's price in
     /// the block it goes live in, in an earlier batch of that block.
-    /// hl-replay puts the order in the block's last batch.
+    /// hyperghost puts the order in the block's last batch.
     earlier_batch: u32,
     /// Filled in neither.
     neither: u32,
@@ -406,7 +406,7 @@ fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
     let units = Units::of(case.scale);
     let events = &case.events;
 
-    // hl-replay. After every third block, join the best bid and the best
+    // hyperghost. After every third block, join the best bid and the best
     // ask with a post-only order of one lot. It goes live in the next
     // block, behind that block's own post-only orders. hftbacktest gets it
     // just before the block instead, so no order is sent where the block
@@ -495,7 +495,7 @@ fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
                 );
                 tally.rejected += 1;
             }
-            // hl-replay never fills it: same reasons as above.
+            // hyperghost never fills it: same reasons as above.
             (None, Some(y)) if o.crossed_by_post_only(blocks[&y]) => {
                 tally.earlier_post_only += 1;
             }
@@ -503,7 +503,7 @@ fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
                 tally.earlier_priority += 1;
             }
             (None, Some(_)) => panic!("{what}: filled in hftbacktest only, for no named reason"),
-            (Some(_), None) => panic!("{what}: filled in hl-replay only"),
+            (Some(_), None) => panic!("{what}: filled in hyperghost only"),
         }
     }
     println!(
@@ -535,9 +535,9 @@ fn test_orders_fill_at_the_same_time_or_for_a_named_reason() {
 }
 
 /// The node fixture (SOL, 10,000 blocks of December 2026). It has no order
-/// statuses, so the time in force of most adds is unknown and hl-replay
+/// statuses, so the time in force of most adds is unknown and hyperghost
 /// takes them as post-only (`adds_tif_guessed`): an add that rests across
-/// a test order then fills nothing in hl-replay, while hftbacktest fills
+/// a test order then fills nothing in hyperghost, while hftbacktest fills
 /// the order against it. That guess makes difference 2 the largest here;
 /// with statuses, the adds that were not post-only would fill in both.
 /// No block ends with size owed to a test order (anomalies): in a test

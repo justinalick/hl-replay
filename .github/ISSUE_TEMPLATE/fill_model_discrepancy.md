@@ -26,7 +26,7 @@ their twins at k = 1", or "the twin filled where the real order did not". -->
 
 ## Own-orders summary
 
-<!-- The output of `hl-replay own-orders <dir> --checkpoints <dir> --market COIN=N --users-file <file> [--sent sent.csv]`
+<!-- The output of `hyperghost own-orders <dir> --checkpoints <dir> --market COIN=N --users-file <file> [--sent sent.csv]`
 (text or `--json`, without `--per-order`), or `own.summary` from
 `NodeReplay.own_orders(...)` in Python. -->
 
@@ -36,7 +36,7 @@ their twins at k = 1", or "the twin filled where the real order did not". -->
 
 ## Setup
 
-- hl-replay version:
+- hyperghost version:
 - Data: <!-- own node or Oxford; coin; block range or date and hour -->
 - Order types: <!-- ALO, GTC, IOC; did any pay for priority? -->
 - Send times given (`--sent`): <!-- yes / no -->

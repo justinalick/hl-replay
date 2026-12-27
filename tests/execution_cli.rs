@@ -4,7 +4,7 @@ use std::process::Command;
 #[test]
 fn cli_depth_and_benchmark() {
     let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        Command::new(env!("CARGO_BIN_EXE_hyperghost"))
             .args(args)
             .output()
             .unwrap()
@@ -37,13 +37,13 @@ fn cli_depth_and_benchmark() {
     );
     assert_eq!(
         cli(&["benchmark", "--csv"]).stdout,
-        hl_replay::benchmark::HOURS.as_bytes()
+        hyperghost::benchmark::HOURS.as_bytes()
     );
 }
 
 #[test]
 fn review_csv() {
-    let r = hl_replay::review::review(
+    let r = hyperghost::review::review(
         "coin,side,oid,tid,px,sz,fee,feeToken,crossed,parent\nX,B,1,3,101,6,0.60,USDC,true,a\n",
         Some("coin,side,parent,target,decision_px,deadline_px,quote\nX,buy,a,10,100,103,USDC\n"),
     )
@@ -55,7 +55,7 @@ fn review_csv() {
 /// spreadsheet capitals read as the flag; anything else is refused.
 #[test]
 fn review_csv_crossed_cells() {
-    let r = hl_replay::review::review(
+    let r = hyperghost::review::review(
         "coin,side,oid,tid,px,sz,fee,feeToken,crossed\n\
          X,B,1,1,101,1,0,USDC,\nX,B,1,2,101,1,0,USDC,TRUE\nX,B,2,3,100,1,0,USDC,False\n",
         None,
@@ -67,5 +67,5 @@ fn review_csv_crossed_cells() {
         (&1.into(), &1.into(), &1.into())
     );
     let bad = "coin,side,oid,tid,px,sz,fee,feeToken,crossed\nX,B,1,1,101,1,0,USDC,yes\n";
-    assert!(hl_replay::review::review(bad, None).is_err());
+    assert!(hyperghost::review::review(bad, None).is_err());
 }

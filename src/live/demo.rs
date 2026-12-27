@@ -1,4 +1,4 @@
-//! A fake node for trying live mode without one (`hl-replay live --demo`).
+//! A fake node for trying live mode without one (`hyperghost live --demo`).
 //!
 //! [`Demo`] plays a recorded node fixture (a flat directory of
 //! `*_node_raw_book_diffs.jsonl.gz`, `*_node_fills.jsonl.gz`, optionally
@@ -226,7 +226,7 @@ impl Demo {
             )));
         };
         let dir = std::env::temp_dir().join(format!(
-            "hl-replay-demo-{}-{}",
+            "hyperghost-demo-{}-{}",
             std::process::id(),
             now_ns()
         ));

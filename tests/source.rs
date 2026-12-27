@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 #[path = "data/zst/frames.rs"]
 mod frames;
 
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Market, NodeDir, NodeFiles, OxfordFiles, Source, Window};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Market, NodeDir, NodeFiles, OxfordFiles, Source, Window};
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const OX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oxford");
@@ -18,7 +18,7 @@ const END: u64 = 1_260_160_000;
 
 fn fixture(kind: &str) -> String {
     let mut s = String::new();
-    hl_replay::node::open(format!(
+    hyperghost::node::open(format!(
         "{NODE}/sol_{}_{END}_node_{kind}.jsonl.gz",
         SEED + 1
     ))
@@ -103,7 +103,7 @@ fn a_node_directory_replays_like_the_files() {
 }
 
 /// A flat directory (the bundled fixture, or a vendor's copy) is read the
-/// way `hl-replay check` reads it, with checkpoints in the same directory.
+/// way `hyperghost check` reads it, with checkpoints in the same directory.
 #[test]
 fn a_flat_directory_is_a_node_directory_too() {
     let sol = Market::perp("SOL", 2);
@@ -129,7 +129,7 @@ fn the_oxford_hour_is_a_source_too() {
 
 #[test]
 fn a_long_range_loads_one_checkpoint_interval_at_a_time() {
-    use hl_replay::snapshot::{At, book_at, write_l4};
+    use hyperghost::snapshot::{At, book_at, write_l4};
     let (data, cks) = node_dir("segments");
     let sol = Market::perp("SOL", 2);
     let dir = NodeDir::new(&data, &cks);
@@ -330,9 +330,9 @@ fn hourly_sidecars_and_parent_names_are_not_streams() {
     }
     std::fs::write(root.join("README"), "notes").unwrap();
     std::fs::write(root.join("l4_checkpoint_100000.json"), "").unwrap();
-    let discovered = hl_replay::check::find(&root, None).unwrap();
+    let discovered = hyperghost::check::find(&root, None).unwrap();
     let day = root.join("node_raw_book_diffs_by_block/hourly/20261216");
-    assert_eq!(hl_replay::check::find(day, None).unwrap().diffs.len(), 1);
+    assert_eq!(hyperghost::check::find(day, None).unwrap().diffs.len(), 1);
     let files = NodeDir::new(&root, &root).files(Window::default());
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!((discovered.diffs.len(), discovered.fills.len()), (1, 1));
@@ -353,11 +353,11 @@ fn hourly_directory_link_is_checked_without_following_unrelated_loops() {
     std::fs::write(elsewhere.join("9.gz"), "invalid gzip").unwrap();
     symlink(&elsewhere, hours.join("20261216")).unwrap();
     symlink(&data, data.join("loop")).unwrap();
-    let report = hl_replay::check::check(&data).unwrap();
-    let stream = hl_replay::check::find(hours.parent().unwrap(), None).unwrap();
-    let hourly = hl_replay::check::find(&hours, None).unwrap();
+    let report = hyperghost::check::check(&data).unwrap();
+    let stream = hyperghost::check::find(hours.parent().unwrap(), None).unwrap();
+    let hourly = hyperghost::check::find(&hours, None).unwrap();
     symlink(elsewhere.join("missing"), elsewhere.join("10.gz")).unwrap();
-    let broken = hl_replay::check::check(&data).unwrap();
+    let broken = hyperghost::check::check(&data).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!(stream.statuses.len(), 1);
     assert_eq!(hourly.statuses, stream.statuses);
@@ -387,7 +387,7 @@ fn hourly_directory_link_damage_is_not_a_missing_optional_stream() {
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(root.join("missing"), &link).unwrap();
         results.push((
-            hl_replay::check::find(&root, None),
+            hyperghost::check::find(&root, None),
             data.files(Window::default()),
         ));
         std::fs::remove_file(link).unwrap();
@@ -446,7 +446,7 @@ fn a_default_window_ignores_checkpoints_beyond_the_data() {
         ..NodeFiles::default()
     };
     let loaded = named.load(&sol, Window::default()).unwrap();
-    let hl_replay::source::Loaded::Node { data, checkpoints } = &loaded else {
+    let hyperghost::source::Loaded::Node { data, checkpoints } = &loaded else {
         panic!("node data");
     };
     assert_eq!(
@@ -462,7 +462,7 @@ fn a_default_window_ignores_checkpoints_beyond_the_data() {
         ..named.clone()
     };
     let loaded = with_statuses.load(&sol, Window::default()).unwrap();
-    let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+    let hyperghost::source::Loaded::Node { data, .. } = &loaded else {
         panic!("node data");
     };
     assert_eq!(data.report.checkpoints_beyond_data, [105, 107]);
@@ -474,7 +474,7 @@ fn a_default_window_ignores_checkpoints_beyond_the_data() {
     };
     assert!(named.load(&sol, to(105)).is_err());
     let plain = named.load(&sol, to(102)).unwrap();
-    let hl_replay::source::Loaded::Node { data, .. } = &plain else {
+    let hyperghost::source::Loaded::Node { data, .. } = &plain else {
         panic!("node data");
     };
     assert_eq!(data.report.checkpoints_beyond_data, Vec::<u64>::new());
@@ -671,7 +671,7 @@ fn a_gap_in_the_middle_is_not_the_end_of_the_data() {
             std::fs::write(day(s).join("9"), &text).unwrap();
         }
         let loaded = dir.load(&sol, Window::default()).unwrap();
-        let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+        let hyperghost::source::Loaded::Node { data, .. } = &loaded else {
             panic!("node data");
         };
         let last_block = all[all.len() - 1];
@@ -719,7 +719,7 @@ fn a_shortened_window_still_checks_the_rest_of_the_files() {
         match error {
             None => {
                 let loaded = r.unwrap();
-                let hl_replay::source::Loaded::Node { data, .. } = &loaded else {
+                let hyperghost::source::Loaded::Node { data, .. } = &loaded else {
                     panic!("node data");
                 };
                 assert_eq!(data.report.checkpoints_beyond_data, [107]);
@@ -761,7 +761,7 @@ fn fixture_with_checkpoint_beyond(fixture: &str, tag: &str, last: &str, beyond: 
 #[cfg(unix)]
 #[test]
 fn forecast_and_holdout_warn_of_checkpoints_beyond_the_data() {
-    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let bin = env!("CARGO_BIN_EXE_hyperghost");
     for (cmd, fixture, coin, decimals, last, beyond) in [
         (
             "forecast",

@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "hl-replay": {
+    "hyperghost": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/justinalick/hl-replay@main#subdirectory=mcp", "hl-replay-mcp"],
-      "env": { "HL_REPLAY_DATA": "${CLAUDE_PROJECT_DIR}" }
+      "args": ["--from", "git+https://github.com/justinalick/hyperghost@main#subdirectory=mcp", "hyperghost-mcp"],
+      "env": { "HYPERGHOST_DATA": "${CLAUDE_PROJECT_DIR}" }
     }
   }
 }

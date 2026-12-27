@@ -23,10 +23,10 @@ spec.loader.exec_module(bm)
 VECTOR_FILES = {s: str(VECTOR / f"{s}.jsonl") for s in bm.STREAMS}
 VECTOR_CHECKPOINTS = {h: str(VECTOR / f"checkpoint_{h}.json") for h in (100, 106)}
 
-# tests/block_manifest.rs builds the same bytes from hl-replay's own reader
+# tests/block_manifest.rs builds the same bytes from hyperghost's own reader
 # and book. Change both together.
-SOL_SHA256 = "42cfdede68c57ced0a0187b8002397407f871fbef1bab6bcd3e09f0ae1eee95a"
-GOLD_SHA256 = "2f2fb451af33c8a439bfa34d6f4a48e314399383b96c96513d88e427accc27fa"
+SOL_SHA256 = "9ff7fb56bb26e4b2ba597c5389a1ba37017cb489e081dea117db6ea61158623c"
+GOLD_SHA256 = "b2cdd9bb9bcf14fdc997adc04c8d5cb274ef2b40a8159f5e4f3b74ae123533c4"
 
 
 def fixture(directory, name, first, last, streams):

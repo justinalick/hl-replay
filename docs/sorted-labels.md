@@ -1,6 +1,6 @@
 # The two in-block studies with corrected labels
 
-**Result.** Correcting the in-block labels that [issue 30](https://github.com/justinalick/hl-replay/issues/30) reported wrong moves none of the four headline figures by more than 6% of the published interval's half-width. The post-only figure is no longer provisional. Two per-coin tests that sat near the 5% line change sides:
+**Result.** Correcting the in-block labels that [issue 30](https://github.com/justinalick/hyperghost/issues/30) reported wrong moves none of the four headline figures by more than 6% of the published interval's half-width. The post-only figure is no longer provisional. Two per-coin tests that sat near the 5% line change sides:
 
 - **BTC, cancel-first gap at 60 s: no longer significant** after Holm correction (adjusted p 0.042, now 0.063). The gap goes from -0.504 to -0.495 bps.
 - **SOL, post-only gap at 10 s: now significant** (adjusted p 0.053, now 0.038). The gap goes from +0.728 to +0.764 bps.

@@ -5,7 +5,7 @@ mod reconstruct;
 mod requests;
 mod tape;
 
-use hl_replay::{Px, Side, Sz};
+use hyperghost::{Px, Side, Sz};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy)]
@@ -17,12 +17,12 @@ struct Flow {
 }
 type Flows = BTreeMap<u64, Vec<Flow>>;
 
-use hl_replay::EventKind;
-use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
-use hl_replay::node::verified_replay;
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::Tif;
-use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::EventKind;
+use hyperghost::fidelity::{self, Fate, HeldOut, HoldoutOpts};
+use hyperghost::node::verified_replay;
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::Tif;
+use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
 use serde_json::{Value, json};
 
 fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
@@ -170,7 +170,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .ok_or("invalid seed height")?;
         let to = report.verified_to;
         passive::check(
-            hl_replay::check::WindowReader::new(&files.statuses, from, to).into_buf_read(),
+            hyperghost::check::WindowReader::new(&files.statuses, from, to).into_buf_read(),
             coin,
             events,
         )?;

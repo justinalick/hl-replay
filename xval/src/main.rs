@@ -1,6 +1,6 @@
-//! Cross-check hl-replay's book against oxarchive's L4 reconstructor (M8).
+//! Cross-check hyperghost's book against oxarchive's L4 reconstructor (M8).
 //!
-//! Both are fed the same Oxford diffs. hl-replay joins them to statuses and
+//! Both are fed the same Oxford diffs. hyperghost joins them to statuses and
 //! trades and replays them block by block. oxarchive's
 //! `L4OrderBookReconstructor` (MIT, 0xArchive) is driven through its public
 //! offline API with the raw diff lines, parsed the way a user of that crate
@@ -8,7 +8,7 @@
 //! books are compared: the set of resting oids per side, each common order's
 //! price and size, and each price level's order count and total size.
 //!
-//! The Oxford data has no snapshots, so oxarchive starts from hl-replay's
+//! The Oxford data has no snapshots, so oxarchive starts from hyperghost's
 //! inferred seed orders. Agreement therefore checks book mechanics on the
 //! same input, not ground truth. See `docs/cross-validation.md`.
 //!
@@ -19,10 +19,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::{Px, Scale, Side, Snapshot, Sz};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::{Px, Scale, Side, Snapshot, Sz};
 use oxarchive::{L4Diff, L4Order, L4OrderBookReconstructor};
 
 const COIN: &str = "BTC";
@@ -135,7 +135,7 @@ fn theirs(ox: &L4OrderBookReconstructor) -> [SideMap; 2] {
 /// Levels as `price bits -> (order count, total size)`.
 type Levels = BTreeMap<u64, (usize, f64)>;
 
-fn our_levels(b: &hl_replay::Book, scale: Scale) -> [Levels; 2] {
+fn our_levels(b: &hyperghost::Book, scale: Scale) -> [Levels; 2] {
     let side = |s| {
         b.levels_best_first(s)
             .map(|(px, l)| {
@@ -178,7 +178,7 @@ fn compare_levels(ours: &[Levels; 2], theirs: &[Levels; 2], t: &mut Tally) -> Op
                     t.level_count_mismatch += 1;
                     first.get_or_insert_with(|| {
                         format!(
-                            "{name} level {}: hl-replay {n} orders {sz}, oxarchive {m} orders {s2}",
+                            "{name} level {}: hyperghost {n} orders {sz}, oxarchive {m} orders {s2}",
                             f64::from_bits(*p)
                         )
                     });
@@ -186,7 +186,7 @@ fn compare_levels(ours: &[Levels; 2], theirs: &[Levels; 2], t: &mut Tally) -> Op
             } else {
                 t.level_count_mismatch += 1;
                 first.get_or_insert_with(|| {
-                    format!("{name} level {} only in hl-replay", f64::from_bits(*p))
+                    format!("{name} level {} only in hyperghost", f64::from_bits(*p))
                 });
             }
         }
@@ -235,14 +235,14 @@ fn compare(ours: &[SideMap; 2], theirs: &[SideMap; 2], t: &mut Tally) -> Option<
                 None => {
                     t.oid_only_ours += 1;
                     first.get_or_insert_with(|| {
-                        format!("{name} oid {oid} @ {} only in hl-replay", f64::from_bits(p))
+                        format!("{name} oid {oid} @ {} only in hyperghost", f64::from_bits(p))
                     });
                 }
                 Some(&(q, r)) if q != p || r.to_bits() != s.to_bits() => {
                     t.sz_mismatch += 1;
                     first.get_or_insert_with(|| {
                         format!(
-                            "{name} oid {oid}: hl-replay {s} @ {}, oxarchive {r} @ {}",
+                            "{name} oid {oid}: hyperghost {s} @ {}, oxarchive {r} @ {}",
                             f64::from_bits(p),
                             f64::from_bits(q)
                         )
@@ -329,7 +329,7 @@ fn run(input: &Input, skip: Option<usize>) -> Tally {
     let mut fed = 0usize; // raw lines handed to oxarchive so far
     let mut t = Tally::default();
     let events = &joined.events;
-    let mut on_block = |b: &hl_replay::Book, blk: &hl_replay::replay::Block| {
+    let mut on_block = |b: &hyperghost::Book, blk: &hyperghost::replay::Block| {
         // Every raw line up to this block's last event, in stream order.
         let upto = usize::try_from(events[blk.end - 1].seq).unwrap() + 1;
         for (i, l) in lines.iter().enumerate().take(upto).skip(fed) {

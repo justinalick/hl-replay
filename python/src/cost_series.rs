@@ -1,7 +1,7 @@
 //! Price a batch of node heights with a single forward replay.
 
 use super::{Session, cost_value, tools};
-use hl_replay::{
+use hyperghost::{
     replay::Replay,
     snapshot::{At, advance_through_unverified},
 };

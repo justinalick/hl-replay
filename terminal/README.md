@@ -1,6 +1,6 @@
 # hl-market
 
-Local companion for hl-replay. Install with Python 3.10 or later from the repository root.
+Local companion for hyperghost. Install with Python 3.10 or later from the repository root.
 
 ```sh
 pip install ./terminal
@@ -55,7 +55,7 @@ This viewer consumes the recorder's SQLite schema. It does not reconstruct order
 
 ## Native L4
 
-Build the Python reader and terminal together from this checkout with a Rust toolchain. Published wheels up to 0.6.0 lack both the bounded event API and the block stream, so the terminal has no `l4` extra: install `./python` from the same checkout as below. The imports and the live recorder check for the new API before creating a database.
+Build the Python reader and terminal together from this checkout with a Rust toolchain. The terminal has no `l4` extra: install `./python` from the same checkout as below. The imports and the live recorder check for the new API before creating a database.
 
 ```sh
 python -m pip install ./python ./terminal

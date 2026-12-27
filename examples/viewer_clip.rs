@@ -18,11 +18,11 @@ use std::process::ExitCode;
 #[path = "viewer_clip/verify.rs"]
 mod verify;
 
-use hl_replay::Scale;
-use hl_replay::clip::Clip;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig};
+use hyperghost::Scale;
+use hyperghost::clip::Clip;
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::{Replay, ReplayConfig};
 
 /// Attribution shown by the viewer (CC BY 4.0 requires it).
 const SOURCE: &str = include_str!("../viewer/SOURCE.txt");

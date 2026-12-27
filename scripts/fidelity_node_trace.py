@@ -7,7 +7,7 @@
     scripts/fidelity_node_trace.py bracket <holdout dir> <trace dir> <dump dir> <bracket.json>
     scripts/fidelity_node_trace.py bracket-report <bracket.json>
 
-`check` recomputes, without any hl-replay code, what traded past each
+`check` recomputes, without any hyperghost code, what traded past each
 held-out order's place in the queue, from the events that
 `examples/holdout_trace_node --dump` writes, and compares it with the
 exact-place fills of `examples/holdout_node`. It keeps its own book (a list

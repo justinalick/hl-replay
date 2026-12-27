@@ -4,12 +4,12 @@ was ahead of it?
 
 Two sources: your own node's files (:class:`NodeReplay`, current rules,
 priority placements included) and two public L4 datasets, July 2026 and
-Oxford's December 2025 (:class:`OxfordReplay`; ``hl_replay.data`` fetches
+Oxford's December 2025 (:class:`OxfordReplay`; ``hyperghost.data`` fetches
 them). Both classes ship a small fixture::
 
-    import hl_replay
+    import hyperghost
 
-    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
     events = r.events()            # one row per book event
     top = r.top_of_book(depth=5)   # one row per block, top five levels
 """
@@ -24,15 +24,15 @@ from pathlib import Path
 
 import polars as pl
 
-from ._hl_replay import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
-from ._hl_replay import oids_in_export
-from ._hl_replay import order_latency_json as _order_latency_json
-from ._hl_replay import simulate_segments as _simulate_segments
-from ._hl_replay import archive_files, archive_segments, extract_json
-from ._hl_replay import Markets
-from ._hl_replay import NativeDemo as _NativeDemo
-from ._hl_replay import NativeLive as _NativeLive
-from ._hl_replay import AloRates, read_replica as _read_replica
+from ._hyperghost import Context, check_json, export_hftbacktest_node, load_node, load_oxford, node_dir_files, node_dir_segments
+from ._hyperghost import oids_in_export
+from ._hyperghost import order_latency_json as _order_latency_json
+from ._hyperghost import simulate_segments as _simulate_segments
+from ._hyperghost import archive_files, archive_segments, extract_json
+from ._hyperghost import Markets
+from ._hyperghost import NativeDemo as _NativeDemo
+from ._hyperghost import NativeLive as _NativeLive
+from ._hyperghost import AloRates, read_replica as _read_replica
 
 from .execution import cost, review, benchmark, request as _cost_request
 from .caveats import PRIORITY_FEES_LIVE_NS as _PRIORITY_FEES_LIVE_NS, caveats as _caveats
@@ -59,12 +59,12 @@ __all__ = [
     "order_latency",
     "read_replica",
 ]
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 
 def __getattr__(name: str):
-    """Load ``hl_replay.data`` (public data coverage and ``fetch_oxford``) on
-    first use, so ``import hl_replay`` needs none of its imports."""
+    """Load ``hyperghost.data`` (public data coverage and ``fetch_oxford``) on
+    first use, so ``import hyperghost`` needs none of its imports."""
     if name == "data":
         import importlib
 
@@ -89,7 +89,7 @@ class Live:
 
     ::
 
-        live = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
+        live = hyperghost.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
         for u in live.updates(seconds=60):
             print(u["block"], live.l2("SOL", 1))
 
@@ -298,7 +298,7 @@ def check(
     path: str | PathLike, checkpoints: str | PathLike | None = None, *, clocks: bool = False
 ) -> dict:
     """Check a node's output before replaying it; same report as
-    ``hl-replay check --json``.
+    ``hyperghost check --json``.
 
     Reads every by-block file under ``path`` (book diffs, fills, order
     statuses; plain, ``.gz`` or ``.zst``) and the checkpoints whose file
@@ -327,7 +327,7 @@ def export_hftbacktest(
     feed_latency_ns: int = 0,
 ) -> dict[str, dict]:
     """Export your node's data to hftbacktest, one ``.npy`` per market;
-    same as ``hl-replay export hftbacktest``.
+    same as ``hyperghost export hftbacktest``.
 
     ``markets`` maps coin to ``szDecimals``, e.g. ``{"SOL": 2,
     "xyz:GOLD": 4}``. The range is read one checkpoint interval at a time,
@@ -362,7 +362,7 @@ def extract(
     statuses: list[str | PathLike] | None = None,
     verify: bool = True,
 ) -> dict:
-    """Keep only the coins and blocks you replay; same as ``hl-replay extract``.
+    """Keep only the coins and blocks you replay; same as ``hyperghost extract``.
 
     Reads node files once (``data``: a node data directory or any directory
     ``check`` reads, or files named in ``diffs``, ``fills`` and
@@ -422,7 +422,7 @@ def fixture_paths() -> tuple[str, str, str]:
 def node_fixture_dir(market: str = "SOL") -> str:
     """The directory of a bundled node fixture (``"SOL"`` or
     ``"xyz:GOLD"``, see :func:`node_fixture_paths`), e.g. for
-    ``hl-replay live --demo``."""
+    ``hyperghost live --demo``."""
     return str(Path(node_fixture_paths(market)["diffs"]).parent)
 
 
@@ -434,7 +434,7 @@ class LiveDemo:
     The first checkpoint is there from the start and the closing one lands
     when its block is written. ``live`` follows it::
 
-        with hl_replay.LiveDemo(speed=20) as demo:
+        with hyperghost.LiveDemo(speed=20) as demo:
             for u in demo.live.updates(seconds=30, every_ms=1000):
                 print(u["block"], demo.live.l2("SOL", 1))
 
@@ -614,7 +614,7 @@ class Simulation:
     the ``simulate`` call alone, and two identical runs give equal dicts.
     Keys (``schema`` 1):
 
-    - ``schema`` (1), ``hl_replay_version``, ``source`` (``"oxford"`` or
+    - ``schema`` (1), ``hyperghost_version``, ``source`` (``"oxford"`` or
       ``"node"``), ``loader`` (``"OxfordReplay"``, ``"NodeReplay"``,
       ``"NodeReplay.from_node_dir"`` or ``"NodeReplay.from_archive"``),
       ``market`` and ``strategy`` (the strategy's class name).
@@ -653,7 +653,7 @@ class Simulation:
       filled notional, and ``hype_px`` the HYPE price given to rank them.
 
     ``caveats`` is a short list of ``{"code", "text", "doc"}`` dicts
-    derived from ``assumptions`` alone (:func:`hl_replay.caveats.caveats`):
+    derived from ``assumptions`` alone (:func:`hyperghost.caveats.caveats`):
     the limits of the model that apply to this result. ``doc`` is the
     entry in ``docs/limits.md`` that gives the trigger and the evidence.
     """
@@ -769,7 +769,7 @@ class _Replay:
             )
         return {
             "schema": 1,
-            "hl_replay_version": __version__,
+            "hyperghost_version": __version__,
             "source": self._source,
             "loader": self._loader,
             "market": self._coin,
@@ -924,7 +924,7 @@ class _Replay:
         """What real post-only orders paid for priority in this replay:
         counts, the share that paid, rate quantiles in bp and fees in USDC,
         overall (``all``), ``by_distance`` from the best price and
-        ``by_hour``. Same report as ``hl-replay priority-fees --json``."""
+        ``by_hour``. Same report as ``hyperghost priority-fees --json``."""
         import json
 
         return json.loads(self._session.priority_fees(alo_rates))
@@ -1105,7 +1105,7 @@ _LOG_COLUMNS = ("oid", "sent_ns", "ack_ns", "cancel_sent_ns", "cancel_ack_ns")
 
 
 def _log_csv(sent) -> str:
-    """An order log as the CSV text ``hl-replay order-latency --sent`` reads."""
+    """An order log as the CSV text ``hyperghost order-latency --sent`` reads."""
     if isinstance(sent, (str, PathLike)):
         return Path(sent).read_text()
     rows = sent.to_dicts() if isinstance(sent, pl.DataFrame) else list(sent)
@@ -1393,7 +1393,7 @@ class NodeReplay(_Replay):
         from_block: int | None = None,
         to_block: int | None = None,
     ) -> NodeReplay:
-        """Open an archive written by :func:`extract` (or ``hl-replay
+        """Open an archive written by :func:`extract` (or ``hyperghost
         extract``) and replay one of its coins, from the checkpoint before
         ``from_block`` to ``to_block`` (default: all of it). ``sz_decimals``
         defaults to the one the archive recorded.
@@ -1465,8 +1465,8 @@ def simulate_segments(
     :meth:`NodeReplay.segments_from_archive`, which load one checkpoint
     interval at a time::
 
-        sim = hl_replay.simulate_segments(
-            hl_replay.NodeReplay.segments_from_archive("archive", "BTC"), MyQuoter(), latency=2)
+        sim = hyperghost.simulate_segments(
+            hyperghost.NodeReplay.segments_from_archive("archive", "BTC"), MyQuoter(), latency=2)
 
     The book, the strategy object and every hypothetical order, queue
     position and pending action carry from one window to the next, so the

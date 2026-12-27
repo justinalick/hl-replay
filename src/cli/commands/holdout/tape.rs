@@ -1,6 +1,6 @@
 //! Anonymous historical volume. Only the aggressor leg contributes to a level.
 use super::{Flow, Flows};
-use hl_replay::{Scale, Side, Sz, check::WindowReader};
+use hyperghost::{Scale, Side, Sz, check::WindowReader};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -73,7 +73,7 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
             }
             // A position handed over away from the book (a backstop
             // liquidation) is no volume a resting order could have met.
-            if hl_replay::node::off_book(f.dir) {
+            if hyperghost::node::off_book(f.dir) {
                 off_book += 1;
                 continue;
             }

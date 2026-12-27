@@ -1,7 +1,7 @@
 //! Queue-value sample boundaries and placement timing on a sparse tape.
 
-use hl_replay::queue_value::{Config, Mark, Placement, run, run_with_schedule};
-use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::queue_value::{Config, Mark, Placement, run, run_with_schedule};
+use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 
 fn config() -> Config {
     Config {

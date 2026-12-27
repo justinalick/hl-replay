@@ -24,10 +24,10 @@ mod reference;
 
 use std::num::NonZeroU64;
 
-use hl_replay::book::{Book, Snapshot};
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, OrderId, SimConfig, SimFill, Simulator, Tif};
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::book::{Book, Snapshot};
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{CancelTiming, OrderId, SimConfig, SimFill, Simulator, Tif};
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use proptest::prelude::*;
 use reference::Reference;
 
@@ -329,7 +329,7 @@ fn sorted(fills: &[SimFill]) -> Vec<(u32, u64, u64, i64, u64, bool)> {
     let mut v: Vec<_> = fills
         .iter()
         .map(|f| {
-            let maker = f.liquidity == hl_replay::sim::Liquidity::Maker;
+            let maker = f.liquidity == hyperghost::sim::Liquidity::Maker;
             (f.id.0, f.block, f.ts_ns, f.px.0, f.sz.0, maker)
         })
         .collect();

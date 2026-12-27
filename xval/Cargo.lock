@@ -338,28 +338,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 
 [[package]]
-name = "hl-replay"
-version = "0.12.0"
-dependencies = [
- "flate2",
- "notify",
- "rustc-hash",
- "ruzstd",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "hl-replay-xval"
-version = "0.0.0"
-dependencies = [
- "hl-replay",
- "oxarchive",
- "serde_json",
-]
-
-[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -484,6 +462,28 @@ dependencies = [
  "tower-service",
  "tracing",
  "windows-registry",
+]
+
+[[package]]
+name = "hyperghost"
+version = "0.13.0"
+dependencies = [
+ "flate2",
+ "notify",
+ "rustc-hash",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hyperghost-xval"
+version = "0.0.0"
+dependencies = [
+ "hyperghost",
+ "oxarchive",
+ "serde_json",
 ]
 
 [[package]]

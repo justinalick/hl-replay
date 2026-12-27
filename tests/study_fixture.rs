@@ -1,6 +1,6 @@
 //! M3 cancels-before-takers study on the committed fixture.
 
-use hl_replay::study::{
+use hyperghost::study::{
     Arm, DEFAULT_HORIZONS_NS, Report, SourceSums, Span, cancels_before_takers,
     cancels_before_takers_with_iocs, unfilled_iocs,
 };
@@ -216,9 +216,9 @@ fn unfilled_iocs_add_to_the_joint_arm_only() {
 /// study itself.
 #[test]
 fn merged_blocks_widen_both_arms() {
-    use hl_replay::study::priority_rules;
+    use hyperghost::study::priority_rules;
     let j = common::load().reconciled();
-    let scale = hl_replay::Scale::for_coin("BTC").unwrap();
+    let scale = hyperghost::Scale::for_coin("BTC").unwrap();
     let run = |n| {
         priority_rules(
             j.seeded_book().unwrap(),

@@ -14,13 +14,13 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::latency::{self, Quoter};
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator, validate_queue_model};
-use hl_replay::strategy::{Fees, Runner};
+use hyperghost::Scale;
+use hyperghost::latency::{self, Quoter};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator, validate_queue_model};
+use hyperghost::strategy::{Fees, Runner};
 use serde_json::json;
 
 /// The plan's illustrative maker fee, 1.5 bps.

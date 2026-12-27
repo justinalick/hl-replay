@@ -6,7 +6,7 @@ Data: Albers, Cucuringu, Howison, Shestopaloff, Oxford L4 dataset, doi:10.5281/z
 
 ## The problem
 
-The cancel-first study ([cancel-first.md](cancel-first.md)) and the post-only-first one ([priority-rules.md](priority-rules.md)) need to know which part of a block's sort each event ran in. Two of the labels the Oxford join gives are partly wrong ([issue 30](https://github.com/justinalick/hl-replay/issues/30)): the cancel half of a modify, and post-only orders sent in one action with a GTC or IOC order. The true labels come from the node's ordered actions, which are held for two hours only (BTC, 2025-12-01 00:00 and 01:00 UTC). Pulling them for more hours costs money: about $9 for ten sampled hours, about $210 for all.
+The cancel-first study ([cancel-first.md](cancel-first.md)) and the post-only-first one ([priority-rules.md](priority-rules.md)) need to know which part of a block's sort each event ran in. Two of the labels the Oxford join gives are partly wrong ([issue 30](https://github.com/justinalick/hyperghost/issues/30)): the cancel half of a modify, and post-only orders sent in one action with a GTC or IOC order. The true labels come from the node's ordered actions, which are held for two hours only (BTC, 2025-12-01 00:00 and 01:00 UTC). Pulling them for more hours costs money: about $9 for ten sampled hours, about $210 for all.
 
 ## The method
 

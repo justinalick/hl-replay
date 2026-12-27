@@ -12,11 +12,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::validate_queue_model;
-use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS, Estimate, Report};
+use hyperghost::Scale;
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::validate_queue_model;
+use hyperghost::study::{self, Arm, DEFAULT_HORIZONS_NS, Estimate, Report};
 
 /// Span length behind the intervals, in minutes. One hour gives 12 spans.
 const SPAN_MINUTES: usize = 5;

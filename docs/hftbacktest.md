@@ -1,12 +1,12 @@
 # Backtest on your node's data in hftbacktest
 
-[hftbacktest](https://github.com/nkaz001/hftbacktest) is an open-source backtester for market making and HFT. It can run on an order-by-order feed (it calls it L3, market by order) with a FIFO queue model. Its own Hyperliquid support is L2 snapshots and trades, which do not carry the queue (see ROADMAP M32). `hl-replay export hftbacktest` writes that L3 feed from your node's data, after checking every block against the node's checkpoints. It also writes it from the Oxford L4 hours.
+[hftbacktest](https://github.com/nkaz001/hftbacktest) is an open-source backtester for market making and HFT. It can run on an order-by-order feed (it calls it L3, market by order) with a FIFO queue model. Its own Hyperliquid support is L2 snapshots and trades, which do not carry the queue (see ROADMAP M32). `hyperghost export hftbacktest` writes that L3 feed from your node's data, after checking every block against the node's checkpoints. It also writes it from the Oxford L4 hours.
 
 ## Run it
 
 ```text
-hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints   # which windows are safe
-hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints \
+hyperghost check ~/hl/data --checkpoints ~/l4_checkpoints   # which windows are safe
+hyperghost export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints \
     --market SOL=2 --market BTC=5 --from 1260150001 --to 1260160000 --out feeds/
 ```
 
@@ -47,7 +47,7 @@ can remain. Use a fresh directory when publishing a set together and
 only consume it after success. Keep output directories stable during export.
 
 Staging requires a writable parent directory. Abrupt termination may leave
-`.hl-replay-*.npy.partial` files there. Use distinct filenames even after replacing punctuation
+`.hyperghost-*.npy.partial` files there. Use distinct filenames even after replacing punctuation
 and converting to lowercase. Links, directories and read-only targets are refused. On Unix a new
 file follows the process umask and replacement preserves ordinary permission bits.
 A replacement is a new file. Ownership, group and ACLs can change, and
@@ -56,7 +56,7 @@ other hard links keep pointing to the previous contents.
 Oxford data (one hour, one coin):
 
 ```text
-hl-replay export hftbacktest --oxford btc_20251201_00_book_diffs.jsonl.gz \
+hyperghost export hftbacktest --oxford btc_20251201_00_book_diffs.jsonl.gz \
     btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz \
     --market BTC=5 --out feeds/
 ```
@@ -64,11 +64,11 @@ hl-replay export hftbacktest --oxford btc_20251201_00_book_diffs.jsonl.gz \
 Python:
 
 ```python
-import hl_replay
+import hyperghost
 
-hl_replay.export_hftbacktest("~/hl/data", "~/l4_checkpoints", {"SOL": 2, "BTC": 5}, "feeds/")
+hyperghost.export_hftbacktest("~/hl/data", "~/l4_checkpoints", {"SOL": 2, "BTC": 5}, "feeds/")
 # or from any replay already loaded:
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 r.save_hftbacktest("SOL.npy")   # returns the report
 ```
 
@@ -113,7 +113,7 @@ A version 1.0 `.npy` of hftbacktest's 64-byte event record (`ev`, `exch_ts`, `lo
 | adds with `insertBefore` (`insert_before_adds`) | 16,451 |
 | resting orders they jumped (`orders_jumped`) | 55,385 |
 
-Sizes, prices and the set of resting orders stay exact: hftbacktest's book after the last block holds the node checkpoint's 11,939 orders, each with its side, price and size (tested). What is off is queue order inside a level. A backtest order that rests behind a jumped order has one paid order too few ahead of it, so it fills early; one resting ahead of the jump is not affected. hl-replay's own simulator places such adds ahead of a simulated post-only order for its first 400 ms.
+Sizes, prices and the set of resting orders stay exact: hftbacktest's book after the last block holds the node checkpoint's 11,939 orders, each with its side, price and size (tested). What is off is queue order inside a level. A backtest order that rests behind a jumped order has one paid order too few ahead of it, so it fills early; one resting ahead of the jump is not affected. hyperghost's own simulator places such adds ahead of a simulated post-only order for its first 400 ms.
 
 Cancelling the jumped orders and adding them again behind the new one would fix the market orders' order, but it would put every backtest order resting behind them ahead of them, a larger error. The export does not do it.
 
@@ -121,7 +121,7 @@ Cancelling the jumped orders and adding them again behind the new one would fix 
 
 ## How the two simulators compare
 
-The crate test sends the same one-lot post-only orders at the touch to hftbacktest and to hl-replay's simulator, and sorts every difference into a named reason, checked against the data:
+The crate test sends the same one-lot post-only orders at the touch to hftbacktest and to hyperghost's simulator, and sorts every difference into a named reason, checked against the data:
 
 | | Oxford BTC (Dec 2025, 3 min) | Node SOL (Dec 2026, 10,000 blocks) |
 |---|---|---|
@@ -129,15 +129,15 @@ The crate test sends the same one-lot post-only orders at the touch to hftbackte
 | filled at the same block time | 473 | 842 |
 | hftbacktest later: it passes over an order resting alone at a better price | 15 | 20 |
 | hftbacktest earlier or only: it fills against a post-only order (Hyperliquid would reject the cross) | 98 | 2,676 |
-| rejected by hl-replay: that post-only order arrived in the order's first block | 2 | 37 |
+| rejected by hyperghost: that post-only order arrived in the order's first block | 2 | 37 |
 | hftbacktest earlier: a TWAP slice at the head of the order's first block | 1 | 0 |
-| hftbacktest earlier or only: a priority add went ahead of the order in hl-replay | 0 | 53 |
+| hftbacktest earlier or only: a priority add went ahead of the order in hyperghost | 0 | 53 |
 | hftbacktest earlier: a trade through the order in an earlier batch of its first block | 0 | 2 |
 | filled in neither | 38 | 125 |
 
-The node fixture has no order-status files, so the order type of most adds is unknown and hl-replay takes them as post-only (`adds_tif_guessed`). That guess is what makes the post-only row large there: with the statuses, the adds that were GTC would fill the test order in both. Pass `node_order_statuses_by_block` for exact types.
+The node fixture has no order-status files, so the order type of most adds is unknown and hyperghost takes them as post-only (`adds_tif_guessed`). That guess is what makes the post-only row large there: with the statuses, the adds that were GTC would fill the test order in both. Pass `node_order_statuses_by_block` for exact types.
 
-hl-replay's simulator counts no block on the node fixture where size traded behind a test order while it still had size ahead (`anomalies`). In 0.5.0 it counted 10: the 400 ms rule put a priority add ahead of the simulated order but left behind it the younger orders the add had skipped, which paid too and traded first. 0.5.1 explained those 10 the wrong way round (it kept the add behind as well, an optimistic queue; issue 57). From 0.5.2 the add and every order it skipped go ahead.
+hyperghost's simulator counts no block on the node fixture where size traded behind a test order while it still had size ahead (`anomalies`). In 0.5.0 it counted 10: the 400 ms rule put a priority add ahead of the simulated order but left behind it the younger orders the add had skipped, which paid too and traded first. 0.5.1 explained those 10 the wrong way round (it kept the add behind as well, an optimistic queue; issue 57). From 0.5.2 the add and every order it skipped go ahead.
 
 ## Still can't do
 

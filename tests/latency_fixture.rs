@@ -2,11 +2,11 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::latency::{self, MAX_DELAY, Quoter};
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator, Status};
-use hl_replay::strategy::{Fees, Runner};
-use hl_replay::{Scale, Side};
+use hyperghost::latency::{self, MAX_DELAY, Quoter};
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator, Status};
+use hyperghost::strategy::{Fees, Runner};
+use hyperghost::{Scale, Side};
 
 #[allow(missing_docs, dead_code)]
 mod common;

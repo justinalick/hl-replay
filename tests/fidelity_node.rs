@@ -2,9 +2,9 @@
 //! SOL node fixture has no order statuses, so its cancels are of unknown
 //! reason and only `candidates_with(.., true)` can hold them out.
 
-use hl_replay::fidelity::{self, HoldoutOpts};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::fidelity::{self, HoldoutOpts};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
 
 const NODE: &str = "tests/fixtures/node";
 

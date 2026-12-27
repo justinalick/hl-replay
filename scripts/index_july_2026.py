@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build python/hl_replay/july2026_index.json from Zenodo record 24563234.
+"""Build python/hyperghost/july2026_index.json from Zenodo record 24563234.
 
 A tar has no index, so finding an hour means walking its headers, one HTTP
 request each. This walks them once (about 15,600 requests, two hours at
 Zenodo's guest limit of 133 a minute) and keeps the member sizes, from which
-hl_replay._july2026 works out the offsets. The hours whose source files end
+hyperghost._july2026 works out the offsets. The hours whose source files end
 early come from the dataset's census.json. `starts` is the first block time in
 each hour's files, in seconds from the hour: the files are named by when the
 author's node wrote them, and on busy days it was late.
@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python" / "hl_replay"))
+sys.path.insert(0, str(ROOT / "python" / "hyperghost"))
 from _july2026 import BASE, COINS, RECORD, locate  # noqa: E402
 
 ARCHIVES = ["book_diffs_202607.tar", "trades_202607.tar"] + [
@@ -35,7 +35,7 @@ HOUR = re.compile(r"\./(\d{8})/(?:ex|[a-z]+_)?(\d+)(?:_rejected)?\.(?:data|jsonl
 
 
 def get(name, byte_range=None):
-    headers = {"User-Agent": "hl-replay-data/1"}
+    headers = {"User-Agent": "hyperghost-data/1"}
     if byte_range:
         headers["Range"] = "bytes=%d-%d" % byte_range
     for _ in range(20):
@@ -128,6 +128,6 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(5) as pool:
         list(pool.map(lambda n: walk(n, work), ARCHIVES))
     if "--write" in sys.argv[2:]:
-        out = ROOT / "python" / "hl_replay" / "july2026_index.json"
+        out = ROOT / "python" / "hyperghost" / "july2026_index.json"
         out.write_text(json.dumps(build(work), separators=(",", ":")) + "\n")
         print(out, out.stat().st_size, "bytes")
