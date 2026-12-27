@@ -6,6 +6,7 @@ What you can use:
 
 - **December 2025, no node:** the public Oxford L4 dataset, fetched with `hl_replay.data.fetch_oxford` ([data sources](data.md)). It predates priority fees.
 - **Two 12-minute samples from 2026,** bundled with the package: SOL and the HIP-3 market xyz:GOLD (`hl_replay.node_fixture_paths()`).
+- **July 2026, public, but hl-replay does not read it yet:** ten perps with order statuses, from someone else's node ([doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234), CC BY 4.0; [what it holds and lacks](data.md#what-you-cannot-get-without-a-node)).
 - **Anything else from 2026: your own node.** [Record a short node window](record-a-node-window.md) is the whole trip, corrected from a real recording on 2026-12-24.
 - **Sharing a window you recorded:** [Build and share an archive](build-an-archive.md). `hl_replay.data.fetch_node(market, day, dest, base_url=...)` reads such an archive from a mirror or a directory; it has no default address.
 

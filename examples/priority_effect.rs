@@ -56,7 +56,7 @@ fn run(loaded: &Loaded, rates: &AloRates, own: u64, every: u64) -> (Row, u128) {
                 }
             }
         }
-        if blocks % every == 0 {
+        if blocks.is_multiple_of(every) {
             if let Some((id, _)) = live.take() {
                 let o = *sim.order(id);
                 if let Some((j, p)) = sim.priority_effect(id) {
