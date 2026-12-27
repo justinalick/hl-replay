@@ -36,8 +36,9 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use crate::delays::{Action, Delays, Sample};
 use crate::node::{NodeError, parse_time_ns};
-use crate::sim::SimConfig;
+use crate::sim::{SimConfig, Tif};
 
 /// One line of your order log: when you sent an order and, if you logged
 /// them, when the exchange answered and when you sent its cancel. Times are
@@ -55,13 +56,16 @@ pub struct LogRow {
     pub cancel_sent_ns: Option<u64>,
     /// When the answer to the cancel arrived.
     pub cancel_ack_ns: Option<u64>,
+    /// The order's time in force. Without it an order that took liquidity
+    /// counts as a taker and one that only rested as post-only.
+    pub tif: Option<Tif>,
 }
 
 /// Read an order log as CSV.
 ///
 /// With a header line, columns are found by name, in any order: `oid` and
-/// `sent_ns` are required, `ack_ns`, `cancel_sent_ns` and `cancel_ack_ns`
-/// are optional, other columns are ignored. Without a header the columns
+/// `sent_ns` are required, `ack_ns`, `cancel_sent_ns`, `cancel_ack_ns` and
+/// `tif` (`alo`, `gtc` or `ioc`) are optional, other columns are ignored. Without a header the columns
 /// are `oid,sent_ns,cancel_sent_ns,ack_ns,cancel_ack_ns`, so the file
 /// `own-orders --sent` reads works here unchanged. Empty fields are
 /// missing values; `#` starts a comment line.
@@ -79,6 +83,7 @@ pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
         "cancel_ack_ns",
     ];
     let mut cols: [Option<usize>; 5] = [Some(0), Some(1), Some(3), Some(2), Some(4)];
+    let mut tif_col = None;
     let mut out = Vec::new();
     let mut seen = FxHashSet::default();
     let mut first = true;
@@ -93,6 +98,7 @@ pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
             for (c, name) in cols.iter_mut().zip(NAMES) {
                 *c = fields.iter().position(|f| f.eq_ignore_ascii_case(name));
             }
+            tif_col = fields.iter().position(|f| f.eq_ignore_ascii_case("tif"));
             if cols[0].is_none() || cols[1].is_none() {
                 return Err(format!(
                     "order log line {}: the header needs the columns oid and sent_ns: {t:?}",
@@ -109,12 +115,25 @@ pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
                 Some(s) => s.parse().map(Some).map_err(|_| bad()),
             }
         };
+        let tif = match tif_col.and_then(|j: usize| fields.get(j)).copied() {
+            None | Some("") => None,
+            Some(s) if s.eq_ignore_ascii_case("alo") => Some(Tif::Alo),
+            Some(s) if s.eq_ignore_ascii_case("gtc") => Some(Tif::Gtc),
+            Some(s) if s.eq_ignore_ascii_case("ioc") => Some(Tif::Ioc),
+            Some(_) => {
+                return Err(format!(
+                    "order log line {}: tif is alo, gtc or ioc: {t:?}",
+                    i + 1
+                ));
+            }
+        };
         let row = LogRow {
             oid: get(0, true)?.unwrap_or(0),
             sent_ns: get(1, true)?.unwrap_or(0),
             ack_ns: get(2, false)?,
             cancel_sent_ns: get(3, false)?,
             cancel_ack_ns: get(4, false)?,
+            tif,
         };
         if !seen.insert(row.oid) {
             return Err(format!(
@@ -525,6 +544,10 @@ pub struct OrderLag {
     pub oid: u64,
     /// `"place"` or `"cancel"`.
     pub kind: &'static str,
+    /// What was sent, as [`crate::delays`] tells actions apart.
+    pub action: Action,
+    /// When it was sent, on your clock.
+    pub sent_ns: u64,
     /// Height of the last block seen before the send.
     pub seen_height: u64,
     /// Height of the block the action landed in.
@@ -533,6 +556,19 @@ pub struct OrderLag {
     pub replay_blocks: u64,
     /// Lag in chain blocks.
     pub chain_blocks: u64,
+}
+
+/// The lag of one kind of action, in replay blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ActionLag {
+    /// Actions measured.
+    pub measured: usize,
+    /// Median lag.
+    pub p50: u64,
+    /// 90th percentile.
+    pub p90: u64,
+    /// Mean.
+    pub mean: f64,
 }
 
 /// The measured latency of your orders.
@@ -580,6 +616,13 @@ pub struct LatencyReport {
     pub place: Series,
     /// Cancel latency.
     pub cancel: Series,
+    /// The lag again by kind of action (`cancel`, `alo`, `taker`), of those
+    /// measured.
+    pub by_action: BTreeMap<&'static str, ActionLag>,
+    /// Measured orders counted as post-only only because they rested, took
+    /// nothing, and the log gives no `tif`: a GTC order among them is
+    /// counted wrong.
+    pub tif_assumed: usize,
     /// Placement lag on the block-time basis with the same offset, for
     /// comparison: (median, 90th percentile, mean) in replay blocks. `None`
     /// when that is the basis already.
@@ -605,6 +648,30 @@ impl LatencyReport {
             latency,
             ..SimConfig::default()
         })
+    }
+
+    /// The measured lags as delays to draw from
+    /// ([`Simulator::with_delays`](crate::sim::Simulator::with_delays)), in
+    /// stretches of `run_ns` ([`Delays::DEFAULT_RUN_NS`]). `fixed` gives a
+    /// kind of action a constant instead, in the order of [`Action::ALL`].
+    /// Read [`Self::warnings`] first: they apply to these delays too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Delays::measured`]: a kind neither measured nor in `fixed`.
+    pub fn delays(
+        &self,
+        run_ns: NonZeroU64,
+        fixed: [Option<NonZeroU64>; 3],
+    ) -> Result<Delays, String> {
+        let samples = self.orders.iter().filter_map(|o| {
+            Some(Sample {
+                sent_ns: o.sent_ns,
+                action: o.action,
+                blocks: NonZeroU64::new(o.replay_blocks)?,
+            })
+        });
+        Delays::measured(samples, run_ns, fixed)
     }
 
     /// A plain-text summary. It holds no oid, price or address.
@@ -686,6 +753,23 @@ impl LatencyReport {
                 let _ = writeln!(
                     s,
                     "  send to landing block on the basis clock: p50 {a:.0} ms, p90 {b:.0}, p99 {c:.0}, max {d:.0}"
+                );
+            }
+        }
+        if !self.by_action.is_empty() {
+            let _ = writeln!(s, "\nby action (replay blocks):");
+            for (name, x) in &self.by_action {
+                let _ = writeln!(
+                    s,
+                    "  {name:<6}  {:>6} measured  p50 {} p90 {} mean {:.2}",
+                    x.measured, x.p50, x.p90, x.mean
+                );
+            }
+            if self.tif_assumed > 0 {
+                let _ = writeln!(
+                    s,
+                    "  {} orders count as alo because they rested and took nothing: log a tif column to be sure",
+                    self.tif_assumed
                 );
             }
         }
@@ -958,6 +1042,16 @@ impl Scan {
         }
     }
 
+    /// How an order that landed was sent, as far as its delay goes.
+    fn placed_as(&self, r: &LogRow) -> Action {
+        match r.tif {
+            Some(Tif::Alo) => Action::PostOnly,
+            Some(Tif::Gtc | Tif::Ioc) => Action::Taker,
+            None if self.took.contains_key(&r.oid) => Action::Taker,
+            None => Action::PostOnly,
+        }
+    }
+
     fn place_series(
         &self,
         log: &[LogRow],
@@ -1028,6 +1122,12 @@ impl Scan {
                         rows.push(OrderLag {
                             oid: r.oid,
                             kind,
+                            action: if kind == "cancel" {
+                                Action::Cancel
+                            } else {
+                                self.placed_as(r)
+                            },
+                            sent_ns: sent,
                             seen_height: self.heights[*seen],
                             landed_height: self.heights[at],
                             replay_blocks: *replay,
@@ -1165,6 +1265,34 @@ fn warnings(
     w
 }
 
+fn by_action(orders: &[OrderLag]) -> BTreeMap<&'static str, ActionLag> {
+    let mut out = BTreeMap::new();
+    for a in Action::ALL {
+        let mut hist: BTreeMap<u64, usize> = BTreeMap::new();
+        let (mut n, mut sum) = (0usize, 0u64);
+        for o in orders.iter().filter(|o| o.action == a) {
+            *hist.entry(o.replay_blocks).or_default() += 1;
+            n += 1;
+            sum += o.replay_blocks;
+        }
+        let (Some(p50), Some(p90)) = (hist_quantile(&hist, 0.5), hist_quantile(&hist, 0.9)) else {
+            continue;
+        };
+        #[allow(clippy::cast_precision_loss)] // counts far below 2^52
+        let mean = sum as f64 / n as f64;
+        out.insert(
+            a.name(),
+            ActionLag {
+                measured: n,
+                p50,
+                p90,
+                mean,
+            },
+        );
+    }
+    out
+}
+
 /// The unit the log's send times seem to be in, if not ns: a time in ns
 /// since the epoch has 19 digits from 2001 to 2262.
 fn wrong_unit(log: &[LogRow]) -> Option<&'static str> {
@@ -1207,6 +1335,15 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
     let mut orders = Vec::new();
     let place = scan.place_series(log, basis, shift, Some(&mut orders));
     let cancel = scan.cancel_series(log, basis, shift, Some(&mut orders));
+    let untyped: FxHashSet<u64> = log
+        .iter()
+        .filter(|r| r.tif.is_none())
+        .map(|r| r.oid)
+        .collect();
+    let tif_assumed = orders
+        .iter()
+        .filter(|o| o.action == Action::PostOnly && untyped.contains(&o.oid))
+        .count();
     let brief = |s: &Series| {
         (
             hist_quantile(&s.replay_blocks, 0.5),
@@ -1275,6 +1412,8 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
         given: log.len(),
         place,
         cancel,
+        by_action: by_action(&orders),
+        tif_assumed,
         block_time_basis,
         sensitivity,
         clock,
@@ -1660,7 +1799,16 @@ mod tests {
                 ack_ns: Some(250),
                 cancel_sent_ns: Some(300),
                 cancel_ack_ns: Some(350),
+                tif: None,
             }
+        );
+        let rows = read_log("oid,sent_ns,tif\n5,1,ALO\n6,2,\n7,3,ioc\n".as_bytes()).unwrap();
+        let tifs: Vec<_> = rows.iter().map(|r| r.tif).collect();
+        assert_eq!(tifs, [Some(Tif::Alo), None, Some(Tif::Ioc)]);
+        assert!(
+            read_log("oid,sent_ns,tif\n5,1,fok\n".as_bytes())
+                .unwrap_err()
+                .contains("tif")
         );
         assert!(
             read_log("oid,when\n5,1\n".as_bytes())
