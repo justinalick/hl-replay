@@ -529,18 +529,20 @@ Why: 1,085 of 1,095 mutants were killed, but on 0.1.2-era code. The node reader,
 - [ ] Every survivor is killed by a new test or listed with the reason it can't change a result
 - [ ] docs/correctness.md gives the counts per module with the commit, in place of the 0.1.2 figure
 
-### M41. Cut
+### M41. Easier to judge, with every feature kept
 
-Why: a reviewer has five minutes. The README is 963 words against this file's limit of 800, `docs/` has about 80,000 words, this file 12,000. Parts that don't serve the simulator cost CI and attention.
+Status: the maintainer decided on 2026-12-27 against cutting features. That overrides "deleted or deprecated" under [Public good](#public-good-maintainer-mission-2026-12-23) for everything already shipped.
 
-- [ ] `terminal/` (28 files, 6,172 lines, 3 of 14 CI jobs) moves to its own repository. It records the public L2 feed and has its own package, which is not on PyPI; the README doesn't mention it
-- [ ] `mcp/` and `plugin/` are deprecated unless someone asks for them. They read Oxford data only, and nobody noticed that they had installed 0.10.1 since 0.11.0 came out
-- [ ] Each of the twelve execution tools has a test on data beyond the bundled fixtures, or is deprecated. Their guide is the longest page in `docs/` (6,250 words)
-- [ ] The withdrawn 0.3.0 readings leave the body of cancel-first.md and priority-rules.md, and superseded result files move to an archive folder. The post-only-before-takers figure (10.5%, provisional since issue 30) is relabeled or withdrawn
-- [ ] The README is under 800 words again, and CI fails when it isn't. Finished milestones move from this file to an archive
-- [ ] Branches already merged into main are deleted on GitHub (50 on 2026-12-27)
+Why: a reviewer has five minutes. The README is 963 words against this file's limit of 800, `docs/` has about 80,000 words, this file 12,000. The simulator, which is the point of the project, sits beside a market terminal, an MCP server and twelve execution tools with nothing saying which is which.
 
-**Kill rule.** Cut from the end of M39, then M40. M36, M37 and M41 stay.
+- [ ] One page maps the repository: the core (book, replay, simulator), the tools built on it, and the companions (`terminal/`, `mcp/`, `plugin/`), each with one line on what it answers, what data it reads and how far it is tested. The README links to it
+- [ ] The README is under 800 words again, by moving detail into `docs/`, and CI fails when it isn't
+- [ ] The execution tools guide (6,250 words, the longest page in `docs/`) is split into one page per question, with every tool still documented
+- [ ] Each execution tool has a test on data beyond the bundled fixtures, or its page says it has none
+- [ ] The withdrawn 0.3.0 readings move from the body of cancel-first.md and priority-rules.md to an archive page, with superseded result files and this file's finished milestones. Nothing published is deleted
+- [ ] The post-only-before-takers figure (10.5%, provisional since issue 30) is relabeled, or marked provisional everywhere it appears
+
+**If time runs short,** M40 waits first, then M39. No shipped feature is removed to make room.
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.
 
