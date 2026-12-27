@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use hl_replay::Scale;
-use hl_replay::check::{CheckReport, Stream, WindowReader, check};
+use hl_replay::check::{CheckReport, ClosingBooks, Stream, WindowReader, check, check_with};
 use hl_replay::node::{NodeReader, read_checkpoint_file, verified_replay};
 use hl_replay::replay::ReplayConfig;
 
@@ -130,6 +130,70 @@ fn committed_fixture_is_clean_with_one_window() {
     let j: serde_json::Value = serde_json::to_value(&r).unwrap();
     assert_eq!(j["windows"][0]["from"], SEED + 1);
     assert_eq!(j["streams"][0]["stream"], "diffs");
+    assert_eq!(j["windows"][0]["closing"]["orders"], 11_939);
+    let line = format!("verify at {END}; 11939 orders rest at {END}\n");
+    assert!(r.to_text().contains(&line), "{}", r.to_text());
+}
+
+/// The count at the end of a window: every coin of the closing checkpoint,
+/// without untriggered stops, wherever that file is; and a file that can't
+/// be counted is a note, not a wrong number.
+#[test]
+fn a_window_counts_the_orders_of_its_closing_checkpoint() {
+    let dir = Dir::new("closing");
+    dir.hour("raw_book_diffs", 9, &lines("raw_book_diffs"));
+    dir.hour("fills", 9, &lines("fills"));
+    let ck = dir.0.join(format!("sol_{END}_l4_checkpoint.json.gz"));
+    std::fs::remove_file(ck).unwrap();
+    let elsewhere = Dir::new("closing-ck");
+    for h in [SEED, END] {
+        let p = elsewhere.0.join(format!("sol_{h}_l4_checkpoint.json.gz"));
+        std::fs::remove_file(p).unwrap();
+    }
+    let order = |oid: u64, side: &str, trigger: bool| {
+        format!(
+            r#"{{"coin":"X","side":"{side}","limitPx":"1.0","sz":"1.0","oid":{oid},"isTrigger":{trigger}}}"#
+        )
+    };
+    let books = format!(
+        r#"[["SOL",[[{}],[{},{}]]],["BTC",[[["0x0",{}]],[]]]]"#,
+        order(1, "B", false),
+        order(2, "A", false),
+        order(3, "A", true),
+        order(4, "B", false),
+    );
+    let closing = elsewhere.0.join(format!("{END}_l4_snapshot.json"));
+    let run = |text: &str| {
+        std::fs::write(&closing, text).unwrap();
+        let r = check_with(&dir.0, Some(&elsewhere.0)).unwrap();
+        assert_eq!((r.problems, r.windows.len()), (0, 1), "{}", r.to_text());
+        r
+    };
+    for text in [books.clone(), format!("[{END}, {books}]")] {
+        let r = run(&text);
+        let want = ClosingBooks {
+            books: 2,
+            orders: 3,
+        };
+        assert_eq!(r.windows[0].closing, Some(want));
+        let line = format!("; 3 orders rest at {END} in 2 books\n");
+        assert!(r.to_text().contains(&line), "{}", r.to_text());
+    }
+    for (text, why) in [
+        (format!("[{SEED}, {books}]"), "says 1260150000"),
+        ("[[".to_owned(), "EOF"),
+    ] {
+        let r = run(&text);
+        assert_eq!(r.windows[0].closing, None);
+        assert!(!r.to_text().contains("orders rest at"), "{}", r.to_text());
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("not counted") && n.contains(why)),
+            "{:?}",
+            r.notes
+        );
+    }
 }
 
 #[test]

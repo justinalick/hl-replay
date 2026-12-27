@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **The simulator is many times faster when it follows many orders; results are identical.** It offered every book event to every resting hypothetical order, and went through every order it had ever placed at the end of every block. Resting orders are now indexed by price, so an event reaches only those it can change. On the public SOL node fixture (10,000 blocks) the held-out fill test over all 106,361 orders is about 10 times faster (about 30 s to 3 s), a Rust strategy that requotes five levels a side every block about 20 times, the same from Python about 8 times. On two recorded windows of our own node it is 4 to 7 times faster. A strategy with few orders gains little ([benchmarks](docs/benchmarks.md#simulated-orders)). The cancel-first study uses the same index.
+- `hl-replay check` ends each replayable window with the number of orders resting at its last checkpoint, as in `; 11939 orders rest at 1260160000` (`closing` in `--json` and Python). It loads that checkpoint to count, so one that can't be read is now noted ([#140](https://github.com/justinalick/hl-replay/issues/140)).
+  - **Breaking (Rust):** `check::Window` has a new public field, `closing`.
+- **Refused now, accepted before:** a `.gz` or `.zst` input that unpacks to more than 64 MiB plus 200 times its size (the committed node, checkpoint and Oxford files unpack to under 30 times); an `extract` archive whose manifest names a file outside its directory; an info-server answer over 1 MiB (the snapshot itself goes to a file and has no such limit).
 
 ## 0.12.0 (2026-12-27)
 
