@@ -572,11 +572,12 @@ class Simulation:
     does not account for liquidation costs.
 
     One order's predicted fills err low (``docs/fidelity.md``). Copies of
-    hidden real orders got 60.5% of the real maker fill notional on node
-    data (``docs/fidelity-node-results.md``) and 61.2% on Oxford data.
+    hidden real orders got 64.1% of the real maker fill notional in BTC, ETH
+    and SOL on ten days of July 2026 (``docs/fidelity-july.md``), 56.8% in
+    seven other perps, and 61.2% on Oxford data.
     That is not the share of your own fills found: hiding an order also
     deletes the trades that hit it, and of what was left the copies got
-    91% (Oxford) and 95% (node). An Oxford window starts with only the resting orders
+    91% (Oxford) and 94% (July). An Oxford window starts with only the resting orders
     some event in it touches, so the size ahead it reports is a lower
     bound; on held-out data that changed no resting order's predicted
     fills (0 of 1,155,257), but it can matter for hypothetical takers and

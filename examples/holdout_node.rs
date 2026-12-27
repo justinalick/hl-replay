@@ -6,7 +6,18 @@
 //! cargo run --release --example holdout_node -- \
 //!     <node dir> <checkpoints dir> <COIN> <LABEL> [N] \
 //!     [--from B] [--to B] [--markets DIR] [--sz-decimals D]
+//! cargo run --release --example holdout_node -- --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S] [--takers-first]
 //! ```
+//!
+//! `--hour` reads one hour in the Oxford format (`book_diffs.jsonl.gz`,
+//! `order_statuses.bin.gz` and `trades.jsonl.gz` in `<dir>`) instead of node
+//! output, checked against its statuses and trades. That format does not
+//! say which takers paid a priority fee, so no block counts as a paid-taker
+//! block. A time jump of over 10 s in it fails the hour as a hole in the data;
+//! `--time-gap-s` raises that limit for an hour whose block numbers show that
+//! the chain itself stood still. `--takers-first` is the cautious reading of
+//! what the format does not say: a GTC twin runs after the historical takers
+//! of every block.
 //!
 //! The window is verified against every checkpoint in it first; a failure
 //! is an error and nothing is written. `N` (default 20000) orders are drawn
@@ -29,13 +40,18 @@ use std::process::ExitCode;
 use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
 use hl_replay::replay::ReplayConfig;
 use hl_replay::sim::{Status, Tif};
-use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+use hl_replay::source::{Loaded, Market, NodeDir, OxfordFiles, Source, Window};
 use hl_replay::{Book, Event, EventKind, RemoveReason, Side, Sz};
 use serde_json::json;
 
+/// Where the events come from.
+enum Input {
+    Node { dir: String, checkpoints: String },
+    Hour(String),
+}
+
 struct Args {
-    dir: String,
-    checkpoints: String,
+    input: Input,
     coin: String,
     label: String,
     n: usize,
@@ -43,15 +59,23 @@ struct Args {
     to: Option<u64>,
     markets: Option<String>,
     sz_decimals: Option<u32>,
+    time_gap_s: Option<u64>,
+    takers_first: bool,
 }
 
 fn parse() -> Result<Args, String> {
     let mut pos = Vec::new();
     let (mut from, mut to, mut markets, mut szd) = (None, None, None, None);
+    let (mut hour, mut gap, mut takers_first) = (None, None, false);
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
+            "--hour" => hour = Some(val()?),
+            "--time-gap-s" => {
+                gap = Some(val()?.parse().map_err(|e| format!("--time-gap-s: {e}"))?);
+            }
+            "--takers-first" => takers_first = true,
             "--from" => from = Some(val()?.parse().map_err(|e| format!("--from: {e}"))?),
             "--to" => to = Some(val()?.parse().map_err(|e| format!("--to: {e}"))?),
             "--markets" => markets = Some(val()?),
@@ -61,23 +85,38 @@ fn parse() -> Result<Args, String> {
             _ => pos.push(a),
         }
     }
-    let n = match pos.get(4) {
+    let input = if let Some(dir) = hour {
+        if from.is_some() || to.is_some() {
+            return Err("--hour reads the whole hour: leave out --from and --to".into());
+        }
+        Input::Hour(dir)
+    } else if pos.len() >= 2 {
+        let checkpoints = pos.remove(1);
+        Input::Node {
+            dir: pos.remove(0),
+            checkpoints,
+        }
+    } else {
+        return Err("expected <node dir> <checkpoints dir> <COIN> <LABEL> [N]".into());
+    };
+    if !(2..=3).contains(&pos.len()) {
+        return Err("expected <COIN> <LABEL> [N] after the input".into());
+    }
+    let n = match pos.get(2) {
         Some(n) => n.parse().map_err(|e| format!("N: {e}"))?,
         None => 20_000,
     };
-    if !(4..=5).contains(&pos.len()) {
-        return Err("expected <node dir> <checkpoints dir> <COIN> <LABEL> [N]".into());
-    }
     Ok(Args {
-        dir: pos[0].clone(),
-        checkpoints: pos[1].clone(),
-        coin: pos[2].clone(),
-        label: pos[3].clone(),
+        input,
+        coin: pos[0].clone(),
+        label: pos[1].clone(),
         n,
         from,
         to,
         markets,
         sz_decimals: szd,
+        time_gap_s: gap,
+        takers_first,
     })
 }
 
@@ -86,7 +125,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "usage: holdout_node <node dir> <checkpoints dir> <COIN> <LABEL> [N] [--from B] [--to B] [--markets DIR] [--sz-decimals D]\n{e}"
+                "usage: holdout_node <node dir> <checkpoints dir> <COIN> <LABEL> [N] [--from B] [--to B] [--markets DIR] [--sz-decimals D]\n       holdout_node --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S] [--takers-first]\n{e}"
             );
             return ExitCode::FAILURE;
         }
@@ -241,15 +280,33 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         from_block: a.from,
         to_block: a.to,
     };
-    let files = NodeDir::new(Path::new(&a.dir), Path::new(&a.checkpoints)).files(w)?;
-    let has_statuses = !files.statuses.is_empty();
-    let loaded = files.load(&market, w)?;
+    let (loaded, has_statuses) = match &a.input {
+        Input::Node { dir, checkpoints } => {
+            let files = NodeDir::new(Path::new(dir), Path::new(checkpoints)).files(w)?;
+            (files.load(&market, w)?, !files.statuses.is_empty())
+        }
+        Input::Hour(dir) => {
+            let dir = Path::new(dir);
+            let files = OxfordFiles {
+                diffs: dir.join("book_diffs.jsonl.gz"),
+                statuses: dir.join("order_statuses.bin.gz"),
+                trades: dir.join("trades.jsonl.gz"),
+            };
+            (files.load(&market, w)?, true)
+        }
+    };
     let (paid, report) = match &loaded {
         Loaded::Node { data, .. } => (data.paid_taker_blocks.clone(), data.report.clone()),
-        Loaded::Oxford { .. } => return Err("not node data".into()),
+        Loaded::Oxford { .. } => <_>::default(),
     };
+    let mut cfg = ReplayConfig::default();
+    if let Some(s) = a.time_gap_s {
+        cfg.max_time_gap_ns = s
+            .checked_mul(1_000_000_000)
+            .ok_or("--time-gap-s is too large")?;
+    }
     let window = loaded
-        .verify(ReplayConfig::default())
+        .verify(cfg)
         .map_err(|v| format!("the window did not verify: {v}"))?;
     let replay = window.into_replay();
     let start = replay.book().clone();
@@ -258,7 +315,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let cands = fidelity::candidates_with(events, !has_statuses);
     let picked = fidelity::sample(&cands.eligible, seed(&a.label), a.n);
     let opts = HoldoutOpts {
-        paid_takers: Some(paid.clone()),
+        paid_takers: (!a.takers_first).then(|| paid.clone()),
         assume_window_adds_paid: false,
         first_in_block: false,
         alo_rates: None,

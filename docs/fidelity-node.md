@@ -4,6 +4,8 @@
 
 **Answer.** On BTC, ETH and SOL from our own mainnet node (2026-12-16, 19:00 to 21:00 UTC, with order statuses), the simulator recovers **60.5% [54.6, 65.6]** of the real maker fill notional of held-out resting orders. The Oxford test (December 2025, before priority fees) gave 61.2% [55.3, 67.1] ([fidelity.md](fidelity.md)). Under the pessimistic reading of the 400 ms post-only window (every same-level add in the window goes ahead) it is **58.1%** [51.7, 63.5]. **0 of 4,510,947** held-out orders that never traded got a predicted fill, including the 379 twins placed ahead of the real order's place, the only ones that could have.
 
+**Since then:** a second day (2026-12-24) gave 59.7% [53.2, 65.3], and both days together 60.3% [55.8, 64.0] ([below](#a-second-day-2026-12-24)). A larger test on ten days of public data gave 64.1% [60.1, 68.1] and is now the main 2026 number ([fidelity-july.md](fidelity-july.md)).
+
 The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, 84.9% of maker fill notional. It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
 
 Full tables: [fidelity-node-results.md](fidelity-node-results.md). Sums every number is built from: `study/fidelity-node/node_sums.json.gz` (no order ids, prices of single orders or addresses).
@@ -154,10 +156,30 @@ Small orders are traded through more often, so more of their fill leaves a trace
 
 Sums: `study/fidelity-node/bracket_sums.json`, from `scripts/fidelity_node_trace.py bracket <holdout_node outputs> <trace outputs> <dump dir> <bracket.json>` and `bracket-report <bracket.json>`.
 
+## A second day, 2026-12-24
+
+Added 2026-12-27. The plan was public before the test ran on this day: [fidelity-node-days-plan.md](fidelity-node-days-plan.md). 1 hour 47 minutes (08:01 to 09:49 UTC) of our own node output, kept off the repo, in the same four markets. All seven windows matched every checkpoint.
+
+| | First day | 2026-12-24 | Both |
+|---|---|---|---|
+| **BTC+ETH+SOL** | 60.5% [54.8, 65.2] | **59.7% [53.2, 65.3]** | 60.3% [55.8, 64.0] |
+| BTC | 60.1% | 57.6% [50.7, 64.3] | 59.4% |
+| ETH | 55.7% | 64.4% [46.7, 75.6] | 60.2% |
+| SOL | 78.8% | 65.6% [53.8, 73.7] | 74.0% |
+| xyz:GOLD (first day is 2026-12-17) | 23.9% [5.5, 43.5] | 77.0% [58.9, 83.0] | 71.9% [48.0, 79.6] |
+
+- **The difference between the days is -0.8 points [-8.7, +7.1].** A real gap of up to about 8 points could hide in that.
+- **No false fills** in 2,844,565 BTC, ETH and SOL orders that never traded, nor in 82,875 of xyz:GOLD.
+- **xyz:GOLD is still not measured.** The plan asked for 1,000 traded orders and an interval of at most 20 points. The two days have 721 orders and 32 points, and one five-minute stretch holds 39% of the second day's fills. The 23.9% said more about 70 thin minutes than about the simulator.
+- **Orders that paid a priority fee took 29.1%** of maker fills in BTC, ETH and SOL, up from 23.3%.
+- **Changes from the plan.** The runs used a faster build of the same test (69f8183, not bdce74e). On two windows its output was byte-identical to bdce74e's.
+
+The intervals here draw five-minute stretches shared by all coins, so the first day's differ by a few tenths from [the first table](#results). Full tables: [fidelity-node-days-results.md](fidelity-node-days-results.md).
+
 ## What this does not show
 
 - Anything about orders that pay a priority fee: 23.3% of maker fills. The twins here pay nothing. Tested since in [fidelity-paid.md](fidelity-paid.md).
-- Day-to-day variation: one evening of one day.
+- Day-to-day variation: this is one evening of one day, and the second day below makes two. For ten days see [fidelity-july.md](fidelity-july.md).
 - How others would react to your order (behavior is held fixed, as on Oxford).
 - Not preregistered. It reruns the Oxford plan's metrics ([fidelity-plan.md](fidelity-plan.md)) on node data, with the deviations listed under "What was run".
 
@@ -166,5 +188,7 @@ Sums: `study/fidelity-node/bracket_sums.json`, from `scripts/fidelity_node_trace
 ```text
 python3 scripts/fidelity_node.py report study/fidelity-node/node_sums.json.gz --out docs/fidelity-node-results.json > docs/fidelity-node-results.md
 ```
+
+Both days: `python3 scripts/fidelity_node_days.py study/fidelity-node/node_sums.json.gz study/fidelity-node/node_sums_20261224.json.gz > docs/fidelity-node-days-results.md`.
 
 From node data: `cargo run --release --example holdout_node -- <node dir> <checkpoints dir> <COIN> <LABEL> 10000000 --from <block> --to <block>` per window (BTC took 51 to 59 minutes and about 3 GB for 50,000 blocks), then `scripts/fidelity_node.py sums <out dir> <sums.json.gz>`.

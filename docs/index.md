@@ -45,12 +45,12 @@ page). CI executes each one and fails if any output changes.
 ## What to keep in mind
 
 - Every replayed book must match the node's checkpoint, or the run fails.
-- Simulated fills lean conservative. The held-out test's 60.5% [54.6, 65.6] on
+- Simulated fills lean conservative. The held-out test's 64.1% [60.1, 68.1] on
   BTC, ETH and SOL is **not the share of your own fills it finds**. The test hides
-  a real order, which also deletes the trades that hit it. 63.7% of the real fill
-  notional could still be filled from what was left, and the simulator got 95% of
-  that. No order that never traded got a fill
-  ([fidelity on node data](fidelity-node.md#where-the-missing-395-points-go)).
+  a real order, which also deletes the trades that hit it. 68.0% of the real fill
+  notional could still be filled from what was left, and the simulator got 94% of
+  that. Seven other perps gave 56.8%. 17 of 82 million orders that never traded
+  got a fill ([ten days of July 2026](fidelity-july.md)).
 - That holds for one order at a time. Several open at once on one side can fill
   on the same traded size, so pass `impact=True` for a ladder
   ([limits](limits.md#no_reaction)).
