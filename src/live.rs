@@ -83,7 +83,9 @@
 //! crosses, level by level, from the book as it stands there (no impact:
 //! the real book is not changed), and a GTC remainder rests. A resting one
 //! is tracked with [`crate::sim::Queue`], the simulator's own queue model,
-//! on every later event. On the node fixture they end exactly as the
+//! on every later event. Those that rest in one market share its flow, each
+//! lot filling at most one of them, unless [`LiveConfig::flow`] says
+//! otherwise. On the node fixture they end exactly as the
 //! simulator ends the same orders (`tests/live_fixture.rs`). [`Live::queue_ahead`] gives the size
 //! ahead of a real resting order by oid, or by cloid with
 //! [`Live::watch_cloid`] when the node writes order statuses.
@@ -110,8 +112,8 @@ use crate::event::{Class, Event, EventKind, Side};
 use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader, PaidTaker};
 use crate::num::{Px, Scale, Sz};
 use crate::sim::{
-    PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_end, ioc_lead_blocks,
-    note_block_time, outbid_tail, outranked_until,
+    Flow, PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_end, event_sizes,
+    ioc_lead_blocks, lots_offered, note_block_time, outbid_tail, outranked_until, priority_key,
 };
 use crate::source::height_in_name;
 use rates::Rates;
@@ -169,6 +171,10 @@ pub struct LiveConfig {
     /// (in HYPE) into rates ([`Live::set_hype_px`]). Not needed with
     /// [`Self::priority`], which gives the rates themselves.
     pub hype_px: Option<f64>,
+    /// Whether the hypothetical orders resting in one market share its
+    /// flow, as in the simulator ([`crate::sim::SimConfig::flow`]). They do
+    /// by default; use [`Flow::PerOrder`] for unrelated what-ifs.
+    pub flow: Flow,
 }
 
 /// Where [`Live`] reads priority rates from.
@@ -224,6 +230,7 @@ impl LiveConfig {
             max_read_ahead: 64 << 20,
             priority: None,
             hype_px: None,
+            flow: Flow::default(),
         }
     }
 }
@@ -543,6 +550,8 @@ pub struct VirtualOrder {
     /// without the feed.
     pub rates_missing: u64,
     queue: Option<Queue>,
+    /// Its place in time among the hypothetical orders, once it rests.
+    rested_at: u64,
 }
 
 impl VirtualOrder {
@@ -1380,6 +1389,8 @@ pub struct Live {
     scratch: Vec<Event>,
     stats: Stats,
     virtuals: Vec<VirtualOrder>,
+    /// Hypothetical orders that came to rest so far.
+    next_rest: u64,
     cloids: FxHashMap<String, Option<u64>>,
     /// The market's takers of the block being applied that paid.
     paid_takers: Vec<PaidTaker>,
@@ -1481,6 +1492,7 @@ impl Live {
             scratch: Vec::new(),
             stats: Stats::default(),
             virtuals: Vec::new(),
+            next_rest: 0,
             cloids: FxHashMap::default(),
             paid_takers: Vec::new(),
             rates,
@@ -1856,6 +1868,7 @@ impl Live {
             priority_fee: 0,
             rates_missing: 0,
             queue: None,
+            rested_at: 0,
         });
         Ok(self.virtuals.len() - 1)
     }
@@ -2448,24 +2461,32 @@ impl Live {
         let paying = self.paying_arrivals(k, b, paid);
         let mut paying = paying.into_iter().peekable();
         let n = self.scratch.len();
+        let mut resting = self.resting_in(k);
         for i in 0..=n {
             if i == alo_at {
                 self.arrive(k, b, |v| v.tif == Tif::Alo);
+                resting = self.resting_in(k);
             }
             while let Some((_, _, id)) = paying.next_if(|p| p.0 == i) {
                 self.take(id, b);
             }
             if i == taker_at {
                 self.arrive(k, b, |v| v.tif != Tif::Alo && v.rate == 0);
+                resting = self.resting_in(k);
             }
             if i == n {
                 break;
             }
             let e = self.scratch[i];
             let book = &mut self.books[k];
-            for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
-                if let (VirtualState::Resting, Some(q)) = (&v.state, v.queue.as_mut()) {
-                    let filled = q.on_event(book, &e);
+            if !resting.is_empty() {
+                let (traded, left) = event_sizes(book, &e);
+                let mut pool = lots_offered(&e, traded);
+                for &id in &resting {
+                    let v = &mut self.virtuals[id];
+                    let Some(q) = v.queue.as_mut() else { continue };
+                    let pool = (self.cfg.flow == Flow::Shared).then_some(&mut pool);
+                    let filled = q.on_flow(&e, traded, left, pool);
                     if filled > 0 {
                         v.fills.push((b, Sz(filled)));
                         if q.remaining().0 == 0 {
@@ -2482,6 +2503,50 @@ impl Live {
             }
         }
         Ok(())
+    }
+
+    /// The hypothetical orders resting in market `k`, in price then time
+    /// priority.
+    fn resting_in(&self, k: usize) -> Vec<usize> {
+        let mut ids: Vec<usize> = (0..self.virtuals.len())
+            .filter(|&id| {
+                let v = &self.virtuals[id];
+                v.market == k && v.state == VirtualState::Resting
+            })
+            .collect();
+        ids.sort_unstable_by_key(|&id| {
+            let v = &self.virtuals[id];
+            priority_key(v.side, v.px, v.rested_at)
+        });
+        ids
+    }
+
+    /// Give `id`, about to rest with the queue `q`, its place in time among
+    /// the hypothetical orders: last, or ahead of those at its price that it
+    /// outbid, as the simulator does.
+    fn take_place(&mut self, id: usize, q: &Queue, ts: u64) {
+        let (market, side, px, rate) = {
+            let v = &self.virtuals[id];
+            (v.market, v.side, v.px, v.rate)
+        };
+        self.virtuals[id].rested_at = self.next_rest;
+        self.next_rest += 1;
+        if rate == 0 {
+            return;
+        }
+        for other in self.resting_in(market).into_iter().rev() {
+            let o = &self.virtuals[other];
+            if (o.side, o.px) != (side, px) {
+                continue;
+            }
+            let Some(older) = &o.queue else { return };
+            if !q.outbids(rate, older, o.rate, ts) {
+                return;
+            }
+            let place = o.rested_at;
+            self.virtuals[other].rested_at = self.virtuals[id].rested_at;
+            self.virtuals[id].rested_at = place;
+        }
     }
 
     /// The pending IOC orders of market `k` due by block `b` that pay for
@@ -2618,6 +2683,8 @@ impl Live {
             }
         }
         v.charge(v.px, sz.0);
+        self.take_place(id, &q, ts);
+        let v = &mut self.virtuals[id];
         v.queue = Some(q);
         v.state = VirtualState::Resting;
     }
