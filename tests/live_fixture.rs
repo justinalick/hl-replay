@@ -692,7 +692,8 @@ fn paying_post_only_orders_live_match_the_simulator() {
     let root = std::env::temp_dir().join(format!("hl-replay-live-rates-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let ck = root.join("ck");
-    let cmds = root.join("replica_cmds/2026-12-12T08:03:58Z/20261217");
+    // The node writes 08:03:58Z; Windows allows no colon in a name.
+    let cmds = root.join("replica_cmds/2026-12-12T08-03-58Z/20261217");
     let hour = |s: &str| root.join(format!("node_{s}_by_block/hourly/20261217"));
     for d in [&ck, &cmds, &hour("raw_book_diffs"), &hour("fills")] {
         fs::create_dir_all(d).unwrap();
@@ -800,7 +801,9 @@ fn paying_post_only_orders_live_match_the_simulator() {
         "{} {jumped} {passed}",
         pairs.len()
     );
-    fs::remove_dir_all(&root).unwrap();
+    // Windows keeps files the live view still has open.
+    drop(live);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// The node writes `replica_cmds` without responses, or nothing at all: the
@@ -815,7 +818,7 @@ fn missing_rates_are_said_and_buy_no_place() {
             "badrates"
         });
         w.checkpoint(SEED);
-        let day = w.root.join("replica_cmds/2026-12-12T08:03:58Z/20261216");
+        let day = w.root.join("replica_cmds/2026-12-12T08-03-58Z/20261216");
         fs::create_dir_all(&day).unwrap();
         fs::write(day.join("1260150000"), "").unwrap();
         let mut cfg = w.cfg();
