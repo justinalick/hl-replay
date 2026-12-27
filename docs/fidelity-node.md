@@ -87,6 +87,45 @@ Hiding an order hides the trades that hit it. At the order's exact queue place a
 
 Sums: `study/fidelity-node/trace_sums.json` (no order ids, prices or addresses). From node data: `cargo run --release --example holdout_trace_node -- <node dir> <checkpoints dir> <COIN> <LABEL> --from <block> --to <block> [--dump FILE.gz]` per window (2 to 3 minutes for 50,000 blocks of BTC), then `scripts/fidelity_node_trace.py sums <holdout_node outputs> <trace outputs> <sums.json>` and `report <sums.json>`.
 
+## The placement bracket
+
+The 3.2 placement points are about where in its block an order ran. The simulator puts a post-only order in the last batch of its block, behind that batch's recorded post-only adds. Read from the event dumps, that put 1,417 twins behind the exact place:
+
+- **1.89 points (827 twins):** other post-only adds at the same price came after the real order in its batch, and the twin is behind all of them.
+- **1.20 points (553 twins):** the block ran in more than one batch and the real order was in an earlier one.
+- 0.07 points (37 twins): neither.
+
+That split says how the twin fell behind, not why the real order ran earlier. There are two reasons, and only one is out of the data's reach. An order that paid a priority fee runs ahead of the orders in its block that paid less, and this test's twins pay nothing, including the twins of orders that paid but had nobody to go ahead of (those carry no `insertBefore` and are held out here). A separate test that gives each twin its own order's rate, from the node's `replica_cmds`, finds 62.6% on these same orders and 1.1 points left to placement ([fidelity-paid.md](fidelity-paid.md#what-it-does-to-the-earlier-number)). So about two of the 3.2 points are the missing fee, which `Simulator::with_alo_priority` models when the rates are known, and about one is when the order arrived inside its block, which no recording shows for an order that was never sent.
+
+For that last part, placing the twin at the real order's own rank would be the exact-place column, which uses the answer. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a, which is before the 400 ms window was counted in whole milliseconds; the default columns are identical, row for row, to the run above.
+
+| | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First: filled beyond the real order |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 32,429 | 277.4 M | 60.5% | 63.7% | 62.4% | 0.5% |
+| BTC | 23,383 | 238.9 M | 60.1% | 63.2% | 61.8% | 0.5% |
+| ETH | 5,052 | 26.1 M | 55.7% | 60.5% | 60.0% | 0.7% |
+| SOL | 3,994 | 12.5 M | 78.8% | 79.8% | 79.5% | 0.2% |
+
+- **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
+- **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
+- **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
+- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run.
+
+## By order size
+
+A split of the same test, with the buckets (order notional at placement) fixed before the numbers were read. It is not a different test: hiding an order deletes its own fills whatever its size.
+
+| Order size | Orders | Real fills (USD) | With a trace | Exact place | Twin |
+|---|---:|---:|---:|---:|---:|
+| under $1k | 15,671 | 2.2 M | 85.5% | 82.9% | 79.5% |
+| $1k to $10k | 10,296 | 37.9 M | 83.0% | 78.0% | 72.9% |
+| $10k to $100k | 5,679 | 105.7 M | 81.1% | 74.2% | 68.1% |
+| $100k and up | 783 | 131.6 M | 67.5% | 50.8% | 50.6% |
+
+Small orders are traded through more often, so more of their fill leaves a trace. The 783 orders of $100k and up hold 47% of the fill notional and pull the pooled number down. What would measure an order that was never sent is a different design, written down in [unsent-order-plan.md](unsent-order-plan.md).
+
+Sums: `study/fidelity-node/bracket_sums.json`, from `scripts/fidelity_node_trace.py bracket <holdout_node outputs> <trace outputs> <dump dir> <bracket.json>` and `bracket-report <bracket.json>`.
+
 ## A second day, 2026-12-24
 
 Added 2026-12-27. The plan was public before the test ran on this day: [fidelity-node-days-plan.md](fidelity-node-days-plan.md). 1 hour 47 minutes (08:01 to 09:49 UTC) of our own node output, kept off the repo, in the same four markets. All seven windows matched every checkpoint.
@@ -105,7 +144,7 @@ Added 2026-12-27. The plan was public before the test ran on this day: [fidelity
 - **Orders that paid a priority fee took 29.1%** of maker fills in BTC, ETH and SOL, up from 23.3%.
 - **Changes from the plan.** The runs used a faster build of the same test (69f8183, not bdce74e). On two windows its output was byte-identical to bdce74e's.
 
-The intervals here draw five-minute stretches shared by all coins, so the first day's differ by a few tenths from the table above. Full tables: [fidelity-node-days-results.md](fidelity-node-days-results.md).
+The intervals here draw five-minute stretches shared by all coins, so the first day's differ by a few tenths from [the first table](#results). Full tables: [fidelity-node-days-results.md](fidelity-node-days-results.md).
 
 ## What this does not show
 

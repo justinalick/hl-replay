@@ -127,6 +127,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let options = HoldoutOpts {
         paid_takers: Some(data.paid_taker_blocks.clone()),
         assume_window_adds_paid: false,
+        first_in_block: false,
         alo_rates: None,
         twin_rate: None,
         replay: replay.config(),

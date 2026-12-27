@@ -22,9 +22,10 @@
 //! The window is verified against every checkpoint in it first; a failure
 //! is an error and nothing is written. `N` (default 20000) orders are drawn
 //! from [`fidelity::candidates_with`] with a seed taken from the label, held
-//! out and predicted twice: with the data's paid-taker blocks and the
-//! default (proven-paid) priority window, and with every in-window add
-//! assumed paid (the pessimistic bound). Without order statuses a removal
+//! out and predicted three times: with the data's paid-taker blocks and the
+//! default (proven-paid) priority window, with every in-window add
+//! assumed paid (the pessimistic bound), and with post-only twins first in
+//! their block (the optimistic bound of placement). Without order statuses a removal
 //! that is not a fill counts as a cancel, and order types are the reader's
 //! guess (post-only); the output says which.
 //!
@@ -316,6 +317,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let opts = HoldoutOpts {
         paid_takers: (!a.takers_first).then(|| paid.clone()),
         assume_window_adds_paid: false,
+        first_in_block: false,
         alo_rates: None,
         twin_rate: None,
         replay: replay.config(),
@@ -327,9 +329,27 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         &picked,
         &HoldoutOpts {
             assume_window_adds_paid: true,
+            ..opts.clone()
+        },
+    )?;
+    let first = fidelity::holdout_with(
+        &start,
+        events,
+        &picked,
+        &HoldoutOpts {
+            first_in_block: true,
             ..opts
         },
     )?;
+    let bound_row = |h: &fidelity::HeldOut| {
+        json!([
+            h.oid,
+            opt_sz(h.twin_ahead_end_of_block),
+            h.twin_filled.0,
+            status_code(h.twin_status)
+        ])
+    };
+    let first_rows: Vec<_> = first.iter().map(bound_row).collect();
     let pess_rows: Vec<_> = pess
         .iter()
         .map(|h| {
@@ -393,5 +413,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         "rows": base.iter().map(row).collect::<Vec<_>>(),
         "pessimistic_columns": ["oid", "twin_ahead_end_of_block", "twin_filled", "twin_status"],
         "pessimistic_rows": pess_rows,
+        "first_in_block_columns": ["oid", "twin_ahead_end_of_block", "twin_filled", "twin_status"],
+        "first_in_block_rows": first_rows,
     }))
 }

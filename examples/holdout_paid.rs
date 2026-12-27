@@ -387,6 +387,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let map = Arc::new(rates.rate_map());
     let cands = fidelity::candidates_paid(events, false, &rates);
     let opts = |twin_rate| HoldoutOpts {
+        first_in_block: false,
         paid_takers: Some(paid_takers.clone()),
         assume_window_adds_paid: false,
         alo_rates: Some(Arc::clone(&map)),

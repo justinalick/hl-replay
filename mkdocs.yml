@@ -62,6 +62,7 @@ nav:
       - "Fill model, held out": fidelity.md
       - Fill model on ten days of July 2026: fidelity-july.md
       - Fill model on 2026 node data: fidelity-node.md
+      - "Plan: orders never sent": unsent-order-plan.md
       - Fill model for orders that pay a priority fee: fidelity-paid.md
       - Plan for orders that paid a priority fee: fidelity-paid-plan.md
       - Benchmarks: benchmarks.md

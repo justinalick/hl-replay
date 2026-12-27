@@ -1,6 +1,6 @@
 # Fidelity on public 2026 data: ten days, ten coins
 
-**Answer.** On 40 hours from ten days (2026-07-22 to 07-31), the simulator recovers **64.1% [60.1, 68.1]** of the real maker fill notional of held-out resting orders in BTC, ETH and SOL. The interval has days as clusters. Single days run from **55.3% to 70.7%**. On seven other perps it recovers less: **56.8% [53.3, 60.4]**. If every same-level add in the 400 ms post-only window goes ahead, BTC, ETH and SOL come to 59.8% [55.5, 64.0].
+**Answer.** On 40 hours from ten days (2026-07-22 to 07-31), the simulator recovers **64.1% [60.1, 68.1]** of the real maker fill notional of held-out resting orders in BTC, ETH and SOL. The interval has days as clusters. Single days run from **55.3% to 70.7%**. On seven other perps it recovers less: **56.8% [53.3, 60.4]**. If every same-level add in the 400 ms post-only window goes ahead, BTC, ETH and SOL come to 59.8% [55.6, 64.0].
 
 **The simulator is not free of false fills.** 17 of 82,454,303 held-out orders that never traded got a predicted fill. The two smaller tests had found none. All 17 are GTC orders, and the cause is known ([below](#the-17-false-fills)).
 
@@ -18,11 +18,11 @@ Full tables: [fidelity-july-results.md](fidelity-july-results.md). The plan, wit
 
 | | Fill recall (USD) | Exact-place recall | 400 ms window, worst case | Traded orders | False fills |
 |---|---|---|---|---:|---:|
-| **BTC+ETH+SOL** | **64.1% [60.1, 68.1]** | 68.0% [64.2, 71.8] | 59.8% [55.5, 64.0] | 358,545 | 8 of 48,475,546 |
-| BTC | 65.0% [59.6, 70.3] | 68.5% | 61.0% | 180,312 | 4 of 25,974,259 |
+| **BTC+ETH+SOL** | **64.1% [60.1, 68.1]** | 68.0% [64.2, 71.8] | 59.8% [55.6, 64.0] | 358,545 | 8 of 48,475,546 |
+| BTC | 65.0% [59.6, 70.3] | 68.5% | 61.1% | 180,312 | 4 of 25,974,259 |
 | ETH | 63.6% [58.6, 68.6] | 68.6% | 58.1% | 119,426 | 3 of 13,831,030 |
 | SOL (too thin) | 57.1% [46.0, 68.1] | 59.0% | 53.9% | 58,807 | 1 of 8,670,257 |
-| **Seven other perps** | **56.8% [53.3, 60.4]** | 57.7% [54.2, 61.2] | 55.0% [51.3, 58.6] | 429,395 | 9 of 33,978,757 |
+| **Seven other perps** | **56.8% [53.3, 60.4]** | 57.7% [54.2, 61.2] | 55.0% [51.4, 58.6] | 429,395 | 9 of 33,978,757 |
 
 By coin, the other seven run from 49.0% [41.6, 56.5] (NEAR) to 59.7% [55.0, 64.3] (LIT). SOL is marked too thin by the plan's rule: its interval is over 20 points wide, because single days run from 37.9% to 75.9%.
 
@@ -57,6 +57,7 @@ The data does not say in what order a block's takers and GTC orders arrive, so t
 
 - **12 coin-hours failed and were not replaced.** All ten coins on 07-30 14h, where 6,400 blocks are missing from the recording, and two hours of PUMP, where the dataset lost sizes above 536,870,911.
 - **44 coin-hours failed at first through faults of our script or reader** and were run again after the fix. The four causes were written into the [plan](fidelity-july-plan.md#addendum) before any result was read. With only the coin-hours that passed at first, the main number is 62.6% [57.1, 68.1].
+- **The whole sample was run twice.** After the first run, the code this ships with began to count the 400 ms window in whole milliseconds, so all 40 hours were run again on it. The same coin-hours passed and failed, the same number of orders got a false fill, and no rate moved by more than 0.1 point. The numbers here are from the second run.
 
 ## What this does not show
 

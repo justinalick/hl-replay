@@ -424,6 +424,11 @@ pub struct HoldoutOpts {
     /// the post-only priority window goes ahead of the twin (the
     /// pessimistic bound), not only adds the data proves paid.
     pub assume_window_adds_paid: bool,
+    /// [`Simulator::assume_first_in_block`]: a post-only twin runs first in
+    /// its block, ahead of the recorded post-only adds (the optimistic
+    /// bound of placement). The twin can then sit ahead of the real order
+    /// and fill where it did not.
+    pub first_in_block: bool,
     /// The post-only priority rate every real order paid, by oid
     /// ([`crate::priority::AloRates::rate_map`]). Each post-only twin then
     /// pays the rate its order paid (0 if it is not in the map), and the
@@ -498,6 +503,9 @@ pub fn holdout_observed(
     }
     if opts.assume_window_adds_paid {
         sim = sim.assume_window_adds_paid();
+    }
+    if opts.first_in_block {
+        sim = sim.assume_first_in_block();
     }
     if let Some(rates) = &opts.alo_rates {
         sim = sim.with_shared_alo_priority(0, Arc::clone(rates));

@@ -31,6 +31,7 @@ fn node_window_holds_out_with_its_own_replay_settings() {
     let opts = HoldoutOpts {
         paid_takers: Some(paid),
         assume_window_adds_paid: false,
+        first_in_block: false,
         alo_rates: None,
         twin_rate: None,
         replay: replay.config(),
@@ -46,6 +47,16 @@ fn node_window_holds_out_with_its_own_replay_settings() {
         &picked,
         &HoldoutOpts {
             assume_window_adds_paid: true,
+            ..opts.clone()
+        },
+    )
+    .unwrap();
+    let first = fidelity::holdout_with(
+        &start,
+        events,
+        &picked,
+        &HoldoutOpts {
+            first_in_block: true,
             ..opts
         },
     )
@@ -53,4 +64,8 @@ fn node_window_holds_out_with_its_own_replay_settings() {
     // Assuming every in-window add paid only puts more ahead of a twin.
     let sum = |v: &[fidelity::HeldOut]| v.iter().map(|h| h.twin_filled.0).sum::<u64>();
     assert!(sum(&pess) <= sum(&base));
+    // First in its block, a post-only twin is never worse placed.
+    for (b, f) in base.iter().zip(&first) {
+        assert!(f.twin_filled >= b.twin_filled, "oid {}", b.oid);
+    }
 }
