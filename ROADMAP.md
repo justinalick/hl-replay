@@ -481,6 +481,83 @@ Who: node operators who leave `live` or `serve` running unattended. Why: until n
 | Documentation site (B13) | How-to pages in `docs/` per milestone first; revisit past about ten pages |
 | Benchmark gates in CI (B4) | Same reason as v0.2: shared runners are too noisy |
 
+## Milestones (v0.13, next batch after 0.12.0)
+
+Status: requested by the maintainer on 2026-12-27: "generate the next batch of upgrades and append it to the roadmap". Starts when 0.12.0 is out. The items marked "underway" were started the same day at the maintainer's request and are listed so this file matches the work. M35's last line, a clean 24 hours on a real node with flat memory, stays unchecked: the maintainer decided on 2026-12-27 against a third run. It does not hold this batch up (an exception to rule 1), and live mode is not called production ready.
+
+The order is by how much an item changes what a user or a reviewer can conclude. Evidence is from the audit of 2026-12-27 unless another source is linked.
+
+### M36. How good is the fill model, for an order never sent (underway)
+
+Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the accuracy of an order you add, and 36.3 of the 39.5 missing points come from the test itself ([fidelity-node](docs/fidelity-node.md#where-the-missing-395-points-go)). Orders that paid a priority fee took 23.3% of maker fill notional and are untested. All of the 2026 perp evidence is two hours of one evening.
+
+- [ ] In-block placement is reported as a bracket: today's rule and a first-in-block bound, both run on the same node hours, with the over-fill of the second stated
+- [ ] A written design for testing an order that was never sent, with the ideas rejected and why. It needs real orders at random; it runs only if the maintainer says so, outside this repository, since order submission stays a non-goal here
+- [ ] Orders that paid a priority fee are held out, each copy paying the rate its order paid; the method is committed before any private data is run and the result is published whatever it is
+- [ ] The held-out test runs on every recorded 2026 hour that passes its checkpoints, with intervals over days, or the page says how many days are missing and what they would cost
+
+### M37. Several of your orders share the market
+
+Why: in the default mode each simulated order is filled on its own, so a ladder fills on the same trades several times. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Anyone who quotes more than one level gets a flattering backtest. 0.12.0 only documents it ([limits](docs/limits.md#no_reaction)).
+
+- [ ] By default, orders of one strategy share each traded lot, in price-time order; filling each order on its own stays available by name, because the held-out tests need it
+- [ ] A property test: on any block sequence, what all simulated resting orders fill at a price or better is never more than what traded there or could have
+- [ ] A strategy with at most one order open per side gives byte-identical fills on the SOL, GOLD and Oxford fixtures, and so do the held-out tests
+- [ ] The latency bench is within 5% of 0.12.0
+
+### M38. 2026 data for someone without a node (underway)
+
+Why: the only 2026 windows a stranger can replay today are two bundled 12-minute fixtures. The project distributes no 2026 dataset (maintainer, 2026-12-24). Someone else does: [Zenodo record 24563234](https://zenodo.org/records/24563234) holds July 2026 for ten perps, and hl-replay does not read it yet ([data](docs/data.md)).
+
+- [ ] Each possible source is checked against its own page and license, and either works with one documented command or is listed with the reason it doesn't
+- [ ] A person with only the public docs gets an hour of a 2026 market replaying, checkpoints matched where the source has them; time and cost are written down
+- [ ] A source that can't be checked against a node checkpoint is labeled so in `assumptions`
+
+### M39. Faster where people wait (underway)
+
+Why: the replay itself runs at 78 to 181 ns per update ([benchmarks](docs/benchmarks.md)), so most waiting is probably in loading, joining and the Python callback. A tenfold gain has been suggested to the maintainer; nobody has shown where it is.
+
+- [ ] The main workflows are timed on public fixtures before any change, with the share of each stage
+- [ ] Every speedup shipped has a before and after on the same machine and identical output, digest included
+- [ ] If no tenfold gain exists, the page says so and gives the profile
+
+### M40. Test the tests on the code written since 0.1.2
+
+Why: 1,085 of 1,095 mutants were killed, but on 0.1.2-era code. The node reader, live mode, priority fees and impact mode were never mutation-tested ([correctness](docs/correctness.md)). Bugs are still found there by reading: on 2026-12-27 a paying order could be passed after its place had locked, a bug since 0.5.4, and the release audit found four more in `live` and `serve`.
+
+- [ ] `cargo-mutants` runs over `node`, `priority`, `own`, `fidelity` and the impact and priority paths of `sim`
+- [ ] Every survivor is killed by a new test or listed with the reason it can't change a result
+- [ ] docs/correctness.md gives the counts per module with the commit, in place of the 0.1.2 figure
+
+### M41. Easier to judge, with every feature kept
+
+Status: the maintainer decided on 2026-12-27 against cutting features. That overrides "deleted or deprecated" under [Public good](#public-good-maintainer-mission-2026-12-23) for everything already shipped.
+
+Why: a reviewer has five minutes. The README is 963 words against this file's limit of 800, `docs/` has about 80,000 words, this file 12,000. The simulator, which is the point of the project, sits beside a market terminal, an MCP server and twelve execution tools with nothing saying which is which.
+
+- [ ] One page maps the repository: the core (book, replay, simulator), the tools built on it, and the companions (`terminal/`, `mcp/`, `plugin/`), each with one line on what it answers, what data it reads and how far it is tested. The README links to it
+- [ ] The README is under 800 words again, by moving detail into `docs/`, and CI fails when it isn't
+- [ ] The execution tools guide (6,250 words, the longest page in `docs/`) is split into one page per question, with every tool still documented
+- [ ] Each execution tool has a test on data beyond the bundled fixtures, or its page says it has none
+- [ ] The withdrawn 0.3.0 readings move from the body of cancel-first.md and priority-rules.md to an archive page, with superseded result files and this file's finished milestones. Nothing published is deleted
+- [ ] The post-only-before-takers figure (10.5%, provisional since issue 30) is relabeled, or marked provisional everywhere it appears
+
+### M42. Find the first block where two readers differ
+
+Why: an outside user replayed the public SOL fixture with their own reader and asked for this. Today two readers can compare only at checkpoints, 10,000 blocks apart. `check` lists missing block ranges per stream but no counts or contents per block, the `extract` manifest has block, event and byte counts per interval file, the replay's own digest covers level totals and not the queue order, and `matching --verify-trace` finds the first differing block only for small synthetic cases.
+
+- [ ] An optional file with one line per block. Per stream: present with events, present and empty, or missing; the event count; a digest of the ordered events. For the book: a digest of the queue at every level the block changed, and of the whole book at the start and at each checkpoint
+- [ ] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hl-replay and gives the same file on the SOL and xyz:GOLD fixtures
+- [ ] A compare command names the first differing block and which part differs: coverage, events or book. Tests: a dropped block, two swapped events, one order moved in its queue
+- [ ] Off by default, and replay speed and output are unchanged without it
+- [ ] The file is published for the bundled fixtures only. The docs warn that it is not anonymous: a digest of a small block can be tested against guessed contents, so a user should not share one made from data they keep private
+
+Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
+
+**If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
+
+**Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.
+
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
 Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hl-replay/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hl-replay` wheel. Budget: 1 weekend; nothing else is added to it.

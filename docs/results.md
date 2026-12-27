@@ -15,7 +15,7 @@ Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap
 | Question | Answer, pooled |
 |---|---|
 | What does Hyperliquid's cancels-before-takers rule change? | Mostly **who** trades: **10.3%** of maker notional would move to quotes that canceled, **at most 0.9%** is added; those fills mark **-0.49 bps** worse at 1 s [-0.63, -0.36] ([cancel-first.md](cancel-first.md)). |
-| What is the front of the queue worth? | **+0.125 bps** at 10 s versus the back [+0.094, +0.156], unchanged when rerun with the corrected sampling start ([queue-value.md](queue-value.md)). |
+| What is the front of the queue worth? | **+0.125 bps** at 10 s versus the back [+0.094, +0.156], unchanged when rerun with the corrected sampling start. Both lose against the mid before fees (front -0.440 bps per place held, back -0.565), and at a 1.5 bps maker fee the front is the worse one, because it fills more often ([queue-value.md](queue-value.md)). |
 | What does one block of latency cost a post-only quoter? | **-0.077 bps** of 1 s markout per fill [-0.087, -0.068] ([latency.md](latency.md)). |
 
 ## Execution tools (experimental)

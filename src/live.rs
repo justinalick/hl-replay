@@ -704,7 +704,9 @@ impl Tail {
         let now = Instant::now();
         for _ in 0..64 {
             if self.queued >= cap && !self.out.is_empty() {
-                // The rest stays on disk until the other streams catch up.
+                // The rest stays on disk until the other streams catch up. The
+                // node did not pause here, so this is no stall.
+                self.last_line = now;
                 return Ok(());
             }
             let Some(src) = self.src.as_mut() else {
@@ -1196,6 +1198,9 @@ const MAX_START_BEHIND: u64 = 10_000;
 /// did not ask for: a snapshot is hundreds of MB on mainnet.
 const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(10);
 
+/// Longest time between two requests while waiting for a checkpoint.
+const MAX_SNAPSHOT_GAP: Duration = Duration::from_secs(120);
+
 /// Length and modification time of a file.
 type FileStamp = (u64, Option<SystemTime>);
 
@@ -1271,6 +1276,9 @@ pub struct Live {
     last_snapshot: Option<Instant>,
     /// The last request to the info server failed: ask again sooner.
     snapshot_failed: bool,
+    /// Failed requests and unusable snapshots since a checkpoint last
+    /// matched or seeded: each doubles the time to the next try.
+    snapshot_fails: u32,
     /// Serving stopped since the last request: ask now.
     snapshot_now: bool,
     /// The newest block read when the info server was last asked.
@@ -1360,6 +1368,7 @@ impl Live {
             last_scan: None,
             last_snapshot: None,
             snapshot_failed: false,
+            snapshot_fails: 0,
             snapshot_now: false,
             asked_at_block: 0,
             unreadable: FxHashMap::default(),
@@ -1443,7 +1452,7 @@ impl Live {
                 self.scan_checkpoints(true)?;
             }
             Err(reason) => {
-                self.snapshot_failed = true;
+                self.snapshot_unusable();
                 self.queued.push(Note::BadCheckpoint {
                     file: PathBuf::from(&addr),
                     reason,
@@ -2506,7 +2515,7 @@ impl Live {
                     self.own_snapshots.remove(&h);
                     let _ = std::fs::remove_file(&path);
                     self.tried.remove(&path);
-                    self.snapshot_failed = true;
+                    self.snapshot_unusable();
                 } else if let Some(was) = was {
                     self.unreadable.insert(path.clone(), was);
                 }
@@ -2556,6 +2565,7 @@ impl Live {
         self.base_height = Some(h);
         self.trim_log(h);
         self.health = Health::Serving { verified: h };
+        self.snapshot_fails = 0;
         notes.push(Note::Verified { height: h });
         self.prune_own_snapshots(h);
     }
@@ -2652,6 +2662,7 @@ impl Live {
                         ),
                         need: head,
                     };
+                    self.snapshot_now = true;
                     notes.push(Note::Stopped {
                         reason: format!(
                             "seeded at {h}, then block {}: {err}",
@@ -2664,10 +2675,17 @@ impl Live {
         }
         self.books = books;
         self.health = Health::Serving { verified: h };
+        self.snapshot_fails = 0;
         notes.push(Note::Seeded {
             height: h,
             caught_up: head.saturating_sub(h),
         });
+    }
+
+    /// A request to the info server failed, or what it wrote can't be used.
+    fn snapshot_unusable(&mut self) {
+        self.snapshot_failed = true;
+        self.snapshot_fails = self.snapshot_fails.saturating_add(1);
     }
 
     fn ask_info_server(&mut self, notes: &mut Vec<Note>) {
@@ -2686,7 +2704,7 @@ impl Live {
                 }
                 Ok(Err(reason)) => {
                     self.snapshot_job = None;
-                    self.snapshot_failed = true;
+                    self.snapshot_unusable();
                     notes.push(Note::BadCheckpoint {
                         file: PathBuf::from(&addr),
                         reason,
@@ -2701,13 +2719,17 @@ impl Live {
             .last_snapshot
             .is_none_or(|t| t.elapsed() >= self.cfg.snapshot_every);
         // Ask at once when serving stops (but not within 10 s of the last
-        // request), then every 2 minutes until a seed comes; soon again
-        // after a failure (a node restarting, a file cut short).
+        // request), then every 2 minutes until a seed comes. After a failure
+        // (a node restarting, a file cut short) again in 10 s, then 20, 40,
+        // 80 and every 2 minutes: one that never succeeds, such as a market
+        // the node does not have, must not cost the node a file of hundreds
+        // of MB every 10 s.
         let waiting = matches!(self.health, Health::Resyncing { .. }) && self.head.is_some();
         let again = if self.snapshot_failed {
-            MIN_SNAPSHOT_GAP
+            let doubled = self.snapshot_fails.saturating_sub(1).min(4);
+            (MIN_SNAPSHOT_GAP * 2u32.pow(doubled)).min(MAX_SNAPSHOT_GAP)
         } else {
-            Duration::from_secs(120)
+            MAX_SNAPSHOT_GAP
         };
         let retry = (waiting || self.snapshot_failed)
             && self.last_snapshot.is_some_and(|t| t.elapsed() > again);

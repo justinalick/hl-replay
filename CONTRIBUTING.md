@@ -24,7 +24,7 @@ cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The tests need Rust 1.91.1 or later; the libraries build on 1.85 (CI checks both).
+The tests need Rust 1.91.1 or later; the libraries build on 1.87 (CI checks both).
 
 ## Data
 
