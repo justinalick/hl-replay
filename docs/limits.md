@@ -70,6 +70,8 @@ Historical adds of unknown type are taken as post-only. A post-only add never tr
 
 Simulated orders pay no priority fee. GTC and IOC orders trade after the real takers of blocks where one paid a fee (known from node fills; in every block when the data does not say), and for 400 ms after a post-only order rests, only adds the data shows paying (`insertBefore`) go ahead of it: a lower bound on what goes ahead. In the node test, post-only orders that paid to go ahead took 23.3% of maker fill notional; a simulated order that pays nothing recovers 41% of the fills of one that paid, against 68% when it pays the same rate ([fidelity-paid.md](fidelity-paid.md)).
 
+With `taker_rate_bps` above zero (`assumptions["priority"]["own_taker_rate_bps"]`), simulated IOC orders do pay, and each of the three `priority_` texts for windows after the launch says so: they arrive sooner by Hyperliquid's documented average, about 45 ms per bp, and rank among their block's real takers by rate, as if sent when those were ([priority-fees.md](priority-fees.md#taker-priority-ioc-orders)).
+
 **Evidence:** [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates), [fidelity-node.md](fidelity-node.md#what-this-does-not-show).
 
 ## `priority_rates_partial`

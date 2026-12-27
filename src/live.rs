@@ -1435,6 +1435,9 @@ impl Live {
         let coins: Vec<(&str, Scale)> = cfg.markets.iter().map(|(c, s)| (c.as_str(), *s)).collect();
         let reader = NodeReader::many(&coins);
         let n = cfg.markets.len();
+        if cfg.hype_px.is_some_and(|p| !p.is_finite() || p <= 0.0) {
+            return Err(LiveError::Config("hype_px must be a positive price".into()));
+        }
         let rates = cfg.priority.as_ref().map(Rates::open).transpose()?;
         let mut live = Self {
             delivery: Delivery::default(),

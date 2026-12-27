@@ -136,7 +136,8 @@ def test_assumption_keys_are_stable(defaults):
                                  "maker_fee", "taker_fee", "order_rules_checked"}
     assert set(a["priority"]) == {"cutover_ns", "cutover_utc", "window_vs_cutover", "paid_takers",
                                   "alo_rates_supplied", "own_rate_bps", "own_rate_units",
-                                  "alo_rates"}
+                                  "alo_rates", "own_taker_rate_bps",
+                                  "own_taker_rate_units", "hype_px"}
     assert set(defaults["oxford"].assumptions) == set(a)
 
 

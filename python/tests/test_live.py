@@ -5,6 +5,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 import hl_replay
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "node"
@@ -139,3 +141,31 @@ def test_chunked_events_equal_whole_session():
     assert [row for df in chunks for row in df.iter_rows()] == replay.events().rows()
     with pytest.raises(ValueError):
         next(replay.event_chunks(0))
+
+
+def test_a_paying_order_live():
+    with hl_replay.LiveDemo(speed=2000) as demo:
+        live = demo.live
+        live.set_hype_px(30.0)
+        for _ in live.updates(seconds=60):
+            if live.l2("SOL", 1):
+                break
+        px = next(p for s, p, _, _ in live.l2("SOL", 1) if s == "ask")
+        i = live.place("SOL", "bid", round(px * 1.01, 2), 1.0, tif="ioc", rate_bps=1.0)
+        with pytest.raises(ValueError, match="replica_cmds"):
+            live.place("SOL", "bid", px, 1.0, rate_bps=1.0)
+        with pytest.raises(ValueError, match="GTC"):
+            live.place("SOL", "bid", px, 1.0, tif="gtc", rate_bps=1.0)
+        for _ in live.updates(seconds=60):
+            if live.virtual_order(i)["state"] != "pending":
+                break
+        v = live.virtual_order(i)
+        assert v["state"] == "filled"
+        paid = sum(p * z for _, p, z in v["taker_fills"])
+        assert v["priority_fee"] == pytest.approx(paid * 1e-4)
+        assert live.priority_error() is None
+
+
+def test_replica_cmds_needs_asset_ids(tmp_path):
+    with pytest.raises(ValueError, match="xyz:GOLD"):
+        hl_replay.Live(tmp_path, tmp_path, {"xyz:GOLD": 4}, replica_cmds=tmp_path)

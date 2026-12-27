@@ -126,6 +126,7 @@ def caveats(assumptions: dict) -> list[dict]:
 def _priority(prio: dict) -> list[dict]:
     vs = prio.get("window_vs_cutover")
     own = prio.get("own_rate_bps") or 0
+    own_taker = prio.get("own_taker_rate_bps") or 0
     if vs == "before" and prio.get("alo_rates_supplied"):
         paid = (
             f"Simulated post-only orders are charged the {own:g} bp placement fee and "
@@ -157,11 +158,19 @@ def _priority(prio: dict) -> list[dict]:
         else "simulated GTC and IOC orders trade after the real takers of every block, "
         "since the data does not say which takers paid"
     )
+    if own_taker > 0:
+        takers = takers.replace("GTC and IOC", "GTC") + (
+            f", while simulated IOC orders pay {own_taker:g} bp: they arrive sooner by "
+            "Hyperliquid's documented average (about 45 ms per bp), not a measured one, "
+            "and rank among the real takers of their block as if sent when those were, "
+            "which overstates their edge over takers that paid nothing"
+        )
     rates = prio.get("alo_rates")
     if not prio.get("alo_rates_supplied"):
         return [_c(
             "priority_fees_unpaid",
-            span + "Simulated orders pay no priority fee: " + takers + ", and for 400 ms "
+            span + ("Simulated post-only orders pay" if own_taker > 0 else "Simulated orders pay")
+            + " no priority fee: " + takers + ", and for 400 ms "
             "after a post-only order rests, only adds the data shows paying "
             "(insertBefore) go ahead of it, a lower bound on what does. Pass alo_rates "
             "to model post-only priority from the rates real orders paid.",

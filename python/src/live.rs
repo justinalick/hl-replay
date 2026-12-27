@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hl_replay::live::{Health, Live as RsLive, LiveConfig, VirtualState};
+use hl_replay::live::{Health, Live as RsLive, LiveConfig, PriorityFeed, VirtualState};
 use hl_replay::sim::Tif;
 use hl_replay::{Px, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -100,7 +100,8 @@ impl NativeLive {
 impl NativeLive {
     #[new]
     #[pyo3(signature = (root, checkpoints, markets, statuses=None, info_server=None,
-                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true, keep_snapshots=false))]
+                        snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true, keep_snapshots=false,
+                        replica_cmds=None, asset_ids=vec![], hype_px=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         root: PathBuf,
@@ -113,6 +114,9 @@ impl NativeLive {
         stall_s: f64,
         watch: bool,
         keep_snapshots: bool,
+        replica_cmds: Option<PathBuf>,
+        asset_ids: Vec<u32>,
+        hype_px: Option<f64>,
     ) -> PyResult<Self> {
         let ms: Vec<(&str, Scale)> = markets
             .iter()
@@ -126,6 +130,8 @@ impl NativeLive {
         cfg.stall = Duration::from_secs_f64(stall_s.max(0.0));
         cfg.watch = watch;
         cfg.prune_snapshots = !keep_snapshots;
+        cfg.priority = replica_cmds.map(|dir| PriorityFeed::new(dir, &asset_ids));
+        cfg.hype_px = hype_px;
         Ok(Self {
             inner: RsLive::open(cfg).map_err(err)?,
         })
@@ -324,7 +330,7 @@ impl NativeLive {
     }
 
     /// Place a hypothetical order (tif "alo", "gtc" or "ioc"); returns its id.
-    #[pyo3(signature = (coin, side, px, sz, latency=1, tif="alo"))]
+    #[pyo3(signature = (coin, side, px, sz, latency=1, tif="alo", rate=0))]
     fn place(
         &mut self,
         coin: &str,
@@ -333,6 +339,7 @@ impl NativeLive {
         sz: f64,
         latency: u64,
         tif: &str,
+        rate: u64,
     ) -> PyResult<usize> {
         let s = self.scale(coin)?;
         let side = match side {
@@ -353,8 +360,18 @@ impl NativeLive {
         let p = Px(i64::try_from(p)
             .map_err(|_| PyValueError::new_err(format!("price {px} is too large")))?);
         self.inner
-            .place_order(coin, side, p, Sz(z), tif, latency)
+            .place_order_paying(coin, side, p, Sz(z), tif, latency, rate)
             .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// The price of HYPE, to rank takers by the fees they paid.
+    fn set_hype_px(&mut self, px: Option<f64>) {
+        self.inner.set_hype_px(px);
+    }
+
+    /// Why the priority rates can no longer be read, if they can't.
+    fn priority_error(&self) -> Option<&str> {
+        self.inner.priority_error()
     }
 
     /// A hypothetical order as a dict: state, ahead, remaining, fills,
@@ -377,6 +394,7 @@ impl NativeLive {
         };
         d.set_item("state", state)?;
         d.set_item("reason", why)?;
+        d.set_item("rates_missing", v.rates_missing)?;
         #[allow(clippy::cast_precision_loss)]
         {
             d.set_item("ahead", v.ahead().map(|a| a.0 as f64 / sd))?;
@@ -390,6 +408,10 @@ impl NativeLive {
                 .map(|(b, p, z)| (*b, p.0 as f64 / pd, z.0 as f64 / sd))
                 .collect();
             d.set_item("taker_fills", taker)?;
+            let denom = pd * sd * hl_replay::priority::RATE_DENOM as f64;
+            d.set_item("priority_fee", v.priority_fee as f64 / denom)?;
+            d.set_item("priority_jumped", v.jumped().0 as f64 / sd)?;
+            d.set_item("priority_passed", v.passed().0 as f64 / sd)?;
         }
         Ok(d)
     }
