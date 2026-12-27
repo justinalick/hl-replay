@@ -76,10 +76,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --features server --test server_fixture
         if: ${{ !cancelled() }}
-      # Fill review and benchmark verification (feature "tools") are off by default.
+      # Fill review, benchmark verification and block manifests (feature "tools") are off by default.
       - run: cargo clippy --features tools --all-targets -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo test --features tools --lib --test execution_cli
+      - run: cargo test --features tools --lib --test execution_cli --test manifest_cli
         if: ${{ !cancelled() }}
       - run: cargo doc --no-deps --features tools
         if: ${{ !cancelled() }}

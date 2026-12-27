@@ -4,6 +4,8 @@
 //! function. The `hl-replay` binary only calls [`run`].
 
 mod commands;
+#[cfg(feature = "tools")]
+mod manifest;
 mod order_latency;
 use std::process::ExitCode;
 
@@ -114,6 +116,21 @@ Usage:
       and --statuses name files directly.
       Exit 0 when written and verified, 1 when verification failed, 2 on
       any other error.
+  hl-replay manifest write <node data dir> --market <COIN[=N]> --out <file>
+          [--checkpoints <dir>] [--markets <dir>] [--from <block>] [--to <block>]
+  hl-replay manifest write [--diffs <f>...] [--fills <f>...] [--statuses <f>...]
+          [--checkpoint [HEIGHT=]<f>...] --market <COIN[=N]> --out <file> [...]
+      One line per block: what each stream held (events and a digest, or
+      missing) and a digest of the whole book after it. To find where your
+      reader and this one part, write the same file with yours. From a
+      directory it covers the first checkpoint to the last. Not anonymous:
+      don't share one made from data you keep private.
+  hl-replay manifest compare <a> <b>
+      The first block that differs, in what, and what was not compared.
+      Exit 0 when nothing compared differs, 1 at a difference, 2 when the
+      files can't be compared.
+  hl-replay manifest show <block> <the inputs of write> [--whole-book]
+      The text hashed for one block, to diff against your reader's.
   hl-replay live <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
           [--depth <n>] [--every-ms <ms>] [--for <seconds>] [--json]
           [--info-server <host:port>] [--snapshot-every <seconds>]
@@ -197,6 +214,7 @@ Docs: https://justinalick.github.io/hl-replay/check/
       https://justinalick.github.io/hl-replay/own-orders/
       https://justinalick.github.io/hl-replay/hftbacktest/
       https://justinalick.github.io/hl-replay/extract/
+      https://justinalick.github.io/hl-replay/manifest/
       https://justinalick.github.io/hl-replay/live/
       https://justinalick.github.io/hl-replay/server/
       https://justinalick.github.io/hl-replay/priority-fees/";
@@ -278,6 +296,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
             "order-latency",
             "export",
             "extract",
+            "manifest",
             "live",
             "serve",
             "priority-fees",
@@ -298,6 +317,13 @@ pub fn run(args: Vec<String>) -> ExitCode {
         Some("order-latency") => order_latency::run(&args[1..]),
         Some("export") => export(&args[1..]),
         Some("extract") => extract(&args[1..]),
+        #[cfg(feature = "tools")]
+        Some("manifest") => manifest::run(&args[1..]),
+        #[cfg(not(feature = "tools"))]
+        Some("manifest") => {
+            eprintln!("error: {}", commands::needs_tools("manifest"));
+            ExitCode::from(2)
+        }
         Some("live") => live(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("priority-fees") => priority_fees(&args[1..]),
