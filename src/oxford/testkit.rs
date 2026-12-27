@@ -164,6 +164,7 @@ impl Case {
             maker_oid: oid,
             taker_oid,
             taker_twap,
+            off_book: false,
         });
         self.cut(oid, left - sz);
     }

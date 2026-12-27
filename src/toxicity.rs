@@ -226,6 +226,7 @@ mod tests {
             maker_oid: 1,
             taker_oid,
             taker_twap,
+            off_book: false,
         }
     }
 

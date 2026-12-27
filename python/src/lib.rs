@@ -92,6 +92,7 @@ fn load_oxford(
             ("modifies", r.modifies),
             ("seeds", r.seeds),
             ("seeds_moved_ahead", r.seeds_moved_ahead),
+            ("trades_off_book", r.trades_off_book),
             ("fills", r.fills),
             ("fills_time_confirmed", r.fills_time_confirmed),
             ("fills_size_confirmed", r.fills_size_confirmed),

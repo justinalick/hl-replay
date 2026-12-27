@@ -793,19 +793,22 @@ struct FillEv<'a> {
 #[doc(hidden)]
 #[must_use]
 pub fn off_book(dir: Option<&RawValue>) -> bool {
-    dir.is_some_and(|d| {
-        !matches!(
-            d.get().trim_matches('"'),
-            "Open Long"
-                | "Open Short"
-                | "Close Long"
-                | "Close Short"
-                | "Long > Short"
-                | "Short > Long"
-                | "Buy"
-                | "Sell"
-        )
-    })
+    dir.is_some_and(|d| !is_book_dir(d.get().trim_matches('"')))
+}
+
+/// Whether `dir` is one an order book trade has (see [`off_book`]).
+pub(crate) fn is_book_dir(dir: &str) -> bool {
+    matches!(
+        dir,
+        "Open Long"
+            | "Open Short"
+            | "Close Long"
+            | "Close Short"
+            | "Long > Short"
+            | "Short > Long"
+            | "Buy"
+            | "Sell"
+    )
 }
 
 /// Whether a fill's `priorityGas` is above zero (number or string).
