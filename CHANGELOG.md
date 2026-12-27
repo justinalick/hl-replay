@@ -12,6 +12,8 @@
 
   **Still can't do (manifest):** keep private data private (a digest of a small block can be guessed), show which of two readers is right, or cover live or Oxford data. The format can still change.
 
+- **The placement bracket with real fee rates.** With each twin paying its own order's priority fee (`examples/holdout_paid --first-in-block`, `scripts/fidelity_paid.py bracket`), the two settings sit on either side of the real place: 64.0% last in block, 65.3% at the exact place, 66.3% first in block, on 5.3 M held-out orders. First in block also fills orders that never traded, for 5.3% of real fill notional, so it stays a bound and the default stays the default ([docs](docs/fidelity-node.md#the-bracket-with-real-fee-rates)).
+
 ## 0.13.0 (2026-12-27)
 
 **The project is now called hyperghost.** The rename changes no result; what else is new follows it.
