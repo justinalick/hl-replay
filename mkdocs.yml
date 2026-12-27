@@ -45,6 +45,7 @@ nav:
       - 2026 data and privacy: dataset.md
       - Research kit: kit.md
       - Metrics: metrics.md
+      - Outside prices and hedging: outside-prices.md
       - Limits: limits.md
       - Adding a data source or strategy: extending.md
   - Your node:

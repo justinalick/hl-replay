@@ -35,4 +35,12 @@ one module. `Context`, the object a strategy receives, is described in
 
 ::: hyperghost.metrics
 
+::: hyperghost.outside
+    options:
+      members:
+        - Feed
+        - Hedge
+        - Context
+        - simulate
+
 ::: hyperghost.policies

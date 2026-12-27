@@ -554,6 +554,18 @@ Built 2026-12-27 as [`hyperghost manifest`](docs/manifest.md) (`write`, `compare
 
 Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
 
+### M43. Outside prices and a hedge on a second market
+
+Why: the maintainer approved it on 2026-12-27 ("Let's add them", to a ranked list where this was fourth). Someone who quotes here from Binance prices had to join the feeds by hand, and the obvious way, by block stamp, gets the timing wrong: a node has a block a median 245 ms after its stamp.
+
+- [x] A strategy gets the last message its machine had received when it had the block, and never one received after its order must have been sent. A test checks this for every order on the SOL fixture at latency 1, 4 and 15
+- [x] Taker hedges on the outside venue or on another Hyperliquid market, with delay, fee and the size shown; profit per leg and together
+- [x] A strategy that ignores both gets the same fills, orders and profit as plain `simulate`; two windows give the run of one
+- [x] Fixtures are made up in the tests; no vendor data
+- [ ] Hedge fills compared with real ones. Needs someone's own hedge log
+
+Scope: one weekend. No resting orders on two markets, no second order book beyond the best quote. Guide: [docs/outside-prices.md](docs/outside-prices.md).
+
 **If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.

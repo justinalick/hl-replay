@@ -347,6 +347,7 @@ def _every_code(base):
     variants.append(_with(supplied, ["priority", "alo_rates"], rates))
     variants.append(_with(supplied, ["priority", "alo_rates"], {"covers_window": True, "orders": 1}))
     variants.append(_with(supplied, ["priority", "window_vs_cutover"], "before"))
+    variants.append({**base, "outside": {"feeds": {"x": {}}, "hedges": {"x": {"sizes_known": False}}}})
     return variants
 
 

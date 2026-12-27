@@ -101,3 +101,21 @@ Spanning the window is checked by block time only. An oid missing from the rates
 The simulator applies post-only priority wherever rates are given, whatever the block time. With `alo_rate_bps` above zero, each simulated post-only order that rests is charged the placement fee (`alo_priority_fees`, included in `pnl["fees"]` and `pnl["net"]`) and placed ahead of the orders at its level that rested less than 400 ms earlier and paid less, which in old data is nearly all such orders (on the Oxford fixture, one 0.001 BTC bid every 100 blocks at 1 bp went ahead of about 41 BTC). Hyperliquid had no priority fees then, so neither the fee nor the queue jump happened: read such a run as the 2026 rule applied to old data.
 
 **Evidence:** `Simulator::with_alo_priority` in `src/sim.rs` (not gated by block time), [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates).
+
+## `outside_prices`
+
+**Trigger:** a result of `hyperghost.outside.simulate` with at least one feed.
+
+Outside prices reach the strategy by the receive times in the feed. Nothing in the data can confirm those: if the clock that stamped them ran behind the node's, the strategy sees prices too early and its result is too good. Record both on one machine. The text gives the longest time the strategy went on one message (`assumptions["outside"]["feeds"][name]["longest_silence_ms"]`): seconds on a busy market mean a hole in the recording.
+
+When it names a number of blocks (`blocks_capped`), an order sent on those blocks would have landed before the node had written them. Prices there stop at the landing block, so nothing trades on a later one, but the Hyperliquid book the strategy reacts to is still too fresh: raise `latency` ([order-latency.md](order-latency.md)).
+
+**Evidence:** [outside-prices.md](outside-prices.md#time), `python/tests/test_outside.py`.
+
+## `hedge_at_the_touch`
+
+**Trigger:** a result of `hyperghost.outside.simulate` with at least one `Hedge`.
+
+**Bias:** mostly too kind. A hedge fills at the best quote when it arrives, up to the size shown, after a constant delay. Real delays grow when prices move, which is when you hedge. The size you took is offered again as soon as the feed has a new message. Deeper levels are not modeled, so a hedge larger than the touch is left partly unfilled instead of paying more. Both legs are added as one currency (USDC and USDT count the same), and funding, margin and moving money between venues are left out. Hedge fills have not been checked against real ones.
+
+**Evidence:** none measured; the rules are in [outside-prices.md](outside-prices.md#hedges).
