@@ -16,7 +16,7 @@ Every simulation result carries the model's limits, and the tool descriptions st
 - Hyperliquid as of December 2025, Oxford data only; no priority fees; nobody reacts to the order.
 - Resting orders the data never touches are invisible, so size ahead is a lower bound.
 - Copies of hidden real orders got 61% [55, 67] of the real fill notional on Oxford data, so fills run low ([fidelity](../docs/fidelity.md)).
-- In-block labels behind post-only ordering are provisional ([issue 30](https://github.com/justinalick/hl-replay/issues/30)).
+- A few in-block labels are wrong, and the simulation does not correct them ([sorted labels](../docs/sorted-labels.md)).
 
 ## Run
 

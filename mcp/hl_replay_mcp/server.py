@@ -148,8 +148,9 @@ def simulate_order(
 
     Limits: the queue ahead is a lower bound because untouched resting
     orders are invisible; copies of hidden real orders got 61% of the real
-    fill notional (docs/fidelity.md), so fills run low; in-block labels behind
-    post-only ordering are provisional (issue 30). Say so when reporting.
+    fill notional (docs/fidelity.md), so fills run low; a few in-block
+    labels are wrong and not corrected here (docs/sorted-labels.md). Say so
+    when reporting.
     """
     return _call(
         store.simulate_order,

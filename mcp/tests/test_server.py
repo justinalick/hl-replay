@@ -118,7 +118,7 @@ def test_over_mcp():
             for name in ("simulate_order", "queue_position"):
                 d = tools[name].description.lower()
                 assert "invisible" in d and "docs/fidelity.md" in d
-            assert "issue 30" in tools["simulate_order"].description
+            assert "docs/sorted-labels.md" in tools["simulate_order"].description
             bad = await c.call_tool("book", {"window": "nope"})
             assert bad.is_error
             ok = await c.call_tool("load_window", {"stem": STEM})
