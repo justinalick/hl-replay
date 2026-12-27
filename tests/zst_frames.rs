@@ -32,7 +32,7 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("hlr-zst-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("hyperghost-zst-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self(p)

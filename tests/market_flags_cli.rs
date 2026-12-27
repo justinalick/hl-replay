@@ -23,7 +23,7 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("hlr-mkt-{tag}-{}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("hyperghost-mkt-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     p
 }

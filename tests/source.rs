@@ -31,7 +31,7 @@ fn fixture(kind: &str) -> String {
 /// The fixture as a node writes it: two hourly files per stream (cut at
 /// line 4,000), plus a checkpoint directory.
 fn node_dir(tag: &str) -> (PathBuf, PathBuf) {
-    let root = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-source-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for (kind, stream) in [
         ("raw_book_diffs", "node_raw_book_diffs_by_block"),
@@ -175,7 +175,7 @@ fn a_long_range_loads_one_checkpoint_interval_at_a_time() {
 /// not a file skipped without a word (issue 66).
 #[test]
 fn a_checkpoint_with_no_height_in_its_name_is_an_error() {
-    let ck = std::env::temp_dir().join(format!("hlr-src-noheight-{}", std::process::id()));
+    let ck = std::env::temp_dir().join(format!("hyperghost-src-noheight-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&ck);
     std::fs::create_dir_all(&ck).unwrap();
     for (from, to) in [
@@ -210,7 +210,7 @@ fn a_checkpoint_with_no_height_in_its_name_is_an_error() {
 /// An hour's first height bounds neither that hour nor its predecessor.
 fn check_boundary_copy(earlier: bool) {
     let tag = if earlier { "earlier" } else { "later" };
-    let root = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-source-{tag}-{}", std::process::id()));
     let cks = root.join("checkpoints");
     let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
     let fills = root.join("node_fills_by_block/hourly/20261216");
@@ -283,7 +283,7 @@ fn later_hour_can_rewind_after_the_last_requested_block() {
 
 #[test]
 fn mixed_hourly_layouts_cannot_hide_a_stream() {
-    let root = std::env::temp_dir().join(format!("hlr-mixed-hours-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-mixed-hours-{}", std::process::id()));
     let day = |name: &str| root.join(name).join("hourly/20261216");
     for name in [
         "node_fills_by_block",
@@ -305,7 +305,7 @@ fn mixed_hourly_layouts_cannot_hide_a_stream() {
 
 #[test]
 fn loose_files_must_not_be_silently_ignored_beside_hourly_streams() {
-    let root = std::env::temp_dir().join(format!("hlr-loose-hours-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-loose-hours-{}", std::process::id()));
     for name in ["node_fills_by_block", "node_raw_book_diffs_by_block"] {
         let day = root.join(name).join("hourly/20261216");
         std::fs::create_dir_all(&day).unwrap();
@@ -344,7 +344,7 @@ fn hourly_sidecars_and_parent_names_are_not_streams() {
 #[test]
 fn hourly_directory_link_is_checked_without_following_unrelated_loops() {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!("hlr-linked-day-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-linked-day-{}", std::process::id()));
     let data = root.join("data");
     let hours = data.join("node_order_statuses_by_block/hourly");
     let elsewhere = root.join("elsewhere");
@@ -371,7 +371,7 @@ fn hourly_directory_link_is_checked_without_following_unrelated_loops() {
 #[test]
 fn hourly_directory_link_damage_is_not_a_missing_optional_stream() {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!("hlr-dangling-day-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-dangling-day-{}", std::process::id()));
     for stream in ["node_fills", "node_raw_book_diffs"] {
         let day = root.join(stream).join("hourly/20261216");
         std::fs::create_dir_all(&day).unwrap();
@@ -425,7 +425,8 @@ fn empty_line(b: u64) -> String {
 /// data is still an error, and so is a damaged file.
 #[test]
 fn a_default_window_ignores_checkpoints_beyond_the_data() {
-    let root = std::env::temp_dir().join(format!("hlr-source-beyond-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("hyperghost-source-beyond-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let cks = small_files(&root, &[100, 102, 105, 107]);
     let lines: Vec<String> = (101..=103).map(empty_line).collect();
@@ -509,7 +510,8 @@ fn a_default_window_ignores_checkpoints_beyond_the_data() {
 /// a `.zst` hour fails a directory load, as it would in one frame.
 #[test]
 fn a_conflict_in_a_later_zst_frame_fails_the_load() {
-    let root = std::env::temp_dir().join(format!("hlr-source-frames-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("hyperghost-source-frames-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let cks = root.join("cks");
     small_files(&cks, &[100, 103]);
@@ -548,7 +550,7 @@ fn a_conflict_in_a_later_zst_frame_fails_the_load() {
 /// them all.
 #[test]
 fn a_narrow_window_reads_only_nearby_hours() {
-    let root = std::env::temp_dir().join(format!("hlr-source-near-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hyperghost-source-near-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let cks = root.join("checkpoints");
     let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
@@ -618,7 +620,8 @@ fn a_narrow_window_reads_only_nearby_hours() {
 /// an error, as `check` says.
 #[test]
 fn a_gap_in_the_middle_is_not_the_end_of_the_data() {
-    let root = std::env::temp_dir().join(format!("hlr-source-mid-gap-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("hyperghost-source-mid-gap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let sol = Market::perp("SOL", 2);
     for (checkpoints, blocks, gap) in [
@@ -692,7 +695,10 @@ fn a_gap_in_the_middle_is_not_the_end_of_the_data() {
 /// missing from them, used to load as a window ending at 102.
 #[test]
 fn a_shortened_window_still_checks_the_rest_of_the_files() {
-    let root = std::env::temp_dir().join(format!("hlr-source-short-tail-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "hyperghost-source-short-tail-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let cks = small_files(&root, &[100, 102, 107]);
     let sol = Market::perp("SOL", 2);
@@ -742,7 +748,7 @@ fn fixture_with_checkpoint_beyond(fixture: &str, tag: &str, last: &str, beyond: 
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture);
-    let dir = std::env::temp_dir().join(format!("hlr-source-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-source-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for e in std::fs::read_dir(&src).unwrap() {
@@ -809,7 +815,8 @@ fn forecast_and_holdout_warn_of_checkpoints_beyond_the_data() {
 /// old window. A plain file's cut-off first line now counts as no block.
 #[test]
 fn a_cut_off_first_line_in_the_newest_hour_does_not_fail_older_windows() {
-    let root = std::env::temp_dir().join(format!("hlr-source-cutfirst-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("hyperghost-source-cutfirst-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let cks = root.join("checkpoints");
     let diffs = root.join("node_raw_book_diffs_by_block/hourly/20261216");
