@@ -138,7 +138,7 @@ def split_trades(raw, folders):
         f = out.get(d["coin"])
         if f:
             rec = {k: d[k] for k in TRADE_KEYS}
-            rec["side_info"] = [{k: s[k] for k in ("oid", "twap_id")} for s in d["side_info"]]
+            rec["side_info"] = [{k: s[k] for k in ("oid", "twap_id", "dir") if k in s} for s in d["side_info"]]
             f.write(json.dumps(rec, separators=(",", ":")).encode() + b"\n")
     for f in out.values():
         f.close()
