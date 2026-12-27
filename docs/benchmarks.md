@@ -74,6 +74,25 @@ Every coin matched all 5 checkpoints after writing. What this shows:
 - Kept as gzip, everything is about twice the size of the zstd -19 input: extract saves space by dropping coins and blocks, not by compressing better. SOL alone is 87 MB, about 3.5 times smaller than the three-coin zstd files for the same blocks and 84 times smaller than their uncompressed lines.
 - Memory stays flat while writing (one line per stream); verifying holds one checkpoint interval of one coin.
 
+## Simulated orders
+
+Until 0.11.0 the cost of a simulation grew with the orders in it: every update was offered to every resting hypothetical order, and every order ever placed was visited at the end of every block. Resting orders are now looked up by price. Both versions ran on the public SOL node fixture (10,000 blocks, 264,238 updates) on the same shared 4-vCPU cloud VM, 2026-12-27, rustc 1.100.1, and gave identical fills, orders and anomalies.
+
+| | Orders placed | Before | After | |
+|---|---:|---:|---:|---:|
+| Held-out fill test, every eligible order, two passes (`examples/holdout_node`, whole run) | 106,361 a pass | 29.3 s | 2.2 s | 13x |
+| Rust strategy, 1 level a side, requoted every block | about 2 a block | 0.49 s | 0.08 s | 6x |
+| Rust strategy, 5 levels a side | about 10 a block | 3.42 s | 0.10 s | 33x |
+| Rust strategy, 20 levels a side | about 40 a block | 27.1 s | 0.22 s | 122x |
+| Rust strategy, 5 levels a side, impact mode | about 10 a block | 3.05 s | 0.11 s | 27x |
+| Rust strategy, 1 level a side, requoted every 50 blocks | about 2 every 50 | 0.059 s | 0.053 s | 1.1x |
+| Python strategy, 5 levels a side | about 10 a block | 2.70 s | 0.50 s | 5x |
+| Python `kit.JoinTouch` | few | 0.17 s | 0.14 s | 1.2x |
+
+The held-out row is one run each, the Rust strategies the best of 3, the Python ones the best of 2. The old cost grew with orders times blocks, so the gain depends on the run's length and on how many orders it places. The replay itself, loading and verification are not faster. What is left in Python is mostly the call into the strategy.
+
+`cargo bench --bench replay -- runner_requoter` times such a strategy on the Oxford fixture.
+
 ## Per-update latency
 
 `cargo bench --bench latency`: every `Book::apply` is timed on its own with `Instant`. One run replays the fixture 20 times (3.47 M samples) or the hour 3 times (15.0 M samples), after one untimed pass.
