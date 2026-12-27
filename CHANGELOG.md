@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Changed default: your simulated orders share the market.** Each traded lot now fills at most one resting order of a run, in price then time priority. Before, each order was filled on its own, so a ladder filled on the same trades several times: on the bundled SOL window, 50 SOL bids on neighboring ticks filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what they fill now. If you rest more than one order per side, your backtest's fills will drop; with one per side, nothing changes ([limits](docs/limits.md#no_reaction)).
+  - `flow="per_order"` in `simulate`, `simulate_segments` and `Live` (Rust `Flow::PerOrder`) is the old way, for many unrelated what-ifs in one run. The held-out tests, `own-orders` and `hyperghost matching` with `"impact": false` use it, so no published number moves. With `impact=True` it is refused in Python and has no effect in Rust.
+  - A post-only order that pays for priority goes ahead of a cheaper one of yours at the same price while that one is under 400 ms old. This also applies with `impact=True`, which used time alone.
+  - `assumptions["options"]["flow"]` records the choice, and the `no_reaction` caveat follows it. A result saved by an earlier version keeps the old caveat.
+  - Live mode shares each market's trades between its hypothetical orders the same way.
+  - **Breaking (Rust):** `SimConfig` and `live::LiveConfig` have a new public field, `flow`.
+
+  **Still can't do:** share between orders that take. Two simulated takers can take the same resting size unless `impact=True`.
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
 

@@ -18,7 +18,7 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `fills_err_low`
 
-**Trigger:** every result. It is about one order at a time; several open at once can err high ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
+**Trigger:** every result. It is about one order at a time; with `flow="per_order"`, several open at once can err high together ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
 
 **Bias:** predicted fills of resting orders are too few, not too many. On real BTC, ETH and SOL orders held out of the replay, the simulator recovered **64.1%** [60.1, 68.1] of real maker fill notional on ten days of July 2026 (single days 55.3% to 70.7%), 61.2% [55.3, 67.1] on Oxford data (December 2025) and 60.3% [55.8, 64.0] on two days of node data (December 2026). On seven other perps in July 2026 it recovered **56.8%** [53.3, 60.4], from 49.0% (NEAR) to 59.7% (LIT). The miss is largest at the front of a new level and for GTC orders that rest; partial fills before a cancel get none. On the thin HIP-3 market xyz:GOLD it was 23.9% on one day and 77.0% on another, 71.9% [48.0, 79.6] together (721 traded orders): too thin to rely on, so on other markets it may err further low. 17 of 82 million held-out orders that never traded got a predicted fill, all GTC orders run ahead of something that came first in their own block ([why](fidelity-july.md#the-17-false-fills)). That is a consistency check, not a measure of invented fills.
 
@@ -26,13 +26,15 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `no_reaction`
 
-**Trigger:** every result. The text differs with `impact`.
+**Trigger:** every result. The text differs with `flow` and `impact`.
 
 Simulated orders never change the historical book, and nobody reacts to them.
 
-**Bias, without `impact`:** each simulated order reads the recorded trades on its own, so several open at once on one side can fill on the same traded size. For one order at a time nothing changes; for a ladder, total fills are too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Quoting more than one price per side, or several strategies in one run? Use `impact=True`.
+**Several orders at once share what traded.** Each traded lot fills at most one resting order of a run: the best price first, then the earliest, except that a post-only order that paid to go ahead of a younger, cheaper one of yours is ahead of it. One order per side fills exactly as if it were alone. If you run several strategies in one simulation, they share too; run them apart to compare them.
 
-With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+**With `flow="per_order"`** (Rust `Flow::PerOrder`; the only behavior up to 0.13.0, unless `impact=True`) each order reads all the recorded trades on its own, for many unrelated what-ifs in one run. Don't add their fills up: several open at once on one side can fill on the same traded size, so the total is too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, fill 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what they fill when they share.
+
+**Orders that take liquidity share nothing by default:** each sees the whole recorded book, so two of them can take the same resting size, in one block or in later ones. For a strategy that takes more than once from the same quotes, the total is too **high**. With `impact=True` simulated takers use up the historical orders they hit for everything that comes later. That is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
 
 **Evidence:** [results.md](results.md#what-the-evidence-does-not-show), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
 
