@@ -188,7 +188,7 @@ def test_options_are_recorded_as_used(gold, rates):
     got = codes(sim)
     assert {"latency_in_blocks", "cancel_timing_counterfactual", "priority_rates_supplied"} <= set(got)
     text = " ".join(c["text"] for c in sim.caveats)
-    assert "pay 1 bp" in text and "untested" in text
+    assert "pay 1 bp" in text and "checked against real ones on two hours of one evening only" in text
     assert "Impact mode is first order only" in text
 
 
