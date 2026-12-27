@@ -53,7 +53,7 @@ impl From<std::io::Error> for IngestError {
 /// # Errors
 ///
 /// Returns [`IngestError`] if the file cannot be read, is not valid gzip,
-/// or is over 64 MiB unpacked and over 200 times its size.
+/// or unpacks to more than 64 MiB plus 200 times its size.
 pub fn read_gz(path: &Path) -> Result<Vec<u8>, IngestError> {
     read_gz_within(path, crate::unpack::LIMIT)
 }

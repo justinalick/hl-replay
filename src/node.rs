@@ -126,8 +126,8 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 /// silent end of data. A bad first frame header fails here, as
 /// [`NodeError::Io`]; later ones fail on read.
 ///
-/// A compressed file that unpacks to over 64 MiB and over 200 times its
-/// size (real ones: under 30) fails on read, as `InvalidData`.
+/// A compressed file that unpacks to more than 64 MiB plus 200 times its
+/// size (real ones: under 30 times) fails on read, as `InvalidData`.
 ///
 /// # Errors
 ///

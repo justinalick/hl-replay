@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Refused now, accepted before:** a `.gz` or `.zst` input that unpacks to over 64 MiB and over 200 times its size (the committed node, checkpoint and Oxford files unpack to under 30 times); an `extract` archive whose manifest names a file outside its directory; an info-server answer over 1 MiB (the snapshot itself goes to a file and has no such limit).
+- **Refused now, accepted before:** a `.gz` or `.zst` input that unpacks to more than 64 MiB plus 200 times its size (the committed node, checkpoint and Oxford files unpack to under 30 times); an `extract` archive whose manifest names a file outside its directory; an info-server answer over 1 MiB (the snapshot itself goes to a file and has no such limit).
 
 ## 0.12.0 (2026-12-27)
 
