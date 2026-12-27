@@ -2912,6 +2912,10 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     Ok((given.join(name), created))
 }
 
+/// Longest answer taken from the info server. The snapshot goes to a file, so
+/// the answer itself is short.
+const MAX_RESPONSE: usize = 1 << 20;
+
 /// An HTTP response: up to its `Content-Length`, or else up to the end of
 /// the stream. Asking for `Connection: close` does not make every server or
 /// proxy close it.
@@ -2929,6 +2933,12 @@ fn read_response(s: &mut impl Read) -> io::Result<String> {
             if length.is_some_and(|n| resp.len() - (i + 4) >= n) {
                 break;
             }
+        }
+        if resp.len() > MAX_RESPONSE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the info server's answer is over 1 MiB: not a node's info server?",
+            ));
         }
         match s.read(&mut buf) {
             Ok(0) => break,
@@ -3027,6 +3037,17 @@ mod tests {
         }
         v.sort_unstable();
         assert_eq!(v, (15..25).collect::<Vec<_>>());
+    }
+
+    /// The answer is a short acknowledgement (the snapshot goes to a file),
+    /// so a long one is refused, not kept.
+    #[test]
+    fn a_long_info_server_answer_is_refused() {
+        let head = b"HTTP/1.1 200 OK\r\n\r\n";
+        let body = |n| io::repeat(b' ').take(n);
+        assert!(read_response(&mut head.chain(body(1000))).is_ok());
+        let e = read_response(&mut head.chain(body(MAX_RESPONSE as u64))).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
     }
 
     #[test]
