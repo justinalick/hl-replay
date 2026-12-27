@@ -26,7 +26,7 @@ def fmt(e, pct):
 
 
 def main():
-    sums = [{p.stem: json.loads(p.read_text()) for p in sorted(Path(d).glob("???_*.json"))} for d in sys.argv[1:3]]
+    sums = [{p.stem: json.loads(p.read_text()) for p in sorted(Path(d).glob("*_*.json")) if p.stem[:3] in COINS} for d in sys.argv[1:3]]
     new9, new16 = (json.loads(Path(p).read_text()) for p in sys.argv[3:5])
     old9 = json.loads((DOCS / "m9-results-0.4.0.json").read_text())
     old16 = json.loads((DOCS / "priority-rules-results-0.4.0.json").read_text())

@@ -1,6 +1,26 @@
 # What Hyperliquid's cancels-before-takers rule keeps from trading
 
-> **Corrected 2026-12-16 (0.4.0).** An outside audit found two problems, both confirmed. The addendum directly below gives the corrected figures. Everything after it is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the addendum wins.
+> **Corrected 2026-12-16 (0.4.0).** An outside audit found two problems, both confirmed. The addendum of 2026-12-16 gives the corrected figures, and the one of 2026-12-27 above it the current ones, with corrected labels. Everything after them is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the newest addendum wins.
+
+## Addendum, 2026-12-27: corrected in-block labels
+
+The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hl-replay/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures. In parentheses, the 0.4.0 ones.
+
+| | BTC | ETH | SOL | pooled |
+|---|---:|---:|---:|---:|
+| Fills to canceled quotes, share of maker notional that traded | 11.79% [10.44, 13.14] (was 11.75%) | 10.63% [9.61, 11.65] (was 10.61%) | 10.31% [8.75, 11.86] (was 10.30%) | 11.30% [10.10, 12.49] (was 11.26%) |
+| of which displaced: prints other makers had | 10.96% [9.72, 12.21] (was 10.94%) | 9.59% [8.49, 10.68] (was 9.56%) | 8.97% [7.71, 10.22] (was 8.96%) | 10.36% [9.25, 11.47] (was 10.34%) |
+| of which added, at most | 0.83% [0.67, 0.99] (was 0.80%) | 1.05% [0.79, 1.30] (was 1.04%) | 1.34% [1.02, 1.65] (was 1.33%) | 0.94% [0.82, 1.06] (was 0.92%) |
+| Same share without unfilled IOCs | 11.06% [9.78, 12.34] (was 11.04%) | 9.69% [8.54, 10.84] (was 9.67%) | 9.08% [7.77, 10.39] (was 9.07%) | 10.46% [9.34, 11.58] (was 10.44%) |
+| Markout gap at 1 s, bps | -0.34 [-0.50, -0.17] (was -0.33) | -0.75 [-0.95, -0.55] (was -0.75) | -0.79 [-1.04, -0.54] (was -0.79) | -0.50 [-0.63, -0.36] (was -0.49) |
+| Markout gap at 10 s, bps | -0.29 [-0.60, +0.03] (was -0.28) | -0.63 [-0.96, -0.31] (was -0.62) | -0.74 [-1.05, -0.43] (was -0.73) | -0.42 [-0.62, -0.23] (was -0.42) |
+| Markout gap at 60 s, bps | -0.50 [-0.87, -0.12] (was -0.50) | -0.84 [-1.56, -0.11] (was -0.83) | -0.83 [-1.58, -0.09] (was -0.81) | -0.63 [-0.98, -0.28] (was -0.63) |
+
+Holm-adjusted p-values of the 9 primary tests: 1 s 0.0009 for each coin; 10 s BTC 0.098, ETH 0.0075, SOL 0.0009; 60 s BTC 0.063, ETH 0.081, SOL 0.081.
+
+**One finding of 0.4.0 is withdrawn: the BTC gap at 60 s is no longer significant** (adjusted p 0.063, was 0.042). The gap itself hardly moved; it was close to the 5% line. No coin has a significant gap at 60 s now. The rest of the 0.4.0 addendum below stands with these figures.
+
+Sums: `study/m9/m9_sums_sorted.tar.gz`; results: [m9-results-sorted.json](m9-results-sorted.json); reproduce with `scripts/m9_reproduce.sh sorted /tmp/m9`.
 
 ## Addendum, 2026-12-16: corrected results (0.4.0)
 

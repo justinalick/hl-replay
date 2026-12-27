@@ -1,6 +1,21 @@
 # What each of Hyperliquid's in-block priority rules hands to makers
 
-> **Corrected 2026-12-16 (0.4.0).** The outside audit's allocator fix changes the cancel arm, not the post-only arm. The addendum directly below gives the corrected figures. Everything after it is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the addendum wins.
+> **Corrected 2026-12-16 (0.4.0).** The outside audit's allocator fix changes the cancel arm, not the post-only arm. The addendum of 2026-12-16 gives the corrected figures, and the one of 2026-12-27 above it the current ones, with corrected labels. Everything after them is the 0.3.0 text and numbers, kept unchanged as the record; where they differ, the newest addendum wins.
+
+## Addendum, 2026-12-27: corrected in-block labels
+
+The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hl-replay/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures for the post-only arm. In parentheses, the ones published before.
+
+| | BTC | ETH | SOL | pooled |
+|---|---:|---:|---:|---:|
+| Share of traded size | 11.12% [9.82, 12.41] (was 11.04%) | 10.24% [8.91, 11.57] (was 10.19%) | 8.33% [6.86, 9.81] (was 8.30%) | 10.61% [9.39, 11.84] (was 10.54%) |
+| Gap at 1 s, bps | +0.55 [+0.41, +0.70] (was +0.55) | +0.50 [+0.27, +0.73] (was +0.49) | +0.81 [+0.60, +1.02] (was +0.81) | +0.55 [+0.39, +0.71] (was +0.55) |
+| Gap at 10 s, bps | +0.82 [+0.40, +1.24] (was +0.81) | +0.66 [-0.00, +1.32] (was +0.67) | +0.76 [+0.21, +1.32] (was +0.73) | +0.77 [+0.37, +1.17] (was +0.76) |
+| Gap at 60 s, bps | +0.60 [+0.02, +1.17] (was +0.58) | +0.64 [-0.57, +1.85] (was +0.66) | +0.06 [-0.77, +0.88] (was +0.00) | +0.57 [+0.24, +0.91] (was +0.57) |
+
+Holm-adjusted p-values: 1 s 0.0009 for each coin; 10 s BTC 0.0048, ETH 0.18, SOL 0.038; 60 s BTC 0.18, ETH 0.56, SOL 0.88. The SOL gap at 10 s is now significant at 5% (adjusted p was 0.053); it was close to the line before and moved little.
+
+The figures are no longer provisional ([why](sorted-labels.md)). Merged blocks (n = 2, 4, 8) and the cancel arm: [priority-rules-results-sorted.md](priority-rules-results-sorted.md) and [.json](priority-rules-results-sorted.json). Sums: `study/m16/m16_sums_sorted.tar.gz`; `scripts/m9_reproduce.sh sorted /tmp/m9` reproduces both studies.
 
 ## Addendum, 2026-12-16: corrected results (0.4.0)
 
@@ -81,7 +96,7 @@ Per coin, the pattern is the same (results file). The two rules scale differentl
 
 - Post-only first is an upper bound on what fresh post-only orders lose without the rule. Merged blocks give mechanical figures for each n, not bounds (corrected in 0.4.0; 0.3.0 called them lower bounds).
 - Before fees, with no market impact, three coins, one month, before Hyperliquid's priority fees.
-- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). Relabeled by node action on those two hours, the cancel-first share with unfilled IOCs (the arm cancel-first.md reports as 9.35% pooled) moves from 15.53% to 15.84% and from 14.21% to 14.22%, with the same 1 s gap (DESIGN.md D3). With 0.4.0 code the post-only arm was rerun the same way: 18.87% to 19.36% of traded size in hour 00 and 18.11% to 18.16% in hour 01, 1 s gap -0.29 to -0.28 and +0.42 to +0.42 bps. Relative to the arm's size that is a shift of up to 2.6%, about 0.3 points on the pooled 10.5%, inside half its interval half-width (0.6 points). Two BTC hours outside the sample bound only those hours; ETH, SOL and the sample days were not relabeled (issue 30).
+- Batches are cut where Oxford's event class drops. On two checked hours, the node's own actions show that almost all such cuts inside a block come from the class the join assigns, not from the chain (DESIGN.md S9; issue 30). Relabeled by node action on those two hours, the cancel-first share with unfilled IOCs (the arm cancel-first.md reports as 9.35% pooled) moves from 15.53% to 15.84% and from 14.21% to 14.22%, with the same 1 s gap (DESIGN.md D3). With 0.4.0 code the post-only arm was rerun the same way: 18.87% to 19.36% of traded size in hour 00 and 18.11% to 18.16% in hour 01, 1 s gap -0.29 to -0.28 and +0.42 to +0.42 bps. Relative to the arm's size that is a shift of up to 2.6%, about 0.3 points on the pooled 10.5%, inside half its interval half-width (0.6 points). Two BTC hours outside the sample bound only those hours; ETH, SOL and the sample days were not relabeled then (issue 30); they were on 2026-12-27 (addendum at the top).
 
 ## Reproduce
 

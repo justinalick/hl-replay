@@ -47,3 +47,7 @@ The same 681 coin-hours, from the same files (SHA-256 checked against `docs/m9-h
 
 ## Addendum
 
+2026-12-27, after the run. Results: [sorted-labels.md](sorted-labels.md).
+
+- Check 1 passed. Check 2 passed as written (124 of 217,031 events, 0.057%), but its script counts events it could not match. The report gives a full check of every block on matched events instead, and this plan's table of labels put right counts guesses too, for the same reason.
+- Departure: the BTC hours were run on two machines, the ETH and SOL hours on one. The published sums come from one machine, where a wrapper around the plan's script only chose the order of the hours. The extracts were made by three programs (the plan's script on CPython, the same script on PyPy, a Rust port used for some BTC hours). Every extract was accepted only with the SHA-256 in `docs/m9-hours.tsv`, so the programs cannot differ in what the studies read.
