@@ -203,3 +203,47 @@ fn twins_that_pay_what_the_real_order_paid_stand_where_it_stood() {
     let (same0, _, behind0) = run(Some(0));
     assert!(same0 < 40 && behind0 > 320, "{same0} {behind0}");
 }
+
+/// The two bounds of in-block placement with real rates: every twin pays
+/// what its order paid, placed last in its block (the default) or first.
+/// First never leaves a twin with more ahead of it or less filled.
+#[test]
+fn first_in_block_with_real_rates_never_stands_behind_the_default() {
+    let rates = rates();
+    let (data, cks) = data();
+    let paid_takers = data.paid_taker_blocks.clone();
+    let (r, _) = node::verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    let replay = r.into_replay();
+    let (start, events) = (replay.book().clone(), replay.events());
+    let all = fidelity::candidates_paid(events, false, &rates).eligible;
+    let run = |first_in_block| {
+        let opts = HoldoutOpts {
+            first_in_block,
+            paid_takers: Some(paid_takers.clone()),
+            alo_rates: Some(std::sync::Arc::new(rates.rate_map())),
+            replay: replay.config(),
+            ..HoldoutOpts::default()
+        };
+        fidelity::holdout_with(&start, events, &all, &opts).unwrap()
+    };
+    let (last, first) = (run(false), run(true));
+    assert_eq!(last.len(), first.len());
+    let (mut moved, mut more) = (0, 0);
+    for (l, f) in last.iter().zip(&first) {
+        assert_eq!((l.oid, l.excluded), (f.oid, f.excluded));
+        if let (Some(a), Some(b)) = (l.twin_ahead_end_of_block, f.twin_ahead_end_of_block) {
+            assert!(b <= a, "oid {}: {b:?} > {a:?}", l.oid);
+            moved += u32::from(b < a);
+        }
+        assert!(f.twin_filled >= l.twin_filled, "oid {}", l.oid);
+        more += u32::from(f.twin_filled > l.twin_filled);
+    }
+    assert!(
+        moved > 0,
+        "the fixture has blocks with several post-only adds"
+    );
+    eprintln!(
+        "{} orders, {moved} stand ahead, {more} fill more",
+        last.len()
+    );
+}
