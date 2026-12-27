@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use hl_replay::check::Stream;
 use hl_replay::live::{Health, Live, LiveConfig, Note, VirtualState};
-use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+use hl_replay::node::{NodeReader, open, ranked_takers, read_checkpoint_file, verified_replay};
 use hl_replay::replay::ReplayConfig;
 use hl_replay::sim::{Liquidity, SimConfig, Simulator, Status, Tif};
 use hl_replay::{Px, Scale, Side, Sz};
@@ -541,6 +541,255 @@ fn hypothetical_orders_live_match_the_simulator() {
     assert_eq!(kinds[4], Status::Expired);
     assert_eq!(kinds[6], Status::Resting);
     assert_ne!(live.virtual_order(ids[3]).unwrap().taker_fills.len(), 0);
+}
+
+/// IOC orders that pay for priority, sent into real blocks whose takers
+/// paid too: live and the simulator give the same fills and fees.
+#[test]
+fn paying_ioc_orders_live_match_the_simulator() {
+    const HYPE: f64 = 30.0;
+    const RATES: [u64; 4] = [1, 900, 2_000, 1_000_000];
+    let d = fixture_data();
+    let by_ts: std::collections::BTreeMap<u64, u64> = d
+        .events
+        .iter()
+        .filter_map(|e| Some((e.ts_ns, e.block?)))
+        .collect();
+    let heights: std::collections::BTreeSet<u64> = by_ts.values().copied().collect();
+    // Blocks where takers paid, right after one that touches the coin, so
+    // that a latency of one block means the same to both.
+    let at: Vec<u64> = d
+        .paid_takers
+        .iter()
+        .map(|t| by_ts[&t.ts_ns])
+        .filter(|h| heights.contains(&(h - 1)))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert!(at.len() >= 5, "{at:?}");
+
+    let w = Writer::new("paying-ioc");
+    w.checkpoint(SEED);
+    let mut cfg = w.cfg();
+    cfg.hype_px = Some(HYPE);
+    let mut live = Live::open(cfg).unwrap();
+    let cks = [fixture_checkpoint(SEED), fixture_checkpoint(END)];
+    let (r, _) = verified_replay(&d, &cks, ReplayConfig::default()).unwrap();
+    let mut sim = Simulator::verified(r, SimConfig::default())
+        .with_paid_takers(d.paid_taker_blocks.iter().copied())
+        .with_taker_priority(0, ranked_takers(&d.paid_takers, None, Some(HYPE)));
+
+    let (mut notes, mut head, mut pairs) = (Vec::new(), SEED, Vec::new());
+    for h in at {
+        feed(&w, &mut live, head + 1, h - 1, 1 << 20, &mut notes);
+        head = h - 1;
+        poll_until_state(&mut live, &mut notes, |l, n| {
+            l.book("SOL").is_some() && head_is(h - 1)(l, n)
+        });
+        while sim.step().unwrap().unwrap().height != Some(h - 1) {}
+        for side in [Side::Bid, Side::Ask] {
+            let opp = if side == Side::Bid {
+                Side::Ask
+            } else {
+                Side::Bid
+            };
+            let book = live.book("SOL").unwrap();
+            let (px, l) = book.levels_best_first(opp).nth(2).unwrap();
+            let sz = Sz(l.total * 3);
+            for rate in RATES {
+                sim.set_taker_rate(rate);
+                pairs.push((
+                    live.place_order_paying("SOL", side, px, sz, Tif::Ioc, 1, rate)
+                        .unwrap(),
+                    sim.submit(side, px, sz, Tif::Ioc),
+                    (h, side == Side::Bid),
+                ));
+            }
+        }
+    }
+    feed(&w, &mut live, head + 1, head + 1, 1 << 20, &mut notes);
+    poll_until_state(&mut live, &mut notes, head_is(head + 1));
+    sim.step().unwrap().unwrap();
+
+    let mut fees = 0;
+    let mut by_rate = std::collections::BTreeMap::new();
+    for (l, s, key) in pairs {
+        let v = live.virtual_order(l).unwrap();
+        assert_ne!(sim.order(s).status, Status::Pending);
+        let taker: Vec<(Px, Sz)> = sim
+            .fills()
+            .iter()
+            .filter(|f| f.id == s)
+            .map(|f| (f.px, f.sz))
+            .collect();
+        let got: Vec<(Px, Sz)> = v.taker_fills.iter().map(|f| (f.1, f.2)).collect();
+        assert_eq!(got, taker, "{key:?} at rate {}", v.rate);
+        fees += v.priority_fee;
+        by_rate.entry(key).or_insert_with(Vec::new).push(got);
+    }
+    assert_eq!(fees, sim.taker_priority_fees().unwrap());
+    // The rate decides what some of them find.
+    assert!(by_rate.values().any(|v| v[0] != v[3]), "{by_rate:?}");
+}
+
+/// Post-only orders that pay, live on the xyz:GOLD fixture with the rates
+/// read from the `replica_cmds` files as the node writes them, against the
+/// simulator given the same rates at once.
+#[test]
+fn paying_post_only_orders_live_match_the_simulator() {
+    const GOLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node_hip3");
+    const COIN: &str = "xyz:GOLD";
+    const FROM: u64 = 1_260_580_000;
+    const BLOCKS: usize = 3_000;
+    const EVERY: usize = 50;
+    let base = format!("{GOLD}/xyzGOLD_1260580001_1260590000");
+    let read = |kind: &str| -> Vec<String> {
+        open(format!("{base}_{kind}.jsonl.gz"))
+            .unwrap()
+            .lines()
+            .take(BLOCKS)
+            .map(Result::unwrap)
+            .collect()
+    };
+    let (diffs, fills) = (read("node_raw_book_diffs"), read("node_fills"));
+    let replica = read("replica_cmds");
+    assert_eq!(diffs.len(), replica.len());
+    let rates = hl_replay::priority::read_replica(replica.join("\n").as_bytes(), &[110_003])
+        .unwrap()
+        .rate_map();
+    let top = *rates.values().max().unwrap();
+
+    let root = std::env::temp_dir().join(format!("hl-replay-live-rates-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let ck = root.join("ck");
+    let cmds = root.join("replica_cmds/2026-12-12T08:03:58Z/20261217");
+    let hour = |s: &str| root.join(format!("node_{s}_by_block/hourly/20261217"));
+    for d in [&ck, &cmds, &hour("raw_book_diffs"), &hour("fills")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let seed = format!("{GOLD}/xyzGOLD_{FROM}_l4_checkpoint.json.gz");
+    fs::copy(&seed, ck.join("xyzGOLD_1260580000_l4_checkpoint.json.gz")).unwrap();
+    let mut cfg = LiveConfig::new(&root, &ck, &[(COIN, Scale::perp(4))]);
+    let mut feed = hl_replay::live::PriorityFeed::new(root.join("replica_cmds"), &[110_003]);
+    feed.wait = Duration::from_secs(20);
+    cfg.priority = Some(feed);
+    let append = |p: PathBuf, lines: &[String]| {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    };
+
+    let d = NodeReader::new(COIN, Scale::perp(4))
+        .read(diffs.join("\n").as_bytes(), fills.join("\n").as_bytes())
+        .unwrap();
+    let c = read_checkpoint_file(&seed, COIN, Scale::perp(4), Some(FROM)).unwrap();
+    let every_block = ReplayConfig {
+        check_heights: false,
+        ..ReplayConfig::default()
+    };
+    let replay = hl_replay::replay::Replay::new(c.book(0, 0).unwrap(), &d.events, every_block);
+    let mut sim = Simulator::unverified(replay, SimConfig::default()).with_alo_priority(0, rates);
+    let mut sim_head = FROM;
+
+    let mut notes = Vec::new();
+    let mut live = None;
+    let mut pairs = Vec::new();
+    for (i, range) in (0..BLOCKS).step_by(EVERY).enumerate() {
+        // The first block of the chunk alone, then the rest: orders placed
+        // after it arrive in the next one.
+        for r in [range..range + 1, range + 1..range + EVERY] {
+            append(hour("raw_book_diffs").join("3"), &diffs[r.clone()]);
+            append(hour("fills").join("3"), &fills[r.clone()]);
+            // The replica file rolls over too.
+            let file = if r.start < BLOCKS / 2 {
+                "1260580000"
+            } else {
+                "1260581500"
+            };
+            append(cmds.join(file), &replica[r.clone()]);
+            let live = live.get_or_insert_with(|| Live::open(cfg.clone()).unwrap());
+            let head = FROM + r.end as u64;
+            poll_until_state(live, &mut notes, |l, n| {
+                l.book(COIN).is_some() && head_is(head)(l, n)
+            });
+            assert_eq!(live.priority_error(), None);
+            if r.len() > 1 {
+                continue;
+            }
+            let touches = |h: u64| d.events.iter().any(|e| e.block == Some(h));
+            if i < 2 || !touches(head) || !touches(head + 1) {
+                continue;
+            }
+            while sim_head != head {
+                sim_head = sim.step().unwrap().unwrap().height.unwrap();
+            }
+            for side in [Side::Bid, Side::Ask] {
+                let book = live.book(COIN).unwrap();
+                for (px, _) in book.levels_best_first(side).take(3).collect::<Vec<_>>() {
+                    for rate in [0, 1, top / 2, top + 1] {
+                        sim.set_alo_rate(rate);
+                        pairs.push((
+                            live.place_order_paying(COIN, side, px, Sz(100), Tif::Alo, 1, rate)
+                                .unwrap(),
+                            sim.submit(side, px, Sz(100), Tif::Alo),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    while let Some(b) = sim.step() {
+        b.unwrap();
+    }
+    let live = live.unwrap();
+    assert!(live.book(COIN).is_some(), "{notes:?}");
+    let (mut jumped, mut passed, mut fees) = (0, 0, 0);
+    for &(l, s) in &pairs {
+        let v = live.virtual_order(l).unwrap();
+        assert_eq!(v.rates_missing, 0, "{v:?}");
+        assert_eq!(
+            (v.jumped(), v.passed()),
+            sim.priority_effect(s).unwrap_or_default(),
+            "rate {}: {v:?}",
+            v.rate
+        );
+        assert_eq!(v.sz.0 - v.remaining().0, sim.order(s).filled.0);
+        assert_eq!(v.ahead(), sim.queue_position(s).map(|q| q.ahead));
+        jumped += v.jumped().0;
+        passed += v.passed().0;
+        fees += v.priority_fee;
+    }
+    assert_eq!(fees, sim.alo_priority_fees());
+    assert!(
+        pairs.len() > 100 && jumped > 0 && passed > 0,
+        "{} {jumped} {passed}",
+        pairs.len()
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A rate needs something to rank it by, and an order that can pay.
+#[test]
+fn rates_live_cannot_apply_are_refused() {
+    let w = Writer::new("refuse");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut notes = Vec::new();
+    feed(&w, &mut live, SEED + 1, SEED + 40, 65_536, &mut notes);
+    poll_until_state(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    let px = live.book("SOL").unwrap().best_bid().unwrap();
+    let mut place =
+        |tif, rate| live.place_order_paying("SOL", Side::Bid, px, Sz(100), tif, 1, rate);
+    assert!(place(Tif::Alo, 1).is_err());
+    assert!(place(Tif::Gtc, 1).is_err());
+    assert!(place(Tif::Ioc, 100_000_001).is_err());
+    assert!(place(Tif::Ioc, 100_000_000).is_ok());
+    assert!(place(Tif::Alo, 0).is_ok());
 }
 
 fn fixture_data() -> hl_replay::node::NodeData {

@@ -105,6 +105,10 @@ pub struct AloRates {
     /// all post-only (IOC priority, whose fee is in node fills'
     /// `priorityGas`, or anything the docs do not describe).
     pub non_alo_priced: u64,
+    /// The rate paid by each IOC order on the chosen assets that filled at
+    /// least in part, by oid, for [`crate::node::ranked_takers`]. Orders
+    /// that paid nothing are left out.
+    pub ioc: FxHashMap<u64, u64>,
 }
 
 impl AloRates {
@@ -233,13 +237,12 @@ struct OrderReq {
 }
 
 impl OrderReq {
+    fn tif(&self) -> Option<&str> {
+        self.t.as_ref()?.get("limit")?.get("tif")?.as_str()
+    }
+
     fn is_alo(&self) -> bool {
-        self.t
-            .as_ref()
-            .and_then(|t| t.get("limit"))
-            .and_then(|l| l.get("tif"))
-            .and_then(|v| v.as_str())
-            == Some("Alo")
+        self.tif() == Some("Alo")
     }
 }
 
@@ -257,8 +260,8 @@ fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
 }
 
 /// Oids of the order statuses in an action response, one per order, `None`
-/// where the order did not rest.
-fn resting_oids(resp: &RawValue, n: usize) -> Vec<Option<u64>> {
+/// where the order's status is not `kind` (`resting` or `filled`).
+fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
     let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
     let statuses = v
         .pointer("/res/response/data/statuses")
@@ -267,7 +270,8 @@ fn resting_oids(resp: &RawValue, n: usize) -> Vec<Option<u64>> {
     if let Some(sts) = statuses {
         for (slot, st) in out.iter_mut().zip(sts) {
             *slot = st
-                .pointer("/resting/oid")
+                .get(kind)
+                .and_then(|k| k.get("oid"))
                 .and_then(serde_json::Value::as_u64);
         }
     }
@@ -328,80 +332,97 @@ pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, Priorit
         if line.trim().is_empty() {
             continue;
         }
-        let err = |msg: String| PriorityError::Line { line: i + 1, msg };
-        let l: Line<'_> = serde_json::from_str(&line).map_err(|e| err(e.to_string()))?;
-        let ts = parse_time(l.abci_block.time).map_err(err)?;
-        out.blocks += 1;
-        out.first_ts_ns.get_or_insert(ts);
-        out.last_ts_ns = Some(ts);
-        if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
-            return Err(err("bundles and responses differ in number".into()));
+        read_block(&line, assets, &mut out)
+            .map_err(|msg| PriorityError::Line { line: i + 1, msg })?;
+    }
+    Ok(out)
+}
+
+/// Add one block's `replica_cmds` line to `out` ([`read_replica`]).
+pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Result<(), String> {
+    let l: Line<'_> = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let ts = parse_time(l.abci_block.time)?;
+    out.blocks += 1;
+    out.first_ts_ns.get_or_insert(ts);
+    out.last_ts_ns = Some(ts);
+    if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
+        return Err("bundles and responses differ in number".into());
+    }
+    for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
+        if b.signed_actions.len() != rs.len() {
+            return Err("actions and responses differ in number".into());
         }
-        for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
-            if b.signed_actions.len() != rs.len() {
-                return Err(err("actions and responses differ in number".into()));
+        for (sa, resp) in b.signed_actions.iter().zip(rs) {
+            let ty: ActionType<'_> =
+                serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+            let (orders, rate, modify): (Vec<OrderReq>, u64, bool) = match ty.ty {
+                "order" => {
+                    let a: Action =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    (a.orders, grouping_rate(a.grouping.as_ref()), false)
+                }
+                // A batch modify carries no grouping, so pays no rate
+                // (the docs support priority on order actions only).
+                "batchModify" => {
+                    let a: BatchModify =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    (a.modifies.into_iter().map(|m| m.order).collect(), 0, true)
+                }
+                "modify" => {
+                    let a: Modify =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    if assets.contains(&a.order.a) && a.order.is_alo() {
+                        out.modifies_unread += 1;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if !orders.iter().any(|o| assets.contains(&o.a)) {
+                continue;
             }
-            for (sa, resp) in b.signed_actions.iter().zip(rs) {
-                let ty: ActionType<'_> =
-                    serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
-                let (orders, rate, modify): (Vec<OrderReq>, u64, bool) = match ty.ty {
-                    "order" => {
-                        let a: Action = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        (a.orders, grouping_rate(a.grouping.as_ref()), false)
+            if !modify && !orders.iter().all(OrderReq::is_alo) {
+                if rate > 0 {
+                    out.non_alo_priced += 1;
+                    // An IOC order's status is `filled` or an error.
+                    if orders.iter().all(|o| o.tif() == Some("Ioc")) {
+                        let oids = status_oids(resp, orders.len(), "filled");
+                        out.ioc.extend(
+                            orders
+                                .iter()
+                                .zip(oids)
+                                .filter(|(o, _)| assets.contains(&o.a))
+                                .filter_map(|(_, oid)| Some((oid?, rate))),
+                        );
                     }
-                    // A batch modify carries no grouping, so pays no rate
-                    // (the docs support priority on order actions only).
-                    "batchModify" => {
-                        let a: BatchModify = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        (a.modifies.into_iter().map(|m| m.order).collect(), 0, true)
-                    }
-                    "modify" => {
-                        let a: Modify = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        if assets.contains(&a.order.a) && a.order.is_alo() {
-                            out.modifies_unread += 1;
-                        }
-                        continue;
-                    }
-                    _ => continue,
+                }
+                continue;
+            }
+            let oids = status_oids(resp, orders.len(), "resting");
+            for (o, oid) in orders.iter().zip(oids) {
+                if !assets.contains(&o.a) || !o.is_alo() {
+                    continue;
+                }
+                let Some(oid) = oid else {
+                    out.not_rested += 1;
+                    continue;
                 };
-                if !orders.iter().any(|o| assets.contains(&o.a)) {
-                    continue;
-                }
-                if !modify && !orders.iter().all(OrderReq::is_alo) {
-                    if rate > 0 {
-                        out.non_alo_priced += 1;
-                    }
-                    continue;
-                }
-                let oids = resting_oids(resp, orders.len());
-                for (o, oid) in orders.iter().zip(oids) {
-                    if !assets.contains(&o.a) || !o.is_alo() {
-                        continue;
-                    }
-                    let Some(oid) = oid else {
-                        out.not_rested += 1;
-                        continue;
-                    };
-                    out.orders.insert(
-                        oid,
-                        AloOrder {
-                            ts_ns: ts,
-                            asset: o.a,
-                            side: if o.b { Side::Bid } else { Side::Ask },
-                            px: o.p.parse().unwrap_or(f64::NAN),
-                            sz: o.s.parse().unwrap_or(f64::NAN),
-                            rate,
-                            modify,
-                        },
-                    );
-                }
+                out.orders.insert(
+                    oid,
+                    AloOrder {
+                        ts_ns: ts,
+                        asset: o.a,
+                        side: if o.b { Side::Bid } else { Side::Ask },
+                        px: o.p.parse().unwrap_or(f64::NAN),
+                        sz: o.s.parse().unwrap_or(f64::NAN),
+                        rate,
+                        modify,
+                    },
+                );
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Where a post-only add landed, counted in price levels from its side's

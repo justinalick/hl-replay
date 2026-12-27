@@ -772,6 +772,9 @@ enum DiffBody<'a> {
 struct FillEv<'a> {
     #[serde(borrow)]
     coin: &'a str,
+    /// Read only for the rate of a taker that paid for priority.
+    #[serde(default, borrow)]
+    px: &'a str,
     #[serde(borrow)]
     sz: &'a str,
     oid: u64,
@@ -808,14 +811,43 @@ pub fn off_book(dir: Option<&RawValue>) -> bool {
     })
 }
 
-/// Whether a fill's `priorityGas` is above zero (number or string).
-fn paid(gas: Option<&RawValue>) -> bool {
-    gas.is_some_and(|g| {
-        g.get()
-            .trim_matches('"')
-            .parse::<f64>()
-            .is_ok_and(|v| v > 0.0)
-    })
+/// A fill's `priorityGas` (number or string) if it is above zero.
+fn gas_paid(gas: Option<&RawValue>) -> Option<f64> {
+    gas.and_then(|g| g.get().trim_matches('"').parse::<f64>().ok())
+        .filter(|&v| v > 0.0 && v.is_finite())
+}
+
+/// A historical taker order that paid a priority fee on its fills
+/// (`priorityGas` in node fills), one per order and block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaidTaker {
+    /// Block time, ns.
+    pub ts_ns: u64,
+    /// The taker's order id.
+    pub oid: u64,
+    /// [`Event::seq`] of the last event the order caused: its last fill,
+    /// the remove of an order it emptied, or a side effect right after.
+    pub last_seq: u64,
+    /// The fee on its fills of this coin, in HYPE. The node rounds each
+    /// fill's fee up to 10^-8 HYPE.
+    pub gas: f64,
+    /// Price times size of those fills, in the quote currency.
+    pub notional: f64,
+}
+
+impl PaidTaker {
+    /// The rate it paid, in units of 10^-8 of filled notional, at a HYPE
+    /// price of `hype_px` (Hyperliquid converts at the spot mark price of
+    /// the moment, which the fills do not carry). `None` if the figures
+    /// give no rate. The node's rounding makes this an upper bound, by up
+    /// to 10^-8 HYPE a fill.
+    #[must_use]
+    pub fn rate(&self, hype_px: f64) -> Option<u64> {
+        let r = self.gas * hype_px / self.notional * 1e8;
+        // At most 100%, which Hyperliquid caps the rate at.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (r.is_finite() && r > 0.0).then(|| r.ceil().min(1e8) as u64)
+    }
 }
 
 #[derive(Deserialize)]
@@ -904,8 +936,34 @@ pub struct NodeData {
     /// priority fee: a hypothetical taker, which pays none, goes after
     /// those blocks' historical takers ([`crate::sim::Simulator::with_paid_takers`]).
     pub paid_taker_blocks: Vec<u64>,
+    /// The taker orders that paid, with their place among the events, in
+    /// stream order ([`ranked_takers`]). An order none of whose fills
+    /// matched an event is left out; its block is still in
+    /// [`Self::paid_taker_blocks`].
+    pub paid_takers: Vec<PaidTaker>,
     /// Counts.
     pub report: NodeReport,
+}
+
+/// The paid takers with the rate of each, for
+/// [`crate::sim::Simulator::with_taker_priority`]: from `rates` by oid
+/// ([`crate::priority::AloRates::ioc`], exact) where it has the order, else
+/// from the fee and `hype_px`, else unknown.
+#[must_use]
+pub fn ranked_takers(
+    paid: &[PaidTaker],
+    rates: Option<&FxHashMap<u64, u64>>,
+    hype_px: Option<f64>,
+) -> Vec<crate::sim::RankedTaker> {
+    paid.iter()
+        .map(|t| crate::sim::RankedTaker {
+            ts_ns: t.ts_ns,
+            last_seq: t.last_seq,
+            rate: rates
+                .and_then(|r| r.get(&t.oid).copied())
+                .or_else(|| hype_px.and_then(|p| t.rate(p))),
+        })
+        .collect()
 }
 
 /// Reads node files for one coin.
@@ -1410,14 +1468,22 @@ impl LiveDecoder {
 
     /// Hand out coin `k`'s events decoded so far (their `seq` keeps
     /// counting across calls), its unmatched maker fills since the last
-    /// call with the first one's order, and whether a taker of those blocks paid a priority fee.
-    pub(crate) fn take(&mut self, k: usize, out: &mut Vec<Event>) -> (Option<(usize, u64)>, bool) {
+    /// call with the first one's order, and whether a taker of those
+    /// blocks paid a priority fee, with the ones that did.
+    pub(crate) fn take(
+        &mut self,
+        k: usize,
+        out: &mut Vec<Event>,
+        takers: &mut Vec<PaidTaker>,
+    ) -> (Option<(usize, u64)>, bool) {
         let st = &mut self.states[k];
         st.seq_base += st.events.len() as u64;
         out.clear();
         std::mem::swap(out, &mut st.events);
         let paid = !st.paid_taker_blocks.is_empty();
         st.paid_taker_blocks.clear();
+        takers.clear();
+        std::mem::swap(takers, &mut st.paid_takers);
         let n = std::mem::take(&mut st.report.fills_unmatched);
         (st.unmatched_oid.take().map(|oid| (n, oid)), paid)
     }
@@ -1433,6 +1499,8 @@ struct MakerFill {
     oid: u64,
     sz: Sz,
     class: Class,
+    /// The order that took it.
+    taker: Option<u64>,
     /// Either side's `dir` says it was no book trade ([`off_book`]).
     off_book: bool,
 }
@@ -1447,6 +1515,9 @@ struct State<'r> {
     has_statuses: bool,
     paid_block: bool,
     paid_taker_blocks: Vec<u64>,
+    paid_takers: Vec<PaidTaker>,
+    /// The current block's paying taker orders: (oid, fee, notional).
+    paying: Vec<(u64, f64, f64)>,
     first: Option<u64>,
     last: Option<u64>,
     events: Vec<Event>,
@@ -1457,7 +1528,8 @@ struct State<'r> {
     /// Oids that traded as the aggressor in the current block.
     takers: FxHashSet<u64>,
     /// Orders emptied by a fill: their remove is a fill's.
-    emptied: FxHashMap<u64, Class>,
+    /// With the class, the order that emptied it.
+    emptied: FxHashMap<u64, (Class, Option<u64>)>,
 }
 
 impl<'r> State<'r> {
@@ -1468,6 +1540,8 @@ impl<'r> State<'r> {
             has_statuses,
             paid_block: false,
             paid_taker_blocks: Vec::new(),
+            paid_takers: Vec::new(),
+            paying: Vec::new(),
             first: None,
             last: None,
             events: Vec::new(),
@@ -1480,12 +1554,24 @@ impl<'r> State<'r> {
 
     fn block_fills(&mut self, fills: &[&FillEv], line: usize) -> Result<Vec<MakerFill>, NodeError> {
         self.takers.clear();
-        let mut taker_class: FxHashMap<u64, (Class, bool)> = FxHashMap::default();
+        self.paying.clear();
+        let mut taker_class: FxHashMap<u64, (Class, bool, u64)> = FxHashMap::default();
         for f in fills {
             if f.crossed {
-                if paid(f.priority_gas) {
+                if let Some(gas) = gas_paid(f.priority_gas) {
                     self.report.priority_fills += 1;
                     self.paid_block = true;
+                    // NaN for a price or size that does not parse: the
+                    // order's rate is then unknown.
+                    let num = |x: &str| x.parse::<f64>().unwrap_or(f64::NAN);
+                    let notional = num(f.px) * num(f.sz);
+                    match self.paying.iter_mut().find(|p| p.0 == f.oid) {
+                        Some(p) => {
+                            p.1 += gas;
+                            p.2 += notional;
+                        }
+                        None => self.paying.push((f.oid, gas, notional)),
+                    }
                 }
                 self.takers.insert(f.oid);
                 let c = if f.twap_id.is_some() {
@@ -1493,7 +1579,7 @@ impl<'r> State<'r> {
                 } else {
                     Class::Taker
                 };
-                taker_class.insert(f.tid, (c, off_book(f.dir)));
+                taker_class.insert(f.tid, (c, off_book(f.dir), f.oid));
             }
         }
         let mut out = Vec::new();
@@ -1506,14 +1592,14 @@ impl<'r> State<'r> {
                 .scale
                 .parse_sz(f.sz)
                 .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
-            let (class, taker_off) = taker_class
+            let (class, taker_off, taker) = taker_class
                 .get(&f.tid)
-                .copied()
-                .unwrap_or((Class::Taker, false));
+                .map_or((Class::Taker, false, None), |&(c, o, t)| (c, o, Some(t)));
             out.push(MakerFill {
                 oid: f.oid,
                 sz,
                 class,
+                taker,
                 off_book: taker_off || off_book(f.dir),
             });
         }
@@ -1538,16 +1624,23 @@ impl<'r> State<'r> {
         // status explained as anything but a cancel: if the same user adds
         // on the same side next, the two are the halves of a modify.
         let mut prev_remove: Option<(&str, Side)> = None;
+        // The taker order behind the previous event, and the last event of
+        // each paying one.
+        let mut taker: Option<u64> = None;
+        let mut last_seq: FxHashMap<u64, u64> = FxHashMap::default();
         for e in evs {
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
             let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
             let raw = e.raw_book_diff.get();
-            let (kind, class) = if raw == "\"remove\"" {
+            let (kind, class, by) = if raw == "\"remove\"" {
                 self.remove_kind(e.oid)
             } else {
                 match serde_json::from_str(raw).map_err(|err| bad(&err))? {
-                    DiffBody::New(n) => self.new_kind(e.oid, &n).map_err(|err| bad(&err))?,
+                    DiffBody::New(n) => {
+                        let (kind, class) = self.new_kind(e.oid, &n).map_err(|err| bad(&err))?;
+                        (kind, class, None)
+                    }
                     DiffBody::Update(u) => self
                         .update_kind(e.oid, &u, &mut maker)
                         .map_err(|err| bad(&err))?,
@@ -1564,8 +1657,14 @@ impl<'r> State<'r> {
                 } => self.events[before..]
                     .last()
                     .map_or(Class::Lead, |p| p.class),
-                _ => class,
+                _ => {
+                    taker = by;
+                    class
+                }
             };
+            if let Some(t) = taker.filter(|t| self.paying.iter().any(|p| p.0 == *t)) {
+                last_seq.insert(t, self.seq_base + self.events.len() as u64);
+            }
             let removed = match kind {
                 EventKind::Remove {
                     reason: RemoveReason::Unknown | RemoveReason::Cancel,
@@ -1602,6 +1701,19 @@ impl<'r> State<'r> {
                 self.unmatched_oid.get_or_insert(m.oid);
             }
         }
+        let from = self.paid_takers.len();
+        for (oid, gas, notional) in self.paying.drain(..) {
+            if let Some(&last_seq) = last_seq.get(&oid) {
+                self.paid_takers.push(PaidTaker {
+                    ts_ns: ts,
+                    oid,
+                    last_seq,
+                    gas,
+                    notional,
+                });
+            }
+        }
+        self.paid_takers[from..].sort_unstable_by_key(|t| t.last_seq);
         if std::mem::take(&mut self.paid_block) {
             self.paid_taker_blocks.push(ts);
         }
@@ -1612,7 +1724,9 @@ impl<'r> State<'r> {
         Ok(())
     }
 
-    fn remove_kind(&mut self, oid: u64) -> (EventKind, Class) {
+    /// The remove's kind and class, and for one that a fill emptied the
+    /// order that took it.
+    fn remove_kind(&mut self, oid: u64) -> (EventKind, Class, Option<u64>) {
         let out = self.remove_kind_inner(oid);
         // A live decoder runs for days: forget what the statuses said about
         // an order once it leaves the book (oids are never reused).
@@ -1625,10 +1739,10 @@ impl<'r> State<'r> {
         out
     }
 
-    fn remove_kind_inner(&mut self, oid: u64) -> (EventKind, Class) {
-        if let Some(class) = self.emptied.remove(&oid) {
+    fn remove_kind_inner(&mut self, oid: u64) -> (EventKind, Class, Option<u64>) {
+        if let Some((class, taker)) = self.emptied.remove(&oid) {
             let reason = RemoveReason::Fill;
-            return (EventKind::Remove { reason }, class);
+            return (EventKind::Remove { reason }, class, taker);
         }
         let reason = if let Some(&r) = self.r.cancels.get(&oid) {
             r
@@ -1642,7 +1756,7 @@ impl<'r> State<'r> {
         } else {
             Class::Cancel
         };
-        (EventKind::Remove { reason }, class)
+        (EventKind::Remove { reason }, class, None)
     }
 
     fn new_kind(&mut self, oid: u64, n: &NewBody) -> Result<(EventKind, Class), NumError> {
@@ -1671,7 +1785,7 @@ impl<'r> State<'r> {
         oid: u64,
         u: &UpdateBody,
         maker: &mut VecDeque<MakerFill>,
-    ) -> Result<(EventKind, Class), NumError> {
+    ) -> Result<(EventKind, Class, Option<u64>), NumError> {
         let before = self.r.scale.parse_sz(u.orig_sz)?;
         let after = self.r.scale.parse_sz(u.new_sz)?;
         let cut = before.0.checked_sub(after.0);
@@ -1681,15 +1795,15 @@ impl<'r> State<'r> {
         Ok(if let Some(m) = hit.and_then(|k| maker.remove(k)) {
             self.report.fills += 1;
             if after.0 == 0 {
-                self.emptied.insert(oid, m.class);
+                self.emptied.insert(oid, (m.class, m.taker));
             }
-            (EventKind::Fill { before, after }, m.class)
+            (EventKind::Fill { before, after }, m.class, m.taker)
         } else {
             self.report.resizes += 1;
             if self.r.reduce_only.contains(&oid) {
                 self.report.resizes_reduce_only += 1;
             }
-            (EventKind::Resize { before, after }, Class::Taker)
+            (EventKind::Resize { before, after }, Class::Taker, None)
         })
     }
 
@@ -1702,6 +1816,7 @@ impl<'r> State<'r> {
             blocks: self.first.zip(self.last),
             events: self.events,
             paid_taker_blocks: self.paid_taker_blocks,
+            paid_takers: self.paid_takers,
             report,
         }
     }
