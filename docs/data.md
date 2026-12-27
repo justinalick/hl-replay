@@ -105,8 +105,8 @@ The bundled Oxford fixture's own notes are in `hl_replay/fixture/ATTRIBUTION.md`
 
 ## What you cannot get without a node
 
-- **Anything from 2026, and anything after the priority-fee cutover (2026-04-13).** No public dataset has L4 data with order statuses for it. The Oxford data ends on 2025-12-31 and predates priority fees and ALO priority, so it cannot test how priority placements change queue position. The only 2026 data here is the two bundled 12-minute node fixtures.
-- **Any coin but BTC, ETH and SOL**, including HIP-3 markets (apart from the bundled `xyz:GOLD` fixture).
+- **2026 data that hl-replay reads, beyond the two bundled 12-minute node fixtures.** The Oxford data ends on 2025-12-31 and predates priority fees and ALO priority (2026-04-13), so it cannot test how priority placements change queue position. Public 2026 data does exist, but hl-replay does not read it yet: D. Zhai, "Hyperliquid Level-4 Order Flow Data, July 2026: Ten Perpetual Markets", Zenodo, [doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234), CC BY 4.0. It holds order statuses, book diffs and trades of BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR and PUMP for July 2026, about 92 GB. Its schema (read 2026-12-27) lists no book snapshots, and a new order's diff gives a size but no `insertBefore`, the field that places a priority order in the queue. Until 2026-12-27 this page said no such dataset existed ([corrections](corrections.md)).
+- **Any coin but BTC, ETH and SOL** in a form hl-replay reads, including HIP-3 markets (apart from the bundled `xyz:GOLD` fixture).
 - **Node-verified replays.** Node data is checked against the node's own L4 checkpoints; Oxford data has no book snapshots, so it is checked for internal consistency only ([correctness.md](correctness.md)).
 - **Live books.** `hl_replay.Live` follows a running node's files ([live.md](live.md)).
 - **The past from a new node.** A node records from when you start it.
