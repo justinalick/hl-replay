@@ -13,7 +13,7 @@ use hl_replay::reconcile;
 use hl_replay::replay::{Replay, ReplayConfig};
 use hl_replay::sim::{OrderId, SimConfig, Simulator, Tif};
 use hl_replay::strategy::{Ctx, NoOp, Runner, Strategy};
-use hl_replay::{Side, Sz};
+use hl_replay::{Px, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -102,7 +102,39 @@ fn benches(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    // A market maker: five quotes a side, all pulled and sent again after
+    // every block. What it costs over `runner_noop` must not grow with the
+    // orders it has already sent.
+    g.bench_function("runner_requoter", |b| {
+        b.iter_batched(
+            || seeded.clone(),
+            |book| {
+                let r = Replay::new(book, black_box(&f.joined.events), ReplayConfig::default());
+                let sim = Simulator::unverified(r, SimConfig::default());
+                Runner::new(sim, Requoter::default()).run().unwrap()
+            },
+            BatchSize::LargeInput,
+        );
+    });
     g.finish();
+}
+
+#[derive(Default)]
+struct Requoter(Vec<OrderId>);
+
+impl Strategy for Requoter {
+    fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
+        for id in self.0.drain(..) {
+            ctx.cancel(id);
+        }
+        if let (Some(bid), Some(ask)) = (ctx.book().best_bid(), ctx.book().best_ask()) {
+            for i in 0..5 {
+                let (b, a) = (Px(bid.0 - i), Px(ask.0 + i));
+                self.0.push(ctx.submit(Side::Bid, b, Sz(100), Tif::Alo));
+                self.0.push(ctx.submit(Side::Ask, a, Sz(100), Tif::Alo));
+            }
+        }
+    }
 }
 
 #[derive(Default)]
