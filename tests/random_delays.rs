@@ -1,5 +1,6 @@
 //! Delays drawn per action, on the public SOL node fixture.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use hyperghost::delays::{Action, Delays, Sample};
@@ -174,19 +175,19 @@ fn actions_land_when_the_draw_says() {
     let d = drawn(20_000_000_000);
     let ((orders, _), s) = run(&l, 1, Some((d.clone(), 3)));
     assert_eq!(orders.len(), s.sent.len());
-    let mut seen = [std::collections::BTreeSet::new(), Default::default()];
+    let mut seen = [BTreeSet::new(), BTreeSet::new()];
     for (o, &(done, ts)) in orders.iter().zip(&s.sent) {
         let a = if o.tif == Tif::Alo {
             Action::PostOnly
         } else {
             Action::Taker
         };
-        let k = d.draw(3, ts, a).get();
+        let drawn = d.draw(3, ts, a).get();
         if o.status == Status::Pending {
             continue;
         }
-        assert_eq!(o.live_block, done + k - 1);
-        seen[usize::from(a == Action::Taker)].insert(k);
+        assert_eq!(o.live_block, done + drawn - 1);
+        seen[usize::from(a == Action::Taker)].insert(drawn);
     }
     assert!(seen.iter().all(|s| s.len() > 3), "{seen:?}");
     let mut checked = 0;

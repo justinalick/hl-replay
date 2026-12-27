@@ -1045,10 +1045,9 @@ impl Scan {
     /// How an order that landed was sent, as far as its delay goes.
     fn placed_as(&self, r: &LogRow) -> Action {
         match r.tif {
-            Some(Tif::Alo) => Action::PostOnly,
             Some(Tif::Gtc | Tif::Ioc) => Action::Taker,
             None if self.took.contains_key(&r.oid) => Action::Taker,
-            None => Action::PostOnly,
+            Some(Tif::Alo) | None => Action::PostOnly,
         }
     }
 
