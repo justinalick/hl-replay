@@ -32,8 +32,36 @@ fn lines(kind: &str) -> Vec<String> {
         .collect()
 }
 
+/// How long a test waits for live mode to get somewhere: 20 s, or
+/// `HL_REPLAY_TEST_DEADLINE_S` seconds (for a machine under heavy load).
+fn test_deadline() -> Duration {
+    static DEADLINE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *DEADLINE.get_or_init(|| {
+        let set = std::env::var("HL_REPLAY_TEST_DEADLINE_S").ok();
+        Duration::from_secs(set.map_or(20, |s| s.parse().expect("whole seconds")))
+    })
+}
+
+/// Ends the test process if a test is still running after 15 deadlines (5
+/// minutes). The deadlines above bound the tests' own loops; this bounds
+/// what they cannot, a call or a thread join that never returns.
+fn watchdog(name: &str) -> std::sync::mpsc::Sender<()> {
+    let (alive, done) = std::sync::mpsc::channel::<()>();
+    let (name, limit) = (name.to_owned(), 15 * test_deadline());
+    std::thread::spawn(move || {
+        if done.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("the live test {name:?} hung: still running after {limit:?}");
+            std::process::abort();
+        }
+    });
+    alive
+}
+
 /// A node data directory being written.
 struct Writer {
+    /// Dropped with the writer, which every test makes first and so drops
+    /// last: after its `Live`, whose file watch has a thread to stop.
+    _watchdog: std::sync::mpsc::Sender<()>,
     root: PathBuf,
     ck: PathBuf,
     diffs: Vec<String>,
@@ -51,6 +79,7 @@ impl Writer {
             fs::create_dir_all(root.join(format!("node_{s}_by_block/hourly/20260206"))).unwrap();
         }
         Self {
+            _watchdog: watchdog(name),
             root,
             ck,
             diffs: lines("raw_book_diffs"),
@@ -137,13 +166,13 @@ fn feed(w: &Writer, live: &mut Live, from: u64, to: u64, chunk: usize, notes: &m
 
 /// Poll until `done` holds (the reader lists directories and reads
 /// checkpoints on its own clock, so one poll after a write may not see
-/// everything yet). Gives up after 20 s.
+/// everything yet). Gives up at [`test_deadline`].
 fn poll_until(live: &mut Live, notes: &mut Vec<Note>, done: impl Fn(&[Note]) -> bool) {
     poll_until_state(live, notes, |_, n| done(n));
 }
 
 fn poll_until_state(live: &mut Live, notes: &mut Vec<Note>, done: impl Fn(&Live, &[Note]) -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + test_deadline();
     while std::time::Instant::now() < end {
         notes.extend(live.poll().unwrap().notes);
         if done(live, notes) {
@@ -682,15 +711,15 @@ fn a_write_wakes_the_watch() {
             f.write_all(next.as_bytes()).unwrap();
         })
     };
-    let mut cfg_wait = Duration::from_secs(10);
+    let mut cfg_wait = test_deadline() / 2;
     let t0 = std::time::Instant::now();
     // `rescan_every` (100 ms) bounds each wait; keep waiting until woken.
     while !live.wait(cfg_wait) {
         cfg_wait = cfg_wait.saturating_sub(t0.elapsed());
-        assert!(t0.elapsed() < Duration::from_secs(10), "no wake-up");
+        assert!(t0.elapsed() < test_deadline() / 2, "no wake-up");
     }
     writer.join().unwrap();
-    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert!(t0.elapsed() < test_deadline() / 4, "{:?}", t0.elapsed());
 
     let mut cfg = w.cfg();
     cfg.watch = false;
@@ -872,7 +901,7 @@ fn stream_matches_every_block_and_fill() {
     let data = fixture_data();
     let mut expected = fixture_checkpoint(SEED).book(32000, 4096).unwrap();
     let mut events = data.events.iter().peekable();
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let deadline = std::time::Instant::now() + 3 * test_deadline();
     let mut next = SEED + 1;
     let mut fills = 0;
     let mut empty = 0;
@@ -938,7 +967,7 @@ fn later_gap_does_not_discard_a_valid_prefix() {
         };
         let mut received = Vec::new();
         let mut drain = |live: &mut Live, through: u64| {
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let until = std::time::Instant::now() + test_deadline();
             loop {
                 assert!(std::time::Instant::now() < until);
                 let (p, frame) = live.poll_block().unwrap();
@@ -1112,7 +1141,7 @@ fn poll_block_never_publishes_time_going_back() {
     let mut stopped = false;
     // Until block `through` is published, or with none, until a stop.
     let mut drain = |live: &mut Live, through: Option<u64>| {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + test_deadline();
         while !through.map_or(stopped, |h| published.last().is_some_and(|b| b.0 == h)) {
             assert!(std::time::Instant::now() < end, "{published:?}");
             let (p, frame) = live.poll_block().unwrap();
@@ -1204,7 +1233,7 @@ fn a_reseed_never_serves_a_block_earlier_than_one_served() {
     let mut notes: Vec<Note> = Vec::new();
     // Poll blocks until `done`, then a few more polls.
     let mut drain = |live: &mut Live, done: &Until| {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + test_deadline();
         while !done(live, &notes, &published) {
             assert!(
                 std::time::Instant::now() < end,
