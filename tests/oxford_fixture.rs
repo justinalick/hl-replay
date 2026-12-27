@@ -59,6 +59,7 @@ fn fixture_reconciles() {
             blocks_with_several_batches: 6,
             modifies: 933,
             seeds: 1982,
+            seeds_moved_ahead: 0,
             seeds_size_uncertain: 0,
             seeds_opened_in_first_block: 0,
             adds_partially_filled_on_arrival: 1,
