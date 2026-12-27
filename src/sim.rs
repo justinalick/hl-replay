@@ -607,7 +607,9 @@ pub struct SimConfig {
     /// takers take size from the historical orders they hit, for every
     /// later event, and hypothetical resting orders take historical flow
     /// in price-time priority, each lot once. Off by default, where the
-    /// historical book is never changed.
+    /// historical book is never changed and each hypothetical order is
+    /// filled on its own: several open at once on one side can fill on the
+    /// same traded size, so turn this on for ladders.
     pub impact: bool,
 }
 

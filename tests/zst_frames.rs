@@ -320,6 +320,32 @@ fn a_bad_first_header_is_invalid_data_naming_frame_1() {
     assert_eq!(decoded(read_bytes(&t, &skippable(b"x"))), b"");
 }
 
+/// A block may decode to 128 KiB at most. This one, of 350 bytes, says to
+/// repeat one byte for 6.5 MB, and one of 128 KB could say several GB
+/// (RUSTSEC-2026-0344): refused before that much memory is taken. `zstd -t`
+/// refuses it too.
+#[test]
+fn a_block_that_decodes_to_too_much_is_refused() {
+    const SEQUENCES: usize = 100;
+    // Raw literals, one for each sequence (12-bit size).
+    let mut block = (0b0100 | (SEQUENCES << 4)).to_le_bytes()[..2].to_vec();
+    block.extend([b'a'; SEQUENCES]);
+    // One code for all sequences (RLE tables): 1 literal, offset 1, and a
+    // match of 65,539 bytes plus 16 bits.
+    block.extend([u8::try_from(SEQUENCES).unwrap(), 0b0101_0100, 1, 2, 52]);
+    // 18 zero bits for each sequence, then the bit that ends them.
+    let bits = 18 * SEQUENCES;
+    block.extend(vec![0; bits / 8]);
+    block.push(1 << (bits % 8));
+    let head = (block.len() << 3) | 0b101;
+    let mut file = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0x50];
+    file.extend(&head.to_le_bytes()[..3]);
+    file.extend(&block);
+    let t = Tmp::new("bomb");
+    let path = t.write("x.zst", &file);
+    assert_damage(&damage(read_path(&path)), &path, 1);
+}
+
 /// The committed `printf '{"block_number":1}\n' | zstd --zstd=wlog=27`:
 /// one frame with a 128 MiB window.
 fn wlog27() -> Vec<u8> {
@@ -425,7 +451,13 @@ fn a_declared_content_size_must_match() {
                 let path = t.write("x.zst", &file);
                 let e = failed(read_path(&path));
                 assert_damage(&e, &path, at);
-                assert!(e.to_string().contains("content size"), "{hdr:?}: {e}");
+                // ruzstd itself refuses a block larger than a single
+                // segment's declared size.
+                let e = e.to_string();
+                assert!(
+                    e.contains("content size") || e.contains("DecompressedSizeTooLarge"),
+                    "{hdr:?}: {e}"
+                );
             }
         }
     }

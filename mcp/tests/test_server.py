@@ -117,7 +117,7 @@ def test_over_mcp():
             assert set(tools) == {"load_window", "book", "simulate_order", "queue_position"}
             for name in ("simulate_order", "queue_position"):
                 d = tools[name].description.lower()
-                assert "invisible" in d and "circular" in d
+                assert "invisible" in d and "docs/fidelity.md" in d
             assert "issue 30" in tools["simulate_order"].description
             bad = await c.call_tool("book", {"window": "nope"})
             assert bad.is_error
@@ -144,3 +144,22 @@ def test_window_id_collision_preserves_existing_windows(tmp_path):
     for stem, wid in zip(stems, ids, strict=True):
         assert store.load(str(stem))["window"] == wid
         assert store.get(wid).stem == stem.name
+
+
+def test_runs_on_the_bindings_in_this_repository():
+    # The requirement once capped hl-replay below the current release, so
+    # installing this package replaced the build under test with an old one.
+    import re
+    from importlib.metadata import version
+
+    cargo = (Path(__file__).resolve().parents[2] / "python/Cargo.toml").read_text()
+    here = re.search(r'^version = "([^"]+)"', cargo, re.M).group(1)
+    assert version("hl-replay") == here
+
+
+def test_caveats_do_not_contradict_each_other():
+    # Withdrawn in 0.5.0 (docs/corrections.md): an order the data never
+    # touches cannot make a resting order fill too early.
+    text = " ".join(CAVEATS)
+    assert "too early" not in text
+    assert "not high" not in text

@@ -491,3 +491,92 @@ fn a_fast_catch_up_is_verified_on_the_way() {
     // Once: not again for the same blocks.
     assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
+
+/// A stream that waited for another at the read-ahead limit did not pause:
+/// no stall is reported for it once the other resumes.
+#[test]
+fn a_stream_held_back_by_another_is_not_called_stalled() {
+    let n = Node::new();
+    n.file_seed();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let mut cfg = n.cfg();
+    cfg.max_read_ahead = 1 << 20;
+    cfg.stall = Duration::from_secs(1);
+    let mut live = Live::open(cfg).unwrap();
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+    n.write("raw_book_diffs", "16", SEED + 101, SEED + 2_000);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1_500) {
+        notes.extend(live.poll().unwrap().notes);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    n.write("fills", "16", SEED + 101, SEED + 2_000);
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.head().is_some_and(|h| h.0 == SEED + 2_000)
+    });
+    let stalled: Vec<_> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::Stall { stream, .. } => Some(stream.name()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stalled, ["fills"], "{notes:?}");
+}
+
+/// A snapshot that can never be used (here a market the node does not have)
+/// is asked for less and less often: each is hundreds of MB for the node.
+#[test]
+fn snapshots_that_keep_failing_are_asked_for_less_often() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.markets = vec![("NOSUCH".into(), Scale::perp(2))];
+    cfg.info_server = Some(info_server(at, Arc::clone(&asked)));
+    let mut live = Live::open(cfg).unwrap();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(35) {
+        live.poll().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // At the start, after 10 s and after 20 more; not every 10 s.
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+}
+
+/// The blocks after a checkpoint do not fit it: another is asked for at
+/// once, as at any stop.
+#[test]
+fn a_checkpoint_the_blocks_contradict_is_replaced_at_once() {
+    let n = Node::new();
+    n.write_both("16", SEED + 1, SEED + 100);
+    let (at, asked) = (Arc::new(AtomicU64::new(SEED)), Arc::new(AtomicU64::new(0)));
+    let mut cfg = n.cfg();
+    cfg.info_server = Some(info_server(Arc::clone(&at), Arc::clone(&asked)));
+    let mut live = Live::open(cfg).unwrap();
+    // Take out an order that a later block removes.
+    let p = n.ck().join(format!("{SEED}.l4_snapshot.json"));
+    let whole = fs::read_to_string(&p).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&whole).unwrap();
+    let diffs = n.text("raw_book_diffs", SEED + 1, SEED + 100);
+    let mut cut = 0;
+    for side in v[1][0][1].as_array_mut().unwrap() {
+        let orders = side.as_array_mut().unwrap();
+        let before = orders.len();
+        orders.retain(|o| {
+            let o = if o.is_array() { &o[1] } else { o };
+            !diffs.contains(&format!("\"oid\":{},", o["oid"]))
+        });
+        cut += before - orders.len();
+    }
+    assert!(cut > 0);
+    fs::write(&p, v.to_string()).unwrap();
+    at.store(END, Ordering::SeqCst);
+    let mut notes = Vec::new();
+    poll_until(&mut live, &mut notes, |l, _| l.counts().stopped == 1);
+    n.write_both("16", SEED + 101, END);
+    poll_until(&mut live, &mut notes, |l, _| {
+        l.health() == &Health::Serving { verified: END }
+    });
+}
