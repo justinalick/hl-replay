@@ -30,4 +30,4 @@ hyperghost reads files and network input it does not control. These are in scope
 
 ## Supported versions
 
-Only the latest minor release gets fixes, security fixes included (today 0.12.x).
+Only the latest minor release gets fixes, security fixes included (the one marked **Latest** on the [releases page](https://github.com/justinalick/hyperghost/releases)).
