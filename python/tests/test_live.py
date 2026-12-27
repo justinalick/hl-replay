@@ -83,6 +83,18 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
     assert live.l2("BTC", 1) is None if False else True
 
 
+def test_live_checks_the_flow_option(tmp_path):
+    ck = tmp_path / "ck"
+    ck.mkdir()
+    shutil.copy(FIX / f"sol_{SEED}_l4_checkpoint.json.gz", ck)
+    hyperghost.Live(tmp_path, ck, {"SOL": 2}, flow="per_order")
+    try:
+        hyperghost.Live(tmp_path, ck, {"SOL": 2}, flow="alone")
+        raise AssertionError("unknown flow accepted")
+    except ValueError as e:
+        assert "flow" in str(e)
+
+
 def test_live_demo_plays_the_bundled_fixture():
     with hyperghost.LiveDemo(speed=2000) as demo:
         first, last = demo.blocks

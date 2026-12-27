@@ -99,6 +99,10 @@ class Live:
     actions-and-responses``), and ``asset_ids`` for markets other than BTC,
     ETH and SOL. For IOC orders ``hype_px``, the price of HYPE, is enough
     (keep it current with ``set_hype_px``).
+
+    The hypothetical orders resting in one market share its trades, each
+    traded lot filling at most one of them, as in
+    :meth:`NodeReplay.simulate`; ``flow="per_order"`` fills each on its own.
     """
 
     def __init__(
@@ -117,6 +121,7 @@ class Live:
         replica_cmds: str | PathLike[str] | None = None,
         asset_ids: dict[str, int] | None = None,
         hype_px: float | None = None,
+        flow: str = "shared",
     ) -> None:
         assets = {"BTC": 0, "ETH": 1, "SOL": 5} | (asset_ids or {})
         if replica_cmds is not None and (missing := [c for c in markets if c not in assets]):
@@ -135,6 +140,7 @@ class Live:
             None if replica_cmds is None else str(Path(replica_cmds).expanduser()),
             [] if replica_cmds is None else [assets[c] for c in markets],
             hype_px,
+            flow,
         )
 
     def poll(self) -> dict:
@@ -637,7 +643,7 @@ class Simulation:
       simulated window; for instance ``blocks_unchecked`` counts blocks
       left out of the replay.
     - ``options``: ``latency`` with ``latency_unit`` (``"blocks"``),
-      ``cancel_timing``, ``impact``, ``risk``, ``maker_fee``,
+      ``cancel_timing``, ``flow``, ``impact``, ``risk``, ``maker_fee``,
       ``taker_fee`` and ``order_rules_checked`` (always True).
     - ``priority``: ``cutover_ns`` and ``cutover_utc`` (2026-04-13, when
       priority fees went live), ``window_vs_cutover`` (``"before"``,
@@ -721,7 +727,8 @@ class _Replay:
         return self._window
 
     def _assumptions(self, strategy, latency, cancel_timing, maker_fee, taker_fee,
-                     impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None) -> dict:
+                     impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None,
+                     flow="shared") -> dict:
         """What a simulation result rests on: see :class:`Simulation`."""
         h0, t0, h1, t1 = self._first_last()
         report = {str(k): int(v) for k, v in self._session.report().items()}
@@ -788,6 +795,7 @@ class _Replay:
                 "latency": int(latency),
                 "latency_unit": "blocks",
                 "cancel_timing": cancel_timing,
+                "flow": flow,
                 "impact": bool(impact),
                 "risk": risk,
                 "maker_fee": float(maker_fee),
@@ -872,6 +880,7 @@ class _Replay:
         risk: bool = False,
         taker_rate_bps: float = 0.0,
         hype_px: float | None = None,
+        flow: str = "shared",
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
@@ -881,13 +890,16 @@ class _Replay:
         1.5 bp. Both rates must be finite. A negative maker fee is a rebate.
         Inventory is marked at the unrounded historical midpoint, including
         half price units. By default hypothetical
-        orders never change the historical book, and each is filled on its
-        own: several open at once on one side can fill on the same traded
-        size, so use ``impact=True`` for ladders. ``impact=True`` turns on
-        market-impact mode (DESIGN.md section 7): hypothetical takers take
-        size from the orders they hit, and hypothetical resting orders take
-        each lot of historical flow once, in price-time priority. First
-        order only: nobody reacts to the hypothetical orders.
+        orders never change the historical book, and those resting at the
+        same time share what traded: each traded lot fills at most one of
+        them, in price then time priority. ``flow="per_order"`` fills each
+        on its own instead, for many unrelated what-ifs in one run; their
+        fills must then not be added up, since several can fill on the same
+        lots (the default up to 0.13.0). ``impact=True`` turns on
+        market-impact mode (DESIGN.md section 7): hypothetical takers also
+        take size from the orders they hit, so two of them never take the
+        same size. First order only: nobody reacts to the hypothetical
+        orders.
 
         ``alo_rates`` (from :func:`read_replica`, covering the replayed
         blocks) models post-only priority from the rates real orders paid,
@@ -913,11 +925,11 @@ class _Replay:
         taker = _rate_units("taker_rate_bps", taker_rate_bps)
         raw = self._session.simulate(
             strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
-            taker, hype_px
+            taker, hype_px, flow
         )
         return Simulation(raw, self._assumptions(
             strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw,
-            taker, hype_px
+            taker, hype_px, flow
         ))
 
     def priority_fees(self, alo_rates: AloRates) -> dict:
@@ -1457,6 +1469,7 @@ def simulate_segments(
     risk: bool = False,
     taker_rate_bps: float = 0.0,
     hype_px: float | None = None,
+    flow: str = "shared",
 ) -> Simulation:
     """Run ``strategy`` across many verified windows with the memory of one.
 
@@ -1506,10 +1519,10 @@ def simulate_segments(
             yield r
 
     raw = _simulate_segments(each(), strategy, latency, cancel_timing, maker_fee, taker_fee,
-                             impact, rate, alo_rates, risk, taker, hype_px)
+                             impact, rate, alo_rates, risk, taker, hype_px, flow)
     end = last[0]
     a = end._assumptions(strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate,
-                         alo_rates, risk, raw, taker, hype_px)
+                         alo_rates, risk, raw, taker, hype_px, flow)
     first = next(x for x in seen if x["first_ts_ns"] is not None) if any(
         x["first_ts_ns"] is not None for x in seen) else None
     t0 = first["first_ts_ns"] if first else None

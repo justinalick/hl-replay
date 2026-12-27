@@ -62,6 +62,33 @@ def test_two_windows_give_the_whole_run(windows):
     assert b.assumptions["window"]["last_time_utc"] == a.assumptions["window"]["last_time_utc"]
 
 
+class Ladder(hyperghost.Strategy):
+    """Five bids on neighboring ticks, requoted every 50 blocks."""
+
+    def on_start(self, ctx):
+        self.ids = []
+
+    def on_block(self, ctx):
+        if ctx.block % 50 == 0 and ctx.best_bid:
+            for oid in self.ids:
+                ctx.cancel(oid)
+            self.ids = [ctx.submit("bid", round(ctx.best_bid - i * 0.001, 3), 50, "alo")
+                        for i in range(5)]
+
+
+def test_the_flow_option_reaches_every_window(windows):
+    whole, first, second = windows
+    total = {}
+    for flow in ("shared", "per_order"):
+        a = whole.simulate(Ladder(), latency=2, flow=flow)
+        b = hyperghost.simulate_segments([first, second], Ladder(), latency=2, flow=flow)
+        assert a.fills.equals(b.fills)
+        assert b.assumptions["options"]["flow"] == flow
+        total[flow] = a.fills["sz"].sum()
+    # The ladder's factor in docs/limits.md.
+    assert total["per_order"] / total["shared"] == pytest.approx(1.90, abs=0.005)
+
+
 def test_a_gap_is_never_crossed(windows):
     whole, first, second = windows
     with pytest.raises(ValueError, match="ended at"):

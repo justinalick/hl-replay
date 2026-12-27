@@ -90,13 +90,21 @@ def caveats(assumptions: dict) -> list[dict]:
             "Impact mode is first order only: simulated orders take size from the "
             "historical book, but no trader reacts to them.",
         ))
-    else:
+    elif opts.get("flow") == "shared":
+        out.append(_c(
+            "no_reaction",
+            "Simulated orders never change the historical book and nobody reacts to "
+            "them. Open orders share what traded, each lot filling one of them. "
+            "Orders that take do not: two can take the same resting size unless "
+            "impact=True.",
+        ))
+    else:  # flow="per_order", or a result from 0.13.0 or earlier
         out.append(_c(
             "no_reaction",
             "Simulated orders never change the historical book and nobody reacts to "
             "them. Each is filled on its own, so several open at once on one side can "
-            "fill on the same traded size and together fill too much; impact=True "
-            "shares each lot between them.",
+            "fill on the same traded size and together fill too much; "
+            "flow=\"shared\" gives each lot to one of them.",
         ))
     latency = opts.get("latency")
     if isinstance(latency, int) and latency > 1:
