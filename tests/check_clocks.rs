@@ -8,7 +8,8 @@ struct Recording(PathBuf);
 
 impl Recording {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("hlr-clocks-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("hyperghost-clocks-{tag}-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }

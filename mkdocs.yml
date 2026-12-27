@@ -9,6 +9,8 @@ hooks:
   - scripts/mkdocs_hooks.py
 theme:
   name: material
+  logo: img/logo.svg
+  favicon: img/favicon.svg
   features: [navigation.sections, content.code.copy]
 plugins:
   - search
@@ -48,6 +50,7 @@ nav:
   - Your node:
       - "Check: which blocks are safe to replay": check.md
       - "Extract: keep only what you replay": extract.md
+      - "Manifest: find the first block where two readers differ": manifest.md
       - Live books from a running node: live.md
       - Websocket server: server.md
       - "Leave it running: service, alerts, proxy": running-live.md

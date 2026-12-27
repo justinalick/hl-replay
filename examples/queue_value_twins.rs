@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn timing_output_refuses_to_replace_an_existing_file() {
-        let path = std::env::temp_dir().join(format!("hlr-timing-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hyperghost-timing-{}", std::process::id()));
         let mut file = std::fs::File::create_new(&path).unwrap();
         file.write_all(b"existing").unwrap();
         drop(file);

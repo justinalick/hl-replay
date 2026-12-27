@@ -34,7 +34,7 @@ def main() -> None:
     if not exe.exists():
         fail(f"{exe} not installed by the wheel")
     # Run from an empty directory, so nothing from a checkout is in reach.
-    work = Path(tempfile.mkdtemp(prefix="hlr-wheel-cli-"))
+    work = Path(tempfile.mkdtemp(prefix="hyperghost-wheel-cli-"))
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
 
     def run(*args: str, expect: int = 0) -> str:

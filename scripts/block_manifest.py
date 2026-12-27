@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Per-block manifest of recorded node files: prototype and reference.
+"""Per-block manifest of recorded node files: the reference in plain Python.
 
 Writes one line per block saying what a reader saw in each stream and which
 book it had after the block, and compares two such files down to the first
 block where they differ. The format, with the exact bytes hashed, is in
-docs/block-manifest-plan.md. Standard library only; nothing here uses
-hyperghost, so it can serve as a second reader.
+docs/manifest.md. Standard library only; nothing here uses
+hyperghost, so it can serve as a second reader. `hyperghost manifest` writes the
+same file without holding the events in memory.
 
 A manifest is NOT anonymous: the digest of a small block can be tested
 against guessed contents. Don't share one made from data you keep private.
@@ -32,7 +33,7 @@ import re
 import sys
 from decimal import Decimal
 
-FORMAT = "hyperghost block manifest"
+FORMAT = "l4 block manifest"
 VERSION = 1
 TAG = "hlbm1"
 STREAMS = ("diffs", "fills", "statuses")
@@ -52,12 +53,23 @@ def need(ok, msg):
 
 
 def dec(text):
-    """A decimal in canonical form: "3675.0" is 3675, "0.70" is 0.7."""
+    """A decimal in canonical form: "3675.0" is 3675, "0.70" is 0.7.
+
+    A node prints a few large sizes with float noise ("1701208.8999999999").
+    A double holds any 15 digits exactly, so a longer number is rounded to
+    15 significant digits, halves up: 1701208.9.
+    """
     need(
         isinstance(text, str) and re.fullmatch(r"[0-9]+(\.[0-9]+)?", text),
         f"not a plain decimal string: {text!r}",
     )
     whole, _, frac = text.partition(".")
+    digits = (whole + frac).lstrip("0")
+    if (extra := len(digits) - 15) > 0:
+        units = (int(digits) + 5 * 10 ** (extra - 1)) // 10**extra * 10**extra
+        text = str(units).zfill(len(frac) + 1)
+        cut = len(text) - len(frac)
+        whole, frac = text[:cut], text[cut:]
     whole, frac = whole.lstrip("0") or "0", frac.rstrip("0")
     return f"{whole}.{frac}" if frac else whole
 
@@ -321,8 +333,6 @@ def build(coin, files, checkpoints, first=None, last=None, on_block=None):
         for s in names:
             if here[s] is None:
                 rec[s] = None
-            elif not here[s][1]:
-                rec[s] = {"events": 0}
             else:
                 lines = here[s][1]
                 rec[s] = {
@@ -476,8 +486,10 @@ def compare(a, b):
     ra, rb = ra[first - ha["from"] :], rb[first - hb["from"] :]
     firsts, books, holes = {}, 0, dict.fromkeys(both, 0)
     n_differ = 0
+    known = bool(sa and sb and sa == sb)  # equal books just before this block
     for x, y in zip(ra, rb):
-        books += None not in (x["book"], y["book"])
+        known_before, known = known, None not in (x["book"], y["book"])
+        books += known
         for s in both:
             holes[s] += x[s] is None and y[s] is None
         found = block_differences(x, y, both)
@@ -493,11 +505,9 @@ def compare(a, b):
                     out.append(
                         "  the diffs were not compared, so the cause may be there"
                     )
-                elif x["block"] == first and not (
-                    sa and sb and sa["block"] == sb["block"]
-                ):
+                elif not known_before:
                     out.append(
-                        "  the first block compared: the books may have differed before it"
+                        "  same diffs, but no equal books just before it: they may have differed earlier"
                     )
                 else:
                     out.append(
@@ -539,7 +549,7 @@ def show(block, coin, files, checkpoints, whole_book):
                 out.append(f"# {s}: missing\n")
             else:
                 out.append(f"# {s}: {len(got[1])} events\n")
-                out.append(events_bytes(s, coin, b, got[1]).decode() if got[1] else "")
+                out.append(events_bytes(s, coin, b, got[1]).decode())
         if book is None:
             out.append("# book: unknown\n")
         else:
