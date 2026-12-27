@@ -22,7 +22,7 @@ rustc-hash = "2"
 ruzstd = { version = "0.9.1", features = ["hash"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-# Only for `hyperghost review` and `hyperghost benchmark` (feature "tools").
+# Only for `hyperghost review`, `benchmark` and `manifest` (feature "tools").
 csv = { version = "1.3", optional = true }
 rust_decimal = { version = "1.36", default-features = false, features = ["std"], optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -36,7 +36,8 @@ default = ["cli"]
 cli = []
 # A websocket server for live books: `cargo install --locked hyperghost --features server`.
 server = ["dep:tungstenite"]
-# Fill review and benchmark verification (docs/execution-tools.md):
+# Fill review, benchmark verification (docs/execution-tools.md) and block
+# manifests (docs/manifest.md):
 # `cargo install --locked hyperghost --features tools`. The Python wheel has it on.
 tools = ["dep:csv", "dep:rust_decimal", "dep:sha2"]
 
@@ -52,7 +53,7 @@ proptest = "1"
 # tests/block_manifest.rs hashes without the "tools" feature.
 sha2 = "0.10"
 
-# docs.rs: document the `review` and `benchmark` modules behind feature "tools".
+# docs.rs: document the `review`, `benchmark` and `manifest` modules behind feature "tools".
 [package.metadata.docs.rs]
 features = ["tools"]
 
@@ -90,4 +91,8 @@ debug = true
 
 [[test]]
 name = "execution_cli"
+required-features = ["tools"]
+
+[[test]]
+name = "manifest_cli"
 required-features = ["tools"]

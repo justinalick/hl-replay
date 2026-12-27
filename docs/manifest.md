@@ -1,10 +1,18 @@
-# Block manifest: design draft
-
-Status: draft for ROADMAP M42. The format is version 1 but not frozen. There is a prototype, [scripts/block_manifest.py](../scripts/block_manifest.py), and no `hyperghost` command yet.
+# Find the first block where two readers differ (`hyperghost manifest`)
 
 Two people who replay the same node files with different readers can compare books only where they have a checkpoint, 10,000 blocks apart in the bundled fixtures. A block manifest is a small file with one line per block that says what a reader saw and which book it had. Comparing two of them names the first block where the readers differ, and whether they differ in coverage, in events or only in the book.
 
-Scope: recorded `--batch-by-block` node files for one coin. Off by default. No live mode, no signing, no hosted service. Oxford data is out, because it has no block heights.
+```sh
+hyperghost manifest write ~/hl/data --market SOL --out ours.jsonl
+hyperghost manifest compare ours.jsonl theirs.jsonl
+hyperghost manifest show 1260150102 ~/hl/data --market SOL
+```
+
+`write` covers the first checkpoint in the directory to the last, or `--from` and `--to`; files can be named one by one instead (`hyperghost manifest --help`). The command is in the Python wheel, and in a Rust build with `cargo install --locked hyperghost --features tools`. [scripts/block_manifest.py](../scripts/block_manifest.py) does the same in plain Python and uses nothing from hyperghost; read it if you write your own.
+
+The format was asked for by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178), after replaying the public SOL fixture with a separate reader. It is version 1 and can still change until someone else's reader has reproduced a file from this page.
+
+Scope: recorded `--batch-by-block` node files for one coin. No live mode, no signing, no hosted service. Oxford data is out, because it has no block heights.
 
 **A manifest is not anonymous.** The digest of a small block can be tested against guesses ([below](#it-is-not-anonymous)). Don't share one made from data you keep private. This project publishes digests only for its two bundled fixtures.
 
@@ -13,9 +21,9 @@ Scope: recorded `--batch-by-block` node files for one coin. Off by default. No l
 JSON Lines: a header, then exactly one line for every block from `from` to `to`, in order. Compact JSON (no spaces), keys in the order shown, `\n` line ends, ASCII. Two correct writers given the same inputs produce the same bytes, so `cmp` or `sha256sum` settles the equal case.
 
 ```json
-{"format":"hyperghost block manifest","version":1,"coin":"TEST","from":101,"to":107,"streams":["diffs","fills","statuses"],"start":{"block":100,"orders":3,"levels":2,"digest":"f3b4f3a10ba927efd9c16200d9d5a0ea"},"seeded":[100,106],"checked":[]}
-{"block":102,"time_ns":"1767225600200000000","diffs":{"events":1,"digest":"703e4df9cdcf380bbeed054cf6ad6bba"},"fills":{"events":2,"digest":"69527148bf5b67403774cfaef5bb1eb0"},"statuses":{"events":0},"book":{"orders":5,"levels":3,"digest":"b913e6169394ddbf19956f4811546b9b"}}
-{"block":104,"time_ns":"1767225600400000000","diffs":null,"fills":{"events":0},"statuses":{"events":0},"book":null}
+{"format":"l4 block manifest","version":1,"coin":"TEST","from":101,"to":107,"streams":["diffs","fills","statuses"],"start":{"block":100,"orders":3,"levels":2,"digest":"f3b4f3a10ba927efd9c16200d9d5a0ea"},"seeded":[100,106],"checked":[]}
+{"block":102,"time_ns":"1767225600200000000","diffs":{"events":1,"digest":"703e4df9cdcf380bbeed054cf6ad6bba"},"fills":{"events":2,"digest":"69527148bf5b67403774cfaef5bb1eb0"},"statuses":{"events":0,"digest":"a54baeca928aefb19a64c23abccef644"},"book":{"orders":5,"levels":3,"digest":"b913e6169394ddbf19956f4811546b9b"}}
+{"block":104,"time_ns":"1767225600400000000","diffs":null,"fills":{"events":0,"digest":"34f2c6a60f4d1212a701739a82018f20"},"statuses":{"events":0,"digest":"85714b2ab904226cc9a78806c724c09b"},"book":null}
 ```
 
 Header:
@@ -32,7 +40,7 @@ A stream has one of three states in a block:
 | Value | Meaning |
 |---|---|
 | `{"events":31,"digest":"…"}` | The file has a line for the block, with this many events of the coin |
-| `{"events":0}` | Confirmed empty: the file has a line for the block and it holds no event of the coin |
+| `{"events":0,"digest":"…"}` | Confirmed empty: the file has a line for the block and it holds no event of the coin. The digest is that of an empty list |
 | `null` | Missing: the file has no line for the block |
 
 `time_ns` is the block time in nanoseconds since the Unix epoch, a string because it does not fit a JavaScript number. It is `null` if every stream misses the block. Streams that disagree on a block's time fail the run.
@@ -45,7 +53,7 @@ A block that is in a file twice, as after a node restart, counts once if both co
 
 A digest is the first 16 bytes of SHA-256, written as 32 lowercase hex digits. The input is plain ASCII text, so any language, or `printf` and `sha256sum`, can reproduce it.
 
-**Events.** One header line, then one line per event of the coin, in the order the file lists them. Every line ends in `\n`. An empty block has no digest.
+**Events.** One header line, then one line per event of the coin, in the order the file lists them. Every line ends in `\n`. For an empty block the header line is all there is.
 
 ```text
 hlbm1 <stream> <coin> <block>
@@ -59,7 +67,7 @@ hlbm1 <stream> <coin> <block>
 | `fills` | `fill <oid> <side> <px> <sz> <taker or maker> <tid>` (`taker` if `crossed`) |
 | `statuses` | `status <oid> <side> <limitPx> <sz> <status> <tif or -> <reduce or ->` (`reduce` if `reduceOnly`) |
 
-`side` is `B` or `A`. Prices and sizes are the node's decimal strings without leading or trailing zeros: `3675.0` is `3675`, `0.70` is `0.7`, `0.0` is `0`. No tick or size scale is needed.
+`side` is `B` or `A`. Prices and sizes are the node's decimal strings without leading or trailing zeros: `3675.0` is `3675`, `0.70` is `0.7`, `0.0` is `0`. The node prints a few large sizes with float noise (`1701208.8999999999` for 1701208.9), so a number with more than 15 significant digits is first rounded to 15, halves up. No tick or size scale is needed.
 
 **Book.** Each price level that holds an order is hashed on its own, orders in queue order, front first:
 
@@ -77,13 +85,20 @@ The sum is why every block can carry the whole book: a writer subtracts the old 
 
 ## Test vector
 
-[tests/fixtures/block_manifest](../tests/fixtures/block_manifest/README.md) holds seven made-up blocks and the expected `manifest.jsonl`. They cover all three diff kinds, `insertBefore`, a trade, an empty block (103), missing diffs (104), an unknown book (104 and 105) and a new start from a checkpoint (106).
+[tests/fixtures/block_manifest](../tests/fixtures/block_manifest/README.md) holds seven made-up blocks and the expected `manifest.jsonl`. They cover all three diff kinds, `insertBefore`, a size with float noise (block 101), a trade, an empty block (103), missing diffs (104), an unknown book (104 and 105) and a new start from a checkpoint (106).
 
 Diffs of block 102, a maker order cut from 3 to 2.25:
 
 ```sh
 printf 'hlbm1 diffs TEST 102\nupdate 12 A 100 3 2.25\n' | sha256sum | cut -c1-32
 # 703e4df9cdcf380bbeed054cf6ad6bba
+```
+
+An empty block, the fills of 103:
+
+```sh
+printf 'hlbm1 fills TEST 103\n' | sha256sum | cut -c1-32
+# b8776eabb2dda725e41f774dfd1ce0c1
 ```
 
 Book after block 101, where order 13 was placed in front of order 11:
@@ -99,27 +114,22 @@ The bundled fixtures, 10,000 blocks each, with both checkpoints given:
 
 | Fixture | Streams | SHA-256 of the manifest (uncompressed) |
 |---|---|---|
-| SOL, 1260150001 to 1260160000 | diffs, fills | `9ff7fb56bb26e4b2ba597c5389a1ba37017cb489e081dea117db6ea61158623c` |
-| xyz:GOLD, 1260580001 to 1260590000 | diffs, fills, statuses | `b2cdd9bb9bcf14fdc997adc04c8d5cb274ef2b40a8159f5e4f3b74ae123533c4` |
+| SOL, 1260150001 to 1260160000 | diffs, fills | `5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574` |
+| xyz:GOLD, 1260580001 to 1260590000 | diffs, fills, statuses | `db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd` |
 
-Two programs produce these files byte for byte: the Python prototype, which uses nothing from hyperghost, and `tests/block_manifest.rs`, which takes diffs and books from hyperghost's own reader. That is evidence that the text above is complete. It is weaker than a reader written by someone else from this page alone, since both were written together.
+Three programs produce these files byte for byte: `hyperghost manifest`, the Python script, and `tests/block_manifest.rs`, which takes diffs and books from the reader that the simulator uses. That is evidence that the text above is complete. It is weaker than a reader written by someone else from this page alone, since all three were written together.
 
-The files themselves (about 2 MB each, 0.5 MB gzipped) are not committed while the format can still change. To make one:
+The files themselves (about 3 MB each) are not committed while the format can still change. From a checkout:
 
 ```sh
-F=tests/fixtures/node
-python3 scripts/block_manifest.py write --coin SOL \
-  --diffs $F/sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz \
-  --fills $F/sol_1260150001_1260160000_node_fills.jsonl.gz \
-  --checkpoint 1260150000=$F/sol_1260150000_l4_checkpoint.json.gz \
-  --checkpoint 1260160000=$F/sol_1260160000_l4_checkpoint.json.gz \
-  --out sol.jsonl
+hyperghost manifest write tests/fixtures/node --market SOL --out sol.jsonl
+hyperghost manifest write tests/fixtures/node_hip3 --market xyz:GOLD=4 --out gold.jsonl
 ```
 
 ## Comparing two files
 
 ```sh
-python3 scripts/block_manifest.py compare a.jsonl b.jsonl
+hyperghost manifest compare a.jsonl b.jsonl
 ```
 
 It walks the blocks both files cover and reports the first block that differs, with every part that differs there, cause before effect:
@@ -157,7 +167,7 @@ Equal manifests show that two readers took the same listed fields, in the same o
 They do not show that:
 
 - **the data is right.** Two readers of the same files share every fault in them. Only `checked` ties a book to the node's own state, and only at those blocks;
-- **the recording is complete.** "Confirmed empty" means the file has a line with no event of the coin. A node that wrote an empty line in error, a file filtered by a faulty script, or a misspelled coin looks the same. The prototype warns if the coin never appears. Blocks lost after the end of every file are visible only with `--to`;
+- **the recording is complete.** "Confirmed empty" means the file has a line with no event of the coin. A node that wrote an empty line in error, a file filtered by a faulty script, or a misspelled coin looks the same. `write` warns if the coin never appears. Blocks lost after the end of every file are visible only with `--to`;
 - **the fields left out agree**, or that both readers simulate the same fills;
 - **anyone in particular made the file, or when.** Nothing is signed. The digests find accidents, not forgeries: a sum of 128-bit digests is not built to resist someone who constructs a collision.
 
@@ -171,12 +181,13 @@ Block 1260150003 of the SOL fixture has one diff. Someone who has the book befor
 
 A salt known to both sides would not help: whoever can compare can also guess. A secret key would stop outsiders but not the person you share the key with. So the rule is about data, not format: a manifest of private data is private.
 
-## What changes from the roadmap entry
+## Why the book digest is a sum over levels
 
-M42 asks for a digest of the levels each block changed, plus the whole book at the start and at each checkpoint. Here every line covers the whole book instead. With changed levels only, a reader that damages some other level goes unseen until that level is touched again or a checkpoint comes, so the first differing block could be named thousands of blocks late.
+Issue 178 proposed one digest over the rows (side, price, order id, size) in book order, and the roadmap one over the levels a block changed. The sum covers the same rows and the same queue order as the first, because side and price are in every level's text and the order ids follow in queue order. A digest of the changed levels only would miss damage to any other level until that level is touched again, so the first differing block could be named thousands of blocks late.
 
-## Left to build
+## Limits
 
-- `hyperghost manifest write`, `compare` and `show` in Rust, with the format unchanged, streaming instead of holding the files in memory. Behind the existing `tools` feature, which already has SHA-256. Nothing else in the replay path changes, so speed and output without it stay as they are.
-- The prototype reads `compute-l4-snapshots` checkpoints and plain or `.gz` files only. The command should take what the other commands take: info-server snapshots, `.zst` and whole node directories.
-- Publish the two fixture manifests when the format is frozen, ideally after someone else's reader has reproduced one from this page.
+- Memory grows with the number of blocks, not of events. One file covers at most 20 million blocks.
+- The files must be in block order, apart from blocks a restarted node repeats. The Python script sorts them instead.
+- The book is known only from a checkpoint on. With `--from`, start one block after a checkpoint to have it from the first line.
+- Every diff must fit the book while the book is known, so a file that can't be replayed is refused, not described. Run [`hyperghost check`](check.md) to see what is wrong with it.

@@ -47,7 +47,7 @@ fn cost(f: &mut Flags) -> Result<Value, String> {
 
 /// `review` and `benchmark` need the optional dependencies of feature "tools".
 #[cfg(not(feature = "tools"))]
-fn needs_tools(cmd: &str) -> String {
+pub(super) fn needs_tools(cmd: &str) -> String {
     format!(
         "`{cmd}` needs the tools feature: cargo install --locked hyperghost --features tools \
          (the Python wheel includes it)"

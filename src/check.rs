@@ -346,7 +346,7 @@ fn parse_line(line: &[u8]) -> Result<(u64, u64, &str), String> {
 }
 
 /// [`parse_line`]'s hash of a line's block time and events.
-fn content_hash(time: &[u8], events: &[u8]) -> u64 {
+pub(crate) fn content_hash(time: &[u8], events: &[u8]) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(time);
     hasher.write_u8(0);
