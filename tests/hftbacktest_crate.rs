@@ -64,7 +64,7 @@ use hftbacktest::types::{Bot, ElapseResult, OrdType, Side as HbtSide, Status, Ti
 use hyperghost::hftbacktest::{Converter, NpyWriter, convert};
 use hyperghost::node::{self, NodeReader};
 use hyperghost::replay::{Replay, ReplayConfig, next_block};
-use hyperghost::sim::{self, OrderId, SimConfig, Simulator, Tif};
+use hyperghost::sim::{self, Flow, OrderId, SimConfig, Simulator, Tif};
 use hyperghost::{Book, Class, Event, EventKind, Px, Scale, Side, Sz};
 use rustc_hash::FxHashMap;
 
@@ -417,7 +417,13 @@ fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
         ..ReplayConfig::default()
     };
     let replay = Replay::new(case.seed.clone(), events, cfg);
-    let mut sim = Simulator::unverified(replay, SimConfig::default());
+    // hftbacktest fills each of the user's orders on its own, so the test
+    // orders do not share what traded here either.
+    let sim_cfg = SimConfig {
+        flow: Flow::PerOrder,
+        ..SimConfig::default()
+    };
+    let mut sim = Simulator::unverified(replay, sim_cfg);
     if let Some(paid) = &case.paid {
         sim = sim.with_paid_takers(paid.iter().copied());
     }

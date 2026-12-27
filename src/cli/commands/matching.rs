@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt, fs, marker::PhantomData};
 
 use hyperghost::book::Book;
 use hyperghost::replay::{Replay, ReplayConfig};
-use hyperghost::sim::{CancelTiming, SimConfig, Simulator, Tif};
+use hyperghost::sim::{CancelTiming, Flow, SimConfig, Simulator, Tif};
 use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
@@ -98,6 +98,9 @@ fn frames(schema: u32, case: &Case) -> Result<Vec<Vec<Row>>, String> {
         }
     }
     let cfg = SimConfig {
+        // The published cases define `"impact": false` as each order on its
+        // own, for every engine that reads them.
+        flow: Flow::PerOrder,
         impact: case.impact,
         cancel_timing: match case.cancel_timing.as_str() {
             "before" => CancelTiming::BeforeTakers,
