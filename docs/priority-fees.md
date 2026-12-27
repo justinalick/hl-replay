@@ -42,7 +42,7 @@ sim.pnl["fees"], sim.pnl["net"]                           # both include it
 
 With `with_alo_priority(own_rate, rates)` the simulator knows what every real post-only order paid. A hypothetical post-only order paying `own_rate`:
 
-1. goes ahead of the orders at the back of its level that were placed less than 400 ms before it and paid less (`priority_jumped`);
+1. goes ahead of the orders at the back of its level that were placed less than 400 ms before it (counted between block times cut to whole milliseconds, which is what matches the node) and paid less (`priority_jumped`);
 2. while its own 400 ms window is open, falls behind any later add at its level that paid more (`priority_passed`); an equal rate keeps time order;
 3. is fixed in place once its window closes, or once the window of an older order it went ahead of closes, if that order still rests behind it.
 

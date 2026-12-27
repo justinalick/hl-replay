@@ -148,7 +148,7 @@ fn the_placement_rule_puts_real_paying_orders_where_the_node_did() {
     assert_eq!(p.unpaid_jumped, 0, "{p:?}");
     // The two misses are one block: the node treats an order of 399.67 ms
     // as too old to go ahead of, as it would counting whole milliseconds.
-    assert_eq!((p.exact, p.exact_ms), (p.paid - 2, p.paid), "{p:?}");
+    assert_eq!((p.exact, p.exact_uncut), (p.paid, p.paid - 2), "{p:?}");
 }
 
 /// Real orders that paid to go ahead, hidden, with twins that pay the same

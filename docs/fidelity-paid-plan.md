@@ -66,3 +66,5 @@ There is no pass mark. The comparison fixed now: twin over exact place and the s
 ---
 
 **Addendum, 2026-12-27, before any private window was run.** The `replica_cmds` recorded for xyz:GOLD cover 10,000 blocks, not the whole 70 minutes, and those are the blocks of the public fixture. So xyz:GOLD is run on the fixture only. With 5 traded orders that went ahead, it checks placement and says nothing about fills. BTC, ETH and SOL are covered in full.
+
+**Stage 1 result, 2026-12-27, recorded before any held-out fill was run.** BTC, ETH and SOL together: 1,226,421 orders that paid, 1,224,637 in the node's place with uncut ages, 1,225,785 with ages in whole milliseconds. The whole-millisecond count is higher in each of the six windows, so by section 4 the simulator's window is changed to it. The change applies to every simulated post-only order, paying or not, so the orders of the earlier test are run again too and compared with its result.

@@ -150,7 +150,7 @@ def report(src, out_json=None):
            "order's limit price. The perps are BTC, ETH and SOL.", ""]
 
     out += ["## Placement rule against the node's own placements (no fills)", "",
-            "| | Orders that paid | Went ahead of someone | Rule gives the same place | of those that went ahead | Same, ages in whole ms |",
+            "| | Orders that paid | Went ahead of someone | Rule gives the same place | of those that went ahead | Same, ages not cut to whole ms |",
             "|---|---:|---:|---:|---:|---:|"]
     for coin in coins + ["perps"]:
         ws = [w["placements"] for w in s["windows"]
@@ -158,7 +158,7 @@ def report(src, out_json=None):
         p = {k: sum(w[k] for w in ws) for k in ws[0]}
         res["placements"][coin] = p
         out.append(f"| {coin} | {p['paid']:,} | {p['jumped']:,} | {p['exact']:,} ({100 * p['exact'] / p['paid']:.3f}%) | "
-                   f"{p['jumped_exact']:,} ({100 * p['jumped_exact'] / p['jumped']:.3f}%) | {p['exact_ms']:,} |")
+                   f"{p['jumped_exact']:,} ({100 * p['jumped_exact'] / p['jumped']:.3f}%) | {p['exact_uncut']:,} |")
     out.append("")
 
     out += ["## Held-out fills, perps, by what the order paid", "",

@@ -70,7 +70,17 @@ use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 /// first ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees),
 /// "ALO priority"). A hypothetical order pays no fee, so any fee-paying
 /// add at its level within this window goes ahead of it.
+///
+/// Real orders fit an age counted between block times cut to whole ms,
+/// so an order can leave the tail up to 1 ms before it is 400 ms old
+/// (`docs/fidelity-paid.md`).
 pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
+
+/// The first block time at which an order placed at block time `ts_ns` is
+/// out of the priority window ([`ALO_PRIORITY_WINDOW_NS`]).
+pub(crate) fn alo_window_end(ts_ns: u64) -> u64 {
+    (ts_ns - ts_ns % 1_000_000).saturating_add(ALO_PRIORITY_WINDOW_NS)
+}
 
 /// Start of the UTC day order priority fees went live on mainnet,
 /// 2026-04-13 (alpha launch; DESIGN.md D7 cites the secondary reports,
@@ -208,7 +218,7 @@ impl Queue {
     /// ahead of it, as Hyperliquid would sort it.
     #[must_use]
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
-        self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
+        self.tail_until = Some(alo_window_end(ts_ns));
         self
     }
 
@@ -311,7 +321,7 @@ impl Queue {
     fn locked_in(&self, ts_ns: u64) -> bool {
         self.outbid
             .iter()
-            .any(|&(_, ts)| ts.saturating_add(ALO_PRIORITY_WINDOW_NS) <= ts_ns)
+            .any(|&(_, ts)| alo_window_end(ts) <= ts_ns)
     }
 
     /// Close the block. Size still owed (see [`Self::on_event`]) has no
@@ -1299,7 +1309,7 @@ impl State {
         let young: FxHashMap<u64, u64> = self
             .young
             .iter()
-            .filter(|&&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) > ts_ns)
+            .filter(|&&(t, _)| alo_window_end(t) > ts_ns)
             .map(|&(t, o)| (o, t))
             .collect();
         let level: Vec<(u64, u64)> = book
@@ -1621,7 +1631,7 @@ impl Observer for State {
             while self
                 .young
                 .front()
-                .is_some_and(|&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) <= e.ts_ns)
+                .is_some_and(|&(t, _)| alo_window_end(t) <= e.ts_ns)
             {
                 self.young.pop_front();
             }
@@ -2461,6 +2471,32 @@ mod tests {
         assert_eq!((o.status, o.filled), (Status::Canceled, Sz(0)));
         let o = cancel_race(CancelTiming::AfterTakers);
         assert_eq!((o.status, o.filled), (Status::Filled, Sz(3)));
+    }
+
+    /// The node cuts block times to whole milliseconds before it takes an
+    /// age (`docs/fidelity-paid.md`).
+    #[test]
+    fn the_priority_window_counts_whole_milliseconds() {
+        let ms = 1_000_000;
+        let placed = 1_000 * ms + 700_000;
+        let ahead_at = |ts| {
+            let mut e = Ev(Vec::new());
+            e.add(placed + ms, 1, BID, 100, 3); // behind us, pays nothing
+            let k = EventKind::Add {
+                sz: Sz(4),
+                insert_before: Some(1),
+            };
+            e.push(ts, 2, BID, 100, k, Class::Maker);
+            let mut book = Book::default();
+            let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(placed);
+            for ev in &e.0 {
+                feed(&mut q, &mut book, ev);
+            }
+            q.ahead()
+        };
+        assert_eq!(ahead_at(1_400 * ms - 1), Sz(4), "399 ms");
+        // 399.3 ms uncut, 400 ms between the cut times.
+        assert_eq!(ahead_at(1_400 * ms), Sz(0), "400 ms");
     }
 
     /// Our post-only order pays no priority fee: for 400 ms an add at its

@@ -325,7 +325,7 @@ fn placements(p: &Placements) -> serde_json::Value {
         "jumped": p.jumped,
         "jumped_exact": p.jumped_exact,
         "exact": p.exact,
-        "exact_ms": p.exact_ms,
+        "exact_uncut": p.exact_uncut,
         "too_far_ahead": p.too_far_ahead,
         "too_far_back": p.too_far_back,
         "stopped_by_age": p.stopped_by_age,

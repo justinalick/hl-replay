@@ -46,7 +46,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 use crate::replay::{Observer, Replay, ReplayError};
-use crate::sim::{ALO_PRIORITY_WINDOW_NS, outbid_tail};
+use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_end, outbid_tail};
 
 /// Priority rate units: the `p` of a grouping is this many per 1.
 pub const RATE_DENOM: u64 = 100_000_000;
@@ -656,9 +656,10 @@ pub struct Placements {
     /// Of `paid`, adds the rule puts in exactly the same place, those that
     /// went to the back included.
     pub exact: u64,
-    /// [`Self::exact`] if ages are taken between block times cut to whole
-    /// milliseconds, which makes some orders of 399 to 400 ms too old.
-    pub exact_ms: u64,
+    /// [`Self::exact`] if ages were taken between the block times as they
+    /// are, not cut to whole milliseconds as the node (and the simulator)
+    /// does. Some orders of 399 to 400 ms then count as young.
+    pub exact_uncut: u64,
     /// Of `paid`, adds the rule puts further ahead than the node did.
     pub too_far_ahead: u64,
     /// Of `paid`, adds the rule puts further back than the node did.
@@ -687,6 +688,7 @@ impl Observer for Placed<'_> {
             return;
         };
         while let Some(&(t, o)) = self.young.front() {
+            // Kept to the end of the uncut window, which is never earlier.
             if t.saturating_add(ALO_PRIORITY_WINDOW_NS) > e.ts_ns {
                 break;
             }
@@ -704,14 +706,12 @@ impl Observer for Placed<'_> {
                 let place = |young: &dyn Fn(u64) -> bool| {
                     outbid_tail(from_back(), o.rate, young, &self.by_oid)
                 };
-                let is_young = |x: u64| self.added.contains_key(&x);
+                let is_young = |x: u64| {
+                    let placed = self.added.get(&x);
+                    placed.is_some_and(|&t| alo_window_end(t) > e.ts_ns)
+                };
                 let rule = place(&is_young);
-                let ms = |ns: u64| ns / 1_000_000;
-                let rule_ms = place(&|x| {
-                    self.added
-                        .get(&x)
-                        .is_some_and(|&t| ms(e.ts_ns) - ms(t) < ms(ALO_PRIORITY_WINDOW_NS))
-                });
+                let uncut = place(&|x| self.added.contains_key(&x));
                 let node = insert_before
                     .and_then(|a| from_back().position(|x| x == a))
                     .map_or(0, |i| i + 1);
@@ -725,7 +725,7 @@ impl Observer for Placed<'_> {
                 n.exact += u64::from(rule == node);
                 n.too_far_ahead += u64::from(rule > node);
                 n.too_far_back += u64::from(rule < node);
-                n.exact_ms += u64::from(rule_ms == node);
+                n.exact_uncut += u64::from(uncut == node);
                 n.stopped_by_age += u64::from(too_old);
             }
         }
