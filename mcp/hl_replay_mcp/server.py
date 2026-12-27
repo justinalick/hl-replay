@@ -147,8 +147,8 @@ def simulate_order(
     decimals, $10 minimum) come back with status 'rejected'.
 
     Limits: the queue ahead is a lower bound because untouched resting
-    orders are invisible; the queue model is checked only against the data
-    it is built from (circular), not out of sample; in-block labels behind
+    orders are invisible; copies of hidden real orders got 61% of the real
+    fill notional (docs/fidelity.md), so fills run low; in-block labels behind
     post-only ordering are provisional (issue 30). Say so when reporting.
     """
     return _call(
@@ -184,9 +184,8 @@ def queue_position(
 
     One row per block it rests: size ahead at its price and its own size
     left, until it fills or the window ends. The size ahead is a lower bound:
-    resting orders the data never touches are invisible. The queue model's
-    zero-mismatch check is circular (history against itself), so treat the
-    trajectory as the model's, not as ground truth.
+    resting orders the data never touches are invisible. Treat the
+    trajectory as the model's, not as ground truth (docs/fidelity.md).
     """
     return _call(
         store.queue_position,

@@ -52,6 +52,7 @@ Each is described below. An audit of the release on 2026-12-27 found four more b
 - The README and docs say what the held-out 60.5% is not: the share of your own fills the simulator finds. Of the 63.7% of real fill notional still there to find once the order is hidden, the copy gets 95% (91% on Oxford data). No number changed. The `fills_err_low` caveat says so too.
 - docs/record-a-node-window.md is corrected from a real two-hour recording on 2026-12-24: the peer file that worked, starting the visor from a script, the steady lag behind the tip, spot servers being reclaimed, peer upload as the main cost, and repeated blocks after a restart.
 - **Withdrawn: "fills lean low, never high".** It holds for one simulated order at a time. In the default mode several orders open at once on one side can fill on the same traded size: on the bundled SOL window a ladder of 3 bids filled 1.44 times, and one of 10 bids 2.84 times, what it fills with `impact=True`, which shares each lot between them. The README, the docs and the `no_reaction` caveat now say so ([corrections](docs/corrections.md)). No simulated number changes.
+- **Fixed: the MCP server ran on an old hl-replay.** `hl-replay-mcp` asked for a version below 0.11, so the plugin installed 0.10.1, and CI replaced the build under test with 0.10.1 before running the server's tests. The cap is gone and a test checks the version. Its caveats no longer say that fills can come too early (withdrawn in 0.5.0) next to one saying they run low.
 
 ## 0.11.0 (2026-12-24)
 

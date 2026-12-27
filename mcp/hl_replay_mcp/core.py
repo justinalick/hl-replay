@@ -29,8 +29,8 @@ MAX_HORIZON = 500
 # without them. The long form is in the server instructions and README.
 CAVEATS = [
     "Model: Hyperliquid matching as of December 2025 on Oxford L4 data, the only data this server loads (node files: use the Python package). No priority fees; nobody reacts to the hypothetical order.",
-    "Invisible queue: resting orders the data never touches are not in the book, so the real queue ahead can be longer and fills here can come too early.",
-    "Held-out test (docs/fidelity.md): twins of hidden real Oxford orders got 61% [55, 67] of the real fill notional, so fills here run low, not high. The older queue check (0 mismatches) is circular: consistency, not accuracy.",
+    "Invisible queue: resting orders the data never touches are not in the book, so the size ahead reported here is a lower bound. That does not make a resting order fill too soon: an order nothing touched had nothing trade past it.",
+    "Held-out test (docs/fidelity.md): twins of hidden real Oxford orders got 61% [55, 67] of the real fill notional, so fills here run low for a single order. The older queue check (0 mismatches) is circular: consistency, not accuracy.",
     "In-block labels are provisional (issue 30): a post-only add sent with a GTC or IOC can sort with the takers, and a modify's cancel half with the modify.",
     "Without impact=True the order never changes the historical book; with it, the effect is first order only.",
 ]
