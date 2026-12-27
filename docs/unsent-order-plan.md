@@ -63,6 +63,18 @@ On NEAR alone (the smallest file), July has 2,142,359 post-only orders rejected 
 
 **Also from the rejected files:** IOC orders that found nothing at their limit (`iocCancelRejected`; 1,739,273 on NEAR). Their size at each limit price, with the unfilled remainders of IOC orders that traded in part, bounds the taker size the record cuts off, which is the one mechanical shortfall of a simulated order besides placement ([fidelity.md](fidelity.md#why-the-held-out-test-is-a-floor)). Reported as that size over maker fill notional.
 
+**Addendum, 2026-12-27, before the first run.** The July held-out run has reported ([fidelity-july.md](fidelity-july.md)). What the text above left open is fixed here:
+
+- **Hours.** The 40 sample hours of that test, in the coin-hours that verified there, all ten coins.
+- **The accepted arm is the nearest match.** Each rejected order is paired with one accepted order, the nearest in blocks (ties: lower order id), which is also the one that gives its lifetime. An accepted order counts once for every rejected order paired with it. Both arms then have the same number of orders in every wallet, side, minute and distance from best.
+- **Distance from best** is the order's price less the best price on its side when its block starts. Block numbers are those of the status records. A rejected order whose block has no book event in its coin is placed in the next block that has one; the book did not change in between.
+- **Lifetime** is the matched order's time on the book, in block time. The simulated order is canceled in the first block at or after that time. If the matched order is still resting when the hour ends, so is the simulated one. Real fills are counted to the end of the hour.
+- **A simulated order that would cross** when it is placed is rejected by the simulator, as the exchange would have. It stays in the rejected arm with no fill, and is counted.
+- **Repeats.** Wallets resend a rejected order many times. All are kept in the primary number, with days as clusters. A second number keeps the first rejected order of each wallet, side, price and matched accepted order.
+- **Groups.** All ten coins pooled, BTC with ETH and SOL, the seven others, and each rejection reason. A group with fewer than 1,000 matched rejected orders or under three days is shown without an interval and marked thin.
+- **Interval.** The ratio of the two fill rates, wild cluster bootstrap-t over days by jackknife pseudo-values (`wild_t` of `scripts/m9_pooled.py`).
+- **Published** are sums by coin-hour and reason. Wallet numbers are read to make the match and are in no output.
+
 **The Oxford release has rejected files too** (this project's mirror and `fetch_oxford` drop them). The same test can run on December 2025 as a second sample, after the July one, with the same rules.
 
 **Order of work.** The reader for this dataset and a held-out run on it belong to other work in progress, with hours committed in advance. This test runs after those, on the same hours.
