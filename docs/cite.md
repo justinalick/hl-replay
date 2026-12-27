@@ -46,6 +46,7 @@ A citation names the code. These steps let a reader rerun it.
 4. **State the limits next to the result:**
    - Fills lean conservative.
    - Other traders do not react.
-   - Priority-fee orders are untested.
+   - Priority-fee orders are tested on two hours of one evening
+     ([result](fidelity-paid.md)).
 
    See [limits](limits.md).

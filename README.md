@@ -73,7 +73,7 @@ hl-replay --help                                                                
 ## Limits
 
 - **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. Most of the held-out test's 39% miss is the test's own doing, not a loss your order takes ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
-- **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](https://justinalick.github.io/hl-replay/fidelity-node/)).
+- **Priority-fee orders are tested on one evening only:** 68.2% of real fill notional recovered for orders that paid to go ahead, 70.2% at their exact place ([fidelity-paid](https://justinalick.github.io/hl-replay/fidelity-paid/)).
 - **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
 - Files load whole: an hour of BTC needs 2 GB.
 

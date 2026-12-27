@@ -50,4 +50,5 @@ page). CI executes each one and fails if any output changes.
   rerun after the node reader's class fix,
   [unchanged](corrections.md)).
 - Other traders do not react to your simulated orders.
-- Orders that pay priority fees are untested. See [limits](limits.md).
+- Orders that pay priority fees are tested on two hours of one evening
+  ([result](fidelity-paid.md)). See [limits](limits.md).

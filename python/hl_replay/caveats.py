@@ -168,7 +168,7 @@ def _priority(prio: dict) -> list[dict]:
         )]
     pay = (
         f"Simulated post-only orders pay {own:g} bp; fills of orders that pay for "
-        "priority are untested against real ones. "
+        "priority were checked against real ones on two hours of one evening only. "
         if own > 0 else "Simulated post-only orders pay no fee. "
     )
     if (not isinstance(rates, dict) or rates.get("covers_window") is not True

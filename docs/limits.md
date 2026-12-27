@@ -68,7 +68,7 @@ Historical adds of unknown type are taken as post-only. A post-only add never tr
 
 **Trigger:** some of the simulated window's block times are on or after the priority-fee launch (2026-04-13 00:00 UTC, `PRIORITY_FEES_LIVE_NS` in `src/sim.rs`; `assumptions["priority"]["window_vs_cutover"]` is `"after"` or `"straddles"`), and no `alo_rates` were supplied. Windows before the launch, such as the December 2025 Oxford data, never trigger this one; they get `priority_outside_fee_era` only if `alo_rates` were supplied.
 
-Simulated orders pay no priority fee. GTC and IOC orders trade after the real takers of blocks where one paid a fee (known from node fills; in every block when the data does not say), and for 400 ms after a post-only order rests, only adds the data shows paying (`insertBefore`) go ahead of it: a lower bound on what goes ahead. Post-only orders that paid took 23.3% of maker fill notional in the node test, and orders that pay for priority cannot be held out, so they are untested.
+Simulated orders pay no priority fee. GTC and IOC orders trade after the real takers of blocks where one paid a fee (known from node fills; in every block when the data does not say), and for 400 ms after a post-only order rests, only adds the data shows paying (`insertBefore`) go ahead of it: a lower bound on what goes ahead. In the node test, post-only orders that paid to go ahead took 23.3% of maker fill notional; a simulated order that pays nothing recovers 41% of the fills of one that paid, against 68% when it pays the same rate ([fidelity-paid.md](fidelity-paid.md)).
 
 **Evidence:** [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates), [fidelity-node.md](fidelity-node.md#what-this-does-not-show).
 
@@ -84,7 +84,7 @@ Outside the rates' blocks, every real post-only order counts as unpaid, so fee-p
 
 **Trigger:** as `priority_fees_unpaid`, but `alo_rates` were supplied and their block times span the window (`covers_window` is True) and they hold at least one post-only order (`alo_rates["orders"]` above 0). In a window that straddles the launch, the rates and your own rate apply to the whole window, before the launch too.
 
-Spanning the window is checked by block time only. An oid missing from the rates counts as unpaid (except an add the data shows jumping, which is placed by the lower bound), so the rates must cover the replayed blocks; modifies carry no rate and count as unpaid. With `alo_rate_bps` above zero the simulated post-only orders pay that rate, and fills of orders that pay for priority have not been checked against real ones.
+Spanning the window is checked by block time only. An oid missing from the rates counts as unpaid (except an add the data shows jumping, which is placed by the lower bound), so the rates must cover the replayed blocks; modifies carry no rate and count as unpaid. With `alo_rate_bps` above zero the simulated post-only orders pay that rate, and fills of such orders have been checked against real ones on two hours of one evening only ([fidelity-paid.md](fidelity-paid.md)): 68.2% of real fill notional recovered, 70.2% at the exact place.
 
 **Evidence:** [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates), [priority-fees.md](priority-fees.md#limits), [README](../README.md#evidence).
 

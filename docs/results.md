@@ -4,7 +4,7 @@ Detail that used to be on the README, which now keeps to what a stranger can do 
 
 ## What the evidence does not show
 
-- **Orders that pay a priority fee are untested.** They took 23.3% of maker fill notional in the node test, and the test cannot hold them out ([fidelity-node.md](fidelity-node.md)).
+- **Orders that pay a priority fee are tested on two hours of one evening.** The simulator recovers 68.2% [64.7, 71.2] of the real fill notional of those that paid to go ahead, against 70.2% at their exact place ([fidelity-paid.md](fidelity-paid.md)). Nothing shows how others would answer your fee.
 - **"0 false fills" is a consistency check, not a result.** 99.7% of copies sit at or behind the real order, where they can only fill on a trade that would have filled it ([why](fidelity.md#false-fills-a-consistency-check)).
 - Nobody reacts to your orders (an opt-in first-order impact model aside). Files load whole: an hour of BTC needs 2 GB. Benchmarks come from shared cloud VMs: on a slower one the same hour measures 102 / 366 ns, for 0.3.0 and 0.5.4 alike ([recheck](benchmarks.md#rechecked-on-054-2026-12-18)).
 

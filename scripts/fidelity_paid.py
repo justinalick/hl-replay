@@ -2,8 +2,8 @@
 """Held-out test of orders that paid a priority fee: sums and report
 (docs/fidelity-paid.md, method in docs/fidelity-paid-plan.md).
 
-    scripts/fidelity_paid.py sums <out dir> <sums.json>
-    scripts/fidelity_paid.py report <sums.json> [--out results.json] > results.md
+    scripts/fidelity_paid.py sums <out dir> <sums.json.gz>
+    scripts/fidelity_paid.py report <sums.json.gz> [--out results.json] > results.md
 
 `sums` adds up the <label>.json files examples/holdout_paid wrote, to one
 row per five minutes and group (what the bootstrap needs) and one table
@@ -11,6 +11,8 @@ each by fate, queue ahead and rate over all windows of the perps. `report`
 builds every number from them.
 """
 
+import gzip
+import io
 import json
 import os
 import random
@@ -28,6 +30,8 @@ TABLES = {
     "ahead_usd": ["0", "0-10k", "10k-100k", "100k-1M", ">1M"],
     "rate": ["<=0.001bp", "0.001-0.01bp", "0.01-0.05bp", ">0.05bp"],
 }
+# Published rows hold the fills of at least this many orders.
+MIN_TRADED = 5
 
 
 def is_perp(coin):
@@ -42,6 +46,49 @@ def add_to(table, key, row):
 
 def rounded(row):
     return {k: round(v, 2) for k, v in row.items()}
+
+
+def fold(rows, same, order):
+    """Join each row with fewer than MIN_TRADED traded orders to the next one
+    of its kind (the last to the one before), so that no row is the fills of
+    one or two orders. Rows where nothing traded stay."""
+    out, kinds = [], {}
+    for r in sorted(rows, key=lambda r: ([r[k] for k in same], r[order])):
+        kinds.setdefault(tuple(r[k] for k in same), []).append(dict(r))
+    for rs in kinds.values():
+        i = 0
+        while i < len(rs):
+            if 0 < rs[i]["traded"] < MIN_TRADED and len(rs) > 1:
+                thin = rs.pop(i)
+                into = rs[min(i, len(rs) - 1)]
+                for k, v in thin.items():
+                    if k not in (*same, order):
+                        into[k] = round(into[k] + v, 2)
+                i = min(i, len(rs) - 1)
+            else:
+                i += 1
+        out += rs
+    return out
+
+
+def fold_coverage(groups):
+    """The same for the two groups of orders that were not eligible."""
+    g = dict(groups)
+    thin = g.get("not_eligible_jumped")
+    if thin and 0 < thin["traded_orders"] < MIN_TRADED:
+        other = g["not_eligible_other"]
+        g["not_eligible_other"] = {k: other[k] + thin[k] for k in other}
+        del g["not_eligible_jumped"]
+    return g
+
+
+def without_thin_rows(d):
+    for w in d["windows"]:
+        w["coverage"]["groups"] = fold_coverage(w["coverage"]["groups"])
+    d["buckets"] = fold(d["buckets"], ("coin", "label", "group"), "bucket")
+    d["tables"] = {t: [r for r in rows if not 0 < r["traded"] < MIN_TRADED]
+                   for t, rows in d["tables"].items()}
+    return d
 
 
 def sums(out_dir, dest):
@@ -72,7 +119,8 @@ def sums(out_dir, dest):
             for t, rows in tables.items()
         },
     }
-    with open(dest, "w") as f:
+    out = without_thin_rows(out)
+    with gzip.GzipFile(dest, "wb", mtime=0) as raw, io.TextIOWrapper(raw) as f:
         json.dump(out, f, indent=1, sort_keys=True)
         f.write("\n")
     print(f"{len(windows)} windows -> {dest}")
@@ -137,7 +185,7 @@ def stats(cells):
 
 
 def report(src, out_json=None):
-    with open(src) as f:
+    with gzip.open(src, "rt") as f:
         s = json.load(f)
     cells = s["buckets"]
     perps = [c for c in cells if is_perp(c["coin"])]

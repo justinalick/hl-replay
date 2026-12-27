@@ -82,17 +82,17 @@ That is the docs' sort rule, seen in 860,000 placements, and a check that rates 
 
 The two hours differ by under 2 points in the share that paid. Rates are small: the median payer on BTC pays 0.0008 bp, and nobody paid more than 0.12 bp. Paying is concentrated at the touch.
 
-> **Awaiting a rerun:** the paid rows of the next table were computed before a fix to `Simulator::with_alo_priority` (see the [changelog](../CHANGELOG.md)): an order that had outbid an older one could still be passed after its place was locked. The fix can only lower "size that outbid it later" and raise fills. The unpaid row is not affected.
+> **Rerun on 2026-12-27** after two changes to `Simulator::with_alo_priority`: an order that had outbid an older one could still be passed after its place was locked ([corrections](corrections.md)), and order ages are now counted in whole milliseconds ([why](fidelity-paid.md#queue-place-without-any-fills)). The first is why less now outbids a paying order later. The unpaid row moved in the fourth digit only.
 
-**What a rate buys** (`examples/priority_effect.rs`; rerun on 2026-12-25 after the node reader's class fix of 2026-12-24, every number unchanged: [corrections](corrections.md)): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
+**What a rate buys** (`examples/priority_effect.rs`; rerun on 2026-12-27): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
 
 | rate, bp | size it outbid at placement | size that outbid it later | size ahead after placement | probes with any fill |
 |---:|---:|---:|---:|---:|
 | 0 | 0 | 2.37 BTC | 14.00 BTC | 62.5% |
-| 0.0008 (p50) | 3.33 BTC | 0.93 BTC | 10.83 BTC | 63.5% |
-| 0.0111 (p90) | 4.40 BTC | 0.13 BTC | 9.80 BTC | 64.2% |
-| 0.0774 (p99) | 4.71 BTC | 0.0014 BTC | 9.50 BTC | 66.5% |
-| 1 | 4.71 BTC | 0 | 9.49 BTC | 67.1% |
+| 0.0008 (p50) | 3.32 BTC | 0.62 BTC | 10.84 BTC | 63.9% |
+| 0.0111 (p90) | 4.37 BTC | 0.09 BTC | 9.82 BTC | 64.5% |
+| 0.0774 (p99) | 4.68 BTC | 0.0012 BTC | 9.53 BTC | 66.5% |
+| 1 | 4.68 BTC | 0 | 9.52 BTC | 67.0% |
 
 Paying the p99 rate takes about a third off the size ahead and stops almost all later queue jumping; for this probe it raised the share of orders that filled by 4 points. On a one-lot order the fee is negligible (0.08 bp of about $0.44); on a real size it is still a fraction of a basis point.
 
