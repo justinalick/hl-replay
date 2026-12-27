@@ -483,7 +483,7 @@ Who: node operators who leave `live` or `serve` running unattended. Why: until n
 
 ## Milestones (v0.13, next batch after 0.12.0)
 
-Status: requested by the maintainer on 2026-12-27: "generate the next batch of upgrades and append it to the roadmap". Starts when 0.12.0 is out. The items marked "underway" were started the same day at the maintainer's request and are listed so this file matches the work. M35's last line, a clean 24 hours on a real node with flat memory, is still open and comes first (rule 1).
+Status: requested by the maintainer on 2026-12-27: "generate the next batch of upgrades and append it to the roadmap". Starts when 0.12.0 is out. The items marked "underway" were started the same day at the maintainer's request and are listed so this file matches the work. M35's last line, a clean 24 hours on a real node with flat memory, stays unchecked: the maintainer decided on 2026-12-27 against a third run. It does not hold this batch up (an exception to rule 1), and live mode is not called production ready.
 
 The order is by how much an item changes what a user or a reviewer can conclude. Evidence is from the audit of 2026-12-27 unless another source is linked.
 
@@ -515,7 +515,7 @@ Why: the only full 2026 windows a stranger can use are two bundled 12-minute fix
 
 ### M39. Faster where people wait (underway)
 
-Why: the replay itself runs at 78 to 181 ns per update ([benchmarks](docs/benchmarks.md)), so most waiting is probably in loading, joining and the Python callback. A tenfold gain has been claimed by a reader; nobody has shown where it is.
+Why: the replay itself runs at 78 to 181 ns per update ([benchmarks](docs/benchmarks.md)), so most waiting is probably in loading, joining and the Python callback. A tenfold gain has been suggested to the maintainer; nobody has shown where it is.
 
 - [ ] The main workflows are timed on public fixtures before any change, with the share of each stage
 - [ ] Every speedup shipped has a before and after on the same machine and identical output, digest included
