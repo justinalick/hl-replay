@@ -7,6 +7,7 @@
 - **Breaking (Rust):** `node::NodeReport`, `live::LiveConfig`, `live::Stats` and `server::ServerConfig` have new public fields. Build the configs with `LiveConfig::new` and `..ServerConfig::default()`.
 - **Breaking (command line):** `live` and `serve` exit 1, not 2, when something fails that a restart may cure.
 - **Breaking (Python):** `hl_replay.data.coverage()` has five entries, not six, and `NODE_ARCHIVES` is empty.
+- **Rust 1.87 or later** (was 1.85), for `cargo install` and the library: the fixed zstd decoder needs it. The Python wheels need no Rust.
 - **Accepted now, refused before:** a window with a fill that never touched the book, such as a backstop liquidation.
 
 Each is described below. An audit of the release on 2026-12-27 found four more bugs in `live` and `serve`; they are listed below as "Found by the release audit and fixed".
@@ -30,6 +31,8 @@ Each is described below. An audit of the release on 2026-12-27 found four more b
   - Not checked: how auto-deleveraging is written. It passes if either side's `dir` is not a book trade's.
 - **Fixed: a node catching up after a long outage caused one more stop.** `live` and `serve` asked the info server for a checkpoint only every `--snapshot-every` seconds, while `--max-unverified` counts blocks. On the mainnet run of 2026-12-26 the node wrote over 30,000 blocks between two checkpoints and serving stopped for 6 seconds. A checkpoint is now also asked for when the book is half of `--max-unverified` past the last one.
 - `live` and `serve` give back the memory used while a node catches up. The buffer of events since the last checkpoint kept its largest size for ever: 200 MB or more on mainnet.
+- **Security, `serve`:** a client that never stopped sending kept the server from everything else, so other clients got nothing and the books stood still until it left. Each client now gets a bounded share of every turn, by bytes and by requests, and so do new connections. Update if anyone but you can connect to your server. Versions 0.5.3 to 0.11.0 are affected.
+- **Security, `.zst` files:** a crafted file under 128 KB could make the decoder take gigabytes of memory ([RUSTSEC-2026-0344](https://rustsec.org/advisories/RUSTSEC-2026-0344.html)). `ruzstd` goes from 0.7 to 0.9.1, which refuses such a block, as `zstd` does. This matters if you read node files from someone else.
 - **Found by the release audit and fixed**, each with a test that failed before:
   - A snapshot that could never be used, for a market the node does not have, was asked for again every 10 seconds for ever, a file of hundreds of MB each time on mainnet. The wait now doubles after each failure, from 10 seconds to 2 minutes.
   - When the blocks after a new checkpoint did not fit it, the next one was asked for after 2 minutes, not at once.
