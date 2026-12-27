@@ -99,6 +99,11 @@ pub struct Queue {
     /// their sizes, kept only while the priority window is open: those a
     /// priority add skipped paid a fee too ([`Self::on_flow`]).
     behind: Vec<(u64, u64)>,
+    /// Block times of the orders this one outbid ([`Self::jump`]) that are
+    /// still behind it. They are older than this order, so their windows
+    /// end first, and once one has, nothing goes ahead of it or of
+    /// this order any more.
+    outbid: Vec<(u64, u64)>,
     /// Every add at this level inside the window goes ahead
     /// ([`Self::assume_window_adds_paid`]).
     all_paid: bool,
@@ -167,6 +172,7 @@ impl Queue {
             anomalies: 0,
             hidden: None,
             behind: Vec::new(),
+            outbid: Vec::new(),
             all_paid: false,
             prio: None,
             jumped: 0,
@@ -265,17 +271,30 @@ impl Queue {
     }
 
     /// Move the last historical orders ahead of this one, `moved` (front
-    /// first, with sizes), behind it: it outbid them in the priority window.
-    fn jump(&mut self, moved: Vec<(u64, u64)>) {
-        for &(o, s) in &moved {
+    /// first: oid, size, block time of the add), behind it: it outbid them
+    /// in the priority window.
+    fn jump(&mut self, moved: &[(u64, u64, u64)]) {
+        for &(o, s, _) in moved {
             if self.ahead_oids.remove(&o) {
                 self.ahead = self.ahead.saturating_sub(s);
                 self.jumped += s;
             }
         }
-        let mut behind = moved;
-        behind.append(&mut self.behind);
-        self.behind = behind;
+        self.outbid = moved.iter().map(|&(o, _, ts)| (o, ts)).collect();
+        self.behind
+            .splice(0..0, moved.iter().map(|&(o, s, _)| (o, s)));
+    }
+
+    /// Whether an order this one outbid has been on the book for the whole
+    /// priority window at `ts_ns` and is still behind it. A new order only
+    /// sorts into the tail of orders younger than the window, and that tail
+    /// then starts behind the outbid order: "`B` has already locked in its
+    /// place in queue because `A` has been on the book for `T`, and `B` sits
+    /// before `A`" (Hyperliquid's priority fees doc, "ALO priority").
+    fn locked_in(&self, ts_ns: u64) -> bool {
+        self.outbid
+            .iter()
+            .any(|&(_, ts)| ts.saturating_add(ALO_PRIORITY_WINDOW_NS) <= ts_ns)
     }
 
     /// Close the block. Size still owed (see [`Self::on_event`]) has no
@@ -345,6 +364,7 @@ impl Queue {
             if !self.behind.is_empty() {
                 if matches!(e.kind, EventKind::Remove { .. }) {
                     self.behind.retain(|&(o, _)| o != e.oid);
+                    self.outbid.retain(|&(o, _)| o != e.oid);
                 } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == e.oid) {
                     b.1 = b.1.saturating_sub(left);
                 }
@@ -424,9 +444,10 @@ impl Queue {
         {
             // Rates known: inside this order's window the tail is
             // sorted by rate, highest first, and an equal rate stays
-            // behind the older order.
+            // behind the older order. An outbid order whose window is
+            // over ends the tail behind this order.
             if self.tracks_behind(e.ts_ns) {
-                if rate > own {
+                if rate > own && !self.locked_in(e.ts_ns) {
                     self.go_ahead(e.oid, sz);
                     self.passed += sz;
                 } else {
@@ -830,7 +851,9 @@ impl<'a> Simulator<'a> {
     /// hypothetical order goes ahead of the orders at the back of its level
     /// that are younger than the window and paid less than `own_rate`, and,
     /// while its own window is open, a later add at its level goes ahead of
-    /// it if that add paid more. Equal rates keep time order. An oid not in
+    /// it if that add paid more. Once an order it outbid has been on the
+    /// book for the whole window, its place is locked: that order ends the
+    /// tail behind it. Equal rates keep time order. An oid not in
     /// `rates` counts as having paid nothing, so `rates` must cover the
     /// replayed blocks ([`crate::priority::AloRates::covers`]); an add the
     /// data shows jumping (`insertBefore`) whose oid is missing paid an
@@ -1178,7 +1201,7 @@ impl State {
                     total.checked_add(raw)
                 });
                 let moved = self.outbid(book, &q, ts_ns, *own, rates);
-                q.jump(moved);
+                q.jump(&moved);
             }
             q
         } else if self.all_paid {
@@ -1195,7 +1218,7 @@ impl State {
     /// The historical orders at the back of `q`'s level that a new order
     /// paying `own` goes ahead of: those placed less than
     /// [`ALO_PRIORITY_WINDOW_NS`] before `ts_ns` that paid less, front
-    /// first, with the sizes `q` counts.
+    /// first, with the sizes `q` counts and the block times of their adds.
     fn outbid(
         &self,
         book: &Book,
@@ -1203,12 +1226,12 @@ impl State {
         ts_ns: u64,
         own: u64,
         rates: &FxHashMap<u64, u64>,
-    ) -> Vec<(u64, u64)> {
-        let young: FxHashSet<u64> = self
+    ) -> Vec<(u64, u64, u64)> {
+        let young: FxHashMap<u64, u64> = self
             .young
             .iter()
             .filter(|&&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) > ts_ns)
-            .map(|&(_, o)| o)
+            .map(|&(t, o)| (o, t))
             .collect();
         let level: Vec<(u64, u64)> = book
             .level_orders(q.side, q.px)
@@ -1227,9 +1250,12 @@ impl State {
             .collect();
         let keep = level
             .iter()
-            .rposition(|(o, _)| !young.contains(o) || rates.get(o).copied().unwrap_or(0) >= own)
+            .rposition(|(o, _)| !young.contains_key(o) || rates.get(o).copied().unwrap_or(0) >= own)
             .map_or(0, |i| i + 1);
-        level[keep..].to_vec()
+        level[keep..]
+            .iter()
+            .map(|&(o, s)| (o, s, young[&o]))
+            .collect()
     }
 
     /// Size of a historical order left after hypothetical takers (impact
@@ -2545,6 +2571,41 @@ mod tests {
         assert_eq!(run(Some(0)), (Sz(2 + 3 + 4 + 5 + 6), Sz(0), Sz(11), 0));
         // Rates unknown, no insertBefore: the lower bound, nothing passes.
         assert_eq!(run(None), (Sz(2 + 3 + 4), Sz(0), Sz(0), 0));
+    }
+
+    /// The worked example of Hyperliquid's priority fees doc: A rests with no
+    /// fee, B pays and goes ahead of it 1 ms before A's 400 ms are over, and
+    /// C pays more 2 ms later. The order is B, A, C: "`B` has already locked
+    /// in its place in queue because `A` has been on the book for `T`, and
+    /// `B` sits before `A`." Here B is ours.
+    #[test]
+    fn an_order_we_outbid_locks_our_place_when_its_window_ends() {
+        let t = 1_000_000_000;
+        let ms = 1_000_000;
+        let run = |a_leaves: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(t, 1, BID, 100, 2); // A, no fee
+            e.add(t + 399 * ms, 9, ASK, 200, 1); // B (ours) lands here
+            if a_leaves {
+                let k = EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                };
+                e.push(t + 400 * ms, 1, BID, 100, k, Class::Cancel);
+            }
+            e.add(t + 401 * ms, 3, BID, 100, 5); // C pays more than B
+            let rates: FxHashMap<u64, u64> = [(1, 0), (3, 20)].into_iter().collect();
+            let mut s =
+                sim(&e.0, 1, CancelTiming::BeforeTakers).with_alo_priority(10, rates.clone());
+            step(&mut s);
+            let id = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+            while s.step().is_some() {}
+            (
+                s.priority_effect(id).unwrap(),
+                s.queue_position(id).unwrap().ahead,
+            )
+        };
+        assert_eq!(run(false), ((Sz(2), Sz(0)), Sz(0)), "A locks B in");
+        assert_eq!(run(true), ((Sz(2), Sz(5)), Sz(5)), "A gone: C outbids B");
     }
 
     /// While our window is open, every order behind us is younger than we
