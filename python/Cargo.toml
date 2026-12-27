@@ -2,7 +2,7 @@
 name = "hl-replay-py"
 version = "0.12.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Python bindings for hl-replay"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hl-replay"

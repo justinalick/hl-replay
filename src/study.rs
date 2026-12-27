@@ -814,7 +814,7 @@ impl Observer for State {
         self.fill_iocs(b);
         // A batch ends the counterfactual's batch, or with a window of n
         // blocks, the last batch of every n-th block does.
-        let ends = self.window <= 1 || (b.last && (b.block + 1) % self.window == 0);
+        let ends = self.window <= 1 || (b.last && (b.block + 1).is_multiple_of(self.window));
         for t in &mut self.twins {
             // The joint queues read the same events as `q`; anomalies are
             // counted once, from the independent queue.
