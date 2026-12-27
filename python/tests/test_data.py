@@ -134,8 +134,14 @@ class Server:
                 if path.startswith("/real/"):
                     path = path[len("/real"):]
                 elif outer.mode == "redirect":
+                    # The address comes from the files served, not from the request.
+                    served = ("/" + f.relative_to(outer.root).as_posix() for f in outer.root.rglob("*"))
+                    target = next(("/real" + u for u in served if u == path), None)
+                    if target is None:
+                        self.send_error(404)
+                        return
                     self.send_response(302)
-                    self.send_header("Location", "/real" + path)
+                    self.send_header("Location", target)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
