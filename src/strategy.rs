@@ -417,9 +417,10 @@ impl Ctx<'_, '_> {
 /// seed orders, which are certain to trade, shrink or move.
 ///
 /// Node data has no such selection: its seed is a checkpoint that lists
-/// every resting order. Use node data for strategy research; on Oxford
-/// data, fill rates are an upper bound and this selection biases results
-/// further.
+/// every resting order. Use node data for strategy research. On
+/// Oxford data the missing orders do not make resting orders fill too often
+/// (docs/fidelity.md, "Invisible queue"), but a strategy that reads the
+/// book can still pick up this selection.
 pub trait Strategy {
     /// Called once before the first block, on the seeded book.
     fn on_start(&mut self, _ctx: &mut Ctx<'_, '_>) {}

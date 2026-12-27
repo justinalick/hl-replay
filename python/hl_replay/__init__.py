@@ -58,7 +58,7 @@ __all__ = [
     "order_latency",
     "read_replica",
 ]
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 
 def __getattr__(name: str):
@@ -523,9 +523,11 @@ class Simulation:
     ``pnl["net"]``. Block sampling misses intrablock losses and the midpoint
     does not account for liquidation costs.
 
-    On held-out real resting orders the simulator recovers about 61% of
-    real maker fill notional (``docs/fidelity.md``): predicted fills err
-    low, not high. An Oxford window starts with only the resting orders
+    One order's predicted fills err low (``docs/fidelity.md``). Copies of
+    hidden real orders got about 61% of the real maker fill notional.
+    That is not the share of your own fills found: hiding an order also
+    deletes the trades that hit it, and of what was left the copies got
+    91% (Oxford) and 95% (node). An Oxford window starts with only the resting orders
     some event in it touches, so the size ahead it reports is a lower
     bound; on held-out data that changed no resting order's predicted
     fills (0 of 1,155,257), but it can matter for hypothetical takers and
@@ -821,7 +823,9 @@ class _Replay:
         1.5 bp. Both rates must be finite. A negative maker fee is a rebate.
         Inventory is marked at the unrounded historical midpoint, including
         half price units. By default hypothetical
-        orders never change the historical book. ``impact=True`` turns on
+        orders never change the historical book, and each is filled on its
+        own: several open at once on one side can fill on the same traded
+        size, so use ``impact=True`` for ladders. ``impact=True`` turns on
         market-impact mode (DESIGN.md section 7): hypothetical takers take
         size from the orders they hit, and hypothetical resting orders take
         each lot of historical flow once, in price-time priority. First
