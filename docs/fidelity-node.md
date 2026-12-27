@@ -107,7 +107,17 @@ For that last part, placing the twin at the real order's own rank would be the e
 - **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
 - **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
 - **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
-- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run.
+- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate is defined next.
+
+### The bracket with real fee rates
+
+Definition, fixed before the run:
+
+- **Orders and data.** The eligible orders of the fee test ([fidelity-paid.md](fidelity-paid.md)), the same six windows and the same `replica_cmds` files. Historical orders are placed by the rate they paid.
+- **Two passes.** Each twin pays its own order's rate. One pass places it last in its block (the default, the fee test's own pass), the other first (`assume_first_in_block`). Nothing else differs.
+- **Reported.** Fill recall for both and for the exact place, pooled and by what the order paid, with the fee test's bootstrap over five-minute buckets. For first in block also the fill beyond the real order's on orders that traded, and the count and notional of fills on orders that never traded.
+- **Check.** The default pass must reproduce the fee test's published sums. If it does not, the run is rejected.
+- **Reading.** First minus default is the most that in-block arrival can be worth once fees are right. It is a bound, not an estimate: first in block can fill where the real order did not. The fee test left 1.1 points between the default and the exact place, so a gain well above that would mean the bound mostly invents fills, and would be reported as that.
 
 ## By order size
 
