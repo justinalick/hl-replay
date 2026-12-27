@@ -1,12 +1,12 @@
 # Fidelity on node data: held-out orders under the 2026 rules
 
-> **Rerun on 2026-12-25** with hl-replay 0.11.0 plus the unreleased commits to 6c7e6a2, after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)). No rate or interval on this page moved. Eight orders that `scheduledCancel` removed are now held out as canceled orders (2 on BTC, 4 on ETH, 2 on SOL); before, their removal was unexplained and they were left out. Four of the seven windows gave byte-identical output.
+> **Rerun on 2026-12-25** with hl-replay 0.11.0 plus the commits to 6c7e6a2 (now in 0.12.0), after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)). No rate or interval on this page moved. Eight orders that `scheduledCancel` removed are now held out as canceled orders (2 on BTC, 4 on ETH, 2 on SOL); before, their removal was unexplained and they were left out. Four of the seven windows gave byte-identical output.
 
 **Answer.** On BTC, ETH and SOL from our own mainnet node (2026-12-16, 19:00 to 21:00 UTC, with order statuses), the simulator recovers **60.5% [54.6, 65.6]** of the real maker fill notional of held-out resting orders. The Oxford test (December 2025, before priority fees) gave 61.2% [55.3, 67.1] ([fidelity.md](fidelity.md)). Under the pessimistic reading of the 400 ms post-only window (every same-level add in the window goes ahead) it is **58.1%** [51.7, 63.5]. **0 of 4,510,947** held-out orders that never traded got a predicted fill, including the 379 twins placed ahead of the real order's place, the only ones that could have.
 
 **Since then:** a second day (2026-12-24) gave 59.7% [53.2, 65.3], and both days together 60.3% [55.8, 64.0] ([below](#a-second-day-2026-12-24)). A larger test on ten days of public data gave 64.1% [60.1, 68.1] and is now the main 2026 number ([fidelity-july.md](fidelity-july.md)).
 
-The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here.
+The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, 84.9% of maker fill notional. It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
 
 Full tables: [fidelity-node-results.md](fidelity-node-results.md). Sums every number is built from: `study/fidelity-node/node_sums.json.gz` (no order ids, prices of single orders or addresses).
 
@@ -109,7 +109,7 @@ The intervals here draw five-minute stretches shared by all coins, so the first 
 
 ## What this does not show
 
-- Anything about orders that pay a priority fee: 23.3% of maker fills. The test cannot submit a twin that pays to jump.
+- Anything about orders that pay a priority fee: 23.3% of maker fills. The twins here pay nothing. Tested since in [fidelity-paid.md](fidelity-paid.md).
 - Day-to-day variation: this is one evening of one day, and the second day below makes two. For ten days see [fidelity-july.md](fidelity-july.md).
 - How others would react to your order (behavior is held fixed, as on Oxford).
 - Not preregistered. It reruns the Oxford plan's metrics ([fidelity-plan.md](fidelity-plan.md)) on node data, with the deviations listed under "What was run".

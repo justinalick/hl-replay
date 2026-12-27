@@ -2,15 +2,15 @@
 //!
 //! A [`crate::sim::Queue`] at one side and price is changed only by an
 //! event of its side at its price, by a trade of its side at a worse price
-//! (the flow printed through it), or by an order that could take coming to
-//! rest on the other side at a price that crosses it. Everything else that
+//! (the flow printed through it), or by an order coming to rest on the
+//! other side at a price that crosses it. Everything else that
 //! happens in the book leaves it alone, and that is nearly everything. So
 //! code that follows many queues at once keeps them here and offers an
 //! event only to those it can reach, instead of to all of them.
 
 use std::collections::BTreeMap;
 
-use crate::event::{Class, Event, EventKind, Side};
+use crate::event::{Event, EventKind, Side};
 use crate::num::Px;
 
 /// Keys of tracked queues by side and price. The order of the keys at one
@@ -63,7 +63,8 @@ impl<K: Copy + Eq> PriceIndex<K> {
     }
 
     /// Call `f` once for every queue that `e`, which trades `traded` lots,
-    /// can change: the cases of [`crate::sim::Queue::on_flow`].
+    /// may change: every case of [`crate::sim::Queue::on_flow`], which
+    /// decides what the event does to it.
     pub(crate) fn reached(&self, e: &Event, traded: u64, mut f: impl FnMut(K)) {
         let (own, other) = match e.side {
             Side::Bid => (&self.bids, &self.asks),
@@ -79,7 +80,8 @@ impl<K: Copy + Eq> PriceIndex<K> {
         } else if let Some(l) = own.get(&e.px) {
             all(l);
         }
-        if matches!(e.kind, EventKind::Add { .. }) && e.class == Class::Taker {
+        // Whether a crossing add takes is the queue's rule, not this one's.
+        if matches!(e.kind, EventKind::Add { .. }) {
             match e.side {
                 Side::Bid => other.range(..=e.px).for_each(|(_, l)| all(l)),
                 Side::Ask => other.range(e.px..).for_each(|(_, l)| all(l)),

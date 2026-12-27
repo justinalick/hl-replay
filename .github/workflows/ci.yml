@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request replaces its older run: the account runs few
+# Mac jobs at once, and a release has waited behind stale ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -99,11 +105,11 @@ jobs:
     # need a newer compiler (CONTRIBUTING.md), so this job only checks those.
     # Without `--locked`, `cargo install` picks dependency versions that need
     # a newer Rust (issue 77).
-    name: MSRV (Rust 1.85, libraries and command)
+    name: MSRV (Rust 1.87, libraries and command)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.87.0
       - run: cargo check --workspace --lib --bins --all-features --locked
 
   python:

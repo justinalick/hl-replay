@@ -10,7 +10,7 @@ and GitHub's "Cite this repository" button turns it into APA or BibTeX.
   author  = {Alick, Justin},
   title   = {hl-replay: execution simulator for Hyperliquid's order-by-order (L4) book},
   url     = {https://github.com/justinalick/hl-replay},
-  version = {0.11.0},
+  version = {0.12.0},
   year    = {2026},
   license = {MIT OR Apache-2.0}
 }
@@ -59,6 +59,7 @@ A citation names the code. These steps let a reader rerun it.
 4. **State the limits next to the result:**
    - Fills lean conservative.
    - Other traders do not react.
-   - Priority-fee orders are untested.
+   - Priority-fee orders are tested on two hours of one evening
+     ([result](fidelity-paid.md)).
 
    See [limits](limits.md).

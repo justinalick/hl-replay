@@ -70,7 +70,10 @@ def caveats(assumptions: dict) -> list[dict]:
             "Predicted fills of resting orders err low: on held-out real BTC, ETH and SOL "
             "orders the simulator recovered 60% to 64% of real maker fill notional (64.1% "
             "on ten days of July 2026, single days 55% to 71%; 61.2% on Oxford December "
-            "2025; 60.3% on two days of node data, December 2026), with the miss largest at the front of a new level and for GTC orders that rest."
+            "2025; 60.3% on two days of node data, December 2026), with the miss "
+            "largest at the front of a new level and for GTC orders that rest. That is a "
+            "floor, not the share of your own fills found: hiding a real order also deletes "
+            "the trades that hit it."
         )
     else:
         fills = (
@@ -91,7 +94,9 @@ def caveats(assumptions: dict) -> list[dict]:
         out.append(_c(
             "no_reaction",
             "Simulated orders never change the historical book and nobody reacts to "
-            "them (impact=True gives a first-order impact model).",
+            "them. Each is filled on its own, so several open at once on one side can "
+            "fill on the same traded size and together fill too much; impact=True "
+            "shares each lot between them.",
         ))
     latency = opts.get("latency")
     if isinstance(latency, int) and latency > 1:
@@ -128,6 +133,7 @@ def caveats(assumptions: dict) -> list[dict]:
 def _priority(prio: dict) -> list[dict]:
     vs = prio.get("window_vs_cutover")
     own = prio.get("own_rate_bps") or 0
+    own_taker = prio.get("own_taker_rate_bps") or 0
     if vs == "before" and prio.get("alo_rates_supplied"):
         paid = (
             f"Simulated post-only orders are charged the {own:g} bp placement fee and "
@@ -159,18 +165,26 @@ def _priority(prio: dict) -> list[dict]:
         else "simulated GTC and IOC orders trade after the real takers of every block, "
         "since the data does not say which takers paid"
     )
+    if own_taker > 0:
+        takers = takers.replace("GTC and IOC", "GTC") + (
+            f", while simulated IOC orders pay {own_taker:g} bp: they arrive sooner by "
+            "Hyperliquid's documented average (about 45 ms per bp), not a measured one, "
+            "and rank among the real takers of their block as if sent when those were, "
+            "which overstates their edge over takers that paid nothing"
+        )
     rates = prio.get("alo_rates")
     if not prio.get("alo_rates_supplied"):
         return [_c(
             "priority_fees_unpaid",
-            span + "Simulated orders pay no priority fee: " + takers + ", and for 400 ms "
+            span + ("Simulated post-only orders pay" if own_taker > 0 else "Simulated orders pay")
+            + " no priority fee: " + takers + ", and for 400 ms "
             "after a post-only order rests, only adds the data shows paying "
             "(insertBefore) go ahead of it, a lower bound on what does. Pass alo_rates "
             "to model post-only priority from the rates real orders paid.",
         )]
     pay = (
         f"Simulated post-only orders pay {own:g} bp; fills of orders that pay for "
-        "priority are untested against real ones. "
+        "priority were checked against real ones on two hours of one evening only. "
         if own > 0 else "Simulated post-only orders pay no fee. "
     )
     if (not isinstance(rates, dict) or rates.get("covers_window") is not True

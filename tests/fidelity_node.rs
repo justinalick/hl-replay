@@ -31,6 +31,8 @@ fn node_window_holds_out_with_its_own_replay_settings() {
     let opts = HoldoutOpts {
         paid_takers: Some(paid),
         assume_window_adds_paid: false,
+        alo_rates: None,
+        twin_rate: None,
         replay: replay.config(),
     };
     let base = fidelity::holdout_with(&start, events, &picked, &opts).unwrap();

@@ -18,7 +18,7 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `fills_err_low`
 
-**Trigger:** every result. The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
+**Trigger:** every result. It is about one order at a time; several open at once can err high ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
 
 **Bias:** predicted fills of resting orders are too few, not too many. On real BTC, ETH and SOL orders held out of the replay, the simulator recovered **64.1%** [60.1, 68.1] of real maker fill notional on ten days of July 2026 (single days 55.3% to 70.7%), 61.2% [55.3, 67.1] on Oxford data (December 2025) and 60.3% [55.8, 64.0] on two days of node data (December 2026). On seven other perps in July 2026 it recovered **56.8%** [53.3, 60.4], from 49.0% (NEAR) to 59.7% (LIT). The miss is largest at the front of a new level and for GTC orders that rest; partial fills before a cancel get none. On the thin HIP-3 market xyz:GOLD it was 23.9% on one day and 77.0% on another, 71.9% [48.0, 79.6] together (721 traded orders): too thin to rely on, so on other markets it may err further low. 17 of 82 million held-out orders that never traded got a predicted fill, all GTC orders run ahead of something that came first in their own block ([why](fidelity-july.md#the-17-false-fills)). That is a consistency check, not a measure of invented fills.
 
@@ -28,9 +28,13 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 **Trigger:** every result. The text differs with `impact`.
 
-Simulated orders never change the historical book, and nobody reacts to them. With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+Simulated orders never change the historical book, and nobody reacts to them.
 
-**Evidence:** [README](../README.md#evidence) ("What the evidence does not show"), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
+**Bias, without `impact`:** each simulated order reads the recorded trades on its own, so several open at once on one side can fill on the same traded size. For one order at a time nothing changes; for a ladder, total fills are too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Quoting more than one price per side, or several strategies in one run? Use `impact=True`.
+
+With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+
+**Evidence:** [results.md](results.md#what-the-evidence-does-not-show), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
 
 ## `latency_in_blocks`
 
@@ -68,7 +72,9 @@ Historical adds of unknown type are taken as post-only. A post-only add never tr
 
 **Trigger:** some of the simulated window's block times are on or after the priority-fee launch (2026-04-13 00:00 UTC, `PRIORITY_FEES_LIVE_NS` in `src/sim.rs`; `assumptions["priority"]["window_vs_cutover"]` is `"after"` or `"straddles"`), and no `alo_rates` were supplied. Windows before the launch, such as the December 2025 Oxford data, never trigger this one; they get `priority_outside_fee_era` only if `alo_rates` were supplied.
 
-Simulated orders pay no priority fee. GTC and IOC orders trade after the real takers of blocks where one paid a fee (known from node fills; in every block when the data does not say), and for 400 ms after a post-only order rests, only adds the data shows paying (`insertBefore`) go ahead of it: a lower bound on what goes ahead. Post-only orders that paid took 23.3% of maker fill notional in the node test, and orders that pay for priority cannot be held out, so they are untested.
+Simulated orders pay no priority fee. GTC and IOC orders trade after the real takers of blocks where one paid a fee (known from node fills; in every block when the data does not say), and for 400 ms after a post-only order rests, only adds the data shows paying (`insertBefore`) go ahead of it: a lower bound on what goes ahead. In the node test, post-only orders that paid to go ahead took 23.3% of maker fill notional; a simulated order that pays nothing recovers 41% of the fills of one that paid, against 68% when it pays the same rate ([fidelity-paid.md](fidelity-paid.md)).
+
+With `taker_rate_bps` above zero (`assumptions["priority"]["own_taker_rate_bps"]`), simulated IOC orders do pay, and each of the three `priority_` texts for windows after the launch says so: they arrive sooner by Hyperliquid's documented average, about 45 ms per bp, and rank among their block's real takers by rate, as if sent when those were ([priority-fees.md](priority-fees.md#taker-priority-ioc-orders)).
 
 **Evidence:** [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates), [fidelity-node.md](fidelity-node.md#what-this-does-not-show).
 
@@ -84,7 +90,7 @@ Outside the rates' blocks, every real post-only order counts as unpaid, so fee-p
 
 **Trigger:** as `priority_fees_unpaid`, but `alo_rates` were supplied and their block times span the window (`covers_window` is True) and they hold at least one post-only order (`alo_rates["orders"]` above 0). In a window that straddles the launch, the rates and your own rate apply to the whole window, before the launch too.
 
-Spanning the window is checked by block time only. An oid missing from the rates counts as unpaid (except an add the data shows jumping, which is placed by the lower bound), so the rates must cover the replayed blocks; modifies carry no rate and count as unpaid. With `alo_rate_bps` above zero the simulated post-only orders pay that rate, and fills of orders that pay for priority have not been checked against real ones.
+Spanning the window is checked by block time only. An oid missing from the rates counts as unpaid (except an add the data shows jumping, which is placed by the lower bound), so the rates must cover the replayed blocks; modifies carry no rate and count as unpaid. With `alo_rate_bps` above zero the simulated post-only orders pay that rate, and fills of such orders have been checked against real ones on two hours of one evening only ([fidelity-paid.md](fidelity-paid.md)): 68.2% of real fill notional recovered, 70.2% at the exact place.
 
 **Evidence:** [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates), [priority-fees.md](priority-fees.md#limits), [README](../README.md#evidence).
 

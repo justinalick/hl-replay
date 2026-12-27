@@ -37,6 +37,7 @@ rustc-ice-*.txt
 !study/fidelity-node/node_sums.json.gz
 !study/fidelity-node/node_sums_20261224.json.gz
 !study/fidelity-july/july_sums.json.gz
+!study/fidelity-paid/paid_sums.json.gz
 
 # Python
 __pycache__/

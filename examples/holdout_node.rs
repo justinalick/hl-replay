@@ -316,6 +316,8 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let opts = HoldoutOpts {
         paid_takers: (!a.takers_first).then(|| paid.clone()),
         assume_window_adds_paid: false,
+        alo_rates: None,
+        twin_rate: None,
         replay: replay.config(),
     };
     let base = fidelity::holdout_with(&start, events, &picked, &opts)?;

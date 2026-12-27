@@ -19,12 +19,15 @@
 //! [`drop_untouched`] builds the book a window would seed if it started
 //! later, for the invisible-queue measurement.
 
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
 use crate::price_index::PriceIndex;
+use crate::priority::AloRates;
 use crate::replay::{Replay, ReplayConfig, ReplayError, next_block};
 use crate::sim::{Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif, event_sizes};
 
@@ -121,6 +124,26 @@ pub fn candidates(events: &[Event]) -> Candidates {
 /// rules it out.
 #[must_use]
 pub fn candidates_with(events: &[Event], unknown_is_cancel: bool) -> Candidates {
+    candidates_where(events, unknown_is_cancel, |_| false)
+}
+
+/// [`candidates_with`], plus the orders the node placed by priority
+/// (`insertBefore`) whose rate is in `rates`. Hold these out with
+/// [`HoldoutOpts::alo_rates`], so that each twin pays what its order paid.
+/// An `insertBefore` order whose rate was not read stays out.
+#[must_use]
+pub fn candidates_paid(events: &[Event], unknown_is_cancel: bool, rates: &AloRates) -> Candidates {
+    candidates_where(events, unknown_is_cancel, |oid| {
+        rates.rate(oid).is_some_and(|r| r > 0)
+    })
+}
+
+/// [`candidates_with`]; `priced` says which `insertBefore` orders to admit.
+fn candidates_where(
+    events: &[Event],
+    unknown_is_cancel: bool,
+    priced: impl Fn(u64) -> bool,
+) -> Candidates {
     let blocks = block_of_events(events);
     let mut bad: FxHashSet<u64> = FxHashSet::default();
     let mut adds: FxHashMap<u64, (u32, u64)> = FxHashMap::default();
@@ -134,7 +157,9 @@ pub fn candidates_with(events: &[Event], unknown_is_cancel: bool) -> Candidates 
                 if n.0 == 1 {
                     order.push(e.oid);
                 }
-                if insert_before.is_some() || !matches!(e.class, Class::Maker | Class::Taker) {
+                if (insert_before.is_some() && !priced(e.oid))
+                    || !matches!(e.class, Class::Maker | Class::Taker)
+                {
                     bad.insert(e.oid);
                 }
             }
@@ -399,6 +424,16 @@ pub struct HoldoutOpts {
     /// the post-only priority window goes ahead of the twin (the
     /// pessimistic bound), not only adds the data proves paid.
     pub assume_window_adds_paid: bool,
+    /// The post-only priority rate every real order paid, by oid
+    /// ([`crate::priority::AloRates::rate_map`]). Each post-only twin then
+    /// pays the rate its order paid (0 if it is not in the map), and the
+    /// others' rates decide who goes ahead of it
+    /// ([`Simulator::with_alo_priority`]), in place of the bounds above.
+    /// `None`: rates not known, twins pay nothing.
+    pub alo_rates: Option<Arc<FxHashMap<u64, u64>>>,
+    /// With [`Self::alo_rates`]: every post-only twin pays this rate instead
+    /// of its order's own. For controls (0, or a rate above all others).
+    pub twin_rate: Option<u64>,
     /// Replay settings: those of the verified replay the events came from
     /// (node data turns off the block-height check, since a coin has no
     /// event in most blocks).
@@ -464,6 +499,9 @@ pub fn holdout_observed(
     if opts.assume_window_adds_paid {
         sim = sim.assume_window_adds_paid();
     }
+    if let Some(rates) = &opts.alo_rates {
+        sim = sim.with_shared_alo_priority(0, Arc::clone(rates));
+    }
     let mut twin: FxHashMap<u64, OrderId> = FxHashMap::default();
     let mut twin_ahead: FxHashMap<u64, Sz> = FxHashMap::default();
     let mut stopping: Vec<OrderId> = Vec::new();
@@ -472,6 +510,10 @@ pub fn holdout_observed(
         if let Some(list) = submit_at.get(&next) {
             for &oid in list {
                 let t = &truth[&oid];
+                if let Some(rates) = &opts.alo_rates {
+                    let own = rates.get(&oid).copied().unwrap_or(0);
+                    sim.set_alo_rate(opts.twin_rate.unwrap_or(own));
+                }
                 let id = sim.submit_replacing(oid, t.side, t.px, t.sz, t.tif);
                 twin.insert(oid, id);
             }
@@ -735,6 +777,7 @@ pub fn visible_fills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::priority::AloOrder;
 
     fn ev(ts: u64, oid: u64, side: Side, px: i64, kind: EventKind, class: Class) -> Event {
         Event {
@@ -823,6 +866,57 @@ mod tests {
         assert_eq!(by(5).fate, Fate::Canceled);
         assert_eq!((by(5).filled, by(5).twin_filled), (Sz(0), Sz(0)));
         assert!(r.iter().all(|h| h.excluded.is_none()));
+    }
+
+    /// An order that paid to go ahead of another can be held out once its
+    /// rate is known: the twin pays the same and lands in the same place. A
+    /// twin that pays nothing lands behind the order the real one passed,
+    /// and so misses the fill.
+    #[test]
+    fn an_order_that_paid_is_held_out_with_a_twin_that_pays_the_same() {
+        let ms = 1_000_000;
+        let mut paid = add(400 * ms, 2, 100, 3);
+        paid.kind = EventKind::Add {
+            sz: Sz(3),
+            insert_before: Some(1),
+        };
+        let ev = numbered(vec![
+            add(100 * ms, 1, 100, 5), // paid nothing, 300 ms old at the next
+            paid,                     // queue: 2, 1
+            gone(900 * ms, 2, 100, RemoveReason::Fill),
+            fill(900 * ms, 1, 100, 5, 2), // the taker goes 3 into order 1
+        ]);
+        let order = |rate| AloOrder {
+            ts_ns: 0,
+            asset: 0,
+            side: Side::Bid,
+            px: 100.0,
+            sz: 1.0,
+            rate,
+            modify: false,
+        };
+        let mut rates = AloRates::default();
+        assert_eq!(candidates_with(&ev, false).eligible, vec![1]);
+        assert_eq!(candidates_paid(&ev, false, &rates).eligible, vec![1]);
+        rates.orders.insert(1, order(0));
+        rates.orders.insert(2, order(50));
+        assert_eq!(candidates_paid(&ev, false, &rates).eligible, vec![1, 2]);
+        let run = |twin_rate| {
+            let opts = HoldoutOpts {
+                alo_rates: Some(Arc::new(rates.rate_map())),
+                twin_rate,
+                ..HoldoutOpts::default()
+            };
+            holdout_with(&Book::default(), &ev, &[2], &opts).unwrap()[0].clone()
+        };
+        let own = run(None);
+        assert_eq!((own.filled, own.exact_filled), (Sz(3), Sz(3)));
+        assert_eq!(own.ahead_end_of_block, Some(Sz(0)));
+        assert_eq!(own.twin_ahead_end_of_block, Some(Sz(0)));
+        assert_eq!(own.twin_filled, Sz(3));
+        let zero = run(Some(0));
+        assert_eq!(zero.twin_ahead_end_of_block, Some(Sz(5)));
+        assert_eq!(zero.twin_filled, Sz(0));
     }
 
     #[test]

@@ -60,7 +60,7 @@ The data does not say in what order a block's takers and GTC orders arrive, so t
 
 ## What this does not show
 
-- **Orders that paid a priority fee.** They took 11.3% [9.9, 12.7] of maker fills in BTC, ETH and SOL, against 23.3% and 29.1% on the two December days. The test covers orders with 80.7% of maker fills.
+- **Orders that paid a priority fee.** They took 11.3% [9.9, 12.7] of maker fills in BTC, ETH and SOL, against 23.3% and 29.1% on the two December days. The test covers orders with 80.7% of maker fills. The dataset has no fee rates, so a copy cannot pay what its order paid. On two hours of node data where the rates are known, the simulator recovers 68.2% of those orders' fills ([fidelity-paid.md](fidelity-paid.md)).
 - **HIP-3 markets.** The dataset has none. xyz:GOLD is known only from [our node](fidelity-node.md#a-second-day-2026-12-24), and too thinly.
 - **Other months.** These are ten days in a row.
 - **The book against the exchange's.** The dataset has no checkpoints. Each hour is checked against its own order statuses and trades.

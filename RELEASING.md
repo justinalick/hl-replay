@@ -9,7 +9,7 @@ Treat every upload as permanent. PyPI never accepts the same file name twice. cr
 - The tag must be `vX.Y.Z` and nothing else. `v0.1.2-rc1` or `vtest` does not start it.
 - `scripts/check_version.sh` must find the same version in `Cargo.toml`, `python/Cargo.toml` (the package and its `hl-replay` dependency), `python/pyproject.toml`, `python/hl_replay/__init__.py` and `Cargo.lock`, and the tag must name that version.
 - The tagged commit must be on `main`.
-- Each of the five wheels (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64) is built on a runner of its own kind, installed there, and must pass the Python tests. The sdist is built, installed from source, and must pass them too.
+- Each of the five wheels (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64) is built and installed on a runner that can run it, and must pass the Python tests there. The Intel Mac wheel is built on Apple silicon and tested under Rosetta. The sdist is built, installed from source, and must pass them too.
 - Each wheel must carry both license files.
 - Only then does the publish job upload to PyPI, with trusted publishing: no token is stored in the repository.
 

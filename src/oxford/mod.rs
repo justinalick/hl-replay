@@ -52,12 +52,37 @@ impl From<std::io::Error> for IngestError {
 ///
 /// # Errors
 ///
-/// Returns [`IngestError`] if the file cannot be read or is not valid gzip.
+/// Returns [`IngestError`] if the file cannot be read, is not valid gzip,
+/// or unpacks to more than 64 MiB plus 200 times its size.
 pub fn read_gz(path: &Path) -> Result<Vec<u8>, IngestError> {
+    read_gz_within(path, crate::unpack::LIMIT)
+}
+
+fn read_gz_within(path: &Path, limit: crate::unpack::Limit) -> Result<Vec<u8>, IngestError> {
     let mut out = Vec::new();
     let at = |e| crate::node::io_at(path, e);
-    flate2::read::GzDecoder::new(std::fs::File::open(path).map_err(at)?)
-        .read_to_end(&mut out)
+    let file = std::fs::File::open(path).map_err(at)?;
+    crate::unpack::limited(file, limit, |f| Ok(flate2::read::GzDecoder::new(f)))
+        .and_then(|mut r| r.read_to_end(&mut out))
         .map_err(at)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unpack::{LIMIT, tests as unpack};
+
+    #[test]
+    fn read_gz_refuses_a_file_over_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("trades.gz");
+        std::fs::write(&p, unpack::packed()).unwrap();
+        assert_eq!(read_gz_within(&p, LIMIT).unwrap(), unpack::text());
+        let e = read_gz_within(&p, unpack::TIGHT).unwrap_err().to_string();
+        assert!(
+            e.contains("trades.gz") && e.contains("times its size"),
+            "{e}"
+        );
+    }
 }
