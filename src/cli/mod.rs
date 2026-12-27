@@ -201,6 +201,13 @@ Usage:
   hyperghost holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.
+  hyperghost fill-test make DIR COIN SZ_DECIMALS OUT [--per-group N] [--seed N]
+  hyperghost fill-test run TEST_DIR [--first-in-block]
+  hyperghost fill-test score TEST_DIR FILLS.jsonl
+      Test any fill simulator on real orders. `make` writes a recorded
+      market, a list of orders taken out of it and their real fills;
+      `run` answers with hyperghost's own simulator; `score` compares
+      anyone's answers with the real fills.
   hyperghost matching [--suite v2|v3] --vectors | --json | --verify FILE
   hyperghost matching [--suite v2|v3 | --seed N] --trace | --verify-trace FILE
   hyperghost matching --seed N --vectors
@@ -263,7 +270,14 @@ fn help_for(cmd: Option<&str>) -> String {
         .filter(|_| {
             !matches!(
                 cmd,
-                "check" | "cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast"
+                "check"
+                    | "cost"
+                    | "review"
+                    | "benchmark"
+                    | "matching"
+                    | "holdout"
+                    | "fill-test"
+                    | "forecast"
             )
         })
         .unwrap_or_default();
@@ -290,6 +304,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
             "benchmark",
             "matching",
             "holdout",
+            "fill-test",
             "forecast",
             "check",
             "own-orders",
@@ -309,9 +324,10 @@ pub fn run(args: Vec<String>) -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        Some(cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast")) => {
-            commands::command(cmd, &args[1..])
-        }
+        Some(
+            cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout" | "fill-test"
+            | "forecast"),
+        ) => commands::command(cmd, &args[1..]),
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
         Some("order-latency") => order_latency::run(&args[1..]),
