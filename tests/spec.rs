@@ -25,8 +25,9 @@ mod reference;
 use std::num::NonZeroU64;
 
 use hyperghost::book::{Book, Snapshot};
+use hyperghost::delays::Delays;
 use hyperghost::replay::{Replay, ReplayConfig};
-use hyperghost::sim::{CancelTiming, OrderId, SimConfig, SimFill, Simulator, Tif};
+use hyperghost::sim::{CancelTiming, OrderId, SimConfig, SimFill, Simulator, Status, Tif};
 use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use proptest::prelude::*;
 use reference::Reference;
@@ -98,7 +99,10 @@ struct BlockSpec {
 
 #[derive(Clone, Debug)]
 struct Case {
-    latency: u64,
+    /// Of a cancel, a post-only order and a taker.
+    latency: [u64; 3],
+    /// Give the latency as `Delays`, else as the one constant.
+    delays: bool,
     after_takers: bool,
     impact: bool,
     before_first: Vec<HypOp>,
@@ -144,15 +148,19 @@ fn block() -> impl Strategy<Value = BlockSpec> {
 
 fn case() -> impl Strategy<Value = Case> {
     (
-        1u64..4,
+        prop_oneof![
+            (1u64..4).prop_map(|k| ([k; 3], false)),
+            prop::array::uniform3(1u64..5).prop_map(|k| (k, true)),
+        ],
         any::<bool>(),
         any::<bool>(),
         prop::collection::vec(hyp_op(), 0..4),
         prop::collection::vec(block(), 1..40),
     )
         .prop_map(
-            |(latency, after_takers, impact, before_first, blocks)| Case {
+            |((latency, delays), after_takers, impact, before_first, blocks)| Case {
                 latency,
+                delays,
                 after_takers,
                 impact,
                 before_first,
@@ -354,7 +362,8 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
         CancelTiming::BeforeTakers
     };
     let cfg = SimConfig {
-        latency: NonZeroU64::new(case.latency).unwrap(),
+        // Not used once `with_delays` is called: a value no case draws.
+        latency: NonZeroU64::new(if case.delays { 9 } else { case.latency[0] }).unwrap(),
         cancel_timing: timing,
         impact: case.impact,
     };
@@ -362,6 +371,10 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
         Replay::new(Book::default(), &events, ReplayConfig::default()),
         cfg,
     );
+    if case.delays {
+        let [c, a, t] = case.latency.map(|k| NonZeroU64::new(k).unwrap());
+        sim = sim.with_delays(Delays::fixed(c, a, t), 0);
+    }
     let mut r = Reference::new(case.latency, timing, case.impact);
     for op in &case.before_first {
         hyp(&mut sim, &mut r, op);
@@ -379,7 +392,14 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
             at,
             got.diff(&want).unwrap()
         );
-        prop_assert_eq!(sim.orders(), &r.orders[..], "block {}: orders", at);
+        let mut want = r.orders.clone();
+        for o in want.iter_mut().filter(|_| case.delays) {
+            // The arrival block does not show before the order is there.
+            if o.status == Status::Pending {
+                o.live_block = u64::MAX;
+            }
+        }
+        prop_assert_eq!(sim.orders(), &want[..], "block {}: orders", at);
         prop_assert_eq!(sorted(sim.fills()), sorted(&r.fills), "block {}: fills", at);
         for i in 0..r.orders.len() {
             let id = OrderId(u32::try_from(i).unwrap());

@@ -83,7 +83,8 @@ pub struct Coverage {
 #[derive(Debug, Default)]
 pub struct Reference {
     pub cov: Coverage,
-    pub latency: u64,
+    /// Blocks until a cancel, a post-only order and a taker land.
+    pub latency: [u64; 3],
     pub timing: CancelTiming,
     pub impact: bool,
     pub orders: Vec<SimOrder>,
@@ -115,7 +116,7 @@ fn other(side: Side) -> Side {
 }
 
 impl Reference {
-    pub fn new(latency: u64, timing: CancelTiming, impact: bool) -> Self {
+    pub fn new(latency: [u64; 3], timing: CancelTiming, impact: bool) -> Self {
         Self {
             latency,
             timing,
@@ -132,9 +133,13 @@ impl Reference {
 
     // ----- submitting -----
 
-    fn due(&self) -> u64 {
+    fn due(&self, kind: usize) -> u64 {
         // Submitted after block blocks_done - 1, lands latency blocks later.
-        self.blocks_done + self.latency - 1
+        self.blocks_done + self.latency[kind] - 1
+    }
+
+    fn order_due(&self, tif: Tif) -> u64 {
+        self.due(if tif == Tif::Alo { 1 } else { 2 })
     }
 
     fn new_order(
@@ -151,7 +156,7 @@ impl Reference {
             px,
             sz,
             tif,
-            live_block: self.due(),
+            live_block: self.order_due(tif),
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -164,7 +169,7 @@ impl Reference {
 
     pub fn submit(&mut self, side: Side, px: Px, sz: Sz, tif: Tif) -> OrderId {
         let id = self.new_order(side, px, sz, tif, None);
-        self.pending.push((self.due(), Action::Place(id)));
+        self.pending.push((self.order_due(tif), Action::Place(id)));
         id
     }
 
@@ -173,12 +178,13 @@ impl Reference {
         // Hyperliquid's default modify places a post-only order (a GTC one
         // is overridden to ALO; one that would execute is rejected).
         let new = self.new_order(o.side, px, sz, Tif::Alo, Some(old));
-        self.pending.push((self.due(), Action::Modify { old, new }));
+        self.pending
+            .push((self.due(1), Action::Modify { old, new }));
         new
     }
 
     pub fn cancel(&mut self, id: OrderId) {
-        self.pending.push((self.due(), Action::Cancel(id)));
+        self.pending.push((self.due(0), Action::Cancel(id)));
     }
 
     // ----- reading -----
