@@ -16,7 +16,7 @@ const SEED: u64 = 1_260_150_000;
 const END: u64 = 1_260_160_000;
 
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("hlr-export-{tag}-{}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("hyperghost-export-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
