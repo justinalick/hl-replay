@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="72" height="72" align="right">
+<img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="72" align="right">
 
 # hyperghost
 
