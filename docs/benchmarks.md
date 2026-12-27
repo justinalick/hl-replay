@@ -78,18 +78,19 @@ Every coin matched all 5 checkpoints after writing. What this shows:
 
 Until 0.11.0 the cost of a simulation grew with the orders in it: every update was offered to every resting hypothetical order, and every order ever placed was visited at the end of every block. Resting orders are now looked up by price. Both versions ran on the public SOL node fixture (10,000 blocks, 264,238 updates) on the same shared 4-vCPU cloud VM, 2026-12-27, rustc 1.100.1, and gave identical fills, orders and anomalies.
 
-| | Orders placed | Before | After | |
+| | Orders placed | Before, s | After, s | |
 |---|---:|---:|---:|---:|
-| Held-out fill test, every eligible order, two passes (`examples/holdout_node`, whole run) | 106,361 a pass | 29.3 s | 2.2 s | 13x |
-| Rust strategy, 1 level a side, requoted every block | about 2 a block | 0.49 s | 0.08 s | 6x |
-| Rust strategy, 5 levels a side | about 10 a block | 3.42 s | 0.10 s | 33x |
-| Rust strategy, 20 levels a side | about 40 a block | 27.1 s | 0.22 s | 122x |
-| Rust strategy, 5 levels a side, impact mode | about 10 a block | 3.05 s | 0.11 s | 27x |
-| Rust strategy, 1 level a side, requoted every 50 blocks | about 2 every 50 | 0.059 s | 0.053 s | 1.1x |
-| Python strategy, 5 levels a side | about 10 a block | 2.70 s | 0.50 s | 5x |
-| Python `kit.JoinTouch` | few | 0.17 s | 0.14 s | 1.2x |
+| Held-out fill test, every eligible order, two passes (`examples/holdout_node`, whole run) | 106,361 a pass | 29.3 to 36.3 | 2.6 to 3.6 | about 10x |
+| Rust strategy, 1 level a side, requoted every block | about 2 a block | 0.48 | 0.06 to 0.10 | 5x to 9x |
+| Rust strategy, 5 levels a side | about 10 a block | 2.6 | 0.09 to 0.15 | 18x to 29x |
+| Rust strategy, 20 levels a side | about 40 a block | 21.8 | 0.30 to 0.33 | about 70x |
+| Rust strategy, 5 levels a side, impact mode | about 10 a block | 3.0 | 0.12 to 0.13 | about 25x |
+| Rust strategy, 1 level a side, requoted every 50 blocks | about 2 every 50 | 0.06 | 0.05 | about 1.1x |
+| Python strategy, 1 level a side | about 2 a block | 0.67 to 0.68 | 0.12 to 0.15 | about 5x |
+| Python strategy, 5 levels a side | about 10 a block | 3.3 to 4.0 | 0.43 to 0.49 | about 8x |
+| Python `kit.JoinTouch` | few | 0.14 to 0.16 | 0.12 to 0.14 | about 1.1x |
 
-The held-out row is one run each, the Rust strategies the best of 3, the Python ones the best of 2. The old cost grew with orders times blocks, so the gain depends on the run's length and on how many orders it places. The replay itself, loading and verification are not faster. What is left in Python is mostly the call into the strategy.
+The machine's speed moved by half or more between runs, so the ranges are what repeated runs gave: 3 before and 6 after for the held-out test, the best of 3 passes for each Rust strategy (3 such runs after, 1 before), the best of 2 for Python (2 runs each). The old cost grew with orders times blocks, so the gain depends on the length of the run and on how many orders it places. The replay itself, loading and verification are not faster. What is left in Python is mostly the call into the strategy.
 
 `cargo bench --bench replay -- runner_requoter` times such a strategy on the Oxford fixture.
 
