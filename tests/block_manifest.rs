@@ -1,7 +1,7 @@
-//! The block manifest (docs/block-manifest-plan.md) built a second way: diffs
-//! and books come from hl-replay's own node reader and book, not from the
-//! Python reference (`scripts/block_manifest.py`). Both must give the same
-//! file, byte for byte, on the two bundled node fixtures.
+//! The block manifest (docs/manifest.md) built a third way: diffs and books
+//! come from hl-replay's own node reader and book, not from `hl-replay
+//! manifest` or the Python reference (`scripts/block_manifest.py`). All must
+//! give the same file, byte for byte, on the two bundled node fixtures.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -99,9 +99,6 @@ impl Coin {
     }
 
     fn stream(&self, stream: &str, block: u64, lines: &[String]) -> String {
-        if lines.is_empty() {
-            return format!(r#""{stream}":{{"events":0}}"#);
-        }
         let t = format!("hlbm1 {stream} {} {block}\n{}", self.name, lines.concat());
         format!(
             r#""{stream}":{{"events":{},"digest":"{:032x}"}}"#,
@@ -258,7 +255,7 @@ fn sol_fixture_gives_the_reference_file() {
             1_260_160_000,
             false
         ),
-        "42cfdede68c57ced0a0187b8002397407f871fbef1bab6bcd3e09f0ae1eee95a"
+        "095cc99f183e3d3c3e1cd2a091ea006570cdea2e71f93732917dbbc3cdb5ac0d"
     );
 }
 
@@ -276,6 +273,6 @@ fn gold_fixture_gives_the_reference_file() {
             1_260_590_000,
             true
         ),
-        "2f2fb451af33c8a439bfa34d6f4a48e314399383b96c96513d88e427accc27fa"
+        "8d6d668d9b8b349401a98d927d2b516a65ff15d4f396edefe53839030f5fb3e7"
     );
 }
