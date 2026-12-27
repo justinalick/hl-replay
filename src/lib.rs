@@ -95,6 +95,7 @@ pub mod node;
 pub mod num;
 pub mod own;
 pub mod oxford;
+mod price_index;
 pub mod priority;
 pub mod queue_value;
 pub mod reconcile;

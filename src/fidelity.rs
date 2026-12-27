@@ -27,8 +27,9 @@ use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
 use crate::priority::AloRates;
+use crate::price_index::PriceIndex;
 use crate::replay::{Replay, ReplayConfig, ReplayError, next_block};
-use crate::sim::{Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif};
+use crate::sim::{Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif, event_sizes};
 
 /// How a held-out order ended in the data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,36 +336,58 @@ pub(crate) fn exact_place(
     oids: &FxHashSet<u64>,
 ) -> Result<FxHashMap<u64, u64>, BookError> {
     let mut book = start.clone();
-    let mut live: FxHashMap<u64, (Queue, bool)> = FxHashMap::default();
+    let mut live: FxHashMap<u64, Queue> = FxHashMap::default();
+    let mut by_price: PriceIndex<u64> = PriceIndex::default();
     let mut got: FxHashMap<u64, u64> = FxHashMap::default();
+    // Within one block: queues owed size, and orders removed by a fill.
+    let (mut owed, mut done) = (Vec::new(), Vec::new());
     for (i, e) in events.iter().enumerate() {
         if i > 0 && blocks[i] != blocks[i - 1] {
-            live.retain(|_, (q, done)| {
-                q.end_block();
-                !*done
-            });
-        }
-        if let Some((_, done)) = live.get_mut(&e.oid) {
-            if let EventKind::Remove { reason } = e.kind {
-                if reason == RemoveReason::Fill {
-                    *done = true; // count the rest of this block
-                } else {
-                    live.remove(&e.oid);
+            for oid in owed.drain(..) {
+                if let Some(q) = live.get_mut(&oid) {
+                    q.end_block();
+                }
+            }
+            for oid in done.drain(..) {
+                if let Some(q) = live.remove(&oid) {
+                    by_price.remove(q.side(), q.px(), oid);
                 }
             }
         }
-        for (oid, (q, _)) in &mut live {
-            let f = q.on_event(&book, e);
-            if f > 0 {
-                *got.entry(*oid).or_default() += f;
+        if let EventKind::Remove { reason } = e.kind {
+            if reason == RemoveReason::Fill {
+                if live.contains_key(&e.oid) {
+                    done.push(e.oid); // count the rest of this block
+                }
+            } else if let Some(q) = live.remove(&e.oid) {
+                by_price.remove(q.side(), q.px(), e.oid);
             }
+        }
+        if !live.is_empty() {
+            let (traded, left) = event_sizes(&book, e);
+            by_price.reached(e, traded, |oid| {
+                let q = live.get_mut(&oid).expect("indexed queues are live");
+                let f = q.on_flow(e, traded, left, None);
+                if q.owed().0 > 0 {
+                    owed.push(oid);
+                }
+                if f > 0 {
+                    *got.entry(oid).or_default() += f;
+                }
+            });
         }
         book.apply(e)?;
         if let EventKind::Add { sz, .. } = e.kind {
             if oids.contains(&e.oid) {
                 if let Some((_, mut q)) = Queue::in_place_of(&book, e.oid, sz) {
                     q.hide(e.oid);
-                    live.insert(e.oid, (q, false));
+                    let (side, px) = (q.side(), q.px());
+                    if let Some(old) = live.insert(e.oid, q) {
+                        // Filled earlier in this block and added again.
+                        by_price.remove(old.side(), old.px(), e.oid);
+                        done.retain(|&o| o != e.oid);
+                    }
+                    by_price.insert(side, px, e.oid);
                     got.entry(e.oid).or_default();
                 }
             }
