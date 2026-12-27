@@ -14,11 +14,13 @@ use std::sync::Arc;
 
 use hl_replay::check::WindowReader;
 use hl_replay::hftbacktest;
-use hl_replay::node::{self, NodeReader};
+use hl_replay::node::{self, NodeReader, PaidTaker, ranked_takers};
 use hl_replay::oxford::{self, diff::parse_diffs};
 use hl_replay::reconcile::replay_oxford;
 use hl_replay::replay::{Replay, ReplayConfig, next_block};
-use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hl_replay::sim::{
+    CancelTiming, Liquidity, OrderId, RankedTaker, SimConfig, Simulator, Status, Tif,
+};
 use hl_replay::snapshot::{self, At, Stamp};
 use hl_replay::source::{Market, NodeDir, Window};
 use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
@@ -44,6 +46,8 @@ struct Session {
     /// Block times where a historical taker paid a priority fee; `None`
     /// for Oxford data (before the fees).
     paid: Option<Arc<Vec<u64>>>,
+    /// The takers that paid, in the same data.
+    paid_takers: Arc<Vec<PaidTaker>>,
     seed: Book,
     cfg: ReplayConfig,
     scale: Scale,
@@ -80,6 +84,7 @@ fn load_oxford(
         node_bounds: None,
         events: Arc::new(joined.events),
         paid: None,
+        paid_takers: Arc::default(),
         seed,
         cfg: ReplayConfig::default(),
         scale,
@@ -91,6 +96,8 @@ fn load_oxford(
             ("blocks_with_several_batches", r.blocks_with_several_batches),
             ("modifies", r.modifies),
             ("seeds", r.seeds),
+            ("seeds_moved_ahead", r.seeds_moved_ahead),
+            ("trades_off_book", r.trades_off_book),
             ("fills", r.fills),
             ("fills_time_confirmed", r.fills_time_confirmed),
             ("fills_size_confirmed", r.fills_size_confirmed),
@@ -180,6 +187,7 @@ fn load_node(
     Ok(Session {
         node_bounds: Some((cks[0].height, r.verified_to)),
         paid: Some(Arc::new(data.paid_taker_blocks)),
+        paid_takers: Arc::new(data.paid_takers),
         events: Arc::new(events),
         seed,
         cfg: ReplayConfig {
@@ -447,7 +455,7 @@ impl Session {
     /// Simulated orders pay no priority fee unless `alo_rate` is nonzero,
     /// which needs `alo_rates`: then every fresh post-only order that
     /// rests pays it at placement, filled or not.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false, taker_rate = 0, hype_px = None))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
@@ -461,6 +469,8 @@ impl Session {
         alo_rate: u64,
         alo_rates: Option<PyRef<'py, AloRates>>,
         risk: bool,
+        taker_rate: u64,
+        hype_px: Option<f64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let sim = self.new_sim(
             latency,
@@ -470,6 +480,8 @@ impl Session {
             impact,
             alo_rate,
             alo_rates.as_deref(),
+            taker_rate,
+            hype_px,
         )?;
         let adapter = PyStrategy {
             obj: strategy,
@@ -938,6 +950,8 @@ impl Session {
         impact: bool,
         alo_rate: u64,
         alo_rates: Option<&AloRates>,
+        taker_rate: u64,
+        hype_px: Option<f64>,
     ) -> PyResult<Simulator<'_>> {
         if !maker_fee.is_finite() || !taker_fee.is_finite() {
             return Err(PyValueError::new_err("fee rates must be finite"));
@@ -945,6 +959,17 @@ impl Session {
         if alo_rate > 0 && alo_rates.is_none() {
             return Err(PyValueError::new_err(
                 "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
+            ));
+        }
+        if taker_rate > 100_000_000 {
+            return Err(PyValueError::new_err("a priority rate is at most 100%"));
+        }
+        if hype_px.is_some_and(|p| !p.is_finite() || p <= 0.0) {
+            return Err(PyValueError::new_err("hype_px must be a positive price"));
+        }
+        if taker_rate > 0 && self.paid.is_none() {
+            return Err(PyValueError::new_err(
+                "a taker priority rate needs node data: Oxford data is from before the fees",
             ));
         }
         let latency = NonZeroU64::new(latency)
@@ -978,7 +1003,18 @@ impl Session {
             Some(r) => sim.with_alo_priority(alo_rate, r.inner.rate_map()),
             None => sim,
         };
-        Ok(sim)
+        // A rate of 0 needs no ranks: it runs as if none were given.
+        Ok(if taker_rate > 0 {
+            sim.with_taker_priority(taker_rate, self.ranked_takers(alo_rates, hype_px))
+        } else {
+            sim
+        })
+    }
+
+    /// The takers that paid, ranked by the rates read from `replica_cmds`
+    /// or by their fees at a HYPE price.
+    fn ranked_takers(&self, rates: Option<&AloRates>, hype_px: Option<f64>) -> Vec<RankedTaker> {
+        ranked_takers(&self.paid_takers, rates.map(|r| &r.inner.ioc), hype_px)
     }
 
     fn sim_result<'py>(
@@ -1084,8 +1120,10 @@ impl Session {
             None => Pnl::try_of_fills(fills, |id| sim.order(id).side, fees, self.scale)
                 .map_err(PyValueError::new_err)?,
         };
-        let (p, prio_fees, marked) = self.value(sim, ledger).map_err(PyValueError::new_err)?;
+        let (p, (prio_fees, taker_prio_fees), marked) =
+            self.value(sim, ledger).map_err(PyValueError::new_err)?;
         out.set_item("alo_priority_fees", prio_fees)?;
+        out.set_item("taker_priority_fees", taker_prio_fees)?;
         if let Some(summary) = risk {
             out.set_item(
                 "risk",
@@ -1101,6 +1139,7 @@ impl Session {
         d.set_item("gross", marked.map(|m| m.gross()))?;
         d.set_item("fees", p.fees)?;
         d.set_item("alo_priority_fees", prio_fees)?;
+        d.set_item("taker_priority_fees", taker_prio_fees)?;
         d.set_item("net", marked.map(|m| m.net()))?;
         d.set_item("maker_notional", p.maker_notional)?;
         d.set_item("taker_notional", p.taker_notional)?;
@@ -1532,7 +1571,8 @@ impl AloRates {
             .collect()
     }
 
-    /// Counts: blocks, orders, paid, not_rested, non_alo_priced, and the
+    /// Counts: blocks, orders, paid, not_rested, non_alo_priced, ioc_paid
+    /// (IOC orders that paid and filled, whose rates are known), and the
     /// first and last block times read.
     fn info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let r = &self.inner;
@@ -1542,6 +1582,7 @@ impl AloRates {
         d.set_item("paid", r.orders.values().filter(|o| o.rate > 0).count())?;
         d.set_item("not_rested", r.not_rested)?;
         d.set_item("non_alo_priced", r.non_alo_priced)?;
+        d.set_item("ioc_paid", r.ioc.len())?;
         d.set_item("first_ts_ns", r.first_ts_ns)?;
         d.set_item("last_ts_ns", r.last_ts_ns)?;
         Ok(d)
@@ -1616,6 +1657,8 @@ fn simulate_segments<'py>(
     alo_rate: u64,
     alo_rates: Option<PyRef<'py, AloRates>>,
     risk: bool,
+    taker_rate: u64,
+    hype_px: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let fees = Fees {
         maker: maker_fee,
@@ -1644,6 +1687,8 @@ fn simulate_segments<'py>(
                     impact,
                     alo_rate,
                     alo_rates.as_deref(),
+                    taker_rate,
+                    hype_px,
                 )?,
                 PyStrategy {
                     obj: strategy.clone(),
@@ -1679,6 +1724,10 @@ fn simulate_segments<'py>(
                 }
                 if let Some(p) = &s.paid {
                     c.sim_mut().add_paid_takers(p.iter().copied());
+                }
+                if taker_rate > 0 {
+                    c.sim_mut()
+                        .add_ranked_takers(s.ranked_takers(alo_rates.as_deref(), hype_px));
                 }
                 Runner::resume(c, s.events.as_slice())
             }

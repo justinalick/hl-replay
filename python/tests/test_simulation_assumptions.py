@@ -136,7 +136,8 @@ def test_assumption_keys_are_stable(defaults):
                                  "maker_fee", "taker_fee", "order_rules_checked"}
     assert set(a["priority"]) == {"cutover_ns", "cutover_utc", "window_vs_cutover", "paid_takers",
                                   "alo_rates_supplied", "own_rate_bps", "own_rate_units",
-                                  "alo_rates"}
+                                  "alo_rates", "own_taker_rate_bps",
+                                  "own_taker_rate_units", "hype_px"}
     assert set(defaults["oxford"].assumptions) == set(a)
 
 
@@ -188,7 +189,7 @@ def test_options_are_recorded_as_used(gold, rates):
     got = codes(sim)
     assert {"latency_in_blocks", "cancel_timing_counterfactual", "priority_rates_supplied"} <= set(got)
     text = " ".join(c["text"] for c in sim.caveats)
-    assert "pay 1 bp" in text and "untested" in text
+    assert "pay 1 bp" in text and "checked against real ones on two hours of one evening only" in text
     assert "Impact mode is first order only" in text
 
 

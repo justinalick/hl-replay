@@ -6,7 +6,7 @@
 pip install hl-replay     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, extract, and the `hl-replay` command
 ```
 
-The wheel carries the `hl-replay` command (check, extract, own-orders, order-latency, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.85+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
+The wheel carries the `hl-replay` command (check, extract, own-orders, order-latency, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.87+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
 
 ```text
 FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')
@@ -32,14 +32,14 @@ Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GO
 
 ## Data without a node
 
-The Oxford L4 dataset (BTC, ETH, SOL, every hour of December 2025, CC BY 4.0) is public. `hl_replay.data.fetch_oxford` reads one window of it from Zenodo with range requests, checks the request against the coverage before any network I/O, and writes the three files `OxfordReplay` takes, with a manifest of sources, changes and SHA-256. `hl_replay.data.coverage()` lists every source and the bundled fixtures. Anything from 2026, including every block after the priority-fee cutover, needs your own node. Costs, attribution and what a node adds: [data.md](data.md).
+Two open datasets are on Zenodo, both CC BY 4.0: ten perps in July 2026, with priority fees (`hl_replay.data.fetch_july_2026`), and BTC, ETH and SOL in December 2025, before them (Oxford, `hl_replay.data.fetch_oxford`). Each fetcher reads one window with range requests, checks the request against the coverage before any network I/O, and writes the three files `OxfordReplay` takes, with a manifest of sources, changes and SHA-256. `hl_replay.data.coverage()` lists every source and the bundled fixtures. Any other month or market needs your own node. Costs, attribution and what a node adds: [data.md](data.md).
 
 ```py
 from hl_replay import data
 import hl_replay
 
-paths = data.fetch_oxford("BTC", "2025-12-01T00:00Z", minutes=10, dest="data/oxford")  # downloads: not run in CI
-r = hl_replay.OxfordReplay(*paths, coin="BTC")
+paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="data/july")  # downloads: not run in CI
+r = hl_replay.OxfordReplay(*paths, coin="SOL")
 ```
 
 ## From your node
@@ -208,7 +208,7 @@ top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 
 A strategy in Python: rest a bid of 0.001 BTC at the touch and move it to every new best bid (a modify goes to the back of the queue).
 
-On Oxford data the seed book holds only the orders resting before the window that some event in the window later fills, resizes or cancels; orders that rested untouched through the window never appear. The book and queue a strategy sees (`ctx.best_bid`, `ctx.bid_size`, the size ahead in `ctx.resting`; `Ctx::book` and `Ctx::queue_position` in Rust) are therefore conditioned on future events: every seed order is touched (filled, resized or cancelled) at least once in the window, and a strategy can exploit that without meaning to. Node data seeds from a checkpoint that lists every resting order, so use [node data](#from-your-node) for strategy research and read Oxford strategy results with this bias in mind.
+On Oxford and July 2026 data the seed book holds only the orders resting before the window that some event in the window later fills, resizes or cancels; orders that rested untouched through the window never appear. The book and queue a strategy sees (`ctx.best_bid`, `ctx.bid_size`, the size ahead in `ctx.resting`; `Ctx::book` and `Ctx::queue_position` in Rust) are therefore conditioned on future events: every seed order is touched (filled, resized or cancelled) at least once in the window, and a strategy can exploit that without meaning to. Node data seeds from a checkpoint that lists every resting order, so use [node data](#from-your-node) for strategy research and read Oxford strategy results with this bias in mind.
 
 ```python
 class Chase(hl_replay.Strategy):

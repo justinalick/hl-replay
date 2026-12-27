@@ -6,6 +6,7 @@ hl-replay needs order-by-order (L4) data. This page lists what you can get witho
 
 | Source | Coins | Time (UTC, inclusive) | Matching rules | How to get it |
 |---|---|---|---|---|
+| July 2026 dataset (Zhai) | BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR, PUMP | 2026-07-01 00:00 to 2026-07-31 06:59:59, 706 hours | July 2026: priority fees, paid queue places | `hl_replay.data.fetch_july_2026`, one hour or less from the start of an hour |
 | Oxford L4 dataset | BTC, ETH, SOL | 2025-12-01 00:00 to 2025-12-31 23:59:59 | December 2025: no priority fees, no ALO priority | `hl_replay.data.fetch_oxford`, one window of up to 3,590 s from the start of an hour |
 | Bundled Oxford fixture | BTC | 2025-11-30 23:59:59.867476878 to 2025-12-01 00:02:59.857930023 (first and last order status) | December 2025 | `hl_replay.fixture_paths()` |
 | Bundled node fixture | SOL | 2026-12-16 19:16:30.97 to 19:28:19.42 (blocks 1260150001 to 1260160000) | Current, priority placements included | `hl_replay.node_fixture_paths()` |
@@ -20,6 +21,8 @@ from hl_replay import data
 for source in data.coverage():
     print(source["source"], source["name"], source["coins"], source["start"], source["end"])
 ```
+
+The July 2026 dataset is: D. Zhai, "Hyperliquid Perpetual Futures Level-4 Limit Order Book Dataset", Zenodo record 24563234, [doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234) (paper: arXiv:2608.04373), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 The Oxford dataset is: J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange", Zenodo record 18184441, [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441) (paper: SSRN 6465720), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its archives hold every hour of December 2025. Some hours have faults in the dataset's files. The cancel-first study found 39 among the 720 coin-hours it sampled (10 days), the same 13 hours for all three coins ([m9-hours.tsv](m9-hours.tsv), status `excluded:...`; [cancel-first.md](cancel-first.md)). `fetch_oxford` refuses these hours before any network request (`hl_replay.data.KNOWN_BAD_HOURS`, and `known_bad_hours` in `coverage()`):
 
@@ -36,6 +39,41 @@ The Oxford dataset is: J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, 
 | 2025-12-30 | 20 | member ends early |
 
 The other 21 days were never checked hour by hour, so they may hold more faulty hours. Those fail during the fetch (statuses out of order, a member that ends early) or when `OxfordReplay` loads them (a crossed book).
+
+## An hour of July 2026
+
+```py
+from hl_replay import data
+import hl_replay
+
+paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="july")
+r = hl_replay.OxfordReplay(*paths, coin="SOL")   # same three inputs as the Oxford data
+print(r.report)
+```
+
+(This block is not run in CI, because it downloads from Zenodo.)
+
+No account, key or node. The dataset stores each hour as its own compressed file, so a fetch is three range requests (the coin's order statuses, and the book diffs and trades of all ten coins), or six to nine where the window sits in two or three files. SOL at 2026-07-01 00:00 was 72 MB and 46 seconds. `minutes=10` stops early and downloads less; `max_bytes` caps a fetch. The files are published, checked and reused as described for `fetch_oxford` below.
+
+**Use hours from 2026-07-18 08:00 UTC on.** 20 hours drawn at random from those the fetcher accepts, all ten coins, 200 market-hours, loaded with every check of `OxfordReplay`:
+
+| Hours | Loaded | Failed a check |
+|---|---:|---:|
+| 7 before July 18, 08:00 | 55 | 15 |
+| 13 from then on | 129 | 1 (PUMP, see "PUMP sizes") |
+
+**What to know before you use it:**
+
+- **No checkpoints.** Nothing compares the book with the exchange's own. The checks are those of the Oxford data: each stream against the other two ([correctness.md](correctness.md)). An order that rests untouched through the window is not seen, so the queue ahead is a lower bound ([limits.md](limits.md#queue_ahead_incomplete)).
+- **Paid queue places.** From 2026-07-18 07:19:34 UTC (block 1,076,892,548) the book diffs name the order that a paid post-only order goes in front of (`insertBefore`), and the replay applies it. Earlier diffs do not, although priority fees were live. That is why those hours fail, and an earlier hour that loads can still have wrong queue places that no check sees. The fetcher warns about them. The rate paid is not in the data.
+- **Orders placed before the window** have no such record in it. One is moved ahead only when a trade shows it was, and only past orders placed at most 400 ms before it, or past an order that triggered in the same millisecond. `report["seeds_moved_ahead"]` counts them; they occur in about 1 market-hour in 9. One that never trades keeps its place by order id.
+- **Who paid as a taker** is not in the trades, so simulated takers go after the real ones in every block ([limits.md](limits.md#priority_fees_unpaid)).
+- **Hours refused before a download** (`unavailable_hours` in `coverage()`): 22 with no files (July 28 07:00 to July 29 04:59; the data ends July 31 at about 06:20) and 27 whose source file ends early.
+- **Files are named by when the author's node wrote them**, not by block time. On busy days the node was behind, by 81 minutes at worst: the file named 22:00 on July 29 starts at 20:38. The fetcher picks and cuts files by block time.
+- **Lost blocks.** Where the node was restarted, blocks are missing: 33 minutes on July 27 from 15:05. The fetch then fails and names them. They were not searched for over the whole month.
+- **Trades that are not on the book.** Transfers between vaults are in the trade files with order ids that no order has (LIT, July 22 20:00). They are left out and counted in `report["trades_off_book"]`.
+- **PUMP sizes.** The status files store a size above 536,870,911 as `0xFFFFFFFF`, so a PUMP hour with an order that large fails.
+- **Rejected orders** are separate files in the dataset. `data.fetch_july_2026_rejected(coin, start, dest=...)` fetches an hour of them (post-only orders that would have crossed, IOC orders with nothing to match, margin and limit rejections). No replay reads them.
 
 ## The three Oxford inputs
 
@@ -94,7 +132,7 @@ To fetch many hours, `scripts/mirror_oxford.py` (from a clone) downloads the arc
 
 ## License and attribution
 
-The Oxford data is CC BY 4.0. The files `fetch_oxford` writes are a modified extract: only one coin and window are kept, rejected order statuses are dropped, and every field that identifies a trader is removed (the book diffs' `user`; the trades' `user`, `start_pos`, `cloid`, `hash` and `trade_dir_override`). The order statuses keep the dataset's numeric `userId`. The manifest lists every change under `transformations`. If you share the files or results built on them:
+Both datasets are CC BY 4.0. The files `fetch_july_2026` writes are a modified extract too: one coin and window, addresses, client ids and transaction hashes removed, the dataset's numeric `userId` kept. The files `fetch_oxford` writes are a modified extract: only one coin and window are kept, rejected order statuses are dropped, and every field that identifies a trader is removed (the book diffs' `user`; the trades' `user`, `start_pos`, `cloid`, `hash` and `trade_dir_override`). The order statuses keep the dataset's numeric `userId`. The manifest lists every change under `transformations`. If you share the files or results built on them:
 
 - credit the authors and the DOI (the manifest's `source.attribution` is ready to paste),
 - link the license,
@@ -105,10 +143,12 @@ The bundled Oxford fixture's own notes are in `hl_replay/fixture/ATTRIBUTION.md`
 
 ## What you cannot get without a node
 
-- **Anything from 2026, and anything after the priority-fee cutover (2026-04-13).** No public dataset has L4 data with order statuses for it. The Oxford data ends on 2025-12-31 and predates priority fees and ALO priority, so it cannot test how priority placements change queue position. The only 2026 data here is the two bundled 12-minute node fixtures.
-- **Any coin but BTC, ETH and SOL**, including HIP-3 markets (apart from the bundled `xyz:GOLD` fixture).
-- **Node-verified replays.** Node data is checked against the node's own L4 checkpoints; Oxford data has no book snapshots, so it is checked for internal consistency only ([correctness.md](correctness.md)).
+- **Any month but December 2025 and July 2026**, apart from the two bundled 12-minute node fixtures of December 2026.
+- **Any coin outside those datasets**, including HIP-3 markets (apart from the bundled `xyz:GOLD` fixture).
+- **Node-verified replays.** Node data is checked against the node's own L4 checkpoints; neither dataset has book snapshots, so both are checked for internal consistency only ([correctness.md](correctness.md)).
 - **Live books.** `hl_replay.Live` follows a running node's files ([live.md](live.md)).
 - **The past from a new node.** A node records from when you start it.
+
+**Hyperliquid's own buckets do not fill the gap.** `hyperliquid-archive` holds L2 snapshots and asset contexts; `hl-mainnet-node-data` holds fills, trades, blocks and the submitted actions (`replica_cmds`) ([Hyperliquid docs](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data), read 2026-12-27). Neither has book diffs, order statuses or L4 checkpoints, so neither can be replayed on its own. Vendors sell L4 history; hl-replay reads it when it is in the node's own format.
 
 To record your own data, run a non-validator node with `--write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block` ([usage.md](usage.md#from-your-node)), make checkpoints ([usage.md](usage.md#making-checkpoints)), check the files with `hl-replay check` ([check.md](check.md)) and keep only the coins you replay with `hl-replay extract` ([extract.md](extract.md)). [Record a short node window](record-a-node-window.md) walks through it: what to rent, what to run, roughly what it costs and how to check the result. hl-replay hosts no node data ([2026 data](dataset.md)); the two bundled fixtures are all it ships from 2026.

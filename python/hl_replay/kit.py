@@ -263,7 +263,7 @@ def _archive_paths(d, blocks=None):
     paths = {"coin": m["market"], "sz_decimals": m["sz_decimals"],
              "diffs": [str(d / by["diffs"][i]["path"]) for i in keep],
              "fills": [str(d / by["fills"][i]["path"]) for i in keep],
-             "statuses": [str(d / by["statuses"][i]["path"]) for i in keep] or None,
+             "statuses": [str(d / by["statuses"][i]["path"]) for i in keep] if by["statuses"] else None,
              "checkpoints": [str(d / f["path"]) for f in by["checkpoint"][keep[0]:keep[-1] + 2]]}
     first, last = by["diffs"][keep[0]]["from"], by["diffs"][keep[-1]]["to"]
     return {**m, "from_block": first, "to_block": last}, paths

@@ -735,7 +735,7 @@ pub fn read_npy(bytes: &[u8]) -> Result<Vec<HbtEvent>, String> {
         return Err(format!("data starts at {start}, not 64-byte aligned"));
     }
     let data = &bytes[start..];
-    if data.len() % RECORD_LEN != 0 {
+    if !data.len().is_multiple_of(RECORD_LEN) {
         return Err("data is not a whole number of records".into());
     }
     let word = |r: &[u8], i: usize| -> [u8; 8] { r[i * 8..i * 8 + 8].try_into().unwrap() };

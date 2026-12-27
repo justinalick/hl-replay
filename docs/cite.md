@@ -10,7 +10,7 @@ and GitHub's "Cite this repository" button turns it into APA or BibTeX.
   author  = {Alick, Justin},
   title   = {hl-replay: execution simulator for Hyperliquid's order-by-order (L4) book},
   url     = {https://github.com/justinalick/hl-replay},
-  version = {0.11.0},
+  version = {0.12.0},
   year    = {2026},
   license = {MIT OR Apache-2.0}
 }
@@ -29,6 +29,19 @@ If your result uses the Oxford L4 data, cite that dataset as well:
 }
 ```
 
+If it uses the July 2026 data:
+
+```bibtex
+@misc{zhai2026level4,
+  author    = {Zhai, D.},
+  title     = {Hyperliquid Perpetual Futures Level-4 Limit Order Book Dataset},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24563234},
+  note      = {CC BY 4.0. Companion paper: arXiv:2608.04373}
+}
+```
+
 ## Make the result reproducible
 
 A citation names the code. These steps let a reader rerun it.
@@ -36,8 +49,8 @@ A citation names the code. These steps let a reader rerun it.
 1. **Record the version.** `hl_replay.__version__` gives the version; every
    `Simulation.assumptions` dict also records it, with the latency, fees and
    fill rules used.
-2. **Record the data.** For the Oxford data, record the coin and hour you
-   passed to `data.fetch_oxford`. For an archive built with `scripts/build_dataset.py`, record the
+2. **Record the data.** For the Oxford and July 2026 data, record the
+   coin and hour you passed to the fetcher. For an archive built with `scripts/build_dataset.py`, record the
    `manifest.json` sha256. For your own node, record the block range and
    the checkpoints that `check` verified.
 3. **Save the sweep config.** `kit.sweep` returns `config_sha256` and
@@ -46,6 +59,7 @@ A citation names the code. These steps let a reader rerun it.
 4. **State the limits next to the result:**
    - Fills lean conservative.
    - Other traders do not react.
-   - Priority-fee orders are untested.
+   - Priority-fee orders are tested on two hours of one evening
+     ([result](fidelity-paid.md)).
 
    See [limits](limits.md).

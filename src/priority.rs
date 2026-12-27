@@ -33,6 +33,7 @@
 // Rates, sizes and counts become f64 only for the report's figures.
 #![allow(clippy::cast_precision_loss)]
 
+use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
 use std::io::BufRead;
 
@@ -45,6 +46,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 use crate::replay::{Observer, Replay, ReplayError};
+use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_end, outbid_tail};
 
 /// Priority rate units: the `p` of a grouping is this many per 1.
 pub const RATE_DENOM: u64 = 100_000_000;
@@ -103,6 +105,10 @@ pub struct AloRates {
     /// all post-only (IOC priority, whose fee is in node fills'
     /// `priorityGas`, or anything the docs do not describe).
     pub non_alo_priced: u64,
+    /// The rate paid by each IOC order on the chosen assets that filled at
+    /// least in part, by oid, for [`crate::node::ranked_takers`]. Orders
+    /// that paid nothing are left out.
+    pub ioc: FxHashMap<u64, u64>,
 }
 
 impl AloRates {
@@ -231,13 +237,12 @@ struct OrderReq {
 }
 
 impl OrderReq {
+    fn tif(&self) -> Option<&str> {
+        self.t.as_ref()?.get("limit")?.get("tif")?.as_str()
+    }
+
     fn is_alo(&self) -> bool {
-        self.t
-            .as_ref()
-            .and_then(|t| t.get("limit"))
-            .and_then(|l| l.get("tif"))
-            .and_then(|v| v.as_str())
-            == Some("Alo")
+        self.tif() == Some("Alo")
     }
 }
 
@@ -255,8 +260,8 @@ fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
 }
 
 /// Oids of the order statuses in an action response, one per order, `None`
-/// where the order did not rest.
-fn resting_oids(resp: &RawValue, n: usize) -> Vec<Option<u64>> {
+/// where the order's status is not `kind` (`resting` or `filled`).
+fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
     let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
     let statuses = v
         .pointer("/res/response/data/statuses")
@@ -265,7 +270,8 @@ fn resting_oids(resp: &RawValue, n: usize) -> Vec<Option<u64>> {
     if let Some(sts) = statuses {
         for (slot, st) in out.iter_mut().zip(sts) {
             *slot = st
-                .pointer("/resting/oid")
+                .get(kind)
+                .and_then(|k| k.get("oid"))
                 .and_then(serde_json::Value::as_u64);
         }
     }
@@ -326,80 +332,97 @@ pub fn read_replica(r: impl BufRead, assets: &[u32]) -> Result<AloRates, Priorit
         if line.trim().is_empty() {
             continue;
         }
-        let err = |msg: String| PriorityError::Line { line: i + 1, msg };
-        let l: Line<'_> = serde_json::from_str(&line).map_err(|e| err(e.to_string()))?;
-        let ts = parse_time(l.abci_block.time).map_err(err)?;
-        out.blocks += 1;
-        out.first_ts_ns.get_or_insert(ts);
-        out.last_ts_ns = Some(ts);
-        if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
-            return Err(err("bundles and responses differ in number".into()));
+        read_block(&line, assets, &mut out)
+            .map_err(|msg| PriorityError::Line { line: i + 1, msg })?;
+    }
+    Ok(out)
+}
+
+/// Add one block's `replica_cmds` line to `out` ([`read_replica`]).
+pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Result<(), String> {
+    let l: Line<'_> = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let ts = parse_time(l.abci_block.time)?;
+    out.blocks += 1;
+    out.first_ts_ns.get_or_insert(ts);
+    out.last_ts_ns = Some(ts);
+    if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
+        return Err("bundles and responses differ in number".into());
+    }
+    for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
+        if b.signed_actions.len() != rs.len() {
+            return Err("actions and responses differ in number".into());
         }
-        for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
-            if b.signed_actions.len() != rs.len() {
-                return Err(err("actions and responses differ in number".into()));
+        for (sa, resp) in b.signed_actions.iter().zip(rs) {
+            let ty: ActionType<'_> =
+                serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+            let (orders, rate, modify): (Vec<OrderReq>, u64, bool) = match ty.ty {
+                "order" => {
+                    let a: Action =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    (a.orders, grouping_rate(a.grouping.as_ref()), false)
+                }
+                // A batch modify carries no grouping, so pays no rate
+                // (the docs support priority on order actions only).
+                "batchModify" => {
+                    let a: BatchModify =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    (a.modifies.into_iter().map(|m| m.order).collect(), 0, true)
+                }
+                "modify" => {
+                    let a: Modify =
+                        serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
+                    if assets.contains(&a.order.a) && a.order.is_alo() {
+                        out.modifies_unread += 1;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if !orders.iter().any(|o| assets.contains(&o.a)) {
+                continue;
             }
-            for (sa, resp) in b.signed_actions.iter().zip(rs) {
-                let ty: ActionType<'_> =
-                    serde_json::from_str(sa.action.get()).map_err(|e| err(e.to_string()))?;
-                let (orders, rate, modify): (Vec<OrderReq>, u64, bool) = match ty.ty {
-                    "order" => {
-                        let a: Action = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        (a.orders, grouping_rate(a.grouping.as_ref()), false)
+            if !modify && !orders.iter().all(OrderReq::is_alo) {
+                if rate > 0 {
+                    out.non_alo_priced += 1;
+                    // An IOC order's status is `filled` or an error.
+                    if orders.iter().all(|o| o.tif() == Some("Ioc")) {
+                        let oids = status_oids(resp, orders.len(), "filled");
+                        out.ioc.extend(
+                            orders
+                                .iter()
+                                .zip(oids)
+                                .filter(|(o, _)| assets.contains(&o.a))
+                                .filter_map(|(_, oid)| Some((oid?, rate))),
+                        );
                     }
-                    // A batch modify carries no grouping, so pays no rate
-                    // (the docs support priority on order actions only).
-                    "batchModify" => {
-                        let a: BatchModify = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        (a.modifies.into_iter().map(|m| m.order).collect(), 0, true)
-                    }
-                    "modify" => {
-                        let a: Modify = serde_json::from_str(sa.action.get())
-                            .map_err(|e| err(e.to_string()))?;
-                        if assets.contains(&a.order.a) && a.order.is_alo() {
-                            out.modifies_unread += 1;
-                        }
-                        continue;
-                    }
-                    _ => continue,
+                }
+                continue;
+            }
+            let oids = status_oids(resp, orders.len(), "resting");
+            for (o, oid) in orders.iter().zip(oids) {
+                if !assets.contains(&o.a) || !o.is_alo() {
+                    continue;
+                }
+                let Some(oid) = oid else {
+                    out.not_rested += 1;
+                    continue;
                 };
-                if !orders.iter().any(|o| assets.contains(&o.a)) {
-                    continue;
-                }
-                if !modify && !orders.iter().all(OrderReq::is_alo) {
-                    if rate > 0 {
-                        out.non_alo_priced += 1;
-                    }
-                    continue;
-                }
-                let oids = resting_oids(resp, orders.len());
-                for (o, oid) in orders.iter().zip(oids) {
-                    if !assets.contains(&o.a) || !o.is_alo() {
-                        continue;
-                    }
-                    let Some(oid) = oid else {
-                        out.not_rested += 1;
-                        continue;
-                    };
-                    out.orders.insert(
-                        oid,
-                        AloOrder {
-                            ts_ns: ts,
-                            asset: o.a,
-                            side: if o.b { Side::Bid } else { Side::Ask },
-                            px: o.p.parse().unwrap_or(f64::NAN),
-                            sz: o.s.parse().unwrap_or(f64::NAN),
-                            rate,
-                            modify,
-                        },
-                    );
-                }
+                out.orders.insert(
+                    oid,
+                    AloOrder {
+                        ts_ns: ts,
+                        asset: o.a,
+                        side: if o.b { Side::Bid } else { Side::Ask },
+                        px: o.p.parse().unwrap_or(f64::NAN),
+                        sz: o.s.parse().unwrap_or(f64::NAN),
+                        rate,
+                        modify,
+                    },
+                );
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Where a post-only add landed, counted in price levels from its side's
@@ -639,6 +662,126 @@ pub fn distribution(mut replay: Replay<'_>, rates: &AloRates) -> Result<Distribu
     Ok(d)
 }
 
+/// How the simulator's placement rule for a paying order compares with where
+/// the node put each real one ([`check_placements`]). "Places" are resting
+/// orders gone ahead of, counted from the back of the level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placements {
+    /// Post-only adds that paid a rate, from 400 ms into the data on:
+    /// before that, the age of the orders already resting is not known.
+    pub paid: u64,
+    /// Of those, adds the node put in front of at least one resting order.
+    pub jumped: u64,
+    /// Of `jumped`, adds the rule puts in exactly the same place.
+    pub jumped_exact: u64,
+    /// Of `paid`, adds the rule puts in exactly the same place, those that
+    /// went to the back included.
+    pub exact: u64,
+    /// [`Self::exact`] if ages were taken between the block times as they
+    /// are, not cut to whole milliseconds as the node (and the simulator)
+    /// does. Some orders of 399 to 400 ms then count as young.
+    pub exact_uncut: u64,
+    /// Of `paid`, adds the rule puts further ahead than the node did.
+    pub too_far_ahead: u64,
+    /// Of `paid`, adds the rule puts further back than the node did.
+    pub too_far_back: u64,
+    /// Of `paid`, adds to a level whose last order was too old to go ahead
+    /// of but paid less: the 400 ms limit alone kept the add behind it.
+    pub stopped_by_age: u64,
+    /// Post-only adds read as unpaid that the node still put in front of a
+    /// resting order. Zero on consistent data.
+    pub unpaid_jumped: u64,
+}
+
+struct Placed<'r> {
+    rates: &'r AloRates,
+    by_oid: FxHashMap<u64, u64>,
+    /// Block times of the adds of the last 400 ms, oldest first, and by oid.
+    young: VecDeque<(u64, u64)>,
+    added: FxHashMap<u64, u64>,
+    first_ts_ns: Option<u64>,
+    out: Placements,
+}
+
+impl Observer for Placed<'_> {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        let EventKind::Add { insert_before, .. } = e.kind else {
+            return;
+        };
+        while let Some(&(t, o)) = self.young.front() {
+            // Kept to the end of the uncut window, which is never earlier.
+            if t.saturating_add(ALO_PRIORITY_WINDOW_NS) > e.ts_ns {
+                break;
+            }
+            self.added.remove(&o);
+            self.young.pop_front();
+        }
+        let first = *self.first_ts_ns.get_or_insert(e.ts_ns);
+        let ages_known = e.ts_ns >= first.saturating_add(ALO_PRIORITY_WINDOW_NS);
+        if let Some(o) = self.rates.orders.get(&e.oid).filter(|_| ages_known) {
+            if o.rate == 0 {
+                self.out.unpaid_jumped += u64::from(insert_before.is_some());
+            } else {
+                let level = book.level_orders(e.side, e.px);
+                let from_back = || level.iter().rev().map(|&(oid, _)| oid);
+                let place = |young: &dyn Fn(u64) -> bool| {
+                    outbid_tail(from_back(), o.rate, young, &self.by_oid)
+                };
+                let is_young = |x: u64| {
+                    let placed = self.added.get(&x);
+                    placed.is_some_and(|&t| alo_window_end(t) > e.ts_ns)
+                };
+                let rule = place(&is_young);
+                let uncut = place(&|x| self.added.contains_key(&x));
+                let node = insert_before
+                    .and_then(|a| from_back().position(|x| x == a))
+                    .map_or(0, |i| i + 1);
+                let too_old = from_back().next().is_some_and(|x| {
+                    !is_young(x) && self.by_oid.get(&x).copied().unwrap_or(0) < o.rate
+                });
+                let n = &mut self.out;
+                n.paid += 1;
+                n.jumped += u64::from(node > 0);
+                n.jumped_exact += u64::from(node > 0 && rule == node);
+                n.exact += u64::from(rule == node);
+                n.too_far_ahead += u64::from(rule > node);
+                n.too_far_back += u64::from(rule < node);
+                n.exact_uncut += u64::from(uncut == node);
+                n.stopped_by_age += u64::from(too_old);
+            }
+        }
+        self.young.push_back((e.ts_ns, e.oid));
+        self.added.insert(e.oid, e.ts_ns);
+    }
+}
+
+/// Put every real post-only order that paid a rate through the rule
+/// [`crate::sim::Simulator::with_alo_priority`] uses to place a paying
+/// order, at the moment it arrived, and compare with where the node put it
+/// (`insertBefore`). No fills are involved: this checks the placement rule
+/// alone, with the arrival order inside the block taken from the data.
+///
+/// # Errors
+///
+/// A [`ReplayError`] if an event does not apply.
+pub fn check_placements(
+    mut replay: Replay<'_>,
+    rates: &AloRates,
+) -> Result<Placements, ReplayError> {
+    let mut c = Placed {
+        rates,
+        by_oid: rates.rate_map(),
+        young: VecDeque::new(),
+        added: FxHashMap::default(),
+        first_ts_ns: None,
+        out: Placements::default(),
+    };
+    while let Some(b) = replay.step_observed(&mut c) {
+        b?;
+    }
+    Ok(c.out)
+}
+
 impl Bucket {
     /// Summary as JSON: counts, the share that paid, rate quantiles in bps
     /// (paid adds only) and fees in USDC.
@@ -797,6 +940,7 @@ mod tests {
         );
         assert_eq!((r.rate(15), r.orders[&15].modify), (Some(0), true));
         assert_eq!(r.rate(16), None, "a GTC placed by a batch modify");
+        assert_eq!(r.ioc.iter().collect::<Vec<_>>(), [(&13, &80_000)]);
         assert_eq!(r.modifies_unread, 1);
         let paid = r.orders[&11];
         assert_eq!(

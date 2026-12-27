@@ -63,6 +63,7 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{NumError, Px, Scale, Sz};
 use crate::oxford::StatusRecord;
 use crate::oxford::status::{status_id, tif_id};
+use crate::price_index::PriceIndex;
 use crate::replay::{Batch, Block, Observer, Replay, ReplayConfig, ReplayError};
 use crate::sim::{Queue, event_sizes};
 
@@ -567,6 +568,10 @@ struct State {
     batch: Option<Batch>,
     pos: usize,
     twins: Vec<Twin>,
+    /// The twins (places in `twins`) by side and price.
+    by_price: PriceIndex<usize>,
+    /// Twins with a queue that is owed size in this batch.
+    owing: Vec<usize>,
     fills: Vec<Fill>,
     mids: Vec<(u64, Option<f64>)>,
     batches: u64,
@@ -681,17 +686,19 @@ impl State {
     /// keeps its own queue per twin, so a twin that loses a claim keeps its
     /// size for later flow; size owed by a match-time cancel was reserved
     /// from its event's flow when it was recorded.
-    fn allocate_jointly(&mut self, book: &Book, e: &Event, block: u64) {
-        if self.twins.is_empty() {
-            return;
-        }
-        let (traded, left) = event_sizes(book, e);
+    fn allocate_jointly(
+        &mut self,
+        e: &Event,
+        (traded, left): (u64, u64),
+        reached: &[usize],
+        block: u64,
+    ) {
         let flow = match e.kind {
             EventKind::Add { sz, .. } => sz.0,
             _ => traded,
         };
         let twins = &self.twins;
-        let mut order: Vec<usize> = (0..twins.len()).collect();
+        let mut order = reached.to_vec();
         order.sort_by_key(|&i| {
             let q = &twins[i].q;
             let px = match q.side() {
@@ -739,8 +746,13 @@ impl Observer for State {
 
     fn on_event(&mut self, book: &Book, e: &Event) {
         let b = self.batch.expect("on_phase runs first");
-        for t in &mut self.twins {
-            let lots = t.q.on_event(book, e);
+        let sizes = event_sizes(book, e);
+        let mut reached = Vec::new();
+        self.by_price.reached(e, sizes.0, |i| reached.push(i));
+        reached.sort_unstable();
+        for &i in &reached {
+            let t = &mut self.twins[i];
+            let lots = t.q.on_flow(e, sizes.0, sizes.1, None);
             if lots > 0 {
                 let random = if self.pos < t.cutoff { RANDOM } else { 0 };
                 self.fills.push(Fill {
@@ -755,7 +767,16 @@ impl Observer for State {
                 });
             }
         }
-        self.allocate_jointly(book, e, b.block);
+        self.allocate_jointly(e, sizes, &reached, b.block);
+        for &i in &reached {
+            let t = &self.twins[i];
+            if [&t.q, &t.joint, &t.joint_ioc]
+                .iter()
+                .any(|q| q.owed().0 > 0)
+            {
+                self.owing.push(i);
+            }
+        }
         match e.kind {
             EventKind::Fill { before, after } => self.fills.push(Fill {
                 side: e.side,
@@ -789,6 +810,7 @@ impl Observer for State {
                         let (_, q) = Queue::in_place_of(book, e.oid, sz).expect("order rests");
                         let draw =
                             usize::try_from(mix(e.oid) % (takers as u64 + 1)).expect("fits usize");
+                        self.by_price.insert(q.side(), q.px(), self.twins.len());
                         self.twins.push(Twin {
                             joint: q.clone(),
                             joint_ioc: q.clone(),
@@ -814,19 +836,19 @@ impl Observer for State {
         self.fill_iocs(b);
         // A batch ends the counterfactual's batch, or with a window of n
         // blocks, the last batch of every n-th block does.
-        let ends = self.window <= 1 || (b.last && (b.block + 1) % self.window == 0);
-        for t in &mut self.twins {
-            // The joint queues read the same events as `q`; anomalies are
-            // counted once, from the independent queue.
+        let ends = self.window <= 1 || (b.last && (b.block + 1).is_multiple_of(self.window));
+        for i in self.owing.drain(..) {
+            let t = &mut self.twins[i];
             t.joint.end_block();
             t.joint_ioc.end_block();
             t.q.end_block();
-            if ends {
-                self.anomalies += t.q.anomalies();
-            }
         }
         if ends {
+            // The joint queues read the same events as `q`; anomalies are
+            // counted once, from the independent queue.
+            self.anomalies += self.twins.iter().map(|t| t.q.anomalies()).sum::<u64>();
             self.twins.clear();
+            self.by_price = PriceIndex::default();
             self.post_only.clear();
         }
         self.batches += 1;
@@ -1201,6 +1223,7 @@ mod tests {
             maker_oid: 1,
             taker_oid: 5,
             taker_twap: false,
+            off_book: false,
         };
         let tagged =
             crate::toxicity::run(Book::default(), &events, &[trade], scale, &horizons).unwrap();

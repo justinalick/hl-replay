@@ -7,7 +7,7 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
+hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or a public L4 dataset, checks it (against the node's own checkpoints where there are any), and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
 
 Docs and tutorials for researchers, bot builders and node operators: **[justinalick.github.io/hl-replay](https://justinalick.github.io/hl-replay/)**. Rust API: [docs.rs/hl-replay](https://docs.rs/hl-replay).
 
@@ -58,22 +58,22 @@ hl-replay --help                                                                
 ## Data
 
 - **Bundled:** 12 minutes of SOL and of the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of Oxford BTC.
-- **Free download:** any window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) with `hl_replay.data.fetch_oxford`, checked and with a manifest ([data](https://justinalick.github.io/hl-replay/data/)).
+- **Free download, no account:** an hour of ten perps in July 2026 with priority fees (`hl_replay.data.fetch_july_2026`), or of BTC, ETH and SOL in December 2025 (`fetch_oxford`) ([data](https://justinalick.github.io/hl-replay/data/)).
 - **Your node** ([record a window](https://justinalick.github.io/hl-replay/record-a-node-window/)): any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
 
 ## Evidence
 
 | | |
 |---|---|
-| **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills. These are floors: on the node data 36.3 of the 39.5 missing points are taker size the test deletes by hiding the order, which an order you add yourself does not lose, and 3.2 are in-block placement ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). |
-| **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
+| **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet, two 24-hour runs matched **284 of 284** checkpoints, though neither was a clean pass ([what went wrong](https://justinalick.github.io/hl-replay/running-live/#the-two-days-on-mainnet)). Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
+| **Fill model, held out** | **Not the share of your own fills it finds:** the test hides a real resting order, submits a copy, and compares fills, and hiding the order also deletes the trades that hit it. On 2026 node data **63.7%** of the real fill notional could still be filled from what was left, and the copy got **60.5** points of it [95% CI 54.6, 65.6], which is **95%** of what was there to find. On Oxford data it got **61.2** [55.3, 67.1] of 67.6, or 91%. An order you add deletes nothing, so for it 60.5% and 61.2% are floors ([why](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). None of 4.5 M node orders that never traded got a fill, which is a consistency check more than a test ([fidelity](https://justinalick.github.io/hl-replay/fidelity-node/)). |
+| **Fast** | **78 ns p50** per book update on an hour of Oxford BTC (18.7 M updates/s, best pass) and 181 ns on 2026 BTC from a node (7.6 M/s), on a shared cloud VM; no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 
 ## Limits
 
-- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. Most of the held-out test's 39% miss is the test's own doing, not a loss your order takes ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
-- **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](https://justinalick.github.io/hl-replay/fidelity-node/)).
+- **One order's fills lean conservative, a ladder's don't.** Several orders open at once on one side can fill on the same traded size unless you pass `impact=True` ([limits](https://justinalick.github.io/hl-replay/limits/#no_reaction)). For one order, the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. That placement costs the copy 3.2 points on node data (about 2 of them because the copy paid no priority fee) and 6.4 on Oxford. The rest of the gap to 100% is the held-out test's own doing, not fills your order loses ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
+- **Priority-fee orders are tested on one evening only:** 68.2% of real fill notional recovered for orders that paid to go ahead, 70.2% at their exact place ([fidelity-paid](https://justinalick.github.io/hl-replay/fidelity-paid/)).
 - **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
 - Files load whole: an hour of BTC needs 2 GB.
 
@@ -83,10 +83,10 @@ Rust core (`src/`), Python bindings (`python/`). Read the node's files and check
 
 ## More
 
-What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](https://justinalick.github.io/hl-replay/results/). Guides: [usage](https://justinalick.github.io/hl-replay/usage/), [check](https://justinalick.github.io/hl-replay/check/), [live](https://justinalick.github.io/hl-replay/live/), [websocket server](https://justinalick.github.io/hl-replay/server/), [running it as a service](https://justinalick.github.io/hl-replay/running-live/), [priority fees](https://justinalick.github.io/hl-replay/priority-fees/), [multi-market](https://justinalick.github.io/hl-replay/multi-market/), [hftbacktest export](https://justinalick.github.io/hl-replay/hftbacktest/). Every number we had to correct: [corrections](https://justinalick.github.io/hl-replay/corrections/). Rust: `cargo install --locked hl-replay` (Rust 1.85+) gives the same command, and `--features server` adds `serve`.
+What the matching rules are worth (cancel-first, queue value, latency), the execution tools, and how it works: [results and tools](https://justinalick.github.io/hl-replay/results/). Guides: [usage](https://justinalick.github.io/hl-replay/usage/), [check](https://justinalick.github.io/hl-replay/check/), [live](https://justinalick.github.io/hl-replay/live/), [websocket server](https://justinalick.github.io/hl-replay/server/), [running it as a service](https://justinalick.github.io/hl-replay/running-live/), [priority fees](https://justinalick.github.io/hl-replay/priority-fees/), [multi-market](https://justinalick.github.io/hl-replay/multi-market/), [hftbacktest export](https://justinalick.github.io/hl-replay/hftbacktest/). Every number we had to correct: [corrections](https://justinalick.github.io/hl-replay/corrections/). Rust: `cargo install --locked hl-replay` (Rust 1.87+) gives the same command, and `--features server` adds `serve`.
 
 ## Cite, status and license
 
-Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.11.0 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
+Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.12.0 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/node/README.md)).

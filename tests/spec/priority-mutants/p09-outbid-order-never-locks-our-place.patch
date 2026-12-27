@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index b99b783..41dbdb7 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -473,7 +473,7 @@ impl Queue {
+             // behind the older order. An outbid order whose window is
+             // over ends the tail behind this order.
+             if self.tracks_behind(e.ts_ns) {
+-                if rate > own && !self.locked_in(e.ts_ns) {
++                if rate > own {
+                     self.go_ahead(e.oid, sz);
+                     self.passed += sz;
+                 } else {

@@ -15,7 +15,7 @@ From [Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-develop
 
 ## Run it
 
-You need your node's by-block output and checkpoints (as for every command; run [`hl-replay check`](check.md) first), and the node's `replica_cmds` files for the same blocks (written by default, under `~/hl/data/replica_cmds/`). Hyperliquid also archives them in the requester-pays bucket `s3://hl-mainnet-node-data/replica_cmds/<start>/<date>/<height>.lz4`, about 2 GB per 10,000 blocks in December 2026 (about $0.18 in transfer each); decompress them first (`lz4 -d`, or `zstd -dc --format=lz4`).
+You need your node's by-block output and checkpoints (as for every command; run [`hl-replay check`](check.md) first), and the node's `replica_cmds` files for the same blocks (under `~/hl/data/replica_cmds/`, with the node run as `--replica-cmds-style actions-and-responses`: the default style leaves out the responses, which name the orders). Hyperliquid also archives them in the requester-pays bucket `s3://hl-mainnet-node-data/replica_cmds/<start>/<date>/<height>.lz4`, about 2 GB per 10,000 blocks in December 2026 (about $0.18 in transfer each); decompress them first (`lz4 -d`, or `zstd -dc --format=lz4`).
 
 ```sh
 hl-replay priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --market BTC \
@@ -42,11 +42,38 @@ sim.pnl["fees"], sim.pnl["net"]                           # both include it
 
 With `with_alo_priority(own_rate, rates)` the simulator knows what every real post-only order paid. A hypothetical post-only order paying `own_rate`:
 
-1. goes ahead of the orders at the back of its level that were placed less than 400 ms before it and paid less (`priority_jumped`);
+1. goes ahead of the orders at the back of its level that were placed less than 400 ms before it (counted between block times cut to whole milliseconds, which is what matches the node) and paid less (`priority_jumped`);
 2. while its own 400 ms window is open, falls behind any later add at its level that paid more (`priority_passed`); an equal rate keeps time order;
-3. is fixed in place once its window closes.
+3. is fixed in place once its window closes, or once the window of an older order it went ahead of closes, if that order still rests behind it.
 
 An oid missing from `rates` counts as unpaid, so `rates` must cover the replayed blocks; the exception is an add the data shows jumping (`insertBefore`), which did pay something, so it is placed as it would be without rates (the lower bound below) rather than as unpaid. Without rates, the simulator falls back to the bounds it had before: adds the data shows jumping (`insertBefore`) go ahead (a lower bound), or every add in the window does (`assume_window_adds_paid`, the upper one).
+
+## Taker priority (IOC orders)
+
+An IOC order can pay too, a rate of what it **fills**. From the same page of Hyperliquid's docs:
+
+- Below 8 bp the rate buys time: about 45 ms less latency per 1 bp.
+- From 8 bp up there is no more time to buy; those orders are sorted by rate, highest first, within 70 ms buckets of unix time.
+- Cancels and post-only orders still go before every order that takes.
+
+`simulate(..., taker_rate_bps=0.1, hype_px=...)` (Rust `Simulator::with_taker_priority`) makes every simulated IOC order pay. Then:
+
+1. **Time.** It takes effect as many whole blocks sooner as 45 ms per bp (at most 360 ms) covers, at the mean interval of the last 64 blocks, and never in a block already run. Only whole blocks count, so a gain shorter than a block is not credited: at 70 ms a block, a rate under about 1.6 bp changes its rank only.
+2. **Rank.** In its block it runs right after the last real taker that paid at least as much, so ahead of those that paid less or nothing.
+3. **Fee.** `taker_priority_fees` (USDC) is charged on what fills and is included in `pnl["fees"]` and `pnl["net"]`.
+
+What the real takers paid comes from the rates read by `read_replica` (`alo_rates=`), or from the fee on their fills (`priorityGas`). That fee is in HYPE, so give `hype_px`, the price of HYPE in USDC. The node rounds each fill's fee up to 10^-8 HYPE, so a rate read this way is an upper bound, and errs against your order. A taker whose rate is unknown ranks ahead of yours.
+
+**The rank is a model, not a documented rule.** Below 8 bp the docs describe a time shift, and when each real order was sent is not in the data. Ranking by rate is what follows if your order and the takers around it were sent at the same moment. How close is that? On our own node's fills, BTC, ETH and SOL, 2026-12-16 19:00 to 21:00 UTC, taking takers that traded one right after the other in the same block (`scripts/taker_rank_check.py`):
+
+| Neighbors in a block | first / second as the rule says | the other way | rule holds |
+|---|---:|---:|---:|
+| both paid, rates differ | 2,398 | 69 | 97.2% |
+| one paid, one did not | 1,142 | 240 | 82.6% |
+
+Another 501 pairs paid rates too close to tell apart. So the order among payers is modeled well, and the edge over takers that pay nothing is **overstated**: in about one such pair in six, the one that paid nothing still went first. The likely reason is that it was sent earlier, which the data can't show. This is two hours of one evening, and one pair is not independent of the next.
+
+GTC orders and modifies can't pay. The 70 ms buckets are not modeled across blocks: an order at 8 bp or more is ranked inside its own block only. Fills of paying IOC orders have not been tested against real ones.
 
 ## Results: BTC, ETH and SOL, 2026-12-16 19:00 to 21:00 UTC
 
@@ -82,15 +109,17 @@ That is the docs' sort rule, seen in 860,000 placements, and a check that rates 
 
 The two hours differ by under 2 points in the share that paid. Rates are small: the median payer on BTC pays 0.0008 bp, and nobody paid more than 0.12 bp. Paying is concentrated at the touch.
 
-**What a rate buys** (`examples/priority_effect.rs`; rerun on 2026-12-25 after the node reader's class fix of 2026-12-24, every number unchanged: [corrections](corrections.md)): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
+> **Rerun on 2026-12-27** after two changes to `Simulator::with_alo_priority`: an order that had outbid an older one could still be passed after its place was locked ([corrections](corrections.md)), and order ages are now counted in whole milliseconds ([why](fidelity-paid.md#queue-place-without-any-fills)). The first is why less now outbids a paying order later. The unpaid row moved in the fourth digit only.
+
+**What a rate buys** (`examples/priority_effect.rs`; rerun on 2026-12-27): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
 
 | rate, bp | size it outbid at placement | size that outbid it later | size ahead after placement | probes with any fill |
 |---:|---:|---:|---:|---:|
 | 0 | 0 | 2.37 BTC | 14.00 BTC | 62.5% |
-| 0.0008 (p50) | 3.33 BTC | 0.93 BTC | 10.83 BTC | 63.5% |
-| 0.0111 (p90) | 4.40 BTC | 0.13 BTC | 9.80 BTC | 64.2% |
-| 0.0774 (p99) | 4.71 BTC | 0.0014 BTC | 9.50 BTC | 66.5% |
-| 1 | 4.71 BTC | 0 | 9.49 BTC | 67.1% |
+| 0.0008 (p50) | 3.32 BTC | 0.62 BTC | 10.84 BTC | 63.9% |
+| 0.0111 (p90) | 4.37 BTC | 0.09 BTC | 9.82 BTC | 64.5% |
+| 0.0774 (p99) | 4.68 BTC | 0.0012 BTC | 9.53 BTC | 66.5% |
+| 1 | 4.68 BTC | 0 | 9.52 BTC | 67.0% |
 
 Paying the p99 rate takes about a third off the size ahead and stops almost all later queue jumping; for this probe it raised the share of orders that filled by 4 points. On a one-lot order the fee is negligible (0.08 bp of about $0.44); on a real size it is still a fraction of a basis point.
 

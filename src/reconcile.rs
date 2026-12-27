@@ -157,6 +157,11 @@ pub struct Report {
     /// Seeds with an `open` status in the window's first block: their `new`
     /// diff ended the previous file.
     pub seeds_opened_in_first_block: usize,
+    /// Seeds a trade showed to stand ahead of their oid place (see
+    /// [`Joined::seeds_moved_ahead`]).
+    pub seeds_moved_ahead: usize,
+    /// Trades that never touched the book (see [`Joined::trades_off_book`]).
+    pub trades_off_book: usize,
     /// Adds of orders that traded as the aggressor before they rested.
     pub adds_partially_filled_on_arrival: usize,
     /// Reduce-only adds that rest with less than the status size minus the
@@ -343,6 +348,8 @@ pub fn replay_oxford(
     let mut report = Report {
         seeds: joined.seeds.len(),
         modifies: joined.modifies,
+        seeds_moved_ahead: joined.seeds_moved_ahead,
+        trades_off_book: joined.trades_off_book,
         ..Report::default()
     };
     let mut seen = Seen::default();
@@ -1296,11 +1303,17 @@ mod tests {
             }),
             failing(|c| {
                 let i = new_of(c, 30);
-                c.diffs[i].kind = DiffKind::New { sz: Sz(2) };
+                c.diffs[i].kind = DiffKind::New {
+                    sz: Sz(2),
+                    insert_before: None,
+                };
             }),
             failing(|c| {
                 let i = new_of(c, 30);
-                c.diffs[i].kind = DiffKind::New { sz: Sz(SZ + 1) };
+                c.diffs[i].kind = DiffKind::New {
+                    sz: Sz(SZ + 1),
+                    insert_before: None,
+                };
                 c.status_mut(30, OPEN).reduce_only = true;
             }),
             // Order 20 joins the queue ahead of order 10.
@@ -1395,7 +1408,10 @@ mod tests {
         for (rests, ok) in [(3, true), (2, false), (4, false), (8, false)] {
             let mut c = valid();
             let i = new_of(&c, 60);
-            c.diffs[i].kind = DiffKind::New { sz: Sz(rests) };
+            c.diffs[i].kind = DiffKind::New {
+                sz: Sz(rests),
+                insert_before: None,
+            };
             let got = reconcile(&c).map(|_| ()).map_err(|v| v.check);
             let want = "add size equals status size minus taker trades";
             assert_eq!(got, if ok { Ok(()) } else { Err(want) }, "rests {rests}");
@@ -1406,7 +1422,10 @@ mod tests {
     fn a_reduce_only_order_may_rest_clipped() {
         let mut c = valid();
         let i = new_of(&c, 30);
-        c.diffs[i].kind = DiffKind::New { sz: Sz(SZ - 1) };
+        c.diffs[i].kind = DiffKind::New {
+            sz: Sz(SZ - 1),
+            insert_before: None,
+        };
         c.status_mut(30, OPEN).reduce_only = true;
         c.status_mut(30, CANCELED).sz = enc_sz(SZ - 1);
         let (_, r) = reconcile(&c).unwrap_or_else(|v| panic!("{v}"));

@@ -62,6 +62,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
+use crate::price_index::PriceIndex;
 use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 
 /// Hyperliquid's post-only priority window: the tail of each level made of
@@ -69,7 +70,17 @@ use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 /// first ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees),
 /// "ALO priority"). A hypothetical order pays no fee, so any fee-paying
 /// add at its level within this window goes ahead of it.
+///
+/// Real orders fit an age counted between block times cut to whole ms,
+/// so an order can leave the tail up to 1 ms before it is 400 ms old
+/// (`docs/fidelity-paid.md`).
 pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
+
+/// The first block time at which an order placed at block time `ts_ns` is
+/// out of the priority window ([`ALO_PRIORITY_WINDOW_NS`]).
+pub(crate) fn alo_window_end(ts_ns: u64) -> u64 {
+    (ts_ns - ts_ns % 1_000_000).saturating_add(ALO_PRIORITY_WINDOW_NS)
+}
 
 /// Start of the UTC day order priority fees went live on mainnet,
 /// 2026-04-13 (alpha launch; DESIGN.md D7 cites the secondary reports,
@@ -78,6 +89,86 @@ pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
 /// historical takers of a block where one paid
 /// ([`Simulator::with_paid_takers`]; in every block if not given).
 pub const PRIORITY_FEES_LIVE_NS: u64 = 1_776_038_400_000_000_000;
+
+/// How much sooner an IOC order reaches the chain per unit of its priority
+/// rate (10^-8 of filled notional): "approximately 45ms less end-to-end
+/// latency per 1 bp of priority rate"
+/// ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)).
+const IOC_LEAD_NS_PER_RATE: u64 = 4_500;
+
+/// The rate from which paying more buys no more time, 8 bps. IOC orders
+/// from there up are sorted by rate among themselves, in 70 ms buckets
+/// (same doc).
+const IOC_LEAD_MAX_RATE: u64 = 80_000;
+
+/// Block intervals averaged to turn an IOC order's time gain into blocks.
+const INTERVALS: usize = 64;
+
+/// How many blocks sooner than it would without a fee an IOC order paying
+/// `rate` arrives, when the last block times were `times` (oldest first).
+/// Only whole blocks count, so the gain is never overstated by the part of
+/// an interval that is left. 0 without two block times.
+pub(crate) fn ioc_lead_blocks(rate: u64, times: &VecDeque<u64>) -> u64 {
+    let (Some(a), Some(b)) = (times.front(), times.back()) else {
+        return 0;
+    };
+    let (span, n) = (b.saturating_sub(*a), times.len() as u64 - 1);
+    // gain / (span / n), in integers. The gain is at most 360 ms.
+    (rate.min(IOC_LEAD_MAX_RATE) * IOC_LEAD_NS_PER_RATE * n)
+        .checked_div(span)
+        .unwrap_or(0)
+}
+
+/// Remember a block's time for [`ioc_lead_blocks`].
+pub(crate) fn note_block_time(times: &mut VecDeque<u64>, ts_ns: u64) {
+    if times.len() > INTERVALS {
+        times.pop_front();
+    }
+    times.push_back(ts_ns);
+}
+
+/// A historical taker order that paid a priority fee, as
+/// [`Simulator::with_taker_priority`] takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RankedTaker {
+    /// Block time, ns.
+    pub ts_ns: u64,
+    /// [`Event::seq`] of the last event the order caused.
+    pub last_seq: u64,
+    /// The rate it paid, in units of 10^-8 of filled notional; `None` when
+    /// unknown, which counts as more than any other.
+    pub rate: Option<u64>,
+}
+
+/// The event a hypothetical IOC order paying `rate` runs right after: the
+/// last one caused by a taker of the block that paid at least as much, or
+/// an unknown rate. `None` when it goes ahead of them all.
+pub(crate) fn outranked_until(
+    takers: impl IntoIterator<Item = (u64, Option<u64>)>,
+    rate: u64,
+) -> Option<u64> {
+    takers
+        .into_iter()
+        .filter(|&(_, r)| r.is_none_or(|r| r >= rate))
+        .map(|(seq, _)| seq)
+        .max()
+}
+
+/// How many orders at the back of a level a new post-only order paying
+/// `own` goes ahead of. `from_back` lists the level's orders from the last;
+/// `young` says whether one was placed less than [`ALO_PRIORITY_WINDOW_NS`]
+/// ago. The count stops at the first order that is not young or paid at
+/// least `own`; an order missing from `rates` paid nothing.
+pub(crate) fn outbid_tail(
+    from_back: impl Iterator<Item = u64>,
+    own: u64,
+    young: impl Fn(u64) -> bool,
+    rates: &FxHashMap<u64, u64>,
+) -> usize {
+    from_back
+        .take_while(|&o| young(o) && rates.get(&o).copied().unwrap_or(0) < own)
+        .count()
+}
 
 /// The historical queue in front of one virtual resting order.
 #[derive(Clone, Debug)]
@@ -99,6 +190,11 @@ pub struct Queue {
     /// their sizes, kept only while the priority window is open: those a
     /// priority add skipped paid a fee too ([`Self::on_flow`]).
     behind: Vec<(u64, u64)>,
+    /// Block times of the orders this one outbid ([`Self::jump`]) that are
+    /// still behind it. They are older than this order, so their windows
+    /// end first, and once one has, nothing goes ahead of it or of
+    /// this order any more.
+    outbid: Vec<(u64, u64)>,
     /// Every add at this level inside the window goes ahead
     /// ([`Self::assume_window_adds_paid`]).
     all_paid: bool,
@@ -167,6 +263,7 @@ impl Queue {
             anomalies: 0,
             hidden: None,
             behind: Vec::new(),
+            outbid: Vec::new(),
             all_paid: false,
             prio: None,
             jumped: 0,
@@ -185,7 +282,7 @@ impl Queue {
     /// ahead of it, as Hyperliquid would sort it.
     #[must_use]
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
-        self.tail_until = Some(ts_ns.saturating_add(ALO_PRIORITY_WINDOW_NS));
+        self.tail_until = Some(alo_window_end(ts_ns));
         self
     }
 
@@ -265,17 +362,44 @@ impl Queue {
     }
 
     /// Move the last historical orders ahead of this one, `moved` (front
-    /// first, with sizes), behind it: it outbid them in the priority window.
-    fn jump(&mut self, moved: Vec<(u64, u64)>) {
-        for &(o, s) in &moved {
+    /// first: oid, size, block time of the add), behind it: it outbid them
+    /// in the priority window.
+    pub(crate) fn jump(&mut self, moved: &[(u64, u64, u64)]) {
+        for &(o, s, _) in moved {
             if self.ahead_oids.remove(&o) {
                 self.ahead = self.ahead.saturating_sub(s);
                 self.jumped += s;
             }
         }
-        let mut behind = moved;
-        behind.append(&mut self.behind);
-        self.behind = behind;
+        self.outbid = moved.iter().map(|&(o, _, ts)| (o, ts)).collect();
+        self.behind
+            .splice(0..0, moved.iter().map(|&(o, s, _)| (o, s)));
+    }
+
+    /// Give this order's own rate and the rates the next adds paid, by oid
+    /// (an oid missing from them paid nothing), or `None` when what they
+    /// paid is not known. For [`crate::live`], whose rates come block by
+    /// block: only the rate of the add being read is ever looked up.
+    pub(crate) fn set_rates(&mut self, prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>) {
+        self.prio = prio;
+    }
+
+    /// Whether a later add could still go ahead of this order by priority
+    /// at `ts_ns`.
+    pub(crate) fn window_open(&self, ts_ns: u64) -> bool {
+        self.tail_until.is_some_and(|t| ts_ns < t)
+    }
+
+    /// Whether an order this one outbid has been on the book for the whole
+    /// priority window at `ts_ns` and is still behind it. A new order only
+    /// sorts into the tail of orders younger than the window, and that tail
+    /// then starts behind the outbid order: "`B` has already locked in its
+    /// place in queue because `A` has been on the book for `T`, and `B` sits
+    /// before `A`" (Hyperliquid's priority fees doc, "ALO priority").
+    fn locked_in(&self, ts_ns: u64) -> bool {
+        self.outbid
+            .iter()
+            .any(|&(_, ts)| alo_window_end(ts) <= ts_ns)
     }
 
     /// Close the block. Size still owed (see [`Self::on_event`]) has no
@@ -345,6 +469,7 @@ impl Queue {
             if !self.behind.is_empty() {
                 if matches!(e.kind, EventKind::Remove { .. }) {
                     self.behind.retain(|&(o, _)| o != e.oid);
+                    self.outbid.retain(|&(o, _)| o != e.oid);
                 } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == e.oid) {
                     b.1 = b.1.saturating_sub(left);
                 }
@@ -406,8 +531,18 @@ impl Queue {
         // `insertBefore` until a later add skips it, so this is a
         // lower bound on what goes ahead; [`Self::assume_window_adds_paid`]
         // is the upper one.
-        let ahead_of_us =
-            |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a);
+        // With the add's rate known, an add in front of the hidden order is
+        // placed by its rate like any other: where the hidden order stood
+        // is not part of the question.
+        let priced = self
+            .prio
+            .as_ref()
+            .is_some_and(|(_, r)| r.contains_key(&e.oid));
+        let ahead_of_us = |a: u64| {
+            self.ahead_oids.contains(&a)
+                || self.own == Some(a)
+                || (self.hidden == Some(a) && !priced)
+        };
         if insert_before.is_some_and(ahead_of_us) {
             self.go_ahead(e.oid, sz);
             self.passed += sz;
@@ -424,9 +559,10 @@ impl Queue {
         {
             // Rates known: inside this order's window the tail is
             // sorted by rate, highest first, and an equal rate stays
-            // behind the older order.
+            // behind the older order. An outbid order whose window is
+            // over ends the tail behind this order.
             if self.tracks_behind(e.ts_ns) {
-                if rate > own {
+                if rate > own && !self.locked_in(e.ts_ns) {
                     self.go_ahead(e.oid, sz);
                     self.passed += sz;
                 } else {
@@ -449,6 +585,13 @@ impl Queue {
                 self.behind.push((e.oid, sz));
             }
         }
+    }
+
+    /// Free the lists only a resting order's queue needs. The counters stay.
+    fn retire(&mut self) {
+        self.ahead_oids = FxHashSet::default();
+        self.behind = Vec::new();
+        self.outbid = Vec::new();
     }
 
     /// Count the historical order `oid` of size `sz` ahead of this one.
@@ -542,7 +685,9 @@ pub struct SimConfig {
     /// takers take size from the historical orders they hit, for every
     /// later event, and hypothetical resting orders take historical flow
     /// in price-time priority, each lot once. Off by default, where the
-    /// historical book is never changed.
+    /// historical book is never changed and each hypothetical order is
+    /// filled on its own: several open at once on one side can fill on the
+    /// same traded size, so turn this on for ladders.
     pub impact: bool,
 }
 
@@ -659,6 +804,14 @@ struct State {
     orders: Vec<SimOrder>,
     queues: Vec<Option<Queue>>,
     resting: Vec<OrderId>,
+    /// Place of every resting order in `resting`, by id. Stale for others.
+    slots: Vec<usize>,
+    /// The resting orders by side and price, to find those an event reaches.
+    by_price: PriceIndex<OrderId>,
+    /// Reused buffer: places in `resting` of the orders an event reaches.
+    reached: Vec<usize>,
+    /// Orders whose queue became owed size in this block.
+    owing: Vec<OrderId>,
     /// Reused ordering buffer, independent of swap removals during matching.
     impact_order: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
@@ -678,6 +831,11 @@ struct State {
     first_in_block: bool,
     /// [`Simulator::with_alo_priority`]: own rate, historical rates.
     prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
+    /// The rate each order was submitted with after
+    /// [`Simulator::set_alo_rate`]; `None` pays the rate in `prio`.
+    own_rates: Vec<Option<u64>>,
+    /// The rate the next submissions pay ([`Simulator::set_alo_rate`]).
+    next_rate: Option<u64>,
     /// Cumulative raw placement fees. Overflow is permanent for this replay.
     placement_fees: Option<u128>,
     /// With `prio`: historical adds of the last
@@ -690,6 +848,22 @@ struct State {
     /// Block times of the blocks where a historical taker paid a priority
     /// fee ([`Simulator::with_paid_takers`]). `None`: unknown.
     paid: Option<FxHashSet<u64>>,
+    /// [`Simulator::with_taker_priority`]: the takers that paid, by block
+    /// time. `None`: not given.
+    ranked: Option<FxHashMap<u64, Vec<RankedTaker>>>,
+    /// The rate the next IOC orders pay.
+    taker_rate: u64,
+    /// The rate each order pays as a taker, 0 for all but IOC orders.
+    taker_rates: Vec<u64>,
+    /// Cumulative raw taker priority fees, as `placement_fees`.
+    taker_fees: Option<u128>,
+    /// The last block times, for [`ioc_lead_blocks`].
+    times: VecDeque<u64>,
+    /// The block's paying IOC orders waiting for the takers that outrank
+    /// them: each with the event it runs right after, first to run first.
+    outranked: VecDeque<(u64, OrderId)>,
+    /// The last batch of the block, while `outranked` is not empty.
+    batch: Option<Batch>,
 }
 
 impl State {
@@ -698,6 +872,69 @@ impl State {
     /// paid one, or in every block when the data does not say.
     fn takers_go_last(&self, b: &Batch) -> bool {
         b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+    }
+
+    /// Take the paying IOC orders due in this batch, at the start of its
+    /// takers: run those nobody in the block outranks, and queue the
+    /// others behind the takers that do.
+    fn rank_takers(&mut self, book: &Book, b: &Batch) {
+        let due = self.take_due(
+            b,
+            |s, a| matches!(a, Action::Place(id) if s.taker_rates[id.0 as usize] > 0),
+        );
+        if due.is_empty() {
+            return;
+        }
+        let takers = self.ranked.as_ref().and_then(|r| r.get(&b.ts_ns));
+        // Paid, but by whom is not known: behind all of them.
+        let unknown = takers.is_none()
+            && if self.ranked.is_some() && self.paid.is_none() {
+                false
+            } else {
+                self.takers_go_last(b)
+            };
+        let mut ranked: Vec<(Option<u64>, u64, OrderId)> = due
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Place(id) => Some(id),
+                _ => None,
+            })
+            .map(|id| {
+                let rate = self.taker_rates[id.0 as usize];
+                let after = if unknown {
+                    Some(u64::MAX)
+                } else {
+                    outranked_until(
+                        takers.into_iter().flatten().map(|t| (t.last_seq, t.rate)),
+                        rate,
+                    )
+                };
+                (after, rate, id)
+            })
+            .collect();
+        // Among themselves, the highest rate first, then as submitted.
+        ranked.sort_by_key(|&(after, rate, _)| (after, std::cmp::Reverse(rate)));
+        for (after, _, id) in ranked {
+            match after {
+                None => self.place_taker(book, b, id),
+                Some(seq) => self.outranked.push_back((seq, id)),
+            }
+        }
+        self.batch = Some(*b);
+    }
+
+    /// Run the queued IOC orders whose turn comes before event `seq`.
+    fn run_outranked(&mut self, book: &Book, seq: u64) {
+        let Some(b) = self.batch else {
+            return;
+        };
+        while let Some(&(after, id)) = self.outranked.front() {
+            if after >= seq {
+                return;
+            }
+            self.outranked.pop_front();
+            self.place_taker(book, &b, id);
+        }
     }
 }
 
@@ -725,6 +962,21 @@ impl SimCarry {
             .paid
             .get_or_insert_with(FxHashSet::default)
             .extend(block_times);
+    }
+
+    /// Add the takers of the next window that paid, for a simulator given
+    /// [`Simulator::with_taker_priority`].
+    pub fn add_ranked_takers(&mut self, takers: impl IntoIterator<Item = RankedTaker>) {
+        self.st.add_ranked(takers);
+    }
+}
+
+impl State {
+    fn add_ranked(&mut self, takers: impl IntoIterator<Item = RankedTaker>) {
+        let map = self.ranked.get_or_insert_with(FxHashMap::default);
+        for t in takers {
+            map.entry(t.ts_ns).or_default().push(t);
+        }
     }
 }
 
@@ -754,6 +1006,9 @@ impl<'a> Simulator<'a> {
             st: State {
                 cfg,
                 placement_fees: Some(0),
+                taker_fees: Some(0),
+                // All it will hold, so that the replay never allocates.
+                times: VecDeque::with_capacity(INTERVALS + 1),
                 ..State::default()
             },
         }
@@ -810,6 +1065,71 @@ impl<'a> Simulator<'a> {
         self
     }
 
+    /// Make every hypothetical IOC order pay `rate` for priority, in units
+    /// of 10^-8 of filled notional (10,000 is 1 bp; 0 pays nothing, as
+    /// without this call). `takers` are the historical takers that paid,
+    /// with the rate of each ([`crate::node::ranked_takers`]).
+    ///
+    /// Two things follow, from Hyperliquid's
+    /// [priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees):
+    ///
+    /// - **Time.** The order reaches the chain about 45 ms sooner per 1 bp,
+    ///   up to 8 bps (360 ms). It takes effect that many whole blocks
+    ///   before [`Self::effective_block`], at the mean interval of the last
+    ///   64 blocks, but never in a block already run.
+    /// - **Rank.** In its block it runs after the block's cancels, right
+    ///   after the last historical taker that paid at least as much (or an
+    ///   unknown rate), and so ahead of those that paid less. That assumes
+    ///   it was sent at the same moment as the takers around it, since when
+    ///   theirs were sent is not in the data. In a block `takers` does not
+    ///   name but [`Self::with_paid_takers`] does, it runs after all.
+    ///
+    /// The fee is charged on what the order fills
+    /// ([`Self::taker_priority_fees`]). A GTC order and a modify cannot pay,
+    /// so they run as before. The sort in 70 ms buckets of orders at 8 bps
+    /// or more is modeled inside one block only.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rate` is above 10^8 (100%, Hyperliquid's maximum).
+    #[must_use]
+    pub fn with_taker_priority(
+        mut self,
+        rate: u64,
+        takers: impl IntoIterator<Item = RankedTaker>,
+    ) -> Self {
+        self.set_taker_rate(rate);
+        self.st.add_ranked(takers);
+        self
+    }
+
+    /// Make the IOC orders submitted from now on pay `rate`
+    /// ([`Self::with_taker_priority`]). Orders already submitted keep
+    /// theirs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rate` is above 10^8.
+    pub fn set_taker_rate(&mut self, rate: u64) {
+        assert!(rate <= 100_000_000, "a priority rate is at most 100%");
+        self.st.taker_rate = rate;
+    }
+
+    /// Priority fees owed by the hypothetical IOC orders, in the raw units
+    /// of [`Self::try_alo_priority_fees`]: the sum over their fills of
+    /// `|px.0| * sz.0 * rate`. Unlike the post-only fee it is charged on
+    /// what fills, not on what is sent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error from the first fill that overflows the raw total
+    /// onwards.
+    pub fn taker_priority_fees(&self) -> Result<u128, &'static str> {
+        self.st
+            .taker_fees
+            .ok_or("raw taker priority fees exceed u128::MAX")
+    }
+
     /// Take the pessimistic bound of the post-only priority window: every
     /// add at a resting order's level within [`ALO_PRIORITY_WINDOW_NS`] of
     /// its placement goes ahead of it, not only those the data shows paid
@@ -854,7 +1174,9 @@ impl<'a> Simulator<'a> {
     /// hypothetical order goes ahead of the orders at the back of its level
     /// that are younger than the window and paid less than `own_rate`, and,
     /// while its own window is open, a later add at its level goes ahead of
-    /// it if that add paid more. Equal rates keep time order. An oid not in
+    /// it if that add paid more. Once an order it outbid has been on the
+    /// book for the whole window, its place is locked: that order ends the
+    /// tail behind it. Equal rates keep time order. An oid not in
     /// `rates` counts as having paid nothing, so `rates` must cover the
     /// replayed blocks ([`crate::priority::AloRates::covers`]); an add the
     /// data shows jumping (`insertBefore`) whose oid is missing paid an
@@ -864,9 +1186,25 @@ impl<'a> Simulator<'a> {
     /// (`insertBefore`) still goes ahead. The fee itself is charged
     /// whether or not the order fills; [`Self::alo_priority_fees`] sums it.
     #[must_use]
-    pub fn with_alo_priority(mut self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
-        self.st.prio = Some((own_rate, Arc::new(rates)));
+    pub fn with_alo_priority(self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
+        self.with_shared_alo_priority(own_rate, Arc::new(rates))
+    }
+
+    /// [`Self::with_alo_priority`] with a map several runs share.
+    pub(crate) fn with_shared_alo_priority(
+        mut self,
+        own_rate: u64,
+        rates: Arc<FxHashMap<u64, u64>>,
+    ) -> Self {
+        self.st.prio = Some((own_rate, rates));
         self
+    }
+
+    /// Make every post-only order submitted from now on pay `rate` instead
+    /// of the `own_rate` given to [`Self::with_alo_priority`], without which
+    /// this has no effect. Orders already submitted keep theirs.
+    pub fn set_alo_rate(&mut self, rate: u64) {
+        self.st.next_rate = Some(rate);
     }
 
     /// The size a resting or finished order went ahead of when placed by
@@ -965,7 +1303,15 @@ impl<'a> Simulator<'a> {
         tif: Tif,
         hidden: Option<u64>,
     ) -> OrderId {
-        let due = self.effective_block();
+        let taker_rate = if tif == Tif::Ioc {
+            self.st.taker_rate
+        } else {
+            0
+        };
+        let due = self
+            .effective_block()
+            .saturating_sub(ioc_lead_blocks(taker_rate, &self.st.times))
+            .max(self.replay.blocks_done());
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side,
@@ -980,7 +1326,10 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        self.st.slots.push(0);
         self.st.hidden.push(hidden);
+        self.st.own_rates.push(self.st.next_rate);
+        self.st.taker_rates.push(taker_rate);
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
         } else {
@@ -1040,8 +1389,11 @@ impl<'a> Simulator<'a> {
         });
         self.st.queues.push(None);
         self.st.rested_at.push(0);
+        self.st.slots.push(0);
         let hidden = self.st.hidden[id.0 as usize];
         self.st.hidden.push(hidden);
+        self.st.own_rates.push(self.st.next_rate);
+        self.st.taker_rates.push(0);
         if self.breaks_rules(px, sz) {
             self.st.orders[new.0 as usize].status = Status::Rejected;
         } else {
@@ -1165,8 +1517,8 @@ impl State {
     }
 
     fn rest(&mut self, book: &Book, id: OrderId, sz: Sz, ts_ns: u64) {
-        let o = &mut self.orders[id.0 as usize];
-        o.status = Status::Resting;
+        self.orders[id.0 as usize].status = Status::Resting;
+        let o = self.orders[id.0 as usize];
         let hidden = self.hidden[id.0 as usize];
         let q = if self.cfg.impact {
             let ahead = book
@@ -1187,22 +1539,22 @@ impl State {
             let mut q = q;
             // Only a fresh post-only submission can pay to jump.
             let own = if o.tif == Tif::Alo && o.replaces.is_none() {
-                own
+                self.own_rates[id.0 as usize].unwrap_or(*own)
             } else {
-                &0
+                0
             };
-            q.prio = Some((*own, Arc::clone(rates)));
-            if *own > 0 {
+            q.prio = Some((own, Arc::clone(rates)));
+            if own > 0 {
                 // Charge the original resting size once, at the rate that
                 // determined this order's priority, even if it never fills.
                 self.placement_fees = self.placement_fees.and_then(|total| {
                     let raw = u128::from(o.px.0.unsigned_abs())
                         .checked_mul(u128::from(o.sz.0))?
-                        .checked_mul(u128::from(*own))?;
+                        .checked_mul(u128::from(own))?;
                     total.checked_add(raw)
                 });
-                let moved = self.outbid(book, &q, ts_ns, *own, rates);
-                q.jump(moved);
+                let moved = self.outbid(book, &q, ts_ns, own, rates);
+                q.jump(&moved);
             }
             q
         } else if self.all_paid {
@@ -1213,13 +1565,15 @@ impl State {
         self.queues[id.0 as usize] = Some(q);
         self.rested_at[id.0 as usize] = self.next_rest;
         self.next_rest += 1;
+        self.slots[id.0 as usize] = self.resting.len();
         self.resting.push(id);
+        self.by_price.insert(o.side, o.px, id);
     }
 
     /// The historical orders at the back of `q`'s level that a new order
     /// paying `own` goes ahead of: those placed less than
     /// [`ALO_PRIORITY_WINDOW_NS`] before `ts_ns` that paid less, front
-    /// first, with the sizes `q` counts.
+    /// first, with the sizes `q` counts and the block times of their adds.
     fn outbid(
         &self,
         book: &Book,
@@ -1227,12 +1581,12 @@ impl State {
         ts_ns: u64,
         own: u64,
         rates: &FxHashMap<u64, u64>,
-    ) -> Vec<(u64, u64)> {
-        let young: FxHashSet<u64> = self
+    ) -> Vec<(u64, u64, u64)> {
+        let young: FxHashMap<u64, u64> = self
             .young
             .iter()
-            .filter(|&&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) > ts_ns)
-            .map(|&(_, o)| o)
+            .filter(|&&(t, _)| alo_window_end(t) > ts_ns)
+            .map(|&(t, o)| (o, t))
             .collect();
         let level: Vec<(u64, u64)> = book
             .level_orders(q.side, q.px)
@@ -1249,11 +1603,17 @@ impl State {
                 )
             })
             .collect();
-        let keep = level
+        let keep = level.len()
+            - outbid_tail(
+                level.iter().rev().map(|&(o, _)| o),
+                own,
+                |o| young.contains_key(&o),
+                rates,
+            );
+        level[keep..]
             .iter()
-            .rposition(|(o, _)| !young.contains(o) || rates.get(o).copied().unwrap_or(0) >= own)
-            .map_or(0, |i| i + 1);
-        level[keep..].to_vec()
+            .map(|&(o, s)| (o, s, young[&o]))
+            .collect()
     }
 
     /// Size of a historical order left after hypothetical takers (impact
@@ -1327,6 +1687,12 @@ impl State {
                 continue; // a level emptied by fills, not yet removed
             }
             left -= f;
+            self.taker_fees = self.taker_fees.and_then(|total| {
+                u128::from(px.0.unsigned_abs())
+                    .checked_mul(u128::from(f))?
+                    .checked_mul(u128::from(self.taker_rates[id.0 as usize]))?
+                    .checked_add(total)
+            });
             self.fills.push(SimFill {
                 id,
                 block: b.block,
@@ -1424,8 +1790,41 @@ impl State {
         if done {
             order.status = Status::Filled;
             self.resting.swap_remove(slot);
+            if let Some(moved) = self.resting.get(slot) {
+                self.slots[moved.0 as usize] = slot;
+            }
+            self.stop_following(id);
         }
         done
+    }
+
+    /// `id` no longer rests: no event can reach its queue.
+    fn stop_following(&mut self, id: OrderId) {
+        let o = &self.orders[id.0 as usize];
+        self.by_price.remove(o.side, o.px, id);
+        if let Some(q) = self.queues[id.0 as usize].as_mut() {
+            q.retire();
+        }
+    }
+
+    /// Offer the event to the queue of the resting order `id`. Returns what
+    /// it fills.
+    fn offer(
+        &mut self,
+        id: OrderId,
+        e: &Event,
+        (traded, left): (u64, u64),
+        pool: Option<&mut u64>,
+    ) -> u64 {
+        let queue = self.queues[id.0 as usize]
+            .as_mut()
+            .expect("resting orders have a queue");
+        let owed = queue.owed;
+        let filled = queue.on_flow(e, traded, left, pool);
+        if owed == 0 && queue.owed > 0 {
+            self.owing.push(id);
+        }
+        filled
     }
 
     /// Impact mode: the event's flow goes to the resting orders in price
@@ -1437,7 +1836,8 @@ impl State {
             _ => traded,
         };
         let mut order = std::mem::take(&mut self.impact_order);
-        order.clone_from(&self.resting);
+        order.clear();
+        self.by_price.reached(e, traded, |id| order.push(id));
         // Each resting order has a unique arrival index, so ties are impossible.
         order.sort_unstable_by_key(|id| {
             let o = &self.orders[id.0 as usize];
@@ -1448,13 +1848,9 @@ impl State {
             (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
         });
         for &id in &order {
-            let queue = self.queues[id.0 as usize]
-                .as_mut()
-                .expect("resting orders have a queue");
-            let filled = queue.on_flow(e, traded, left, Some(&mut pool));
+            let filled = self.offer(id, e, (traded, left), Some(&mut pool));
             if filled > 0 {
-                let slot = self.resting.iter().position(|&r| r == id).expect("resting");
-                self.record_fill(slot, filled, e);
+                self.record_fill(self.slots[id.0 as usize], filled, e);
             }
         }
         self.impact_order = order;
@@ -1464,7 +1860,12 @@ impl State {
         let o = &mut self.orders[id.0 as usize];
         if o.status == Status::Resting {
             o.status = Status::Canceled;
-            self.resting.retain(|&r| r != id);
+            let slot = self.slots[id.0 as usize];
+            self.resting.remove(slot);
+            for (i, r) in self.resting.iter().enumerate().skip(slot) {
+                self.slots[r.0 as usize] = i;
+            }
+            self.stop_following(id);
         } else {
             o.cancel_missed = true;
         }
@@ -1522,19 +1923,27 @@ impl Observer for State {
                     self.run_cancels(b);
                 }
             }
-            Class::Taker if !self.takers_go_last(b) => self.run_takers(book, b),
-            // From the fee launch, takers run after the batch's historical
-            // takers instead (`on_batch_end`).
-            Class::Lead | Class::Maker | Class::Taker => {}
+            Class::Taker => {
+                self.rank_takers(book, b);
+                if !self.takers_go_last(b) {
+                    self.run_takers(book, b);
+                }
+            }
+            // From the fee launch, takers that pay nothing run after the
+            // batch's historical takers instead (`on_batch_end`).
+            Class::Lead | Class::Maker => {}
         }
     }
 
     fn on_event(&mut self, book: &Book, e: &Event) {
+        if !self.outranked.is_empty() {
+            self.run_outranked(book, e.seq);
+        }
         if self.prio.is_some() {
             while self
                 .young
                 .front()
-                .is_some_and(|&(t, _)| t.saturating_add(ALO_PRIORITY_WINDOW_NS) <= e.ts_ns)
+                .is_some_and(|&(t, _)| alo_window_end(t) <= e.ts_ns)
             {
                 self.young.pop_front();
             }
@@ -1546,20 +1955,38 @@ impl Observer for State {
             self.on_event_impact(book, e);
             return;
         }
-        let mut slot = 0;
-        while slot < self.resting.len() {
-            let id = self.resting[slot];
-            let queue = self.queues[id.0 as usize]
-                .as_mut()
-                .expect("resting orders have a queue");
-            let filled = queue.on_event(book, e);
-            if filled == 0 || !self.record_fill(slot, filled, e) {
-                slot += 1;
-            }
+        if self.resting.is_empty() {
+            return;
         }
+        let sizes = event_sizes(book, e);
+        // Fills are recorded in the order of `resting`, so visit the
+        // orders the event can reach in that order.
+        let mut reached = std::mem::take(&mut self.reached);
+        reached.clear();
+        self.by_price
+            .reached(e, sizes.0, |id| reached.push(self.slots[id.0 as usize]));
+        reached.sort_unstable();
+        let mut at = 0;
+        while let Some(&slot) = reached.get(at) {
+            let filled = self.offer(self.resting[slot], e, sizes, None);
+            if filled > 0 && self.record_fill(slot, filled, e) {
+                // The last resting order took the place of the filled one.
+                // If the event reaches it too, it is next.
+                let last = self.resting.len();
+                if slot != last && reached.last() == Some(&last) {
+                    reached.pop();
+                    continue;
+                }
+            }
+            at += 1;
+        }
+        self.reached = reached;
     }
 
     fn on_batch_end(&mut self, book: &Book, b: &Batch) {
+        while let Some((_, id)) = self.outranked.pop_front() {
+            self.place_taker(book, b, id);
+        }
         if self.takers_go_last(b) && b.last && !self.pending.is_empty() {
             self.run_takers(book, b);
         }
@@ -1569,9 +1996,13 @@ impl Observer for State {
         }
     }
 
-    fn on_block_end(&mut self, _book: &Book, _block: &Block) {
-        for q in self.queues.iter_mut().flatten() {
-            q.end_block();
+    fn on_block_end(&mut self, _book: &Book, block: &Block) {
+        note_block_time(&mut self.times, block.ts_ns);
+        // Ending a block does nothing to a queue that is owed nothing.
+        for id in self.owing.drain(..) {
+            if let Some(q) = self.queues[id.0 as usize].as_mut() {
+                q.end_block();
+            }
         }
     }
 }
@@ -2428,6 +2859,32 @@ mod tests {
         assert_eq!((o.status, o.filled), (Status::Filled, Sz(3)));
     }
 
+    /// The node cuts block times to whole milliseconds before it takes an
+    /// age (`docs/fidelity-paid.md`).
+    #[test]
+    fn the_priority_window_counts_whole_milliseconds() {
+        let ms = 1_000_000;
+        let placed = 1_000 * ms + 700_000;
+        let ahead_at = |ts| {
+            let mut e = Ev(Vec::new());
+            e.add(placed + ms, 1, BID, 100, 3); // behind us, pays nothing
+            let k = EventKind::Add {
+                sz: Sz(4),
+                insert_before: Some(1),
+            };
+            e.push(ts, 2, BID, 100, k, Class::Maker);
+            let mut book = Book::default();
+            let mut q = Queue::join_back(&book, BID, Px(100), Sz(1)).placed_without_fee(placed);
+            for ev in &e.0 {
+                feed(&mut q, &mut book, ev);
+            }
+            q.ahead()
+        };
+        assert_eq!(ahead_at(1_400 * ms - 1), Sz(4), "399 ms");
+        // 399.3 ms uncut, 400 ms between the cut times.
+        assert_eq!(ahead_at(1_400 * ms), Sz(0), "400 ms");
+    }
+
     /// Our post-only order pays no priority fee: for 400 ms an add at its
     /// level that paid one (it carries `insertBefore`) goes ahead of it. After that our place is locked
     /// in.
@@ -2663,6 +3120,41 @@ mod tests {
         assert_eq!(run(None), (Sz(2 + 3 + 4), Sz(0), Sz(0), 0));
     }
 
+    /// The worked example of Hyperliquid's priority fees doc: A rests with no
+    /// fee, B pays and goes ahead of it 1 ms before A's 400 ms are over, and
+    /// C pays more 2 ms later. The order is B, A, C: "`B` has already locked
+    /// in its place in queue because `A` has been on the book for `T`, and
+    /// `B` sits before `A`." Here B is ours.
+    #[test]
+    fn an_order_we_outbid_locks_our_place_when_its_window_ends() {
+        let t = 1_000_000_000;
+        let ms = 1_000_000;
+        let run = |a_leaves: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(t, 1, BID, 100, 2); // A, no fee
+            e.add(t + 399 * ms, 9, ASK, 200, 1); // B (ours) lands here
+            if a_leaves {
+                let k = EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                };
+                e.push(t + 400 * ms, 1, BID, 100, k, Class::Cancel);
+            }
+            e.add(t + 401 * ms, 3, BID, 100, 5); // C pays more than B
+            let rates: FxHashMap<u64, u64> = [(1, 0), (3, 20)].into_iter().collect();
+            let mut s =
+                sim(&e.0, 1, CancelTiming::BeforeTakers).with_alo_priority(10, rates.clone());
+            step(&mut s);
+            let id = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+            while s.step().is_some() {}
+            (
+                s.priority_effect(id).unwrap(),
+                s.queue_position(id).unwrap().ahead,
+            )
+        };
+        assert_eq!(run(false), ((Sz(2), Sz(0)), Sz(0)), "A locks B in");
+        assert_eq!(run(true), ((Sz(2), Sz(5)), Sz(5)), "A gone: C outbids B");
+    }
+
     /// While our window is open, every order behind us is younger than we
     /// are, so in the window too. A fee-paying add that skips B, behind
     /// us, to go in front of C did so because B's rate is at least its
@@ -2775,6 +3267,103 @@ mod tests {
         };
         assert_eq!(filled(0), Sz(5), "before: ahead of the real taker");
         assert_eq!(filled(PRIORITY_FEES_LIVE_NS), Sz(2), "after: behind it");
+    }
+
+    /// Three real takers hit one ask of 9 for 2 each, having paid 50,
+    /// nothing known (an unknown rate) and 5. Ours runs right after the
+    /// last one that paid at least as much.
+    #[test]
+    fn a_paying_ioc_runs_behind_the_takers_that_paid_as_much() {
+        let t0 = PRIORITY_FEES_LIVE_NS;
+        let run = |ours: u64, rates: [Option<u64>; 3], want: u64| {
+            let mut e = Ev(Vec::new());
+            e.add(t0 + 10, 1, ASK, 100, 9);
+            for (before, after) in [(9, 7), (7, 5), (5, 3)] {
+                e.fill(t0 + 20, 1, ASK, 100, before, after);
+            }
+            let ts_ns = t0 + 20;
+            let takers: Vec<_> = (1..)
+                .zip(rates)
+                .map(|(last_seq, rate)| RankedTaker {
+                    ts_ns,
+                    last_seq,
+                    rate,
+                })
+                .collect();
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers)
+                .with_paid_takers([ts_ns])
+                .with_taker_priority(ours, takers);
+            step(&mut s);
+            let ioc = s.submit(BID, Px(100), Sz(9), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(ioc).filled, Sz(want), "{ours} against {rates:?}");
+            assert_eq!(
+                s.taker_priority_fees().unwrap(),
+                u128::from(100 * want * ours)
+            );
+        };
+        let r = [Some(50), Some(20), Some(5)];
+        run(51, r, 9); // ahead of all
+        run(50, r, 7); // an equal rate was there first
+        run(21, r, 7);
+        run(20, r, 5);
+        run(5, r, 3);
+        run(0, r, 3); // pays nothing: after a block's takers when one paid
+        run(1_000, [Some(50), None, Some(5)], 5); // behind the unknown one
+    }
+
+    /// Of two hypothetical IOCs, the one that pays more takes first.
+    #[test]
+    fn hypothetical_iocs_run_by_rate() {
+        let t0 = PRIORITY_FEES_LIVE_NS;
+        let mut e = Ev(Vec::new());
+        e.add(t0 + 10, 1, ASK, 100, 5);
+        e.add(t0 + 20, 2, BID, 50, 1);
+        let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+        let cfg = SimConfig {
+            impact: true,
+            ..SimConfig::default()
+        };
+        let mut s = Simulator::unverified(r, cfg).with_taker_priority(1, []);
+        step(&mut s);
+        let low = s.submit(BID, Px(100), Sz(5), Tif::Ioc);
+        s.set_taker_rate(2);
+        let high = s.submit(BID, Px(100), Sz(4), Tif::Ioc);
+        step(&mut s);
+        assert_eq!(s.order(high).filled, Sz(4));
+        assert_eq!(s.order(low).filled, Sz(1));
+        assert_eq!(s.taker_priority_fees().unwrap(), 100 * (4 * 2 + 1));
+    }
+
+    /// 1 bp is 45 ms: at 20 ms a block, two whole blocks sooner. GTC orders
+    /// can't pay, 8 bps is the most time that can be bought, and nothing
+    /// arrives in a block already run.
+    #[test]
+    fn a_rate_brings_an_ioc_forward_in_whole_blocks() {
+        let mut e = Ev(Vec::new());
+        for i in 0..60u64 {
+            e.add(i * 20_000_000, i + 1, BID, 50, 1);
+        }
+        let due = |rate: u64, latency: u64, tif: Tif| {
+            let mut s =
+                sim(&e.0, latency, CancelTiming::BeforeTakers).with_taker_priority(rate, []);
+            for _ in 0..10 {
+                step(&mut s);
+            }
+            let id = s.submit(ASK, Px(50), Sz(1), tif);
+            while s.order(id).filled == Sz(0) {
+                step(&mut s);
+            }
+            s.fills()[0].block
+        };
+        let base = due(0, 30, Tif::Ioc);
+        assert_eq!(due(4_444, 30, Tif::Ioc), base, "20 ms less a little: none");
+        assert_eq!(due(4_445, 30, Tif::Ioc), base - 1);
+        assert_eq!(due(10_000, 30, Tif::Ioc), base - 2);
+        assert_eq!(due(80_000, 30, Tif::Ioc), base - 18);
+        assert_eq!(due(100_000_000, 30, Tif::Ioc), base - 18);
+        assert_eq!(due(10_000, 30, Tif::Gtc), base);
+        assert_eq!(due(80_000, 5, Tif::Ioc), due(0, 1, Tif::Ioc), "next block");
     }
 
     #[test]
@@ -3019,5 +3608,226 @@ mod tests {
             (Tif::Alo, Status::Resting)
         );
         assert!(s.fills().is_empty(), "a modify never takes liquidity");
+    }
+
+    /// A splitmix64 stream for the seeded tests below.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % n
+        }
+        fn side(&mut self) -> Side {
+            if self.below(2) == 0 { BID } else { ASK }
+        }
+        fn px(&mut self) -> i64 {
+            95 + i64::try_from(self.below(11)).unwrap()
+        }
+    }
+
+    /// Random valid events at eleven prices, both sides overlapping, so
+    /// that every way an event can reach a queue is common.
+    fn busy_tape(rng: &mut Rng, blocks: u64) -> Vec<Event> {
+        let mut ev = Ev(Vec::new());
+        let mut live: Vec<(u64, Side, i64, u64)> = Vec::new();
+        let mut oid = 0;
+        for b in 1..=blocks {
+            let ts = PRIORITY_FEES_LIVE_NS + b * 100_000_000;
+            for _ in 0..rng.below(12) {
+                if live.len() < 5 || rng.below(5) < 2 {
+                    oid += 1;
+                    let (side, px, sz) = (rng.side(), rng.px(), 1 + rng.below(30));
+                    let same: Vec<u64> = live
+                        .iter()
+                        .filter(|o| (o.1, o.2) == (side, px))
+                        .map(|o| o.0)
+                        .collect();
+                    let insert_before = (!same.is_empty() && rng.below(3) == 0)
+                        .then(|| same[usize::try_from(rng.below(same.len() as u64)).unwrap()]);
+                    let class = if insert_before.is_none() && rng.below(3) == 0 {
+                        Class::Taker
+                    } else {
+                        Class::Maker
+                    };
+                    let kind = EventKind::Add {
+                        sz: Sz(sz),
+                        insert_before,
+                    };
+                    ev.push(ts, oid, side, px, kind, class);
+                    live.push((oid, side, px, sz));
+                    continue;
+                }
+                let i = usize::try_from(rng.below(live.len() as u64)).unwrap();
+                let (o, side, px, sz) = live[i];
+                match rng.below(6) {
+                    0..=2 if sz > 1 => {
+                        let after = 1 + rng.below(sz - 1);
+                        ev.fill(ts, o, side, px, sz, after);
+                        live[i].3 = after;
+                    }
+                    0..=3 => {
+                        ev.gone(ts, o, side, px, RemoveReason::Fill);
+                        live.swap_remove(i);
+                    }
+                    4 => {
+                        ev.gone(ts, o, side, px, RemoveReason::Cancel);
+                        live.swap_remove(i);
+                    }
+                    _ => {
+                        ev.gone(ts, o, side, px, RemoveReason::SystemCancel(0));
+                        live.swap_remove(i);
+                    }
+                }
+            }
+        }
+        ev.0
+    }
+
+    /// The simulator as it was before the price index: every event is
+    /// offered to every resting order, and every queue ends every block.
+    struct OfferAll(State);
+
+    impl Observer for OfferAll {
+        fn on_phase(&mut self, book: &Book, b: &Batch, phase: Class) {
+            self.0.on_phase(book, b, phase);
+        }
+        fn on_event(&mut self, book: &Book, e: &Event) {
+            let st = &mut self.0;
+            if st.cfg.impact {
+                let (traded, left) = st.effective_sizes(book, e);
+                let mut pool = match e.kind {
+                    EventKind::Add { sz, .. } => sz.0,
+                    _ => traded,
+                };
+                let mut order = st.resting.clone();
+                order.sort_unstable_by_key(|id| {
+                    let o = &st.orders[id.0 as usize];
+                    let px = if o.side == BID { -o.px.0 } else { o.px.0 };
+                    (o.side == ASK, px, st.rested_at[id.0 as usize])
+                });
+                for id in order {
+                    let q = st.queues[id.0 as usize].as_mut().unwrap();
+                    let filled = q.on_flow(e, traded, left, Some(&mut pool));
+                    if filled > 0 {
+                        let slot = st.resting.iter().position(|&r| r == id).unwrap();
+                        st.record_fill(slot, filled, e);
+                    }
+                }
+                return;
+            }
+            let mut slot = 0;
+            while slot < st.resting.len() {
+                let id = st.resting[slot];
+                let filled = st.queues[id.0 as usize].as_mut().unwrap().on_event(book, e);
+                if filled == 0 || !st.record_fill(slot, filled, e) {
+                    slot += 1;
+                }
+            }
+        }
+        fn on_batch_end(&mut self, book: &Book, b: &Batch) {
+            self.0.on_batch_end(book, b);
+        }
+        fn on_block_end(&mut self, _: &Book, _: &Block) {
+            for q in self.0.queues.iter_mut().flatten() {
+                q.end_block();
+            }
+        }
+    }
+
+    /// Random orders of every kind on a random tape. Returns everything a
+    /// caller can read, block by block.
+    fn trade_at_random(seed: u64, offer_all: bool) -> (String, usize, u64) {
+        use std::fmt::Write as _;
+        let mut rng = Rng(seed);
+        let ev = busy_tape(&mut rng, 150);
+        let cfg = SimConfig {
+            latency: NonZeroU64::new(1 + rng.below(2)).unwrap(),
+            cancel_timing: if rng.below(2) == 0 {
+                CancelTiming::BeforeTakers
+            } else {
+                CancelTiming::AfterTakers
+            },
+            impact: seed % 2 == 1,
+        };
+        let replay = Replay::new(Book::default(), &ev, ReplayConfig::default());
+        let mut s = Simulator::unverified(replay, cfg);
+        if rng.below(2) == 0 {
+            s = s.assume_window_adds_paid();
+        }
+        let mut log = String::new();
+        loop {
+            let open: Vec<_> = s.open_orders().collect();
+            write!(log, "{open:?}").unwrap();
+            for &id in &open {
+                write!(log, "{:?}", s.queue_position(id)).unwrap();
+                match rng.below(20) {
+                    0 => s.cancel(id),
+                    1 => {
+                        s.modify(id, Px(rng.px()), Sz(1 + rng.below(40)));
+                    }
+                    _ => {}
+                }
+            }
+            for _ in 0..rng.below(3) {
+                let tif = [Tif::Alo, Tif::Gtc, Tif::Gtc, Tif::Ioc];
+                let tif = tif[usize::try_from(rng.below(4)).unwrap()];
+                s.submit(rng.side(), Px(rng.px()), Sz(rng.below(40)), tif);
+            }
+            let stepped = if offer_all {
+                let mut all = OfferAll(std::mem::take(&mut s.st));
+                let stepped = s.replay.step_observed(&mut all);
+                s.st = all.0;
+                stepped
+            } else {
+                s.step()
+            };
+            match stepped {
+                None => break,
+                Some(b) => b.unwrap(),
+            };
+        }
+        write!(log, "{:?}{:?}{}", s.orders(), s.fills(), s.anomalies()).unwrap();
+        (log, s.fills().len(), s.anomalies())
+    }
+
+    #[test]
+    fn price_index_changes_no_result() {
+        let (mut fills, mut anomalies) = ([0; 2], [0; 2]);
+        for seed in 0..200 {
+            let got = trade_at_random(seed, false);
+            assert!(got == trade_at_random(seed, true), "seed {seed}");
+            let mode = usize::try_from(seed % 2).unwrap();
+            fills[mode] += got.1;
+            anomalies[mode] += got.2;
+        }
+        // The comparison is worth something only if much happened, in
+        // both the plain and the impact mode.
+        assert!(fills.iter().all(|&n| n > 2_000), "{fills:?}");
+        assert!(anomalies.iter().all(|&n| n > 25), "{anomalies:?}");
+    }
+
+    #[test]
+    fn orders_that_end_leave_the_index() {
+        let mut ev = Ev(Vec::new());
+        ev.add(10, 1, BID, 100, 5);
+        ev.add(20, 2, BID, 90, 5);
+        ev.fill(30, 1, BID, 100, 5, 1);
+        ev.add(40, 3, BID, 89, 5);
+        let mut s = sim(&ev.0, 1, CancelTiming::BeforeTakers);
+        let filled = s.submit(BID, Px(101), Sz(2), Tif::Alo);
+        let canceled = s.submit(BID, Px(99), Sz(2), Tif::Alo);
+        s.step().unwrap().unwrap();
+        assert_eq!(s.st.resting.len(), 2);
+        s.cancel(canceled);
+        while let Some(b) = s.step() {
+            b.unwrap();
+        }
+        assert_eq!(s.order(filled).status, Status::Filled);
+        assert_eq!(s.order(canceled).status, Status::Canceled);
+        assert!(s.st.resting.is_empty() && s.st.by_price.is_empty());
     }
 }

@@ -12,8 +12,8 @@ Use the hl-replay MCP tools in this order.
 
 When reporting, give the numbers as this model's output and state the limits that bear on them, in plain words:
 
-- Size ahead is a lower bound. Resting orders the data never touches are invisible, so a real order could have waited longer.
-- The queue model's zero-mismatch check replays history against the data the model is built from. That shows consistency, not out-of-sample accuracy.
+- Size ahead is a lower bound. Resting orders the data never touches are invisible. That does not make a resting order fill too soon.
+- Copies of hidden real orders got 61% [55, 67] of the real fill notional on Oxford data, so fills run low.
 - In-block labels behind post-only ordering are provisional (issue 30 on GitHub).
 - Nobody reacts to the hypothetical order, and without `impact` it takes nothing from the historical book.
 

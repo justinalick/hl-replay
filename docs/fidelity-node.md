@@ -1,10 +1,10 @@
 # Fidelity on node data: held-out orders under the 2026 rules
 
-> **Rerun on 2026-12-25** with hl-replay 0.11.0 plus the unreleased commits to 6c7e6a2, after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)). No rate or interval on this page moved. Eight orders that `scheduledCancel` removed are now held out as canceled orders (2 on BTC, 4 on ETH, 2 on SOL); before, their removal was unexplained and they were left out. Four of the seven windows gave byte-identical output.
+> **Rerun on 2026-12-25** with hl-replay 0.11.0 plus the commits to 6c7e6a2 (now in 0.12.0), after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)). No rate or interval on this page moved. Eight orders that `scheduledCancel` removed are now held out as canceled orders (2 on BTC, 4 on ETH, 2 on SOL); before, their removal was unexplained and they were left out. Four of the seven windows gave byte-identical output.
 
 **Answer.** On BTC, ETH and SOL from our own mainnet node (2026-12-16, 19:00 to 21:00 UTC, with order statuses), the simulator recovers **60.5% [54.6, 65.6]** of the real maker fill notional of held-out resting orders. The Oxford test (December 2025, before priority fees) gave 61.2% [55.3, 67.1] ([fidelity.md](fidelity.md)). Under the pessimistic reading of the 400 ms post-only window (every same-level add in the window goes ahead) it is **58.1%** [51.7, 63.5]. **0 of 4,510,947** held-out orders that never traded got a predicted fill, including the 379 twins placed ahead of the real order's place, the only ones that could have.
 
-The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here.
+The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, 84.9% of maker fill notional. It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
 
 Full tables: [fidelity-node-results.md](fidelity-node-results.md). Sums every number is built from: `study/fidelity-node/node_sums.json.gz` (no order ids, prices of single orders or addresses).
 
@@ -93,9 +93,9 @@ The 3.2 placement points are about where in its block an order ran. The simulato
 - **1.20 points (553 twins):** the block ran in more than one batch and the real order was in an earlier one.
 - 0.07 points (37 twins): neither.
 
-That split says how the twin fell behind, not why the real order ran earlier. There are two reasons, and only one is out of the data's reach. An order that paid a priority fee runs ahead of the orders in its block that paid less, and this test's twins pay nothing, including the twins of orders that paid but had nobody to go ahead of (those carry no `insertBefore` and are held out here). A separate test that gives each twin its own order's rate, from the node's `replica_cmds`, finds 62.6% on these same orders and 1.1 points left to placement ([pull request 168](https://github.com/justinalick/hl-replay/pull/168), a separate change not yet merged with this one). So about two of the 3.2 points are the missing fee, which `Simulator::with_alo_priority` models when the rates are known, and about one is when the order arrived inside its block, which no recording shows for an order that was never sent.
+That split says how the twin fell behind, not why the real order ran earlier. There are two reasons, and only one is out of the data's reach. An order that paid a priority fee runs ahead of the orders in its block that paid less, and this test's twins pay nothing, including the twins of orders that paid but had nobody to go ahead of (those carry no `insertBefore` and are held out here). A separate test that gives each twin its own order's rate, from the node's `replica_cmds`, finds 62.6% on these same orders and 1.1 points left to placement ([fidelity-paid.md](fidelity-paid.md#what-it-does-to-the-earlier-number)). So about two of the 3.2 points are the missing fee, which `Simulator::with_alo_priority` models when the rates are known, and about one is when the order arrived inside its block, which no recording shows for an order that was never sent.
 
-For that last part, placing the twin at the real order's own rank would be the exact-place column, which uses the answer. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a; the default columns are identical, row for row, to the run above.
+For that last part, placing the twin at the real order's own rank would be the exact-place column, which uses the answer. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a, which is before the 400 ms window was counted in whole milliseconds; the default columns are identical, row for row, to the run above.
 
 | | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First: filled beyond the real order |
 |---|---:|---:|---:|---:|---:|---:|
@@ -107,7 +107,7 @@ For that last part, placing the twin at the real order's own rank would be the e
 - **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
 - **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
 - **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
-- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run; it needs both changes together.
+- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run.
 
 ## By order size
 
@@ -126,7 +126,7 @@ Sums: `study/fidelity-node/bracket_sums.json`, from `scripts/fidelity_node_trace
 
 ## What this does not show
 
-- Anything about orders that pay a priority fee: 23.3% of maker fills. The test cannot submit a twin that pays to jump.
+- Anything about orders that pay a priority fee: 23.3% of maker fills. The twins here pay nothing. Tested since in [fidelity-paid.md](fidelity-paid.md).
 - Day-to-day variation: one evening of one day.
 - How others would react to your order (behavior is held fixed, as on Oxford).
 - Not preregistered. It reruns the Oxford plan's metrics ([fidelity-plan.md](fidelity-plan.md)) on node data, with the deviations listed under "What was run".
