@@ -507,7 +507,7 @@ Why: in the default mode each simulated order is filled on its own, so a ladder 
 
 ### M38. 2026 data for someone without a node (underway)
 
-Why: the only full 2026 windows a stranger can use are two bundled 12-minute fixtures. The project distributes no 2026 dataset (maintainer, 2026-12-24), so anything longer needs a node or a dataset someone else publishes.
+Why: the only 2026 windows a stranger can replay today are two bundled 12-minute fixtures. The project distributes no 2026 dataset (maintainer, 2026-12-24). Someone else does: [Zenodo record 24563234](https://zenodo.org/records/24563234) holds July 2026 for ten perps, and hl-replay does not read it yet ([data](docs/data.md)).
 
 - [ ] Each possible source is checked against its own page and license, and either works with one documented command or is listed with the reason it doesn't
 - [ ] A person with only the public docs gets an hour of a 2026 market replaying, checkpoints matched where the source has them; time and cost are written down
