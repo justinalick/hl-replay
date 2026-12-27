@@ -1,5 +1,6 @@
-"""The block manifest prototype (scripts/block_manifest.py) against its test
-vector, the bundled fixtures, and the differences it exists to find."""
+"""The block manifest reference (scripts/block_manifest.py) against its test
+vector, the bundled fixtures, the differences it exists to find, and
+`hl-replay manifest`."""
 
 import copy
 import gzip
@@ -9,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from hl_replay import cli
 
 ROOT = Path(__file__).parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -25,8 +27,8 @@ VECTOR_CHECKPOINTS = {h: str(VECTOR / f"checkpoint_{h}.json") for h in (100, 106
 
 # tests/block_manifest.rs builds the same bytes from hl-replay's own reader
 # and book. Change both together.
-SOL_SHA256 = "42cfdede68c57ced0a0187b8002397407f871fbef1bab6bcd3e09f0ae1eee95a"
-GOLD_SHA256 = "2f2fb451af33c8a439bfa34d6f4a48e314399383b96c96513d88e427accc27fa"
+SOL_SHA256 = "095cc99f183e3d3c3e1cd2a091ea006570cdea2e71f93732917dbbc3cdb5ac0d"
+GOLD_SHA256 = "8d6d668d9b8b349401a98d927d2b516a65ff15d4f396edefe53839030f5fb3e7"
 
 
 def fixture(directory, name, first, last, streams):
@@ -68,6 +70,21 @@ def sha(built):
 def test_vector_file():
     built = bm.build("TEST", VECTOR_FILES, VECTOR_CHECKPOINTS)
     assert bm.to_bytes(*built) == (VECTOR / "manifest.jsonl").read_bytes()
+
+
+def test_canonical_numbers():
+    for text, want in {
+        "3675.0": "3675",
+        "0.70": "0.7",
+        "0.0": "0",
+        # Float noise in the node's own files, and a carry into a new digit.
+        "1701208.8999999999": "1701208.9",
+        "3.9999999999999996": "4",
+        "999999999.99999999": "1000000000",
+        "0.30000000000000004": "0.3",
+        "123456789012345.5": "123456789012346",
+    }.items():
+        assert bm.dec(text) == want
 
 
 def test_vector_by_hand():
@@ -283,3 +300,72 @@ def test_a_small_block_can_be_guessed():
     ]
     assert len(book.where) == 11915
     assert len(hits) == 1
+
+
+def test_the_command_agrees_with_the_reference(gold, tmp_path, monkeypatch, capfd):
+    """The same report, word for word, on every kind of difference."""
+    files, cks, whole = gold
+    v = bm.build("TEST", VECTOR_FILES, VECTOR_CHECKPOINTS)
+    swapped = edited(
+        VECTOR_FILES["diffs"],
+        tmp_path / "swap.gz",
+        lambda x: x[0]["events"].reverse(),
+    )
+    holed = edited(VECTOR_FILES["diffs"], tmp_path / "hole.gz", lambda x: x.pop(1))
+    late = {106: VECTOR_CHECKPOINTS[106]}
+    built = {
+        "whole": v,
+        "swapped": bm.build(
+            "TEST", {**VECTOR_FILES, "diffs": swapped}, VECTOR_CHECKPOINTS
+        ),
+        "holed": bm.build("TEST", {**VECTOR_FILES, "diffs": holed}, VECTOR_CHECKPOINTS),
+        "short": bm.build(
+            "TEST", {"diffs": VECTOR_FILES["diffs"]}, VECTOR_CHECKPOINTS, last=106
+        ),
+        "fills": bm.build("TEST", {"fills": VECTOR_FILES["fills"]}, {}),
+        "late": bm.build("TEST", VECTOR_FILES, late, first=101),
+        "gold": whole,
+    }
+    wrong_start = copy.deepcopy(v)
+    wrong_start[0]["start"]["digest"] = "0" * 32
+    built["wrong start"] = wrong_start
+    # A reader that never honors insertBefore.
+    real = bm.Book.apply
+    with monkeypatch.context() as m:
+        m.setattr(
+            bm.Book,
+            "apply",
+            lambda self, line: real(
+                self,
+                " ".join([*line.split()[:5], "-"]) + "\n"
+                if line.startswith("new ")
+                else line,
+            ),
+        )
+        first = {1260580000: cks[1260580000]}
+        built["faulty gold"] = bm.build("xyz:GOLD", files, first)
+        built["faulty"] = bm.build("TEST", VECTOR_FILES, {100: VECTOR_CHECKPOINTS[100]})
+    paths = {}
+    for i, (name, b) in enumerate(built.items()):
+        paths[name] = tmp_path / f"{i}.jsonl"
+        paths[name].write_bytes(bm.to_bytes(*b))
+    codes = set()
+    pairs = [(a, b) for a in built for b in built if ("gold" in a) == ("gold" in b)]
+    for a, b in pairs:
+        want = bm.main(["compare", str(paths[a]), str(paths[b])])
+        text = capfd.readouterr().out
+        got = cli.run(["manifest", "compare", paths[a], paths[b]])
+        assert (got, capfd.readouterr().out) == (want, text), (a, b)
+        codes.add(want)
+    assert codes == {0, 1}
+
+    inputs = [f"--{s}={p}" for s, p in VECTOR_FILES.items()]
+    inputs += [f"--checkpoint={h}={p}" for h, p in VECTOR_CHECKPOINTS.items()]
+    split = [y for x in inputs for y in x.split("=", 1)]
+    for block in range(101, 108):
+        for more in ([], ["--whole-book"]):
+            assert bm.main(["show", str(block), "--coin", "TEST", *split, *more]) == 0
+            text = capfd.readouterr().out
+            args = ["manifest", "show", str(block), "--market", "TEST=2", *split, *more]
+            assert cli.run(args) == 0
+            assert capfd.readouterr().out == text
