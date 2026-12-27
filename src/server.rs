@@ -181,6 +181,8 @@ struct Client {
     /// Last request, pong or connection.
     heard: Instant,
     pinged: Instant,
+    /// The first ping sent since the client was last heard from.
+    unanswered: Option<Instant>,
     messages: u64,
     bytes: u64,
 }
@@ -203,13 +205,20 @@ impl Client {
         }
     }
 
-    /// Ping when due; drop a client not heard from.
+    /// Ping when due; drop a client not heard from. A client is silent only
+    /// if it was asked: after the loop itself was held up for longer than the
+    /// timeout, by a compressed hour being checked, say, everyone gets a
+    /// ping and the time to answer it.
     fn keep_alive(&mut self, now: Instant, cfg: &ServerConfig) {
         if self.dead {
             return;
         }
         let quiet = now.duration_since(self.heard);
-        if quiet > cfg.client_timeout {
+        let asked = self.unanswered.filter(|&t| t > self.heard);
+        let time_to_answer = cfg.client_timeout.saturating_sub(cfg.ping_every);
+        if quiet > cfg.client_timeout
+            && asked.is_some_and(|t| now.duration_since(t) >= time_to_answer)
+        {
             eprintln!(
                 "server: dropping client {}: no answer for {:.0} s",
                 self.peer,
@@ -219,6 +228,7 @@ impl Client {
             self.dropped = true;
         } else if now.duration_since(self.pinged) >= cfg.ping_every {
             self.pinged = now;
+            self.unanswered = asked.or(Some(now));
             match self.ws.write(Message::Ping(Bytes::new())) {
                 Ok(()) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
@@ -692,6 +702,7 @@ impl Server {
                     dropped: false,
                     heard: now,
                     pinged: now,
+                    unanswered: None,
                     messages: 0,
                     bytes: 0,
                 });

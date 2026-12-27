@@ -616,3 +616,37 @@ fn a_client_that_stops_reading_is_dropped() {
     tx.send(()).unwrap();
     client.join().unwrap();
 }
+
+/// The loop is held up for longer than the client timeout (a compressed
+/// hour being checked): a client that is there and answers is kept.
+#[test]
+fn clients_are_not_blamed_for_a_pause_of_the_server() {
+    let w = Writer::new("pause");
+    let live = idle_view(&w);
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        ping_every: Duration::from_millis(200),
+        client_timeout: Duration::from_millis(1_000),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        // Reading answers the pings.
+        while ws.read().is_ok() {}
+    });
+    let until = Instant::now() + Duration::from_secs(10);
+    while server.clients() == 0 {
+        assert!(Instant::now() < until);
+        server.service(&live, &[]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(1_500));
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(1_500) {
+        server.service(&live, &[]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((server.clients(), server.counts().dropped), (1, 0));
+}

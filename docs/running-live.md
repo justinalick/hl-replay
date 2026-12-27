@@ -93,6 +93,7 @@ Only finished hours are compressed, and an hour may be compressed or deleted whi
 `--metrics 127.0.0.1:9184` answers two requests, from a thread of its own:
 
 - **`/healthz`**: 200 when a book is served, the read loop ran in the last 30 seconds, and the newest block is no older than `--max-age` seconds (default 120). Otherwise 503, with the reason in the body. A node can run steadily 70 seconds behind the chain ([live.md](live.md#latency-and-cost)), so if yours does better, set a tighter `--max-age`.
+  With `--demo` it stays 503: the recorded blocks are old.
 - **`/metrics`**: Prometheus text. The help line of each metric says what it is.
 
 | Metric | Why you want it |
