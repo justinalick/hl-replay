@@ -1,0 +1,8 @@
+{"format":"hl-replay block manifest","version":1,"coin":"TEST","from":101,"to":107,"streams":["diffs","fills","statuses"],"start":{"block":100,"orders":3,"levels":2,"digest":"f3b4f3a10ba927efd9c16200d9d5a0ea"},"seeded":[100,106],"checked":[]}
+{"block":101,"time_ns":"1767225600100000000","diffs":{"events":2,"digest":"a7aded374b09daf98a641d1dde4a84a6"},"fills":{"events":0},"statuses":{"events":2,"digest":"30e9ad286cb79367229a6723e9fb38d4"},"book":{"orders":5,"levels":3,"digest":"3cdcf4b5596b936de6023cd0aecbceaa"}}
+{"block":102,"time_ns":"1767225600200000000","diffs":{"events":1,"digest":"703e4df9cdcf380bbeed054cf6ad6bba"},"fills":{"events":2,"digest":"69527148bf5b67403774cfaef5bb1eb0"},"statuses":{"events":0},"book":{"orders":5,"levels":3,"digest":"b913e6169394ddbf19956f4811546b9b"}}
+{"block":103,"time_ns":"1767225600300000000","diffs":{"events":0},"fills":{"events":0},"statuses":{"events":0},"book":{"orders":5,"levels":3,"digest":"b913e6169394ddbf19956f4811546b9b"}}
+{"block":104,"time_ns":"1767225600400000000","diffs":null,"fills":{"events":0},"statuses":{"events":0},"book":null}
+{"block":105,"time_ns":"1767225600500000000","diffs":{"events":1,"digest":"69fd2b8ce4b76182a7d63b5bc4e1766e"},"fills":{"events":0},"statuses":{"events":1,"digest":"1774011e59fce6a5b1b2242c2860fa5b"},"book":null}
+{"block":106,"time_ns":"1767225600600000000","diffs":{"events":0},"fills":{"events":0},"statuses":{"events":0},"book":{"orders":4,"levels":3,"digest":"2cacca5680d1a3ad749f848b1094a204"}}
+{"block":107,"time_ns":"1767225600700000000","diffs":{"events":1,"digest":"cedf2732ba5b11a778f7527564461a09"},"fills":{"events":0},"statuses":{"events":1,"digest":"c0446c5b01deb1254b263d555ef92aac"},"book":{"orders":3,"levels":3,"digest":"be664c1242f1204351b5f02ece05d6b9"}}

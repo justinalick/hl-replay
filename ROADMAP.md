@@ -547,10 +547,12 @@ Why: a reviewer has five minutes. The README is 963 words against this file's li
 Why: an outside user replayed the public SOL fixture with their own reader and asked for this. Today two readers can compare only at checkpoints, 10,000 blocks apart. `check` lists missing block ranges per stream but no counts or contents per block, the `extract` manifest has block, event and byte counts per interval file, the replay's own digest covers level totals and not the queue order, and `matching --verify-trace` finds the first differing block only for small synthetic cases.
 
 - [ ] An optional file with one line per block. Per stream: present with events, present and empty, or missing; the event count; a digest of the ordered events. For the book: a digest of the queue at every level the block changed, and of the whole book at the start and at each checkpoint
-- [ ] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hl-replay and gives the same file on the SOL and xyz:GOLD fixtures
+- [x] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hl-replay and gives the same file on the SOL and xyz:GOLD fixtures
 - [ ] A compare command names the first differing block and which part differs: coverage, events or book. Tests: a dropped block, two swapped events, one order moved in its queue
 - [ ] Off by default, and replay speed and output are unchanged without it
 - [ ] The file is published for the bundled fixtures only. The docs warn that it is not anonymous: a digest of a small block can be tested against guessed contents, so a user should not share one made from data they keep private
+
+Started 2026-12-27: [design draft](docs/block-manifest-plan.md) and a prototype in plain Python (`scripts/block_manifest.py`) with `write`, `compare` and `show`. The draft has every line cover the whole book, not only the levels the block changed, and says why. There is no `hl-replay` command yet, and the format is not frozen.
 
 Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
 
