@@ -53,11 +53,11 @@ So at its exact place a twin of a hidden order gets what an order directly behin
 
 What still makes a simulated order fill less than a real one would have:
 
-- **Placement in its block.** A simulated order goes after its block's recorded post-only adds. That is the 3.2 points (node) and 6.4 points (Oxford) above.
+- **Placement in its block.** A simulated order goes after its block's recorded post-only adds. That is the 3.2 points (node) and 6.4 points (Oxford) above. `Simulator::assume_first_in_block` gives the other bound: on node data it lifts recall from 60.5% to 62.4% and fills 0.074% of orders that never traded, where the default fills none ([the bracket](fidelity-node.md#the-placement-bracket)).
 - **Takers cut off at their limit.** An IOC that ran out of book at its limit shows only what it traded. With your order there it would have traded more. How much that is on real data is not measured here.
 - **Behavior is held fixed**, as everywhere in a replay.
 
-This is not a new headline number. Real data has no record of what an order that was never sent would have filled, so the conserved-flow case can be checked only on a synthetic engine. A test that credited the hidden order's own fills back to its twin would score near 100% at the exact place by construction, so it is not run. The held-out numbers stay as reported.
+This is not a new headline number. Real data has no record of what an order that was never sent would have filled, so the conserved-flow case can be checked only on a synthetic engine. Two designs that could measure it on real orders, one with live orders sent at random and one on the orders the exchange rejected, are written down in [unsent-order-plan.md](unsent-order-plan.md); neither has been run. A test that credited the hidden order's own fills back to its twin would score near 100% at the exact place by construction, so it is not run. The held-out numbers stay as reported.
 
 ## What this means for a user
 

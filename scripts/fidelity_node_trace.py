@@ -4,6 +4,8 @@
     scripts/fidelity_node_trace.py check <holdout.json.gz> <dump.tsv.gz>
     scripts/fidelity_node_trace.py sums <holdout dir> <trace dir> <sums.json>
     scripts/fidelity_node_trace.py report <sums.json>
+    scripts/fidelity_node_trace.py bracket <holdout dir> <trace dir> <dump dir> <bracket.json>
+    scripts/fidelity_node_trace.py bracket-report <bracket.json>
 
 `check` recomputes, without any hl-replay code, what traded past each
 held-out order's place in the queue, from the events that
@@ -20,6 +22,13 @@ order differs.
 force, fate, nothing ahead at add or not), for large orders, and how
 concentrated the miss is:
 no order ids, prices or addresses. `report` prints the tables from the sums.
+
+`bracket` sums the in-block placement bracket: the default twin (last in its
+block), the first-in-block twin (`Simulator::assume_first_in_block`, the
+`first_in_block_rows` of `holdout_node`) and the exact place, with what the
+first-in-block twin fills beyond the real order; the same recall by order
+size; and, from the event dumps, what put each default twin behind the
+exact place. `bracket-report` prints it.
 """
 
 import collections
@@ -241,6 +250,131 @@ def report(path):
         print(f"The {n} largest misses: {usd / miss:.1%} of the miss, {100 * usd / real:.1f} points.")
 
 
+SIZES = [(1e3, "under $1k"), (1e4, "$1k to $10k"), (1e5, "$10k to $100k"), (float("inf"), "$100k and up")]
+
+
+def causes(d, ix, dump_path, out):
+    """Why a default twin filled less than at the exact place: the real
+    order's add was in an earlier batch of its block, or post-only adds at
+    its price followed it in the last batch."""
+    scale = 10 ** -(d["px_decimals"] + d["sz_decimals"])
+    want = {}
+    for r in d["rows"]:
+        f = r[ix["filled"]]
+        if r[ix["excluded"]] or f == 0:
+            continue
+        lost = min(r[ix["exact_filled"]], f) - min(r[ix["twin_filled"]], f)
+        if lost > 0:
+            want[r[0]] = lost * r[ix["px"]] * scale
+    block, events, hits = None, [], []
+
+    def close():
+        batch, prev, at = 0, 0, []
+        for e in events:
+            batch += e[4] < prev
+            prev = e[4]
+            at.append(batch)
+        for i in hits:
+            oid, side, px = events[i][0], events[i][1], events[i][2]
+            later = any(
+                e[3] == "A" and e[1] == side and e[2] == px and e[4] == 1 and at[k] == at[i]
+                for k, e in enumerate(events[i + 1:], i + 1)
+            )
+            key = "earlier_batch" if at[i] < batch else "adds_after_it" if later else "other"
+            out[key][0] += 1
+            out[key][1] += want[oid]
+
+    with gzip.open(dump_path, "rt") as f:
+        for line in f:
+            if line[0] != "E":
+                continue
+            p = line.rstrip("\n").split("\t")
+            if p[2] != block:
+                close()
+                block, events, hits = p[2], [], []
+            oid = int(p[3])
+            if p[6] == "A" and oid in want:
+                hits.append(len(events))
+            events.append((oid, p[4], p[5], p[6], int(p[10])))
+    close()
+
+
+def bracket(holdout_dir, trace_dir, dump_dir, dest):
+    fields = ["n", "real_usd", "visible_usd", "twin_usd", "exact_usd", "first_usd", "first_over_usd"]
+    coins = collections.defaultdict(lambda: [0] + [0.0] * 6)
+    sizes = collections.defaultdict(lambda: [0] + [0.0] * 6)
+    never = collections.defaultdict(lambda: [0, 0, 0, 0.0])
+    why = collections.defaultdict(lambda: [0, 0.0])
+    labels = []
+    for name in sorted(os.listdir(holdout_dir)):
+        if not name.endswith(".json.gz"):
+            continue
+        d, ix = load(os.path.join(holdout_dir, name))
+        if ":" in d["coin"]:
+            continue
+        labels.append(d["label"])
+        with open(os.path.join(trace_dir, d["label"] + ".json")) as f:
+            seen = dict(json.load(f)["rows"])
+        first = {r[0]: r[2] for r in d["first_in_block_rows"]}
+        scale = 10 ** -(d["px_decimals"] + d["sz_decimals"])
+        for r in d["rows"]:
+            if r[ix["excluded"]]:
+                continue
+            filled, usd, ft = r[ix["filled"]], r[ix["px"]] * scale, first[r[0]]
+            if filled == 0:
+                v = never[d["coin"]]
+                v[0] += 1
+                v[1] += r[ix["twin_filled"]] > 0
+                v[2] += ft > 0
+                v[3] += ft * usd
+                continue
+            row = [1, filled * usd, min(seen.get(r[0], 0), filled) * usd,
+                   min(r[ix["twin_filled"]], filled) * usd, min(r[ix["exact_filled"]], filled) * usd,
+                   min(ft, filled) * usd, max(ft - filled, 0) * usd]
+            size = next(name for cap, name in SIZES if r[ix["sz"]] * usd < cap)
+            for i, x in enumerate(row):
+                coins[d["coin"]][i] += x
+                sizes[size][i] += x
+        causes(d, ix, os.path.join(dump_dir, d["label"] + ".tsv.gz"), why)
+    rnd = lambda v: [x if isinstance(x, int) else round(x, 2) for x in v]
+    out = {
+        "labels": labels,
+        "fields": fields,
+        "coins": {k: rnd(v) for k, v in sorted(coins.items())},
+        "sizes": {name: rnd(sizes[name]) for _, name in SIZES},
+        "never_traded_fields": ["n", "default_twin_filled", "first_twin_filled", "first_twin_usd"],
+        "never_traded": {k: rnd(v) for k, v in sorted(never.items())},
+        "behind_the_exact_place": {k: rnd(v) for k, v in sorted(why.items())},
+    }
+    with open(dest, "w") as f:
+        json.dump(out, f, indent=1)
+        f.write("\n")
+
+
+def bracket_report(path):
+    with open(path) as f:
+        s = json.load(f)
+    total = [sum(v[i] for v in s["coins"].values()) for i in range(7)]
+    real = total[1]
+    print("| | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First: filled beyond the real order |")
+    print("|---|---:|---:|---:|---:|---:|---:|")
+    for name, v in [("All", total)] + list(s["coins"].items()):
+        n, r, _, twin, exact, first, over = v
+        print(f"| {name} | {n:,} | {r / 1e6:.1f} M | {twin / r:.1%} | {exact / r:.1%} | {first / r:.1%} | {over / r:.1%} |")
+    n = [sum(v[i] for v in s["never_traded"].values()) for i in range(4)]
+    print()
+    print(f"Orders that never traded: {n[0]:,}. Default twin filled: {n[1]:,}. First-in-block twin filled: "
+          f"{n[2]:,} ({n[2] / n[0]:.3%}), ${n[3] / 1e6:.1f} M, {n[3] / real:.1%} of real fill notional.")
+    print()
+    print("| Order size | Orders | Real fills (USD) | With a trace | Exact place | Twin |")
+    print("|---|---:|---:|---:|---:|---:|")
+    for name, (k, r, vis, twin, exact, _, _) in s["sizes"].items():
+        print(f"| {name} | {k:,} | {r / 1e6:.1f} M | {vis / r:.1%} | {exact / r:.1%} | {twin / r:.1%} |")
+    print()
+    for key, (k, usd) in s["behind_the_exact_place"].items():
+        print(f"Behind the exact place, {key}: {k:,} twins, {100 * usd / real:.2f} points.")
+
+
 def main():
     a = sys.argv[1:]
     if len(a) == 3 and a[0] == "check":
@@ -249,6 +383,10 @@ def main():
         return sums(a[1], a[2], a[3])
     if len(a) == 2 and a[0] == "report":
         return report(a[1])
+    if len(a) == 5 and a[0] == "bracket":
+        return bracket(a[1], a[2], a[3], a[4])
+    if len(a) == 2 and a[0] == "bracket-report":
+        return bracket_report(a[1])
     print(__doc__, file=sys.stderr)
     return 2
 

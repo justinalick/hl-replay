@@ -61,6 +61,7 @@ nav:
       - Correctness: correctness.md
       - "Fill model, held out": fidelity.md
       - Fill model on 2026 node data: fidelity-node.md
+      - "Plan: orders never sent": unsent-order-plan.md
       - Benchmarks: benchmarks.md
       - Execution tools: execution-tools.md
       - Corrections: corrections.md

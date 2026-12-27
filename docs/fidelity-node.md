@@ -85,6 +85,42 @@ Hiding an order hides the trades that hit it. At the order's exact queue place a
 
 Sums: `study/fidelity-node/trace_sums.json` (no order ids, prices or addresses). From node data: `cargo run --release --example holdout_trace_node -- <node dir> <checkpoints dir> <COIN> <LABEL> --from <block> --to <block> [--dump FILE.gz]` per window (2 to 3 minutes for 50,000 blocks of BTC), then `scripts/fidelity_node_trace.py sums <holdout_node outputs> <trace outputs> <sums.json>` and `report <sums.json>`.
 
+## The placement bracket
+
+The 3.2 placement points are one thing the data cannot show: when inside its block an order arrived. The simulator puts a post-only order in the last batch of its block, behind that batch's recorded post-only adds. Read from the event dumps, that put 1,417 twins behind the exact place:
+
+- **1.89 points (827 twins):** other post-only adds at the same price came after the real order in its batch, and the twin is behind all of them.
+- **1.20 points (553 twins):** the block ran in more than one batch and the real order was in an earlier one.
+- 0.07 points (37 twins): neither.
+
+Placing the twin at the real order's own rank would be the exact-place column, which uses the answer. An order that was never sent has no rank. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a; the default columns are identical, row for row, to the run above.
+
+| | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First: filled beyond the real order |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 32,429 | 277.4 M | 60.5% | 63.7% | 62.4% | 0.5% |
+| BTC | 23,383 | 238.9 M | 60.1% | 63.2% | 61.8% | 0.5% |
+| ETH | 5,052 | 26.1 M | 55.7% | 60.5% | 60.0% | 0.7% |
+| SOL | 3,994 | 12.5 M | 78.8% | 79.8% | 79.5% | 0.2% |
+
+- **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
+- **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
+- **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
+
+## By order size
+
+A split of the same test, with the buckets (order notional at placement) fixed before the numbers were read. It is not a different test: hiding an order deletes its own fills whatever its size.
+
+| Order size | Orders | Real fills (USD) | With a trace | Exact place | Twin |
+|---|---:|---:|---:|---:|---:|
+| under $1k | 15,671 | 2.2 M | 85.5% | 82.9% | 79.5% |
+| $1k to $10k | 10,296 | 37.9 M | 83.0% | 78.0% | 72.9% |
+| $10k to $100k | 5,679 | 105.7 M | 81.1% | 74.2% | 68.1% |
+| $100k and up | 783 | 131.6 M | 67.5% | 50.8% | 50.6% |
+
+Small orders are traded through more often, so more of their fill leaves a trace. The 783 orders of $100k and up hold 47% of the fill notional and pull the pooled number down. What would measure an order that was never sent is a different design, written down in [unsent-order-plan.md](unsent-order-plan.md).
+
+Sums: `study/fidelity-node/bracket_sums.json`, from `scripts/fidelity_node_trace.py bracket <holdout_node outputs> <trace outputs> <dump dir> <bracket.json>` and `bracket-report <bracket.json>`.
+
 ## What this does not show
 
 - Anything about orders that pay a priority fee: 23.3% of maker fills. The test cannot submit a twin that pays to jump.
