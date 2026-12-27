@@ -50,3 +50,5 @@ Every full checkpoint interval of our own node output that carries order statuse
 Only that the blocks reconcile with the node's checkpoints, and counts per coin of events, fills and trades (BTC 34,645 trades, ETH 12,371, SOL 7,699, xyz:GOLD 1,183). No simulator has been run on it.
 
 ## Addendum
+
+**2026-12-27, after the run.** The runs used a faster build of the same test, 69f8183, not bdce74e. On SOL (2026-12-16, second window) and xyz:GOLD (2026-12-17) its output was byte-identical to bdce74e's. The first start stopped at once on a stray file in the checkpoint folder and produced no results.

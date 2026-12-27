@@ -2,17 +2,17 @@
 """Held-out fill test on the public July 2026 data (docs/fidelity-july-plan.md).
 
     scripts/fidelity_july.py hours <census.json>
-    scripts/fidelity_july.py run <work dir> <index dir> <holdout_node binary> [--hours YYYYMMDD_HH,...] [--coins A,B]
-    scripts/fidelity_july.py report <sums.json.gz> [--out results.json] > results.md
+    scripts/fidelity_july.py run <work dir> <holdout_node binary> [--hours YYYYMMDD_HH,...] [--coins A,B]
+    scripts/fidelity_july.py report <sums.json.gz> <runs.json> [--out results.json] > results.md
 
-Data: Zhai (2026), "Hyperliquid Level-4 Order Flow Data, July 2026: Ten
-Perpetual Markets", doi:10.5281/zenodo.24563234, CC BY 4.0. Changes made:
+Data: Zhai (2026), "Hyperliquid Perpetual Futures Level-4 Limit Order Book
+Dataset", doi:10.5281/zenodo.24563234, CC BY 4.0. Changes made:
 one hour is cut out by HTTP range, split by coin, trader addresses and other
 fields that identify a trader are dropped, rejected orders are not read, and
 each 70-byte status is cut to its first 54 bytes (the December 2025 layout).
 
-<index dir> has one <tar name>.json per archive, {member: [offset of its tar
-header, size]}. `run` takes the sample hours one at a time and deletes each hour's extracts
+Each file's place in the tars comes from the index of
+`hl_replay.data.fetch_july_2026`. `run` takes the sample hours one at a time and deletes each hour's extracts
 when it is done. Finished coin-hours are kept in <work dir>/out and skipped
 on a rerun. A coin-hour that fails is written to <work dir>/failed.json with
 its error and is not replaced. `scripts/fidelity_node.py sums` then reduces
@@ -24,6 +24,7 @@ import argparse
 import concurrent.futures as cf
 import gzip
 import hashlib
+import importlib.util
 import json
 import lzma
 import os
@@ -31,7 +32,13 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "_july2026", Path(__file__).resolve().parent.parent / "python/hl_replay/_july2026.py")
+_july2026 = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_july2026)
 
 BASE = "https://zenodo.org/api/records/24563234/files/"
 PERPS = ["BTC", "ETH", "SOL"]
@@ -44,6 +51,8 @@ DEVELOPMENT = {"20260722_13", "20260725_07", "20260725_14", "20260730_04"}
 # The first or last hour beside a gap in the recording.
 PARTIAL = {"20260728_06", "20260729_04", "20260731_06"}
 TRADE_KEYS = ("coin", "side", "time", "px", "sz")
+MIN_TRADED = 1000
+MAX_WIDTH = 20
 SEED = 20260722
 BOOT = 9999
 
@@ -74,9 +83,9 @@ def get(name, start=None, end=None, tries=6):
     raise OSError(f"{name}: download failed (curl exit {r.returncode}, {len(r.stdout)} bytes)")
 
 
-def fetch(tar, name, index):
+def fetch(tar, name, hour):
     """One hourly file of an uncompressed tar, unpacked, after a look at its tar header."""
-    at, size = json.loads((index / f"{tar}.json").read_text())[name]
+    at, size = _july2026.locate(tar, datetime.strptime(hour, "%Y%m%d_%H").replace(tzinfo=timezone.utc))
     raw = get(tar, at, at + 512 + size - 1)
     head = raw[:512]
     if head[:100].rstrip(b"\0").decode().removeprefix("./") != name or int(head[124:136].rstrip(b"\0 "), 8) != size:
@@ -152,7 +161,7 @@ def cut_statuses(raw, folder):
         f.write(kept)
 
 
-def prepare(hour, coins, work, index):
+def prepare(hour, coins, work):
     """Download and split one hour. Returns the folder of each coin and the longest stall."""
     day, hh = hour.split("_")
     folders = {c: work / "tmp" / hour / c for c in coins}
@@ -160,28 +169,28 @@ def prepare(hour, coins, work, index):
         p.mkdir(parents=True, exist_ok=True)
     h = int(hh)
     with cf.ProcessPoolExecutor(3) as ex:
-        jobs = [ex.submit(_diffs, f"{day}/ex{h}.jsonl.xz", folders, index),
-                ex.submit(_trades, f"{day}/{h}.jsonl.xz", folders, index)]
+        jobs = [ex.submit(_diffs, f"{day}/ex{h}.jsonl.xz", folders, hour),
+                ex.submit(_trades, f"{day}/{h}.jsonl.xz", folders, hour)]
         jobs += [ex.submit(_statuses, f"{c.lower()}_orders_202607.tar",
-                           f"{day}/{c.lower()}_{hh}.data.xz", folders[c], index) for c in coins]
+                           f"{day}/{c.lower()}_{hh}.data.xz", folders[c], hour) for c in coins]
         for j in jobs:
             j.result()
     return folders, jobs[0].result()
 
 
-def _diffs(name, folders, index):
-    return split_diffs(fetch("book_diffs_202607.tar", name, index), folders)
+def _diffs(name, folders, hour):
+    return split_diffs(fetch("book_diffs_202607.tar", name, hour), folders)
 
 
-def _trades(name, folders, index):
-    split_trades(fetch("trades_202607.tar", name, index), folders)
+def _trades(name, folders, hour):
+    split_trades(fetch("trades_202607.tar", name, hour), folders)
 
 
-def _statuses(tar, name, folder, index):
-    cut_statuses(fetch(tar, name, index), folder)
+def _statuses(tar, name, folder, hour):
+    cut_statuses(fetch(tar, name, hour), folder)
 
 
-def holdout(binary, folder, coin, label, dest):
+def holdout(binary, folder, coin, label, dest, extra=()):
     """Run one coin-hour. Returns its error, or None.
 
     `longest_stall` has already looked for holes in the block numbers of all
@@ -190,7 +199,7 @@ def holdout(binary, folder, coin, label, dest):
     part = dest.with_suffix(".part")
     with open(part, "wb") as f:
         r = subprocess.run([binary, "--hour", str(folder), coin, label, "10000000",
-                            "--time-gap-s", "3600"],
+                            "--time-gap-s", "3600", *extra],
                            stdout=f, stderr=subprocess.PIPE)
     if r.returncode:
         part.unlink()
@@ -202,7 +211,7 @@ def holdout(binary, folder, coin, label, dest):
 
 
 def run(a):
-    work, index = Path(a.work).resolve(), Path(a.index).resolve()
+    work = Path(a.work).resolve()
     (work / "out").mkdir(parents=True, exist_ok=True)
     census = work / "census.json"
     if not census.exists():
@@ -218,7 +227,7 @@ def run(a):
             continue
         t = time.time()
         try:
-            folders, stall = prepare(hour, todo, work, index)
+            folders, stall = prepare(hour, todo, work)
         except ValueError as e:  # the hour's own data, not the network
             failed.update({f"{c}_{hour}": f"hour: {e}" for c in todo})
             failed_file.write_text(json.dumps(failed, indent=1, sort_keys=True))
@@ -226,7 +235,8 @@ def run(a):
             continue
         t1 = time.time()
         with cf.ThreadPoolExecutor(a.jobs) as ex:
-            errs = ex.map(lambda c: holdout(a.binary, folders[c], c, f"{c}_{hour}", dest[c]), todo)
+            errs = ex.map(lambda c: holdout(a.binary, folders[c], c, f"{c}_{hour}", dest[c],
+                                                ["--takers-first"] if a.takers_first else []), todo)
             for c, e in zip(todo, errs):
                 if e:
                     failed[f"{c}_{hour}"] = e
@@ -237,7 +247,7 @@ def run(a):
               f"test {time.time() - t1:.0f} s" + (f", chain stall {stall:.0f} s" if stall else "") + (f", FAILED {bad}" if bad else ""), flush=True)
 
 
-def report(src, dest):
+def report(src, runs, dest):
     import numpy as np
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from fidelity_node import load_cells
@@ -287,6 +297,9 @@ def report(src, dest):
     groups.update({c: [x for x in cells if x["coin"] == c] for c in OTHERS})
     groups["BTC+ETH+SOL post-only"] = [c for c in perp if c["tif"] == "alo"]
     groups["BTC+ETH+SOL GTC"] = [c for c in perp if c["tif"] == "gtc"]
+    rerun = set(runs["rerun_after_a_fix"])
+    groups["BTC+ETH+SOL, only coin-hours that passed at first"] = [
+        c for c in perp if c["cluster"][0] not in rerun]
     groups = {k: v for k, v in groups.items() if v}
     res = {"days": days, "windows": len(s["windows"]), "groups": {k: block(v) for k, v in groups.items()}}
 
@@ -303,10 +316,15 @@ def report(src, dest):
            "| Orders | Fill recall (USD) | Exact-place recall | Pessimistic window | Order recall "
            "| False fills | Traded orders | Real fill (USD) |", "|---|---|---|---|---|---|---:|---:|"]
     for k, r in res["groups"].items():
-        out.append(f"| {k} | {show(r['recall'])} | {show(r['exact'])} | {show(r['pess'])} | "
+        x = r["recall"]
+        thin = bool(r["traded"] < MIN_TRADED or 100 * (x.get("hi", 1) - x.get("lo", 0)) > MAX_WIDTH)
+        r["too_thin"] = thin
+        out.append(f"| {k}{' (too thin)' if thin else ''} | {show(r['recall'])} | {show(r['exact'])} | {show(r['pess'])} | "
                    f"{show(r['order_recall'])} | {r['false_fills']:,} of {r['untraded']:,} | "
                    f"{r['traded']:,} | {r['real']:,.0f} |")
-    out += ["", "## Fill recall, day by day", "",
+    out += ["", f"Too thin to rely on: under {MIN_TRADED:,} traded orders, or an interval of fill recall "
+            f"wider than {MAX_WIDTH} points (the plan's rule).",
+            "", "## Fill recall, day by day", "",
             "| Orders | " + " | ".join(d[4:6] + "-" + d[6:] for d in days) + " |",
             "|---|" + "---:|" * len(days)]
     for k, r in res["groups"].items():
@@ -323,6 +341,10 @@ def report(src, dest):
                  for x in ("eligible", "paid_priority", "one_block")}
             res["maker_share"][k] = m
             out.append(f"| {k} | " + " | ".join(show(v) for v in m.values()) + " |")
+    out += ["", "## Coin-hours", "",
+            f"{len(s['windows'])} verified, {len(rerun)} of them on a second run after a fix of the "
+            f"script or the reader, {len(runs['failed'])} failed:", ""]
+    out += [f"- {k}: {v}" for k, v in runs["failed"].items()]
     print("\n".join(out))
     if dest:
         with open(dest, "w") as f:
@@ -336,13 +358,15 @@ def main():
     q.add_argument("census")
     q = sub.add_parser("run")
     q.add_argument("work")
-    q.add_argument("index")
     q.add_argument("binary")
     q.add_argument("--hours")
     q.add_argument("--coins")
+    q.add_argument("--takers-first", action="store_true",
+                   help="run GTC twins after the takers of every block (not the planned test)")
     q.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     q = sub.add_parser("report")
     q.add_argument("sums")
+    q.add_argument("runs", help="which coin-hours were rerun or failed")
     q.add_argument("--out")
     a = p.parse_args()
     if a.cmd == "hours":
@@ -350,7 +374,7 @@ def main():
     elif a.cmd == "run":
         run(a)
     else:
-        report(a.sums, a.out)
+        report(a.sums, json.loads(Path(a.runs).read_text()), a.out)
 
 
 if __name__ == "__main__":

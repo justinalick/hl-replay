@@ -75,3 +75,5 @@ Fill results on some of the four development hours, while the scripts were teste
 The report gives the primary number both ways: with these coin-hours, and with only those that passed at first.
 
 Two kinds of failure are real and stay failed: 2026-07-30 14h, where 6,400 blocks (461 s) are missing from the recording, for all ten coins; and two hours of PUMP, where the dataset stores sizes above 536,870,911 as `0xFFFFFFFF`, so they are lost.
+
+The dataset's title is wrong above. It is *Hyperliquid Perpetual Futures Level-4 Limit Order Book Dataset*; the DOI is right.

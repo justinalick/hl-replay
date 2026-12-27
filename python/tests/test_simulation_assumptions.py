@@ -497,10 +497,13 @@ def test_fill_figures_follow_the_market(defaults):
     [btc] = [c for c in defaults["oxford"].caveats if c["code"] == "fills_err_low"]
     [gold] = [c for c in defaults["gold"].caveats if c["code"] == "fills_err_low"]
     assert "61.2%" in sol["text"] and "61.2%" in btc["text"]
-    assert "23.9% [5.4, 43.7]" in gold["text"] and "further low" in gold["text"]
+    assert "56.8% [53.3, 60.4]" in gold["text"] and "further low" in gold["text"]
+    assert "23.9% and 77.0%" in gold["text"]
     assert "61.2%" not in gold["text"]
-    # The figure is the one the evidence doc gives.
-    assert "23.9% [5.4, 43.7]" in (ROOT / "docs/fidelity-node.md").read_text(encoding="utf-8")
+    # The figures are the ones the evidence docs give.
+    assert "56.8% [53.3, 60.4]" in (ROOT / "docs/fidelity-july.md").read_text(encoding="utf-8")
+    days = (ROOT / "docs/fidelity-node-days-results.md").read_text(encoding="utf-8")
+    assert "| xyz:GOLD | 20261217 | 23.9%" in days and "| xyz:GOLD | 20261224 | 77.0%" in days
 
 
 def test_default_fixture_runs_stay_within_four_codes(defaults):

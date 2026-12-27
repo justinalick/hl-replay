@@ -524,9 +524,9 @@ class Simulation:
     ``pnl["net"]``. Block sampling misses intrablock losses and the midpoint
     does not account for liquidation costs.
 
-    On held-out real resting orders the simulator recovers about 61% of
-    real maker fill notional (``docs/fidelity.md``): predicted fills err
-    low, not high. An Oxford window starts with only the resting orders
+    On held-out real resting orders the simulator recovers 60% to 64% of
+    real maker fill notional in BTC, ETH and SOL and 57% in seven other
+    perps (``docs/fidelity-july.md``): predicted fills err low, not high. An Oxford window starts with only the resting orders
     some event in it touches, so the size ahead it reports is a lower
     bound; on held-out data that changed no resting order's predicted
     fills (0 of 1,155,257), but it can matter for hypothetical takers and

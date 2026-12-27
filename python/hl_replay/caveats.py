@@ -31,7 +31,8 @@ PRIORITY_FEES_LIVE_NS = 1_776_038_400_000_000_000
 
 _DOC = "docs/limits.md#"
 
-# Markets the held-out fill tests measured (docs/fidelity.md, fidelity-node.md).
+# Markets the held-out fill tests measured (docs/fidelity.md, fidelity-node.md,
+# fidelity-july.md).
 _MEASURED = ("BTC", "ETH", "SOL")
 
 # Every code this module can emit, in the order it emits them.
@@ -67,16 +68,17 @@ def caveats(assumptions: dict) -> list[dict]:
     if assumptions.get("market") in _MEASURED:
         fills = (
             "Predicted fills of resting orders err low: on held-out real BTC, ETH and SOL "
-            "orders the simulator recovered about 61% of real maker fill notional (61.2% "
-            "on Oxford December 2025, 60.5% on node data December 2026), with the miss "
-            "largest at the front of a new level and for GTC orders that rest."
+            "orders the simulator recovered 60% to 64% of real maker fill notional (64.1% "
+            "on ten days of July 2026, single days 55% to 71%; 61.2% on Oxford December "
+            "2025; 60.3% on two days of node data, December 2026), with the miss largest at the front of a new level and for GTC orders that rest."
         )
     else:
         fills = (
             "Predicted fills of resting orders err low. The fill model was measured on "
-            "BTC, ETH and SOL (about 61% of real maker fill notional recovered); on one "
-            "thin HIP-3 market, xyz:GOLD, it recovered 23.9% [5.4, 43.7], so on markets "
-            "other than BTC, ETH and SOL it may err further low."
+            "BTC, ETH and SOL (60% to 64% of real maker fill notional recovered) and on "
+            "seven other perps (56.8% [53.3, 60.4]). On the one HIP-3 market tried, "
+            "xyz:GOLD, two days gave 23.9% and 77.0%: too thin to rely on, so on other "
+            "markets it may err further low."
         )
     out = [_c("fills_err_low", fills)]
     if opts.get("impact"):

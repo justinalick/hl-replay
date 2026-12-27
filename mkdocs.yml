@@ -60,6 +60,7 @@ nav:
       - Results and tools: results.md
       - Correctness: correctness.md
       - "Fill model, held out": fidelity.md
+      - Fill model on ten days of July 2026: fidelity-july.md
       - Fill model on 2026 node data: fidelity-node.md
       - Benchmarks: benchmarks.md
       - Execution tools: execution-tools.md

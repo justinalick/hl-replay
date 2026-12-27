@@ -45,9 +45,8 @@ page). CI executes each one and fails if any output changes.
 ## What to keep in mind
 
 - Every replayed book must match the node's checkpoint, or the run fails.
-- Simulated fills lean conservative: measured USD fill recall is 60.5% for
-  BTC, ETH and SOL ([fidelity on node data](fidelity-node-results.md);
-  rerun after the node reader's class fix,
-  [unchanged](corrections.md)).
+- Simulated fills lean conservative: measured USD fill recall is 64.1% for
+  BTC, ETH and SOL and 56.8% for seven other perps
+  ([ten days of July 2026](fidelity-july.md)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are untested. See [limits](limits.md).

@@ -13,6 +13,12 @@
   - **Breaking (Rust):** `oxford::diff::DiffKind::New` has a new field, `insert_before`; `oxford::trade::Trade` has `off_book`; `reconcile::Report` and `oxford::join::Joined` have `seeds_moved_ahead` and `trades_off_book`.
 
   **Still can't do (July 2026):** compare the book with the exchange's (the dataset has no checkpoints), see the rate a paid order paid, or cover any other month, HIP-3 markets, or the hours whose files are missing, end early, or lack blocks.
+- **The held-out fill test now covers ten days and ten coins of 2026** ([docs/fidelity-july.md](docs/fidelity-july.md)). On 40 hours of D. Zhai's open July 2026 data the simulator recovers **64.1% [60.1, 68.1]** of real maker fill notional in BTC, ETH and SOL, with days as clusters (single days 55.3% to 70.7%), and **56.8% [53.3, 60.4]** in seven other perps. Days, hours and rules were public before the run. This replaces the 60.5% from two hours of one evening as the main 2026 number.
+  - **"0 false fills" no longer holds.** 17 of 82,454,303 orders that never traded got a predicted fill. All are GTC orders that the simulator ran ahead of a taker or another GTC order that came first in the same block. The data does not hold that order.
+  - A second day of node data (2026-12-24) gives 59.7% [53.2, 65.3], both days 60.3% [55.8, 64.0] ([docs/fidelity-node.md](docs/fidelity-node.md#a-second-day-2026-12-24)). xyz:GOLD went from 23.9% to 77.0%: still too thin to call.
+  - The `fills_err_low` caveat gives the new figures. New: `holdout_node --hour`, `scripts/fidelity_july.py`, `scripts/fidelity_node_days.py`.
+
+  **Still can't do (fill test):** hold out orders that paid a priority fee, or measure a HIP-3 market on enough orders.
 - **`live` and `serve` can be left running** ([docs/running-live.md](docs/running-live.md): what is promised, what has been tested, a systemd unit, alert rules, an nginx configuration). `scripts/live_soak.py` runs `serve` against a fake node that keeps its own book and breaks things in ten ways: 2,200,521 blocks (48.9 hours of chain time in under 10 minutes), 440 faults, 4,618 books compared, 0 wrong. Two 24-hour runs on a real mainnet node are described there too; neither was a clean pass. Bugs fixed, each with a test that failed before:
   - Compressing a finished hour while it is followed (`16.gz` appearing beside `16`) ended the process.
   - With one stream stalled, the others were read ahead without limit, and memory with them. Now at most 64 MB of lines per stream (`LiveConfig::max_read_ahead`).

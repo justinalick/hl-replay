@@ -6,7 +6,7 @@
 //! cargo run --release --example holdout_node -- \
 //!     <node dir> <checkpoints dir> <COIN> <LABEL> [N] \
 //!     [--from B] [--to B] [--markets DIR] [--sz-decimals D]
-//! cargo run --release --example holdout_node -- --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S]
+//! cargo run --release --example holdout_node -- --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S] [--takers-first]
 //! ```
 //!
 //! `--hour` reads one hour in the Oxford format (`book_diffs.jsonl.gz`,
@@ -15,7 +15,9 @@
 //! say which takers paid a priority fee, so no block counts as a paid-taker
 //! block. A time jump of over 10 s in it fails the hour as a hole in the data;
 //! `--time-gap-s` raises that limit for an hour whose block numbers show that
-//! the chain itself stood still.
+//! the chain itself stood still. `--takers-first` is the cautious reading of
+//! what the format does not say: a GTC twin runs after the historical takers
+//! of every block.
 //!
 //! The window is verified against every checkpoint in it first; a failure
 //! is an error and nothing is written. `N` (default 20000) orders are drawn
@@ -57,12 +59,13 @@ struct Args {
     markets: Option<String>,
     sz_decimals: Option<u32>,
     time_gap_s: Option<u64>,
+    takers_first: bool,
 }
 
 fn parse() -> Result<Args, String> {
     let mut pos = Vec::new();
     let (mut from, mut to, mut markets, mut szd) = (None, None, None, None);
-    let (mut hour, mut gap) = (None, None);
+    let (mut hour, mut gap, mut takers_first) = (None, None, false);
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or(format!("{a} needs a value"));
@@ -71,6 +74,7 @@ fn parse() -> Result<Args, String> {
             "--time-gap-s" => {
                 gap = Some(val()?.parse().map_err(|e| format!("--time-gap-s: {e}"))?);
             }
+            "--takers-first" => takers_first = true,
             "--from" => from = Some(val()?.parse().map_err(|e| format!("--from: {e}"))?),
             "--to" => to = Some(val()?.parse().map_err(|e| format!("--to: {e}"))?),
             "--markets" => markets = Some(val()?),
@@ -111,6 +115,7 @@ fn parse() -> Result<Args, String> {
         markets,
         sz_decimals: szd,
         time_gap_s: gap,
+        takers_first,
     })
 }
 
@@ -119,7 +124,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "usage: holdout_node <node dir> <checkpoints dir> <COIN> <LABEL> [N] [--from B] [--to B] [--markets DIR] [--sz-decimals D]\n       holdout_node --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S]\n{e}"
+                "usage: holdout_node <node dir> <checkpoints dir> <COIN> <LABEL> [N] [--from B] [--to B] [--markets DIR] [--sz-decimals D]\n       holdout_node --hour <dir> <COIN> <LABEL> [N] [--time-gap-s S] [--takers-first]\n{e}"
             );
             return ExitCode::FAILURE;
         }
@@ -309,7 +314,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let cands = fidelity::candidates_with(events, !has_statuses);
     let picked = fidelity::sample(&cands.eligible, seed(&a.label), a.n);
     let opts = HoldoutOpts {
-        paid_takers: Some(paid.clone()),
+        paid_takers: (!a.takers_first).then(|| paid.clone()),
         assume_window_adds_paid: false,
         replay: replay.config(),
     };

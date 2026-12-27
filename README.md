@@ -66,14 +66,14 @@ hl-replay --help                                                                
 | | |
 |---|---|
 | **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills. These are floors: on the node data 36.3 of the 39.5 missing points are taker size the test deletes by hiding the order, which an order you add yourself does not lose, and 3.2 are in-block placement ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). |
+| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **64.1%** of real fill notional recovered in BTC, ETH and SOL [95% CI over days 60.1, 68.1] on [ten days of public data](https://justinalick.github.io/hl-replay/fidelity-july/) from July 2026, single days 55.3% to 70.7%, and **56.8%** [53.3, 60.4] in seven other perps. It errs toward too few fills: 17 of 82 million orders that never traded got one. December tests agree: 61.2% on Oxford data (2025), 60.3% on two days of our node (2026). These are floors: on the first node day 36.3 of the 39.5 missing points are taker size the test deletes by hiding the order, which an order you add yourself does not lose, and 3.2 are in-block placement ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). |
 | **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 
 ## Limits
 
-- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. Most of the held-out test's 39% miss is the test's own doing, not a loss your order takes ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
-- **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](https://justinalick.github.io/hl-replay/fidelity-node/)).
+- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. Most of the held-out test's miss is the test's own doing, not a loss your order takes ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
+- **Priority-fee orders are untested.** They took 11.3% of maker fill notional in July 2026 and 23.3% and 29.1% on two December days, and the test cannot hold them out ([fidelity-july](https://justinalick.github.io/hl-replay/fidelity-july/#what-this-does-not-show)).
 - **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
 - Files load whole: an hour of BTC needs 2 GB.
 
