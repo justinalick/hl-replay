@@ -546,6 +546,25 @@ fn refuses_gaps_bad_ranges_and_unknown_archives() {
     let e = Archive::open(&good).unwrap_err().to_string();
     assert!(e.contains("did not finish"), "{e}");
 
+    // A manifest names files inside its archive only.
+    let first = |text: &str| {
+        let m: serde_json::Value = serde_json::from_str(text).unwrap();
+        m["checkpoints"][0]["path"].as_str().unwrap().to_owned()
+    };
+    let inside = first(&orig);
+    let dir_name = good.file_name().unwrap().to_str().unwrap();
+    for path in [
+        format!("../{dir_name}/{inside}"),
+        format!("checkpoints/../{inside}"),
+        good.join(&inside).to_str().unwrap().to_owned(),
+    ] {
+        assert!(good.join(&path).is_file(), "{path}");
+        let quoted = |p: &str| serde_json::to_string(p).unwrap();
+        std::fs::write(&man, orig.replace(&quoted(&inside), &quoted(&path))).unwrap();
+        let e = Archive::open(&good).unwrap_err().to_string();
+        assert!(e.contains("not a path inside the archive"), "{e}");
+    }
+
     // A coin the archive does not hold.
     std::fs::write(&man, &orig).unwrap();
     let a = Archive::open(&good).unwrap();

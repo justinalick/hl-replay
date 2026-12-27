@@ -5,22 +5,24 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 impl Session {
-    // Add cumulative placement fees only to a copy. The running accumulator
+    // (P&L with fees, (post-only, taker) priority fees, P&L marked at mid.)
+    // Add cumulative priority fees (post-only, taker) only to a copy. The running accumulator
     // contains fill fees alone, even after a block with no new fills.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::type_complexity)]
     pub(super) fn value(
         &self,
         sim: &Simulator<'_>,
         mut pnl: Pnl,
-    ) -> Result<(Pnl, f64, Option<Pnl>), &'static str> {
-        let placement = sim.try_alo_priority_fees()? as f64
-            / (self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64);
-        pnl.fees += placement;
+    ) -> Result<(Pnl, (f64, f64), Option<Pnl>), &'static str> {
+        let div = self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64;
+        let placement = sim.try_alo_priority_fees()? as f64 / div;
+        let taker = sim.taker_priority_fees()? as f64 / div;
+        pnl.fees += placement + taker;
         let marked = pnl.marked_at_mid(sim.book(), self.scale);
         if !pnl.fees.is_finite() || marked.is_some_and(|p| !p.net().is_finite()) {
             return Err("nonfinite strategy valuation");
         }
-        Ok((pnl, placement, marked))
+        Ok((pnl, (placement, taker), marked))
     }
 }
 

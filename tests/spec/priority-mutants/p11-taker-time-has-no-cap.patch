@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+index a289c55..1d513e6 100644
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -114,7 +114,7 @@ pub(crate) fn ioc_lead_blocks(rate: u64, times: &VecDeque<u64>) -> u64 {
+     };
+     let (span, n) = (b.saturating_sub(*a), times.len() as u64 - 1);
+     // gain / (span / n), in integers. The gain is at most 360 ms.
+-    (rate.min(IOC_LEAD_MAX_RATE) * IOC_LEAD_NS_PER_RATE * n)
++    (rate * IOC_LEAD_NS_PER_RATE * n)
+         .checked_div(span)
+         .unwrap_or(0)
+ }

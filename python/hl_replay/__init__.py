@@ -91,6 +91,13 @@ class Live:
         live = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
         for u in live.updates(seconds=60):
             print(u["block"], live.l2("SOL", 1))
+
+    To place hypothetical orders that pay for priority (``place(...,
+    rate_bps=)``), give ``replica_cmds``, the node's own
+    ``~/hl/data/replica_cmds`` (it must run with ``--replica-cmds-style
+    actions-and-responses``), and ``asset_ids`` for markets other than BTC,
+    ETH and SOL. For IOC orders ``hype_px``, the price of HYPE, is enough
+    (keep it current with ``set_hype_px``).
     """
 
     def __init__(
@@ -105,7 +112,14 @@ class Live:
         stall_s: float = 5.0,
         watch: bool = True,
         keep_snapshots: bool = False,
+        *,
+        replica_cmds: str | PathLike[str] | None = None,
+        asset_ids: dict[str, int] | None = None,
+        hype_px: float | None = None,
     ) -> None:
+        assets = {"BTC": 0, "ETH": 1, "SOL": 5} | (asset_ids or {})
+        if replica_cmds is not None and (missing := [c for c in markets if c not in assets]):
+            raise ValueError(f"replica_cmds needs asset_ids for {', '.join(missing)}")
         self._n = _NativeLive(
             str(Path(root).expanduser()),
             str(Path(checkpoints).expanduser()),
@@ -117,6 +131,9 @@ class Live:
             stall_s,
             watch,
             keep_snapshots,
+            None if replica_cmds is None else str(Path(replica_cmds).expanduser()),
+            [] if replica_cmds is None else [assets[c] for c in markets],
+            hype_px,
         )
 
     def poll(self) -> dict:
@@ -234,23 +251,40 @@ class Live:
         return self._n.cloid_oid(cloid)
 
     def place(
-        self, coin: str, side: str, px: float, sz: float, latency: int = 1, tif: str = "alo"
+        self, coin: str, side: str, px: float, sz: float, latency: int = 1, tif: str = "alo",
+        rate_bps: float = 0.0,
     ) -> int:
-        """Place a hypothetical order (no priority fee) that arrives
+        """Place a hypothetical order that arrives
         ``latency`` chain blocks from now (the offline simulator counts
         only blocks that touch the coin), sorted into that block as the
         simulator sorts it; returns an id for ``virtual_order``. ``tif``:
         ``"alo"`` (post-only: rejected if it would cross, else rests at the
         back of its level), ``"gtc"`` (takes what crosses from the book,
         rests the rest) or ``"ioc"`` (takes what crosses, the rest
-        expires). Taking does not change the real book (no impact)."""
-        return self._n.place(coin, side, px, sz, latency, tif)
+        expires). Taking does not change the real book (no impact).
+
+        ``rate_bps`` is what it pays for priority, as in ``simulate``: on
+        its resting notional for ``"alo"`` (needs ``replica_cmds``), on
+        what it fills for ``"ioc"``; ``"gtc"`` can't pay."""
+        return self._n.place(coin, side, px, sz, latency, tif, _rate_units("rate_bps", rate_bps))
+
+    def set_hype_px(self, px: float | None) -> None:
+        """The price of HYPE in USDC, which turns the fees real takers paid
+        into rates. None: unknown, so they rank ahead of a paying order."""
+        self._n.set_hype_px(px)
+
+    def priority_error(self) -> str | None:
+        """Why ``replica_cmds`` can no longer be read, if it can't."""
+        return self._n.priority_error()
 
     def virtual_order(self, id: int) -> dict:
         """``state`` (pending, resting, filled, expired, dropped),
         ``reason`` (for dropped), ``ahead`` (while resting), ``remaining``,
         ``fills`` while resting as (block, size), ``taker_fills`` on
-        arrival as (block, price, size)."""
+        arrival as (block, price, size), ``priority_fee`` in USDC,
+        ``priority_jumped`` and ``priority_passed`` (as in
+        ``Simulation.orders``), and ``rates_missing``, the blocks whose
+        rates came too late to place it by."""
         return self._n.virtual_order(id)
 
     def stats(self) -> dict:
@@ -497,13 +531,26 @@ class Strategy:
         """Called after every block."""
 
 
+def _rate_units(name: str, bps: float) -> int:
+    """A rate in bp as the exchange's units of 10^-8."""
+    if bps < 0:
+        raise ValueError(f"{name} must not be negative")
+    try:
+        rate = round(bps * 10_000)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite and representable") from exc
+    if rate > 2**64 - 1:
+        raise ValueError(f"{name} exceeds the unsigned rate range")
+    return rate
+
+
 class Simulation:
     """Result of ``simulate`` on a replay.
 
     ``fills`` and ``orders`` are Polars frames; ``pnl`` holds ``position``
     (coins), ``cash``, ``mark`` (the mid at the end), ``inventory``,
-    ``gross``, ``fees`` (trading fees plus ``alo_priority_fees``),
-    ``alo_priority_fees``, ``net``, ``maker_notional``, ``taker_notional``
+    ``gross``, ``fees`` (trading fees plus the two priority fees),
+    ``alo_priority_fees``, ``taker_priority_fees``, ``net``, ``maker_notional``, ``taker_notional``
     and ``fills``, in quote currency. ``gross``, ``net`` and ``inventory`` are
     None when a position is open and the book has no mid. ``anomalies``
     counts trades the queue model could not explain (0 under strict FIFO).
@@ -524,7 +571,8 @@ class Simulation:
     does not account for liquidation costs.
 
     One order's predicted fills err low (``docs/fidelity.md``). Copies of
-    hidden real orders got about 61% of the real maker fill notional.
+    hidden real orders got 60.5% of the real maker fill notional on node
+    data (``docs/fidelity-node-results.md``) and 61.2% on Oxford data.
     That is not the share of your own fills found: hiding an order also
     deletes the trades that hit it, and of what was left the copies got
     91% (Oxford) and 95% (node). An Oxford window starts with only the resting orders
@@ -598,7 +646,9 @@ class Simulation:
       post-only orders pay, as used: units of 10^-8 of resting notional),
       and ``alo_rates``: None, or the rates' ``info()`` counts with
       ``covers_window`` (whether their block times span the window; the
-      rates are not checked order by order).
+      rates are not checked order by order). ``own_taker_rate_bps`` and
+      ``own_taker_rate_units`` are the rate simulated IOC orders pay, on
+      filled notional, and ``hype_px`` the HYPE price given to rank them.
 
     ``caveats`` is a short list of ``{"code", "text", "doc"}`` dicts
     derived from ``assumptions`` alone (:func:`hl_replay.caveats.caveats`):
@@ -615,6 +665,7 @@ class Simulation:
         self.anomalies: int = raw["anomalies"]
         self.blocks: int = raw["blocks"]
         self.alo_priority_fees: float = raw["alo_priority_fees"]
+        self.taker_priority_fees: float = raw["taker_priority_fees"]
         self.assumptions: dict = {} if assumptions is None else assumptions
         self.caveats: list[dict] = _caveats(self.assumptions)
 
@@ -668,7 +719,7 @@ class _Replay:
         return self._window
 
     def _assumptions(self, strategy, latency, cancel_timing, maker_fee, taker_fee,
-                     impact, rate, alo_rates, risk, raw) -> dict:
+                     impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None) -> dict:
         """What a simulation result rests on: see :class:`Simulation`."""
         h0, t0, h1, t1 = self._first_last()
         report = {str(k): int(v) for k, v in self._session.report().items()}
@@ -750,6 +801,9 @@ class _Replay:
                 "own_rate_bps": rate / 10_000,
                 "own_rate_units": rate,
                 "alo_rates": rates_info,
+                "own_taker_rate_bps": taker_rate / 10_000,
+                "own_taker_rate_units": taker_rate,
+                "hype_px": None if hype_px is None else float(hype_px),
             },
         }
 
@@ -814,6 +868,8 @@ class _Replay:
         alo_rates: AloRates | None = None,
         *,
         risk: bool = False,
+        taker_rate_bps: float = 0.0,
+        hype_px: float | None = None,
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
@@ -836,25 +892,30 @@ class _Replay:
         and ``alo_rate_bps`` is the rate every simulated post-only order
         pays (in bp of resting notional, in steps of 0.0001 bp).
 
+        ``taker_rate_bps`` is the rate every simulated IOC order pays, in bp
+        of what it fills (node data only). It arrives about 45 ms sooner per
+        1 bp, up to 8 bp, in whole blocks, and in its block runs right after
+        the last real taker that paid at least as much. What real takers
+        paid comes from ``alo_rates`` where it has them, else from the fee
+        on their fills, which is in HYPE: give ``hype_px``, the price of
+        HYPE in USDC. With neither, it runs after every taker that paid.
+        See ``docs/priority-fees.md``.
+
         Set ``risk=True`` to add a streaming risk summary to the result.
         See :class:`Simulation` for mark coverage and sampling rules, and
         for the result's ``assumptions`` and ``caveats``.
         """
         if not isinstance(risk, bool):
             raise TypeError("risk must be a bool")
-        if alo_rate_bps < 0:
-            raise ValueError("alo_rate_bps must not be negative")
-        try:
-            rate = round(alo_rate_bps * 10_000)
-        except (ValueError, OverflowError) as exc:
-            raise ValueError("alo_rate_bps must be finite and representable") from exc
-        if rate > 2**64 - 1:
-            raise ValueError("alo_rate_bps exceeds the unsigned rate range")
+        rate = _rate_units("alo_rate_bps", alo_rate_bps)
+        taker = _rate_units("taker_rate_bps", taker_rate_bps)
         raw = self._session.simulate(
-            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk
+            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
+            taker, hype_px
         )
         return Simulation(raw, self._assumptions(
-            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw
+            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw,
+            taker, hype_px
         ))
 
     def priority_fees(self, alo_rates: AloRates) -> dict:
@@ -1389,6 +1450,8 @@ def simulate_segments(
     alo_rates: AloRates | None = None,
     *,
     risk: bool = False,
+    taker_rate_bps: float = 0.0,
+    hype_px: float | None = None,
 ) -> Simulation:
     """Run ``strategy`` across many verified windows with the memory of one.
 
@@ -1417,9 +1480,8 @@ def simulate_segments(
     """
     if not isinstance(risk, bool):
         raise TypeError("risk must be a bool")
-    if alo_rate_bps < 0:
-        raise ValueError("alo_rate_bps must not be negative")
-    rate = round(alo_rate_bps * 10_000)
+    rate = _rate_units("alo_rate_bps", alo_rate_bps)
+    taker = _rate_units("taker_rate_bps", taker_rate_bps)
     seen = []
     last = []
 
@@ -1439,10 +1501,10 @@ def simulate_segments(
             yield r
 
     raw = _simulate_segments(each(), strategy, latency, cancel_timing, maker_fee, taker_fee,
-                             impact, rate, alo_rates, risk)
+                             impact, rate, alo_rates, risk, taker, hype_px)
     end = last[0]
     a = end._assumptions(strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate,
-                         alo_rates, risk, raw)
+                         alo_rates, risk, raw, taker, hype_px)
     first = next(x for x in seen if x["first_ts_ns"] is not None) if any(
         x["first_ts_ns"] is not None for x in seen) else None
     t0 = first["first_ts_ns"] if first else None

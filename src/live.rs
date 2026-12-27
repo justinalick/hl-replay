@@ -89,6 +89,7 @@
 //! [`Live::watch_cloid`] when the node writes order statuses.
 
 pub mod demo;
+mod rates;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -105,11 +106,15 @@ use std::hash::Hasher as _;
 
 use crate::book::Book;
 use crate::check::Stream;
-use crate::event::{Class, Event, Side};
-use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader};
+use crate::event::{Class, Event, EventKind, Side};
+use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader, PaidTaker};
 use crate::num::{Px, Scale, Sz};
-use crate::sim::{PRIORITY_FEES_LIVE_NS, Queue, Tif};
+use crate::sim::{
+    PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_end, ioc_lead_blocks,
+    note_block_time, outbid_tail, outranked_until,
+};
 use crate::source::height_in_name;
+use rates::Rates;
 
 /// Settings for [`Live::open`].
 #[derive(Clone, Debug)]
@@ -156,6 +161,41 @@ pub struct LiveConfig {
     /// Past it the stream is left on disk until the others catch up, so a
     /// node that stops writing one stream can't fill memory with the rest.
     pub max_read_ahead: usize,
+    /// Read what other post-only orders pay for priority from the node's
+    /// `replica_cmds`, so that a hypothetical one can pay too
+    /// ([`Live::place_order_paying`]). `None` reads nothing.
+    pub priority: Option<PriorityFeed>,
+    /// The price of HYPE in USDC, to turn the fees historical takers paid
+    /// (in HYPE) into rates ([`Live::set_hype_px`]). Not needed with
+    /// [`Self::priority`], which gives the rates themselves.
+    pub hype_px: Option<f64>,
+}
+
+/// Where [`Live`] reads priority rates from.
+#[derive(Clone, Debug)]
+pub struct PriorityFeed {
+    /// The node's `replica_cmds` directory (`~/hl/data/replica_cmds`). The
+    /// node must run with `--replica-cmds-style actions-and-responses`:
+    /// the default style leaves out the responses, which name the orders.
+    pub replica_cmds: PathBuf,
+    /// Asset ids of the view's markets (BTC 0, ETH 1, SOL 5; see
+    /// `docs/multi-market.md` for HIP-3).
+    pub assets: Vec<u32>,
+    /// The longest a block waits for its rates. It waits only while a
+    /// hypothetical order's place depends on them, and not again until the
+    /// feed has caught up once it was late.
+    pub wait: Duration,
+}
+
+impl PriorityFeed {
+    /// A feed from `replica_cmds` for `assets`, waiting up to 200 ms.
+    pub fn new(replica_cmds: impl Into<PathBuf>, assets: &[u32]) -> Self {
+        Self {
+            replica_cmds: replica_cmds.into(),
+            assets: assets.to_vec(),
+            wait: Duration::from_millis(200),
+        }
+    }
 }
 
 impl LiveConfig {
@@ -182,6 +222,8 @@ impl LiveConfig {
             rescan_every: Duration::from_millis(100),
             poll_every: Duration::from_millis(2),
             max_read_ahead: 64 << 20,
+            priority: None,
+            hype_px: None,
         }
     }
 }
@@ -487,6 +529,19 @@ pub struct VirtualOrder {
     pub fills: Vec<(u64, Sz)>,
     /// Fills on arrival (taker): block, price of the level taken, size.
     pub taker_fills: Vec<(u64, Px, Sz)>,
+    /// The priority rate it pays, in units of 10^-8 of notional (10,000 is
+    /// 1 bp).
+    pub rate: u64,
+    /// Priority fee charged so far, in the raw units of
+    /// [`crate::sim::Simulator::try_alo_priority_fees`]: on the size it
+    /// rested with for a post-only order, on what it took for an IOC one.
+    pub priority_fee: u128,
+    /// Blocks whose priority rates were not read in time while they
+    /// mattered to its place ([`LiveConfig::priority`]). In those, the
+    /// adds the data shows jumping (`insertBefore`) went ahead of a
+    /// post-only order and no others did, and takers were ranked as
+    /// without the feed.
+    pub rates_missing: u64,
     queue: Option<Queue>,
 }
 
@@ -508,6 +563,25 @@ impl VirtualOrder {
         self.queue
             .as_ref()
             .map_or(Sz(self.sz.0 - taken), Queue::remaining)
+    }
+
+    /// Size it went ahead of when it was placed, by its priority rate.
+    #[must_use]
+    pub fn jumped(&self) -> Sz {
+        self.queue.as_ref().map_or(Sz(0), Queue::jumped)
+    }
+
+    /// Size that went ahead of it by priority while it rested.
+    #[must_use]
+    pub fn passed(&self) -> Sz {
+        self.queue.as_ref().map_or(Sz(0), Queue::passed)
+    }
+
+    fn charge(&mut self, px: Px, sz: u64) {
+        let raw = u128::from(px.0.unsigned_abs())
+            .saturating_mul(u128::from(sz))
+            .saturating_mul(u128::from(self.rate));
+        self.priority_fee = self.priority_fee.saturating_add(raw);
     }
 }
 
@@ -897,6 +971,22 @@ fn open_checked(p: &Path, between: impl FnOnce()) -> io::Result<Box<dyn Read>> {
     between();
     f.seek(io::SeekFrom::Start(0))?;
     Ok(Box::new(decode(f)?))
+}
+
+/// The other side.
+fn opposite(side: Side) -> Side {
+    match side {
+        Side::Bid => Side::Ask,
+        Side::Ask => Side::Bid,
+    }
+}
+
+/// Whether an order on `side` at `px` trades with the level at `opp`.
+fn crosses(side: Side, px: Px, opp: Px) -> bool {
+    match side {
+        Side::Bid => opp <= px,
+        Side::Ask => opp >= px,
+    }
 }
 
 /// Where hypothetical orders arrive in one block's events of one market,
@@ -1291,6 +1381,14 @@ pub struct Live {
     stats: Stats,
     virtuals: Vec<VirtualOrder>,
     cloids: FxHashMap<String, Option<u64>>,
+    /// The market's takers of the block being applied that paid.
+    paid_takers: Vec<PaidTaker>,
+    rates: Option<Rates>,
+    /// With [`LiveConfig::priority`]: the adds of the last priority window
+    /// per market, as (block time, oid).
+    young: Vec<VecDeque<(u64, u64)>>,
+    /// The last block times.
+    times: VecDeque<u64>,
 }
 
 impl Live {
@@ -1345,6 +1443,10 @@ impl Live {
         let coins: Vec<(&str, Scale)> = cfg.markets.iter().map(|(c, s)| (c.as_str(), *s)).collect();
         let reader = NodeReader::many(&coins);
         let n = cfg.markets.len();
+        if cfg.hype_px.is_some_and(|p| !p.is_finite() || p <= 0.0) {
+            return Err(LiveError::Config("hype_px must be a positive price".into()));
+        }
+        let rates = cfg.priority.as_ref().map(Rates::open).transpose()?;
         let mut live = Self {
             delivery: Delivery::default(),
             decoder: LiveDecoder::new(&reader, has_statuses),
@@ -1380,6 +1482,10 @@ impl Live {
             stats: Stats::default(),
             virtuals: Vec::new(),
             cloids: FxHashMap::default(),
+            paid_takers: Vec::new(),
+            rates,
+            young: vec![VecDeque::new(); n],
+            times: VecDeque::new(),
             watch: None,
             watch_error: None,
             queued: Vec::new(),
@@ -1660,6 +1766,56 @@ impl Live {
         tif: Tif,
         latency: u64,
     ) -> Result<usize, LiveError> {
+        self.place_order_paying(coin, side, px, sz, tif, latency, 0)
+    }
+
+    /// [`Self::place_order`] for an order that pays `rate` for priority, in
+    /// units of 10^-8 of its notional (10,000 is 1 bp), as Hyperliquid's
+    /// [priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)
+    /// have it and as the simulator applies them:
+    ///
+    /// - A **post-only** order goes ahead of the orders at the back of its
+    ///   level that are less than 400 ms old and paid less, and later ones
+    ///   go ahead of it only if they pay more
+    ///   ([`crate::sim::Simulator::with_alo_priority`]). It needs
+    ///   [`LiveConfig::priority`]. The fee is on the size it rests with.
+    /// - An **IOC** order arrives sooner, by about 45 ms per 1 bp up to 8
+    ///   bps, in whole blocks and never before the next one, and in its
+    ///   block runs right after the last taker that paid at least as much
+    ///   ([`crate::sim::Simulator::with_taker_priority`]). The takers' rates
+    ///   come from [`LiveConfig::priority`], or from their fees at
+    ///   [`LiveConfig::hype_px`]; with neither it runs after every taker
+    ///   that paid. The fee is on what it takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::place_order`]; also [`LiveError::Config`] for a rate
+    /// above 10^8 (100%), a rate on a GTC order (Hyperliquid takes none),
+    /// or one on a post-only order without [`LiveConfig::priority`].
+    #[allow(clippy::too_many_arguments)] // an order and how it is sent
+    pub fn place_order_paying(
+        &mut self,
+        coin: &str,
+        side: Side,
+        px: Px,
+        sz: Sz,
+        tif: Tif,
+        latency: u64,
+        rate: u64,
+    ) -> Result<usize, LiveError> {
+        let refuse = |why: &str| Err(LiveError::Config(format!("{coin}: {why}")));
+        if rate > 100_000_000 {
+            return refuse("a priority rate is at most 100%");
+        }
+        if rate > 0 && tif == Tif::Gtc {
+            return refuse("a GTC order can't pay for priority: only post-only and IOC orders can");
+        }
+        if rate > 0 && tif == Tif::Alo && self.rates.is_none() {
+            return refuse(
+                "a post-only order that pays for priority needs the rates others pay: \
+                 give the node's replica_cmds",
+            );
+        }
         let market = self
             .market(coin)
             .ok_or_else(|| LiveError::Config(format!("{coin} is not a market of this view")))?;
@@ -1675,15 +1831,18 @@ impl Live {
                 "{coin}: no book is being served, so the order has no head to arrive after"
             )));
         }
-        let at = self
-            .head
-            .unwrap_or(0)
-            .checked_add(latency.max(1))
-            .ok_or_else(|| {
-                LiveError::Config(format!(
-                    "latency {latency} blocks after the head overflows a block height"
-                ))
-            })?;
+        let head = self.head.unwrap_or(0);
+        let at = head.checked_add(latency.max(1)).ok_or_else(|| {
+            LiveError::Config(format!(
+                "latency {latency} blocks after the head overflows a block height"
+            ))
+        })?;
+        let lead = if tif == Tif::Ioc {
+            ioc_lead_blocks(rate, &self.times)
+        } else {
+            0
+        };
+        let at = at.saturating_sub(lead).max(head.saturating_add(1));
         self.virtuals.push(VirtualOrder {
             market,
             side,
@@ -1693,9 +1852,26 @@ impl Live {
             state: VirtualState::Pending { at },
             fills: Vec::new(),
             taker_fills: Vec::new(),
+            rate,
+            priority_fee: 0,
+            rates_missing: 0,
             queue: None,
         });
         Ok(self.virtuals.len() - 1)
+    }
+
+    /// Set the price of HYPE used to rank takers by the fee they paid
+    /// ([`LiveConfig::hype_px`]). `None`, or a price that is not positive,
+    /// makes their rates unknown.
+    pub fn set_hype_px(&mut self, px: Option<f64>) {
+        self.cfg.hype_px = px.filter(|p| p.is_finite() && *p > 0.0);
+    }
+
+    /// Why the priority rates can no longer be read, if they can't
+    /// ([`LiveConfig::priority`]).
+    #[must_use]
+    pub fn priority_error(&self) -> Option<&str> {
+        self.rates.as_ref().and_then(Rates::error)
     }
 
     /// A hypothetical order by index.
@@ -2136,15 +2312,22 @@ impl Live {
         self.head = Some(b);
         self.head_ts = self.head_ts.max(decoded.ts_ns);
         self.log_from.get_or_insert(b);
+        if decoded.ts_ns > 0 && !backwards {
+            note_block_time(&mut self.times, decoded.ts_ns);
+        }
+        self.read_rates(b);
         let serving = matches!(self.health, Health::Serving { .. });
         for k in 0..self.books.len() {
-            let (unmatched, paid) = self.decoder.take(k, &mut self.scratch);
+            let (unmatched, paid) = self
+                .decoder
+                .take(k, &mut self.scratch, &mut self.paid_takers);
             if backwards {
                 // Seeding needs a checkpoint at or past `b`, which drops
                 // this block's events from the log anyway.
                 self.scratch.clear();
                 continue;
             }
+            self.note_young(k);
             if let Some((n, oid)) = unmatched {
                 self.stop(
                     format!(
@@ -2215,19 +2398,65 @@ impl Live {
         }
     }
 
+    /// Take in the priority rates up to the current block, and wait for
+    /// them if a hypothetical order's place in block `b` depends on them.
+    fn read_rates(&mut self, b: u64) {
+        let ts = self.head_ts;
+        let Some(rates) = &mut self.rates else {
+            return;
+        };
+        let depends = |v: &VirtualOrder| match v.state {
+            VirtualState::Pending { at } => at <= b && (v.tif != Tif::Ioc || v.rate > 0),
+            VirtualState::Resting => v.queue.as_ref().is_some_and(|q| q.window_open(ts)),
+            _ => false,
+        };
+        rates.advance(ts, self.virtuals.iter().any(depends));
+        let known = rates.alo(ts);
+        for v in self.virtuals.iter_mut().filter(|v| depends(v)) {
+            v.rates_missing += u64::from(known.is_none());
+            // A GTC order's rate is 0.
+            let own = v.rate;
+            if let Some(q) = v.queue.as_mut() {
+                q.set_rates(known.as_ref().map(|r| (own, Arc::clone(r))));
+            }
+        }
+    }
+
+    /// Remember the adds of the scratch block of market `k`.
+    fn note_young(&mut self, k: usize) {
+        if self.rates.is_none() {
+            return;
+        }
+        let (ts, young) = (self.head_ts, &mut self.young[k]);
+        while young.front().is_some_and(|&(t, _)| alo_window_end(t) <= ts) {
+            young.pop_front();
+        }
+        young.extend(
+            self.scratch
+                .iter()
+                .filter(|e| matches!(e.kind, EventKind::Add { .. }))
+                .map(|e| (ts, e.oid)),
+        );
+    }
+
     /// Apply the scratch events of market `k` (one block) to its book,
     /// feeding the hypothetical orders first, and bring in those that
     /// arrive in this block at their place in its sort.
     fn apply(&mut self, k: usize, b: u64, paid: bool) -> Result<(), String> {
         let ts = self.head_ts;
         let (alo_at, taker_at) = arrival_points(&self.scratch, paid && ts >= PRIORITY_FEES_LIVE_NS);
+        let paying = self.paying_arrivals(k, b, paid);
+        let mut paying = paying.into_iter().peekable();
         let n = self.scratch.len();
         for i in 0..=n {
             if i == alo_at {
-                self.arrive(k, b, true);
+                self.arrive(k, b, |v| v.tif == Tif::Alo);
+            }
+            while let Some((_, _, id)) = paying.next_if(|p| p.0 == i) {
+                self.take(id, b);
             }
             if i == taker_at {
-                self.arrive(k, b, false);
+                self.arrive(k, b, |v| v.tif != Tif::Alo && v.rate == 0);
             }
             if i == n {
                 break;
@@ -2255,64 +2484,142 @@ impl Live {
         Ok(())
     }
 
-    /// Bring in the pending hypothetical orders of market `k` due by block
-    /// `b`: the post-only ones (`alo`) or the GTC and IOC ones, in the
-    /// order they were placed.
-    fn arrive(&mut self, k: usize, b: u64, alo: bool) {
-        let ts = self.head_ts;
-        let book = &self.books[k];
-        for v in &mut self.virtuals {
-            let VirtualState::Pending { at } = v.state else {
-                continue;
-            };
-            if v.market != k || at > b || (v.tif == Tif::Alo) != alo {
-                continue;
-            }
-            let crosses = |px: Px| match v.side {
-                Side::Bid => px <= v.px,
-                Side::Ask => px >= v.px,
-            };
-            let opp = match v.side {
-                Side::Bid => Side::Ask,
-                Side::Ask => Side::Bid,
-            };
-            if v.tif == Tif::Alo {
-                if book
-                    .levels_best_first(opp)
-                    .next()
-                    .is_some_and(|(px, _)| crosses(px))
-                {
-                    v.state = VirtualState::Dropped(
-                        "post-only order would cross on arrival: Hyperliquid rejects it".into(),
-                    );
-                    continue;
-                }
-                v.queue = Some(Queue::join_back(book, v.side, v.px, v.sz).placed_without_fee(ts));
-                v.state = VirtualState::Resting;
-                continue;
-            }
-            let mut left = v.sz.0;
-            for (px, l) in book.levels_best_first(opp) {
-                if left == 0 || !crosses(px) {
-                    break;
-                }
-                let f = left.min(l.total);
-                if f == 0 {
-                    continue;
-                }
-                left -= f;
-                v.taker_fills.push((b, px, Sz(f)));
-            }
-            v.state = if left == 0 {
-                VirtualState::Filled
-            } else if v.tif == Tif::Gtc {
-                v.queue =
-                    Some(Queue::join_back(book, v.side, v.px, Sz(left)).placed_without_fee(ts));
-                VirtualState::Resting
-            } else {
-                VirtualState::Expired
-            };
+    /// The pending IOC orders of market `k` due by block `b` that pay for
+    /// priority, in the order they run: the index of the scratch event each
+    /// runs before, its rate (highest first) and the order.
+    fn paying_arrivals(
+        &self,
+        k: usize,
+        b: u64,
+        paid: bool,
+    ) -> Vec<(usize, std::cmp::Reverse<u64>, usize)> {
+        let due = |v: &VirtualOrder| {
+            v.market == k
+                && v.rate > 0
+                && v.tif == Tif::Ioc
+                && matches!(v.state, VirtualState::Pending { at } if at <= b)
+        };
+        if !self.virtuals.iter().any(due) {
+            return Vec::new();
         }
+        let first = arrival_points(&self.scratch, false).1;
+        let known = self.rates.as_ref().map(|r| r.ioc(self.head_ts));
+        let takers: Vec<RankedTaker> =
+            node::ranked_takers(&self.paid_takers, known.as_ref(), self.cfg.hype_px);
+        // Someone paid, but whose events are not known: after all.
+        let unknown = paid && takers.is_empty() && self.head_ts >= PRIORITY_FEES_LIVE_NS;
+        let mut out: Vec<_> = self
+            .virtuals
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| due(v))
+            .map(|(id, v)| {
+                let after = outranked_until(takers.iter().map(|t| (t.last_seq, t.rate)), v.rate);
+                let at = if unknown {
+                    self.scratch.len()
+                } else {
+                    after.map_or(first, |seq| {
+                        first.max(self.scratch.partition_point(|e| e.seq <= seq))
+                    })
+                };
+                (at, std::cmp::Reverse(v.rate), id)
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Bring in the pending hypothetical orders of market `k` due by block
+    /// `b` that `which` picks, in the order they were placed.
+    fn arrive(&mut self, k: usize, b: u64, which: impl Fn(&VirtualOrder) -> bool) {
+        for id in 0..self.virtuals.len() {
+            let v = &self.virtuals[id];
+            let due = matches!(v.state, VirtualState::Pending { at } if at <= b);
+            if !due || v.market != k || !which(v) {
+                continue;
+            }
+            if v.tif != Tif::Alo {
+                self.take(id, b);
+                continue;
+            }
+            let (opp, side, px) = (opposite(v.side), v.side, v.px);
+            let best = self.books[k].levels_best_first(opp).next();
+            if best.is_some_and(|(p, _)| crosses(side, px, p)) {
+                self.virtuals[id].state = VirtualState::Dropped(
+                    "post-only order would cross on arrival: Hyperliquid rejects it".into(),
+                );
+                continue;
+            }
+            let sz = v.sz;
+            self.rest(id, sz);
+        }
+    }
+
+    /// The hypothetical order `id` takes what crosses from the book as it
+    /// stands. A GTC remainder rests, an IOC one expires.
+    fn take(&mut self, id: usize, b: u64) {
+        let v = &mut self.virtuals[id];
+        let mut left = v.sz.0;
+        for (px, l) in self.books[v.market].levels_best_first(opposite(v.side)) {
+            if left == 0 || !crosses(v.side, v.px, px) {
+                break;
+            }
+            let f = left.min(l.total);
+            if f == 0 {
+                continue;
+            }
+            left -= f;
+            v.taker_fills.push((b, px, Sz(f)));
+            v.charge(px, f);
+        }
+        if left == 0 {
+            v.state = VirtualState::Filled;
+        } else if v.tif == Tif::Gtc {
+            self.rest(id, Sz(left));
+        } else {
+            v.state = VirtualState::Expired;
+        }
+    }
+
+    /// Rest `sz` of the hypothetical order `id`: at the back of its level,
+    /// or ahead of the young orders there that paid less.
+    fn rest(&mut self, id: usize, sz: Sz) {
+        let ts = self.head_ts;
+        let v = &mut self.virtuals[id];
+        let book = &self.books[v.market];
+        let mut q = Queue::join_back(book, v.side, v.px, sz).placed_without_fee(ts);
+        if let Some(rates) = &self.rates {
+            q.set_rates(rates.alo(ts).map(|r| (v.rate, r)));
+            if v.rate > 0 {
+                let young: FxHashMap<u64, u64> = self.young[v.market]
+                    .iter()
+                    .filter(|&&(t, _)| alo_window_end(t) > ts)
+                    .map(|&(t, o)| (o, t))
+                    .collect();
+                // An order whose block's rates were not read may have paid
+                // anything: it stays ahead.
+                let paid: FxHashMap<u64, u64> = young
+                    .iter()
+                    .map(|(&o, &t)| (o, rates.alo_rate(t, o).unwrap_or(u64::MAX)))
+                    .collect();
+                let level = book.level_orders(v.side, v.px);
+                let keep = level.len()
+                    - outbid_tail(
+                        level.iter().rev().map(|&(o, _)| o),
+                        v.rate,
+                        |o| young.contains_key(&o),
+                        &paid,
+                    );
+                let moved: Vec<_> = level[keep..]
+                    .iter()
+                    .map(|&(o, s)| (o, s.0, young[&o]))
+                    .collect();
+                q.jump(&moved);
+            }
+        }
+        v.charge(v.px, sz.0);
+        v.queue = Some(q);
+        v.state = VirtualState::Resting;
     }
 
     fn note_cloids(&mut self, line: &[u8]) {
@@ -2912,6 +3219,10 @@ fn take_info_snapshot(addr: &str, dir: &Path) -> Result<(PathBuf, bool), String>
     Ok((given.join(name), created))
 }
 
+/// Longest answer taken from the info server. The snapshot goes to a file, so
+/// the answer itself is short.
+const MAX_RESPONSE: usize = 1 << 20;
+
 /// An HTTP response: up to its `Content-Length`, or else up to the end of
 /// the stream. Asking for `Connection: close` does not make every server or
 /// proxy close it.
@@ -2929,6 +3240,12 @@ fn read_response(s: &mut impl Read) -> io::Result<String> {
             if length.is_some_and(|n| resp.len() - (i + 4) >= n) {
                 break;
             }
+        }
+        if resp.len() > MAX_RESPONSE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the info server's answer is over 1 MiB: not a node's info server?",
+            ));
         }
         match s.read(&mut buf) {
             Ok(0) => break,
@@ -3027,6 +3344,17 @@ mod tests {
         }
         v.sort_unstable();
         assert_eq!(v, (15..25).collect::<Vec<_>>());
+    }
+
+    /// The answer is a short acknowledgement (the snapshot goes to a file),
+    /// so a long one is refused, not kept.
+    #[test]
+    fn a_long_info_server_answer_is_refused() {
+        let head = b"HTTP/1.1 200 OK\r\n\r\n";
+        let body = |n| io::repeat(b' ').take(n);
+        assert!(read_response(&mut head.chain(body(1000))).is_ok());
+        let e = read_response(&mut head.chain(body(MAX_RESPONSE as u64))).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
     }
 
     #[test]

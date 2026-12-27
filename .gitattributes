@@ -1,2 +1,4 @@
 # Fixtures compared byte for byte with compressed copies: never convert line endings.
 tests/data/zst/lines.jsonl -text
+# The block manifest test vector is defined byte for byte.
+tests/fixtures/block_manifest/** -text
