@@ -26,8 +26,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
-use crate::priority::AloRates;
 use crate::price_index::PriceIndex;
+use crate::priority::AloRates;
 use crate::replay::{Replay, ReplayConfig, ReplayError, next_block};
 use crate::sim::{Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif, event_sizes};
 

@@ -499,13 +499,14 @@ impl Queue {
         }
     }
 
-    /// Count the historical order `oid` of size `sz` ahead of this one.
     /// Free the lists only a resting order's queue needs. The counters stay.
     fn retire(&mut self) {
         self.ahead_oids = FxHashSet::default();
         self.behind = Vec::new();
+        self.outbid = Vec::new();
     }
 
+    /// Count the historical order `oid` of size `sz` ahead of this one.
     fn go_ahead(&mut self, oid: u64, sz: u64) {
         self.ahead += sz;
         self.ahead_oids.insert(oid);
