@@ -163,7 +163,7 @@ fn send_times_measure_the_lag_and_fit_k() {
 
 #[test]
 fn the_cli_reports_without_oids_or_addresses_unless_asked() {
-    let dir = std::env::temp_dir().join(format!("hlr-own-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-own-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let users = dir.join("me.txt");
     std::fs::write(&users, format!("# mine\n{USER}\n")).unwrap();
