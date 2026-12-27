@@ -65,10 +65,13 @@ Fill results on some of the four development hours, while the scripts were teste
 
 ## Addendum
 
-**2026-12-27, during the run, before any fill result was looked at.** Three causes of failed coin-hours turned up. All three are faults of the script or the reader, not holes in the data. The coin-hours that failed for these reasons are run again after the fix. No coin-hour that passed is run again or changed.
+**2026-12-27, during the run, before any fill result was looked at.** Four causes of failed coin-hours turned up. All four are faults of the script or the reader, not holes in the data. The coin-hours that failed for these reasons are run again after the fix. No coin-hour that passed is run again or changed.
 
 1. **The script** took times since midnight, so every hour-00 file, whose first block can carry the previous day's date, failed as "block follows block". It now uses the full date.
 2. **The script** passed the 10 s limit on to each coin. A quiet coin (PUMP) can go 10 s without a book change while the chain runs on. Holes are now looked for only in the block numbers of all ten coins together.
 3. **The reader** ordered two resting take-profit orders that triggered in the same millisecond by order id, and a trade showed the other order. The data does not record more than the millisecond. The reader now lets that trade settle it (`move_seeds_ahead` in `src/oxford/join.rs`, e1fae0a). It acts only where the hour would otherwise fail.
+4. **The reader** refused trades that never touch the book, such as a transfer between vaults ("Net Child Vaults"), because they have no order status. One hour of LIT has them. They are now left out, as in the node reader (c59dfac).
 
 The report gives the primary number both ways: with these coin-hours, and with only those that passed at first.
+
+Two kinds of failure are real and stay failed: 2026-07-30 14h, where 6,400 blocks (461 s) are missing from the recording, for all ten coins; and two hours of PUMP, where the dataset stores sizes above 536,870,911 as `0xFFFFFFFF`, so they are lost.
