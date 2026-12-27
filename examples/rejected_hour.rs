@@ -46,6 +46,8 @@ const OPEN: u8 = 1;
 const ALO: u8 = 0;
 const IOC: u8 = 2;
 const LIMIT: u8 = 0;
+/// Where a pair was added: before, in or after the block that rejected.
+const TIMINGS: [&str; 3] = ["before", "in the block", "after"];
 /// How far, in blocks, a paired accepted order may be.
 const NEAR_BLOCKS: u64 = 20;
 
@@ -124,6 +126,8 @@ struct Rejected {
     spread: Option<i64>,
     pair: Accepted,
     first_of_its_kind: bool,
+    /// Whether the pair was added before, in or after the rejecting block.
+    timing: usize,
 }
 
 struct BlockInfo {
@@ -356,6 +360,7 @@ fn run(
     // The rejected orders, each with its pair.
     let mut cells = [[0.0; SUMS.len()]; REASONS.len()];
     let mut first_cells = [[0.0; SUMS.len()]; REASONS.len()];
+    let mut timed = [[[0.0; SUMS.len()]; REASONS.len()]; TIMINGS.len()];
     let mut ioc_rejected = [0f64; 3];
     let mut rej: Vec<Rejected> = Vec::new();
     let mut seen: HashSet<(u32, bool, i64, u64)> = HashSet::new();
@@ -405,6 +410,11 @@ fn run(
             continue;
         };
         let first_of_its_kind = seen.insert((s.user_id, s.is_ask, px.0, pair.oid));
+        let timing = match pair.height.cmp(&height) {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Equal => 1,
+            std::cmp::Ordering::Greater => 2,
+        };
         rej.push(Rejected {
             reason,
             user: s.user_id,
@@ -415,6 +425,7 @@ fn run(
             spread: spread(at),
             pair,
             first_of_its_kind,
+            timing,
         });
     }
     eprintln!(
@@ -461,9 +472,10 @@ fn run(
             (Some(s), Some(m)) if m > 0.0 => s as f64 / m * 1e4,
             _ => 0.0,
         };
-        let targets: [Option<&mut Cell>; 2] = {
+        let targets: [Option<&mut Cell>; 3] = {
             let (a, b) = (&mut cells[r.reason], &mut first_cells[r.reason]);
-            [Some(a), r.first_of_its_kind.then_some(b)]
+            let t = &mut timed[r.timing][r.reason];
+            [Some(a), r.first_of_its_kind.then_some(b), Some(t)]
         };
         for c in targets.into_iter().flatten() {
             add(c, "matched", 1.0);
@@ -520,6 +532,9 @@ fn run(
         "columns": std::iter::once("reason").chain(SUMS).collect::<Vec<_>>(),
         "all": rows(&cells),
         "first_of_each": rows(&first_cells),
+        "pair_added_before": rows(&timed[0]),
+        "pair_added_in_the_block": rows(&timed[1]),
+        "pair_added_after": rows(&timed[2]),
     }))
 }
 

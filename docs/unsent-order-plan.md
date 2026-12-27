@@ -75,6 +75,8 @@ On NEAR alone (the smallest file), July has 2,142,359 post-only orders rejected 
 - **Interval.** The ratio of the two fill rates, wild cluster bootstrap-t over days by jackknife pseudo-values (`wild_t` of `scripts/m9_pooled.py`).
 - **Published** are sums by coin-hour and reason. Wallet numbers are read to make the match and are in no output.
 
+**Second addendum, 2026-12-27, after the first run was read.** The run gave a ratio of 0.30 pooled. One way the two arms can differ was not in the list above and is checked by a second run of the same coin-hours: a wallet is rejected for margin *because* an order of its own just filled, and the nearest accepted order is then often that order. The pair would be picked for having filled. The second run splits every sum by whether the pair was added before, in or after the block that rejected. A pair added after the rejection cannot have caused it. This split was not planned before the result and is reported as a check, not as the primary number. The primary number stays the one defined above.
+
 **The Oxford release has rejected files too** (this project's mirror and `fetch_oxford` drop them). The same test can run on December 2025 as a second sample, after the July one, with the same rules.
 
 **Order of work.** The reader for this dataset and a held-out run on it belong to other work in progress, with hours committed in advance. This test runs after those, on the same hours.
