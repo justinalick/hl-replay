@@ -64,3 +64,11 @@ Differences from the node test, known now:
 Fill results on some of the four development hours, while the scripts were tested. They are not in the sample and are not reported as findings. On the 40 sample hours: nothing but the event counts in `census.json`.
 
 ## Addendum
+
+**2026-12-27, during the run, before any fill result was looked at.** Three causes of failed coin-hours turned up. All three are faults of the script or the reader, not holes in the data. The coin-hours that failed for these reasons are run again after the fix. No coin-hour that passed is run again or changed.
+
+1. **The script** took times since midnight, so every hour-00 file, whose first block can carry the previous day's date, failed as "block follows block". It now uses the full date.
+2. **The script** passed the 10 s limit on to each coin. A quiet coin (PUMP) can go 10 s without a book change while the chain runs on. Holes are now looked for only in the block numbers of all ten coins together.
+3. **The reader** ordered two resting take-profit orders that triggered in the same millisecond by order id, and a trade showed the other order. The data does not record more than the millisecond. The reader now lets that trade settle it (`move_seeds_ahead` in `src/oxford/join.rs`, e1fae0a). It acts only where the hour would otherwise fail.
+
+The report gives the primary number both ways: with these coin-hours, and with only those that passed at first.

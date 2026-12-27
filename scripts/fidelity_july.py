@@ -26,7 +26,6 @@ import gzip
 import hashlib
 import json
 import lzma
-import math
 import os
 import shutil
 import subprocess
@@ -86,10 +85,11 @@ def fetch(tar, name, index):
 
 
 def ns(t):
-    """`2026-07-25T07:35:46.058079798` as nanoseconds since midnight."""
-    clock, _, frac = t.split("T")[1].partition(".")
+    """`2026-07-25T07:35:46.058079798` as nanoseconds since the start of its month."""
+    date, clock = t.split("T")
+    clock, _, frac = clock.partition(".")
     h, m, s = map(int, clock.split(":"))
-    return (h * 3600 + m * 60 + s) * 10**9 + int(frac.ljust(9, "0") or 0)
+    return ((int(date[8:10]) * 24 + h) * 3600 + m * 60 + s) * 10**9 + int(frac.ljust(9, "0") or 0)
 
 
 def longest_stall(blocks):
@@ -181,12 +181,16 @@ def _statuses(tar, name, folder, index):
     cut_statuses(fetch(tar, name, index), folder)
 
 
-def holdout(binary, folder, coin, label, dest, stall):
-    """Run one coin-hour. Returns its error, or None."""
+def holdout(binary, folder, coin, label, dest):
+    """Run one coin-hour. Returns its error, or None.
+
+    `longest_stall` has already looked for holes in the block numbers of all
+    ten coins together, so a quiet coin's own silence is not one.
+    """
     part = dest.with_suffix(".part")
     with open(part, "wb") as f:
         r = subprocess.run([binary, "--hour", str(folder), coin, label, "10000000",
-                            "--time-gap-s", str(max(10, math.ceil(stall)))],
+                            "--time-gap-s", "3600"],
                            stdout=f, stderr=subprocess.PIPE)
     if r.returncode:
         part.unlink()
@@ -222,7 +226,7 @@ def run(a):
             continue
         t1 = time.time()
         with cf.ThreadPoolExecutor(a.jobs) as ex:
-            errs = ex.map(lambda c: holdout(a.binary, folders[c], c, f"{c}_{hour}", dest[c], stall), todo)
+            errs = ex.map(lambda c: holdout(a.binary, folders[c], c, f"{c}_{hour}", dest[c]), todo)
             for c, e in zip(todo, errs):
                 if e:
                     failed[f"{c}_{hour}"] = e
