@@ -29,10 +29,10 @@ page). CI executes each one and fails if any output changes.
 
 - **Write a strategy:** [the `Context` a strategy sees](extending.md#a-strategy),
   [baselines, a PnL split and held-out sweeps](kit.md), [API reference](api.md).
-- **Get more data:** [what exists without a node](data.md). December 2025
-  (Oxford) downloads today. hl-replay
-  distributes no [2026 dataset](dataset.md) and does not read the public one of
-  July 2026 yet, so 2026 beyond the two bundled 12-minute fixtures needs your own node ([record a short window](record-a-node-window.md)).
+- **Get more data:** [what exists without a node](data.md). Ten coins in
+  July 2026, with priority fees, and three in December 2025 download in one
+  call. Other dates and HIP-3 markets need your own node
+  ([record a short window](record-a-node-window.md)).
 - **Run it on your node:** [setup and checkpoints](usage.md#from-your-node),
   then [check](check.md), [extract](extract.md), [live books](live.md),
   [your own orders](own-orders.md) and the [hftbacktest export](hftbacktest.md).

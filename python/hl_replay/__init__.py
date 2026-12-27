@@ -3,8 +3,9 @@ hypothetical orders against it: would my order have filled, when, and what
 was ahead of it?
 
 Two sources: your own node's files (:class:`NodeReplay`, current rules,
-priority placements included) and the Oxford L4 dataset of December 2025
-(:class:`OxfordReplay`). Both ship a small fixture::
+priority placements included) and two public L4 datasets, July 2026 and
+Oxford's December 2025 (:class:`OxfordReplay`; ``hl_replay.data`` fetches
+them). Both classes ship a small fixture::
 
     import hl_replay
 
@@ -1174,7 +1175,10 @@ def order_latency(
 
 
 class OxfordReplay(_Replay):
-    """One coin's Oxford L4 window, reconciled on load.
+    """One coin's window of a public L4 dataset, reconciled on load.
+
+    Reads the Oxford dataset (``data.fetch_oxford``) and the July 2026
+    dataset in its format (``data.fetch_july_2026``).
 
     The three files are the dataset's book diffs, order statuses and
     trades for the same time window. Loading fails with ``RuntimeError``

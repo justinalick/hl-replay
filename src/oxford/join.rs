@@ -15,6 +15,9 @@
 //!   ([`EventKind::Resize`], a reduce-only order clipped to the position,
 //!   for example) and takes the previous event's `ts`.
 //!
+//! A trade whose `dir` says it was no book trade, a netting between vaults
+//! for example, and whose order no status knows, is left out and counted.
+//!
 //! Each event also gets the [`Class`] that says where its action runs
 //! inside a batch:
 //!
@@ -47,6 +50,21 @@
 //! events (see
 //! [`Strategy`](crate::strategy::Strategy#look-ahead-in-oxford-seeds));
 //! node checkpoints list every resting order and have no such selection.
+//!
+//! Where ALO priority fees exist (some add in the data names an
+//! `insertBefore`), oid order is not always queue order: an order can have
+//! paid to stand ahead of orders up to [`ALO_PRIORITY_WINDOW_NS`] older than
+//! itself. Inside the window the diffs say so. For a seed they do not, and
+//! the first trade that takes a seed while older ones still rest ahead of it
+//! is the evidence that it paid. Such a seed is moved in front of them, but
+//! only when the fee could have bought the place: the order is post-only and
+//! every live order it passes is a seed placed at most 400 ms before it.
+//! Anything else is left alone and fails reconciliation. A seed that paid
+//! and is never taken out of turn keeps its oid place, unnoticed.
+//!
+//! Trigger orders that triggered in the same millisecond have no recorded
+//! order either, and oid order is only a tie-break for them. The first trade
+//! that takes one ahead of another settles it the same way, in any data.
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
@@ -57,6 +75,7 @@ use super::trade::Trade;
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
+use crate::sim::ALO_PRIORITY_WINDOW_NS;
 
 /// An order resting before the first event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +173,13 @@ pub struct Joined {
     /// User cancels that are the first half of a modify and carry the class
     /// of the order the modify placed.
     pub modifies: usize,
+    /// Seeds moved ahead of others at their level because a trade took them
+    /// first: places bought before the window with an ALO priority fee, and
+    /// ties between orders that triggered together (see the module docs).
+    pub seeds_moved_ahead: usize,
+    /// Trades left out because they never touched the book (see the module
+    /// docs).
+    pub trades_off_book: usize,
     /// Problems found while joining.
     pub issues: Vec<JoinIssue>,
 }
@@ -205,8 +231,20 @@ pub fn join(
     trades: &[Trade],
     scale: Scale,
 ) -> Joined {
+    let ix = StatusIndex::new(statuses);
+    // A transfer away from the book leaves no diff, and its order has no
+    // status. One that has a status stays, and must have its fill.
+    let on_book: Vec<Trade>;
+    let transfer = |t: &Trade| t.off_book && ix.first(t.maker_oid).is_none();
+    let count = trades.iter().filter(|t| transfer(t)).count();
+    let trades = if count == 0 {
+        trades
+    } else {
+        on_book = trades.iter().filter(|t| !transfer(t)).copied().collect();
+        &on_book
+    };
     let mut j = Joiner {
-        ix: StatusIndex::new(statuses),
+        ix,
         trades,
         scale,
         next_trade: 0,
@@ -216,6 +254,7 @@ pub fn join(
         user: Vec::with_capacity(diffs.len()),
         out: Joined::default(),
     };
+    j.out.trades_off_book = count;
     j.out.events.reserve(diffs.len());
     for (i, d) in diffs.iter().enumerate() {
         let seq = i as u64;
@@ -254,7 +293,7 @@ impl<'a> Joiner<'a> {
     fn date(&mut self, seq: u64, d: &RawDiff, st: &OrderStatuses<'a>) -> (Option<u64>, EventKind) {
         let (mut own, mut user) = (None, None);
         let dated = match d.kind {
-            DiffKind::New { sz } => {
+            DiffKind::New { sz, insert_before } => {
                 own = Some(match st.entry {
                     Some(r) if r.tif_id == tif_id::ALO && !r.is_trigger => Class::Maker,
                     _ => Class::Taker,
@@ -266,7 +305,6 @@ impl<'a> Joiner<'a> {
                         .issues
                         .push(JoinIssue::NewWithoutStatus { seq, oid: d.oid });
                 }
-                let insert_before = None;
                 (ts, EventKind::Add { sz, insert_before })
             }
             DiffKind::Update { orig, new } => {
@@ -457,8 +495,125 @@ impl<'a> Joiner<'a> {
         self.out.trades = self.trades[..self.next_trade].to_vec();
         self.classify();
         queue_seeds(&mut self.out.seeds);
+        self.move_seeds_ahead();
         self.out
     }
+
+    /// Move seeds that a trade shows to stand ahead of others at their level,
+    /// where the data leaves their order open (see the module docs).
+    fn move_seeds_ahead(&mut self) {
+        let paid_places = |e: &Event| {
+            matches!(
+                e.kind,
+                EventKind::Add {
+                    insert_before: Some(_),
+                    ..
+                }
+            )
+        };
+        let paid = self.out.events.iter().any(paid_places);
+        let seeds = &self.out.seeds;
+        // Tied trigger orders are next to each other (`queue_seeds`).
+        if !paid && !seeds.windows(2).any(|w| triggered_together(&w[0], &w[1])) {
+            return;
+        }
+        let index: FxHashMap<u64, usize> =
+            seeds.iter().enumerate().map(|(i, s)| (s.oid, i)).collect();
+        // Every level's seeds, front first, as indices into `seeds`.
+        let mut levels: FxHashMap<(bool, Px), Vec<usize>> = FxHashMap::default();
+        for (i, s) in seeds.iter().enumerate() {
+            levels
+                .entry((s.side == Side::Bid, s.px))
+                .or_default()
+                .push(i);
+        }
+        // When the matching engine canceled an order: trades of that block
+        // pass it by.
+        let skipped: FxHashMap<u64, u64> = self
+            .out
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Remove {
+                    reason: RemoveReason::SystemCancel(_),
+                } => Some((e.oid, e.ts_ns)),
+                _ => None,
+            })
+            .collect();
+        let mut gone = vec![false; seeds.len()];
+        let mut moved = 0;
+        for e in &self.out.events {
+            let Some(&i) = index.get(&e.oid) else {
+                continue;
+            };
+            if let EventKind::Fill { .. } = e.kind {
+                let level = levels
+                    .get_mut(&(e.side == Side::Bid, e.px))
+                    .filter(|l| l.contains(&i));
+                if let Some(level) = level {
+                    let live = |&&k: &&usize| {
+                        k != i && !gone[k] && skipped.get(&seeds[k].oid) != Some(&e.ts_ns)
+                    };
+                    let at = level.iter().position(|&k| k == i).unwrap_or(0);
+                    let passed: Vec<usize> = level[..at].iter().filter(live).copied().collect();
+                    let may_pay = paid && self.is_post_only(e.oid);
+                    let order_open = |&k: &usize| {
+                        may_pay && fee_reaches(&seeds[k], &seeds[i])
+                            || triggered_together(&seeds[k], &seeds[i])
+                    };
+                    if !passed.is_empty() && passed.iter().all(order_open) {
+                        let front = level.iter().position(|k| *k == passed[0]).unwrap_or(0);
+                        level[front..=at].rotate_right(1);
+                        moved += 1;
+                    }
+                }
+            }
+            gone[i] |= match e.kind {
+                EventKind::Remove { .. } => true,
+                EventKind::Fill { after, .. } => after.0 == 0,
+                _ => false,
+            };
+        }
+        if moved == 0 {
+            return;
+        }
+        // Each level keeps the slots it had; only who stands in them changes.
+        let mut next: FxHashMap<(bool, Px), std::vec::IntoIter<usize>> = levels
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter()))
+            .collect();
+        let queued = seeds
+            .iter()
+            .filter_map(|s| next.get_mut(&(s.side == Side::Bid, s.px))?.next())
+            .map(|i| seeds[i])
+            .collect();
+        self.out.seeds = queued;
+        self.out.seeds_moved_ahead = moved;
+    }
+
+    fn is_post_only(&self, oid: u64) -> bool {
+        self.ix
+            .first(oid)
+            .is_some_and(|r| r.tif_id == tif_id::ALO && !r.is_trigger)
+    }
+}
+
+/// Whether an ALO priority fee could have put `later` in front of
+/// `earlier`: placed after it, by at most the priority window. Creation
+/// times are whole milliseconds, so one is allowed for rounding.
+fn fee_reaches(earlier: &SeedOrder, later: &SeedOrder) -> bool {
+    match (earlier.created_ns, later.created_ns) {
+        (Some(a), Some(b)) => {
+            earlier.oid < later.oid && b.saturating_sub(a) <= ALO_PRIORITY_WINDOW_NS + 1_000_000
+        }
+        _ => false,
+    }
+}
+
+/// Whether two trigger orders triggered in the same millisecond.
+fn triggered_together(a: &SeedOrder, b: &SeedOrder) -> bool {
+    let ms = |s: &SeedOrder| s.created_ns.map(|ns| ns / 1_000_000);
+    a.triggered && b.triggered && a.created_ns.is_some() && ms(a) == ms(b)
 }
 
 /// Put seeds in the order they joined their queues. Oids are handed out in
@@ -541,6 +696,84 @@ mod tests {
     const REDUCE_ONLY_CANCELED: u8 = 7;
     const SELF_TRADE_CANCELED: u8 = 12;
 
+    #[test]
+    fn a_paid_add_goes_in_front_of_the_order_it_names() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.add_paid(20, 2, 2, BID, 1);
+        let j = c.join();
+        let mut book = j.seeded_book().unwrap();
+        for e in &j.events {
+            book.apply(e).unwrap();
+        }
+        assert_eq!(book.level_orders(BID, Px(PX)), [(2, Sz(SZ)), (1, Sz(SZ))]);
+    }
+
+    /// Two seeds, 1 then 2, placed `gap_ms` apart. A trade takes 2 while 1
+    /// rests, both are then canceled. `paid`: some later add names an
+    /// `insertBefore`. Returns the seed order and the count of moves.
+    fn seeds_after_a_trade_on_the_younger(gap_ms: u32, tif: u8, paid: bool) -> (Vec<u64>, usize) {
+        let ms = 1_000_000;
+        let ts = 10_000 * ms;
+        let mut c = Case::default();
+        c.seed(1, BID, PX, SZ);
+        c.seed(2, BID, PX, SZ);
+        c.taker(ts, 9, 50, 2);
+        c.fill(ts, 2, 2, 50);
+        for (i, oid) in [1, 2].into_iter().enumerate() {
+            let at = ts + (1 + i as u64) * ms;
+            c.remove(at, 1, oid, status_id::CANCELED);
+            let r = c.status_mut(oid, status_id::CANCELED);
+            r.tif_id = tif;
+            // Order 1 was placed at 5,000 ms, order 2 `gap_ms` later.
+            r.timestamp_diff_ms = if oid == 1 { 5_001 } else { 5_002 - gap_ms };
+        }
+        c.add(ts + 5 * ms, 3, 60, ASK, tif_id::ALO);
+        if paid {
+            c.add_paid(ts + 6 * ms, 3, 61, ASK, 60);
+        }
+        let j = c.join();
+        assert!(j.issues.is_empty(), "{:?}", j.issues);
+        (j.seeds.iter().map(|s| s.oid).collect(), j.seeds_moved_ahead)
+    }
+
+    #[test]
+    fn a_seed_traded_out_of_turn_moves_only_where_a_fee_could_have_put_it() {
+        let f = seeds_after_a_trade_on_the_younger;
+        assert_eq!(f(0, tif_id::ALO, true), (vec![2, 1], 1));
+        assert_eq!(f(401, tif_id::ALO, true), (vec![2, 1], 1)); // rounding
+        // Placed too late to buy the place, not post-only, or data without
+        // paid places: left for reconciliation to refuse.
+        assert_eq!(f(402, tif_id::ALO, true), (vec![1, 2], 0));
+        assert_eq!(f(0, tif_id::GTC, true), (vec![1, 2], 0));
+        assert_eq!(f(0, tif_id::ALO, false), (vec![1, 2], 0));
+    }
+
+    /// BTC, 2026-07-22 15:03:39 UTC: two take-profit orders that triggered
+    /// together filled in the reverse of their oid order.
+    #[test]
+    fn a_trade_settles_the_order_of_seeds_that_triggered_together() {
+        let ms = 1_000_000;
+        let ts = 10_000 * ms;
+        let seeds = |second_diff_ms: u32| {
+            let mut c = Case::default();
+            c.seed(1, BID, PX, SZ);
+            c.seed(2, BID, PX, SZ);
+            c.taker(ts, 9, 50, 2);
+            c.fill(ts, 2, 2, 50);
+            for (oid, diff) in [(1, 5_000), (2, second_diff_ms)] {
+                c.remove(ts + ms, 1, oid, status_id::CANCELED);
+                let r = c.status_mut(oid, status_id::CANCELED);
+                (r.triggered, r.tif_id, r.timestamp_diff_ms) = (true, tif_id::GTC, diff);
+            }
+            let j = c.join();
+            let oids: Vec<u64> = j.seeds.iter().map(|s| s.oid).collect();
+            (oids, j.seeds_moved_ahead)
+        };
+        assert_eq!(seeds(5_000), (vec![2, 1], 1));
+        assert_eq!(seeds(4_999), (vec![1, 2], 0)); // triggered a millisecond later
+    }
+
     /// Audit finding 6: up to 0.1.1 the book had room for every order the
     /// input ever adds, here 52.
     #[test]
@@ -616,6 +849,25 @@ mod tests {
             left: 3,
         };
         assert_eq!(c.join().issues, [issue]);
+    }
+
+    /// LIT, 2026-07-22 20:04:20 UTC: "Net Child Vaults" moved a position
+    /// between two vaults through orders that no other stream has.
+    #[test]
+    fn a_transfer_off_the_book_needs_no_fill() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.taker(20, 2, 2, 2);
+        c.fill(20, 1, 2, 2);
+        let mut transfer = c.trades[0];
+        (transfer.maker_oid, transfer.off_book) = (77, true);
+        c.trades.insert(0, transfer);
+        let j = c.join();
+        assert!(j.issues.is_empty(), "{:?}", j.issues);
+        assert_eq!((j.trades.len(), j.trades_off_book), (1, 1));
+        // The same trade on an order the statuses know must have its fill.
+        c.trades[0].maker_oid = 1;
+        assert_eq!(c.join().issues.len(), 1);
     }
 
     /// An order from before the data that the data only removes. A

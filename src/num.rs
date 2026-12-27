@@ -2,7 +2,9 @@
 //!
 //! Hyperliquid perp prices have at most `6 - szDecimals` decimals and sizes at
 //! most `szDecimals` decimals (DESIGN.md section 3, [HL-TICK]). Both are stored
-//! as integers in those units, so no float ever touches the book.
+//! as integers in those units, so no float ever touches the book. The one use of
+//! a float is to read a size the node printed with float noise
+//! ([`Scale::parse_sz`]).
 
 use std::fmt;
 
@@ -34,17 +36,20 @@ impl Scale {
 
     /// Scale for a coin symbol, if known.
     ///
-    /// The three Oxford coins. BTC's `szDecimals = 5` is consistent with
-    /// every record in the committed fixture. ETH's 4 and SOL's 2 are
-    /// consistent with every size and price in the Oxford book diffs of
-    /// 2025-12-01 00:00 UTC (at most 4 and 2 size decimals, at most 1 and 3
-    /// price decimals), and the M9 hours reconcile with them. Other coins
-    /// return `None`.
+    /// The ten coins of the two public datasets. BTC's `szDecimals = 5` is
+    /// consistent with every record in the committed fixture. ETH's 4 and
+    /// SOL's 2 are consistent with every size and price in the Oxford book
+    /// diffs of 2025-12-01 00:00 UTC (at most 4 and 2 size decimals, at most
+    /// 1 and 3 price decimals), and the M9 hours reconcile with them. The
+    /// other seven are the exchange's own `szDecimals` of 2026-07-01, from
+    /// the July 2026 dataset's asset contexts. Other coins return `None`.
     pub fn for_coin(coin: &str) -> Option<Self> {
         match coin {
             "BTC" => Some(Self::perp(5)),
             "ETH" => Some(Self::perp(4)),
-            "SOL" => Some(Self::perp(2)),
+            "SOL" | "HYPE" | "ZEC" => Some(Self::perp(2)),
+            "NEAR" | "WLD" => Some(Self::perp(1)),
+            "LIT" | "PUMP" | "XRP" => Some(Self::perp(0)),
             _ => None,
         }
     }
@@ -96,12 +101,21 @@ impl Scale {
 
     /// Parse a decimal size string exactly.
     ///
+    /// One slip in the source is undone: node book diffs print a few large
+    /// sizes with float noise, such as `1701208.8999999999` for
+    /// `1701208.9`. Text that reads as the same `f64` as a whole number of
+    /// lots, or as one directly next to it, is that number of lots.
+    ///
     /// # Errors
     ///
     /// Returns [`NumError`] if `s` is not a plain decimal, has more decimals than the
     /// scale allows, or overflows.
     pub fn parse_sz(self, s: &str) -> Result<Sz, NumError> {
-        parse_decimal(s, self.sz_decimals).map(Sz)
+        match parse_decimal(s, self.sz_decimals) {
+            Err(e @ NumError::Precision(_)) => float_noise_to_lots(s, self.sz_decimals).ok_or(e),
+            other => other,
+        }
+        .map(Sz)
     }
 
     /// Convert an Oxford fixed-point `u32` price (DESIGN.md 2.2) exactly.
@@ -201,6 +215,16 @@ fn parse_decimal(s: &str, decimals: u32) -> Result<u64, NumError> {
         .ok_or_else(overflow)
 }
 
+/// The lots whose `f64` value is the one `s` prints or directly next to it.
+#[cold]
+fn float_noise_to_lots(s: &str, decimals: u32) -> Option<u64> {
+    let printed: f64 = s.parse().ok()?;
+    let nearest = format!("{printed:.*}", decimals as usize);
+    let lots = parse_decimal(&nearest, decimals).ok()?;
+    let exact: f64 = nearest.parse().ok()?;
+    (exact.to_bits().abs_diff(printed.to_bits()) <= 1).then_some(lots)
+}
+
 fn oxford_fixed(enc: u32, decimals: u32) -> Result<u64, NumError> {
     let src_dec = enc >> 29;
     let mantissa = u64::from(enc & 0x1FFF_FFFF);
@@ -234,6 +258,23 @@ mod tests {
         ));
         assert!(matches!(s.parse_sz("-1"), Err(NumError::Syntax(_))));
         assert!(matches!(s.parse_sz(".5"), Err(NumError::Syntax(_))));
+    }
+
+    /// The first two texts are in the book diffs of WLD, 2026-07-08 09:00 UTC, in the
+    /// July 2026 dataset.
+    #[test]
+    fn a_size_with_float_noise_is_the_whole_lot_it_stands_for() {
+        let wld = Scale::perp(1);
+        assert_eq!(wld.parse_sz("1701208.8999999999"), Ok(Sz(17_012_089)));
+        assert_eq!(wld.parse_sz("3374709.7999999998"), Ok(Sz(33_747_098)));
+        assert_eq!(wld.parse_sz("0.30000000000000004"), Ok(Sz(3)));
+        // Four steps off, or a real extra decimal, is still refused, and a
+        // price never gets the allowance.
+        for text in ["1701208.8999999990", "1701208.89", "0.05", "0.0000001"] {
+            assert!(matches!(wld.parse_sz(text), Err(NumError::Precision(_))));
+        }
+        let off = Scale::perp(5).parse_px("1701208.8999999999");
+        assert!(matches!(off, Err(NumError::Precision(_))));
     }
 
     /// Hyperliquid's order rules ([HL-TICK], and its error "Order must
@@ -283,7 +324,10 @@ mod tests {
         assert_eq!(Scale::for_coin("BTC"), Some(Scale::perp(5)));
         assert_eq!(Scale::for_coin("ETH"), Some(Scale::perp(4)));
         assert_eq!(Scale::for_coin("SOL"), Some(Scale::perp(2)));
-        assert_eq!(Scale::for_coin("HYPE"), None);
+        assert_eq!(Scale::for_coin("HYPE"), Some(Scale::perp(2)));
+        assert_eq!(Scale::for_coin("NEAR"), Some(Scale::perp(1)));
+        assert_eq!(Scale::for_coin("XRP"), Some(Scale::perp(0)));
+        assert_eq!(Scale::for_coin("DOGE"), None);
     }
 
     #[test]

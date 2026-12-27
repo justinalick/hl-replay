@@ -9,10 +9,14 @@ use crate::num::{Px, Scale, Sz};
 /// The change carried by one diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffKind {
-    /// `{"new": {"sz": ..}}`
+    /// `{"new": {"sz": .., "insertBefore": ..}}`
     New {
         /// Resting size.
         sz: Sz,
+        /// The resting order this one goes directly in front of, when an ALO
+        /// priority fee bought the place. `None` joins the back of the level.
+        /// December 2025 data never has it; node data has it from July 2026.
+        insert_before: Option<u64>,
     },
     /// `{"update": {"origSz": .., "newSz": ..}}`; `orig` is the size before this fill.
     Update {
@@ -83,6 +87,8 @@ impl<'de: 'a, 'a> Deserialize<'de> for Body<'a> {
 enum Obj<'a> {
     New {
         sz: &'a str,
+        #[serde(rename = "insertBefore", default)]
+        insert_before: Option<u64>,
     },
     Update {
         #[serde(rename = "origSz")]
@@ -121,8 +127,9 @@ pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>
         let kind = match l.raw_book_diff {
             Body::Word("remove") => DiffKind::Remove,
             Body::Word(w) => return Err(err(format!("unknown raw_book_diff {w:?}"))),
-            Body::Obj(Obj::New { sz }) => DiffKind::New {
+            Body::Obj(Obj::New { sz, insert_before }) => DiffKind::New {
                 sz: scale.parse_sz(sz).map_err(num)?,
+                insert_before,
             },
             Body::Obj(Obj::Update { orig_sz, new_sz }) => DiffKind::Update {
                 orig: scale.parse_sz(orig_sz).map_err(num)?,
@@ -139,8 +146,8 @@ pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>
     Ok(out)
 }
 
-/// Read a line in the exact layout Oxford writes, keys in its order and no
-/// whitespace, much faster than serde. Returns `None` on anything else,
+/// Read a line in the exact layout Oxford writes (with or without a node's
+/// `insertBefore`), keys in its order and no whitespace, much faster than serde. Returns `None` on anything else,
 /// including any string with an escape or a byte outside printable ASCII,
 /// and the caller then parses the line with serde: what a line means never
 /// depends on which of the two read it.
@@ -159,8 +166,12 @@ fn fast_line(line: &[u8]) -> Option<Line<'_>> {
         Body::Word("remove")
     } else if r.tag(b"{\"new\":{\"sz\":\"").is_some() {
         let sz = r.str()?;
+        let insert_before = match r.tag(b",\"insertBefore\":") {
+            Some(()) => Some(r.uint()?),
+            None => None,
+        };
         r.tag(b"}}")?;
-        Body::Obj(Obj::New { sz })
+        Body::Obj(Obj::New { sz, insert_before })
     } else {
         r.tag(b"{\"update\":{\"origSz\":\"")?;
         let orig_sz = r.str()?;
@@ -234,7 +245,7 @@ mod tests {
     fn key(l: &Line) -> (u64, String, String, String, String) {
         let body = match &l.raw_book_diff {
             Body::Word(w) => format!("word {w}"),
-            Body::Obj(Obj::New { sz }) => format!("new {sz}"),
+            Body::Obj(Obj::New { sz, insert_before }) => format!("new {sz} {insert_before:?}"),
             Body::Obj(Obj::Update { orig_sz, new_sz }) => format!("update {orig_sz} {new_sz}"),
         };
         (l.oid, l.coin.into(), l.side.into(), l.px.into(), body)
@@ -242,10 +253,11 @@ mod tests {
 
     #[test]
     fn fast_path_reads_what_serde_reads_or_declines() {
-        let lines: [&[u8]; 14] = [
+        let lines: [&[u8]; 17] = [
             br#"{"oid":1,"coin":"BTC","side":"B","px":"90270.0","raw_book_diff":{"new":{"sz":"0.00031"}}}"#,
             br#"{"oid":2,"coin":"ETH","side":"A","px":"2964.0","raw_book_diff":"remove"}"#,
             br#"{"oid":18446744073709551615,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"update":{"origSz":"0.00031","newSz":"0.0001"}}}"#,
+            br#"{"oid":4,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1","insertBefore":3}}}"#,
             // Declined, and serde decides.
             br#"{"oid":18446744073709551616,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}"#,
             br#"{"oid":01,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}"#,
@@ -256,12 +268,14 @@ mod tests {
             br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"} "#,
             br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":"remove"}}"#,
             br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1","x":1}}}"#,
+            br#"{"oid":4,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1","insertBefore":null}}}"#,
+            br#"{"oid":4,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"insertBefore":3,"sz":"1"}}}"#,
             br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1"}}"#,
             br#"{"oid":1,"coin":"BTC","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1"}},"x":2}"#,
         ];
         for (i, line) in lines.iter().enumerate() {
             let fast = fast_line(line).map(|l| key(&l));
-            assert_eq!(fast.is_some(), i < 3, "line {i}");
+            assert_eq!(fast.is_some(), i < 4, "line {i}");
             if let Some(f) = fast {
                 assert_eq!(Some(f), by_serde(line), "line {i}");
             }
@@ -296,7 +310,13 @@ mod tests {
 "#;
         let d = parse_diffs(text, "BTC", Scale::perp(5)).unwrap();
         assert_eq!(d.len(), 3);
-        assert_eq!(d[0].kind, DiffKind::New { sz: Sz(31) });
+        assert_eq!(
+            d[0].kind,
+            DiffKind::New {
+                sz: Sz(31),
+                insert_before: None
+            }
+        );
         assert_eq!(
             d[1].kind,
             DiffKind::Update {

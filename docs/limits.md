@@ -54,7 +54,7 @@ Simulated cancels run after the block's takers: the counterfactual to Hyperliqui
 
 ## `queue_ahead_incomplete`
 
-**Trigger:** `assumptions["verification"]["full_seed_book"]` is False: an Oxford window, which starts with only the resting orders some event in it touches. Node data starts from a checkpoint that lists every resting order and never triggers it.
+**Trigger:** `assumptions["verification"]["full_seed_book"]` is False: a window of Oxford or July 2026 data, which starts with only the resting orders some event in it touches. Node data starts from a checkpoint that lists every resting order and never triggers it.
 
 **Bias:** the size ahead the simulator reports is a lower bound. It does not bias resting-order fills: an untouched order cannot make a resting order fill, and restarting windows 30 minutes later changed the predicted fills of **0 of 1,155,257** orders, with 99.8% of the true queue ahead seen. The missing orders can matter for hypothetical takers and for post-only rejection on the other side of the book.
 

@@ -8,22 +8,24 @@
     for source in data.coverage():
         print(source["name"], source["start"], source["end"])
 
-    paths = data.fetch_oxford("ETH", "2025-12-09T14:00Z", minutes=10, dest="oxford")
-    r = hl_replay.OxfordReplay(*paths, coin="ETH")
+    paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="july")
+    r = hl_replay.OxfordReplay(*paths, coin="SOL")
 
-The public L4 data with order statuses that hl-replay reads is the Oxford
-dataset: BTC, ETH and SOL, December 2025, before priority fees (Albers, Cucuringu, Howison,
-Shestopaloff; Zenodo record 18184441, doi:10.5281/zenodo.18184441, CC BY
-4.0). :func:`fetch_oxford` reads one window of it straight from Zenodo with
-HTTP range requests and writes the three files :class:`hl_replay.OxfordReplay`
-takes. Beyond the bundled fixtures, anything hl-replay reads from 2026, and
-from after the priority-fee cutover (2026-04-13), comes from a node
-(``docs/usage.md``, ``docs/live.md``, ``docs/extract.md``). A public dataset of
-July 2026 exists, which hl-replay does not read yet: D. Zhai, "Hyperliquid
-Level-4 Order Flow Data, July 2026: Ten Perpetual Markets", Zenodo record
-24563234, doi:10.5281/zenodo.24563234, CC BY 4.0. See ``docs/data.md``.
+Two public datasets have L4 data with order statuses, both CC BY 4.0 on
+Zenodo, and each has a fetcher that reads one window straight from there and
+writes the three files :class:`hl_replay.OxfordReplay` takes:
 
-Standard library only. The fetch logic is a port of
+- :func:`fetch_july_2026`: ten perps, July 2026, with priority fees (Zhai,
+  doi:10.5281/zenodo.24563234).
+- :func:`fetch_oxford`: BTC, ETH and SOL, December 2025, before priority
+  fees (Albers, Cucuringu, Howison, Shestopaloff,
+  doi:10.5281/zenodo.18184441).
+
+Any other month, any HIP-3 market, and books checked against the node's own
+need your own node (``docs/usage.md``, ``docs/live.md``,
+``docs/extract.md``). See ``docs/data.md``.
+
+Standard library only. The logic of ``fetch_oxford`` is a port of
 ``scripts/extract_oxford_fixture.py`` in the repository (which uses curl):
 both must give the same bytes for the same window.
 """
@@ -46,8 +48,11 @@ from pathlib import Path
 # lzma, urllib.request and http.client are imported where they are used:
 # some source-built Pythons lack _lzma, and `import hl_replay` must not need it.
 
-__all__ = ["FetchError", "coverage", "fetch_oxford", "fetch_node", "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS",
-           "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL"]
+__all__ = ["FetchError", "coverage", "fetch_july_2026", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node",
+           "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS", "JULY_2026_DOI"]
+
+from . import _july2026
+from ._july2026 import COINS as JULY_2026_COINS, DOI as JULY_2026_DOI
 
 # Version of the shape of the fetch manifest and of coverage() entries.
 SCHEMA = 1
@@ -135,9 +140,9 @@ def coverage() -> list[dict]:
     A list of JSON-safe dicts, one per source, each with ``"schema": 1``
     (the shape may gain keys; a key's meaning changes only with the schema
     number). Times are UTC, ISO 8601, inclusive. Sources: the Oxford L4
-    dataset (:func:`fetch_oxford`), the fixtures bundled with the package,
-    and your own node. A public dataset of July 2026 exists too, but
-    hl-replay does not read it yet (docs/data.md), so it is not listed.
+    dataset (:func:`fetch_oxford`), the July 2026 dataset
+    (:func:`fetch_july_2026`), the fixtures bundled with the package, and
+    your own node, the only source for everything else.
     """
     oxford = {
         "source": "oxford",
@@ -168,6 +173,31 @@ def coverage() -> list[dict]:
         "fetch": "hl_replay.data.fetch_oxford",
         "replay": "hl_replay.OxfordReplay",
         "status_archive_bytes": dict(_STATUS_ARCHIVE_BYTES),
+    }
+    july = {
+        "source": "july_2026",
+        "name": "Hyperliquid Level-4 order flow, July 2026 (Zhai)",
+        "coins": list(JULY_2026_COINS),
+        "start": "2026-07-01T00:00:00Z",
+        "end": "2026-07-31T06:59:59Z",
+        "notes": [
+            "Book diffs, order statuses and trades for 706 hours of July 2026, from the author's own node. "
+            "fetch_july_2026 refuses the hours with no files and the hours whose files end early "
+            "(unavailable_hours).",
+            "Use hours from 2026-07-18T08:00Z on. Priority fees were live all month, but the earlier book diffs do "
+            "not say which orders paid for their queue place (insertBefore): many of those hours fail to replay, "
+            "and queue places in the others can be wrong.",
+            "No checkpoints: a window starts with only the resting orders that something in it touches, as in "
+            "the Oxford data.",
+        ],
+        "unavailable_hours": _july2026.unavailable_hours(),
+        "doi": JULY_2026_DOI,
+        "url": f"https://doi.org/{JULY_2026_DOI}",
+        "license": "CC-BY-4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": _july2026.ATTRIBUTION,
+        "fetch": "hl_replay.data.fetch_july_2026",
+        "replay": "hl_replay.OxfordReplay",
     }
     bundled = [
         {
@@ -213,16 +243,14 @@ def coverage() -> list[dict]:
         "start": None,
         "end": None,
         "notes": [
-            "Everything from 2026, including every block after the priority-fee cutover "
-            f"({PRIORITY_FEES_FROM}), needs your own node: hl-replay distributes no 2026 "
-            "dataset beyond the bundled fixtures, and does not read the public one of July 2026 "
-            "yet (doi:10.5281/zenodo.24563234, docs/data.md).",
+            "Any time outside December 2025 and July 2026, any market outside those datasets, and any "
+            "replay checked against the node's own books needs your own node (docs/dataset.md).",
             "A node records from when you start it; it cannot fetch the past.",
         ],
         "docs": ["docs/record-a-node-window.md", "docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
         "replay": "hl_replay.NodeReplay",
     }
-    out = [oxford, *bundled, node]
+    out = [oxford, july, *bundled, node]
     for entry in out:
         entry["schema"] = SCHEMA
     return out
@@ -428,6 +456,84 @@ def fetch_oxford(
     return result(final)
 
 
+def fetch_july_2026(
+    coin: str,
+    start: datetime | str,
+    *,
+    minutes: int = 60,
+    dest: str | os.PathLike[str],
+    base_url: str = _july2026.BASE,
+    timeout: float = 60.0,
+    compresslevel: int = 6,
+    max_bytes: int | None = None,
+) -> tuple[str, str, str]:
+    """Fetch one window of the July 2026 L4 dataset; return (diffs, statuses, trades).
+
+    No account, no node and no key: the data is D. Zhai's open dataset on
+    Zenodo (doi:10.5281/zenodo.24563234, CC BY 4.0). Pass the tuple to
+    ``hl_replay.OxfordReplay(*paths, coin=coin)``.
+
+    ``coin`` is one of :data:`JULY_2026_COINS`. ``start`` is the start of a
+    UTC hour from 2026-07-01 00:00 to 2026-07-31 06:00, as a ``datetime`` or
+    an ISO 8601 string. The window is cut by block time, always
+    between two blocks, and its edges can be up to 10 seconds off, where a
+    file of the dataset starts or ends. The files are named by when the
+    dataset's node wrote them, and on busy days that node was up to an hour
+    or more behind, so a window can need more than one file.
+
+    Pick an hour from 2026-07-18 08:00 on. Earlier files do not say which
+    orders paid for their queue place, so many of those hours fail
+    ``OxfordReplay``'s checks and queue places in the rest can be wrong; an
+    earlier ``start`` gives a ``UserWarning``.
+
+    One hour is three range requests: the coin's order statuses, and the
+    book diffs and trades of all ten coins. The diffs are most of it, 20 to
+    120 MB; a shorter window downloads less. ``max_bytes`` aborts the fetch
+    once more than that many bytes have been downloaded.
+
+    Raises ``ValueError`` before any request for a coin, time or hour the
+    dataset does not have (its node was down for 38 hours) or whose source
+    file ends early (``coverage()`` lists both), and :class:`FetchError`
+    when the server, the network or the data does not give the whole window.
+    Files are published, reused and checked as :func:`fetch_oxford` does:
+    ``dest/<coin>_<yyyymmdd>_<hh>_<seconds>s/`` with a manifest, all or
+    nothing.
+
+    The dataset has no checkpoints. ``OxfordReplay`` checks the window
+    against its order statuses and trades, not against the exchange's book,
+    and an order that rests untouched through the window is not seen
+    (``docs/limits.md``). Credit the author and the DOI in anything you
+    share from it, and say it was modified.
+    """
+    return _july2026.fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_bytes)
+
+
+def fetch_july_2026_rejected(
+    coin: str,
+    start: datetime | str,
+    *,
+    dest: str | os.PathLike[str],
+    base_url: str = _july2026.BASE,
+    timeout: float = 60.0,
+    compresslevel: int = 6,
+    max_bytes: int | None = None,
+) -> str:
+    """Fetch one hour of the orders the exchange rejected; return the file's path.
+
+    From the same dataset as :func:`fetch_july_2026`, which leaves them out
+    because they never reach the book. The file holds the orders whose
+    status ends in "Rejected" (post-only orders that would have crossed, IOC
+    orders with nothing to match, orders over a margin or position limit),
+    one 54-byte record each, gzipped, in the layout of the order-status
+    file. The dataset's ``mapdir.tar.xz`` names the status numbers. No
+    replay reads this file.
+
+    One range request, from about 0.03 MB (PUMP) to 26 MB (BTC) on average.
+    The other arguments and errors are those of :func:`fetch_july_2026`.
+    """
+    return _july2026.fetch(coin, start, 60, dest, base_url, timeout, compresslevel, max_bytes, rejected=True)[0]
+
+
 # hl-replay distributes no node dataset (docs/dataset.md), so fetch_node has
 # no default address: it reads archives that someone else hosts or built.
 NODE_DATASET_URL = None
@@ -605,7 +711,7 @@ class _Source:
         return b"".join(self.chunks(rel))
 
 
-def _check_existing(final, names, expect):
+def _check_existing(final, names, expect, writer="hl_replay.data.fetch_oxford"):
     """A set published by an earlier fetch of the same request: same schema,
     writer, window and source URLs, and files matching their SHA-256."""
     why = None
@@ -613,7 +719,7 @@ def _check_existing(final, names, expect):
         m = json.loads((final / names["manifest"]).read_text(encoding="utf-8"))
         if type(m.get("schema")) is not int or m["schema"] != SCHEMA:
             why = f"manifest schema {m.get('schema')!r}, expected {SCHEMA}"
-        elif m.get("written_by") != "hl_replay.data.fetch_oxford":
+        elif m.get("written_by") != writer:
             why = f"written by {m.get('written_by')!r}"
         elif any(m.get(k) != expect[k] for k in ("coin", "date", "hour", "window_seconds")):
             why = "its manifest records another window"
@@ -677,16 +783,17 @@ def _validate(coin, start, minutes):
     avail = (f"the Oxford L4 dataset has {', '.join(OXFORD_COINS)} for every hour from "
              f"{OXFORD_FIRST_HOUR:%Y-%m-%dT%H:%MZ} to {OXFORD_LAST_HOUR:%Y-%m-%dT%H:%MZ} (UTC)")
     if not isinstance(coin, str) or coin.upper() not in OXFORD_COINS:
-        raise ValueError(f"no Oxford data for coin {coin!r}: {avail}. Other markets need your own "
+        july = (" The July 2026 dataset has it: fetch_july_2026."
+                if isinstance(coin, str) and coin.upper() in JULY_2026_COINS else "")
+        raise ValueError(f"no Oxford data for coin {coin!r}: {avail}.{july} Other markets need your own "
                          "node (docs/data.md)")
     coin = coin.upper()
     if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 60:
         raise ValueError(f"minutes must be an integer from 1 to 60, not {minutes!r}")
     t = _parse_start(start)
     if not OXFORD_FIRST_HOUR <= t <= OXFORD_LAST_HOUR + timedelta(minutes=59, seconds=59, microseconds=999_999):
-        later = (" Data from 2026, including everything after the priority-fee cutover "
-                 f"({PRIORITY_FEES_FROM}), needs your own node: hl-replay does not read the public "
-                 "July 2026 dataset yet (docs/data.md)." if t.year >= 2026 else "")
+        later = (" For July 2026 use fetch_july_2026; anything else after the priority-fee cutover "
+                 f"({PRIORITY_FEES_FROM}) needs your own node (docs/data.md)." if t.year >= 2026 else "")
         raise ValueError(f"{t:%Y-%m-%dT%H:%M:%SZ} is outside the data: {avail}.{later}")
     if (t.minute, t.second, t.microsecond) != (0, 0, 0):
         raise ValueError(f"start {t:%Y-%m-%dT%H:%M:%SZ} must be the start of a UTC hour: the dataset's "
