@@ -107,7 +107,7 @@ fn paying_for_priority_keeps_a_probe_from_being_passed() {
         while let Some(b) = sim.step() {
             b.unwrap();
             n += 1;
-            if n % 200 == 0 {
+            if n.is_multiple_of(200) {
                 if let Some(&id) = ids.last() {
                     if sim.order(id).status == Status::Resting {
                         sim.cancel(id);
