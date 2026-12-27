@@ -400,6 +400,15 @@ struct Tally {
     neither: u32,
 }
 
+/// hftbacktest fills each of the user's orders on its own, so the test
+/// orders do not share what traded here either.
+fn each_on_its_own() -> SimConfig {
+    SimConfig {
+        flow: Flow::PerOrder,
+        ..SimConfig::default()
+    }
+}
+
 /// Send the same test orders to both simulators and sort every
 /// difference into a named reason, checked against the data.
 fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
@@ -417,13 +426,7 @@ fn compare(case: &Case, name: &str) -> (usize, u64, Tally) {
         ..ReplayConfig::default()
     };
     let replay = Replay::new(case.seed.clone(), events, cfg);
-    // hftbacktest fills each of the user's orders on its own, so the test
-    // orders do not share what traded here either.
-    let sim_cfg = SimConfig {
-        flow: Flow::PerOrder,
-        ..SimConfig::default()
-    };
-    let mut sim = Simulator::unverified(replay, sim_cfg);
+    let mut sim = Simulator::unverified(replay, each_on_its_own());
     if let Some(paid) = &case.paid {
         sim = sim.with_paid_takers(paid.iter().copied());
     }

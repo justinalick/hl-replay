@@ -2460,9 +2460,9 @@ impl Live {
         let (alo_at, taker_at) = arrival_points(&self.scratch, paid && ts >= PRIORITY_FEES_LIVE_NS);
         let paying = self.paying_arrivals(k, b, paid);
         let mut paying = paying.into_iter().peekable();
-        let n = self.scratch.len();
+        let len = self.scratch.len();
         let mut resting = self.resting_in(k);
-        for i in 0..=n {
+        for i in 0..=len {
             if i == alo_at {
                 self.arrive(k, b, |v| v.tif == Tif::Alo);
                 resting = self.resting_in(k);
@@ -2474,7 +2474,7 @@ impl Live {
                 self.arrive(k, b, |v| v.tif != Tif::Alo && v.rate == 0);
                 resting = self.resting_in(k);
             }
-            if i == n {
+            if i == len {
                 break;
             }
             let e = self.scratch[i];
@@ -2484,12 +2484,14 @@ impl Live {
                 let mut pool = lots_offered(&e, traded);
                 for &id in &resting {
                     let v = &mut self.virtuals[id];
-                    let Some(q) = v.queue.as_mut() else { continue };
+                    let Some(queue) = v.queue.as_mut() else {
+                        continue;
+                    };
                     let pool = (self.cfg.flow == Flow::Shared).then_some(&mut pool);
-                    let filled = q.on_flow(&e, traded, left, pool);
+                    let filled = queue.on_flow(&e, traded, left, pool);
                     if filled > 0 {
                         v.fills.push((b, Sz(filled)));
-                        if q.remaining().0 == 0 {
+                        if queue.remaining().0 == 0 {
                             v.state = VirtualState::Filled;
                         }
                     }
@@ -2498,8 +2500,8 @@ impl Live {
             book.apply(&e).map_err(|err| err.to_string())?;
         }
         for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
-            if let Some(q) = v.queue.as_mut() {
-                q.end_block();
+            if let Some(queue) = v.queue.as_mut() {
+                queue.end_block();
             }
         }
         Ok(())

@@ -3744,15 +3744,15 @@ mod tests {
                 .with_alo_priority(0, FxHashMap::from_iter([(4, 900)]));
             step(&mut s);
             s.set_alo_rate(rates[0]);
-            let a = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            let first = s.submit(BID, Px(100), Sz(2), Tif::Alo);
             step(&mut s);
             step(&mut s);
             s.set_alo_rate(rates[1]);
-            let b = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            let second = s.submit(BID, Px(100), Sz(2), Tif::Alo);
             while let Some(x) = s.step() {
                 x.unwrap();
             }
-            (s.order(a).filled.0, s.order(b).filled.0)
+            (s.order(first).filled.0, s.order(second).filled.0)
         };
         for impact in [false, true] {
             assert_eq!(run([0, 0], 100, false, impact), (2, 1), "time");
