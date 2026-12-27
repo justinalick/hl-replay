@@ -34,7 +34,7 @@ No vendor data, API keys, wallet addresses or machine paths in code, tests, fixt
 
 - the Oxford L4 dataset (CC BY 4.0): `tests/fixtures/oxford`, with its [ATTRIBUTION.md](tests/fixtures/oxford/ATTRIBUTION.md);
 - the project's own mainnet node, in the two node fixtures the maintainer approved: SOL in `tests/fixtures/node` (ROADMAP M26) and the HIP-3 market xyz:GOLD in `tests/fixtures/node_hip3` (ROADMAP M30). Every user address in them is replaced by a sequential pseudonym; each README says how they were cut and gives their SHA-256 sums. Adding node data beyond these needs the maintainer's approval first;
-- hand-written or generated data: `tests/fixtures/markets` (synthetic market metadata), `tests/fixtures/blocks_500.jsonl.zst` (synthetic blocks), and anything the tests generate.
+- hand-written or generated data: `tests/fixtures/markets` (synthetic market metadata), `tests/fixtures/blocks_500.jsonl.zst` (synthetic blocks), `tests/fixtures/block_manifest` (seven hand-written blocks), and anything the tests generate.
 
 ## Breaking changes
 

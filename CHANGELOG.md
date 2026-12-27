@@ -4,6 +4,7 @@
 
 - `hl-replay check` ends each replayable window with the number of orders resting at its last checkpoint, as in `; 11939 orders rest at 1260160000` (`closing` in `--json` and Python). It loads that checkpoint to count, so one that can't be read is now noted ([#140](https://github.com/justinalick/hl-replay/issues/140)).
   - **Breaking (Rust):** `check::Window` has a new public field, `closing`.
+- **Refused now, accepted before:** a `.gz` or `.zst` input that unpacks to more than 64 MiB plus 200 times its size (the committed node, checkpoint and Oxford files unpack to under 30 times); an `extract` archive whose manifest names a file outside its directory; an info-server answer over 1 MiB (the snapshot itself goes to a file and has no such limit).
 
 ## 0.12.0 (2026-12-27)
 
