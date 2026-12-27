@@ -1,4 +1,6 @@
-# <img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="48" height="48"> hyperghost
+<img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="72" height="72" align="right">
+
+# hyperghost
 
 [![CI](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/hyperghost?label=pypi)](https://pypi.org/project/hyperghost/)
