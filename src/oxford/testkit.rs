@@ -88,7 +88,13 @@ impl Case {
         let (px, sz) = at;
         self.orders.insert(oid, (side, px, sz));
         self.status(ts, user, status_id::OPEN, oid).tif_id = tif;
-        self.diff(oid, DiffKind::New { sz: Sz(sz) });
+        self.diff(
+            oid,
+            DiffKind::New {
+                sz: Sz(sz),
+                insert_before: None,
+            },
+        );
     }
 
     /// `user` places order `oid` of size [`SZ`] at [`PX`], and it rests.
@@ -96,11 +102,28 @@ impl Case {
         self.add_at(ts, user, oid, side, tif, (PX, SZ));
     }
 
+    /// `user` places post-only order `oid` of size [`SZ`] at [`PX`], and a
+    /// priority fee puts it directly in front of `anchor`.
+    pub fn add_paid(&mut self, ts: u64, user: u32, oid: u64, side: Side, anchor: u64) {
+        self.add(ts, user, oid, side, tif_id::ALO);
+        if let Some(DiffKind::New { insert_before, .. }) =
+            self.diffs.last_mut().map(|d| &mut d.kind)
+        {
+            *insert_before = Some(anchor);
+        }
+    }
+
     /// `user`'s trigger order `oid` activates and rests.
     pub fn activate(&mut self, ts: u64, user: u32, oid: u64, side: Side) {
         self.orders.insert(oid, (side, PX, SZ));
         self.status(ts, user, status_id::TRIGGERED, oid).is_trigger = true;
-        self.diff(oid, DiffKind::New { sz: Sz(SZ) });
+        self.diff(
+            oid,
+            DiffKind::New {
+                sz: Sz(SZ),
+                insert_before: None,
+            },
+        );
     }
 
     /// Order `oid` leaves the book with terminal status `status`, which

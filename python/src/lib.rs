@@ -91,6 +91,7 @@ fn load_oxford(
             ("blocks_with_several_batches", r.blocks_with_several_batches),
             ("modifies", r.modifies),
             ("seeds", r.seeds),
+            ("seeds_moved_ahead", r.seeds_moved_ahead),
             ("fills", r.fills),
             ("fills_time_confirmed", r.fills_time_confirmed),
             ("fills_size_confirmed", r.fills_size_confirmed),
