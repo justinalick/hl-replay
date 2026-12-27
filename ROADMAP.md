@@ -542,7 +542,19 @@ Why: a reviewer has five minutes. The README is 963 words against this file's li
 - [ ] The withdrawn 0.3.0 readings move from the body of cancel-first.md and priority-rules.md to an archive page, with superseded result files and this file's finished milestones. Nothing published is deleted
 - [ ] The post-only-before-takers figure (10.5%, provisional since issue 30) is relabeled, or marked provisional everywhere it appears
 
-**If time runs short,** M40 waits first, then M39. No shipped feature is removed to make room.
+### M42. Find the first block where two readers differ
+
+Why: an outside user replayed the public SOL fixture with their own reader and asked for this. Today two readers can compare only at checkpoints, 10,000 blocks apart. `check` lists missing block ranges per stream but no counts or contents per block, the `extract` manifest has block, event and byte counts per interval file, the replay's own digest covers level totals and not the queue order, and `matching --verify-trace` finds the first differing block only for small synthetic cases.
+
+- [ ] An optional file with one line per block. Per stream: present with events, present and empty, or missing; the event count; a digest of the ordered events. For the book: a digest of the queue at every level the block changed, and of the whole book at the start and at each checkpoint
+- [ ] The bytes that are hashed are written down, with a reference in plain Python that uses nothing from hl-replay and gives the same file on the SOL and xyz:GOLD fixtures
+- [ ] A compare command names the first differing block and which part differs: coverage, events or book. Tests: a dropped block, two swapped events, one order moved in its queue
+- [ ] Off by default, and replay speed and output are unchanged without it
+- [ ] The file is published for the bundled fixtures only. The docs warn that it is not anonymous: a digest of a small block can be tested against guessed contents, so a user should not share one made from data they keep private
+
+Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
+
+**If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.
 
