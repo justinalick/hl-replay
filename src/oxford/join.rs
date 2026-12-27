@@ -58,6 +58,10 @@
 //! every live order it passes is a seed placed at most 400 ms before it.
 //! Anything else is left alone and fails reconciliation. A seed that paid
 //! and is never taken out of turn keeps its oid place, unnoticed.
+//!
+//! Trigger orders that triggered in the same millisecond have no recorded
+//! order either, and oid order is only a tie-break for them. The first trade
+//! that takes one ahead of another settles it the same way, in any data.
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
@@ -167,8 +171,8 @@ pub struct Joined {
     /// of the order the modify placed.
     pub modifies: usize,
     /// Seeds moved ahead of others at their level because a trade took them
-    /// first: places bought before the window with an ALO priority fee (see
-    /// the module docs). Always zero when no add names an `insertBefore`.
+    /// first: places bought before the window with an ALO priority fee, and
+    /// ties between orders that triggered together (see the module docs).
     pub seeds_moved_ahead: usize,
     /// Problems found while joining.
     pub issues: Vec<JoinIssue>,
@@ -472,13 +476,13 @@ impl<'a> Joiner<'a> {
         self.out.trades = self.trades[..self.next_trade].to_vec();
         self.classify();
         queue_seeds(&mut self.out.seeds);
-        self.move_paid_seeds();
+        self.move_seeds_ahead();
         self.out
     }
 
-    /// Move seeds that a trade shows to have bought their place ahead of the
-    /// seeds they passed (see the module docs).
-    fn move_paid_seeds(&mut self) {
+    /// Move seeds that a trade shows to stand ahead of others at their level,
+    /// where the data leaves their order open (see the module docs).
+    fn move_seeds_ahead(&mut self) {
         let paid_places = |e: &Event| {
             matches!(
                 e.kind,
@@ -488,10 +492,12 @@ impl<'a> Joiner<'a> {
                 }
             )
         };
-        if !self.out.events.iter().any(paid_places) {
+        let paid = self.out.events.iter().any(paid_places);
+        let seeds = &self.out.seeds;
+        // Tied trigger orders are next to each other (`queue_seeds`).
+        if !paid && !seeds.windows(2).any(|w| triggered_together(&w[0], &w[1])) {
             return;
         }
-        let seeds = &self.out.seeds;
         let index: FxHashMap<u64, usize> =
             seeds.iter().enumerate().map(|(i, s)| (s.oid, i)).collect();
         // Every level's seeds, front first, as indices into `seeds`.
@@ -531,10 +537,12 @@ impl<'a> Joiner<'a> {
                     };
                     let at = level.iter().position(|&k| k == i).unwrap_or(0);
                     let passed: Vec<usize> = level[..at].iter().filter(live).copied().collect();
-                    if !passed.is_empty()
-                        && self.is_post_only(e.oid)
-                        && passed.iter().all(|&k| fee_reaches(&seeds[k], &seeds[i]))
-                    {
+                    let may_pay = paid && self.is_post_only(e.oid);
+                    let order_open = |&k: &usize| {
+                        may_pay && fee_reaches(&seeds[k], &seeds[i])
+                            || triggered_together(&seeds[k], &seeds[i])
+                    };
+                    if !passed.is_empty() && passed.iter().all(order_open) {
                         let front = level.iter().position(|k| *k == passed[0]).unwrap_or(0);
                         level[front..=at].rotate_right(1);
                         moved += 1;
@@ -581,6 +589,12 @@ fn fee_reaches(earlier: &SeedOrder, later: &SeedOrder) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether two trigger orders triggered in the same millisecond.
+fn triggered_together(a: &SeedOrder, b: &SeedOrder) -> bool {
+    let ms = |s: &SeedOrder| s.created_ns.map(|ns| ns / 1_000_000);
+    a.triggered && b.triggered && a.created_ns.is_some() && ms(a) == ms(b)
 }
 
 /// Put seeds in the order they joined their queues. Oids are handed out in
@@ -714,6 +728,31 @@ mod tests {
         assert_eq!(f(402, tif_id::ALO, true), (vec![1, 2], 0));
         assert_eq!(f(0, tif_id::GTC, true), (vec![1, 2], 0));
         assert_eq!(f(0, tif_id::ALO, false), (vec![1, 2], 0));
+    }
+
+    /// BTC, 2026-07-22 15:03:39 UTC: two take-profit orders that triggered
+    /// together filled in the reverse of their oid order.
+    #[test]
+    fn a_trade_settles_the_order_of_seeds_that_triggered_together() {
+        let ms = 1_000_000;
+        let ts = 10_000 * ms;
+        let seeds = |second_diff_ms: u32| {
+            let mut c = Case::default();
+            c.seed(1, BID, PX, SZ);
+            c.seed(2, BID, PX, SZ);
+            c.taker(ts, 9, 50, 2);
+            c.fill(ts, 2, 2, 50);
+            for (oid, diff) in [(1, 5_000), (2, second_diff_ms)] {
+                c.remove(ts + ms, 1, oid, status_id::CANCELED);
+                let r = c.status_mut(oid, status_id::CANCELED);
+                (r.triggered, r.tif_id, r.timestamp_diff_ms) = (true, tif_id::GTC, diff);
+            }
+            let j = c.join();
+            let oids: Vec<u64> = j.seeds.iter().map(|s| s.oid).collect();
+            (oids, j.seeds_moved_ahead)
+        };
+        assert_eq!(seeds(5_000), (vec![2, 1], 1));
+        assert_eq!(seeds(4_999), (vec![1, 2], 0)); // triggered a millisecond later
     }
 
     /// Audit finding 6: up to 0.1.1 the book had room for every order the

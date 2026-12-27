@@ -157,8 +157,8 @@ pub struct Report {
     /// Seeds with an `open` status in the window's first block: their `new`
     /// diff ended the previous file.
     pub seeds_opened_in_first_block: usize,
-    /// Seeds a trade showed to have bought their place with an ALO priority
-    /// fee before the data (see [`Joined::seeds_moved_ahead`]).
+    /// Seeds a trade showed to stand ahead of their oid place (see
+    /// [`Joined::seeds_moved_ahead`]).
     pub seeds_moved_ahead: usize,
     /// Adds of orders that traded as the aggressor before they rested.
     pub adds_partially_filled_on_arrival: usize,
