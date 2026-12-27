@@ -92,6 +92,8 @@ Until 0.11.0 the cost of a simulation grew with the orders in it: every update w
 
 The machine's speed moved by half or more between runs, so the ranges are what repeated runs gave: 3 before and 6 after for the held-out test, the best of 3 passes for each Rust strategy (3 such runs after, 1 before), the best of 2 for Python (2 runs each). The old cost grew with orders times blocks, so the gain depends on the length of the run and on how many orders it places. The replay itself, loading and verification are not faster. What is left in Python is mostly the call into the strategy.
 
+On our own node's private recording (2026-12-16, two windows run before and after on one busy machine, one window at a time, one run each) the whole held-out run went from 8 min 14 s to 1 min 52 s on SOL (4.4x) and from 51 s to 7 s on xyz:GOLD (7x), with the same bytes out.
+
 `cargo bench --bench replay -- runner_requoter` times such a strategy on the Oxford fixture.
 
 ## Per-update latency

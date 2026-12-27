@@ -18,7 +18,7 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `fills_err_low`
 
-**Trigger:** every result. The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on one thin HIP-3 market, where it recovered far less.
+**Trigger:** every result. It is about one order at a time; several open at once can err high ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on one thin HIP-3 market, where it recovered far less.
 
 **Bias:** predicted fills of resting orders are too few, not too many. On real resting orders held out of the replay, the simulator recovered **61.2%** [55.3, 67.1] of real maker fill notional on Oxford data (December 2025) and **60.5%** [54.6, 65.6] on node data (December 2026), BTC, ETH and SOL (node figure rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](corrections.md)). The miss is largest at the front of a new level and for GTC orders that rest; partial fills before a cancel get none. On the thin HIP-3 market xyz:GOLD (70 minutes, 224 traded orders) it was 23.9% [5.4, 43.7], so on other markets it may err further low. No held-out order that never traded got a predicted fill, but that is a consistency check, not a measure of invented fills.
 
@@ -28,9 +28,13 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 **Trigger:** every result. The text differs with `impact`.
 
-Simulated orders never change the historical book, and nobody reacts to them. With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+Simulated orders never change the historical book, and nobody reacts to them.
 
-**Evidence:** [README](../README.md#evidence) ("What the evidence does not show"), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
+**Bias, without `impact`:** each simulated order reads the recorded trades on its own, so several open at once on one side can fill on the same traded size. For one order at a time nothing changes; for a ladder, total fills are too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Quoting more than one price per side, or several strategies in one run? Use `impact=True`.
+
+With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+
+**Evidence:** [results.md](results.md#what-the-evidence-does-not-show), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
 
 ## `latency_in_blocks`
 

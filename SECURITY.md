@@ -30,4 +30,4 @@ hl-replay reads files and network input it does not control. These are in scope:
 
 ## Supported versions
 
-Only the latest minor release gets fixes, security fixes included (today 0.6.x).
+Only the latest minor release gets fixes, security fixes included (today 0.12.x).
