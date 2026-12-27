@@ -5,7 +5,7 @@
 //! ```text
 //! cargo run --release --example holdout_paid -- \
 //!     <node dir> <checkpoints dir> <COIN> <LABEL> <asset id> <replica_cmds files...> \
-//!     [--from B] [--to B] [--sz-decimals D] [--placements-only]
+//!     [--from B] [--to B] [--sz-decimals D] [--placements-only] [--first-in-block]
 //! ```
 //!
 //! The window is verified against every checkpoint in it first. Then:
@@ -18,6 +18,11 @@
 //! 3. the orders that paid are run twice more, with twins that pay nothing
 //!    and twins that pay 100 bp, more than anyone: what the simulator says
 //!    without the fee, and a control that must predict too much.
+//!
+//! `--first-in-block` replaces step 3 with one more pass over every eligible
+//! order: the twin pays what the order paid and is placed first in its block
+//! ([`hyperghost::sim::Simulator::assume_first_in_block`]), the other bound of
+//! in-block placement (`docs/fidelity-node.md`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -43,6 +48,7 @@ struct Args {
     to: Option<u64>,
     sz_decimals: Option<u32>,
     placements_only: bool,
+    first_in_block: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -52,6 +58,7 @@ fn parse() -> Result<Args, String> {
         to: None,
         sz_decimals: None,
         placements_only: false,
+        first_in_block: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -63,6 +70,7 @@ fn parse() -> Result<Args, String> {
                 a.sz_decimals = Some(val()?.parse().map_err(|e| format!("--sz-decimals: {e}"))?);
             }
             "--placements-only" => a.placements_only = true,
+            "--first-in-block" => a.first_in_block = true,
             _ => a.pos.push(x),
         }
     }
@@ -110,7 +118,7 @@ impl Group {
     }
 }
 
-const SUMS: [&str; 24] = [
+const SUMS: [&str; 28] = [
     "orders",
     "traded",
     "twin_traded",
@@ -135,6 +143,10 @@ const SUMS: [&str; 24] = [
     "top",
     "top_over",
     "top_false_fills",
+    "first",
+    "first_over",
+    "first_false_fills",
+    "first_false_usd",
 ];
 type Cell = [f64; SUMS.len()];
 type Key = (u64, &'static str, &'static str, &'static str, &'static str);
@@ -185,6 +197,7 @@ fn cells(
     own: &[HeldOut],
     zero: &[HeldOut],
     top: &[HeldOut],
+    first: &[HeldOut],
 ) -> (BTreeMap<Key, Cell>, u64) {
     let unit = 10f64.powi(
         -(i32::try_from(scale.px_decimals).expect("small")
@@ -192,7 +205,7 @@ fn cells(
     );
     let by =
         |v: &[HeldOut]| -> HashMap<u64, HeldOut> { v.iter().map(|h| (h.oid, h.clone())).collect() };
-    let (zero, top) = (by(zero), by(top));
+    let (zero, top, first) = (by(zero), by(top), by(first));
     let mut out: BTreeMap<Key, Cell> = BTreeMap::new();
     let mut excluded = 0;
     for h in own {
@@ -255,6 +268,16 @@ fn cells(
             add(c, "top_over", usd(t.twin_filled.0.saturating_sub(real)));
             let false_fill = real == 0 && t.twin_filled.0 > 0;
             add(c, "top_false_fills", f64::from(u8::from(false_fill)));
+        }
+        if let Some(f) = first.get(&h.oid) {
+            let got = f.twin_filled.0;
+            add(c, "first", usd(got));
+            if real > 0 {
+                add(c, "first_over", usd(got.saturating_sub(real)));
+            } else if got > 0 {
+                add(c, "first_false_fills", 1.0);
+                add(c, "first_false_usd", usd(got));
+            }
         }
     }
     (out, excluded)
@@ -386,15 +409,15 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
 
     let map = Arc::new(rates.rate_map());
     let cands = fidelity::candidates_paid(events, false, &rates);
-    let opts = |twin_rate| HoldoutOpts {
-        first_in_block: false,
+    let opts = |twin_rate, first_in_block| HoldoutOpts {
+        first_in_block,
         paid_takers: Some(paid_takers.clone()),
         assume_window_adds_paid: false,
         alo_rates: Some(Arc::clone(&map)),
         twin_rate,
         replay: cfg,
     };
-    let own = fidelity::holdout_with(&start, events, &cands.eligible, &opts(None))?;
+    let own = fidelity::holdout_with(&start, events, &cands.eligible, &opts(None, false))?;
     eprintln!("own rate: {} orders", own.len());
 
     let jumped: HashSet<u64> = events
@@ -436,11 +459,29 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
                 .is_some_and(|(g, _)| matches!(g, Group::Jumped | Group::PaidBack))
         })
         .collect();
-    let zero = fidelity::holdout_with(&start, events, &payers, &opts(Some(0)))?;
-    let top = fidelity::holdout_with(&start, events, &payers, &opts(Some(TOP_RATE)))?;
+    let (zero, top, firsts) = if a.first_in_block {
+        let f = fidelity::holdout_with(&start, events, &cands.eligible, &opts(None, true))?;
+        eprintln!("first in block: {} orders", f.len());
+        (Vec::new(), Vec::new(), f)
+    } else {
+        (
+            fidelity::holdout_with(&start, events, &payers, &opts(Some(0), false))?,
+            fidelity::holdout_with(&start, events, &payers, &opts(Some(TOP_RATE), false))?,
+            Vec::new(),
+        )
+    };
     let one_block: HashSet<u64> = cands.within_one_block.iter().copied().collect();
-    let (cells, excluded) = cells(first.ts_ns, market.scale, &groups, &own, &zero, &top);
+    let (cells, excluded) = cells(
+        first.ts_ns,
+        market.scale,
+        &groups,
+        &own,
+        &zero,
+        &top,
+        &firsts,
+    );
     let mut out = head;
+    out["first_in_block"] = a.first_in_block.into();
     out["coverage"] = coverage(&start, events, market.scale, &groups, &one_block, &rates)?;
     out["excluded_crossed"] = excluded.into();
     out["cell_columns"] = json!(

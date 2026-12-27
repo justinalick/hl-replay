@@ -748,7 +748,8 @@ def _set_default_modes(d):
 def _current_umask(parent) -> int:
     """The process umask, read without changing it (``os.umask`` would set
     it process-wide, racing other threads): from /proc on Linux, else from
-    the mode ``os.mkdir`` gives a probe directory."""
+    the mode ``os.mkdir`` gives a probe directory, made inside a
+    private one so that no other user can swap it."""
     try:
         with open("/proc/self/status", encoding="ascii") as f:
             for line in f:
@@ -756,12 +757,10 @@ def _current_umask(parent) -> int:
                     return int(line.split()[1], 8)
     except (OSError, ValueError, IndexError):
         pass
-    probe = Path(tempfile.mktemp(prefix=".umask.", dir=parent))
-    os.mkdir(probe)
-    try:
+    with tempfile.TemporaryDirectory(prefix=".umask.", dir=parent) as private:
+        probe = Path(private) / "probe"
+        os.mkdir(probe)
         return 0o777 & ~probe.stat().st_mode
-    finally:
-        os.rmdir(probe)
 
 
 def _parse_start(start: datetime | str) -> datetime:

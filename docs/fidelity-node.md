@@ -109,7 +109,37 @@ For that last part, placing the twin at the real order's own rank would be the e
 - **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
 - **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
 - **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
-- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run.
+- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate is defined next.
+
+### The bracket with real fee rates
+
+Definition, fixed before the run:
+
+- **Orders and data.** The eligible orders of the fee test ([fidelity-paid.md](fidelity-paid.md)), the same six windows and the same `replica_cmds` files. Historical orders are placed by the rate they paid.
+- **Two passes.** Each twin pays its own order's rate. One pass places it last in its block (the default, the fee test's own pass), the other first (`assume_first_in_block`). Nothing else differs.
+- **Reported.** Fill recall for both and for the exact place, pooled and by what the order paid, with the fee test's bootstrap over five-minute buckets. For first in block also the fill beyond the real order's on orders that traded, and the count and notional of fills on orders that never traded.
+- **Check.** The default pass must reproduce the fee test's published sums. If it does not, the run is rejected.
+- **Reading.** First minus default is the most that in-block arrival can be worth once fees are right. It is a bound, not an estimate: first in block can fill where the real order did not. The fee test left 1.1 points between the default and the exact place, so a gain well above that would mean the bound mostly invents fills, and would be reported as that.
+
+Result, at e844ae9, all six windows. The default pass reproduces the fee test's sums. Recall counts a twin's fill up to the real order's own, as in the table above; what it fills beyond that is in the last two columns.
+
+| | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First minus default | First: filled beyond the real order | First: fills on orders that never traded |
+|---|---:|---:|---|---|---|---|---:|---:|
+| Paid and went ahead (`insertBefore`) | 780,042 | 93.4 M | 68.1% [64.6, 71.1] | 70.2% [66.8, 73.1] | 71.7% [68.3, 74.7] | 3.7 [2.9, 4.5] | 1.0% | 1,706, $7.4 M (7.9% of real) |
+| Paid, nothing to go ahead of | 332,830 | 42.3 M | 60.1% [55.0, 64.5] | 63.2% [58.1, 67.3] | 64.6% [59.4, 68.7] | 4.4 [2.5, 7.3] | 0.9% | 970, $6.4 M (15.0%) |
+| Post-only, paid nothing | 4,194,015 | 191.6 M | 73.7% [67.1, 79.9] | 74.6% [68.3, 80.6] | 75.5% [69.5, 81.2] | 1.8 [1.2, 2.7] | 0.5% | 889, $6.1 M (3.2%) |
+| GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.8, 22.4] | 16.1% | 16.1% | 0.0 | 0.0% | 0 |
+| **All held-out orders** | 5,323,418 | 370.8 M | 64.0% [59.4, 67.8] | 65.3% [60.9, 68.9] | 66.3% [62.1, 69.8] | 2.4 [1.8, 3.0] | 0.6% | 3,565, $19.8 M (5.3%) |
+| The orders of the table above (all but the first row) | 4,543,376 | 277.4 M | 62.6% [56.9, 67.5] | 63.7% [58.2, 68.3] | 64.5% [59.2, 68.9] | 1.9 [1.3, 2.7] | 0.5% | 1,859, $12.4 M (4.5%) |
+| BTC | 2,983,145 | 318.2 M | 63.7% [58.3, 67.9] | 64.9% [59.9, 69.0] | 65.9% [61.0, 69.8] | 2.3 [1.7, 3.0] | 0.6% | 2,630, $17.8 M (5.6%) |
+| ETH | 1,296,027 | 38.7 M | 61.9% [56.2, 66.6] | 64.2% [58.4, 69.0] | 65.8% [60.1, 70.7] | 3.9 [2.6, 5.8] | 0.7% | 621, $1.7 M (4.5%) |
+| SOL | 1,044,246 | 14.0 M | 76.7% [58.8, 83.5] | 77.1% [59.5, 83.7] | 77.4% [60.2, 83.9] | 0.7 [0.3, 1.6] | 0.1% | 314, $0.3 M (1.8%) |
+
+- **With fees right, the two settings sit on either side of the real place.** Last in block is 1.3 points under the exact place and first in block is 1.0 point over it (64.0%, 65.3%, 66.3%). Without fees first in block stayed under the exact place, because the missing fee held every paying twin back.
+- **First in block is a bound, not a better default.** Its gain of 2.4 points is nearly twice the 1.3 points that placement costs, and it fills orders that never traded for another 5.3% of real fill notional. The default's fills on such orders are 22 orders and $0.04 M. Orders that paid are where the bound is loosest: a paying order placed first in its block goes ahead of everything in the 400 ms tail that paid less.
+- **On these two hours, with fees known, in-block arrival is worth about one point of fill recall.** That is one day and three coins, not a general figure: where fee rates are not in the data the gap between the default and the real place is wider (3.9 points on the July 2026 data, [fidelity-july.md](fidelity-july.md)), because it then holds the missing fee too. The default is the side that errs by missing fills, not by inventing them. The rest of the gap to 100% is the taker size the test deletes by hiding the order, which no placement rule returns.
+
+The first version of the report script divided all of a first-in-block twin's fills, invented ones included, by the real fills (72.3% pooled). That is not recall, and it was replaced with the definition of the table above before any of this was written. Sums: `study/fidelity-paid/bracket_sums.json.gz`, from `examples/holdout_paid --first-in-block` and `scripts/fidelity_paid.py sums` and `bracket`.
 
 ## By order size
 
