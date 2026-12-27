@@ -11,15 +11,17 @@
     paths = data.fetch_oxford("ETH", "2025-12-09T14:00Z", minutes=10, dest="oxford")
     r = hl_replay.OxfordReplay(*paths, coin="ETH")
 
-The only public L4 data with order statuses is the Oxford dataset: BTC, ETH
-and SOL, December 2025, before priority fees (Albers, Cucuringu, Howison,
+The public L4 data with order statuses that hl-replay reads is the Oxford
+dataset: BTC, ETH and SOL, December 2025, before priority fees (Albers, Cucuringu, Howison,
 Shestopaloff; Zenodo record 18184441, doi:10.5281/zenodo.18184441, CC BY
 4.0). :func:`fetch_oxford` reads one window of it straight from Zenodo with
 HTTP range requests and writes the three files :class:`hl_replay.OxfordReplay`
 takes. Beyond the bundled fixtures, anything hl-replay reads from 2026, and
 from after the priority-fee cutover (2026-04-13), comes from a node
 (``docs/usage.md``, ``docs/live.md``, ``docs/extract.md``). A public dataset of
-July 2026 exists, which hl-replay does not read yet. See ``docs/data.md``.
+July 2026 exists, which hl-replay does not read yet: D. Zhai, "Hyperliquid
+Level-4 Order Flow Data, July 2026: Ten Perpetual Markets", Zenodo record
+24563234, doi:10.5281/zenodo.24563234, CC BY 4.0. See ``docs/data.md``.
 
 Standard library only. The fetch logic is a port of
 ``scripts/extract_oxford_fixture.py`` in the repository (which uses curl):
