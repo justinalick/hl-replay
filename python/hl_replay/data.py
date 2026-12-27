@@ -475,9 +475,11 @@ def fetch_july_2026(
 
     ``coin`` is one of :data:`JULY_2026_COINS`. ``start`` is the start of a
     UTC hour from 2026-07-01 00:00 to 2026-07-31 06:00, as a ``datetime`` or
-    an ISO 8601 string. ``minutes=60`` gives the whole hour; a shorter
-    window ends that long after the hour's first order status, always
-    between two blocks.
+    an ISO 8601 string. The window is cut by block time, always
+    between two blocks, and its edges can be up to 10 seconds off, where a
+    file of the dataset starts or ends. The files are named by when the
+    dataset's node wrote them, and on busy days that node was up to an hour
+    or more behind, so a window can need more than one file.
 
     Pick an hour from 2026-07-18 08:00 on. Earlier files do not say which
     orders paid for their queue place, so many of those hours fail

@@ -18,7 +18,7 @@ import re
 import shutil
 import tempfile
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,20 +39,24 @@ ATTRIBUTION = (
     "\"transformations\". The authors do not endorse hl-replay."
 )
 TRANSFORMATIONS = [
-    "Only the chosen coin and the blocks from the start of the hour's files to the window's end are kept.",
+    "Only the chosen coin and the blocks of the window are kept, found by block time.",
     "Order statuses: accepted and rejected orders are in separate files, as in the dataset. The first 54 bytes of each 70-byte record are kept (the "
     "December 2025 record); the block number and the block time, which repeats `ts`, are dropped. "
     "The dataset's numeric userId stays.",
     "Book diffs: `block_number`, `block_time` and `user` (an Ethereum address) are removed. Other "
     "fields keep their original bytes, `insertBefore` included.",
-    "Trades: kept are coin, side, time, px, sz, and oid and twap_id of both sides.",
+    "Trades: kept are coin, side, time, px, sz, and oid, twap_id and dir of both sides.",
     "All three files are re-compressed with gzip (no file name, mtime 0).",
 ]
 
 _RECORD_BYTES = 70
 _KEPT_BYTES = 54
+_BLOCK_NUMBER = re.compile(rb'"block_number":(\d+)')
+# The ten coins together have a book diff in nearly every block (0.07 s each).
+# More blocks than this without one were lost when the node restarted.
+_MAX_BLOCKS_APART = 100
 _BLOCK_TIME = re.compile(rb'"(?:block_time|time)":"([^"]+)"')
-# A window must start and, for a whole hour, end this close to the hour's edges.
+# A window edge this close to the edge of a file is moved to it (see `pick`).
 _EDGE_NS = 10 * 10**9
 
 
@@ -89,19 +93,50 @@ def locate(archive: str, t: datetime, idx: dict | None = None) -> tuple[int, int
     return None
 
 
+def pick(t: datetime, seconds: int) -> tuple[list[datetime], int | None, int | None]:
+    """The hour files that hold the window, and the block times in ns to cut
+    them at. The files are named by when the dataset's node wrote them, so
+    after a lag the blocks of 18:00 to 19:00 can sit in the file of 19:00.
+    The index has each file's first block time. A window edge within 10
+    seconds of a file's edge is that edge, None: no cut. No file holds blocks
+    later than its hour, so an empty list means that the start is missing."""
+    a = int(t.timestamp()) * 10**9
+    b = a + seconds * 10**9
+    used, begin, end = [], None, b
+    for k in range(9):
+        u = t + timedelta(hours=k)
+        first = index()["starts"].get(f"{u:%Y%m%d}", [None] * 24)[u.hour]
+        if first is None:
+            continue
+        first = int(u.timestamp()) * 10**9 + round(first * 1000) * 10**6
+        if first >= b - _EDGE_NS:
+            end = None if first <= b + _EDGE_NS else b
+            break
+        if first <= a + _EDGE_NS:
+            used, begin = [], None if first >= a - _EDGE_NS else a
+        elif not used:
+            break
+        used.append(u)
+    return used, begin, end
+
+
+def _refusal(t, seconds):
+    """Why the window can't be fetched, or None."""
+    used, _, _ = pick(t, seconds)
+    if not used:
+        return "no files"
+    cut = sorted({kind for u in used for kind in index()["truncated"].get(f"{u:%Y%m%d}_{u.hour:02d}", [])})
+    return f"{' and '.join(cut)} end early" if cut else None
+
+
 def unavailable_hours() -> list[dict]:
     """The hours :func:`validate` refuses, with why."""
-    out = []
-    for day in sorted(index()["archives"]["book_diffs_202607.tar"]["sizes"]):
-        for hour in range(24):
-            t = datetime(int(day[:4]), int(day[4:6]), int(day[6:]), hour, tzinfo=timezone.utc)
-            if not FIRST_HOUR <= t <= LAST_HOUR:
-                continue
-            cut = index()["truncated"].get(f"{day}_{hour:02d}")
-            if locate("book_diffs_202607.tar", t) is None:
-                out.append({"date": day, "hour": hour, "reason": "no files"})
-            elif cut:
-                out.append({"date": day, "hour": hour, "reason": f"{' and '.join(cut)} end early"})
+    out, t = [], FIRST_HOUR
+    while t <= LAST_HOUR:
+        why = _refusal(t, 3600)
+        if why:
+            out.append({"date": f"{t:%Y%m%d}", "hour": t.hour, "reason": why})
+        t += timedelta(hours=1)
     return out
 
 
@@ -119,12 +154,9 @@ def validate(coin, start, minutes, parse_start):
         raise ValueError(f"{t:%Y-%m-%dT%H:%MZ} is outside the data: it runs from {FIRST_HOUR:%Y-%m-%dT%H:%MZ} "
                          f"to {LAST_HOUR:%Y-%m-%dT%H:%MZ} (UTC)")
     coin = coin.upper()
-    key = f"{t:%Y%m%d}_{t.hour:02d}"
-    if any(locate(a, t) is None for a, _ in members(coin, t).values()):
-        raise ValueError(f"the dataset has no files for {t:%Y-%m-%dT%H:%MZ}: its node was down")
-    if key in index()["truncated"]:
-        raise ValueError(f"{t:%Y-%m-%dT%H:%MZ} is one of the hours whose source file ends early "
-                         f"({', '.join(index()['truncated'][key])}; the dataset's census.json). Pick another hour")
+    why = _refusal(t, minutes * 60)
+    if why:
+        raise ValueError(f"the dataset does not have {t:%Y-%m-%dT%H:%MZ}: {why}. Pick another hour")
     return coin, t
 
 
@@ -189,9 +221,10 @@ def _time_of(line, time_ns, error):
     return time_ns(m.group(1).decode())
 
 
-def _until(blocks, cutoff, time_ns, error, seen):
-    """Cut a time-ordered stream of lines at `cutoff`: whole blocks of the
-    chain are kept or dropped. ``seen`` gets the first and last time read."""
+def _until(blocks, begin, cutoff, time_ns, error, seen):
+    """The lines from `begin` to `cutoff` of a time-ordered stream: whole
+    blocks of the chain are kept or dropped. ``seen`` gets the first and last
+    time read."""
     for text in blocks:
         first = _time_of(text[:text.index(b"\n")], time_ns, error)
         last = _time_of(text[text.rfind(b"\n", 0, -1) + 1:], time_ns, error)
@@ -200,22 +233,21 @@ def _until(blocks, cutoff, time_ns, error, seen):
                         "twice. Pick another hour")
         seen.setdefault("first", first)
         seen["last"] = last
-        if last < cutoff:
+        if last < begin:
+            continue
+        if first >= begin and last < cutoff:
             yield text
             continue
-        kept = []
-        for line in text.splitlines(keepends=True):
-            if _time_of(line, time_ns, error) >= cutoff:
-                break
-            kept.append(line)
-        yield b"".join(kept)
-        return
+        yield b"".join(line for line in text.splitlines(keepends=True)
+                       if begin <= _time_of(line, time_ns, error) < cutoff)
+        if last >= cutoff:
+            return
 
 
-def _statuses(chunks, cutoff_after, out, error):
-    """Write 54-byte records up to the cutoff, ``cutoff_after`` ns past the
-    first one. Returns what was read."""
-    st = {"records": 0, "first": None, "last": 0, "cutoff": None}
+def _statuses(chunks, begin, cutoff, out, error):
+    """Write the 54-byte records from `begin` to the cutoff. Returns what was
+    read, and the time of the first one kept."""
+    st = {"records": 0, "first": None, "last": 0, "kept_from": None}
     rest = b""
     for c in chunks:
         rest += c
@@ -224,14 +256,18 @@ def _statuses(chunks, cutoff_after, out, error):
         for i in range(0, n * _RECORD_BYTES, _RECORD_BYTES):
             ts = int.from_bytes(view[i:i + 8], "little")
             if st["first"] is None:
-                st["first"], st["cutoff"] = ts, ts + cutoff_after
+                st["first"] = ts
             if ts < st["last"]:
                 raise error("order statuses go back in time: the dataset's node restarted in this hour and wrote "
                             "some blocks twice. Pick another hour")
             st["last"] = ts
-            if ts >= st["cutoff"]:
+            if ts >= cutoff:
                 done = True
                 break
+            if ts < begin:
+                continue
+            if st["kept_from"] is None:
+                st["kept_from"] = ts
             keep.append(view[i:i + _KEPT_BYTES])
         out.write(b"".join(keep))
         st["records"] += len(keep)
@@ -250,8 +286,13 @@ def _diffs(blocks, coin, out, error):
     want = b'"coin":"%s"' % coin.encode()
     line = re.compile(rb'\{"block_number":\d+,"block_time":"[^"\n]+","user":"0x[0-9a-fA-F]+",("oid":\d+,' + want
                       + rb",[^\n]*\n)")
-    n = 0
+    n, last = 0, None
     for text in blocks:
+        for number in map(int, dict.fromkeys(_BLOCK_NUMBER.findall(text))):
+            if last is not None and number - last > _MAX_BLOCKS_APART:
+                raise error(f"the dataset has no blocks from {last + 1} to {number - 1}, in the window: its node "
+                            "was restarted. Pick another hour, or fewer minutes")
+            last = number
         kept = [b"{" + ln[1] for ln in map(line.match, text.splitlines(keepends=True)) if ln]
         if len(kept) != text.count(want):
             raise error(f"a {coin} book diff is not in the dataset's layout")
@@ -271,7 +312,8 @@ def _trades(blocks, coin, out, error):
             if len(r["side_info"]) != 2:
                 raise error(f"trade {r.get('tid')} has one side only")
             kept = {k: r[k] for k in ("coin", "side", "time", "px", "sz")}
-            kept["side_info"] = [{"oid": s["oid"], "twap_id": s["twap_id"]} for s in r["side_info"]]
+            # `dir` tells a book trade from a transfer between vaults.
+            kept["side_info"] = [{"oid": s["oid"], "twap_id": s["twap_id"], "dir": s["dir"]} for s in r["side_info"]]
             out.write(json.dumps(kept, separators=(",", ":")).encode() + b"\n")
             n += 1
     return n
@@ -286,6 +328,7 @@ def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_byte
     dest = Path(dest)
     date, seconds = f"{t:%Y%m%d}", minutes * 60
     base = base_url if base_url.endswith("/") else base_url + "/"
+    files, begin, end = pick(t, seconds)
     where = members(coin, t, rejected)
     urls = {k: f"{base}{a}/content" for k, (a, _) in where.items()}
     stem = f"{coin.lower()}_{date}_{t.hour:02d}"
@@ -320,10 +363,16 @@ def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_byte
     paths = {k: staged / n for k, n in names.items()}
 
     def stream(kind, read):
-        archive, member = where[kind]
-        off, size = locate(archive, t)
-        src = _Xz(http, urls[kind], member, off, size, d.FetchError, d._tar_header)
-        out = d._GzipOut(paths[kind], compresslevel)
+        def sources():
+            for u in files:
+                archive, member = members(coin, u, rejected)[kind]
+                src = _Xz(http, urls[kind], member, *locate(archive, u), d.FetchError, d._tar_header)
+                try:
+                    yield src
+                finally:
+                    src.close()
+
+        src, out = sources(), d._GzipOut(paths[kind], compresslevel)
         try:
             return read(src, out)
         finally:
@@ -332,27 +381,25 @@ def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_byte
 
     try:
         hour_ns = int(t.timestamp()) * 10**9
-        whole = minutes == 60
-        # A whole hour is the hour's files as they are; a shorter window ends
-        # `seconds` after the first status.
+        lo, hi = begin or 0, end or 1 << 62
         first_file = "rejected_statuses" if rejected else "order_statuses"
         st = stream(first_file, lambda src, out: _statuses(
-            src, 1 << 62 if whole else seconds * 10**9, out, d.FetchError))
+            (c for s in src for c in s), lo, hi, out, d.FetchError))
         counts, ends = {first_file: st["records"]}, {first_file: st}
 
         def cut(src, kind):
-            return _until(_lines(src), st["cutoff"], d._time_ns, d.FetchError, ends.setdefault(kind, {}))
+            return _until((b for s in src for b in _lines(s)), lo, hi, d._time_ns, d.FetchError, ends.setdefault(kind, {}))
 
         if not rejected:
             for kind, keep in (("trades", _trades), ("book_diffs", _diffs)):
                 counts[kind] = stream(kind, lambda src, out, kind=kind, keep=keep: keep(
                     cut(src, kind), coin, out, d.FetchError))
-            need = hour_ns + 3600 * 10**9 - _EDGE_NS if whole else st["cutoff"]
+            need = hour_ns + seconds * 10**9 - _EDGE_NS
             for kind in ("order_statuses", "book_diffs"):
                 e = ends[kind]
-                if not e or abs(e["first"] - hour_ns) > _EDGE_NS or e["last"] < need:
+                if not e or e["first"] > hour_ns + _EDGE_NS or e["last"] < need:
                     raise d.FetchError(f"the hour's {kind.replace('_', ' ')} do not cover the window: the dataset's "
-                                       "node was not running for all of it. Try fewer minutes or another hour")
+                                       "node was down or behind for part of it. Try fewer minutes or another hour")
             if not counts["book_diffs"]:
                 raise d.FetchError(f"no {coin} book diff in the window")
         manifest = {
@@ -363,16 +410,18 @@ def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_byte
             "transformations": TRANSFORMATIONS,
             "written_by": WRITER,
             "coin": coin, "date": date, "hour": t.hour, "window_seconds": seconds,
-            "status_ts_first_ns": st["first"],
-            "status_ts_cutoff_ns": None if whole else st["cutoff"],
+            "status_ts_first_ns": st["kept_from"],
+            "status_ts_cutoff_ns": end,
             "bytes_downloaded": http.bytes, "requests": http.requests,
         }
         for kind in kinds:
-            archive, member = where[kind]
-            off, size = locate(archive, t)
+            source = []
+            for u in files:
+                archive, member = members(coin, u, rejected)[kind]
+                off, size = locate(archive, u)
+                source.append({"member": member, "tar_offset": off, "bytes": size})
             manifest[kind] = {"file": names[kind], "sha256": d._sha256(paths[kind]), "records": counts[kind],
-                              "source_url": urls[kind], "source_member": member, "source_tar_offset": off,
-                              "source_member_bytes": size}
+                              "source_url": urls[kind], "source_members": source}
         paths["manifest"].write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         try:
             d._set_default_modes(staged)
