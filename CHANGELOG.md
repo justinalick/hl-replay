@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **New: 2026 data without a node.** `hl_replay.data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="july")` downloads one hour of ten perps in July 2026, priority fees included, for `OxfordReplay`. The data is D. Zhai's open dataset ([doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234), CC BY 4.0); no account or key. Use hours from July 18, 08:00 UTC on: in a random sample, 129 of 130 market-hours load with every check passing, against 55 of 70 before it, where the data does not say who paid for a queue place. What it lacks: [docs/data.md](docs/data.md#an-hour-of-july-2026). `fetch_july_2026_rejected` gets the rejected orders of an hour.
+  - **Fixed: `OxfordReplay` ignored paid queue places.** Book diffs in July 2026 name the order a paid post-only order goes in front of (`insertBefore`); the field was dropped, so queue places could be wrong and a load could fail its time-priority check. The December 2025 data has no such field and reads as before.
+  - An order that paid for its place just before the window is moved ahead when a trade shows it, within the 400 ms the exchange allows; `report["seeds_moved_ahead"]` counts them.
+  - Of two orders that triggered in the same millisecond, the one a trade takes first is put first. Their order is not in the data, and the load could fail its time-priority check.
+  - Transfers between vaults, which the trade files list with order ids that no order has, are left out and counted in `report["trades_off_book"]`. They stopped the load.
+  - Sizes printed with float noise (`1701208.8999999999`) are read as the size they stand for. They stopped the load.
+  - `Scale::for_coin` knows HYPE, ZEC, NEAR, WLD, LIT, PUMP and XRP.
+  - The docs said no public 2026 data with order statuses exists. That was wrong since 2026-11-26.
+  - **Breaking (Rust):** `oxford::diff::DiffKind::New` has a new field, `insert_before`; `oxford::trade::Trade` has `off_book`; `reconcile::Report` and `oxford::join::Joined` have `seeds_moved_ahead` and `trades_off_book`.
+
+  **Still can't do (July 2026):** compare the book with the exchange's (the dataset has no checkpoints), see the rate a paid order paid, or cover any other month, HIP-3 markets, or the hours whose files are missing, end early, or lack blocks.
 - **`live` and `serve` can be left running** ([docs/running-live.md](docs/running-live.md): what is promised, what has been tested, a systemd unit, alert rules, an nginx configuration). `scripts/live_soak.py` runs `serve` against a fake node that keeps its own book and breaks things in ten ways: 2,200,521 blocks (48.9 hours of chain time in under 10 minutes), 440 faults, 4,618 books compared, 0 wrong. Two 24-hour runs on a real mainnet node are described there too; neither was a clean pass. Bugs fixed, each with a test that failed before:
   - Compressing a finished hour while it is followed (`16.gz` appearing beside `16`) ended the process.
   - With one stream stalled, the others were read ahead without limit, and memory with them. Now at most 64 MB of lines per stream (`LiveConfig::max_read_ahead`).
