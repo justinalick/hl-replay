@@ -35,12 +35,14 @@ from ._hyperghost import NativeLive as _NativeLive
 from ._hyperghost import AloRates, read_replica as _read_replica
 
 from .execution import cost, review, benchmark, request as _cost_request
+from .delays import Delays, split as _split_latency
 from .caveats import PRIORITY_FEES_LIVE_NS as _PRIORITY_FEES_LIVE_NS, caveats as _caveats
 
 __all__ = [
     "cost", "review", "benchmark",
     "AloRates",
     "Context",
+    "Delays",
     "Live",
     "LiveDemo",
     "Markets",
@@ -637,6 +639,8 @@ class Simulation:
       simulated window; for instance ``blocks_unchecked`` counts blocks
       left out of the replay.
     - ``options``: ``latency`` with ``latency_unit`` (``"blocks"``),
+      ``delays`` (None, or with :class:`Delays` its ``describe()`` and the
+      ``seed``, and ``latency`` is None),
       ``cancel_timing``, ``impact``, ``risk``, ``maker_fee``,
       ``taker_fee`` and ``order_rules_checked`` (always True).
     - ``priority``: ``cutover_ns`` and ``cutover_utc`` (2026-04-13, when
@@ -721,10 +725,11 @@ class _Replay:
         return self._window
 
     def _assumptions(self, strategy, latency, cancel_timing, maker_fee, taker_fee,
-                     impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None) -> dict:
+                     impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None, seed=0) -> dict:
         """What a simulation result rests on: see :class:`Simulation`."""
         h0, t0, h1, t1 = self._first_last()
         report = {str(k): int(v) for k, v in self._session.report().items()}
+        blocks, delays = _split_latency(latency)
         node = self._source == "node"
         if node:
             bounds = self._session.node_bounds
@@ -785,7 +790,8 @@ class _Replay:
             },
             "verification": verification,
             "options": {
-                "latency": int(latency),
+                "latency": int(blocks) if delays is None else None,
+                "delays": delays and {**delays.describe(), "seed": int(seed)},
                 "latency_unit": "blocks",
                 "cancel_timing": cancel_timing,
                 "impact": bool(impact),
@@ -861,7 +867,7 @@ class _Replay:
     def simulate(
         self,
         strategy: Strategy,
-        latency: int = 1,
+        latency: int | Delays | dict = 1,
         cancel_timing: str = "before_takers",
         maker_fee: float = 0.0,
         taker_fee: float = 0.0,
@@ -872,10 +878,17 @@ class _Replay:
         risk: bool = False,
         taker_rate_bps: float = 0.0,
         hype_px: float | None = None,
+        seed: int = 0,
     ) -> Simulation:
         """Run ``strategy`` over the replay with hypothetical orders.
 
-        ``latency`` is in blocks (at least 1). ``cancel_timing`` is
+        ``latency`` is in blocks (at least 1), one constant for every order
+        and cancel. A :class:`Delays` (or its ``to_dict``) instead gives
+        cancels, post-only orders and takers their own, constant or drawn
+        from measured ones; ``seed`` then numbers the run, and
+        :func:`hyperghost.kit.delay_range` runs many. ``orders`` shows
+        ``live_block`` as null for an order that never landed.
+        ``cancel_timing`` is
         ``"before_takers"`` (Hyperliquid's rule) or ``"after_takers"`` (the
         counterfactual). Fees are fractions of notional, so ``0.00015`` is
         1.5 bp. Both rates must be finite. A negative maker fee is a rebate.
@@ -911,13 +924,14 @@ class _Replay:
             raise TypeError("risk must be a bool")
         rate = _rate_units("alo_rate_bps", alo_rate_bps)
         taker = _rate_units("taker_rate_bps", taker_rate_bps)
+        blocks, delays = _split_latency(latency)
         raw = self._session.simulate(
-            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
-            taker, hype_px
+            strategy, blocks, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
+            taker, hype_px, delays and delays._native, seed
         )
         return Simulation(raw, self._assumptions(
             strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw,
-            taker, hype_px
+            taker, hype_px, seed
         ))
 
     def priority_fees(self, alo_rates: AloRates) -> dict:
@@ -1101,7 +1115,7 @@ def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
     return out
 
 
-_LOG_COLUMNS = ("oid", "sent_ns", "ack_ns", "cancel_sent_ns", "cancel_ack_ns")
+_LOG_COLUMNS = ("oid", "sent_ns", "ack_ns", "cancel_sent_ns", "cancel_ack_ns", "tif")
 
 
 def _log_csv(sent) -> str:
@@ -1113,7 +1127,8 @@ def _log_csv(sent) -> str:
     for r in rows:
         if "oid" not in r or "sent_ns" not in r:
             raise ValueError("each order needs 'oid' and 'sent_ns'")
-        lines.append(",".join("" if r.get(c) is None else str(int(r[c])) for c in _LOG_COLUMNS))
+        lines.append(",".join("" if r.get(c) is None else str(r[c] if c == "tif" else int(r[c]))
+                              for c in _LOG_COLUMNS))
     return "\n".join(lines) + "\n"
 
 
@@ -1133,7 +1148,7 @@ def order_latency(
     ``diffs`` are the node's raw book diff files over the time you traded
     (``--batch-by-block``, oldest first); no checkpoint is needed. ``sent``
     is your order log: a CSV path (header naming ``oid``, ``sent_ns`` and
-    optionally ``ack_ns``, ``cancel_sent_ns``, ``cancel_ack_ns``), a polars
+    optionally ``ack_ns``, ``cancel_sent_ns``, ``cancel_ack_ns``, ``tif``), a polars
     DataFrame with those columns, or a list of dicts. Times are ns since
     the epoch on your clock. With ``fills`` (the node's fills over the same
     blocks) orders that only took and cancels are measured too.
@@ -1142,7 +1157,11 @@ def order_latency(
     written when you sent it to the one it landed in. ``result["place"]
     ["replay_blocks"]`` is the distribution in the simulator's unit and
     ``result["sim_latency"]`` its p50, p90 and p99: run a backtest at the
-    median and again at p90.
+    median and again at p90, or draw from the measured delays with
+    ``Delays.from_report``. ``result["by_action"]`` splits cancels
+    (``cancel``), post-only orders (``alo``) and IOC and GTC orders
+    (``taker``), by the log's ``tif`` or, without it, by whether the order
+    took liquidity.
 
     The answer assumes your clock and the node's agree; ``clock_offset_ms``
     (yours minus the node's) corrects a known difference and
@@ -1446,7 +1465,7 @@ class NodeReplay(_Replay):
 def simulate_segments(
     windows: Iterable[NodeReplay],
     strategy: Strategy,
-    latency: int = 1,
+    latency: int | Delays | dict = 1,
     cancel_timing: str = "before_takers",
     maker_fee: float = 0.0,
     taker_fee: float = 0.0,
@@ -1457,6 +1476,7 @@ def simulate_segments(
     risk: bool = False,
     taker_rate_bps: float = 0.0,
     hype_px: float | None = None,
+    seed: int = 0,
 ) -> Simulation:
     """Run ``strategy`` across many verified windows with the memory of one.
 
@@ -1505,11 +1525,13 @@ def simulate_segments(
             last[:] = [r]
             yield r
 
-    raw = _simulate_segments(each(), strategy, latency, cancel_timing, maker_fee, taker_fee,
-                             impact, rate, alo_rates, risk, taker, hype_px)
+    blocks, delays = _split_latency(latency)
+    raw = _simulate_segments(each(), strategy, blocks, cancel_timing, maker_fee, taker_fee,
+                             impact, rate, alo_rates, risk, taker, hype_px,
+                             delays and delays._native, seed)
     end = last[0]
     a = end._assumptions(strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate,
-                         alo_rates, risk, raw, taker, hype_px)
+                         alo_rates, risk, raw, taker, hype_px, seed)
     first = next(x for x in seen if x["first_ts_ns"] is not None) if any(
         x["first_ts_ns"] is not None for x in seen) else None
     t0 = first["first_ts_ns"] if first else None

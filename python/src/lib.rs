@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hyperghost::check::WindowReader;
+use hyperghost::delays::{Action, Delays, Sample};
 use hyperghost::hftbacktest;
 use hyperghost::node::{self, NodeReader, PaidTaker, ranked_takers};
 use hyperghost::oxford::{self, diff::parse_diffs};
@@ -455,7 +456,7 @@ impl Session {
     /// Simulated orders pay no priority fee unless `alo_rate` is nonzero,
     /// which needs `alo_rates`: then every fresh post-only order that
     /// rests pays it at placement, filled or not.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false, taker_rate = 0, hype_px = None))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false, taker_rate = 0, hype_px = None, delays = None, seed = 0))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
@@ -471,6 +472,8 @@ impl Session {
         risk: bool,
         taker_rate: u64,
         hype_px: Option<f64>,
+        delays: Option<PyRef<'py, NativeDelays>>,
+        seed: u64,
     ) -> PyResult<Bound<'py, PyDict>> {
         let sim = self.new_sim(
             latency,
@@ -482,6 +485,7 @@ impl Session {
             alo_rates.as_deref(),
             taker_rate,
             hype_px,
+            delays.as_deref().map(|d| (d, seed)),
         )?;
         let adapter = PyStrategy {
             obj: strategy,
@@ -703,6 +707,66 @@ pub(crate) fn units(v: f64, div: f64, what: &str) -> PyResult<u64> {
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Ok(r as u64)
+}
+
+/// `hyperghost::delays::Delays`; `hyperghost.delays.Delays` wraps it.
+#[pyclass(frozen)]
+struct NativeDelays {
+    inner: Arc<Delays>,
+}
+
+fn delayed_action(name: &str) -> PyResult<Action> {
+    Action::from_name(name)
+        .ok_or_else(|| PyValueError::new_err(format!("no such action: {name:?}")))
+}
+
+#[pymethods]
+impl NativeDelays {
+    #[new]
+    fn new(
+        samples: Vec<(u64, String, u64)>,
+        run_ns: u64,
+        cancel: Option<u64>,
+        alo: Option<u64>,
+        taker: Option<u64>,
+    ) -> PyResult<Self> {
+        let blocks = |k: u64| {
+            NonZeroU64::new(k)
+                .ok_or_else(|| PyValueError::new_err("a delay must be at least 1 block"))
+        };
+        let samples = samples
+            .into_iter()
+            .map(|(sent_ns, action, k)| {
+                Ok(Sample {
+                    sent_ns,
+                    action: delayed_action(&action)?,
+                    blocks: blocks(k)?,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let fixed = [
+            cancel.map(blocks).transpose()?,
+            alo.map(blocks).transpose()?,
+            taker.map(blocks).transpose()?,
+        ];
+        let run_ns = NonZeroU64::new(run_ns)
+            .ok_or_else(|| PyValueError::new_err("a stretch must be longer than 0"))?;
+        let d = Delays::measured(samples, run_ns, fixed).map_err(PyValueError::new_err)?;
+        Ok(Self { inner: Arc::new(d) })
+    }
+
+    fn is_random(&self) -> bool {
+        self.inner.is_random()
+    }
+
+    fn quantile(&self, action: &str, p: f64) -> PyResult<u64> {
+        Ok(self.inner.quantile(delayed_action(action)?, p).get())
+    }
+
+    fn draw(&self, seed: u64, now_ns: u64, action: &str) -> PyResult<u64> {
+        let a = delayed_action(action)?;
+        Ok(self.inner.draw(seed, now_ns, a).get())
+    }
 }
 
 enum PyAction {
@@ -952,6 +1016,7 @@ impl Session {
         alo_rates: Option<&AloRates>,
         taker_rate: u64,
         hype_px: Option<f64>,
+        delays: Option<(&NativeDelays, u64)>,
     ) -> PyResult<Simulator<'_>> {
         if !maker_fee.is_finite() || !taker_fee.is_finite() {
             return Err(PyValueError::new_err("fee rates must be finite"));
@@ -995,6 +1060,10 @@ impl Session {
             },
         )
         .with_order_rules(self.scale);
+        let sim = match delays {
+            Some((d, seed)) => sim.with_delays(Arc::clone(&d.inner), seed),
+            None => sim,
+        };
         let sim = match &self.paid {
             Some(p) => sim.with_paid_takers(p.iter().copied()),
             None => sim,
@@ -1077,7 +1146,13 @@ impl Session {
         )?;
         o.set_item(
             "live_block",
-            orders.iter().map(|x| x.live_block).collect::<Vec<_>>(),
+            // With drawn delays: none until the order lands.
+            orders
+                .iter()
+                .map(|x| {
+                    (sim.delays().is_none() || x.live_block < u64::MAX).then_some(x.live_block)
+                })
+                .collect::<Vec<_>>(),
         )?;
         o.set_item(
             "status",
@@ -1659,6 +1734,8 @@ fn simulate_segments<'py>(
     risk: bool,
     taker_rate: u64,
     hype_px: Option<f64>,
+    delays: Option<PyRef<'py, NativeDelays>>,
+    seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let fees = Fees {
         maker: maker_fee,
@@ -1689,6 +1766,7 @@ fn simulate_segments<'py>(
                     alo_rates.as_deref(),
                     taker_rate,
                     hype_px,
+                    delays.as_deref().map(|d| (d, seed)),
                 )?,
                 PyStrategy {
                     obj: strategy.clone(),
@@ -1786,6 +1864,7 @@ fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
 #[pymodule]
 fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
+    m.add_class::<NativeDelays>()?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
