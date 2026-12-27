@@ -58,7 +58,7 @@ __all__ = [
     "order_latency",
     "read_replica",
 ]
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 
 def __getattr__(name: str):
