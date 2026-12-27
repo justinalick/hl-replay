@@ -294,8 +294,13 @@ def bracket(src, published=None):
                 a, b = (total([c for c in cs if c["group"] == g], k) for cs in (perps, pub))
                 if abs(a - b) > 0.5:
                     sys.exit(f"default pass differs from the published sums: {g} {k} {a} != {b}")
+    # Recall as in scripts/fidelity_node_trace.py bracket: the fill up to the
+    # real order's own, so fills beyond it and on orders that never traded
+    # count as errors in their own columns, not as recall.
     for c in perps:
-        c["gain"] = c["first"] - c["twin"]
+        c["last_in"] = c["twin"] - c["over"] - c["false_usd"]
+        c["first_in"] = c["first"] - c["first_over"] - c["first_false_usd"]
+        c["gain"] = c["first_in"] - c["last_in"]
     out = ["| | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First minus default | "
            "First: filled beyond the real order | First: fills on orders that never traded |",
            "|---|---:|---:|---|---|---|---|---:|---:|"]
@@ -303,8 +308,8 @@ def bracket(src, published=None):
     def line(name, cs):
         real, idle = total(cs, "real"), total(cs, "orders") - total(cs, "traded")
         out.append(
-            f"| {name} | {total(cs, 'orders'):,.0f} | {real:,.0f} | {ci(cs, 'twin', 'real')} | "
-            f"{ci(cs, 'exact', 'real')} | {ci(cs, 'first', 'real')} | {ci(cs, 'gain', 'real')} | "
+            f"| {name} | {total(cs, 'orders'):,.0f} | {real:,.0f} | {ci(cs, 'last_in', 'real')} | "
+            f"{ci(cs, 'exact', 'real')} | {ci(cs, 'first_in', 'real')} | {ci(cs, 'gain', 'real')} | "
             f"{pct(ratio(cs, 'first_over', 'real'))} | "
             f"{total(cs, 'first_false_fills'):,.0f} of {idle:,.0f}, {total(cs, 'first_false_usd'):,.0f} USD "
             f"({pct(total(cs, 'first_false_usd') / real) if real else '-'} of real) |")
@@ -312,6 +317,7 @@ def bracket(src, published=None):
     for g, name in GROUPS.items():
         line(name, [c for c in perps if c["group"] == g])
     line("**All held-out orders**", perps)
+    line("All but those that went ahead (the orders of fidelity-node.md)", [c for c in perps if c["group"] != "jumped"])
     for coin in sorted({c["coin"] for c in perps}):
         line(coin, [c for c in perps if c["coin"] == coin])
     print("\n".join(out))
