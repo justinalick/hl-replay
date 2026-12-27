@@ -57,18 +57,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Each wheel is built on a runner of its own architecture, so the
-          # step after the build can install and run it.
+          # Each wheel is built where the step after the build can install
+          # and run it: on its own architecture, except the Intel Mac wheel.
+          # GitHub has few Intel runners and waiting for one can hold up a release,
+          # so it is cross-compiled on Apple silicon and tested with an
+          # Intel Python under Rosetta.
           - { os: ubuntu-latest, target: x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
-          - { os: macos-15-intel, target: x86_64 }
+          - { os: macos-latest, target: x86_64, python: x64 }
           - { os: windows-latest, target: x64 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          architecture: ${{ matrix.python }}
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
@@ -83,6 +87,7 @@ jobs:
       - name: Install the wheel and run the Python tests on it
         shell: bash
         run: |
+          python -c "import platform; print(platform.platform(), platform.machine())"
           python -m pip install dist/*.whl pytest
           python -m pytest -q python/tests
       - uses: actions/upload-artifact@v4
