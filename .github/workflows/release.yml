@@ -25,6 +25,12 @@ on:
       - "LICENSE-*"
   workflow_dispatch:
 
+# A new push to a pull request replaces its older run: the account runs few
+# Mac jobs at once, and a release has waited behind stale ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -59,9 +65,8 @@ jobs:
         include:
           # Each wheel is built where the step after the build can install
           # and run it: on its own architecture, except the Intel Mac wheel.
-          # GitHub has few Intel runners and waiting for one can hold up a release,
-          # so it is cross-compiled on Apple silicon and tested with an
-          # Intel Python under Rosetta.
+          # That one is cross-compiled on Apple silicon and tested with an
+          # Intel Python under Rosetta, so no job needs an Intel runner.
           - { os: ubuntu-latest, target: x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
