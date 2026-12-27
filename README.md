@@ -72,8 +72,8 @@ hl-replay --help                                                                
 
 ## Limits
 
-- **One order's fills lean conservative, a ladder's don't.** Several orders open at once on one side can fill on the same traded size unless you pass `impact=True` ([limits](https://justinalick.github.io/hl-replay/limits/#no_reaction)). For one order, the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. That placement costs the copy 3.2 points on node data and 6.4 on Oxford. The rest of the gap to 100% is the held-out test's own doing, not fills your order loses ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
-- **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](https://justinalick.github.io/hl-replay/fidelity-node/)).
+- **One order's fills lean conservative, a ladder's don't.** Several orders open at once on one side can fill on the same traded size unless you pass `impact=True` ([limits](https://justinalick.github.io/hl-replay/limits/#no_reaction)). For one order, the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. That placement costs the copy 3.2 points on node data (about 2 of them because the copy paid no priority fee) and 6.4 on Oxford. The rest of the gap to 100% is the held-out test's own doing, not fills your order loses ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
+- **Priority-fee orders are tested on one evening only:** 68.2% of real fill notional recovered for orders that paid to go ahead, 70.2% at their exact place ([fidelity-paid](https://justinalick.github.io/hl-replay/fidelity-paid/)).
 - **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
 - Files load whole: an hour of BTC needs 2 GB.
 

@@ -76,9 +76,9 @@ def caveats(assumptions: dict) -> list[dict]:
     else:
         fills = (
             "Predicted fills of resting orders err low. The fill model was measured on "
-            "BTC, ETH and SOL (about 61% of real maker fill notional recovered); on one "
-            "thin HIP-3 market, xyz:GOLD, it recovered 23.9% [5.4, 43.7], so on markets "
-            "other than BTC, ETH and SOL it may err further low."
+            "BTC, ETH and SOL (60.5% of real maker fill notional recovered on node data); "
+            "on one thin HIP-3 market, xyz:GOLD, it recovered 23.9% [5.4, 43.7], so on "
+            "markets other than BTC, ETH and SOL it may err further low."
         )
     out = [_c("fills_err_low", fills)]
     if opts.get("impact"):
@@ -130,6 +130,7 @@ def caveats(assumptions: dict) -> list[dict]:
 def _priority(prio: dict) -> list[dict]:
     vs = prio.get("window_vs_cutover")
     own = prio.get("own_rate_bps") or 0
+    own_taker = prio.get("own_taker_rate_bps") or 0
     if vs == "before" and prio.get("alo_rates_supplied"):
         paid = (
             f"Simulated post-only orders are charged the {own:g} bp placement fee and "
@@ -161,18 +162,26 @@ def _priority(prio: dict) -> list[dict]:
         else "simulated GTC and IOC orders trade after the real takers of every block, "
         "since the data does not say which takers paid"
     )
+    if own_taker > 0:
+        takers = takers.replace("GTC and IOC", "GTC") + (
+            f", while simulated IOC orders pay {own_taker:g} bp: they arrive sooner by "
+            "Hyperliquid's documented average (about 45 ms per bp), not a measured one, "
+            "and rank among the real takers of their block as if sent when those were, "
+            "which overstates their edge over takers that paid nothing"
+        )
     rates = prio.get("alo_rates")
     if not prio.get("alo_rates_supplied"):
         return [_c(
             "priority_fees_unpaid",
-            span + "Simulated orders pay no priority fee: " + takers + ", and for 400 ms "
+            span + ("Simulated post-only orders pay" if own_taker > 0 else "Simulated orders pay")
+            + " no priority fee: " + takers + ", and for 400 ms "
             "after a post-only order rests, only adds the data shows paying "
             "(insertBefore) go ahead of it, a lower bound on what does. Pass alo_rates "
             "to model post-only priority from the rates real orders paid.",
         )]
     pay = (
         f"Simulated post-only orders pay {own:g} bp; fills of orders that pay for "
-        "priority are untested against real ones. "
+        "priority were checked against real ones on two hours of one evening only. "
         if own > 0 else "Simulated post-only orders pay no fee. "
     )
     if (not isinstance(rates, dict) or rates.get("covers_window") is not True

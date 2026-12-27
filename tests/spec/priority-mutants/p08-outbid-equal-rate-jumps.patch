@@ -1,13 +1,13 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 0f967bf..6217f7b 100644
+index b99b783..bb712c1 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -1252,7 +1252,7 @@ impl State {
-             .collect();
-         let keep = level
-             .iter()
--            .rposition(|(o, _)| !young.contains_key(o) || rates.get(o).copied().unwrap_or(0) >= own)
-+            .rposition(|(o, _)| !young.contains_key(o) || rates.get(o).copied().unwrap_or(0) > own)
-             .map_or(0, |i| i + 1);
-         level[keep..]
-             .iter()
+@@ -91,7 +91,7 @@ pub(crate) fn outbid_tail(
+     rates: &FxHashMap<u64, u64>,
+ ) -> usize {
+     from_back
+-        .take_while(|&o| young(o) && rates.get(&o).copied().unwrap_or(0) < own)
++        .take_while(|&o| young(o) && rates.get(&o).copied().unwrap_or(0) <= own)
+         .count()
+ }
+ 

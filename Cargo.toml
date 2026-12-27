@@ -49,6 +49,8 @@ dhat = "0.3"
 # builds on `rust-version` above.
 hftbacktest = { version = "=0.9.4", default-features = false, features = ["backtest"] }
 proptest = "1"
+# tests/block_manifest.rs hashes without the "tools" feature.
+sha2 = "0.10"
 
 # docs.rs: document the `review` and `benchmark` modules behind feature "tools".
 [package.metadata.docs.rs]

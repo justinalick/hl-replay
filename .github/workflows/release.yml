@@ -25,6 +25,12 @@ on:
       - "LICENSE-*"
   workflow_dispatch:
 
+# A new push to a pull request replaces its older run: the account runs few
+# Mac jobs at once, and a release has waited behind stale ones.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -57,18 +63,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Each wheel is built on a runner of its own architecture, so the
-          # step after the build can install and run it.
+          # Each wheel is built where the step after the build can install
+          # and run it: on its own architecture, except the Intel Mac wheel.
+          # That one is cross-compiled on Apple silicon and tested with an
+          # Intel Python under Rosetta, so no job needs an Intel runner. That
+          # Python also holds an arm64 build, which macOS would start, so
+          # `arch` has to ask for the Intel one.
           - { os: ubuntu-latest, target: x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
-          - { os: macos-15-intel, target: x86_64 }
+          - { os: macos-latest, target: x86_64, python: x64, run: arch -x86_64 }
           - { os: windows-latest, target: x64 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          architecture: ${{ matrix.python }}
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
@@ -83,8 +94,9 @@ jobs:
       - name: Install the wheel and run the Python tests on it
         shell: bash
         run: |
-          python -m pip install dist/*.whl pytest
-          python -m pytest -q python/tests
+          ${{ matrix.run }} python -c "import platform; print(platform.platform(), platform.machine())"
+          ${{ matrix.run }} python -m pip install dist/*.whl pytest
+          ${{ matrix.run }} python -m pytest -q python/tests
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}

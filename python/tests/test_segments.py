@@ -83,3 +83,45 @@ def test_strategy_errors_surface(windows):
 
     with pytest.raises(RuntimeError, match="boom"):
         hl_replay.simulate_segments([first, second], Boom())
+
+
+class Taker(hl_replay.Strategy):
+    """Buy and sell a large IOC order every 40 blocks."""
+
+    def on_block(self, ctx):
+        if ctx.block % 40 == 0 and ctx.best_bid and ctx.best_ask:
+            ctx.submit("bid", round(ctx.best_ask * 1.0002, 2), 200, "ioc")
+            ctx.submit("ask", round(ctx.best_bid * 0.9998, 2), 200, "ioc")
+
+
+def test_a_taker_rate_across_windows_gives_the_whole_run(windows):
+    whole, first, second = windows
+    opts = dict(latency=12, taker_rate_bps=8.0, hype_px=30.0, risk=True)
+    a = whole.simulate(Taker(), **opts)
+    b = hl_replay.simulate_segments([first, second], Taker(), **opts)
+    assert len(a.fills) > 0
+    assert a.fills.equals(b.fills) and a.orders.equals(b.orders) and a.pnl == b.pnl
+
+    # The fee: 8 bp of what filled, in the P&L.
+    notional = (a.fills["px"] * a.fills["sz"]).sum()
+    assert a.taker_priority_fees == pytest.approx(notional * 8e-4)
+    assert a.pnl["fees"] == pytest.approx(a.taker_priority_fees)
+    p = a.assumptions["priority"]
+    assert (p["own_taker_rate_bps"], p["own_taker_rate_units"], p["hype_px"]) == (8.0, 80_000, 30.0)
+    assert "pay 8 bp" in a.caveats[-1]["text"]
+
+    # 8 bp is about 360 ms: some orders land in an earlier block, none later.
+    free = whole.simulate(Taker(), latency=12)
+    assert free.taker_priority_fees == 0
+    sooner = free.orders["live_block"] - a.orders["live_block"]
+    assert sooner.min() >= 0 and sooner.max() > 0
+
+
+def test_bad_taker_rates_raise(windows):
+    whole, _, _ = windows
+    for kw in (dict(taker_rate_bps=-1), dict(taker_rate_bps=10_001), dict(taker_rate_bps=float("nan")),
+               dict(taker_rate_bps=1, hype_px=0)):
+        with pytest.raises(ValueError):
+            whole.simulate(Taker(), **kw)
+    with pytest.raises(ValueError, match="before the fees"):
+        hl_replay.OxfordReplay(*hl_replay.fixture_paths(), "BTC").simulate(Taker(), taker_rate_bps=1)

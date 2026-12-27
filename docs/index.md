@@ -55,4 +55,5 @@ page). CI executes each one and fails if any output changes.
   on the same traded size, so pass `impact=True` for a ladder
   ([limits](limits.md#no_reaction)).
 - Other traders do not react to your simulated orders.
-- Orders that pay priority fees are untested. See [limits](limits.md).
+- Orders that pay priority fees are tested on two hours of one evening
+  ([result](fidelity-paid.md)). See [limits](limits.md).
