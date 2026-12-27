@@ -65,4 +65,4 @@ There is no pass mark. The comparison fixed now: twin over exact place and the s
 
 ---
 
-Addendum: none.
+**Addendum, 2026-12-27, before any private window was run.** The `replica_cmds` recorded for xyz:GOLD cover 10,000 blocks, not the whole 70 minutes, and those are the blocks of the public fixture. So xyz:GOLD is run on the fixture only. With 5 traded orders that went ahead, it checks placement and says nothing about fills. BTC, ETH and SOL are covered in full.
