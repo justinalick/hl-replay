@@ -33,6 +33,7 @@
 // Rates, sizes and counts become f64 only for the report's figures.
 #![allow(clippy::cast_precision_loss)]
 
+use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
 use std::io::BufRead;
 
@@ -45,6 +46,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 use crate::replay::{Observer, Replay, ReplayError};
+use crate::sim::{ALO_PRIORITY_WINDOW_NS, outbid_tail};
 
 /// Priority rate units: the `p` of a grouping is this many per 1.
 pub const RATE_DENOM: u64 = 100_000_000;
@@ -637,6 +639,126 @@ pub fn distribution(mut replay: Replay<'_>, rates: &AloRates) -> Result<Distribu
     d.by_hour = hours;
     d.blocks = replay.blocks_done();
     Ok(d)
+}
+
+/// How the simulator's placement rule for a paying order compares with where
+/// the node put each real one ([`check_placements`]). "Places" are resting
+/// orders gone ahead of, counted from the back of the level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placements {
+    /// Post-only adds that paid a rate, from 400 ms into the data on:
+    /// before that, the age of the orders already resting is not known.
+    pub paid: u64,
+    /// Of those, adds the node put in front of at least one resting order.
+    pub jumped: u64,
+    /// Of `jumped`, adds the rule puts in exactly the same place.
+    pub jumped_exact: u64,
+    /// Of `paid`, adds the rule puts in exactly the same place, those that
+    /// went to the back included.
+    pub exact: u64,
+    /// [`Self::exact`] if ages are taken between block times cut to whole
+    /// milliseconds, which makes some orders of 399 to 400 ms too old.
+    pub exact_ms: u64,
+    /// Of `paid`, adds the rule puts further ahead than the node did.
+    pub too_far_ahead: u64,
+    /// Of `paid`, adds the rule puts further back than the node did.
+    pub too_far_back: u64,
+    /// Of `paid`, adds to a level whose last order was too old to go ahead
+    /// of but paid less: the 400 ms limit alone kept the add behind it.
+    pub stopped_by_age: u64,
+    /// Post-only adds read as unpaid that the node still put in front of a
+    /// resting order. Zero on consistent data.
+    pub unpaid_jumped: u64,
+}
+
+struct Placed<'r> {
+    rates: &'r AloRates,
+    by_oid: FxHashMap<u64, u64>,
+    /// Block times of the adds of the last 400 ms, oldest first, and by oid.
+    young: VecDeque<(u64, u64)>,
+    added: FxHashMap<u64, u64>,
+    first_ts_ns: Option<u64>,
+    out: Placements,
+}
+
+impl Observer for Placed<'_> {
+    fn on_event(&mut self, book: &Book, e: &Event) {
+        let EventKind::Add { insert_before, .. } = e.kind else {
+            return;
+        };
+        while let Some(&(t, o)) = self.young.front() {
+            if t.saturating_add(ALO_PRIORITY_WINDOW_NS) > e.ts_ns {
+                break;
+            }
+            self.added.remove(&o);
+            self.young.pop_front();
+        }
+        let first = *self.first_ts_ns.get_or_insert(e.ts_ns);
+        let ages_known = e.ts_ns >= first.saturating_add(ALO_PRIORITY_WINDOW_NS);
+        if let Some(o) = self.rates.orders.get(&e.oid).filter(|_| ages_known) {
+            if o.rate == 0 {
+                self.out.unpaid_jumped += u64::from(insert_before.is_some());
+            } else {
+                let level = book.level_orders(e.side, e.px);
+                let from_back = || level.iter().rev().map(|&(oid, _)| oid);
+                let place = |young: &dyn Fn(u64) -> bool| {
+                    outbid_tail(from_back(), o.rate, young, &self.by_oid)
+                };
+                let is_young = |x: u64| self.added.contains_key(&x);
+                let rule = place(&is_young);
+                let ms = |ns: u64| ns / 1_000_000;
+                let rule_ms = place(&|x| {
+                    self.added
+                        .get(&x)
+                        .is_some_and(|&t| ms(e.ts_ns) - ms(t) < ms(ALO_PRIORITY_WINDOW_NS))
+                });
+                let node = insert_before
+                    .and_then(|a| from_back().position(|x| x == a))
+                    .map_or(0, |i| i + 1);
+                let too_old = from_back().next().is_some_and(|x| {
+                    !is_young(x) && self.by_oid.get(&x).copied().unwrap_or(0) < o.rate
+                });
+                let n = &mut self.out;
+                n.paid += 1;
+                n.jumped += u64::from(node > 0);
+                n.jumped_exact += u64::from(node > 0 && rule == node);
+                n.exact += u64::from(rule == node);
+                n.too_far_ahead += u64::from(rule > node);
+                n.too_far_back += u64::from(rule < node);
+                n.exact_ms += u64::from(rule_ms == node);
+                n.stopped_by_age += u64::from(too_old);
+            }
+        }
+        self.young.push_back((e.ts_ns, e.oid));
+        self.added.insert(e.oid, e.ts_ns);
+    }
+}
+
+/// Put every real post-only order that paid a rate through the rule
+/// [`crate::sim::Simulator::with_alo_priority`] uses to place a paying
+/// order, at the moment it arrived, and compare with where the node put it
+/// (`insertBefore`). No fills are involved: this checks the placement rule
+/// alone, with the arrival order inside the block taken from the data.
+///
+/// # Errors
+///
+/// A [`ReplayError`] if an event does not apply.
+pub fn check_placements(
+    mut replay: Replay<'_>,
+    rates: &AloRates,
+) -> Result<Placements, ReplayError> {
+    let mut c = Placed {
+        rates,
+        by_oid: rates.rate_map(),
+        young: VecDeque::new(),
+        added: FxHashMap::default(),
+        first_ts_ns: None,
+        out: Placements::default(),
+    };
+    while let Some(b) = replay.step_observed(&mut c) {
+        b?;
+    }
+    Ok(c.out)
 }
 
 impl Bucket {

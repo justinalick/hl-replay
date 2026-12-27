@@ -4,11 +4,12 @@
 
 use std::num::NonZeroU64;
 
+use hl_replay::fidelity::{self, HoldoutOpts};
 use hl_replay::node::{self, NodeReader, read_checkpoint_file};
 use hl_replay::priority::{self, AloRates};
 use hl_replay::replay::ReplayConfig;
 use hl_replay::sim::{SimConfig, Simulator, Status, Tif};
-use hl_replay::{Scale, Side, Sz};
+use hl_replay::{EventKind, Scale, Side, Sz};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const DIR: &str = "tests/fixtures/node_hip3";
@@ -133,4 +134,72 @@ fn paying_for_priority_keeps_a_probe_from_being_passed() {
     assert!(p0 > 0, "unpaid probes get passed");
     assert_eq!(p1, 0, "nothing outbids the top rate");
     assert!(j1 > 0 && f1 > 0);
+}
+
+/// The simulator's rule for placing a paying order, given each real paying
+/// order at the moment it arrived, against where the node put it.
+#[test]
+fn the_placement_rule_puts_real_paying_orders_where_the_node_did() {
+    let rates = rates();
+    let (data, cks) = data();
+    let (r, _) = node::verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    let p = priority::check_placements(r.into_replay(), &rates).unwrap();
+    assert!(p.jumped > 300, "{p:?}");
+    assert_eq!(p.unpaid_jumped, 0, "{p:?}");
+    // The two misses are one block: the node treats an order of 399.67 ms
+    // as too old to go ahead of, as it would counting whole milliseconds.
+    assert_eq!((p.exact, p.exact_ms), (p.paid - 2, p.paid), "{p:?}");
+}
+
+/// Real orders that paid to go ahead, hidden, with twins that pay the same
+/// (docs/fidelity-paid.md). Placed as the simulator places any new order,
+/// a twin stands where the real order stood or behind it, never ahead; one
+/// that pays nothing stands behind far more.
+#[test]
+fn twins_that_pay_what_the_real_order_paid_stand_where_it_stood() {
+    let rates = rates();
+    let (data, cks) = data();
+    let paid_takers = data.paid_taker_blocks.clone();
+    let (r, _) = node::verified_replay(&data, &cks, ReplayConfig::default()).unwrap();
+    let replay = r.into_replay();
+    let (start, events) = (replay.book().clone(), replay.events());
+    let jumped: Vec<u64> = {
+        let all = fidelity::candidates_paid(events, false, &rates).eligible;
+        let before = fidelity::candidates_with(events, false).eligible;
+        assert_eq!(all.len() - before.len(), 364);
+        let before: std::collections::HashSet<_> = before.into_iter().collect();
+        all.into_iter().filter(|o| !before.contains(o)).collect()
+    };
+    assert!(events.iter().any(|e| e.oid == jumped[0]
+        && matches!(
+            e.kind,
+            EventKind::Add {
+                insert_before: Some(_),
+                ..
+            }
+        )));
+    let run = |twin_rate| {
+        let opts = HoldoutOpts {
+            paid_takers: Some(paid_takers.clone()),
+            alo_rates: Some(std::sync::Arc::new(rates.rate_map())),
+            twin_rate,
+            replay: replay.config(),
+            ..HoldoutOpts::default()
+        };
+        let hs = fidelity::holdout_with(&start, events, &jumped, &opts).unwrap();
+        let (mut same, mut ahead, mut behind) = (0, 0, 0);
+        for h in &hs {
+            match h.twin_ahead_end_of_block.cmp(&h.ahead_end_of_block) {
+                std::cmp::Ordering::Equal => same += 1,
+                std::cmp::Ordering::Less => ahead += 1,
+                std::cmp::Ordering::Greater => behind += 1,
+            }
+        }
+        (same, ahead, behind)
+    };
+    let (same, ahead, behind) = run(None);
+    assert_eq!((ahead, same + behind), (0, 364), "{same} {behind}");
+    assert!(same >= 330, "{same}");
+    let (same0, _, behind0) = run(Some(0));
+    assert!(same0 < 40 && behind0 > 320, "{same0} {behind0}");
 }

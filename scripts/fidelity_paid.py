@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Held-out test of orders that paid a priority fee: sums and report
+(docs/fidelity-paid.md, method in docs/fidelity-paid-plan.md).
+
+    scripts/fidelity_paid.py sums <out dir> <sums.json>
+    scripts/fidelity_paid.py report <sums.json> [--out results.json] > results.md
+
+`sums` adds up the <label>.json files examples/holdout_paid wrote, to one
+row per five minutes and group (what the bootstrap needs) and one table
+each by fate, queue ahead and rate over all windows of the perps. `report`
+builds every number from them.
+"""
+
+import json
+import os
+import random
+import sys
+
+GROUPS = {
+    "jumped": "Paid and went ahead (`insertBefore`)",
+    "paid_back": "Paid, nothing to go ahead of",
+    "unpaid": "Post-only, paid nothing",
+    "gtc": "GTC that came to rest",
+}
+PAID = ("jumped", "paid_back")
+TABLES = {
+    "fate": ["filled", "canceled", "live"],
+    "ahead_usd": ["0", "0-10k", "10k-100k", "100k-1M", ">1M"],
+    "rate": ["<=0.001bp", "0.001-0.01bp", "0.01-0.05bp", ">0.05bp"],
+}
+
+
+def is_perp(coin):
+    return ":" not in coin
+
+
+def add_to(table, key, row):
+    c = table.setdefault(key, dict.fromkeys(row, 0.0))
+    for k, v in row.items():
+        c[k] += v
+
+
+def rounded(row):
+    return {k: round(v, 2) for k, v in row.items()}
+
+
+def sums(out_dir, dest):
+    windows, buckets, tables = [], [], {t: {} for t in TABLES}
+    for name in sorted(os.listdir(out_dir)):
+        if not name.endswith(".json"):
+            continue
+        with open(os.path.join(out_dir, name)) as f:
+            d = json.load(f)
+        by_bucket = {}
+        for r in d["cells"]:
+            c = dict(zip(d["cell_columns"], r))
+            row = {k: c[k] for k in d["cell_columns"][5:]}
+            add_to(by_bucket, (c["bucket"], c["group"]), row)
+            if is_perp(d["coin"]):
+                for t in TABLES:
+                    add_to(tables[t], (c["group"], c[t]), row)
+        buckets += [
+            {"coin": d["coin"], "label": d["label"], "bucket": b, "group": g, **rounded(row)}
+            for (b, g), row in sorted(by_bucket.items())
+        ]
+        windows.append({k: d[k] for k in d if k not in ("cells", "cell_columns")})
+    out = {
+        "windows": windows,
+        "buckets": buckets,
+        "tables": {
+            t: [{"group": g, t: v, **rounded(row)} for (g, v), row in sorted(rows.items())]
+            for t, rows in tables.items()
+        },
+    }
+    with open(dest, "w") as f:
+        json.dump(out, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print(f"{len(windows)} windows -> {dest}")
+
+
+def total(cells, k):
+    return sum(c[k] for c in cells)
+
+
+def ratio(cells, num, den):
+    d = total(cells, den)
+    return total(cells, num) / d if d else None
+
+
+def boot(cells, num, den, reps=2000, seed=1):
+    """95% percentile bootstrap over five-minute buckets, as in
+    scripts/fidelity_node.py."""
+    by = {}
+    for c in cells:
+        n, d = by.get((c["label"], c["bucket"]), (0.0, 0.0))
+        by[(c["label"], c["bucket"])] = (n + c[num], d + c[den])
+    keys = sorted(by)
+    if len(keys) < 2:
+        return None
+    rng = random.Random(seed)
+    vals = []
+    for _ in range(reps):
+        draw = [by[keys[rng.randrange(len(keys))]] for _ in keys]
+        d = sum(x[1] for x in draw)
+        if d:
+            vals.append(sum(x[0] for x in draw) / d)
+    if not vals:
+        return None
+    vals.sort()
+    return [vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1]]
+
+
+def pct(x):
+    return "-" if x is None else f"{100 * x:.1f}%"
+
+
+def ci(cells, num, den):
+    b = boot(cells, num, den)
+    return pct(ratio(cells, num, den)) + (f" [{100 * b[0]:.1f}, {100 * b[1]:.1f}]" if b else "")
+
+
+def stats(cells):
+    keys = {
+        "recall": ("twin", "real"), "exact": ("exact", "real"), "of_exact": ("twin", "exact"),
+        "over": ("over", "real"), "same_place": ("place_same", "placed"),
+        "queue_ratio": ("ahead_twin", "ahead_real"), "order_recall": ("twin_traded", "traded"),
+        "same_first_block": ("same_first_block", "both_filled"),
+        "zero": ("zero", "real"), "zero_queue_ratio": ("zero_ahead_twin", "zero_ahead_real"),
+        "top": ("top", "real"), "top_over": ("top_over", "real"),
+    }
+    out = {k: ratio(cells, *v) for k, v in keys.items()}
+    out.update({f"{k}_ci": boot(cells, *keys[k]) for k in ("recall", "exact", "of_exact", "zero", "top")})
+    out.update({k: total(cells, k) for k in (
+        "orders", "traded", "real", "false_fills", "false_usd", "top_false_fills",
+        "placed", "place_same", "place_ahead", "place_behind")})
+    return out
+
+
+def report(src, out_json=None):
+    with open(src) as f:
+        s = json.load(f)
+    cells = s["buckets"]
+    perps = [c for c in cells if is_perp(c["coin"])]
+    coins = sorted({c["coin"] for c in cells}, key=lambda c: (not is_perp(c), c))
+    of = lambda cs, *g: [c for c in cs if c["group"] in g]  # noqa: E731
+    res = {"placements": {}, "groups": {}, "jumped_by_coin": {}, "coverage": {}, "tables": {}}
+    out = ["# Held-out orders that paid a priority fee: results", "",
+           f"Built by `scripts/fidelity_paid.py report` from `{os.path.basename(src)}`. Intervals: 95% "
+           "percentile bootstrap over five-minute buckets of add time (2,000 draws). USD at each "
+           "order's limit price. The perps are BTC, ETH and SOL.", ""]
+
+    out += ["## Placement rule against the node's own placements (no fills)", "",
+            "| | Orders that paid | Went ahead of someone | Rule gives the same place | of those that went ahead | Same, ages in whole ms |",
+            "|---|---:|---:|---:|---:|---:|"]
+    for coin in coins + ["perps"]:
+        ws = [w["placements"] for w in s["windows"]
+              if w["coin"] == coin or (coin == "perps" and is_perp(w["coin"]))]
+        p = {k: sum(w[k] for w in ws) for k in ws[0]}
+        res["placements"][coin] = p
+        out.append(f"| {coin} | {p['paid']:,} | {p['jumped']:,} | {p['exact']:,} ({100 * p['exact'] / p['paid']:.3f}%) | "
+                   f"{p['jumped_exact']:,} ({100 * p['jumped_exact'] / p['jumped']:.3f}%) | {p['exact_ms']:,} |")
+    out.append("")
+
+    out += ["## Held-out fills, perps, by what the order paid", "",
+            "| | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Twin / exact | Over-fill | False fills | Same queue place |",
+            "|---|---:|---:|---:|---|---|---|---:|---:|---:|"]
+
+    def line(name, cs):
+        r = stats(cs)
+        out.append(f"| {name} | {r['orders']:,.0f} | {r['traded']:,.0f} | {r['real']:,.0f} | {ci(cs, 'twin', 'real')} | "
+                   f"{ci(cs, 'exact', 'real')} | {ci(cs, 'twin', 'exact')} | {pct(r['over'])} | "
+                   f"{r['false_fills']:,.0f} of {r['orders'] - r['traded']:,.0f} | {pct(r['same_place'])} |")
+        return r
+
+    for g, name in GROUPS.items():
+        res["groups"][g] = line(name, of(perps, g))
+    res["groups"]["all"] = line("**All held-out orders**", perps)
+    out += ["", "## Paid and went ahead (`insertBefore`), by coin", "",
+            "| | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Twin / exact | Over-fill | False fills | Same queue place |",
+            "|---|---:|---:|---:|---|---|---|---:|---:|---:|"]
+    for coin in coins:
+        res["jumped_by_coin"][coin] = line(coin, of([c for c in cells if c["coin"] == coin], "jumped"))
+
+    out += ["", "## Controls: the same orders with another fee, perps", "",
+            "| Twin pays | Fill recall, went ahead | Fill recall, all that paid | Over-fill, all that paid | False fills | Queue ahead, twin / real |",
+            "|---|---|---|---:|---:|---:|"]
+    j, p = of(perps, "jumped"), of(perps, *PAID)
+    sp = stats(p)
+    res["groups"]["all_paid"] = sp
+    out += [f"| nothing | {ci(j, 'zero', 'real')} | {ci(p, 'zero', 'real')} | - | - | {sp['zero_queue_ratio']:.2f} |",
+            f"| what the order paid | {ci(j, 'twin', 'real')} | {ci(p, 'twin', 'real')} | {pct(sp['over'])} | "
+            f"{sp['false_fills']:,.0f} | {sp['queue_ratio']:.2f} |",
+            f"| 100 bp | {ci(j, 'top', 'real')} | {ci(p, 'top', 'real')} | {pct(sp['top_over'])} | "
+            f"{sp['top_false_fills']:,.0f} | - |", ""]
+
+    for t, order in TABLES.items():
+        name = {"fate": "how the order ended", "ahead_usd": "queue ahead at add (USD)", "rate": "rate paid"}[t]
+        out += [f"## Paid and went ahead, perps, by {name}", "",
+                "| | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Same queue place |",
+                "|---|---:|---:|---:|---:|---:|---:|"]
+        res["tables"][t] = {}
+        for v in order:
+            cs = [c for c in s["tables"][t] if c["group"] == "jumped" and c[t] == v]
+            if not cs:
+                continue
+            r = {"orders": total(cs, "orders"), "traded": total(cs, "traded"), "real": total(cs, "real"),
+                 "recall": ratio(cs, "twin", "real"), "exact": ratio(cs, "exact", "real"),
+                 "same_place": ratio(cs, "place_same", "placed")}
+            res["tables"][t][v] = r
+            out.append(f"| {v} | {r['orders']:,.0f} | {r['traded']:,.0f} | {r['real']:,.0f} | {pct(r['recall'])} | "
+                       f"{pct(r['exact'])} | {pct(r['same_place'])} |")
+        out.append("")
+
+    out += ["## Share of all maker fill notional, perps", "", "| Orders | Share |", "|---|---:|"]
+    ws = [w["coverage"] for w in s["windows"] if is_perp(w["coin"])]
+    every = sum(w["all_usd"] for w in ws)
+    for k in sorted({k for w in ws for k in w["groups"]}):
+        v = sum(w["groups"].get(k, {"usd": 0})["usd"] for w in ws) / every
+        res["coverage"][k] = v
+        out.append(f"| {k.replace('_', ' ')} | {pct(v)} |")
+    print("\n".join(out))
+    if out_json:
+        with open(out_json, "w") as f:
+            json.dump(res, f, indent=1, sort_keys=True, allow_nan=False)
+            f.write("\n")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["sums"] and len(a) == 3:
+        sums(a[1], a[2])
+    elif a[:1] == ["report"] and len(a) in (2, 4):
+        report(a[1], a[3] if len(a) == 4 and a[2] == "--out" else None)
+    else:
+        sys.exit(__doc__)

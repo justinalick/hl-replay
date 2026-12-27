@@ -79,6 +79,22 @@ pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
 /// ([`Simulator::with_paid_takers`]; in every block if not given).
 pub const PRIORITY_FEES_LIVE_NS: u64 = 1_776_038_400_000_000_000;
 
+/// How many orders at the back of a level a new post-only order paying
+/// `own` goes ahead of. `from_back` lists the level's orders from the last;
+/// `young` says whether one was placed less than [`ALO_PRIORITY_WINDOW_NS`]
+/// ago. The count stops at the first order that is not young or paid at
+/// least `own`; an order missing from `rates` paid nothing.
+pub(crate) fn outbid_tail(
+    from_back: impl Iterator<Item = u64>,
+    own: u64,
+    young: impl Fn(u64) -> bool,
+    rates: &FxHashMap<u64, u64>,
+) -> usize {
+    from_back
+        .take_while(|&o| young(o) && rates.get(&o).copied().unwrap_or(0) < own)
+        .count()
+}
+
 /// The historical queue in front of one virtual resting order.
 #[derive(Clone, Debug)]
 pub struct Queue {
@@ -426,8 +442,18 @@ impl Queue {
         // `insertBefore` until a later add skips it, so this is a
         // lower bound on what goes ahead; [`Self::assume_window_adds_paid`]
         // is the upper one.
-        let ahead_of_us =
-            |a: u64| self.ahead_oids.contains(&a) || self.own == Some(a) || self.hidden == Some(a);
+        // With the add's rate known, an add in front of the hidden order is
+        // placed by its rate like any other: where the hidden order stood
+        // is not part of the question.
+        let priced = self
+            .prio
+            .as_ref()
+            .is_some_and(|(_, r)| r.contains_key(&e.oid));
+        let ahead_of_us = |a: u64| {
+            self.ahead_oids.contains(&a)
+                || self.own == Some(a)
+                || (self.hidden == Some(a) && !priced)
+        };
         if insert_before.is_some_and(ahead_of_us) {
             self.go_ahead(e.oid, sz);
             self.passed += sz;
@@ -697,6 +723,11 @@ struct State {
     all_paid: bool,
     /// [`Simulator::with_alo_priority`]: own rate, historical rates.
     prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
+    /// The rate each order was submitted with after
+    /// [`Simulator::set_alo_rate`]; `None` pays the rate in `prio`.
+    own_rates: Vec<Option<u64>>,
+    /// The rate the next submissions pay ([`Simulator::set_alo_rate`]).
+    next_rate: Option<u64>,
     /// Cumulative raw placement fees. Overflow is permanent for this replay.
     placement_fees: Option<u128>,
     /// With `prio`: historical adds of the last
@@ -863,9 +894,25 @@ impl<'a> Simulator<'a> {
     /// (`insertBefore`) still goes ahead. The fee itself is charged
     /// whether or not the order fills; [`Self::alo_priority_fees`] sums it.
     #[must_use]
-    pub fn with_alo_priority(mut self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
-        self.st.prio = Some((own_rate, Arc::new(rates)));
+    pub fn with_alo_priority(self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
+        self.with_shared_alo_priority(own_rate, Arc::new(rates))
+    }
+
+    /// [`Self::with_alo_priority`] with a map several runs share.
+    pub(crate) fn with_shared_alo_priority(
+        mut self,
+        own_rate: u64,
+        rates: Arc<FxHashMap<u64, u64>>,
+    ) -> Self {
+        self.st.prio = Some((own_rate, rates));
         self
+    }
+
+    /// Make every post-only order submitted from now on pay `rate` instead
+    /// of the `own_rate` given to [`Self::with_alo_priority`], without which
+    /// this has no effect. Orders already submitted keep theirs.
+    pub fn set_alo_rate(&mut self, rate: u64) {
+        self.st.next_rate = Some(rate);
     }
 
     /// The size a resting or finished order went ahead of when placed by
@@ -980,6 +1027,7 @@ impl<'a> Simulator<'a> {
         self.st.queues.push(None);
         self.st.rested_at.push(0);
         self.st.hidden.push(hidden);
+        self.st.own_rates.push(self.st.next_rate);
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
         } else {
@@ -1041,6 +1089,7 @@ impl<'a> Simulator<'a> {
         self.st.rested_at.push(0);
         let hidden = self.st.hidden[id.0 as usize];
         self.st.hidden.push(hidden);
+        self.st.own_rates.push(self.st.next_rate);
         if self.breaks_rules(px, sz) {
             self.st.orders[new.0 as usize].status = Status::Rejected;
         } else {
@@ -1186,21 +1235,21 @@ impl State {
             let mut q = q;
             // Only a fresh post-only submission can pay to jump.
             let own = if o.tif == Tif::Alo && o.replaces.is_none() {
-                own
+                self.own_rates[id.0 as usize].unwrap_or(*own)
             } else {
-                &0
+                0
             };
-            q.prio = Some((*own, Arc::clone(rates)));
-            if *own > 0 {
+            q.prio = Some((own, Arc::clone(rates)));
+            if own > 0 {
                 // Charge the original resting size once, at the rate that
                 // determined this order's priority, even if it never fills.
                 self.placement_fees = self.placement_fees.and_then(|total| {
                     let raw = u128::from(o.px.0.unsigned_abs())
                         .checked_mul(u128::from(o.sz.0))?
-                        .checked_mul(u128::from(*own))?;
+                        .checked_mul(u128::from(own))?;
                     total.checked_add(raw)
                 });
-                let moved = self.outbid(book, &q, ts_ns, *own, rates);
+                let moved = self.outbid(book, &q, ts_ns, own, rates);
                 q.jump(&moved);
             }
             q
@@ -1248,10 +1297,13 @@ impl State {
                 )
             })
             .collect();
-        let keep = level
-            .iter()
-            .rposition(|(o, _)| !young.contains_key(o) || rates.get(o).copied().unwrap_or(0) >= own)
-            .map_or(0, |i| i + 1);
+        let keep = level.len()
+            - outbid_tail(
+                level.iter().rev().map(|&(o, _)| o),
+                own,
+                |o| young.contains_key(&o),
+                rates,
+            );
         level[keep..]
             .iter()
             .map(|&(o, s)| (o, s, young[&o]))
