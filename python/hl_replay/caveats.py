@@ -91,7 +91,9 @@ def caveats(assumptions: dict) -> list[dict]:
         out.append(_c(
             "no_reaction",
             "Simulated orders never change the historical book and nobody reacts to "
-            "them (impact=True gives a first-order impact model).",
+            "them. Each is filled on its own, so several open at once on one side can "
+            "fill on the same traded size and together fill too much; impact=True "
+            "shares each lot between them.",
         ))
     latency = opts.get("latency")
     if isinstance(latency, int) and latency > 1:

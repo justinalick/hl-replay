@@ -51,5 +51,8 @@ page). CI executes each one and fails if any output changes.
   notional could still be filled from what was left, and the simulator got 95% of
   that. No order that never traded got a fill
   ([fidelity on node data](fidelity-node.md#where-the-missing-395-points-go)).
+- That holds for one order at a time. Several open at once on one side can fill
+  on the same traded size, so pass `impact=True` for a ladder
+  ([limits](limits.md#no_reaction)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are untested. See [limits](limits.md).

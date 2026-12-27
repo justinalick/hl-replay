@@ -821,7 +821,9 @@ class _Replay:
         1.5 bp. Both rates must be finite. A negative maker fee is a rebate.
         Inventory is marked at the unrounded historical midpoint, including
         half price units. By default hypothetical
-        orders never change the historical book. ``impact=True`` turns on
+        orders never change the historical book, and each is filled on its
+        own: several open at once on one side can fill on the same traded
+        size, so use ``impact=True`` for ladders. ``impact=True`` turns on
         market-impact mode (DESIGN.md section 7): hypothetical takers take
         size from the orders they hit, and hypothetical resting orders take
         each lot of historical flow once, in price-time priority. First

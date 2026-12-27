@@ -1,0 +1,54 @@
+"""Findings of the 2026-12-27 audit, each reproduced before it was fixed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import hl_replay
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Bids(hl_replay.Strategy):
+    """``n`` equal bids at one price, 5 cents under the first best bid."""
+
+    def __init__(self, n):
+        self.n = n
+
+    def on_start(self, ctx):
+        for _ in range(self.n):
+            ctx.submit("bid", round(ctx.best_bid - 0.05, 3), 500, "alo")
+
+
+@pytest.fixture(scope="module")
+def sol():
+    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+
+
+def bought(replay, n, impact):
+    return replay.simulate(Bids(n), latency=2, impact=impact).fills["sz"].sum()
+
+
+def test_open_orders_share_flow_only_in_impact_mode(sol):
+    # One order: the modes agree. Fifty: the recorded flow could give them
+    # 6,721.81 SOL, and the default mode gives each order the same lots.
+    assert bought(sol, 1, False) == pytest.approx(500)
+    assert bought(sol, 1, True) == pytest.approx(500)
+    assert bought(sol, 50, True) == pytest.approx(6721.81)
+    assert bought(sol, 50, False) == pytest.approx(25_000)
+
+
+def test_the_default_mode_says_so(sol):
+    def text(impact):
+        sim = sol.simulate(hl_replay.Strategy(), impact=impact)
+        return " ".join(c["text"] for c in sim.caveats)
+
+    assert "same traded size" in text(False)
+    assert "same traded size" not in text(True)
+    for doc in ("README.md", "docs/limits.md", "docs/fidelity.md", "docs/index.md", "docs/kit.md"):
+        page = " ".join((ROOT / doc).read_text(encoding="utf-8").split())
+        assert "same traded size" in page, doc
+        if doc != "docs/fidelity.md":  # quotes the old line as withdrawn
+            assert "never high" not in page, doc
