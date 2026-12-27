@@ -160,6 +160,8 @@ pub struct Report {
     /// Seeds a trade showed to stand ahead of their oid place (see
     /// [`Joined::seeds_moved_ahead`]).
     pub seeds_moved_ahead: usize,
+    /// Trades that never touched the book (see [`Joined::trades_off_book`]).
+    pub trades_off_book: usize,
     /// Adds of orders that traded as the aggressor before they rested.
     pub adds_partially_filled_on_arrival: usize,
     /// Reduce-only adds that rest with less than the status size minus the
@@ -347,6 +349,7 @@ pub fn replay_oxford(
         seeds: joined.seeds.len(),
         modifies: joined.modifies,
         seeds_moved_ahead: joined.seeds_moved_ahead,
+        trades_off_book: joined.trades_off_book,
         ..Report::default()
     };
     let mut seen = Seen::default();

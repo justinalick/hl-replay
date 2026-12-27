@@ -1201,6 +1201,7 @@ mod tests {
             maker_oid: 1,
             taker_oid: 5,
             taker_twap: false,
+            off_book: false,
         };
         let tagged =
             crate::toxicity::run(Book::default(), &events, &[trade], scale, &horizons).unwrap();

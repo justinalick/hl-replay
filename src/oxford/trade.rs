@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::IngestError;
 use crate::event::Side;
+use crate::node::is_book_dir;
 use crate::num::{Px, Scale, Sz};
 
 /// One trade: a resting order (the maker) filled by an aggressing order
@@ -33,6 +34,9 @@ pub struct Trade {
     pub taker_oid: u64,
     /// The aggressing order is a TWAP slice.
     pub taker_twap: bool,
+    /// Either side's `dir` is one no order book trade has, such as "Net Child
+    /// Vaults". Always false when the file has no `dir`.
+    pub off_book: bool,
 }
 
 #[derive(Deserialize)]
@@ -47,15 +51,18 @@ struct Line<'a> {
     px: Cow<'a, str>,
     #[serde(borrow)]
     sz: Cow<'a, str>,
-    side_info: [Party; 2],
+    #[serde(borrow)]
+    side_info: [Party<'a>; 2],
 }
 
 /// One counterparty. `side_info` lists the buyer first, then the seller.
 #[derive(Deserialize)]
-struct Party {
+struct Party<'a> {
     oid: u64,
     #[serde(default)]
     twap_id: Option<u64>,
+    #[serde(default, borrow)]
+    dir: Option<Cow<'a, str>>,
 }
 
 /// Parse JSON lines, keeping only `coin`. Lines for other coins are skipped.
@@ -82,6 +89,9 @@ pub fn parse_trades(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<Trade>,
         }
         prev = ts_ns;
         let [buyer, seller] = l.side_info;
+        let off_book = [&buyer, &seller]
+            .iter()
+            .any(|p| p.dir.as_deref().is_some_and(|d| !is_book_dir(d)));
         // `side` is the aggressor: a buy aggressor lifts a resting ask.
         let (maker_side, maker, taker) = match l.side.as_ref() {
             "B" => (Side::Ask, seller, buyer),
@@ -97,6 +107,7 @@ pub fn parse_trades(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<Trade>,
             maker_oid: maker.oid,
             taker_oid: taker.oid,
             taker_twap: taker.twap_id.is_some(),
+            off_book,
         });
     }
     Ok(out)
@@ -158,6 +169,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dir_no_book_trade_has_marks_the_trade() {
+        let off_book = |dirs: [&str; 2]| {
+            let [a, b] = dirs;
+            let text = format!(
+                r#"{{"coin":"BTC","side":"B","time":"2026-07-22T20:04:20","px":"1.0","sz":"1.0","side_info":[{{"oid":1{a}}},{{"oid":2{b}}}]}}"#
+            );
+            parse_trades(text.as_bytes(), "BTC", Scale::perp(5)).unwrap()[0].off_book
+        };
+        let (open, net) = (r#","dir":"Open Long""#, r#","dir":"Net Child Vaults""#);
+        assert!(!off_book(["", ""]));
+        assert!(!off_book([open, open]));
+        assert!(off_book([net, net]));
+        assert!(off_book([open, net]));
+    }
+
+    #[test]
     fn times_parse_to_epoch_ns() {
         for (s, want) in [
             ("1970-01-01T00:00:00", 0),
@@ -217,6 +244,7 @@ mod tests {
                 maker_oid: 22,
                 taker_oid: 11,
                 taker_twap: false,
+                off_book: false,
             }
         );
         assert_eq!(
@@ -229,6 +257,7 @@ mod tests {
                 maker_oid: 11,
                 taker_oid: 22,
                 taker_twap: true,
+                off_book: false,
             }
         );
     }

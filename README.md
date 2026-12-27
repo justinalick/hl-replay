@@ -7,7 +7,7 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or the public Oxford L4 dataset, checks it against the node's own book checkpoints, and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
+hl-replay rebuilds Hyperliquid's order-by-order (L4) book from a node's output or a public L4 dataset, checks it (against the node's own checkpoints where there are any), and fills hypothetical orders against the real flow with exact queue position and latency in blocks. Free and open: no node, vendor or account needed to start.
 
 Docs and tutorials for researchers, bot builders and node operators: **[justinalick.github.io/hl-replay](https://justinalick.github.io/hl-replay/)**. Rust API: [docs.rs/hl-replay](https://docs.rs/hl-replay).
 
@@ -58,7 +58,7 @@ hl-replay --help                                                                
 ## Data
 
 - **Bundled:** 12 minutes of SOL and of the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of Oxford BTC.
-- **Free download:** any window of the Oxford L4 dataset (BTC, ETH, SOL, December 2025) with `hl_replay.data.fetch_oxford`, checked and with a manifest ([data](https://justinalick.github.io/hl-replay/data/)).
+- **Free download, no account:** any hour of ten perps in July 2026, priority fees included (`hl_replay.data.fetch_july_2026`), or of BTC, ETH and SOL in December 2025 (`fetch_oxford`), checked and with a manifest ([data](https://justinalick.github.io/hl-replay/data/)).
 - **Your node** ([record a window](https://justinalick.github.io/hl-replay/record-a-node-window/)): any perp or HIP-3 market, from its hourly files ([usage](https://justinalick.github.io/hl-replay/usage/#from-your-node)), live or after the fact ([live](https://justinalick.github.io/hl-replay/live/)), kept small with `hl-replay extract` ([extract](https://justinalick.github.io/hl-replay/extract/)).
 
 ## Evidence

@@ -5,19 +5,24 @@ A tar has no index, so finding an hour means walking its headers, one HTTP
 request each. This walks them once (about 15,600 requests, two hours at
 Zenodo's guest limit of 133 a minute) and keeps the member sizes, from which
 hl_replay._july2026 works out the offsets. The hours whose source files end
-early come from the dataset's census.json.
+early come from the dataset's census.json. `starts` is the first block time in
+each hour's files, in seconds from the hour: the files are named by when the
+author's node wrote them, and on busy days it was late.
 
     index_july_2026.py WORKDIR            # resumes from WORKDIR/*.tsv
     index_july_2026.py WORKDIR --write    # and writes the index
 """
 
 import json
+import lzma
 import re
+import struct
 import sys
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +71,29 @@ def walk(name, work):
             off += 512 + (size + 511) // 512 * 512
 
 
+def first_blocks(work, idx, days):
+    """`day: [seconds from the hour x 24]`, from the first SOL order status of
+    each hour. work/starts.tsv keeps what was read."""
+    name, path = "sol_orders_202607.tar", work / "starts.tsv"
+    known = dict(ln.split("\t") for ln in path.read_text().splitlines()) if path.exists() else {}
+
+    def first(day, hour):
+        key, t = f"{day}{hour:02d}", datetime.strptime(f"{day}{hour:02d}", "%Y%m%d%H").replace(tzinfo=timezone.utc)
+        if key not in known:
+            at = locate(name, t, idx)
+            if at is None:
+                return None
+            head = get(name, (at[0] + 512, at[0] + 512 + min(at[1], 60_000) - 1))
+            ts, = struct.unpack_from("<Q", lzma.LZMADecompressor().decompress(head))
+            known[key] = f"{ts / 1e9 - t.timestamp():.1f}"
+            with path.open("a") as out:
+                print(key, known[key], sep="\t", file=out)
+        return float(known[key])
+
+    with ThreadPoolExecutor(5) as pool:
+        return {day: list(pool.map(lambda h, day=day: first(day, h), range(24))) for day in days}
+
+
 def build(work):
     truncated = {}
     for entry in json.loads(get("census.json"))["truncated"]:
@@ -86,11 +114,11 @@ def build(work):
                 order.append(int(hour))
         idx["archives"][name] = {"order": order, "sizes": sizes}
         # The offsets worked out from the sizes must be the ones walked.
-        from datetime import datetime
         for day, hour, off, size in found:
             t = datetime.strptime(f"{day}{hour:02d}", "%Y%m%d%H")
             if locate(name, t, idx) != (off, size):
                 raise SystemExit(f"{name} {day} {hour}: offset does not follow from the sizes")
+    idx["starts"] = first_blocks(work, idx, days)
     return idx
 
 

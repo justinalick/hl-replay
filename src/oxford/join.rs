@@ -15,6 +15,9 @@
 //!   ([`EventKind::Resize`], a reduce-only order clipped to the position,
 //!   for example) and takes the previous event's `ts`.
 //!
+//! A trade whose `dir` says it was no book trade, a netting between vaults
+//! for example, and whose order no status knows, is left out and counted.
+//!
 //! Each event also gets the [`Class`] that says where its action runs
 //! inside a batch:
 //!
@@ -174,6 +177,9 @@ pub struct Joined {
     /// first: places bought before the window with an ALO priority fee, and
     /// ties between orders that triggered together (see the module docs).
     pub seeds_moved_ahead: usize,
+    /// Trades left out because they never touched the book (see the module
+    /// docs).
+    pub trades_off_book: usize,
     /// Problems found while joining.
     pub issues: Vec<JoinIssue>,
 }
@@ -225,8 +231,20 @@ pub fn join(
     trades: &[Trade],
     scale: Scale,
 ) -> Joined {
+    let ix = StatusIndex::new(statuses);
+    // A transfer away from the book leaves no diff, and its order has no
+    // status. One that has a status stays, and must have its fill.
+    let on_book: Vec<Trade>;
+    let transfer = |t: &Trade| t.off_book && ix.first(t.maker_oid).is_none();
+    let count = trades.iter().filter(|t| transfer(t)).count();
+    let trades = if count == 0 {
+        trades
+    } else {
+        on_book = trades.iter().filter(|t| !transfer(t)).copied().collect();
+        &on_book
+    };
     let mut j = Joiner {
-        ix: StatusIndex::new(statuses),
+        ix,
         trades,
         scale,
         next_trade: 0,
@@ -236,6 +254,7 @@ pub fn join(
         user: Vec::with_capacity(diffs.len()),
         out: Joined::default(),
     };
+    j.out.trades_off_book = count;
     j.out.events.reserve(diffs.len());
     for (i, d) in diffs.iter().enumerate() {
         let seq = i as u64;
@@ -830,6 +849,25 @@ mod tests {
             left: 3,
         };
         assert_eq!(c.join().issues, [issue]);
+    }
+
+    /// LIT, 2026-07-22 20:04:20 UTC: "Net Child Vaults" moved a position
+    /// between two vaults through orders that no other stream has.
+    #[test]
+    fn a_transfer_off_the_book_needs_no_fill() {
+        let mut c = Case::default();
+        c.add(10, 1, 1, BID, tif_id::ALO);
+        c.taker(20, 2, 2, 2);
+        c.fill(20, 1, 2, 2);
+        let mut transfer = c.trades[0];
+        (transfer.maker_oid, transfer.off_book) = (77, true);
+        c.trades.insert(0, transfer);
+        let j = c.join();
+        assert!(j.issues.is_empty(), "{:?}", j.issues);
+        assert_eq!((j.trades.len(), j.trades_off_book), (1, 1));
+        // The same trade on an order the statuses know must have its fill.
+        c.trades[0].maker_oid = 1;
+        assert_eq!(c.join().issues.len(), 1);
     }
 
     /// An order from before the data that the data only removes. A
