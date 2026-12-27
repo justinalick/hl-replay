@@ -329,7 +329,7 @@ fn a_node_that_was_catching_up_is_not_used_as_a_clock() {
 #[test]
 fn the_cli_reports_without_oids_unless_asked() {
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-order-latency-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-order-latency-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let csv = dir.join("sent.csv");
     let mut text = String::from("oid,sent_ns,ack_ns\n");
@@ -626,7 +626,7 @@ fn own_orders_says_so_when_the_node_was_catching_up() {
 #[test]
 fn the_own_orders_cli_counts_from_node_write_time_and_refuses_duplicate_rows() {
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-own-sent-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-own-sent-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = String::from("oid,sent_ns\n");
     let mut last = String::new();
@@ -741,7 +741,7 @@ fn own_orders_names_the_unit_of_a_send_log_that_is_not_in_ns() {
 fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
     use std::io::{Read, Write};
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-cut-tail-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-cut-tail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cut = br#"{"local_time":"2026-12-16T19:28:19.5","block_num"#;
     for (name, src) in [
