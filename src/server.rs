@@ -14,9 +14,10 @@
 //! [`Live::poll`] on non-blocking sockets, so no lock is ever taken and the
 //! book is read only between polls. A client that falls more than
 //! [`ServerConfig::max_buffer`] bytes behind is disconnected.
+//! Each call reads a bounded amount from each client.
 
 use std::fmt::Write as _;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +64,48 @@ pub struct ServerConfig {
 
 /// Longest request a client may send.
 const MAX_REQUEST: usize = 64 << 10;
+
+/// Bytes read from one connection before the others and the node's files get
+/// their turn; the rest waits for the next [`Server::service`].
+const READ_PER_TURN: usize = 16 << 10;
+/// Requests answered for one client in one [`Server::service`].
+const REQUESTS_PER_TURN: usize = 64;
+/// Connections accepted in one [`Server::service`].
+const ACCEPTS_PER_TURN: usize = 64;
+
+/// A client's connection. After [`READ_PER_TURN`] bytes it says once that
+/// there is nothing to read, whether there is or not. The websocket library
+/// reads on by itself inside a message sent in pieces, so a client that
+/// never stops sending can only be interrupted here.
+struct Stream {
+    tcp: TcpStream,
+    left: usize,
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let most = buf.len().min(self.left);
+        let r = if self.left == 0 {
+            Err(ErrorKind::WouldBlock.into())
+        } else {
+            self.tcp.read(&mut buf[..most])
+        };
+        match &r {
+            Ok(n) => self.left -= n,
+            Err(_) => self.left = READ_PER_TURN,
+        }
+        r
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 /// What a [`Server`] has done since it was bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,7 +215,7 @@ struct Sub {
 }
 
 struct Client {
-    ws: WebSocket<TcpStream>,
+    ws: WebSocket<Stream>,
     peer: SocketAddr,
     subs: Vec<Sub>,
     dead: bool,
@@ -242,7 +285,7 @@ impl Client {
     }
 }
 
-type Pending = MidHandshake<ServerHandshake<TcpStream, NoCallback>>;
+type Pending = MidHandshake<ServerHandshake<Stream, NoCallback>>;
 
 /// The server. Call [`Self::service`] after every [`Live::poll`].
 pub struct Server {
@@ -640,7 +683,7 @@ impl Server {
 
     fn accept(&mut self, now: Instant) -> bool {
         let mut busy = false;
-        loop {
+        for _ in 0..ACCEPTS_PER_TURN {
             match self.listener.accept() {
                 Ok((stream, peer)) => {
                     busy = true;
@@ -656,6 +699,10 @@ impl Server {
                         continue;
                     }
                     let _ = stream.set_nodelay(true);
+                    let stream = Stream {
+                        tcp: stream,
+                        left: READ_PER_TURN,
+                    };
                     self.handshake(Ok(stream), peer, now);
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
@@ -680,7 +727,7 @@ impl Server {
         busy
     }
 
-    fn handshake(&mut self, start: Result<TcpStream, Pending>, peer: SocketAddr, since: Instant) {
+    fn handshake(&mut self, start: Result<Stream, Pending>, peer: SocketAddr, since: Instant) {
         let config = WebSocketConfig::default()
             .max_write_buffer_size(self.cfg.max_buffer)
             .max_message_size(Some(MAX_REQUEST))
@@ -782,9 +829,11 @@ fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8
     }
 }
 
+/// Answer what `c` has sent, up to its share of this turn. Returns whether
+/// there was anything, so that the rest is read soon.
 fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache, max_subs: usize) -> bool {
     let mut busy = false;
-    loop {
+    for _ in 0..REQUESTS_PER_TURN {
         match c.ws.read() {
             Ok(Message::Text(t)) => {
                 busy = true;
@@ -806,6 +855,7 @@ fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache, max_subs: usize
             }
         }
     }
+    busy
 }
 
 fn request(c: &mut Client, live: &Live, cache: &mut Cache, text: &str, max_subs: usize) {

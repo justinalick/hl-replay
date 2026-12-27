@@ -650,3 +650,91 @@ fn clients_are_not_blamed_for_a_pause_of_the_server() {
     }
     assert_eq!((server.clients(), server.counts().dropped), (1, 0));
 }
+
+/// One client that never stops sending, in each of the ways a websocket
+/// allows, does not keep the loop from its other work: `service` returns
+/// and another client still gets its messages.
+#[test]
+fn a_client_that_never_stops_sending_does_not_hold_up_the_loop() {
+    // Client frames are masked; a zero mask leaves the payload as it is.
+    let frame = |head: u8, payload: &[u8]| {
+        let mut f = vec![
+            head,
+            0x80 | u8::try_from(payload.len()).unwrap(),
+            0,
+            0,
+            0,
+            0,
+        ];
+        f.extend_from_slice(payload);
+        f
+    };
+    let subscribe = br#"{"method":"subscribe","subscription":{"type":"status"}}"#;
+    for (name, first, again) in [
+        ("pongs", Vec::new(), frame(0x8a, b"")),
+        ("pings", Vec::new(), frame(0x89, b"")),
+        ("bad requests", Vec::new(), frame(0x81, b"x")),
+        ("requests", Vec::new(), frame(0x81, subscribe)),
+        // One message that never ends, in pieces of no bytes: the
+        // websocket library reads on without returning.
+        ("empty pieces", frame(0x01, b"x"), frame(0x00, b"")),
+    ] {
+        // The loop runs on its own thread, so that a loop that hangs fails
+        // the test instead of hanging it.
+        let (bound, address) = mpsc::channel();
+        let (turn, turns) = mpsc::channel();
+        std::thread::spawn(move || {
+            let w = Writer::new(&format!("flood {name}").replace(' ', "-"));
+            let live = idle_view(&w);
+            let mut server = Server::bind(ServerConfig {
+                listen: "127.0.0.1:0".into(),
+                status_every: Duration::from_millis(20),
+                ..ServerConfig::default()
+            })
+            .unwrap();
+            bound.send(server.local_addr().unwrap()).unwrap();
+            loop {
+                server.service(&live, &[]);
+                if turn.send(server.clients()).is_err() {
+                    break;
+                }
+            }
+        });
+        let addr = address.recv().unwrap();
+        let (seen, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+            let m = json!({"method": "subscribe", "subscription": {"type": "status"}});
+            ws.send(Message::text(m.to_string())).unwrap();
+            while ws.read().is_ok() {
+                if seen.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        for _ in 0..2 {
+            let (first, again) = (first.clone(), again.repeat(10_000));
+            std::thread::spawn(move || {
+                let (ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+                let tungstenite::stream::MaybeTlsStream::Plain(tcp) = ws.get_ref() else {
+                    unreachable!()
+                };
+                let mut tcp = tcp.try_clone().unwrap();
+                let mut back = tcp.try_clone().unwrap();
+                std::thread::spawn(move || std::io::copy(&mut back, &mut std::io::sink()));
+                tcp.write_all(&first).unwrap();
+                while tcp.write_all(&again).is_ok() {}
+            });
+        }
+        let patience = Duration::from_secs(5);
+        while turns.recv_timeout(patience).expect(name) < 3 {}
+        while heard.try_recv().is_ok() {}
+        for _ in 0..20 {
+            heard.recv_timeout(patience).expect(name);
+        }
+        while let Ok(n) = turns.try_recv() {
+            assert_eq!(n, 3, "{name}: a client is gone");
+        }
+        turns.recv_timeout(patience).expect(name);
+    }
+}
