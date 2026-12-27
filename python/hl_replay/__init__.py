@@ -524,7 +524,8 @@ class Simulation:
     does not account for liquidation costs.
 
     One order's predicted fills err low (``docs/fidelity.md``). Copies of
-    hidden real orders got about 61% of the real maker fill notional.
+    hidden real orders got 60.5% of the real maker fill notional on node
+    data (``docs/fidelity-node-results.md``) and 61.2% on Oxford data.
     That is not the share of your own fills found: hiding an order also
     deletes the trades that hit it, and of what was left the copies got
     91% (Oxford) and 95% (node). An Oxford window starts with only the resting orders

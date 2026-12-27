@@ -76,7 +76,7 @@ def caveats(assumptions: dict) -> list[dict]:
     else:
         fills = (
             "Predicted fills of resting orders err low. The fill model was measured on "
-            "BTC, ETH and SOL (about 61% of real maker fill notional recovered); on one "
+            "BTC, ETH and SOL (60.5% and 61.2% of real maker fill notional recovered); on one "
             "thin HIP-3 market, xyz:GOLD, it recovered 23.9% [5.4, 43.7], so on markets "
             "other than BTC, ETH and SOL it may err further low."
         )
