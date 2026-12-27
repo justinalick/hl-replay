@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
+  - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
+
+  **Still can't do (manifest):** keep private data private (a digest of a small block can be guessed), show which of two readers is right, or cover live or Oxford data. The format can still change.
+
 ## 0.13.0 (2026-12-27)
 
 **The project is now called hyperghost.** The rename changes no result; what else is new follows it.

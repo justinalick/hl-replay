@@ -86,6 +86,8 @@ pub mod hftbacktest;
 pub mod latency;
 pub mod levels;
 pub mod live;
+#[cfg(feature = "tools")]
+pub mod manifest;
 pub mod market;
 pub mod monitor;
 pub mod multi;
