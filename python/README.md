@@ -1,4 +1,4 @@
-# hyperghost (Python)
+# <img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="48" height="48"> hyperghost (Python)
 
 Execution simulator for Hyperliquid's order-by-order (L4) book: would my order have filled, when, and what was ahead of it? Python bindings for [hyperghost](https://github.com/justinalick/hyperghost); frames are Polars.
 
