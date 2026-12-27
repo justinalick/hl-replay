@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **New: random order delays** ([docs/random-delays.md](docs/random-delays.md)). `simulate(latency=Delays.from_report(report), seed=7)` draws each simulated order's delay from the ones `hyperghost order-latency` measured, separately for cancels, post-only orders and takers, and `kit.delay_range` runs many seeds to give a range of PnL. Draws replay stretches of the log, so slow spells stay together. On the bundled SOL window, with made-up delays, the one run at the median delay beat about 95% of the runs with drawn delays. Rust: `Delays`, `Simulator::with_delays`. A constant `latency` gives the same results as before.
+  - `order-latency` reports lags by kind of action, and reads an optional `tif` column in the order log.
+  - `kit.PassiveThenCross` sends its cancel again while the order still rests, since a cancel can now land before its order and be lost.
+  - **Breaking (Rust):** `order_latency::LogRow`, `OrderLag` and `LatencyReport` have new public fields.
+
+  **Still can't do (random delays):** turn the range into a confidence interval for profit (every run sees the same market), make delays longer when the replayed window is busy, or measure orders that were rejected. No real order log has been through it.
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
 
