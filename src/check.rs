@@ -42,7 +42,8 @@
 //! Checkpoint heights come from file names (the number in the name of a
 //! `compute-l4-snapshots` output or an `l4_snapshots` `.parquet` table, or
 //! a `periodic_abci_states` file's name);
-//! their contents are not read here. [`crate::node::verified_replay`]
+//! the only contents read here are those of the checkpoint that ends each
+//! window, to count the orders resting in it. [`crate::node::verified_replay`]
 //! checks the book against them. A window is listed in blocks; whether it
 //! replays exactly is only known once it is replayed.
 
@@ -269,6 +270,18 @@ pub struct Window {
     /// Checkpoints after the seed, up to and including `to`: the replay is
     /// checked against each. Never empty.
     pub verify_at: Vec<u64>,
+    /// The books in the checkpoint at `to`. `None` if that checkpoint is
+    /// not a JSON L4 book or could not be read (a note then says why).
+    pub closing: Option<ClosingBooks>,
+}
+
+/// What rests in the checkpoint that ends a [`Window`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ClosingBooks {
+    /// Books in the file, one per coin.
+    pub books: usize,
+    /// Orders resting in all of them.
+    pub orders: u64,
 }
 
 /// Blocks that some streams have and others lack.
@@ -1141,10 +1154,42 @@ fn scan(
         bad_all.extend(bad);
         streams.push(rep);
     }
-    Ok((
-        assemble(root, streams, &bad_all, checkpoints, &times),
-        reports,
-    ))
+    let mut report = assemble(root, streams, &bad_all, checkpoints, &times);
+    count_closing_books(root, &mut report);
+    Ok((report, reports))
+}
+
+/// Count the orders resting in the checkpoint that ends each window.
+fn count_closing_books(root: &Path, report: &mut CheckReport) {
+    for w in &mut report.windows {
+        let files = report.checkpoints.iter();
+        let Some(c) = files
+            .filter(|c| c.height == Some(w.to) && c.kind == "l4")
+            .find(|c| !c.path.to_lowercase().ends_with(".parquet"))
+        else {
+            continue;
+        };
+        // Shown relative to `root`; one from `--checkpoints` is not, and
+        // `root` may itself be the file.
+        let under = root.join(&c.path);
+        let path = if under.exists() {
+            under
+        } else {
+            PathBuf::from(&c.path)
+        };
+        match crate::node::count_resting(&path, w.to) {
+            Ok(books) => {
+                w.closing = Some(ClosingBooks {
+                    books: books.len(),
+                    orders: books.iter().map(|b| b.1).sum(),
+                });
+            }
+            Err(e) => report.notes.push(format!(
+                "{}: the orders resting at {} were not counted: {e}",
+                c.path, w.to
+            )),
+        }
+    }
 }
 
 /// Ranges, within the span every stream covers, that some streams have and
@@ -1248,6 +1293,7 @@ fn windows(usable: &[Range], checkpoints: &[CheckpointFile], times: &Times) -> (
             checkpoint_path: c.path.clone(),
             checkpoint_kind: c.kind,
             verify_at,
+            closing: None,
         });
     }
     (windows, unanchored)
@@ -1481,7 +1527,7 @@ impl CheckReport {
         for w in &self.windows {
             let _ = writeln!(
                 o,
-                "  blocks {}..={} ({} blocks, {} to {}) from checkpoint {}{}",
+                "  blocks {}..={} ({} blocks, {} to {}) from checkpoint {}{}{}",
                 w.from,
                 w.to,
                 w.blocks,
@@ -1499,7 +1545,15 @@ impl CheckReport {
                             .collect::<Vec<_>>()
                             .join(", ")
                     )
-                }
+                },
+                w.closing.map_or_else(String::new, |c| {
+                    let books = if c.books == 1 {
+                        String::new()
+                    } else {
+                        format!(" in {} books", c.books)
+                    };
+                    format!("; {} orders rest at {}{books}", c.orders, w.to)
+                })
             );
         }
         if self.unverifiable_blocks > 0 {

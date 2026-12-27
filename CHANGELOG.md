@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `hl-replay check` ends each replayable window with the number of orders resting at its last checkpoint, as in `; 11939 orders rest at 1260160000` (`closing` in `--json` and Python). It loads that checkpoint to count, so one that can't be read is now noted ([#140](https://github.com/justinalick/hl-replay/issues/140)).
+  - **Breaking (Rust):** `check::Window` has a new public field, `closing`.
+
 ## 0.12.0 (2026-12-27)
 
 `live` and `serve` made fit to be left running, and what two 24-hour runs on a real mainnet node found. Neither run was a clean pass: every checkpoint matched, but the first had three stops and memory rose in both. The causes are fixed, tested without a node, and not yet proven over a day on one.
