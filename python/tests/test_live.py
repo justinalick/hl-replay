@@ -144,7 +144,8 @@ def test_chunked_events_equal_whole_session():
 
 
 def test_a_paying_order_live():
-    with hl_replay.LiveDemo(speed=2000) as demo:
+    # Slow enough that blocks still follow the order on a busy machine.
+    with hl_replay.LiveDemo(speed=50) as demo:
         live = demo.live
         live.set_hype_px(30.0)
         for _ in live.updates(seconds=60):

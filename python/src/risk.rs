@@ -5,9 +5,10 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 impl Session {
+    // (P&L with fees, (post-only, taker) priority fees, P&L marked at mid.)
     // Add cumulative priority fees (post-only, taker) only to a copy. The running accumulator
     // contains fill fees alone, even after a block with no new fills.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::type_complexity)]
     pub(super) fn value(
         &self,
         sim: &Simulator<'_>,

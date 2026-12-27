@@ -940,6 +940,7 @@ mod tests {
         );
         assert_eq!((r.rate(15), r.orders[&15].modify), (Some(0), true));
         assert_eq!(r.rate(16), None, "a GTC placed by a batch modify");
+        assert_eq!(r.ioc.iter().collect::<Vec<_>>(), [(&13, &80_000)]);
         assert_eq!(r.modifies_unread, 1);
         let paid = r.orders[&11];
         assert_eq!(

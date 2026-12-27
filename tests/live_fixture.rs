@@ -636,6 +636,7 @@ fn paying_ioc_orders_live_match_the_simulator() {
 /// read from the `replica_cmds` files as the node writes them, against the
 /// simulator given the same rates at once.
 #[test]
+#[allow(clippy::too_many_lines)] // the node writer, both runs, the comparison
 fn paying_post_only_orders_live_match_the_simulator() {
     const GOLD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node_hip3");
     const COIN: &str = "xyz:GOLD";
@@ -670,9 +671,9 @@ fn paying_post_only_orders_live_match_the_simulator() {
     let seed = format!("{GOLD}/xyzGOLD_{FROM}_l4_checkpoint.json.gz");
     fs::copy(&seed, ck.join("xyzGOLD_1260580000_l4_checkpoint.json.gz")).unwrap();
     let mut cfg = LiveConfig::new(&root, &ck, &[(COIN, Scale::perp(4))]);
-    let mut feed = hl_replay::live::PriorityFeed::new(root.join("replica_cmds"), &[110_003]);
-    feed.wait = Duration::from_secs(20);
-    cfg.priority = Some(feed);
+    let mut source = hl_replay::live::PriorityFeed::new(root.join("replica_cmds"), &[110_003]);
+    source.wait = Duration::from_secs(20);
+    cfg.priority = Some(source);
     let append = |p: PathBuf, lines: &[String]| {
         let mut f = OpenOptions::new()
             .create(true)
@@ -748,7 +749,7 @@ fn paying_post_only_orders_live_match_the_simulator() {
     }
     let live = live.unwrap();
     assert!(live.book(COIN).is_some(), "{notes:?}");
-    let (mut jumped, mut passed, mut fees) = (0, 0, 0);
+    let (mut jumped, mut passed, mut charged) = (0, 0, 0);
     for &(l, s) in &pairs {
         let v = live.virtual_order(l).unwrap();
         assert_eq!(v.rates_missing, 0, "{v:?}");
@@ -762,15 +763,56 @@ fn paying_post_only_orders_live_match_the_simulator() {
         assert_eq!(v.ahead(), sim.queue_position(s).map(|q| q.ahead));
         jumped += v.jumped().0;
         passed += v.passed().0;
-        fees += v.priority_fee;
+        charged += v.priority_fee;
     }
-    assert_eq!(fees, sim.alo_priority_fees());
+    assert_eq!(charged, sim.alo_priority_fees());
     assert!(
         pairs.len() > 100 && jumped > 0 && passed > 0,
         "{} {jumped} {passed}",
         pairs.len()
     );
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// The node writes `replica_cmds` without responses, or nothing at all: the
+/// book is served all the same, a paying order goes ahead of nobody, and
+/// the view says what is missing.
+#[test]
+fn missing_rates_are_said_and_buy_no_place() {
+    for text in ["", "{\"abci_block\":{}}\n"] {
+        let w = Writer::new(if text.is_empty() {
+            "norates"
+        } else {
+            "badrates"
+        });
+        w.checkpoint(SEED);
+        let day = w.root.join("replica_cmds/2026-12-12T08:03:58Z/20261216");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("1260150000"), "").unwrap();
+        let mut cfg = w.cfg();
+        let mut rates = hl_replay::live::PriorityFeed::new(w.root.join("replica_cmds"), &[5]);
+        rates.wait = Duration::from_millis(1);
+        cfg.priority = Some(rates);
+        let mut live = Live::open(cfg).unwrap();
+        fs::write(day.join("1260150000"), text).unwrap();
+        let mut notes = Vec::new();
+        feed(&w, &mut live, SEED + 1, SEED + 40, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, |l, _| l.book("SOL").is_some());
+        let px = live.book("SOL").unwrap().best_bid().unwrap();
+        let id = live
+            .place_order_paying("SOL", Side::Bid, px, Sz(100), Tif::Alo, 1, 1_000_000)
+            .unwrap();
+        feed(&w, &mut live, SEED + 41, SEED + 60, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, head_is(SEED + 60));
+        let v = live.virtual_order(id).unwrap();
+        assert!(!matches!(v.state, VirtualState::Pending { .. }), "{v:?}");
+        assert!(v.rates_missing > 0, "{v:?}");
+        assert_eq!(v.jumped(), Sz(0));
+        assert!(live.book("SOL").is_some());
+        let error = live.priority_error();
+        assert_eq!(error.is_some(), !text.is_empty(), "{error:?}");
+        assert!(error.is_none_or(|e| e.contains("actions-and-responses")));
+    }
 }
 
 /// A rate needs something to rank it by, and an order that can pay.

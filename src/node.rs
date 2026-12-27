@@ -950,6 +950,7 @@ pub struct NodeData {
 /// ([`crate::priority::AloRates::ioc`], exact) where it has the order, else
 /// from the fee and `hype_px`, else unknown.
 #[must_use]
+#[allow(clippy::implicit_hasher)] // the type `AloRates` holds
 pub fn ranked_takers(
     paid: &[PaidTaker],
     rates: Option<&FxHashMap<u64, u64>>,

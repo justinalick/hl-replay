@@ -331,6 +331,7 @@ impl NativeLive {
 
     /// Place a hypothetical order (tif "alo", "gtc" or "ioc"); returns its id.
     #[pyo3(signature = (coin, side, px, sz, latency=1, tif="alo", rate=0))]
+    #[allow(clippy::too_many_arguments)] // the Python arguments
     fn place(
         &mut self,
         coin: &str,

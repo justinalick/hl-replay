@@ -845,8 +845,8 @@ struct State {
     /// fee ([`Simulator::with_paid_takers`]). `None`: unknown.
     paid: Option<FxHashSet<u64>>,
     /// [`Simulator::with_taker_priority`]: the takers that paid, by block
-    /// time, as (last event, rate). `None`: not given.
-    ranked: Option<FxHashMap<u64, Vec<(u64, Option<u64>)>>>,
+    /// time. `None`: not given.
+    ranked: Option<FxHashMap<u64, Vec<RankedTaker>>>,
     /// The rate the next IOC orders pay.
     taker_rate: u64,
     /// The rate each order pays as a taker, 0 for all but IOC orders.
@@ -900,7 +900,10 @@ impl State {
                 let after = if unknown {
                     Some(u64::MAX)
                 } else {
-                    outranked_until(takers.into_iter().flatten().copied(), rate)
+                    outranked_until(
+                        takers.into_iter().flatten().map(|t| (t.last_seq, t.rate)),
+                        rate,
+                    )
                 };
                 (after, rate, id)
             })
@@ -968,7 +971,7 @@ impl State {
     fn add_ranked(&mut self, takers: impl IntoIterator<Item = RankedTaker>) {
         let map = self.ranked.get_or_insert_with(FxHashMap::default);
         for t in takers {
-            map.entry(t.ts_ns).or_default().push((t.last_seq, t.rate));
+            map.entry(t.ts_ns).or_default().push(t);
         }
     }
 }
@@ -1000,6 +1003,8 @@ impl<'a> Simulator<'a> {
                 cfg,
                 placement_fees: Some(0),
                 taker_fees: Some(0),
+                // All it will hold, so that the replay never allocates.
+                times: VecDeque::with_capacity(INTERVALS + 1),
                 ..State::default()
             },
         }
