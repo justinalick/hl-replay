@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -52,3 +53,10 @@ def test_the_default_mode_says_so(sol):
         assert "same traded size" in page, doc
         if doc != "docs/fidelity.md":  # quotes the old line as withdrawn
             assert "never high" not in page, doc
+
+
+def test_no_rust_doc_says_oxford_fill_rates_are_an_upper_bound():
+    # Withdrawn in 0.5.0 (docs/corrections.md, row 0.4.1).
+    for path in sorted((ROOT / "src").rglob("*.rs")):
+        words = re.sub(r"\s*\n\s*//[/!]\s*", " ", path.read_text(encoding="utf-8"))
+        assert not re.search(r"fill rates? (are|is) an upper bound", words), path.name
