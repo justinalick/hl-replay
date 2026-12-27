@@ -45,9 +45,11 @@ page). CI executes each one and fails if any output changes.
 ## What to keep in mind
 
 - Every replayed book must match the node's checkpoint, or the run fails.
-- Simulated fills lean conservative: measured USD fill recall is 60.5% for
-  BTC, ETH and SOL ([fidelity on node data](fidelity-node-results.md);
-  rerun after the node reader's class fix,
-  [unchanged](corrections.md)).
+- Simulated fills lean conservative. The held-out test's 60.5% [54.6, 65.6] on
+  BTC, ETH and SOL is **not the share of your own fills it finds**. The test hides
+  a real order, which also deletes the trades that hit it. 63.7% of the real fill
+  notional could still be filled from what was left, and the simulator got 95% of
+  that. No order that never traded got a fill
+  ([fidelity on node data](fidelity-node.md#where-the-missing-395-points-go)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are untested. See [limits](limits.md).

@@ -69,7 +69,9 @@ def caveats(assumptions: dict) -> list[dict]:
             "Predicted fills of resting orders err low: on held-out real BTC, ETH and SOL "
             "orders the simulator recovered about 61% of real maker fill notional (61.2% "
             "on Oxford December 2025, 60.5% on node data December 2026), with the miss "
-            "largest at the front of a new level and for GTC orders that rest."
+            "largest at the front of a new level and for GTC orders that rest. That is a "
+            "floor, not the share of your own fills found: hiding a real order also deletes "
+            "the trades that hit it."
         )
     else:
         fills = (

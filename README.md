@@ -65,14 +65,14 @@ hl-replay --help                                                                
 
 | | |
 |---|---|
-| **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet for 4 hours it matched **23 of 23** checkpoints. Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
-| **Fill model, held out** | Hide a real resting order, submit a copy, compare fills: **61.2%** of real fill notional recovered [95% CI 55.3, 67.1] on Oxford data and **60.5%** [54.6, 65.6] on 2026 node data (node figure rerun on 2026-12-25 after the node reader's class fix, unchanged: [corrections](https://justinalick.github.io/hl-replay/corrections/)). It errs toward too few fills. These are floors: on the node data 36.3 of the 39.5 missing points are taker size the test deletes by hiding the order, which an order you add yourself does not lose, and 3.2 are in-block placement ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). |
+| **Correct** | On the node fixture the replayed book equals the next checkpoint **exactly**: 11,939 orders, queue order in all 9,255 levels. Live on mainnet, two 24-hour runs matched **284 of 284** checkpoints, though neither was a clean pass ([what went wrong](https://justinalick.github.io/hl-replay/running-live/#the-two-days-on-mainnet)). Any mismatch stops the run ([correctness](https://justinalick.github.io/hl-replay/correctness/)). |
+| **Fill model, held out** | **Not the share of your own fills it finds:** the test hides a real resting order, submits a copy, and compares fills, and hiding the order also deletes the trades that hit it. On 2026 node data **63.7%** of the real fill notional could still be filled from what was left, and the copy got **60.5** points of it [95% CI 54.6, 65.6], which is **95%** of what was there to find. On Oxford data it got **61.2** [55.3, 67.1] of 67.6, or 91%. An order you add deletes nothing, so for it 60.5% and 61.2% are floors ([why](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)). None of 4.5 M node orders that never traded got a fill, which is a consistency check more than a test ([fidelity](https://justinalick.github.io/hl-replay/fidelity-node/)). |
 | **Fast** | **78 ns p50** per book update on an hour of Oxford BTC, **18.7 M updates/s**, no heap allocation in the replay ([benchmarks](https://justinalick.github.io/hl-replay/benchmarks/)). |
 | **Deterministic** | Same replay digest on Linux x86 and macOS ARM. |
 
 ## Limits
 
-- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. Most of the held-out test's 39% miss is the test's own doing, not a loss your order takes ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
+- **Fills lean conservative:** the queue ahead you cannot see makes size ahead a lower bound, and a simulated order is placed after its block's recorded post-only adds. That placement costs the copy 3.2 points on node data and 6.4 on Oxford. The rest of the gap to 100% is the held-out test's own doing, not fills your order loses ([fidelity](https://justinalick.github.io/hl-replay/fidelity/#why-the-held-out-test-is-a-floor)).
 - **Priority-fee orders are untested.** They took 23.3% of maker fill notional in the node test, which cannot hold them out ([fidelity-node](https://justinalick.github.io/hl-replay/fidelity-node/)).
 - **Other traders don't react** to your orders (an opt-in first-order impact mode aside).
 - Files load whole: an hour of BTC needs 2 GB.
@@ -87,6 +87,6 @@ What the matching rules are worth (cancel-first, queue value, latency), the exec
 
 ## Cite, status and license
 
-Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.11.0 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
+Cite with [CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff). Version 0.12.0 ([CHANGELOG](https://github.com/justinalick/hl-replay/blob/main/CHANGELOG.md), [ROADMAP](https://github.com/justinalick/hl-replay/blob/main/ROADMAP.md), [contributing](https://github.com/justinalick/hl-replay/blob/main/CONTRIBUTING.md)).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/oxford/ATTRIBUTION.md). Node fixtures: our own node, addresses pseudonymized ([README](https://github.com/justinalick/hl-replay/blob/main/tests/fixtures/node/README.md)).
