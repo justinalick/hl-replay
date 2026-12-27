@@ -5,8 +5,12 @@
 //!
 //! ```text
 //! cargo run --release --example split_blocks -- \
-//!     <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN>
+//!     <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> [EVERY]
 //! ```
+//!
+//! With `EVERY`, it lists the other blocks instead: every `EVERY`-th block
+//! that is one sorted run, to look for wrong labels the sort cannot show
+//! (`docs/sorted-labels.md`).
 //!
 //! The hour is reconciled first; a failure is an error and nothing is
 //! written. The last line is a summary: blocks, split blocks.
@@ -22,15 +26,22 @@ use serde_json::json;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [diffs, statuses, trades, coin] = args.as_slice() else {
+    let (files, every) = args.split_at(args.len().min(4));
+    let every = match every {
+        [] => Some(None),
+        [n] => n.parse().ok().filter(|&n: &u64| n > 0).map(Some),
+        _ => None,
+    };
+    let ([diffs, statuses, trades, coin], Some(every)) = (files, every) else {
         eprintln!(
-            "usage: split_blocks <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN>"
+            "usage: split_blocks <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> [EVERY]"
         );
         return ExitCode::FAILURE;
     };
     match run(
         [Path::new(diffs), Path::new(statuses), Path::new(trades)],
         coin,
+        every,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -52,6 +63,7 @@ fn class(c: Class) -> &'static str {
 fn run(
     [diffs, statuses, trades]: [&Path; 3],
     coin: &str,
+    every: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scale = Scale::for_coin(coin).ok_or_else(|| format!("unknown coin {coin}"))?;
     let statuses = oxford::parse_statuses(&oxford::read_gz(statuses)?)?;
@@ -73,10 +85,12 @@ fn run(
             k += 1;
         }
     }
-    let (mut start, mut index, mut split) = (0, 0u64, 0u64);
+    let (mut start, mut index, mut split, mut sorted) = (0, 0u64, 0u64, 0u64);
     while let Some(b) = next_block(ev, start, index) {
-        if b.batches > 1 {
-            split += 1;
+        let one_run = b.batches == 1;
+        split += u64::from(!one_run);
+        sorted += u64::from(one_run);
+        if every.map_or(!one_run, |n| one_run && sorted % n == 0) {
             let events: Vec<_> = (b.start..b.end)
                 .map(|i| {
                     let e = &ev[i];

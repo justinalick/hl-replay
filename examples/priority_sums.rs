@@ -5,8 +5,12 @@
 //!
 //! ```text
 //! cargo run --release --example priority_sums -- \
-//!     <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <LABEL>
+//!     <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <LABEL> [--one-run]
 //! ```
+//!
+//! `--one-run` first relabels the events so that every block is one sorted
+//! run ([`hl_replay::relabel::one_run`], `docs/sorted-labels.md`), after the
+//! checks below, and adds what it changed as `relabeled`.
 //!
 //! The hour is reconciled and the queue model is checked first; either
 //! failing is an error, and nothing is written.
@@ -22,10 +26,14 @@ use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS};
 use serde_json::json;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let one_run = args.last().is_some_and(|a| a == "--one-run");
+    if one_run {
+        args.pop();
+    }
     let [diffs, statuses, trades, coin, label] = args.as_slice() else {
         eprintln!(
-            "usage: priority_sums <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <LABEL>"
+            "usage: priority_sums <book_diffs.jsonl.gz> <order_statuses.bin.gz> <trades.jsonl.gz> <COIN> <LABEL> [--one-run]"
         );
         return ExitCode::FAILURE;
     };
@@ -33,6 +41,7 @@ fn main() -> ExitCode {
         [Path::new(diffs), Path::new(statuses), Path::new(trades)],
         coin,
         label,
+        one_run,
     ) {
         Ok(out) => {
             println!("{out}");
@@ -59,11 +68,12 @@ fn run(
     [diffs, statuses, trades]: [&Path; 3],
     coin: &str,
     label: &str,
+    one_run: bool,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let scale = Scale::for_coin(coin).ok_or_else(|| format!("unknown coin {coin}"))?;
     let statuses = oxford::parse_statuses(&oxford::read_gz(statuses)?)?;
     let trades = oxford::parse_trades(&oxford::read_gz(trades)?, coin, scale)?;
-    let joined = oxford::join(
+    let mut joined = oxford::join(
         &parse_diffs(&oxford::read_gz(diffs)?, coin, scale)?,
         &statuses,
         &trades,
@@ -74,6 +84,7 @@ fn run(
     if v.mismatch_count > 0 {
         return Err(format!("queue model: {} mismatches", v.mismatch_count).into());
     }
+    let relabeled = one_run.then(|| hl_replay::relabel::one_run(&mut joined.events));
     let iocs = study::unfilled_iocs(&statuses, scale)?;
     let mut windows = Vec::new();
     for n in [1u64, 2, 4, 8] {
@@ -94,10 +105,22 @@ fn run(
             "baseline": arm(&r.baseline),
         }));
     }
-    Ok(json!({
+    let mut out = json!({
         "label": label,
         "coin": coin,
         "horizons_ns": DEFAULT_HORIZONS_NS,
         "windows": windows,
-    }))
+    });
+    if let Some(r) = relabeled {
+        out["relabeled"] = json!({
+            "blocks": r.blocks,
+            "split": r.split,
+            "still_split": r.still_split,
+            "cancel_to_maker": r.cancel_to_maker,
+            "maker_to_taker": r.maker_to_taker,
+            "cancel_to_taker": r.cancel_to_taker,
+            "most_in_a_block": r.most_in_a_block,
+        });
+    }
+    Ok(out)
 }

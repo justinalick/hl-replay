@@ -99,6 +99,7 @@ mod price_index;
 pub mod priority;
 pub mod queue_value;
 pub mod reconcile;
+pub mod relabel;
 pub mod replay;
 #[cfg(feature = "tools")]
 pub mod review;
