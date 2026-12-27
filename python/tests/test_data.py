@@ -497,6 +497,21 @@ def test_published_modes_follow_umask(server, tmp_path):
         assert f.stat().st_mode & 0o777 == (ref / "f").stat().st_mode & 0o777 == 0o640, f.name
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix permission bits or umask")
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+def test_umask_probe_without_proc(tmp_path, monkeypatch, mask):
+    def no_proc(*a, **k):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(data, "open", no_proc, raising=False)  # as on macOS
+    old = os.umask(mask)
+    try:
+        assert data._current_umask(tmp_path) == mask
+    finally:
+        os.umask(old)
+    assert not list(tmp_path.iterdir())  # the probe is gone
+
+
 def test_redirect_keeps_range(server, tmp_path):
     server.mode = "redirect"
     paths = data.fetch_oxford("BTC", START, minutes=2, dest=tmp_path / "out", base_url=server.base)
