@@ -1,14 +1,14 @@
 //! Audit of main after 0.10.1: the node reader, the checkpoint check and
-//! `hl-replay check`. Each test failed before the fix in the same commit,
+//! `hyperghost check`. Each test failed before the fix in the same commit,
 //! except `checked_and_correct`, which pins behaviour the audit found
 //! right, and one ignored test of `WindowReader` that is still open.
 
 use std::path::PathBuf;
 
-use hl_replay::check::{Stream, WindowReader, check};
-use hl_replay::node::{NodeReader, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::{Class, EventKind, RemoveReason, Scale};
+use hyperghost::check::{Stream, WindowReader, check};
+use hyperghost::node::{NodeReader, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::{Class, EventKind, RemoveReason, Scale};
 
 fn line(b: u64, events: &str) -> String {
     format!(
@@ -23,7 +23,8 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("hl-replay-audit-{name}-{}", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("hyperghost-audit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self(p)
@@ -87,7 +88,7 @@ fn a_scheduled_cancel_status_explains_its_remove() {
 /// it with a `seed` violation, as `source::pick` does, not overflow.
 #[test]
 fn a_seed_at_the_highest_height_is_refused_without_a_panic() {
-    let ck = hl_replay::node::read_checkpoint(
+    let ck = hyperghost::node::read_checkpoint(
         &br#"{"height":18446744073709551615,"books":[["SOL",[[],[]]]]}"#[..],
         "SOL",
         Scale::perp(2),
@@ -104,7 +105,7 @@ fn a_seed_at_the_highest_height_is_refused_without_a_panic() {
     assert_eq!(v.check, "seed");
 }
 
-fn check_dir(name: &str, blocks: &[u64]) -> (Dir, hl_replay::check::CheckReport) {
+fn check_dir(name: &str, blocks: &[u64]) -> (Dir, hyperghost::check::CheckReport) {
     let dir = Dir::new(name);
     let lines: Vec<String> = blocks.iter().map(|&b| line(b, "")).collect();
     dir.hour("raw_book_diffs", 0, &lines);
@@ -201,7 +202,7 @@ fn window_reader_does_not_report_a_held_block_as_ran_out() {
     assert_eq!(r.get_ref().ran_out(), None);
 }
 
-/// `hl-replay check` and the loader must read the same height from a
+/// `hyperghost check` and the loader must read the same height from a
 /// checkpoint's name. Both document "the last run of at least six digits"
 /// (`check::height_in_name`, `source::height_in_name`); for a name with a
 /// date before the height the loader reads 1000000, so `check` must too.
@@ -220,7 +221,7 @@ fn check_reads_the_height_the_loader_reads_from_a_checkpoint_name() {
     }
     let loader: Vec<Option<u64>> = names
         .iter()
-        .map(|n| hl_replay::source::height_in_name(std::path::Path::new(n)))
+        .map(|n| hyperghost::source::height_in_name(std::path::Path::new(n)))
         .collect();
     assert_eq!(loader, [Some(1_000_000), Some(1_000_004)]);
     let r = check(&dir.0).unwrap();
@@ -376,7 +377,7 @@ fn a_system_cancel_takes_the_class_of_the_action_that_caused_it() {
             reason: RemoveReason::SystemCancel(_)
         }
     ));
-    let block = hl_replay::replay::next_block(&d.events, 0, 0).unwrap();
+    let block = hyperghost::replay::next_block(&d.events, 0, 0).unwrap();
     assert_eq!(
         (classes, block.batches),
         (vec![Class::Lead, Class::Lead, Class::Maker], 1)

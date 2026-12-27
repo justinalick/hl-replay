@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 
-use hl_replay::clip::{Clip, Events, Levels};
+use hyperghost::clip::{Clip, Events, Levels};
 
 fn text(field: &str, expected: &str, actual: &str) -> String {
     if expected.len().max(actual.len()) <= 160 {
@@ -135,7 +135,7 @@ pub(super) fn difference(expected: &Clip, actual: &Clip) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::clip::{Blocks, Init};
+    use hyperghost::clip::{Blocks, Init};
 
     fn fixture() -> Clip {
         Clip {

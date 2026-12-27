@@ -4,9 +4,9 @@ import json
 import subprocess
 import sys
 
-import hl_replay as h
+import hyperghost as h
 import pytest
-from hl_replay.policies import paired
+from hyperghost.policies import paired
 
 
 def _cli(options):
@@ -14,7 +14,7 @@ def _cli(options):
         [
             sys.executable,
             "-m",
-            "hl_replay",
+            "hyperghost",
             "paired",
             "--fixture",
             "BTC",

@@ -2,7 +2,7 @@
 
 **Try the free data first.** [July 2026](data.md#an-hour-of-july-2026) has ten perps with priority fees and downloads in one call, no account. You need your own recording for any other date, for a HIP-3 market, or for a book checked against the exchange's own checkpoints. It costs about $10 for a few hours, and only the time limit in step 1 caps the bill. The trip: rent a server for a few hours, run a Hyperliquid non-validator node, keep its files, shut the server down. This page is the whole trip.
 
-**What was and was not checked.** The hl-replay commands below (`check`, `extract`, the replay) run in CI on the bundled fixtures. The node commands are those of the node's own README ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node), read 2026-12-24). The setup, the peer file, the run command, the file layout and the checkpoint command were run on a rented server on 2026-12-24 for a two-hour recording, and the notes below say where that run differed from the README. Checking and extracting that recording with the commands in steps 4 and 5 is not reported here yet. Prices are rough and change: check them before you rent. If the node's README disagrees with this page, the README wins.
+**What was and was not checked.** The hyperghost commands below (`check`, `extract`, the replay) run in CI on the bundled fixtures. The node commands are those of the node's own README ([hyperliquid-dex/node](https://github.com/hyperliquid-dex/node), read 2026-12-24). The setup, the peer file, the run command, the file layout and the checkpoint command were run on a rented server on 2026-12-24 for a two-hour recording, and the notes below say where that run differed from the README. Checking and extracting that recording with the commands in steps 4 and 5 is not reported here yet. Prices are rough and change: check them before you rent. If the node's README disagrees with this page, the README wins.
 
 ## 1. Rent
 
@@ -15,7 +15,7 @@
 
 A server of that size costs about $1 an hour on demand at the large clouds (an AWS `r6i.4xlarge` lists at $1.01 in US East, more in Tokyo), and about a third of that on spot or preemptible pricing. A spot server can be taken away at any moment: one of ours was reclaimed 8 minutes after launch (2026-12-24). Copy each finished hour file and each checkpoint off the server as soon as it is complete (to object storage, every ten minutes or so), and a reclaimed server costs you only the hour in progress. Add a few cents an hour for the disk, the provider's egress price for what the node itself uploads to its peers (about 20 GB an hour on that run, which cost more than twice the server once the free allowance was used), and the provider's egress price for whatever you download at the end (see step 5: extract first, so that it is megabytes).
 
-Budget **4 to 6 hours** for a 2-hour window: the node must sync before it writes anything useful. One of this project's sessions cost about $2.60 in total and took 50 minutes to sync because peers were full ([notes](https://github.com/justinalick/hl-replay/blob/main/docs/reviews/m25-decision.md)); other operators report nodes stuck for days ([node #179](https://github.com/hyperliquid-dex/node/issues/179)). Set a hard time limit before you start (for example `sudo shutdown -h +360`, and a billing alert), so that a stuck node cannot run up a bill. On AWS, also launch with `--instance-initiated-shutdown-behavior terminate`: by default a shut-down server is only stopped, and its disk keeps costing money.
+Budget **4 to 6 hours** for a 2-hour window: the node must sync before it writes anything useful. One of this project's sessions cost about $2.60 in total and took 50 minutes to sync because peers were full ([notes](https://github.com/justinalick/hyperghost/blob/main/docs/reviews/m25-decision.md)); other operators report nodes stuck for days ([node #179](https://github.com/hyperliquid-dex/node/issues/179)). Set a hard time limit before you start (for example `sudo shutdown -h +360`, and a billing alert), so that a stuck node cannot run up a bill. On AWS, also launch with `--instance-initiated-shutdown-behavior terminate`: by default a shut-down server is only stopped, and its disk keeps costing money.
 
 ## 2. Run the node
 
@@ -36,7 +36,7 @@ echo '{ "root_node_ips": [{"Ip": "1.2.3.4"}, {"Ip": "5.6.7.8"}], "try_new_peers"
 ~/hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
-Run it under `tmux`, `screen` or a systemd unit so it survives your SSH session. Put the command in a small script (`exec ~/hl-visor run-non-validator ...`) and start that: on our run the visor would not start when the command line of the shell above it contained the visor's own name, as `tmux new -d 'hl-visor ...'` does. The four flags are what hl-replay reads: one line per block of book diffs, fills and order statuses. Add `--serve-info` if you want checkpoints on demand (step 3, second way).
+Run it under `tmux`, `screen` or a systemd unit so it survives your SSH session. Put the command in a small script (`exec ~/hl-visor run-non-validator ...`) and start that: on our run the visor would not start when the command line of the shell above it contained the visor's own name, as `tmux new -d 'hl-visor ...'` does. The four flags are what hyperghost reads: one line per block of book diffs, fills and order statuses. Add `--serve-info` if you want checkpoints on demand (step 3, second way).
 
 The node is live when its log shows `applied block <height>` lines at the chain's pace. It may never reach the chain's newest block: on two of our runs (2026-12-17 and 2026-12-24) the node held steady 70 to 75 seconds behind. That changes nothing in the files, which hold the same blocks written later, so start counting once the lag is steady and do not wait for it to reach zero. From then on it writes one file per stream per hour:
 
@@ -48,7 +48,7 @@ The node is live when its log shows `applied block <height>` lines at the chain'
 
 `{date}` is `20261224` and `{hour}` has no leading zero (`hourly/20261224/8`).
 
-The peer file is not optional: the node README says "To run a non-validator on Mainnet, there must be at least one IP address in `~/override_gossip_config.json`". The addresses above are placeholders. The shape shown is the one that worked on our 2026-12-24 run: every root peer from the README plus those the `gossipRootIps` request returned, `try_new_peers` true and an empty `reserved_peer_ips`. On that run the first start produced no blocks for seven minutes; a restart with a freshly fetched peer list did, six minutes later. A restart makes the node write some blocks a second time (about 8,770 repeated lines in one hour file for us), which `hl-replay check` reports and the directory loader reads through (step 4).
+The peer file is not optional: the node README says "To run a non-validator on Mainnet, there must be at least one IP address in `~/override_gossip_config.json`". The addresses above are placeholders. The shape shown is the one that worked on our 2026-12-24 run: every root peer from the README plus those the `gossipRootIps` request returned, `try_new_peers` true and an empty `reserved_peer_ips`. On that run the first start produced no blocks for seven minutes; a restart with a freshly fetched peer list did, six minutes later. A restart makes the node write some blocks a second time (about 8,770 repeated lines in one hour file for us), which `hyperghost check` reports and the directory loader reads through (step 4).
 
 Watch the disk. The README says the network writes about 100 GB of logs a day; these three streams for a few hours are a small part of that, but a 500 GB disk fills within days.
 
@@ -67,10 +67,10 @@ Repeat for each saved state in your window, and name each output by its height: 
 
 ## 4. Check the result
 
-Still on the server (`pip install hl-replay` needs Python 3.9 or later, no Rust):
+Still on the server (`pip install hyperghost` needs Python 3.9 or later, no Rust):
 
 ```text
-hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints
+hyperghost check ~/hl/data --checkpoints ~/l4_checkpoints
 ```
 
 It lists the block windows that are safe to replay, and every gap or repeated block: node writers lose and repeat blocks without logging an error ([check.md](check.md)). A window is good when it lies between two checkpoints and the report shows no problem inside it. If there is none, keep recording until one more saved state appears, or pick the clean part.
@@ -78,8 +78,8 @@ It lists the block windows that are safe to replay, and every gap or repeated bl
 Then replay it. Every checkpoint must match the rebuilt book exactly, order by order and in queue order, or the load fails:
 
 ```python
-import hl_replay
-r = hl_replay.NodeReplay.from_node_dir("~/hl/data", "~/l4_checkpoints", "SOL", 2)   # 2 = SOL's szDecimals
+import hyperghost
+r = hyperghost.NodeReplay.from_node_dir("~/hl/data", "~/l4_checkpoints", "SOL", 2)   # 2 = SOL's szDecimals
 # Up to 0.10.1 a leading ~ is not expanded here: pass os.path.expanduser("~/hl/data") and so on.
 print(r.report)   # blocks, events, checkpoints_checked, ...
 ```
@@ -91,11 +91,11 @@ print(r.report)   # blocks, events, checkpoints_checked, ...
 Raw files hold every coin. Cut out the coins and blocks you want; `extract` replays the result against the checkpoints before it reports success ([extract.md](extract.md)):
 
 ```text
-hl-replay extract ~/hl/data --checkpoints ~/l4_checkpoints \
+hyperghost extract ~/hl/data --checkpoints ~/l4_checkpoints \
     --market BTC --market SOL --from 1260150001 --to 1260190000 --out ~/archive/window
 ```
 
-On the bundled fixture, 12 minutes of one coin shrink from 41.4 MB of lines to 2.9 MB. Copy `~/archive/window` to your own machine (`scp -r`, `rsync`), replay it there with `hl_replay.NodeReplay.from_archive(path, "SOL")`, and only then delete the server **and its disk**: a stopped server's disk keeps billing.
+On the bundled fixture, 12 minutes of one coin shrink from 41.4 MB of lines to 2.9 MB. Copy `~/archive/window` to your own machine (`scp -r`, `rsync`), replay it there with `hyperghost.NodeReplay.from_archive(path, "SOL")`, and only then delete the server **and its disk**: a stopped server's disk keeps billing.
 
 ## What you now have, and what you must not do with it
 

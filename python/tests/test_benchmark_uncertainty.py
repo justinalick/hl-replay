@@ -5,7 +5,7 @@ import io
 from collections import defaultdict
 
 import pytest
-from hl_replay import benchmark
+from hyperghost import benchmark
 
 
 def test_paired_day_intervals(tmp_path):

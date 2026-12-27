@@ -1,4 +1,4 @@
-//! Side by side on public node data: hl-replay and oxarchive's L4
+//! Side by side on public node data: hyperghost and oxarchive's L4
 //! reconstructor rebuild the same 10,000 blocks of SOL from the same seed
 //! checkpoint and raw book diffs, and both books are compared with the
 //! node's own checkpoint at the last block.
@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::time::Instant;
 
-use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::snapshot::{At, book_at};
-use hl_replay::{Scale, Side};
+use hyperghost::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::snapshot::{At, book_at};
+use hyperghost::{Scale, Side};
 use oxarchive::{L4Diff, L4Order, L4OrderBookReconstructor};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/node");
@@ -172,8 +172,8 @@ fn run_fifo(seed: &[Row], diffs: &[L4Diff]) -> Vec<Row> {
     out
 }
 
-/// hl-replay: read, verify against both checkpoints, rebuild at `END`.
-fn read_hl_replay() -> (hl_replay::node::NodeData, [hl_replay::node::Checkpoint; 2]) {
+/// hyperghost: read, verify against both checkpoints, rebuild at `END`.
+fn read_hyperghost() -> (hyperghost::node::NodeData, [hyperghost::node::Checkpoint; 2]) {
     let scale = Scale::perp(2);
     let ck = |h: u64| {
         read_checkpoint_file(
@@ -196,9 +196,9 @@ fn read_hl_replay() -> (hl_replay::node::NodeData, [hl_replay::node::Checkpoint;
 
 /// Verify the window against both checkpoints and rebuild at `END`.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)] // prices and sizes far below 2^52
-fn rebuild_hl_replay(
-    data: &hl_replay::node::NodeData,
-    cks: &[hl_replay::node::Checkpoint],
+fn rebuild_hyperghost(
+    data: &hyperghost::node::NodeData,
+    cks: &[hyperghost::node::Checkpoint],
 ) -> Vec<Row> {
     let scale = Scale::perp(2);
     let (window, _) = verified_replay(data, cks, ReplayConfig::default()).unwrap();
@@ -221,10 +221,10 @@ fn rebuild_hl_replay(
     out
 }
 
-/// hl-replay from files: read, verify against both checkpoints, rebuild.
-fn run_hl_replay() -> Vec<Row> {
-    let (data, cks) = read_hl_replay();
-    rebuild_hl_replay(&data, &cks)
+/// hyperghost from files: read, verify against both checkpoints, rebuild.
+fn run_hyperghost() -> Vec<Row> {
+    let (data, cks) = read_hyperghost();
+    rebuild_hyperghost(&data, &cks)
 }
 
 #[derive(Debug, Default)]
@@ -322,7 +322,7 @@ fn main() {
         "arrival order, no insertBefore: {:?}",
         compare(&run_fifo(&seed, &diffs), &want)
     );
-    println!("hl-replay:        {:?}", compare(&run_hl_replay(), &want));
+    println!("hyperghost:        {:?}", compare(&run_hyperghost(), &want));
     let t_parse = median_ms(runs, || {
         std::hint::black_box(parse_for_oxarchive());
     });
@@ -330,18 +330,18 @@ fn main() {
         std::hint::black_box(run_oxarchive(&seed, &diffs));
     });
     let t_hl = median_ms(runs, || {
-        std::hint::black_box(run_hl_replay());
+        std::hint::black_box(run_hyperghost());
     });
-    let (data, cks) = read_hl_replay();
+    let (data, cks) = read_hyperghost();
     let t_hl_apply = median_ms(runs, || {
-        std::hint::black_box(rebuild_hl_replay(&data, &cks));
+        std::hint::black_box(rebuild_hyperghost(&data, &cks));
     });
     println!("median of {runs} runs to the book at {END}:");
     println!(
-        "  files to book: oxarchive {:.0} ms (parse diffs {t_parse:.0} + apply {t_apply:.0}); hl-replay {t_hl:.0} ms (read diffs and fills, join, apply, check both checkpoints)",
+        "  files to book: oxarchive {:.0} ms (parse diffs {t_parse:.0} + apply {t_apply:.0}); hyperghost {t_hl:.0} ms (read diffs and fills, join, apply, check both checkpoints)",
         t_parse + t_apply
     );
     println!(
-        "  apply only, input already in memory: oxarchive {t_apply:.0} ms; hl-replay {t_hl_apply:.0} ms (apply + checkpoint check)"
+        "  apply only, input already in memory: oxarchive {t_apply:.0} ms; hyperghost {t_hl_apply:.0} ms (apply + checkpoint check)"
     );
 }

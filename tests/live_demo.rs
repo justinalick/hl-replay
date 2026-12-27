@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hl_replay::Scale;
-use hl_replay::live::demo::Demo;
-use hl_replay::live::{Health, Live};
+use hyperghost::Scale;
+use hyperghost::live::demo::Demo;
+use hyperghost::live::{Health, Live};
 
 fn follow(fixture: &str, market: (&str, Scale)) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);

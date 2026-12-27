@@ -18,10 +18,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::fidelity;
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Market, NodeDir, Source, Window};
-use hl_replay::{Book, Event, EventKind, RemoveReason, Side};
+use hyperghost::fidelity;
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Market, NodeDir, Source, Window};
+use hyperghost::{Book, Event, EventKind, RemoveReason, Side};
 use serde_json::json;
 
 fn main() -> ExitCode {
@@ -108,11 +108,11 @@ fn run() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     }
     let (coin, label) = (&pos[2], &pos[3]);
     let market = match (&markets, szd) {
-        (Some(dir), _) => hl_replay::Markets::from_info_dir(dir)?.get(coin)?.clone(),
+        (Some(dir), _) => hyperghost::Markets::from_info_dir(dir)?.get(coin)?.clone(),
         (None, Some(d)) => Market::perp(coin, d),
         (None, None) => Market::perp(
             coin,
-            hl_replay::Scale::for_coin(coin)
+            hyperghost::Scale::for_coin(coin)
                 .ok_or("give --markets or --sz-decimals for this coin")?
                 .sz_decimals,
         ),

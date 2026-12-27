@@ -1149,12 +1149,12 @@ fn warnings(
     }
     if scan.conflicts > 0 {
         w.push(format!(
-            "{} blocks appear twice with different content; the first copy was used. Run `hl-replay check`",
+            "{} blocks appear twice with different content; the first copy was used. Run `hyperghost check`",
             scan.conflicts
         ));
     }
     if scan.gap_cum.last().is_some_and(|&g| g > 0) {
-        w.push("block heights skip inside the files: run `hl-replay check`".into());
+        w.push("block heights skip inside the files: run `hyperghost check`".into());
     }
     if place.measured > 0 && place.measured < 30 {
         w.push(format!(

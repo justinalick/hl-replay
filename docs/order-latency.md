@@ -1,8 +1,8 @@
-# Measure your order latency in blocks (`hl-replay order-latency`)
+# Measure your order latency in blocks (`hyperghost order-latency`)
 
 **Question it answers:** what should I set the simulator's `latency` to? The simulator takes it as an assumption: an order sent after block `t` lands in block `t + k`. This command measures `k` from your own orders: for each one, the blocks between the last block your node had written when you sent it and the block it landed in.
 
-ROADMAP backlog B8. Code: `src/order_latency.rs`; CLI `hl-replay order-latency`; Python `hl_replay.order_latency`.
+ROADMAP backlog B8. Code: `src/order_latency.rs`; CLI `hyperghost order-latency`; Python `hyperghost.order_latency`.
 
 **Not validated on a real order log.** No such log is public, and this project places no orders. The tests take a pseudonym in the public fixture as "the user" and build send times from the fixture's own clocks, which checks the counting and the clock handling, not that a real bot's log behaves as assumed here. Treat your first run as a test of the tool.
 
@@ -31,9 +31,9 @@ Lags are in replay blocks. A backtest run at latency 1 on the strength of the se
 You need your node's raw book diffs (`--write-raw-book-diffs --batch-by-block`) over the time you traded, and a log of your orders. No checkpoint is needed: nothing is replayed.
 
 ```sh
-hl-replay order-latency ~/hl/data --market SOL --sent orders.csv --from 1260150001 --to 1260160000
+hyperghost order-latency ~/hl/data --market SOL --sent orders.csv --from 1260150001 --to 1260160000
 # or name the files
-hl-replay order-latency --diffs diffs.jsonl.gz --fills fills.jsonl.gz --market SOL --sent orders.csv
+hyperghost order-latency --diffs diffs.jsonl.gz --fills fills.jsonl.gz --market SOL --sent orders.csv
 ```
 
 The hour file your node is still writing can end in a line cut off mid-write. That last line is skipped, in the diffs and in the fills, as the replay does. The skip also applies to a complete `.gz` whose text ends in a cut-off line (the replay, and so `own-orders`, refuses that file), while a damaged gzip stream is still an error.
@@ -55,7 +55,7 @@ Options: `--fills` adds orders that only took liquidity (they leave no book diff
 Python:
 
 ```python
-r = hl_replay.order_latency(["diffs.jsonl.gz"], "SOL", "orders.csv", fills=["fills.jsonl.gz"])
+r = hyperghost.order_latency(["diffs.jsonl.gz"], "SOL", "orders.csv", fills=["fills.jsonl.gz"])
 r["place"]["replay_blocks"]      # {lag: orders}
 r["sim_latency"]                 # {"p50": 4, "p90": 15, "p99": 23}
 r["warnings"], r["sensitivity"], r["clock"]
@@ -117,8 +117,8 @@ simulator latency: 4 blocks (median), 15 (90th percentile). Run both.
 - **Why an order was slow.** The lag mixes your network path, the API server, the proposer and your node's own delay in writing blocks. It is the right number for a backtest that reads the same node, and it does not split into parts.
 - **Latency you would have at another time, size or venue path.** The sample is the orders you sent. Latency is worst when the chain is busiest, which is when it matters most, and one constant `k` can't carry that. The simulator has no per-order latency draw.
 - **Modifies.** A modify lands as a new oid; log that oid with the modify's send time to measure it as a placement.
-- **Which copy of a block is right.** A node restart can write a block twice. A repeat is skipped; if its stamp or events differ from the first copy, the report counts it and warns, and still uses the first. `own-orders` refuses such files. Run `hl-replay check`.
-- **Gaps.** No lag is measured across a break in block heights; such orders are counted under `gap in the data`. Run [`hl-replay check`](check.md) first.
+- **Which copy of a block is right.** A node restart can write a block twice. A repeat is skipped; if its stamp or events differ from the first copy, the report counts it and warns, and still uses the first. `own-orders` refuses such files. Run `hyperghost check`.
+- **Gaps.** No lag is measured across a break in block heights; such orders are counted under `gap in the data`. Run [`hyperghost check`](check.md) first.
 
 ## Orders not measured
 

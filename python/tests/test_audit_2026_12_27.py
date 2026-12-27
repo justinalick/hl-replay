@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
-from hl_replay import kit
+import hyperghost
+from hyperghost import kit
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class Bids(hl_replay.Strategy):
+class Bids(hyperghost.Strategy):
     """``n`` equal bids at one price, 5 cents under the first best bid."""
 
     def __init__(self, n):
@@ -27,7 +27,7 @@ class Bids(hl_replay.Strategy):
 
 @pytest.fixture(scope="module")
 def sol():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 
 
 def bought(replay, n, impact):
@@ -45,7 +45,7 @@ def test_open_orders_share_flow_only_in_impact_mode(sol):
 
 def test_the_default_mode_says_so(sol):
     def text(impact):
-        sim = sol.simulate(hl_replay.Strategy(), impact=impact)
+        sim = sol.simulate(hyperghost.Strategy(), impact=impact)
         return " ".join(c["text"] for c in sim.caveats)
 
     assert "same traded size" in text(False)

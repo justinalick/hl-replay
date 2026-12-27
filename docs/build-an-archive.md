@@ -6,8 +6,8 @@ Two tools, two purposes:
 
 | You want | Use | Addresses |
 |---|---|---|
-| A small copy for yourself | [`hl-replay extract`](extract.md) | Kept as recorded. Private |
-| An archive to hand to someone else | `scripts/build_dataset.py` (below), read with `hl_replay.data.fetch_node` | Replaced by pseudonyms, identifying fields removed |
+| A small copy for yourself | [`hyperghost extract`](extract.md) | Kept as recorded. Private |
+| An archive to hand to someone else | `scripts/build_dataset.py` (below), read with `hyperghost.data.fetch_node` | Replaced by pseudonyms, identifying fields removed |
 
 Read the [privacy note](dataset.md#privacy) before you share anything. Pseudonyms are reversible, and whether Hyperliquid's terms let you redistribute what your node recorded is your question to answer: the interface terms, read in full on 2026-12-24, say nothing either way on the node's data.
 
@@ -32,7 +32,7 @@ python3 scripts/build_dataset.py rec/ out/ --market SOL --from 1260150000 --to 1
 # out/sol-2026-12-16: 4 files, 402 pseudonyms, verified
 ```
 
-`--from` and `--to` are checkpoint heights (multiples of 10,000) and the recording must hold every block between them: a gap stops the build. Both lists are required, so that forgetting them is an error and not a leak. The script writes one directory per market, `out/<market>-<day>/` (`xyz:GOLD` becomes `xyzgold-...`): per 10,000-block interval one gzip file per stream, one L4 checkpoint per boundary, and `manifest.json` with every file's block range, event count, size and SHA-256. Before it finishes it replays the archive with hl-replay (every checkpoint must match) and scans the output for any address or 64-hex string left; either failing fails the build. It is deterministic: the same input gives the same bytes.
+`--from` and `--to` are checkpoint heights (multiples of 10,000) and the recording must hold every block between them: a gap stops the build. Both lists are required, so that forgetting them is an error and not a leak. The script writes one directory per market, `out/<market>-<day>/` (`xyz:GOLD` becomes `xyzgold-...`): per 10,000-block interval one gzip file per stream, one L4 checkpoint per boundary, and `manifest.json` with every file's block range, event count, size and SHA-256. Before it finishes it replays the archive with hyperghost (every checkpoint must match) and scans the output for any address or 64-hex string left; either failing fails the build. It is deterministic: the same input gives the same bytes.
 
 Checked for this page by building an archive from the bundled SOL fixture and fetching it back (the output line above is from that run). CI tests the script's exclusion lists, not a full build.
 
@@ -41,18 +41,18 @@ Checked for this page by building an archive from the bundled SOL fixture and fe
 Put the output directory on any static `https://` host, or hand over the directory. The reader passes its address:
 
 ```python
-from hl_replay import data
-import hl_replay
+from hyperghost import data
+import hyperghost
 
 paths = data.fetch_node("SOL", "2026-12-16", dest="hl-data", base_url="https://example.org/hl/")  # or a local directory
-r = hl_replay.NodeReplay(**paths)                 # every checkpoint matched on load
+r = hyperghost.NodeReplay(**paths)                 # every checkpoint matched on load
 part = data.fetch_node("SOL", "2026-12-16", dest="hl-data", base_url="https://example.org/hl/",
                        blocks=(1260150001, 1260160000))   # only the intervals covering these blocks
 ```
 
-For an archive of your own the reader always passes `base_url=`: `fetch_node` has no default address, because hl-replay hosts no archives. Every file is checked against the size and SHA-256 in the manifest; a second fetch keeps files that already match, so an interrupted download resumes. Plain `http://` is refused except for localhost. The manifest is not signed: an archive is as trustworthy as the host you fetched it from, and the replay's checkpoint check proves the files are consistent with each other, not that they are what the chain did.
+For an archive of your own the reader always passes `base_url=`: `fetch_node` has no default address, because hyperghost hosts no archives. Every file is checked against the size and SHA-256 in the manifest; a second fetch keeps files that already match, so an interrupted download resumes. Plain `http://` is refused except for localhost. The manifest is not signed: an archive is as trustworthy as the host you fetched it from, and the replay's checkpoint check proves the files are consistent with each other, not that they are what the chain did.
 
-For many hours, `hl_replay.data.node_segments(paths)` and `NodeReplay.segments_from_archive` replay one interval at a time ([usage.md](usage.md#many-hours-with-the-memory-of-one)).
+For many hours, `hyperghost.data.node_segments(paths)` and `NodeReplay.segments_from_archive` replay one interval at a time ([usage.md](usage.md#many-hours-with-the-memory-of-one)).
 
 ## What the script changes
 
@@ -66,4 +66,4 @@ The [privacy note](dataset.md#privacy) applies to your archive: pseudonymized is
 
 - **Leave out every market you trade** (`HL_DATASET_EXCLUDE`) and **your own addresses in every market** (`HL_DATASET_EXCLUDE_ADDRESSES`). Your own flow is the easiest to recognize.
 - **Never share the raw recording,** an `extract` archive, or an info-server snapshot made with `includeUsers`: they carry real addresses.
-- Say what it is: the market, the blocks, the hl-replay version that verified it (the manifest's `verified` entry), and that it is pseudonymized, not anonymous.
+- Say what it is: the market, the blocks, the hyperghost version that verified it (the manifest's `verified` entry), and that it is pseudonymized, not anonymous.

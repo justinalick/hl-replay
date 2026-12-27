@@ -1,7 +1,7 @@
 """Matched shortfall comparisons independent of the native simulator."""
 
 import pytest
-from hl_replay._contrasts import summarize_contrasts
+from hyperghost._contrasts import summarize_contrasts
 
 
 def run(ioc, *costs):

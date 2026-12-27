@@ -16,7 +16,7 @@ These numbers come from a shared 4-vCPU cloud VM, so treat them as indicative. T
 
 ## Rechecked on 0.5.4 (2026-12-18)
 
-The hour's numbers below were taken on the code of 2026-12-13 and 14. To check that later releases did not slow the replay, the hour was extracted again from Zenodo (the same 5,008,093 updates) and `HL_REPLAY_DATA=data/oxford_h0 cargo bench --bench latency` was run for 0.3.0 (tag v0.3.0) and 0.5.4 (8bbfec8), alternating, three runs each, on one shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz), rustc 1.100.1:
+The hour's numbers below were taken on the code of 2026-12-13 and 14. To check that later releases did not slow the replay, the hour was extracted again from Zenodo (the same 5,008,093 updates) and `HYPERGHOST_DATA=data/oxford_h0 cargo bench --bench latency` was run for 0.3.0 (tag v0.3.0) and 0.5.4 (8bbfec8), alternating, three runs each, on one shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz), rustc 1.100.1:
 
 | | 0.3.0 | 0.5.4 |
 |---|---:|---:|
@@ -28,7 +28,7 @@ Median run, range in brackets. The two releases are the same speed. This VM was 
 
 ## Node data (0.5.0)
 
-`HL_REPLAY_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 6% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
+`HYPERGHOST_NODE=1 cargo bench --bench latency`: the public node fixture (10,000 blocks of SOL, 264,238 updates, 6% of them priority adds with `insertBefore`), verified against its end checkpoint before timing. Five runs on 2026-12-17, same machine, rustc 1.100.1; median run, fastest and slowest in brackets. Three runs of the Oxford fixture in the same session for scale: the machine was in a slow phase (timer pair 29-38 ns instead of 22), so compare the two columns, not these with the tables above.
 
 | | Node fixture (SOL) | Oxford fixture (BTC), same session |
 |---|---:|---:|
@@ -43,7 +43,7 @@ Node updates cost more than Oxford ones: a priority add walks to its anchor insi
 
 ### Two recorded hours of node data
 
-Our own node's recording of 2026-12-16, 19:00 to 21:00 UTC (blocks 1,260,135,890 to 1,260,238,002), filtered to BTC, ETH and SOL. The recording holds trader addresses, so it stays private and only the timings are published. Each run seeds from the checkpoint at 1,260,140,000 and must equal all 9 later checkpoints exactly before anything is timed (`HL_REPLAY_NODE_DIR=...`, see the bench's header). Three runs per coin, median run with the range in brackets, ns per update with the timer included.
+Our own node's recording of 2026-12-16, 19:00 to 21:00 UTC (blocks 1,260,135,890 to 1,260,238,002), filtered to BTC, ETH and SOL. The recording holds trader addresses, so it stays private and only the timings are published. Each run seeds from the checkpoint at 1,260,140,000 and must equal all 9 later checkpoints exactly before anything is timed (`HYPERGHOST_NODE_DIR=...`, see the bench's header). Three runs per coin, median run with the range in brackets, ns per update with the timer included.
 
 **Machine:** shared 8-vCPU cloud VM (Broadwell class), one core pinned, `nice 19`, other workloads running on other cores; rustc 1.100.1; 2026-12-17. Indicative only.
 
@@ -61,7 +61,7 @@ Ingest takes about the same for every coin because it is mostly decompressing an
 
 ### Extract (M28)
 
-`hl-replay extract` on the same recording, release build of 2f31dc6, same machine, rustc 1.100.1, 2026-12-17, one run each. The recording was cut to BTC, ETH and SOL when it was saved, so the input holds three coins, not the node's every coin: this measures the cost of reading, cutting and verifying, and the size of what is kept, not the saving on a full node's output. Input: 50,000 blocks (1,260,180,001 to 1,260,230,000, five checkpoint intervals) of diffs, fills and order statuses, 7,353,472,613 bytes of JSON lines (statuses 6,373,039,541, diffs 941,970,282, fills 38,462,790). On disk, the node's hourly files compress about 24 to 1 with zstd -19 (the 20:00 hour: 313,585,753 bytes for 7,454,079,210).
+`hyperghost extract` on the same recording, release build of 2f31dc6, same machine, rustc 1.100.1, 2026-12-17, one run each. The recording was cut to BTC, ETH and SOL when it was saved, so the input holds three coins, not the node's every coin: this measures the cost of reading, cutting and verifying, and the size of what is kept, not the saving on a full node's output. Input: 50,000 blocks (1,260,180,001 to 1,260,230,000, five checkpoint intervals) of diffs, fills and order statuses, 7,353,472,613 bytes of JSON lines (statuses 6,373,039,541, diffs 941,970,282, fills 38,462,790). On disk, the node's hourly files compress about 24 to 1 with zstd -19 (the 20:00 hour: 313,585,753 bytes for 7,454,079,210).
 
 | Coins kept | Events kept (diffs, fills, statuses) | Archive | Write | Write and verify | Peak memory |
 |---|---:|---:|---:|---:|---:|
@@ -124,7 +124,7 @@ Each pass replays the same events, so they come from memory the processor has al
 | Reconcile (every check) | 57.4 ms, 3.0 M events/s | 3.84 s, 1.3 M events/s |
 | Replay, block driver, seeded book (hot path) | 6.73 ms, 25.8 M updates/s | 282 ms, 17.8 M updates/s |
 
-The bench repeats each stage on data it has already read, so its join is faster than the one-off join in the next section, which also pays for fresh memory. The ingest rows changed on 2026-12-14; see [The ingest speedup](#the-ingest-speedup-unreleased).
+The bench repeats each stage on data it has already read, so its join is faster than the one-off join in the next section, which also pays for fresh memory. The ingest rows changed on 2026-12-14; see [The ingest speedup](#the-ingest-speedup).
 
 ### Under the strategy runner (M12)
 
@@ -156,7 +156,7 @@ Each run of the latency bench also times, once, everything that comes before the
 
 Nothing streams. The three files are read whole and the statuses are indexed by order, so memory grows with the input. By extrapolation from the hour, a full day of BTC would need tens of GB. That is not measured.
 
-## The ingest speedup (unreleased)
+## The ingest speedup
 
 Until 2026-12-14 an hour took 13.4 s from compressed files to verified events, and the replay 0.3 s of that. Three causes, all fixed:
 
@@ -211,16 +211,16 @@ cargo bench --bench replay
 # The hour: about 90 MB on disk. The script streams the parts it needs from
 # Zenodo. The benches need 2 GB of memory for an hour of BTC.
 python3 scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0
-HL_REPLAY_DATA=data/oxford_h0 cargo bench --bench latency
-HL_REPLAY_DATA=data/oxford_h0 cargo bench --bench replay
-HL_REPLAY_DATA=data/oxford_h0 cargo test --release --test alloc
+HYPERGHOST_DATA=data/oxford_h0 cargo bench --bench latency
+HYPERGHOST_DATA=data/oxford_h0 cargo bench --bench replay
+HYPERGHOST_DATA=data/oxford_h0 cargo test --release --test alloc
 ```
 
 `--hour 1` extracts the next hour (3,915,424 updates). It reconciles, replays without allocating, and over five runs its median was 19.2 M updates/s with p50 76 ns and p99 266 ns.
 
 ## Memory across hours
 
-`hl_replay.simulate_segments` runs one strategy across checkpoint intervals and keeps only one interval's events in memory. `scripts/bench_segments.py ARCHIVE` runs the same quoter (it joins the touch with one lot each side and re-quotes every 200 blocks, at latency 2) over a whole archive built with `scripts/build_dataset.py` twice, each run in its own process:
+`hyperghost.simulate_segments` runs one strategy across checkpoint intervals and keeps only one interval's events in memory. `scripts/bench_segments.py ARCHIVE` runs the same quoter (it joins the touch with one lot each side and re-quotes every 200 blocks, at latency 2) over a whole archive built with `scripts/build_dataset.py` twice, each run in its own process:
 
 - **whole:** one `NodeReplay` over every interval, then `simulate`
 - **segments:** `simulate_segments(data.node_segments(paths), ...)`
@@ -234,7 +234,7 @@ It reports each run's peak resident memory and time, and whether the two runs' f
 | SOL 2026-12-16 | 1 h 46 min, 9 intervals | 72,906 | 464 | 336 MB | 145 MB | 24 s | 25 s | yes |
 | xyz:GOLD 2026-12-17 | 1 h 11 min, 6 intervals | 26,306 | 123 | 87 MB | 85 MB | 2.3 s | 2.4 s | yes |
 
-**Machine:** 8-vCPU cloud VM (DigitalOcean "Regular"), 16 GB, shared with other jobs. Measured on 2026-12-23 with hl-replay 0.8.0 plus the unreleased branch, Python 3.14.
+**Machine:** 8-vCPU cloud VM (DigitalOcean "Regular"), 16 GB, shared with other jobs. Measured on 2026-12-23 with hyperghost 0.8.0 plus the unreleased branch, Python 3.14.
 
 What this shows:
 
@@ -244,6 +244,6 @@ What this shows:
 
 **Not yet measured: 24 continuous hours.** No 24-hour recording exists yet. At BTC's rate, a whole-file run over 24 hours would need about 10 GB, more than an 8 GB laptop has. The segmented run should stay near 300 MB, but that is an extrapolation until a 24-hour run is measured.
 
-The fill counts in this table were rerun on 2026-12-25 with hl-replay 0.11.0, after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)): all four are unchanged, and whole and segmented runs still give the same fills. Memory and time are from the earlier run and do not depend on the fix.
+The fill counts in this table were rerun on 2026-12-25 with hyperghost 0.11.0, after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)): all four are unchanged, and whole and segmented runs still give the same fills. Memory and time are from the earlier run and do not depend on the fix.
 
 These archives are not distributed. To run it on your own data: build an archive with `scripts/build_dataset.py` from your node's files ([build and share an archive](build-an-archive.md)), then run `python3 scripts/bench_segments.py <archive dir>`.

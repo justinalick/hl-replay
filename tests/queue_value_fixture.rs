@@ -1,6 +1,6 @@
 //! M14 queue-value twins on the committed fixture.
 
-use hl_replay::queue_value::{self, Config, Twin};
+use hyperghost::queue_value::{self, Config, Twin};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -48,7 +48,7 @@ fn every_instant_has_twins_on_both_sides_and_every_mid() {
 #[test]
 fn a_place_further_forward_never_fills_later() {
     let (_, twins) = twins();
-    let key = |t: &Twin| (t.instant_ns, t.side == hl_replay::Side::Bid);
+    let key = |t: &Twin| (t.instant_ns, t.side == hyperghost::Side::Bid);
     let mut checked = 0;
     for a in &twins {
         for b in &twins {

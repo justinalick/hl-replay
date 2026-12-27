@@ -1,14 +1,14 @@
 # Websocket server: live books for other programs
 
-`hl-replay serve` runs [live mode](live.md) and serves its books over a websocket. Use it when a bot in another process or language needs a node's L4 or L2 book and how much has been checked. It needs a build with the `server` feature:
+`hyperghost serve` runs [live mode](live.md) and serves its books over a websocket. Use it when a bot in another process or language needs a node's L4 or L2 book and how much has been checked. It needs a build with the `server` feature:
 
 ```
-cargo install --locked hl-replay --features server
-hl-replay serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
+cargo install --locked hyperghost --features server
+hyperghost serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
     --info-server 127.0.0.1:3001 --listen 127.0.0.1:8000
 ```
 
-The options are those of `hl-replay live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) `--max-clients <n>` (default 256), `--max-buffer-mb <n>` (default 64) and, as for `live`, `--metrics <addr:port>` with `--max-age <seconds>`. To leave it running as a service, with alerts and a proxy: [running-live.md](running-live.md). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
+The options are those of `hyperghost live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) `--max-clients <n>` (default 256), `--max-buffer-mb <n>` (default 64) and, as for `live`, `--metrics <addr:port>` with `--max-age <seconds>`. To leave it running as a service, with alerts and a proxy: [running-live.md](running-live.md). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
 
 ## Requests
 
@@ -76,7 +76,7 @@ A mismatch can reseed within one poll, with no gap in the block numbers. The ser
 
 Hyperliquid's [`order_book_server`](https://github.com/hyperliquid-dex/order_book_server) is the example its docs point node operators to. Its docs page calls it "not actively maintained" ([Optimizing latency](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/optimizing-latency), last updated 2026-11-12). Its repository did add `insertBefore` handling on 2026-07-15. It has no license file, so none of its code is used here. Only its message format is followed, so that its clients need few changes:
 
-| | `order_book_server` | `hl-replay serve` |
+| | `order_book_server` | `hyperghost serve` |
 |---|---|---|
 | Requests, envelope, `l2Book` and `l4Book` shapes | | same |
 | User addresses | in snapshots, diffs and trades | never sent |

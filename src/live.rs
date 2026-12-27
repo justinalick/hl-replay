@@ -1,4 +1,4 @@
-//! A live L4 book from a running node (ROADMAP M31, `hl-replay live`).
+//! A live L4 book from a running node (ROADMAP M31, `hyperghost live`).
 //!
 //! [`Live`] tails the hourly `--batch-by-block` files a non-validator node
 //! is writing (raw book diffs, fills, and order statuses when present),
@@ -3089,16 +3089,20 @@ fn split_below(m: &mut BTreeMap<u64, PathBuf>, h: u64) -> BTreeMap<u64, PathBuf>
 
 /// List, in the checkpoint directory, of the info-server snapshots live
 /// mode wrote there: one file name a line.
-const MANIFEST: &str = ".hl-replay-snapshots";
+const MANIFEST: &str = ".hyperghost-snapshots";
+/// The same list as versions up to 0.12.0 named it.
+const OLD_MANIFEST: &str = ".hl-replay-snapshots";
 
 /// Files of an earlier run older than this (or three snapshot intervals)
 /// are abandoned.
 const ABANDONED: Duration = Duration::from_secs(3_600);
 
 /// Names in a snapshot list that live mode could have written: never a
-/// path, or another kind of file.
+/// path, or another kind of file. Reads the list of an older version if
+/// there is no newer one.
 fn manifest(p: &Path) -> Vec<String> {
     std::fs::read_to_string(p)
+        .or_else(|_| std::fs::read_to_string(p.with_file_name(OLD_MANIFEST)))
         .unwrap_or_default()
         .lines()
         .filter(|n| {
@@ -3367,6 +3371,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(manifest(&p), ["12.l4_snapshot.json"]);
+        std::fs::rename(&p, dir.path().join(OLD_MANIFEST)).unwrap();
+        assert_eq!(manifest(&p), ["12.l4_snapshot.json"]);
     }
 
     fn gz(text: &[u8]) -> Vec<u8> {
@@ -3445,7 +3451,7 @@ mod seek_tests {
     #[test]
     fn line_before_lands_just_before_the_block() {
         use std::fmt::Write as _;
-        let p = std::env::temp_dir().join(format!("hl-replay-seek-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("hyperghost-seek-{}", std::process::id()));
         let mut text = String::new();
         let mut starts = Vec::new();
         for b in 1_000..6_000u64 {

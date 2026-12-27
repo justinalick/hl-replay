@@ -1,10 +1,10 @@
 # Maintainer instructions after the usability review (2026-12-17)
 
-These are the maintainer's instructions to every contributor, as written (dated 2026-12-17, received 2026-12-16). They take priority over the v0.5 section of `ROADMAP.md` where the two conflict; `ROADMAP.md` carries them. Each finding is an issue labeled [`usability-review`](https://github.com/justinalick/hl-replay/issues?q=label%3Ausability-review) (issues 36 to 45), where each factual claim was checked against its source and corrected where it was wrong.
+These are the maintainer's instructions to every contributor, as written (dated 2026-12-17, received 2026-12-16). They take priority over the v0.5 section of `ROADMAP.md` where the two conflict; `ROADMAP.md` carries them. Each finding is an issue labeled [`usability-review`](https://github.com/justinalick/hyperghost/issues?q=label%3Ausability-review) (issues 36 to 45), where each factual claim was checked against its source and corrected where it was wrong.
 
 ## 1. What went wrong
 
-An outside review on 2026-12-17 found that hl-replay is rigorous but nobody else can use it. The project shipped four releases in four days (0.1.1 to 0.4.0). That time went into five studies, mutation testing and fault injection, all on one dataset covering one month. Meanwhile:
+An outside review on 2026-12-17 found that hyperghost is rigorous but nobody else can use it. The project shipped four releases in four days (0.1.1 to 0.4.0). That time went into five studies, mutation testing and fault injection, all on one dataset covering one month. Meanwhile:
 
 * It reads only Oxford L4 data: BTC, ETH and SOL for December 2025. It has no reader for node output, no vendor adapter and no live input.
 * It models matching as it worked in December 2025: plain FIFO, with no ALO priority and no `insertBefore`. On any 2026 data, queue position, the core output, would be wrong.
@@ -12,7 +12,7 @@ An outside review on 2026-12-17 found that hl-replay is rigorous but nobody else
 
 The roadmap recorded the decisions behind this ("the maintainer judged a rented node too expensive", rule 12 "Oxford data only... no vendor data"). Nobody surfaced them to the maintainer as decisions that made the product unusable. Section 4 fixes that.
 
-Direction: hl-replay is a tool for users, not only a correctness showcase. Its rigor stays. It's no longer the goal on its own.
+Direction: hyperghost is a tool for users, not only a correctness showcase. Its rigor stays. It's no longer the goal on its own.
 
 ## 2. Findings to fix
 
@@ -20,9 +20,9 @@ Each finding has an ID, a severity and acceptance criteria. File each one as a G
 
 ### Usability (small, do first)
 
-**U1. The Python quick start fails from `pip install` alone (blocker).** The README and `docs/usage.md` point to `tests/fixtures/oxford/...`. Those files are in the repo, not the wheel, so a user who only ran `pip install hl-replay` gets a file-not-found error on the first line.
+**U1. The Python quick start fails from `pip install` alone (blocker).** The README and `docs/usage.md` point to `tests/fixtures/oxford/...`. Those files are in the repo, not the wheel, so a user who only ran `pip install hyperghost` gets a file-not-found error on the first line.
 
-* [ ] The fixture ships in the wheel, or `hl_replay.fixture_paths()` downloads it to a cache. The CC BY 4.0 attribution travels with it.
+* [ ] The fixture ships in the wheel, or `hyperghost.fixture_paths()` downloads it to a cache. The CC BY 4.0 attribution travels with it.
 * [ ] A CI job installs the built wheel into a clean virtual environment outside the repo checkout and runs the README quick start and the `Chase` strategy example word for word. Any failure fails CI.
 
 **U2. The PyPI page is stale (major).** `python/README.md`, which PyPI shows, says the simulator is Rust-only. `r.simulate` works in Python.

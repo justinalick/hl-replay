@@ -2,15 +2,15 @@
 //! reproducing the issue it names. They failed on 0.5.1 and pass since the
 //! fixes in 0.5.2.
 
-use hl_replay::book::Book;
-use hl_replay::event::{Class, Event, EventKind};
-use hl_replay::node::{
+use hyperghost::book::Book;
+use hyperghost::event::{Class, Event, EventKind};
+use hyperghost::node::{
     Checkpoint, NodeData, NodeReader, read_checkpoint, read_checkpoint_file, verified_replay,
 };
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{ALO_PRIORITY_WINDOW_NS, Queue};
-use hl_replay::snapshot::{At, book_at, write_l4};
-use hl_replay::{Px, Scale, Side, Sz};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{ALO_PRIORITY_WINDOW_NS, Queue};
+use hyperghost::snapshot::{At, book_at, write_l4};
+use hyperghost::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -104,7 +104,7 @@ fn data() -> NodeData {
 }
 
 /// A checkpoint at `MID`, written from the verified replay the way
-/// `hl-replay` writes one, and read back.
+/// `hyperghost` writes one, and read back.
 fn mid_checkpoint(d: &NodeData) -> Checkpoint {
     let (w, _) = verified_replay(
         d,

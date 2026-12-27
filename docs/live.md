@@ -1,14 +1,14 @@
 # Live mode: a verified L4 book from a running node
 
-`hl-replay live` (Python `hl_replay.Live`, Rust `hl_replay::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a read loop (woken by inotify when the node writes, polling as a fallback) plus a CLI that prints the book; `hl-replay serve` puts the same books behind a websocket ([server.md](server.md)). Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
+`hyperghost live` (Python `hyperghost.Live`, Rust `hyperghost::live::Live`) follows the files a non-validator node writes with `--write-raw-book-diffs --write-fills --batch-by-block` (and `--write-order-statuses`, used when present) and keeps one order-by-order book per market up to date as each block lands. It is a library with a read loop (woken by inotify when the node writes, polling as a fallback) plus a CLI that prints the book; `hyperghost serve` puts the same books behind a websocket ([server.md](server.md)). Hyperliquid's docs point node operators to `order_book_server`, which they describe as not actively maintained, and tell them to write their own; its public websocket has no L4 feed (issue #45).
 
 ```
-hl-replay live ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
+hyperghost live ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOLD=4 \
     --info-server 127.0.0.1:3001 --snapshot-every 600 --depth 5
 ```
 
 ```python
-live = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2}, info_server="127.0.0.1:3001")
+live = hyperghost.Live("~/hl/data", "~/hl/l4", {"SOL": 2}, info_server="127.0.0.1:3001")
 for u in live.updates(seconds=60, every_ms=500):
     print(u["block"], u["health"], live.l2("SOL", 1))
 ```
@@ -18,9 +18,9 @@ for u in live.updates(seconds=60, every_ms=500):
 Build from the repository root with `python -m pip install ./python ./terminal`. Use a dedicated reader for the [terminal](../terminal/README.md#live-queue-monitor) or for your own consumer.
 
 ```python
-import hl_replay
+import hyperghost
 
-reader = hl_replay.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
+reader = hyperghost.Live("~/hl/data", "~/hl/l4", {"SOL": 2})
 for update in reader.block_updates(depth=5):
     if update["reset"]:
         print("reset", update["notes"])
@@ -43,13 +43,13 @@ for update in reader.block_updates(depth=5):
 `--demo` plays a recorded node fixture into a temporary directory exactly as a node writes it (hourly files under `node_*_by_block/hourly/`, block by block at the recorded block pace, each line's `local_time` stamped as it is written, the closing checkpoint dropped in when its block lands) and follows it. From a clone of the repository:
 
 ```
-hl-replay live --demo tests/fixtures/node --speed 20
+hyperghost live --demo tests/fixtures/node --speed 20
 ```
 
-With only pip: `LiveDemo` uses the bundled SOL fixture (`hl-replay live --demo "$(python -c 'import hl_replay; print(hl_replay.node_fixture_dir())')"` does the same from the CLI).
+With only pip: `LiveDemo` uses the bundled SOL fixture (`hyperghost live --demo "$(python -c 'import hyperghost; print(hyperghost.node_fixture_dir())')"` does the same from the CLI).
 
 ```python
-with hl_replay.LiveDemo(speed=20) as demo:
+with hyperghost.LiveDemo(speed=20) as demo:
     for u in demo.live.updates(seconds=60, every_ms=1000):
         print(u["block"], demo.live.health(), demo.live.l2("SOL", 1))
 ```
@@ -64,7 +64,7 @@ A book is served only after it was seeded from a checkpoint and every block sinc
 
 To run it as a service with a health check and alerts, see [running-live.md](running-live.md).
 
-Anything below stops serving (`book()` returns `None`, the CLI prints `STOPPED serving: <reason>`) until a checkpoint at or after the bad block arrives. The book is then seeded from it and the blocks read since are applied. The rules are those of `hl-replay check` ([check.md](check.md)):
+Anything below stops serving (`book()` returns `None`, the CLI prints `STOPPED serving: <reason>`) until a checkpoint at or after the bad block arrives. The book is then seeded from it and the blocks read since are applied. The rules are those of `hyperghost check` ([check.md](check.md)):
 
 | Event | What happens |
 |---|---|
@@ -85,7 +85,7 @@ While one stream waits for another, at most 64 MB of lines per stream are read a
 
 ## Checkpoints
 
-Files in `--checkpoints` named by height are used as they appear (scanned once a second, read on a background thread so a large one does not hold up the book): `hl-node compute-l4-snapshots` output from the node's periodic state, or info-server snapshots. With `--info-server`, live mode asks the node's info server for a `fileSnapshot` with `l4Snapshots` every `--snapshot-every` seconds and files it there by height. Those snapshots include user addresses: keep the directory private. Each is about 330 MB on mainnet, so once a later one has matched, live mode deletes the ones it took itself (about 2 GB an hour otherwise at the default interval); those a killed run left behind are deleted by the next one, which finds them listed in `.hl-replay-snapshots` in that directory. `--keep-snapshots` (Python `keep_snapshots=True`) keeps them. Files it did not ask for are never deleted. When serving stops, it asks for a snapshot at once instead of waiting for the next one due, and after a failure again in 10 seconds, then 20, 40, 80 and every 2 minutes. On start, the book is seeded from the newest checkpoint whose next block the files hold. With none, or one more than 10,000 blocks behind the files, and `--info-server` given, live mode first asks the info server for a snapshot and starts right after its height, jumping into the hour file by bisection on its block numbers rather than reading the hour from its top (on mainnet an all-coin hour of diffs is gigabytes; the real-node run below spent 210 s catching up 47,587 blocks this way before this change). With neither, it starts at the newest hour and waits for a checkpoint.
+Files in `--checkpoints` named by height are used as they appear (scanned once a second, read on a background thread so a large one does not hold up the book): `hl-node compute-l4-snapshots` output from the node's periodic state, or info-server snapshots. With `--info-server`, live mode asks the node's info server for a `fileSnapshot` with `l4Snapshots` every `--snapshot-every` seconds and files it there by height. Those snapshots include user addresses: keep the directory private. Each is about 330 MB on mainnet, so once a later one has matched, live mode deletes the ones it took itself (about 2 GB an hour otherwise at the default interval); those a killed run left behind are deleted by the next one, which finds them listed in `.hyperghost-snapshots` in that directory. `--keep-snapshots` (Python `keep_snapshots=True`) keeps them. Files it did not ask for are never deleted. When serving stops, it asks for a snapshot at once instead of waiting for the next one due, and after a failure again in 10 seconds, then 20, 40, 80 and every 2 minutes. On start, the book is seeded from the newest checkpoint whose next block the files hold. With none, or one more than 10,000 blocks behind the files, and `--info-server` given, live mode first asks the info server for a snapshot and starts right after its height, jumping into the hour file by bisection on its block numbers rather than reading the hour from its top (on mainnet an all-coin hour of diffs is gigabytes; the real-node run below spent 210 s catching up 47,587 blocks this way before this change). With neither, it starts at the newest hour and waits for a checkpoint.
 
 ## Your orders and hypothetical ones
 
@@ -112,7 +112,7 @@ Live mode watches the stream and checkpoint directories (inotify on Linux, throu
 
 On the mainnet node the book was seeded from an info-server snapshot and matched the next two snapshots exactly, about 1,250 blocks apart; nothing stopped it. Per-block cost there covers every coin's lines (the node writes all markets), so it is far above the fixture's. Mainnet blocks come about every 80 ms, so the reader keeps up with room to spare; it caught up 47,587 blocks in 210 s. The write-to-book figure is a small sample and its tail includes the end of the catch-up; the node itself wrote each block about 70 s after its block time on that machine, which no reader can recover.
 
-**4-hour soak (2026-12-17, 08:27 to 12:27 UTC).** Started with an empty checkpoint directory and `--info-server`: the snapshot (block 1260818123) was on disk 1.0 s after start, and the book served after catching up 45 blocks. Over 4 hours it matched all 23 later info-server snapshots exactly (every 10 minutes, about 8,700 blocks apart), across 4 hour rollovers on each of the three streams, with 0 stops, gaps, conflicting copies, cut-off lines or unusable checkpoints; the directory watch stayed on throughout. It kept serving through two node outages of about 4 minutes each (reported as stalls; 16 more stalls of 5 to 8 s were the node writing fills late). Memory was 81 MB at start and flat at 237 MB from the second hour, peaking at 562 MB while reading a snapshot. That node was a poor feed: it synced from one slow peer, ran about 74 s behind the chain all day and delivered blocks in bursts, so its write-to-book figure says more about the node than about hl-replay. The fake-node rows are the reader's own latency. On the same node `hl-replay serve` added 0.38 ms p50 (1.9 ms p99) from book to websocket client ([server.md](server.md)).
+**4-hour soak (2026-12-17, 08:27 to 12:27 UTC).** Started with an empty checkpoint directory and `--info-server`: the snapshot (block 1260818123) was on disk 1.0 s after start, and the book served after catching up 45 blocks. Over 4 hours it matched all 23 later info-server snapshots exactly (every 10 minutes, about 8,700 blocks apart), across 4 hour rollovers on each of the three streams, with 0 stops, gaps, conflicting copies, cut-off lines or unusable checkpoints; the directory watch stayed on throughout. It kept serving through two node outages of about 4 minutes each (reported as stalls; 16 more stalls of 5 to 8 s were the node writing fills late). Memory was 81 MB at start and flat at 237 MB from the second hour, peaking at 562 MB while reading a snapshot. That node was a poor feed: it synced from one slow peer, ran about 74 s behind the chain all day and delivered blocks in bursts, so its write-to-book figure says more about the node than about hyperghost. The fake-node rows are the reader's own latency. On the same node `hyperghost serve` added 0.38 ms p50 (1.9 ms p99) from book to websocket client ([server.md](server.md)).
 
 ## Still can't do
 

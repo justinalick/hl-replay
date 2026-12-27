@@ -1,5 +1,5 @@
 //! Health check and Prometheus metrics for a running [`Live`] view
-//! (`hl-replay live --metrics`, `hl-replay serve --metrics`).
+//! (`hyperghost live --metrics`, `hyperghost serve --metrics`).
 //!
 //! [`Monitor`] answers `GET /healthz` and `GET /metrics` over plain HTTP
 //! from its own thread, so it still answers when the read loop hangs, and
@@ -195,35 +195,35 @@ fn resident_bytes() -> Option<u64> {
 fn render(live: &Live, out: &mut String) {
     let mut gauge = |name: &str, help: &str, v: f64| metric(out, name, "gauge", help, one(v));
     gauge(
-        "hl_replay_serving",
+        "hyperghost_serving",
         "1 while verified books are served, 0 while waiting for a checkpoint.",
         f64::from(u8::from(matches!(live.health(), Health::Serving { .. }))),
     );
     if let Some((head, ts)) = live.head() {
-        gauge("hl_replay_head_block", "Newest block read.", head as f64);
+        gauge("hyperghost_head_block", "Newest block read.", head as f64);
         gauge(
-            "hl_replay_head_block_time_seconds",
+            "hyperghost_head_block_time_seconds",
             "Block time of the newest block, Unix seconds. time() minus this is how old the books are.",
             seconds(ts),
         );
     }
     if let Health::Serving { verified } = live.health() {
         gauge(
-            "hl_replay_verified_block",
+            "hyperghost_verified_block",
             "Block of the last checkpoint the books matched.",
             *verified as f64,
         );
     }
     if let Some(n) = live.blocks_since_verified() {
         gauge(
-            "hl_replay_blocks_since_verified",
+            "hyperghost_blocks_since_verified",
             "Blocks applied since then, checked by the book's own rules only.",
             n as f64,
         );
     }
     if let Some(d) = live.since_last_block() {
         gauge(
-            "hl_replay_since_last_block_seconds",
+            "hyperghost_since_last_block_seconds",
             "Time since a block was last read.",
             d.as_secs_f64(),
         );
@@ -240,39 +240,39 @@ fn render(live: &Live, out: &mut String) {
     let mut counter = |name: &str, help: &str, v: u64| {
         metric(out, name, "counter", help, one(v as f64));
     };
-    counter("hl_replay_blocks_total", "Blocks read.", stats.blocks);
+    counter("hyperghost_blocks_total", "Blocks read.", stats.blocks);
     counter(
-        "hl_replay_events_total",
+        "hyperghost_events_total",
         "Book events decoded.",
         stats.events,
     );
     counter(
-        "hl_replay_seeds_total",
+        "hyperghost_seeds_total",
         "Times the books were seeded from a checkpoint.",
         c.seeded,
     );
     counter(
-        "hl_replay_checkpoints_matched_total",
+        "hyperghost_checkpoints_matched_total",
         "Checkpoints the books matched, queue order included.",
         c.verified,
     );
     counter(
-        "hl_replay_checkpoint_mismatches_total",
+        "hyperghost_checkpoint_mismatches_total",
         "Checkpoints the books differed from.",
         c.mismatches,
     );
     counter(
-        "hl_replay_stops_total",
+        "hyperghost_stops_total",
         "Times serving stopped (gap, conflict, book error, mismatch, no checkpoint).",
         c.stopped,
     );
     counter(
-        "hl_replay_stalls_total",
+        "hyperghost_stalls_total",
         "Times the node wrote nothing new to a stream for the stall time.",
         c.stalls,
     );
     counter(
-        "hl_replay_bad_checkpoints_total",
+        "hyperghost_bad_checkpoints_total",
         "Checkpoint files that could not be used and info-server requests that failed.",
         c.bad_checkpoints,
     );
@@ -283,28 +283,28 @@ fn render(live: &Live, out: &mut String) {
     };
     metric(
         out,
-        "hl_replay_stream_blocks_total",
+        "hyperghost_stream_blocks_total",
         "counter",
         "Distinct blocks read from each node stream.",
         by_stream(|n| n.received),
     );
     metric(
         out,
-        "hl_replay_stream_missing_blocks_total",
+        "hyperghost_stream_missing_blocks_total",
         "counter",
         "Blocks each node stream skipped.",
         by_stream(|n| n.missing),
     );
     metric(
         out,
-        "hl_replay_stream_repeated_blocks_total",
+        "hyperghost_stream_repeated_blocks_total",
         "counter",
         "Blocks each node stream wrote again.",
         by_stream(|n| n.duplicates),
     );
     metric(
         out,
-        "hl_replay_read_ahead_bytes",
+        "hyperghost_read_ahead_bytes",
         "gauge",
         "Lines read from a stream and waiting for another.",
         live.read_ahead()
@@ -312,7 +312,7 @@ fn render(live: &Live, out: &mut String) {
     );
     metric(
         out,
-        "hl_replay_memory_bytes",
+        "hyperghost_memory_bytes",
         "gauge",
         "Memory reserved, by what it holds. process_resident_memory_bytes minus these is code, a snapshot being read, and what the allocator keeps.",
         live.memory()
@@ -320,19 +320,19 @@ fn render(live: &Live, out: &mut String) {
     );
     histogram(
         out,
-        "hl_replay_write_to_book_seconds",
+        "hyperghost_write_to_book_seconds",
         "From the node writing a block to the books holding it, blocks read at the tip.",
         &stats.latency_hist,
     );
     histogram(
         out,
-        "hl_replay_apply_seconds",
+        "hyperghost_apply_seconds",
         "Decoding and applying one block.",
         &stats.cost_hist,
     );
     metric(
         out,
-        "hl_replay_build_info",
+        "hyperghost_build_info",
         "gauge",
         "The running version.",
         [(
@@ -400,7 +400,7 @@ fn answer(mut s: TcpStream, state: &Mutex<State>, cfg: &MonitorConfig) -> io::Re
                 let mut t = st.text.clone();
                 metric(
                     &mut t,
-                    "hl_replay_healthy",
+                    "hyperghost_healthy",
                     "gauge",
                     "1 when /healthz answers 200.",
                     one(f64::from(u8::from(healthy(&st, cfg).is_ok()))),

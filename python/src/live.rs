@@ -1,11 +1,11 @@
-//! `hl_replay.Live`: a verified L4 book from a running node (M31).
+//! `hyperghost.Live`: a verified L4 book from a running node (M31).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hl_replay::live::{Health, Live as RsLive, LiveConfig, PriorityFeed, VirtualState};
-use hl_replay::sim::Tif;
-use hl_replay::{Px, Scale, Side, Sz};
+use hyperghost::live::{Health, Live as RsLive, LiveConfig, PriorityFeed, VirtualState};
+use hyperghost::sim::Tif;
+use hyperghost::{Px, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -23,14 +23,14 @@ type L2Row = (&'static str, f64, f64, u32);
 /// (side, px, oid, sz).
 type L4Row = (&'static str, f64, u64, f64);
 
-/// Native fake node; use it through `hl_replay.LiveDemo`.
+/// Native fake node; use it through `hyperghost.LiveDemo`.
 #[pyclass]
 pub(crate) struct NativeDemo {
-    inner: Option<hl_replay::live::demo::Demo>,
+    inner: Option<hyperghost::live::demo::Demo>,
 }
 
 impl NativeDemo {
-    fn get(&self) -> PyResult<&hl_replay::live::demo::Demo> {
+    fn get(&self) -> PyResult<&hyperghost::live::demo::Demo> {
         self.inner
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("the demo is closed"))
@@ -42,7 +42,7 @@ impl NativeDemo {
     #[new]
     fn new(fixture: PathBuf, speed: f64) -> PyResult<Self> {
         Ok(Self {
-            inner: Some(hl_replay::live::demo::Demo::start(&fixture, speed).map_err(err)?),
+            inner: Some(hyperghost::live::demo::Demo::start(&fixture, speed).map_err(err)?),
         })
     }
 
@@ -80,7 +80,7 @@ impl NativeDemo {
     }
 }
 
-/// Native live view; use it through `hl_replay.Live`.
+/// Native live view; use it through `hyperghost.Live`.
 #[pyclass(unsendable)]
 pub(crate) struct NativeLive {
     inner: RsLive,
@@ -161,7 +161,7 @@ impl NativeLive {
             p.notes.iter().any(|n| {
                 matches!(
                     n,
-                    hl_replay::live::Note::Seeded { .. } | hl_replay::live::Note::Stopped { .. }
+                    hyperghost::live::Note::Seeded { .. } | hyperghost::live::Note::Stopped { .. }
                 )
             }),
         )?;
@@ -176,7 +176,7 @@ impl NativeLive {
                 let d = PyDict::new(py);
                 let mut levels: Vec<L2Row> = Vec::new();
                 let mut queue: Vec<L4Row> = Vec::new();
-                for l in hl_replay::snapshot::l2(m.book, depth) {
+                for l in hyperghost::snapshot::l2(m.book, depth) {
                     let side = if l.side == Side::Bid { "bid" } else { "ask" };
                     let px = l.px.0 as f64 / pd;
                     levels.push((side, px, l.sz.0 as f64 / sd, l.orders));
@@ -274,7 +274,7 @@ impl NativeLive {
         let (pd, sd) = (pow10(s.px_decimals), pow10(s.sz_decimals));
         #[allow(clippy::cast_precision_loss)]
         Ok(self.inner.book(coin).map(|b| {
-            hl_replay::snapshot::l2(b, depth)
+            hyperghost::snapshot::l2(b, depth)
                 .into_iter()
                 .map(|l| {
                     (
@@ -409,7 +409,7 @@ impl NativeLive {
                 .map(|(b, p, z)| (*b, p.0 as f64 / pd, z.0 as f64 / sd))
                 .collect();
             d.set_item("taker_fills", taker)?;
-            let denom = pd * sd * hl_replay::priority::RATE_DENOM as f64;
+            let denom = pd * sd * hyperghost::priority::RATE_DENOM as f64;
             d.set_item("priority_fee", v.priority_fee as f64 / denom)?;
             d.set_item("priority_jumped", v.jumped().0 as f64 / sd)?;
             d.set_item("priority_passed", v.passed().0 as f64 / sd)?;
@@ -419,7 +419,7 @@ impl NativeLive {
 
     /// Timings: blocks, events, latency and per-block cost quantiles (ns).
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        use hl_replay::live::Stats;
+        use hyperghost::live::Stats;
         let s = self.inner.stats();
         let d = PyDict::new(py);
         d.set_item("blocks", s.blocks)?;

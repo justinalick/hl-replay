@@ -18,13 +18,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::fidelity::{self, Fate, HeldOut};
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{Status, Tif};
-use hl_replay::{Side, Sz};
+use hyperghost::Scale;
+use hyperghost::fidelity::{self, Fate, HeldOut};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{Status, Tif};
+use hyperghost::{Side, Sz};
 use serde_json::json;
 
 /// Where the later window starts, after the first event: 30 minutes, or
@@ -162,8 +162,8 @@ const COLUMNS: [&str; 19] = [
 /// Count, traded count and traded size of the orders that lived inside
 /// one block, which no hypothetical order can stand in for.
 fn one_block_summary(
-    start: &hl_replay::Book,
-    events: &[hl_replay::Event],
+    start: &hyperghost::Book,
+    events: &[hyperghost::Event],
     oids: &[u64],
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let set: std::collections::HashSet<u64> = oids.iter().copied().collect();
@@ -171,9 +171,9 @@ fn one_block_summary(
     let (mut lots, mut all_lots, mut traded) = (0u64, 0u64, std::collections::HashSet::new());
     for e in events {
         let t = match e.kind {
-            hl_replay::EventKind::Fill { before, after } => before.0 - after.0,
-            hl_replay::EventKind::Remove {
-                reason: hl_replay::RemoveReason::Fill,
+            hyperghost::EventKind::Fill { before, after } => before.0 - after.0,
+            hyperghost::EventKind::Remove {
+                reason: hyperghost::RemoveReason::Fill,
             } => book.size_of(e.oid).map_or(0, |s| s.0),
             _ => 0,
         };

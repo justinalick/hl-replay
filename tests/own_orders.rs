@@ -4,9 +4,9 @@
 //! (tests/fixtures/node/README.md): 702 adds, none with a priority fee.
 //! The real fills come from the fixture itself.
 
-use hl_replay::own::{self, OwnConfig, Sent, reason};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Market, NodeFiles, Source, Window};
+use hyperghost::own::{self, OwnConfig, Sent, reason};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Market, NodeFiles, Source, Window};
 use rustc_hash::FxHashMap;
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
@@ -28,7 +28,7 @@ fn files() -> NodeFiles {
 }
 
 fn user_oids() -> rustc_hash::FxHashSet<u64> {
-    let r = hl_replay::node::open(&files().diffs[0]).unwrap();
+    let r = hyperghost::node::open(&files().diffs[0]).unwrap();
     own::oids_of_users(
         r,
         "SOL",
@@ -116,7 +116,7 @@ fn send_times_measure_the_lag_and_fit_k() {
     let events = loaded.events();
     let mut block_ts = Vec::new();
     let (mut at, mut idx) = (0, 0);
-    while let Some(b) = hl_replay::replay::next_block(events, at, idx) {
+    while let Some(b) = hyperghost::replay::next_block(events, at, idx) {
         block_ts.push(events[b.start].ts_ns);
         at = b.end;
         idx += 1;
@@ -169,7 +169,7 @@ fn the_cli_reports_without_oids_or_addresses_unless_asked() {
     std::fs::write(&users, format!("# mine\n{USER}\n")).unwrap();
     let f = files();
     let run = |extra: &[&str]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_hl-replay"));
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_hyperghost"));
         c.arg("own-orders").args(["--coin", "SOL", "--max-k", "2"]);
         c.arg("--users-file").arg(&users);
         c.arg("--diffs")

@@ -5,7 +5,7 @@ import json
 import shutil
 from pathlib import Path
 
-import hl_replay as h
+import hyperghost as h
 import pytest
 
 

@@ -10,10 +10,10 @@ not run. Edit a notebook here, not in Jupyter, so the four stay alike.
 import nbformat as nbf, sys
 from pathlib import Path
 OUT = Path(sys.argv[1])
-INSTALL = "# NBVAL_SKIP\n# In Colab or any hosted Jupyter: install the package (no Rust, no node).\n%pip install -q 'hl-replay>=0.10'"
+INSTALL = "# NBVAL_SKIP\n# In Colab or any hosted Jupyter: install the package (no Rust, no node).\n%pip install -q 'hyperghost>=0.13'"
 def nb(name, title, cells):
     n = nbf.v4.new_notebook()
-    colab = f"https://colab.research.google.com/github/justinalick/hl-replay/blob/main/docs/notebooks/{name}"
+    colab = f"https://colab.research.google.com/github/justinalick/hyperghost/blob/main/docs/notebooks/{name}"
     n.cells.append(nbf.v4.new_markdown_cell(f"# {title}\n\n[Open in Colab]({colab}). Runs on data that ships with the package: nothing to download, no node. CI runs this notebook and fails if any output changes."))
     n.cells.append(nbf.v4.new_code_cell(INSTALL))
     for c in cells:
@@ -23,11 +23,11 @@ def nb(name, title, cells):
 
 nb("01-researcher.ipynb", "Tutorial for researchers: one order, replayed exactly", [
 "#md## Load twelve minutes of a 2026 order book\n\nThe bundled SOL data comes from a Hyperliquid node. Loading it replays every order and checks the book against the node's checkpoint: if any order differed, this would raise.",
-"""import hl_replay, polars as pl
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+"""import hyperghost, polars as pl
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 print(r.report["blocks"], "blocks,", r.report["events"], "events,", r.report["checkpoints_checked"], "checkpoint matched")""",
 "#md## Ask a question: would a bid one cent under the touch fill?\n\n`latency=2` means the order rests from the second block after the decision.",
-"""class Bid(hl_replay.Strategy):
+"""class Bid(hyperghost.Strategy):
     ahead = None
     def on_start(self, ctx): ctx.submit("bid", round(ctx.best_bid - 0.01, 3), 10, "alo")
     def on_block(self, ctx):
@@ -41,14 +41,14 @@ sim.fills.select("height", "px", "sz", "liquidity")""",
 """{k: sim.assumptions[k] for k in ("source", "market", "window")}""",
 """[c["code"] for c in sim.caveats]""",
 "#md## Cite it\n\nCite the software (see `CITATION.cff` in the repository) with its version, and the data source:",
-"""print("hl-replay", hl_replay.__version__)""",
+"""print("hyperghost", hyperghost.__version__)""",
 ])
 
 nb("02-bot-builder.ipynb", "Tutorial for bot builders: baselines, a PnL split, a held-out sweep", [
 "#md## Three baselines on the same twelve minutes\n\nFees are fractions of notional (0.00015 = 1.5 bp).",
-"""import hl_replay, polars as pl
-from hl_replay import kit
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+"""import hyperghost, polars as pl
+from hyperghost import kit
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 rows = []
 for s in (kit.JoinTouch(size=0.5), kit.InventorySkew(size=0.5, skew=0.002, max_position=5),
           kit.PassiveThenCross("buy", 20, 54.5, patience=300)):
@@ -59,7 +59,7 @@ for s in (kit.JoinTouch(size=0.5), kit.InventorySkew(size=0.5, skew=0.002, max_p
 pl.DataFrame(rows)""",
 "#md`spread + markout + inventory - fees = net`. A quoter whose net comes from `inventory` was lucky, not good.\n\n## A sweep that is judged on data it was not chosen on\n\nThe bundled data is one day, so this cuts it in two at a checkpoint written from the replayed book: the first half trains, the second is held out. With recordings of your own, use different days.",
 """import tempfile, pathlib
-fx = hl_replay.node_fixture_paths()
+fx = hyperghost.node_fixture_paths()
 mid = 1_260_155_000
 tmp = pathlib.Path(tempfile.mkdtemp())
 r.save_l4(str(tmp / f"sol_{mid}_l4_checkpoint.json.gz"), "SOL", block=mid)
@@ -82,31 +82,31 @@ pl.DataFrame(result["train"]).select("params", "fills", "net").with_columns(pl.c
 ])
 
 nb("03-node-operator.ipynb", "Tutorial for node operators: check, extract, and many hours in bounded memory", [
-"#md## Which windows of your data are safe to replay\n\nThe same `hl-replay` command a node operator runs on `~/hl/data`, here on the bundled node directory.",
-"""import subprocess, json, sys, hl_replay
-fix = hl_replay.node_fixture_dir()
-hl_replay_cmd = [sys.executable, "-m", "hl_replay.cli"]  # the `hl-replay` command, wherever this kernel runs
-rep = json.loads(subprocess.run([*hl_replay_cmd, "check", fix, "--json"], capture_output=True, text=True, check=True).stdout)
+"#md## Which windows of your data are safe to replay\n\nThe same `hyperghost` command a node operator runs on `~/hl/data`, here on the bundled node directory.",
+"""import subprocess, json, sys, hyperghost
+fix = hyperghost.node_fixture_dir()
+hyperghost_cmd = [sys.executable, "-m", "hyperghost.cli"]  # the `hyperghost` command, wherever this kernel runs
+rep = json.loads(subprocess.run([*hyperghost_cmd, "check", fix, "--json"], capture_output=True, text=True, check=True).stdout)
 print("problems:", rep["problems"], "| safe windows:", [(w["from"], w["to"]) for w in rep["windows"]])""",
 "#md## Keep only what you replay\n\n`extract` writes a small archive that replays to exactly the same book, and checks that before it reports success.",
 """import tempfile, pathlib
 out = pathlib.Path(tempfile.mkdtemp()) / "sol"
-m = hl_replay.extract(fix, str(out), ["SOL"])
+m = hyperghost.extract(fix, str(out), ["SOL"])
 print(m["verified"][0]["coin"], m["verified"][0]["events"], "events verified;", m["checkpoints"][-1]["orders"]["SOL"], "orders rest at the end")""",
 "#md## One strategy across many intervals, with the memory of one\n\n`simulate_segments` loads one checkpoint interval (10,000 blocks) at a time and carries the book, the strategy and its orders across. The result equals one `simulate` over everything; a gap raises instead of being skipped.",
-"""from hl_replay import kit
-windows = hl_replay.NodeReplay.segments_from_archive(str(out), "SOL")
-sim = hl_replay.simulate_segments(windows, kit.JoinTouch(size=0.5), latency=2)
-whole = hl_replay.NodeReplay.from_archive(str(out), "SOL").simulate(kit.JoinTouch(size=0.5), latency=2)
+"""from hyperghost import kit
+windows = hyperghost.NodeReplay.segments_from_archive(str(out), "SOL")
+sim = hyperghost.simulate_segments(windows, kit.JoinTouch(size=0.5), latency=2)
+whole = hyperghost.NodeReplay.from_archive(str(out), "SOL").simulate(kit.JoinTouch(size=0.5), latency=2)
 print(sim.fills.height, "fills; identical to the whole run:", sim.fills.equals(whole.fills))
 sim.assumptions["segments"]""",
 ])
 
 nb("04-metrics.ipynb", "Microstructure metrics on a HIP-3 market", [
 "#md## Five metrics as tidy frames\n\nThe bundled xyz:GOLD data has order statuses. Every metric has a definition and a named limit in `docs/metrics.md`; none carries an address.",
-"""import hl_replay, polars as pl
-from hl_replay import metrics
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths("xyz:GOLD"))
+"""import hyperghost, polars as pl
+from hyperghost import metrics
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
 metrics.order_lifetimes(r).group_by("end").agg(pl.len().alias("orders"), pl.col("lifetime_ms").median().round(1)).sort("end")""",
 """metrics.cancel_to_fill(r).with_columns(pl.col("cancel_to_fill").round(1))""",
 """metrics.depth_survival(r, blocks=20, every=100).group_by("side").agg(pl.col("share").mean().round(3)).sort("side")""",

@@ -15,12 +15,12 @@ from .store import open_db
 
 def native():
     try:
-        import hl_replay
+        import hyperghost
     except ImportError as exc:
         raise ValueError(
             "install the native reader with pip install ./python ./terminal"
         ) from exc
-    return hl_replay
+    return hyperghost
 
 
 @contextmanager
@@ -139,8 +139,8 @@ def levels(block, side, depth):
 def archive(db, session, coin, source, depth):
     if not hasattr(session, "event_chunks"):
         raise ValueError(
-            "bounded L4 import needs hl-replay built from the repository "
-            "(wheels up to 0.6.0 lack it): pip install ./python"
+            "this hyperghost has no bounded L4 import; from the repository: "
+            "pip install ./python"
         )
     events = (
         event
@@ -390,8 +390,8 @@ def run_live(args):
         markets[coin] = int(decimals)
     if not hasattr(h.Live, "block_updates"):
         raise ValueError(
-            "node-live needs hl-replay built from the repository (wheels up to 0.6.0 "
-            "lack it): pip install --force-reinstall --no-deps ./python"
+            "this hyperghost has no block stream, which node-live needs; from the "
+            "repository: pip install --force-reinstall --no-deps ./python"
         )
     live = h.Live(args.root, args.checkpoints, markets)
     with destination(args.db, "node-live") as db:

@@ -1,6 +1,6 @@
 # Check your node's data before you replay it
 
-`hl-replay check` reads the files your node wrote and tells you which block ranges are safe to replay. Run it before every replay: a node's writers lose and repeat data without logging an error.
+`hyperghost check` reads the files your node wrote and tells you which block ranges are safe to replay. Run it before every replay: a node's writers lose and repeat data without logging an error.
 
 - A by-block writer stalled for 70.6 s and "permanently dropp[ed] 985 blocks, no error logged" ([node #154](https://github.com/hyperliquid-dex/node/issues/154)).
 - Crash loops leave scattered gaps in fills, order statuses and book diffs ([node #160](https://github.com/hyperliquid-dex/node/issues/160)).
@@ -9,17 +9,17 @@
 ## Install and run
 
 ```text
-pip install hl-replay            # the `hl-replay` command comes with the wheel (0.8.0 and later)
-hl-replay check ~/hl/data        # or any directory, or one file
-hl-replay check ~/hl/data --json # the same report for scripts
-hl-replay check ~/hl/data --checkpoints ~/l4_checkpoints  # checkpoints kept apart, named by height
+pip install hyperghost            # the `hyperghost` command comes with the wheel
+hyperghost check ~/hl/data        # or any directory, or one file
+hyperghost check ~/hl/data --json # the same report for scripts
+hyperghost check ~/hl/data --checkpoints ~/l4_checkpoints  # checkpoints kept apart, named by height
 ```
 
-From Python (`pip install hl-replay`), the same report as a dict:
+From Python (`pip install hyperghost`), the same report as a dict:
 
 ```python
-import hl_replay
-r = hl_replay.check("/path/to/hl/data", checkpoints="/path/to/l4_checkpoints")
+import hyperghost
+r = hyperghost.check("/path/to/hl/data", checkpoints="/path/to/l4_checkpoints")
 r["problems"], r["windows"]
 ```
 
@@ -29,10 +29,10 @@ It reads every file whose path names a by-block stream (`node_raw_book_diffs_by_
 
 A clean coverage report can still contain a backwards timestamp. To inspect
 the clocks in the same pass, run the following command or pass
-`clocks=True` to `hl_replay.check`. Rust callers can use `check_with_clocks`.
+`clocks=True` to `hyperghost.check`. Rust callers can use `check_with_clocks`.
 
 ```sh
-hl-replay check ~/hl/data --clocks --json
+hyperghost check ~/hl/data --clocks --json
 ```
 
 The extra `clocks` array has one entry per stream. Each parseable header
@@ -59,7 +59,7 @@ For example, a Python workflow can require adjacent samples and reject
 invalid times or reversals explicitly. This also rejects an empty report.
 
 ```python
-report = hl_replay.check("/path/to/hl/data", clocks=True)
+report = hyperghost.check("/path/to/hl/data", clocks=True)
 if report["problems"] or not report["clocks"] or any(
     c["invalid"] or c["reversals"] or not c["comparisons"] for c in report["clocks"]
 ):
@@ -68,11 +68,11 @@ if report["problems"] or not report["clocks"] or any(
 
 ## What it reports
 
-On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hl-replay`, run `hl-replay check "$FIX"` with `FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')`, which prints the same with that path):
+On the SOL fixture (`tests/fixtures/node` in a clone; with only `pip install hyperghost`, run `hyperghost check "$FIX"` with `FIX=$(python3 -c 'import hyperghost; print(hyperghost.node_fixture_dir())')`, which prints the same with that path):
 
 ```text
-$ hl-replay check tests/fixtures/node
-hl-replay check tests/fixtures/node
+$ hyperghost check tests/fixtures/node
+hyperghost check tests/fixtures/node
 
 diffs (1 file(s), blocks 1260150001..=1260160000, 10000 present)
   sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz   10000 lines  1260150001..1260160000  ok
@@ -114,7 +114,7 @@ A malformed last line of a plain (uncompressed) file with no newline after it is
 
 ## Replaying a window
 
-Directory discovery walks the data tree to detect loose stream copies. Start at the node data root to include linked stream, hourly and day directories. Starting at a stream or its `hourly` directory also follows linked days. A broken link at one of those directory positions fails discovery. A dangling hour file appears as unreadable. Unrelated directory links are skipped. Keep metadata filenames free of stream markers such as `node_fills`. Even inside an hourly directory, a nonnumeric file with a stream marker in its name is treated as a possible loose copy. Unreadable subdirectories can prevent discovery. Directory replay (`NodeDir`, `NodeReplay.from_node_dir`, the commands given a data directory) reads the hours whose first blocks fall in the window, plus one hour on each side, and scans those to their end for conflicting copies of window blocks: a restart that rewrites a window block within the next hour is caught, one two or more hours later is not. To check every hour, list the files explicitly (`NodeFiles`, `NodeReplay(...)`) or run `hl-replay check`. Lines outside the window are read for their block number only (from the node's fixed line prefix; any other layout is parsed in full), so a malformed interior line outside the window no longer fails a narrow replay; `check` still validates every line. The hours are read at the same time, one thread each, so a narrow replay costs about the time of its largest file. Reading several checkpoint intervals separately repeats the scan of the shared hours. For repeated studies, [extract a verified archive](extract.md) first. If both hourly layouts for one stream contain files (for example, `node_fills_by_block/hourly` and `node_fills/hourly`), directory replay rejects the ambiguity. The same applies to loose stream files beside hourly data. The checker inspects the combined files, while directory replay requires a single layout. Supply the complete ordered file list explicitly when combining layouts.
+Directory discovery walks the data tree to detect loose stream copies. Start at the node data root to include linked stream, hourly and day directories. Starting at a stream or its `hourly` directory also follows linked days. A broken link at one of those directory positions fails discovery. A dangling hour file appears as unreadable. Unrelated directory links are skipped. Keep metadata filenames free of stream markers such as `node_fills`. Even inside an hourly directory, a nonnumeric file with a stream marker in its name is treated as a possible loose copy. Unreadable subdirectories can prevent discovery. Directory replay (`NodeDir`, `NodeReplay.from_node_dir`, the commands given a data directory) reads the hours whose first blocks fall in the window, plus one hour on each side, and scans those to their end for conflicting copies of window blocks: a restart that rewrites a window block within the next hour is caught, one two or more hours later is not. To check every hour, list the files explicitly (`NodeFiles`, `NodeReplay(...)`) or run `hyperghost check`. Lines outside the window are read for their block number only (from the node's fixed line prefix; any other layout is parsed in full), so a malformed interior line outside the window no longer fails a narrow replay; `check` still validates every line. The hours are read at the same time, one thread each, so a narrow replay costs about the time of its largest file. Reading several checkpoint intervals separately repeats the scan of the shared hours. For repeated studies, [extract a verified archive](extract.md) first. If both hourly layouts for one stream contain files (for example, `node_fills_by_block/hourly` and `node_fills/hourly`), directory replay rejects the ambiguity. The same applies to loose stream files beside hourly data. The checker inspects the combined files, while directory replay requires a single layout. Supply the complete ordered file list explicitly when combining layouts.
 
 When a file has a malformed interior line or a read error, the check excludes the entire span between its lowest and highest observed block. The reported first and last blocks still describe file order and can differ from those bounds after a rewind. The `usable` ranges show coverage in the decoded data. The checker withholds all replayable windows if any stream has a read error or a malformed interior line, even if the damaged file has no readable heights.
 
@@ -123,9 +123,9 @@ Raw `NodeReader` requires consecutive diff blocks and one fills line for each se
 Python `NodeReplay` uses `WindowReader` when you pass `to_block`. Without it the raw reader rules apply.
 
 ```rust
-use hl_replay::check::WindowReader;
-use hl_replay::node::NodeReader;
-use hl_replay::Scale;
+use hyperghost::check::WindowReader;
+use hyperghost::node::NodeReader;
+use hyperghost::Scale;
 
 let (from, to) = (1_260_150_001, 1_260_160_000); // a window `check` listed
 let hours = |s: &str| [format!("{s}/hourly/20261216/19"), format!("{s}/hourly/20261216/20")];

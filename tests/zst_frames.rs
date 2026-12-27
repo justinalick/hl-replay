@@ -10,10 +10,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use frames::{Check, Header, frame, frame_with, frames_of_lines, skippable, xxh64};
-use hl_replay::check::WindowReader;
-use hl_replay::node::{self, NodeError};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Market, NodeFiles, Source, Window};
+use hyperghost::check::WindowReader;
+use hyperghost::node::{self, NodeError};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Market, NodeFiles, Source, Window};
 
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/zst");
 

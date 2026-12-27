@@ -1,5 +1,5 @@
 //! A websocket server for the books of a [`Live`] view (feature `server`,
-//! `hl-replay serve`). Protocol: `docs/server.md`.
+//! `hyperghost serve`). Protocol: `docs/server.md`.
 //!
 //! The wire format follows Hyperliquid's `order_book_server` where the data
 //! allows: the same `{"method": "subscribe", "subscription": {...}}`
@@ -556,37 +556,37 @@ impl Server {
         let c = self.counts;
         for (name, kind, help, v) in [
             (
-                "hl_replay_clients",
+                "hyperghost_clients",
                 "gauge",
                 "Websocket clients connected.",
                 self.clients.len() as u64,
             ),
             (
-                "hl_replay_clients_accepted_total",
+                "hyperghost_clients_accepted_total",
                 "counter",
                 "Clients that finished the handshake.",
                 c.accepted,
             ),
             (
-                "hl_replay_clients_refused_total",
+                "hyperghost_clients_refused_total",
                 "counter",
                 "Connections closed at --max-clients.",
                 c.refused,
             ),
             (
-                "hl_replay_clients_dropped_total",
+                "hyperghost_clients_dropped_total",
                 "counter",
                 "Clients disconnected for not answering or falling behind.",
                 c.dropped,
             ),
             (
-                "hl_replay_messages_total",
+                "hyperghost_messages_total",
                 "counter",
                 "Messages queued for clients.",
                 c.messages,
             ),
             (
-                "hl_replay_message_bytes_total",
+                "hyperghost_message_bytes_total",
                 "counter",
                 "Bytes of those messages.",
                 c.bytes,

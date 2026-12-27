@@ -11,12 +11,12 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::hftbacktest::{Converter, HbtEvent, flags};
-use hl_replay::node::{self, Checkpoint, NodeData, NodeReader, read_checkpoint_file};
-use hl_replay::priority;
-use hl_replay::replay::{Block, Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, OrderId, SimConfig, Simulator, Status, Tif};
-use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
+use hyperghost::hftbacktest::{Converter, HbtEvent, flags};
+use hyperghost::node::{self, Checkpoint, NodeData, NodeReader, read_checkpoint_file};
+use hyperghost::priority;
+use hyperghost::replay::{Block, Replay, ReplayConfig};
+use hyperghost::sim::{CancelTiming, OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -154,14 +154,14 @@ impl Quoter {
 #[derive(Debug, PartialEq)]
 struct Outcome {
     blocks: Vec<(u64, u64, Option<u64>, usize, u32)>,
-    fills: Vec<hl_replay::sim::SimFill>,
-    orders: Vec<hl_replay::sim::SimOrder>,
+    fills: Vec<hyperghost::sim::SimFill>,
+    orders: Vec<hyperghost::sim::SimOrder>,
     queues: Vec<Option<(u64, u64)>>,
     effects: Vec<Option<(u64, u64)>>,
     open: Vec<OrderId>,
     anomalies: u64,
     fees: u128,
-    book: hl_replay::Snapshot,
+    book: hyperghost::Snapshot,
 }
 
 fn outcome(s: &Simulator<'_>, blocks: Vec<(u64, u64, Option<u64>, usize, u32)>) -> Outcome {
@@ -795,7 +795,7 @@ fn checked_hftbacktest_feed_rebuilds_the_book_and_pieces_equal_one_go() {
 /// order that was canceled inside the data outlives that cancel.
 #[test]
 fn checked_own_orders_account_for_every_oid() {
-    use hl_replay::own::{OwnConfig, own_orders_unverified};
+    use hyperghost::own::{OwnConfig, own_orders_unverified};
     use std::collections::{HashMap, HashSet};
     let (data, cks) = sol();
     let seed = seed_of(&data, &cks);
@@ -877,7 +877,7 @@ fn checked_own_orders_account_for_every_oid() {
 /// after the send, and an order with no send time is left out by name.
 #[test]
 fn checked_own_orders_with_send_times_land_k_blocks_after_the_send() {
-    use hl_replay::own::{OwnConfig, Sent, own_orders_unverified, reason};
+    use hyperghost::own::{OwnConfig, Sent, own_orders_unverified, reason};
     use std::collections::{HashMap, HashSet};
     let (data, cks) = sol();
     let seed = seed_of(&data, &cks);
@@ -962,7 +962,7 @@ fn checked_own_orders_with_send_times_land_k_blocks_after_the_send() {
 /// The docs said "applied so far" without that limit until this audit.
 #[test]
 fn ctx_events_restarts_at_each_window() {
-    use hl_replay::strategy::{Ctx, Runner, Strategy};
+    use hyperghost::strategy::{Ctx, Runner, Strategy};
     #[derive(Default)]
     struct AfterSix {
         seen: Vec<usize>,

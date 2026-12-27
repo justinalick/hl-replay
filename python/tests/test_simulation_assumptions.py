@@ -1,6 +1,6 @@
 """Simulation results carry their evidence: ``assumptions`` and ``caveats``
 on the bundled fixtures (Oxford BTC, Dec 2025; node SOL and xyz:GOLD,
-Dec 2026), and the pure caveat rules in ``hl_replay.caveats``."""
+Dec 2026), and the pure caveat rules in ``hyperghost.caveats``."""
 
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
-from hl_replay import caveats as cv
+import hyperghost
+from hyperghost import caveats as cv
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLD_ASSET = 110_003
 
 
-class Bid(hl_replay.Strategy):
+class Bid(hyperghost.Strategy):
     """The README's quick start: rest 10 SOL 1 cent under the best bid."""
 
     ahead = None
@@ -35,7 +35,7 @@ class Bid(hl_replay.Strategy):
             self.ahead = ctx.resting[0][3]
 
 
-class Touch(hl_replay.Strategy):
+class Touch(hyperghost.Strategy):
     """A small order at the best bid every 200 blocks, any market."""
 
     def __init__(self, size):
@@ -48,27 +48,27 @@ class Touch(hl_replay.Strategy):
 
 @pytest.fixture(scope="module")
 def oxford():
-    return hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
+    return hyperghost.OxfordReplay(*hyperghost.fixture_paths(), coin="BTC")
 
 
 @pytest.fixture(scope="module")
 def sol():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 
 
 @pytest.fixture(scope="module")
 def gold():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths("xyz:GOLD"))
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
 
 
 def _replica() -> Path:
-    d = Path(hl_replay.node_fixture_paths("xyz:GOLD")["diffs"])
+    d = Path(hyperghost.node_fixture_paths("xyz:GOLD")["diffs"])
     return d.with_name(d.name.replace("_node_raw_book_diffs", "_replica_cmds"))
 
 
 @pytest.fixture(scope="module")
 def rates():
-    return hl_replay.read_replica(str(_replica()), GOLD_ASSET)
+    return hyperghost.read_replica(str(_replica()), GOLD_ASSET)
 
 
 @pytest.fixture(scope="module")
@@ -77,16 +77,16 @@ def half_rates(tmp_path_factory):
     lines = gzip.decompress(_replica().read_bytes()).splitlines(keepends=True)
     p = tmp_path_factory.mktemp("replica") / "half_replica_cmds.jsonl.gz"
     p.write_bytes(gzip.compress(b"".join(lines[: len(lines) // 2])))
-    return hl_replay.read_replica(str(p), GOLD_ASSET)
+    return hyperghost.read_replica(str(p), GOLD_ASSET)
 
 
 @pytest.fixture(scope="module")
 def defaults(oxford, sol, gold):
     """Default runs on each fixture: the codes users see most often."""
     return {
-        "oxford": oxford.simulate(hl_replay.Strategy()),
-        "sol": sol.simulate(hl_replay.Strategy()),
-        "gold": gold.simulate(hl_replay.Strategy()),
+        "oxford": oxford.simulate(hyperghost.Strategy()),
+        "sol": sol.simulate(hyperghost.Strategy()),
+        "gold": gold.simulate(hyperghost.Strategy()),
     }
 
 
@@ -123,10 +123,10 @@ def test_assumptions_are_strict_json_and_deterministic(name, request):
 
 def test_assumption_keys_are_stable(defaults):
     a = defaults["sol"].assumptions
-    assert set(a) == {"schema", "hl_replay_version", "source", "loader", "market", "strategy",
+    assert set(a) == {"schema", "hyperghost_version", "source", "loader", "market", "strategy",
                       "window", "verification", "options", "priority"}
     assert a["schema"] == 1
-    assert a["hl_replay_version"] == hl_replay.__version__
+    assert a["hyperghost_version"] == hyperghost.__version__
     assert set(a["window"]) == {"blocks", "first_height", "last_height", "first_ts_ns",
                                 "last_ts_ns", "first_time_utc", "last_time_utc"}
     assert set(a["verification"]) == {"kind", "checked", "seed_height", "verified_to",
@@ -209,7 +209,7 @@ def test_outputs_match_a_simulation_built_the_old_way(sol, oxford):
     # The old way: the native result straight into Simulation, no assumptions.
     for replay, strat in ((sol, lambda: Touch(1)), (oxford, lambda: Touch(0.001))):
         new = replay.simulate(strat(), latency=2, maker_fee=0.00015, risk=True)
-        old = hl_replay.Simulation(replay._session.simulate(
+        old = hyperghost.Simulation(replay._session.simulate(
             strat(), 2, "before_takers", 0.00015, 0.0, False, 0, None, True))
         _same(new, old)
         assert old.assumptions == {} and old.caveats == []
@@ -233,7 +233,7 @@ def test_default_runs_emit_few_codes(defaults, gold, rates):
     assert codes(defaults["sol"]) == ["fills_err_low", "no_reaction", "order_types_guessed",
                                       "priority_fees_unpaid"]
     assert codes(defaults["gold"]) == ["fills_err_low", "no_reaction", "priority_fees_unpaid"]
-    with_rates = gold.simulate(hl_replay.Strategy(), alo_rates=rates)
+    with_rates = gold.simulate(hyperghost.Strategy(), alo_rates=rates)
     assert codes(with_rates) == ["fills_err_low", "no_reaction", "priority_rates_supplied"]
     for sim in [*defaults.values(), with_rates]:
         assert len(sim.caveats) <= 4
@@ -251,13 +251,13 @@ def test_oxford_never_claims_an_upper_bound(oxford, defaults):
         for c in sim.caveats:
             assert "upper bound" not in c["text"].lower()
     # Nor do the docs a user reads first.
-    for text in (inspect.getdoc(hl_replay.Simulation),
+    for text in (inspect.getdoc(hyperghost.Simulation),
                  (ROOT / "python/README.md").read_text(encoding="utf-8")):
         assert not re.search(r"fill(s| rates?) (are|is) an upper bound", text, re.I)
 
 
 def test_full_rates_do_not_claim_complete_coverage(gold, rates):
-    sim = gold.simulate(hl_replay.Strategy(), alo_rates=rates)
+    sim = gold.simulate(hyperghost.Strategy(), alo_rates=rates)
     r = sim.assumptions["priority"]["alo_rates"]
     assert r["covers_window"] is True and r["orders"] == rates.info()["orders"]
     [c] = [c for c in sim.caveats if c["code"] == "priority_rates_supplied"]
@@ -266,7 +266,7 @@ def test_full_rates_do_not_claim_complete_coverage(gold, rates):
 
 
 def test_incomplete_rate_map_reports_supplied_but_partial(gold, half_rates):
-    sim = gold.simulate(hl_replay.Strategy(), alo_rates=half_rates)
+    sim = gold.simulate(hyperghost.Strategy(), alo_rates=half_rates)
     p = sim.assumptions["priority"]
     assert p["alo_rates_supplied"] is True
     assert p["alo_rates"]["covers_window"] is False
@@ -400,8 +400,8 @@ def test_limits_page_links_resolve():
 def test_import_does_not_need_lzma():
     code = (
         "import sys; sys.modules['_lzma'] = None\n"
-        "import hl_replay\n"
-        "assert 'hl_replay.data' not in sys.modules\n"
+        "import hyperghost\n"
+        "assert 'hyperghost.data' not in sys.modules\n"
         "print('ok')\n"
     )
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -411,15 +411,15 @@ def test_import_does_not_need_lzma():
 
 def test_data_module_still_loads_on_access():
     code = (
-        "import hl_replay, sys\n"
-        "m = hl_replay.data\n"
-        "assert sys.modules['hl_replay.data'] is m\n"
-        "from hl_replay import data\n"
-        "import hl_replay.data\n"
-        "assert data is m is hl_replay.data\n"
-        "assert 'data' not in hl_replay.__all__\n"
+        "import hyperghost, sys\n"
+        "m = hyperghost.data\n"
+        "assert sys.modules['hyperghost.data'] is m\n"
+        "from hyperghost import data\n"
+        "import hyperghost.data\n"
+        "assert data is m is hyperghost.data\n"
+        "assert 'data' not in hyperghost.__all__\n"
         "try:\n"
-        "    hl_replay.no_such_name\n"
+        "    hyperghost.no_such_name\n"
         "except AttributeError:\n"
         "    print('ok')\n"
     )
@@ -429,15 +429,15 @@ def test_data_module_still_loads_on_access():
 
 
 def test_an_empty_statuses_list_counts_as_no_statuses():
-    r = hl_replay.NodeReplay(**{**hl_replay.node_fixture_paths(), "statuses": []})
+    r = hyperghost.NodeReplay(**{**hyperghost.node_fixture_paths(), "statuses": []})
     assert r.report["adds_tif_guessed"] > 0
-    sim = r.simulate(hl_replay.Strategy())
+    sim = r.simulate(hyperghost.Strategy())
     assert sim.assumptions["verification"]["order_statuses"] is False
     assert "order_types_guessed" in codes(sim)
 
 
 def test_any_input_ignores_empty_lists_and_empty_dirs(tmp_path):
-    from hl_replay import _any_input
+    from hyperghost import _any_input
 
     assert not _any_input(None) and not _any_input([]) and not _any_input(())
     assert not _any_input(tmp_path) and not _any_input([str(tmp_path)])
@@ -452,8 +452,8 @@ def test_gold_has_statuses(defaults):
 def test_empty_rate_map_is_not_taken_as_covering(gold, tmp_path):
     p = tmp_path / "empty_replica_cmds.jsonl.gz"
     p.write_bytes(gzip.compress(b""))
-    empty = hl_replay.read_replica(str(p), GOLD_ASSET)
-    sim = gold.simulate(hl_replay.Strategy(), alo_rates=empty)
+    empty = hyperghost.read_replica(str(p), GOLD_ASSET)
+    sim = gold.simulate(hyperghost.Strategy(), alo_rates=empty)
     assert sim.assumptions["priority"]["alo_rates"]["covers_window"] is None
     got = codes(sim)
     assert "priority_rates_partial" in got and "priority_rates_supplied" not in got
@@ -466,7 +466,7 @@ def codes_of(a):
     return [c["code"] for c in cv.caveats(a)]
 
 
-class EveryHundred(hl_replay.Strategy):
+class EveryHundred(hyperghost.Strategy):
     def on_block(self, ctx):
         if ctx.block % 100 == 0 and ctx.best_bid is not None:
             ctx.submit("bid", ctx.best_bid, 0.001, "alo")
@@ -525,9 +525,9 @@ def test_limits_example_runs_and_prints_what_it_says():
 def test_rates_that_span_the_window_but_hold_no_orders_are_partial(gold):
     # The GOLD replica read for another asset (BTC, 0): its block times span
     # the window, but it lists no post-only order of this market.
-    none = hl_replay.read_replica(str(_replica()), 0)
+    none = hyperghost.read_replica(str(_replica()), 0)
     assert none.info()["orders"] == 0
-    sim = gold.simulate(hl_replay.Strategy(), alo_rates=none)
+    sim = gold.simulate(hyperghost.Strategy(), alo_rates=none)
     r = sim.assumptions["priority"]["alo_rates"]
     assert r["orders"] == 0
     got = codes(sim)
@@ -551,15 +551,15 @@ def test_outside_fee_era_text_names_the_400_ms_window(defaults):
 def test_an_empty_gzip_statuses_file_counts_as_no_statuses(tmp_path):
     empty = tmp_path / "statuses.jsonl.gz"
     empty.write_bytes(gzip.compress(b""))
-    r = hl_replay.NodeReplay(**{**hl_replay.node_fixture_paths(), "statuses": str(empty)})
+    r = hyperghost.NodeReplay(**{**hyperghost.node_fixture_paths(), "statuses": str(empty)})
     assert r.report["adds_tif_guessed"] > 0
-    sim = r.simulate(hl_replay.Strategy())
+    sim = r.simulate(hyperghost.Strategy())
     assert sim.assumptions["verification"]["order_statuses"] is False
     assert "order_types_guessed" in codes(sim)
 
 
 def test_has_content(tmp_path):
-    from hl_replay import _any_input
+    from hyperghost import _any_input
 
     (tmp_path / "a.gz").write_bytes(gzip.compress(b""))
     (tmp_path / "b").write_bytes(b"")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hl-replay: one minute of Hyperliquid's BTC book</title>
+<title>hyperghost: one minute of Hyperliquid's BTC book</title>
 <meta name="description" content="A replay of every order on Hyperliquid's BTC book for one minute, block by block, from the Oxford L4 dataset.">
 <link rel="stylesheet" href="viewer.css">
 <script type="module" src="viewer.js"></script>
@@ -61,7 +61,7 @@
     <h2>Reading it</h2>
     <p>Each row is a price with orders resting at it: asks above the spread, bids below. A bar's length is the size resting there. A row lights gold when a resting order at that price trades; a run of gold rows is a taker sweeping through several levels. The thin mark at a row's left edge shows orders added (green or red) and canceled (grey).</p>
     <p>Hyperliquid sorts each block's actions before it matches them, so a maker canceling in the same block as a taker gets out first. Most of what you see is that: post-only quotes placed and pulled every block, with a few takers in between.</p>
-    <p>The clip is precomputed by <a href="https://github.com/justinalick/hl-replay">hl-replay</a> from a replay that passes all of its consistency checks, and a test checks that the levels shown here equal the engine's book after every block.</p>
+    <p>The clip is precomputed by <a href="https://github.com/justinalick/hyperghost">hyperghost</a> from a replay that passes all of its consistency checks, and a test checks that the levels shown here equal the engine's book after every block.</p>
     <p class="muted small" id="source"></p>
     <p class="muted small">The data is licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (<a href="https://doi.org/10.5281/zenodo.18184441">dataset</a>). Changes: one minute of BTC only, aggregated to resting size per price level after each block, trader addresses removed. The dataset's authors do not endorse this page.</p>
   </section>

@@ -2,13 +2,13 @@
 
 ## A strategy
 
-A strategy is a subclass of `hl_replay.Strategy` with one or two methods.
+A strategy is a subclass of `hyperghost.Strategy` with one or two methods.
 `simulate` calls them with a `Context`:
 
 ```python
-import hl_replay
+import hyperghost
 
-class JoinBid(hl_replay.Strategy):
+class JoinBid(hyperghost.Strategy):
     """Rest one bid at the best bid; move it when the touch moves away."""
     def __init__(self, size):
         self.size, self.oid = size, None
@@ -24,7 +24,7 @@ class JoinBid(hl_replay.Strategy):
         elif self.oid not in ctx.open:          # filled or rejected: quote again
             self.oid = ctx.submit("bid", ctx.best_bid, self.size, "alo")
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 sim = r.simulate(JoinBid(0.5), latency=2)
 print(len(sim.fills), "fills")
 ```
@@ -52,7 +52,7 @@ To make the strategy sweepable:
 3. Name it in a sweep config as `"module:Class"`.
 
 See [the research kit](kit.md). Its three baselines in
-`hl_replay/kit.py` are about forty lines each and are worth reading first.
+`hyperghost/kit.py` are about forty lines each and are worth reading first.
 
 If you want to contribute a strategy as a baseline, it must:
 
@@ -73,9 +73,9 @@ produce one. Pick the first that fits.
    - L4 checkpoints
 
    `NodeReplay(diffs, fills, checkpoints, coin, sz_decimals, statuses=...)`
-   loads them. `hl-replay check` verifies them. `scripts/build_dataset.py` cuts and pseudonymizes node output into that
+   loads them. `hyperghost check` verifies them. `scripts/build_dataset.py` cuts and pseudonymizes node output into that
    layout ([build and share an archive](build-an-archive.md)).
-2. **A downloadable archive.** Add a fetcher to `hl_replay/data.py` next to
+2. **A downloadable archive.** Add a fetcher to `hyperghost/data.py` next to
    `fetch_oxford` and `fetch_node`. A fetcher must:
    - check every file's sha256 and size against a manifest
    - write through `.part` files and resume

@@ -39,7 +39,7 @@ impl Drop for Recording {
 }
 
 fn check(root: &Path, args: &[&str], exit: i32) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .arg("check")
         .args(args)
         .arg(root)

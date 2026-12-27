@@ -3,14 +3,14 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-import hl_replay
+import hyperghost
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "oxford"
 
 
 @pytest.fixture(scope="module")
 def replay():
-    return hl_replay.OxfordReplay(
+    return hyperghost.OxfordReplay(
         FIX / "btc_20251201_00_book_diffs.jsonl.gz",
         FIX / "btc_20251201_00_order_statuses.bin.gz",
         FIX / "btc_20251201_00_trades.jsonl.gz",
@@ -68,7 +68,7 @@ def test_blocks(replay):
 
 def test_bad_coin():
     with pytest.raises(ValueError):
-        hl_replay.OxfordReplay(
+        hyperghost.OxfordReplay(
             FIX / "btc_20251201_00_book_diffs.jsonl.gz",
             FIX / "btc_20251201_00_order_statuses.bin.gz",
             FIX / "btc_20251201_00_trades.jsonl.gz",
@@ -76,7 +76,7 @@ def test_bad_coin():
         )
 
 
-class OneBid(hl_replay.Strategy):
+class OneBid(hyperghost.Strategy):
     """A post-only bid of 0.001 BTC at the touch, before the first block."""
 
     def __init__(self):
@@ -116,7 +116,7 @@ def test_simulate_one_order(replay):
     assert p["gross"] - p["net"] == pytest.approx(p["maker_notional"] * 0.00015)
 
 
-class TwoBidsAndAnIoc(hl_replay.Strategy):
+class TwoBidsAndAnIoc(hyperghost.Strategy):
     """Two post-only bids at the touch and an IOC buy at the best ask."""
 
     def on_start(self, ctx):
@@ -137,7 +137,7 @@ def test_impact_mode_never_fills_one_lot_twice(replay):
     assert on.fills["sz"].sum() <= off.fills["sz"].sum() + 1e-12
 
 
-class Requote(hl_replay.Strategy):
+class Requote(hyperghost.Strategy):
     """Join the best bid, then move the bid to each new best bid."""
 
     def __init__(self):
@@ -169,14 +169,14 @@ def test_simulate_modifies_and_validates(replay):
     assert set(o["status"]) <= {"filled", "canceled", "resting", "pending", "not_modified"}
     assert sim.anomalies == 0
 
-    class Bad(hl_replay.Strategy):
+    class Bad(hyperghost.Strategy):
         def on_start(self, ctx):
             ctx.submit("bid", ctx.best_bid + 0.05, 0.001)  # off the 0.1 grid
 
     with pytest.raises(ValueError, match="not a positive multiple"):
         replay.simulate(Bad())
 
-    class Boom(hl_replay.Strategy):
+    class Boom(hyperghost.Strategy):
         def on_block(self, ctx):
             raise KeyError("strategy bug")
 
@@ -187,7 +187,7 @@ def test_simulate_modifies_and_validates(replay):
 def test_orders_hyperliquid_rejects_never_rest(replay):
     # BTC prices above $10,000 have no room for a decimal under the
     # five-significant-figure rule, and an order must be worth $10.
-    class Probe(hl_replay.Strategy):
+    class Probe(hyperghost.Strategy):
         def __init__(self):
             self.ids = None
 

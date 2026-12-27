@@ -4,13 +4,13 @@
 //! the allocation count must not move while the whole input replays.
 //!
 //! The input is the committed fixture. To check a longer extract, name its
-//! directory in `HL_REPLAY_DATA` and build with `--release`
+//! directory in `HYPERGHOST_DATA` and build with `--release`
 //! (`docs/benchmarks.md`).
 
-use hl_replay::replay::{Digest, Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator};
-use hl_replay::strategy::{NoOp, Runner};
-use hl_replay::{Market, MultiReplay};
+use hyperghost::replay::{Digest, Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator};
+use hyperghost::strategy::{NoOp, Runner};
+use hyperghost::{Market, MultiReplay};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -92,10 +92,10 @@ fn replay_hot_path_does_not_allocate() {
 }
 
 /// The public node fixture, verified, as a seeded book and its events.
-fn node_fixture() -> (hl_replay::Book, Vec<hl_replay::Event>) {
-    use hl_replay::node::{NodeReader, open, read_checkpoint_file, verified_replay};
+fn node_fixture() -> (hyperghost::Book, Vec<hyperghost::Event>) {
+    use hyperghost::node::{NodeReader, open, read_checkpoint_file, verified_replay};
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
-    let scale = hl_replay::Scale::perp(2);
+    let scale = hyperghost::Scale::perp(2);
     let ck = |h: u64| {
         read_checkpoint_file(
             format!("{dir}/sol_{h}_l4_checkpoint.json.gz"),

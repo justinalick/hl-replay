@@ -1,7 +1,7 @@
-"""MCP server over the hl-replay Python bindings.
+"""MCP server over the hyperghost Python bindings.
 
-Run with ``hl-replay-mcp`` (stdio). Paths are read on the machine the server
-runs on; relative paths resolve against ``HL_REPLAY_DATA`` or the working
+Run with ``hyperghost-mcp`` (stdio). Paths are read on the machine the server
+runs on; relative paths resolve against ``HYPERGHOST_DATA`` or the working
 directory.
 """
 
@@ -18,7 +18,7 @@ from . import __version__
 from .core import CAVEATS, MAX_BOOK_ROWS, MAX_DEPTH, MAX_HORIZON, Refused, Store
 
 INSTRUCTIONS = f"""\
-hl-replay replays one coin's Hyperliquid order-by-order (L4) book from the Oxford L4 dataset \
+hyperghost replays one coin's Hyperliquid order-by-order (L4) book from the Oxford L4 dataset \
 (BTC, ETH, SOL, December 2025) and simulates hypothetical orders against it with exact queue position, \
 per-block batch matching (cancels and post-only orders before takers) and latency in blocks.
 
@@ -35,10 +35,10 @@ Known limits, to state whenever you report a result:
 Report simulated fills as what this model gives, not as what would have happened."""
 
 mcp = MCPServer(
-    name="hl-replay",
+    name="hyperghost",
     version=__version__,
     instructions=INSTRUCTIONS,
-    website_url="https://github.com/justinalick/hl-replay",
+    website_url="https://github.com/justinalick/hyperghost",
 )
 store = Store()
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
@@ -82,7 +82,7 @@ def load_window(
             description="Path prefix of the three Oxford files, e.g. data/oxford_h0/btc_20251201_00 for "
             "btc_20251201_00_book_diffs.jsonl.gz, _order_statuses.bin.gz and _trades.jsonl.gz. "
             "Any one of the three full paths also works. 'fixture' loads the three-minute BTC sample "
-            "(2025-12-01 00:00 UTC) bundled with hl-replay 0.4.1 and later."
+            "(2025-12-01 00:00 UTC) bundled with hyperghost."
         ),
     ],
     coin: Annotated[str | None, Field(description="BTC, ETH or SOL. Default: the stem's first word.")] = None,
@@ -148,8 +148,9 @@ def simulate_order(
 
     Limits: the queue ahead is a lower bound because untouched resting
     orders are invisible; copies of hidden real orders got 61% of the real
-    fill notional (docs/fidelity.md), so fills run low; in-block labels behind
-    post-only ordering are provisional (issue 30). Say so when reporting.
+    fill notional (docs/fidelity.md), so fills run low; a few in-block
+    labels are wrong and not corrected here (docs/sorted-labels.md). Say so
+    when reporting.
     """
     return _call(
         store.simulate_order,

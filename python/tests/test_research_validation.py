@@ -2,7 +2,7 @@
 
 import polars as pl
 import pytest
-from hl_replay.research import explain_order, quality, survival, tables
+from hyperghost.research import explain_order, quality, survival, tables
 
 
 class Tape:

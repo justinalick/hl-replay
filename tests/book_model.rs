@@ -5,8 +5,8 @@
 //! removes must leave the book's L4 snapshot equal to the model's (the
 //! synthetic-snapshot form of reconciliation level 3, DESIGN.md D1).
 
-use hl_replay::book::{Book, Snapshot};
-use hl_replay::{Px, Side, Sz};
+use hyperghost::book::{Book, Snapshot};
+use hyperghost::{Px, Side, Sz};
 use proptest::prelude::*;
 
 #[derive(Clone, Debug)]

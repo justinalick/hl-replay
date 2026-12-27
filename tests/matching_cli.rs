@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::process::{Command, Output};
 
 fn matching(args: &[&str], code: i32) -> Output {
-    let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .arg("matching")
         .args(args)
         .output()
@@ -218,7 +218,7 @@ fn independent_python_reports_pass_the_cli() {
             "-I",
             "-S",
             "scripts/compare_matching.py",
-            env!("CARGO_BIN_EXE_hl-replay"),
+            env!("CARGO_BIN_EXE_hyperghost"),
             "--count",
             "2",
         ])

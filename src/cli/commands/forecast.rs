@@ -6,9 +6,9 @@ mod outcomes;
 mod rows;
 mod validation;
 
-use hl_replay::node::verified_replay;
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::node::verified_replay;
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
 use serde_json::{Value, json};
 
 const HORIZON_BLOCKS: usize = 20;

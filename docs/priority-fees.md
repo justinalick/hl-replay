@@ -1,8 +1,8 @@
-# What makers pay for post-only priority (`hl-replay priority-fees`)
+# What makers pay for post-only priority (`hyperghost priority-fees`)
 
 **Question it answers:** if I pay for post-only (ALO) priority on Hyperliquid, what are others paying, where in the book, and what does a rate buy my order's queue place? It reads the rate every post-only order paid from your node's `replica_cmds`, joins it to the book diffs by oid, and gives the simulator those rates so a hypothetical order can pay one too.
 
-ROADMAP M33. Code: `src/priority.rs`, `Simulator::with_alo_priority`; CLI `hl-replay priority-fees`; Python `hl_replay.read_replica`, `NodeReplay.priority_fees`, `simulate(alo_rate_bps=..., alo_rates=...)`; probe `examples/priority_effect.rs`.
+ROADMAP M33. Code: `src/priority.rs`, `Simulator::with_alo_priority`; CLI `hyperghost priority-fees`; Python `hyperghost.read_replica`, `NodeReplay.priority_fees`, `simulate(alo_rate_bps=..., alo_rates=...)`; probe `examples/priority_effect.rs`.
 
 ## The rule, from Hyperliquid's docs
 
@@ -15,10 +15,10 @@ From [Priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/for-develop
 
 ## Run it
 
-You need your node's by-block output and checkpoints (as for every command; run [`hl-replay check`](check.md) first), and the node's `replica_cmds` files for the same blocks (under `~/hl/data/replica_cmds/`, with the node run as `--replica-cmds-style actions-and-responses`: the default style leaves out the responses, which name the orders). Hyperliquid also archives them in the requester-pays bucket `s3://hl-mainnet-node-data/replica_cmds/<start>/<date>/<height>.lz4`, about 2 GB per 10,000 blocks in December 2026 (about $0.18 in transfer each); decompress them first (`lz4 -d`, or `zstd -dc --format=lz4`).
+You need your node's by-block output and checkpoints (as for every command; run [`hyperghost check`](check.md) first), and the node's `replica_cmds` files for the same blocks (under `~/hl/data/replica_cmds/`, with the node run as `--replica-cmds-style actions-and-responses`: the default style leaves out the responses, which name the orders). Hyperliquid also archives them in the requester-pays bucket `s3://hl-mainnet-node-data/replica_cmds/<start>/<date>/<height>.lz4`, about 2 GB per 10,000 blocks in December 2026 (about $0.18 in transfer each); decompress them first (`lz4 -d`, or `zstd -dc --format=lz4`).
 
 ```sh
-hl-replay priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --market BTC \
+hyperghost priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --market BTC \
     --replica ~/hl/data/replica_cmds/2026-12-12T08:03:58Z/20261216/1260130000 ...
 ```
 
@@ -27,10 +27,10 @@ hl-replay priority-fees ~/hl/data --checkpoints ~/l4_checkpoints --market BTC \
 In Python:
 
 ```python
-import hl_replay
+import hyperghost
 
-rates = hl_replay.read_replica(replica_files, 0)          # BTC
-replay = hl_replay.NodeReplay.from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5)
+rates = hyperghost.read_replica(replica_files, 0)          # BTC
+replay = hyperghost.NodeReplay.from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5)
 report = replay.priority_fees(rates)                      # same as --json
 sim = replay.simulate(MyStrategy(), alo_rate_bps=0.08, alo_rates=rates)
 sim.orders.select("priority_jumped", "priority_passed")   # size outbid / size that outbid you

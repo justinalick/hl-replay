@@ -1,8 +1,8 @@
-# Replay your own orders (`hl-replay own-orders`)
+# Replay your own orders (`hyperghost own-orders`)
 
-**Question it answers:** if I backtest with hl-replay, how far can I trust its fills? It takes the orders you really sent, replays each one through the simulator as a hypothetical twin, and compares the twin's fills with the fills you really got. It is the most direct test of the fill model on your own flow.
+**Question it answers:** if I backtest with hyperghost, how far can I trust its fills? It takes the orders you really sent, replays each one through the simulator as a hypothetical twin, and compares the twin's fills with the fills you really got. It is the most direct test of the fill model on your own flow.
 
-ROADMAP M29. Code: `src/own.rs`; CLI `hl-replay own-orders`; Python `NodeReplay.own_orders`.
+ROADMAP M29. Code: `src/own.rs`; CLI `hyperghost own-orders`; Python `NodeReplay.own_orders`.
 
 ## What it does
 
@@ -17,14 +17,14 @@ The real fills come from the node's own data. No API call is made and nothing le
 
 ## Run it
 
-You need your node's by-block output (`--write-raw-book-diffs --write-fills --batch-by-block`; add `--write-order-statuses` to get the real cancel reasons) and two or more L4 checkpoints. Run [`hl-replay check`](check.md) first and pick a clean window.
+You need your node's by-block output (`--write-raw-book-diffs --write-fills --batch-by-block`; add `--write-order-statuses` to get the real cancel reasons) and two or more L4 checkpoints. Run [`hyperghost check`](check.md) first and pick a clean window.
 
 ```sh
 # Keep your address out of shell history and out of the repo:
-echo 0xYOUR_ADDRESS > ~/.hl-replay-me     # one address per line; '#' comments
+echo 0xYOUR_ADDRESS > ~/.hyperghost-me     # one address per line; '#' comments
 
-hl-replay own-orders ~/hl/data --checkpoints ~/l4_checkpoints \
-    --market SOL --users-file ~/.hl-replay-me --from 1260150001 --to 1260160000
+hyperghost own-orders ~/hl/data --checkpoints ~/l4_checkpoints \
+    --market SOL --users-file ~/.hyperghost-me --from 1260150001 --to 1260160000
 ```
 
 There are three ways to say whose orders to use. You can combine them.
@@ -42,7 +42,7 @@ Other options: `--sent file.csv` (below), `--market COIN=szDecimals` (`--market 
 Python:
 
 ```python
-r = hl_replay.NodeReplay.from_node_dir("/data/hl", "/data/l4_checkpoints", "SOL", 2,
+r = hyperghost.NodeReplay.from_node_dir("/data/hl", "/data/l4_checkpoints", "SOL", 2,
                                        from_block=1260150001, to_block=1260160000)
 own = r.own_orders(users=[my_address], sent="sent.csv")   # or orders=..., oids=...
 own.summary        # one row per k
@@ -55,7 +55,7 @@ own.best_k, own.tied_k, own.excluded, own.lag_blocks
 On the public fixture (`tests/fixtures/node`, SOL, 10,000 blocks), with pseudonym `0x…0f` as "the user":
 
 ```
-hl-replay own-orders tests/fixtures/node --checkpoints tests/fixtures/node --coin SOL \
+hyperghost own-orders tests/fixtures/node --checkpoints tests/fixtures/node --coin SOL \
   --user 0x000000000000000000000000000000000000000f
 ```
 
@@ -94,7 +94,7 @@ Node data records the block your order reached the book. It does not record when
 
 Three more things the report now says instead of hiding. `sent_rows` and `sent_unmatched`: rows of your log that matched none of the orders found for you, which is where a rejected order ends up (it never reached the book, so with `--user` it is not among your orders at all). A warning when 1% or more of the send times (and at least three) are not before the block that holds their order: that pattern means your clock is ahead of the node's, and the lag of the orders that did fit is short too. And an oid on two lines of the log is an error; the later line used to win without a word.
 
-What this still cannot do: it trusts your clock (20 ms moves the median by a block on SOL), it cannot see a clock that runs *behind*, and it applies no offset. [`hl-replay order-latency`](order-latency.md) measures the offset bounds from answer times, shows how the lag moves with a clock error, and needs no checkpoint; use it for the latency itself, correct your log if it finds an offset, and use `own-orders` for whether the fill model reproduces your fills.
+What this still cannot do: it trusts your clock (20 ms moves the median by a block on SOL), it cannot see a clock that runs *behind*, and it applies no offset. [`hyperghost order-latency`](order-latency.md) measures the offset bounds from answer times, shows how the lag moves with a clock error, and needs no checkpoint; use it for the latency itself, correct your log if it finds an offset, and use `own-orders` for whether the fill model reproduces your fills.
 
 ## Orders not compared
 

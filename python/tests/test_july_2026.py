@@ -1,4 +1,4 @@
-"""hl_replay.data.fetch_july_2026, offline.
+"""hyperghost.data.fetch_july_2026, offline.
 
 Synthetic archives in the layout of Zenodo record 24563234 on a local
 server, rebuilt from the bundled Oxford fixture moved to July 2026: 70-byte
@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 from test_data import RECORD, Server, sha, tar_bytes
 
-import hl_replay
-from hl_replay import _july2026, data
+import hyperghost
+from hyperghost import _july2026, data
 
 START = "2026-07-01T00:00Z"
 pytestmark = pytest.mark.filterwarnings("ignore:before 2026-07-18")
@@ -40,7 +40,7 @@ def members(late_ns=0):
     """(statuses, rejected, diffs, trades) of the hour, uncompressed, with
     every time `late_ns` later."""
     move = MOVE_NS + late_ns
-    diffs_p, stat_p, trades_p = (gzip.decompress(Path(p).read_bytes()) for p in hl_replay.fixture_paths())
+    diffs_p, stat_p, trades_p = (gzip.decompress(Path(p).read_bytes()) for p in hyperghost.fixture_paths())
     statuses, rejected, opened, ended = [], [], {}, {}
     for i, f in enumerate(RECORD.iter_unpack(stat_p)):
         ts = f[0] + move
@@ -112,13 +112,13 @@ def test_a_window_replays_and_holds_no_address(server, tmp_path):
         f"btc_20260701_00_{s}" for s in ("book_diffs.jsonl.gz", "order_statuses.bin.gz", "trades.jsonl.gz")]
     assert len(server.requests) == 3 and all(r for _, r in server.requests)
 
-    report = hl_replay.OxfordReplay(*paths, coin="BTC").report
+    report = hyperghost.OxfordReplay(*paths, coin="BTC").report
     assert report["events"] > 0 and report["fills"] > 0 and report["seeds_moved_ahead"] == 0
 
     diffs, statuses, trades = (gzip.decompress(Path(p).read_bytes()) for p in paths)
     assert b"0x" not in diffs + trades and b"ETH" not in diffs + trades
     # Every kept line and record is the fixture's own, in order.
-    fixture = [gzip.decompress(Path(p).read_bytes()) for p in hl_replay.fixture_paths()]
+    fixture = [gzip.decompress(Path(p).read_bytes()) for p in hyperghost.fixture_paths()]
     assert fixture[0].startswith(diffs) and len(diffs) < len(fixture[0])
     moved = [(f[0] - MOVE_NS, *f[1:]) for f in RECORD.iter_unpack(statuses)]
     assert moved == list(RECORD.iter_unpack(fixture[1]))[:len(moved)]
@@ -178,7 +178,7 @@ def test_a_window_is_found_in_files_written_late(tmp_path, monkeypatch):
     assert [f[0] for f in got] == [time_of(r) for r in records if begin <= time_of(r) < end]
     times = [data._time_ns(json.loads(line)["time"]) for line in gzip.decompress(Path(paths[2]).read_bytes()).splitlines()]
     assert times and all(begin <= x < end for x in times)
-    report = hl_replay.OxfordReplay(*paths, coin="BTC").report
+    report = hyperghost.OxfordReplay(*paths, coin="BTC").report
     assert report["events"] > 0 and report["fills"] > 0
 
 

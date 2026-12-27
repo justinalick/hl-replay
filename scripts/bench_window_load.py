@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Time a one-interval load from an hourly node directory, on synthetic data.
 
-    python3 scripts/bench_window_load.py <work dir> <hl-replay binary>...
+    python3 scripts/bench_window_load.py <work dir> <hyperghost binary>...
 
 Builds a three-hour, three-coin node directory from the public SOL fixture
 (tests/fixtures/node), as plain, .gz and .zst files (.zst needs the
-`zstandard` module), then times `hl-replay export hftbacktest` of the
+`zstandard` module), then times `hyperghost export hftbacktest` of the
 fixture's 10,000 blocks with each binary and prints the median and a hash of
 the output, which must be the same for every binary.
 

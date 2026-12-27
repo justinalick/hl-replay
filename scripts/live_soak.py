@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run `hl-replay serve` against a fake node that misbehaves, faster than
+"""Run `hyperghost serve` against a fake node that misbehaves, faster than
 the chain, and check every book it serves.
 
 The fake node keeps its own book, in plain dicts that share no code with
-hl-replay, and writes the by-block files a real node writes: one block every
+hyperghost, and writes the by-block files a real node writes: one block every
 80 ms of chain time, hourly files, finished hours compressed and old ones
 deleted as a cron job would, and an info server for snapshots. While it runs
 it breaks things in turn (FAULTS below). A websocket client in another
@@ -58,7 +58,7 @@ FAULTS = {
     "node killed inside a line": True,
     "a line written in two halves": False,
     "one stream stalls": False,
-    "hl-replay killed (SIGKILL)": False,
+    "hyperghost killed (SIGKILL)": False,
     "info server down": False,
     "info server writes half a snapshot": False,
 }
@@ -449,7 +449,7 @@ def client(port, out):
 
 
 class Server:
-    """`hl-replay serve`, restarted when it ends, as systemd would."""
+    """`hyperghost serve`, restarted when it ends, as systemd would."""
 
     def __init__(self, binary, root, node, log):
         self.args = [binary, "serve", root, "--checkpoints", os.path.join(root, "ck"), "--market", "SOL=2",
@@ -503,7 +503,7 @@ class Server:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--bin", default="target/release/hl-replay")
+    ap.add_argument("--bin", default="target/release/hyperghost")
     ap.add_argument("--blocks", type=int, default=60_000)
     ap.add_argument("--fault-every", type=int, default=5_000, help="blocks between faults")
     ap.add_argument("--max-lag", type=int, default=2_000, help="blocks the reader may be behind before the node waits")
@@ -511,7 +511,7 @@ def main():
     ap.add_argument("--json", help="write the summary here")
     a = ap.parse_args()
 
-    root = tempfile.mkdtemp(prefix="hl-replay-soak-")
+    root = tempfile.mkdtemp(prefix="hyperghost-soak-")
     os.mkdir(os.path.join(root, "ck"))
     ex = Exchange(a.seed, time.time_ns() - a.blocks * BLOCK_NS)
     node = Node(root, ex)
@@ -581,8 +581,8 @@ def main():
             if checked < ex.height - 3 * EVERY - lag and time.monotonic() - t0 < limit:
                 time.sleep(0.002)  # the client is behind
                 continue
-            if ex.height - m.get("hl_replay_head_block", 0) <= lag and (
-                not serving or m.get("hl_replay_serving") == 1
+            if ex.height - m.get("hyperghost_head_block", 0) <= lag and (
+                not serving or m.get("hyperghost_serving") == 1
             ):
                 return True
             if time.monotonic() - t0 > limit:
@@ -591,7 +591,7 @@ def main():
 
     def stops_now():
         srv.metrics()
-        return srv.total("hl_replay_stops_total")
+        return srv.total("hyperghost_stops_total")
 
     def fault(name):
         nonlocal rude
@@ -631,7 +631,7 @@ def main():
             write(1_500)
             time.sleep(0.3)
             node.resume()
-        elif name.startswith("hl-replay killed"):
+        elif name.startswith("hyperghost killed"):
             srv.kill()
         elif name.startswith("info server down"):
             node.down = True
@@ -681,7 +681,7 @@ def main():
                 problems.append(f"{name}: went unnoticed at block {ex.height}")
             if not FAULTS[name] and stopped > 0:
                 problems.append(f"{name}: stopped serving at block {ex.height}")
-            if "hl-replay killed" not in name and srv.last.get("process_resident_memory_bytes"):
+            if "hyperghost killed" not in name and srv.last.get("process_resident_memory_bytes"):
                 rss.append((ex.height, srv.last["process_resident_memory_bytes"]))
         if time.monotonic() - said > 60:
             said = time.monotonic()
@@ -725,9 +725,9 @@ def main():
         "faults": dict(done),
         "books_checked": seen["digest"],
         "wrong_books": len(wrong),
-        "stops": srv.total("hl_replay_stops_total"),
-        "checkpoints_matched": srv.total("hl_replay_checkpoints_matched_total"),
-        "checkpoint_mismatches": srv.total("hl_replay_checkpoint_mismatches_total"),
+        "stops": srv.total("hyperghost_stops_total"),
+        "checkpoints_matched": srv.total("hyperghost_checkpoints_matched_total"),
+        "checkpoint_mismatches": srv.total("hyperghost_checkpoint_mismatches_total"),
         "outage_seconds_median": round(outages[len(outages) // 2], 2) if outages else None,
         "outage_seconds_max": round(outages[-1], 2) if outages else None,
         "rss_mb_middle_third_max": round(mid / 1e6),

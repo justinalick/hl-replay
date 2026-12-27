@@ -1,7 +1,7 @@
 # Several markets and HIP-3 in one replay
 
 Hyperliquid's node writes every coin, HIP-3 markets included, into the same
-hourly files. hl-replay can replay any set of them together.
+hourly files. hyperghost can replay any set of them together.
 
 ## Why one book per market
 
@@ -26,7 +26,7 @@ scripts/fetch_markets.sh markets/        # perpDexs.json, meta.json, meta_<dex>.
 Then:
 
 ```rust
-use hl_replay::market::Markets;
+use hyperghost::market::Markets;
 
 let markets = Markets::from_info_dir("markets")?;
 let chosen = markets.select(&["BTC", "xyz:TSLA"])?; // unknown names are refused
@@ -89,9 +89,9 @@ market's per-block digest equals its digest alone.
 ## Python
 
 ```python
-import hl_replay
+import hyperghost
 
-m = hl_replay.Markets("markets/")          # saved by scripts/fetch_markets.sh
+m = hyperghost.Markets("markets/")          # saved by scripts/fetch_markets.sh
 m.get("xyz:TSLA")                          # sz_decimals, asset, dex, fee scale...
 f = m.fees("xyz:TSLA", maker=0.00015, taker=0.00045)
 # Load each coin with NodeReplay(coin=..., sz_decimals=m.get(coin)["sz_decimals"]),

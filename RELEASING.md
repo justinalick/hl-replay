@@ -7,7 +7,7 @@ Treat every upload as permanent. PyPI never accepts the same file name twice. cr
 `.github/workflows/release.yml` runs on a version tag and, without the upload, on every pull request that changes what goes into a wheel.
 
 - The tag must be `vX.Y.Z` and nothing else. `v0.1.2-rc1` or `vtest` does not start it.
-- `scripts/check_version.sh` must find the same version in `Cargo.toml`, `python/Cargo.toml` (the package and its `hl-replay` dependency), `python/pyproject.toml`, `python/hl_replay/__init__.py` and `Cargo.lock`, and the tag must name that version.
+- `scripts/check_version.sh` must find the same version in `Cargo.toml`, `python/Cargo.toml` (the package and its `hyperghost` dependency), `python/pyproject.toml`, `python/hyperghost/__init__.py` and `Cargo.lock`, and the tag must name that version.
 - The tagged commit must be on `main`.
 - Each of the five wheels (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64) is built and installed on a runner that can run it, and must pass the Python tests there. The Intel Mac wheel is built on Apple silicon and tested under Rosetta. The sdist is built, installed from source, and must pass them too.
 - Each wheel must carry both license files.
@@ -18,14 +18,14 @@ Wheels come from this workflow only. Never upload one built on a personal machin
 ## One-time setup
 
 1. crates.io: an API token from <https://crates.io/settings/tokens>, in `CARGO_REGISTRY_TOKEN` or given to `cargo login`.
-2. PyPI: a trusted publisher at <https://pypi.org/manage/account/publishing/> for project `hl-replay`, owner `justinalick`, repository `hl-replay`, workflow `release.yml`, environment `pypi`, and a `pypi` environment under the repository's Settings, Environments.
+2. PyPI: a trusted publisher at <https://pypi.org/manage/account/publishing/> for project `hyperghost`, owner `justinalick`, repository `hyperghost`, workflow `release.yml`, environment `pypi`, and a `pypi` environment under the repository's Settings, Environments.
 
 ## Each release
 
 1. Set the new version in the places `scripts/check_version.sh` reads (run `cargo check` to update `Cargo.lock`), and add its section to `CHANGELOG.md`. Say there if the release breaks the API.
 2. Open a pull request. CI and the release workflow must both be green on it.
 3. Bring the commit to `main`.
-4. Tag it: `git tag -a vX.Y.Z -m "hl-replay vX.Y.Z" && git push origin vX.Y.Z`. Wait for the release workflow to finish. It publishes the wheels and the sdist to PyPI.
+4. Tag it: `git tag -a vX.Y.Z -m "hyperghost vX.Y.Z" && git push origin vX.Y.Z`. Wait for the release workflow to finish. It publishes the wheels and the sdist to PyPI.
 5. `cargo publish --dry-run`, then `cargo publish`, from the tagged commit.
 6. Write the GitHub release from the changelog section.
 

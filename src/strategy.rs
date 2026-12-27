@@ -368,7 +368,7 @@ impl Ctx<'_, '_> {
     /// Inside a callback, the prefix is reachable:
     ///
     /// ```
-    /// use hl_replay::strategy::Ctx;
+    /// use hyperghost::strategy::Ctx;
     /// fn peek(ctx: &Ctx<'_, '_>) {
     ///     let _ = ctx.events();
     /// }
@@ -380,7 +380,7 @@ impl Ctx<'_, '_> {
     /// method (stable rustdoc does not check the error code):
     ///
     /// ```compile_fail,E0599
-    /// use hl_replay::strategy::Ctx;
+    /// use hyperghost::strategy::Ctx;
     /// fn peek(ctx: &Ctx<'_, '_>) {
     ///     let _ = ctx.sim().replay().events();
     /// }

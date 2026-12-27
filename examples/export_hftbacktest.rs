@@ -15,10 +15,10 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::hftbacktest;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
+use hyperghost::Scale;
+use hyperghost::hftbacktest;
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

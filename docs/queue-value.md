@@ -26,7 +26,7 @@ Rust callers can use `queue_value::run_with_schedule(book, events, &cfg)` to obt
 Run the same reconciliation and queue checks with `--timing` to export one row per scheduled instant and horizon. Choose a new output path. Timing mode refuses to overwrite an existing file. It has a different schema from the twin CSV.
 
 ```sh
-p=python/hl_replay/fixture/btc_20251201_00
+p=python/hyperghost/fixture/btc_20251201_00
 cargo run --release --example queue_value_twins -- --timing \
   "${p}_book_diffs.jsonl.gz" "${p}_order_statuses.bin.gz" "${p}_trades.jsonl.gz" \
   BTC 20251201 00 timing.csv.gz

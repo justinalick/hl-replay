@@ -1,4 +1,4 @@
-"""M31: hl_replay.Live on the node fixture, fed by a simulated writer."""
+"""M31: hyperghost.Live on the node fixture, fed by a simulated writer."""
 
 import gzip
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
+import hyperghost
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "node"
 SEED, END = 1_260_150_000, 1_260_160_000
@@ -28,7 +28,7 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
         d.mkdir(parents=True)
         files[s] = d / "16"
         files[s].touch()
-    live = hl_replay.Live(tmp_path, ck, {"SOL": 2})
+    live = hyperghost.Live(tmp_path, ck, {"SOL": 2})
     assert live.health()["serving"] is False
     diffs, fills = lines("raw_book_diffs"), lines("fills")
     notes = []
@@ -84,7 +84,7 @@ def test_live_follows_a_writer_and_verifies(tmp_path):
 
 
 def test_live_demo_plays_the_bundled_fixture():
-    with hl_replay.LiveDemo(speed=2000) as demo:
+    with hyperghost.LiveDemo(speed=2000) as demo:
         first, last = demo.blocks
         live = demo.live
         for u in live.updates(seconds=60):
@@ -113,7 +113,7 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path):
         directory = tmp_path / f"node_{kind}_by_block" / "hourly" / "20260206"
         directory.mkdir(parents=True)
         files[kind] = directory / "16"
-    live = hl_replay.Live(tmp_path, ck, {"SOL": 2, "ETH": 4})
+    live = hyperghost.Live(tmp_path, ck, {"SOL": 2, "ETH": 4})
     files["raw_book_diffs"].write_text("\n".join(lines("raw_book_diffs")[:200]) + "\n")
     assert live.poll_block(2)["block"] is None
     files["fills"].write_text("\n".join(lines("fills")[:200]) + "\n")
@@ -135,7 +135,7 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path):
 
 def test_chunked_events_equal_whole_session():
     import pytest
-    replay = hl_replay.OxfordReplay(*hl_replay.fixture_paths())
+    replay = hyperghost.OxfordReplay(*hyperghost.fixture_paths())
     chunks = list(replay.event_chunks(8191))
     assert max(map(len, chunks)) == 8191
     assert [row for df in chunks for row in df.iter_rows()] == replay.events().rows()
@@ -145,7 +145,7 @@ def test_chunked_events_equal_whole_session():
 
 def test_a_paying_order_live():
     # Slow enough that blocks still follow the order on a busy machine.
-    with hl_replay.LiveDemo(speed=50) as demo:
+    with hyperghost.LiveDemo(speed=50) as demo:
         live = demo.live
         live.set_hype_px(30.0)
         for _ in live.updates(seconds=60):
@@ -169,4 +169,4 @@ def test_a_paying_order_live():
 
 def test_replica_cmds_needs_asset_ids(tmp_path):
     with pytest.raises(ValueError, match="xyz:GOLD"):
-        hl_replay.Live(tmp_path, tmp_path, {"xyz:GOLD": 4}, replica_cmds=tmp_path)
+        hyperghost.Live(tmp_path, tmp_path, {"xyz:GOLD": 4}, replica_cmds=tmp_path)

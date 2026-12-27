@@ -2,11 +2,11 @@
 //! files in which the same oids rest in a main-dex and a HIP-3 book, with
 //! rules read from saved metadata (tests/fixtures/markets).
 
-use hl_replay::market::Markets;
-use hl_replay::multi::MultiReplay;
-use hl_replay::node::{NodeData, NodeReader, read_checkpoint, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::{Px, Side, Sz};
+use hyperghost::market::Markets;
+use hyperghost::multi::MultiReplay;
+use hyperghost::node::{NodeData, NodeReader, read_checkpoint, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::{Px, Side, Sz};
 
 const MARKETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/markets");
 

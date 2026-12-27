@@ -1,4 +1,4 @@
-//! Python bindings for hl-replay: load and reconcile Oxford L4 data or a
+//! Python bindings for hyperghost: load and reconcile Oxford L4 data or a
 //! Hyperliquid node's own files, then read events and per-block book state
 //! as columns for Polars, and simulate hypothetical orders.
 
@@ -12,19 +12,19 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hl_replay::check::WindowReader;
-use hl_replay::hftbacktest;
-use hl_replay::node::{self, NodeReader, PaidTaker, ranked_takers};
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::{Replay, ReplayConfig, next_block};
-use hl_replay::sim::{
+use hyperghost::check::WindowReader;
+use hyperghost::hftbacktest;
+use hyperghost::node::{self, NodeReader, PaidTaker, ranked_takers};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::{Replay, ReplayConfig, next_block};
+use hyperghost::sim::{
     CancelTiming, Liquidity, OrderId, RankedTaker, SimConfig, Simulator, Status, Tif,
 };
-use hl_replay::snapshot::{self, At, Stamp};
-use hl_replay::source::{Market, NodeDir, Window};
-use hl_replay::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
-use hl_replay::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
+use hyperghost::snapshot::{self, At, Stamp};
+use hyperghost::source::{Market, NodeDir, Window};
+use hyperghost::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
+use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -224,11 +224,11 @@ fn load_node(
 fn cost_value(
     book: &Book,
     scale: Scale,
-    request: &hl_replay::execution_cost::Request,
+    request: &hyperghost::execution_cost::Request,
     stamp: Option<Stamp>,
 ) -> PyResult<serde_json::Value> {
     let mut value =
-        hl_replay::execution_cost::walk(book, scale, request).map_err(PyValueError::new_err)?;
+        hyperghost::execution_cost::walk(book, scale, request).map_err(PyValueError::new_err)?;
     value["time_ns"] = serde_json::json!(stamp.map(|s| s.ts_ns.to_string()));
     value["block"] = serde_json::json!(stamp.and_then(|s| s.height));
     Ok(value)
@@ -281,7 +281,7 @@ impl Session {
         let from = self.events.first().and_then(|e| e.block);
         let to = self.events.last().and_then(|e| e.block);
         let r = node::open_many(&diffs).map_err(err)?;
-        let mut v: Vec<u64> = hl_replay::own::oids_of_users(r, coin, &users, from, to)
+        let mut v: Vec<u64> = hyperghost::own::oids_of_users(r, coin, &users, from, to)
             .map_err(err)?
             .into_iter()
             .collect();
@@ -308,23 +308,23 @@ impl Session {
         } else {
             let r = node::open_many(&diffs).map_err(err)?;
             let none = std::collections::HashSet::<u64>::new();
-            let scan = hl_replay::order_latency::scan(r, None, coin, &none).map_err(err)?;
+            let scan = hyperghost::order_latency::scan(r, None, coin, &none).map_err(err)?;
             Some(scan.chain_clock(None))
         };
         let oids: std::collections::HashSet<u64> = oids.into_iter().collect();
-        let sent: std::collections::HashMap<u64, hl_replay::own::Sent> = sent
+        let sent: std::collections::HashMap<u64, hyperghost::own::Sent> = sent
             .into_iter()
             .map(|(oid, place_ns, cancel_ns)| {
                 (
                     oid,
-                    hl_replay::own::Sent {
+                    hyperghost::own::Sent {
                         place_ns,
                         cancel_ns,
                     },
                 )
             })
             .collect();
-        let rep = hl_replay::own::own_orders_unverified(
+        let rep = hyperghost::own::own_orders_unverified(
             &self.seed,
             &self.events,
             self.cfg,
@@ -333,7 +333,7 @@ impl Session {
             &sent,
             clock.as_ref(),
             self.paid.as_deref().map(Vec::as_slice),
-            hl_replay::own::OwnConfig {
+            hyperghost::own::OwnConfig {
                 max_k: max_k.max(1),
             },
         )
@@ -379,7 +379,7 @@ impl Session {
         let mut reason: Vec<Option<&str>> = Vec::with_capacity(n);
         let mut height: Vec<Option<u64>> = Vec::with_capacity(n);
         let mut ahead_of: Vec<Option<u64>> = Vec::with_capacity(n);
-        let sz = |s: hl_replay::Sz| s.0 as f64 / self.sz_div;
+        let sz = |s: hyperghost::Sz| s.0 as f64 / self.sz_div;
         for e in ev {
             ts.push(e.ts_ns);
             height.push(e.block);
@@ -449,7 +449,7 @@ impl Session {
     /// ahead in `resting` are conditioned on future events: each seed order
     /// is touched at least once in the window. Node data seeds from a
     /// checkpoint listing every resting order; use it for strategy
-    /// research (`hl_replay::strategy::Strategy`, "Look-ahead in Oxford
+    /// research (`hyperghost::strategy::Strategy`, "Look-ahead in Oxford
     /// seeds").
     ///
     /// Simulated orders pay no priority fee unless `alo_rate` is nonzero,
@@ -514,10 +514,10 @@ impl Session {
     }
 
     /// Distribution of post-only priority rates over this replay, as JSON
-    /// (`hl_replay::priority::distribution`).
+    /// (`hyperghost::priority::distribution`).
     fn priority_fees(&self, rates: PyRef<'_, AloRates>) -> PyResult<String> {
         let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
-        let d = hl_replay::priority::distribution(replay, &rates.inner).map_err(err)?;
+        let d = hyperghost::priority::distribution(replay, &rates.inner).map_err(err)?;
         Ok(d.to_json().to_string())
     }
 
@@ -1241,17 +1241,17 @@ impl ReplayIter {
 }
 
 /// Check node output for gaps, rewinds and replayable windows; the
-/// report as JSON text (`hl_replay.check` parses it).
+/// report as JSON text (`hyperghost.check` parses it).
 #[pyfunction]
 #[pyo3(signature = (path, checkpoints=None, *, clocks=false))]
 fn check_json(path: PathBuf, checkpoints: Option<PathBuf>, clocks: bool) -> PyResult<String> {
     let io_error = |e: std::io::Error| err(format!("{}: {e}", path.display()));
     if clocks {
-        let r =
-            hl_replay::check::check_with_clocks(&path, checkpoints.as_deref()).map_err(io_error)?;
+        let r = hyperghost::check::check_with_clocks(&path, checkpoints.as_deref())
+            .map_err(io_error)?;
         serde_json::to_string(&r).map_err(err)
     } else {
-        let r = hl_replay::check::check_with(&path, checkpoints.as_deref()).map_err(io_error)?;
+        let r = hyperghost::check::check_with(&path, checkpoints.as_deref()).map_err(io_error)?;
         serde_json::to_string(&r).map_err(err)
     }
 }
@@ -1271,7 +1271,7 @@ fn order_latency_json(
     feed_delay_ns: u64,
     basis: Option<&str>,
 ) -> PyResult<String> {
-    use hl_replay::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
+    use hyperghost::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
     let basis = match basis {
         None => None,
         Some("node_write") => Some(Basis::NodeWrite),
@@ -1317,8 +1317,8 @@ fn node_dir_files(
     from_block: Option<u64>,
     to_block: Option<u64>,
 ) -> PyResult<Bound<'_, PyDict>> {
-    let files = hl_replay::source::NodeDir::new(root, checkpoints)
-        .files(hl_replay::source::Window {
+    let files = hyperghost::source::NodeDir::new(root, checkpoints)
+        .files(hyperghost::source::Window {
             from_block,
             to_block,
         })
@@ -1326,7 +1326,7 @@ fn node_dir_files(
     let mut cks: Vec<(u64, PathBuf)> = files
         .checkpoints
         .iter()
-        .filter_map(|p| hl_replay::source::height_in_name(p).map(|h| (h, p.clone())))
+        .filter_map(|p| hyperghost::source::height_in_name(p).map(|h| (h, p.clone())))
         .collect();
     cks.sort();
     let seed = match from_block {
@@ -1349,7 +1349,7 @@ fn node_dir_files(
     let end = to_block.or_else(|| {
         picked
             .last()
-            .and_then(|p| hl_replay::source::height_in_name(p))
+            .and_then(|p| hyperghost::source::height_in_name(p))
     });
     d.set_item("checkpoints", picked)?;
     d.set_item("to_block", end)?;
@@ -1366,8 +1366,8 @@ fn node_dir_segments(
     from_block: Option<u64>,
     to_block: Option<u64>,
 ) -> PyResult<Vec<(u64, u64)>> {
-    let ws = hl_replay::source::NodeDir::new(root, checkpoints)
-        .segments(hl_replay::source::Window {
+    let ws = hyperghost::source::NodeDir::new(root, checkpoints)
+        .segments(hyperghost::source::Window {
             from_block,
             to_block,
         })
@@ -1382,7 +1382,7 @@ fn node_dir_segments(
 /// `historicalOrders`, ...), given as JSON text (ROADMAP M29).
 #[pyfunction]
 fn oids_in_export(json: &str, coin: &str) -> PyResult<Vec<u64>> {
-    let mut v: Vec<u64> = hl_replay::own::oids_in_export(json, coin)
+    let mut v: Vec<u64> = hyperghost::own::oids_in_export(json, coin)
         .map_err(err)?
         .into_iter()
         .collect();
@@ -1439,7 +1439,7 @@ fn export_hftbacktest_node<'py>(
 }
 
 /// Extract coins and a block range from node files into a new archive
-/// directory (`hl-replay extract`); returns the manifest as JSON.
+/// directory (`hyperghost extract`); returns the manifest as JSON.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
 #[allow(clippy::needless_pass_by_value)] // pyo3 hands over owned values
@@ -1457,7 +1457,7 @@ fn extract_json(
     statuses: Option<Vec<PathBuf>>,
     verify: bool,
 ) -> PyResult<String> {
-    use hl_replay::extract::{Archive, Input, Options};
+    use hyperghost::extract::{Archive, Input, Options};
     let mut input = Input::default();
     for (i, p) in inputs.iter().enumerate() {
         let ck = if i == 0 { checkpoints.as_deref() } else { None };
@@ -1493,7 +1493,7 @@ fn extract_json(
         to_block,
         sz_decimals: sz,
     };
-    let m = hl_replay::extract::extract(&input, &opts, &out).map_err(err)?;
+    let m = hyperghost::extract::extract(&input, &opts, &out).map_err(err)?;
     let m = if verify {
         let mut a = Archive::open(&out).map_err(err)?;
         let v = a.verify(None).map_err(err)?;
@@ -1515,9 +1515,9 @@ fn archive_files(
     from_block: Option<u64>,
     to_block: Option<u64>,
 ) -> PyResult<Bound<'_, PyDict>> {
-    let a = hl_replay::extract::Archive::open(&path).map_err(err)?;
+    let a = hyperghost::extract::Archive::open(&path).map_err(err)?;
     let m = &a.manifest;
-    let w = hl_replay::source::Window {
+    let w = hyperghost::source::Window {
         from_block: from_block.or(Some(m.from_block)),
         to_block: to_block.or(Some(m.to_block)),
     };
@@ -1528,7 +1528,7 @@ fn archive_files(
         .rposition(|c| c.height < w.from_block.unwrap_or(m.from_block))
         .ok_or_else(|| PyValueError::new_err("no checkpoint before the first block asked for"))?;
     let end = w.to_block.unwrap_or(m.to_block);
-    let picked: Vec<&hl_replay::extract::CheckpointEntry> = m.checkpoints[seed..]
+    let picked: Vec<&hyperghost::extract::CheckpointEntry> = m.checkpoints[seed..]
         .iter()
         .filter(|c| c.height <= end)
         .collect();
@@ -1557,7 +1557,7 @@ fn archive_files(
 /// `replica_cmds` files.
 #[pyclass(frozen)]
 struct AloRates {
-    inner: Arc<hl_replay::priority::AloRates>,
+    inner: Arc<hyperghost::priority::AloRates>,
 }
 
 #[pymethods]
@@ -1594,7 +1594,7 @@ impl AloRates {
 #[pyfunction]
 fn read_replica(paths: Vec<PathBuf>, assets: Vec<u32>) -> PyResult<AloRates> {
     let r = node::open_many(&paths).map_err(err)?;
-    let inner = hl_replay::priority::read_replica(r, &assets).map_err(err)?;
+    let inner = hyperghost::priority::read_replica(r, &assets).map_err(err)?;
     Ok(AloRates {
         inner: Arc::new(inner),
     })
@@ -1603,13 +1603,13 @@ fn read_replica(paths: Vec<PathBuf>, assets: Vec<u32>) -> PyResult<AloRates> {
 /// An archive's checkpoint intervals as `(from_block, to_block)`.
 #[pyfunction]
 fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
-    let a = hl_replay::extract::Archive::open(&path).map_err(err)?;
+    let a = hyperghost::extract::Archive::open(&path).map_err(err)?;
     Ok(a.manifest.segments.iter().map(|s| (s.from, s.to)).collect())
 }
 
-/// Run the `hl-replay` command line on `args` (without the program name)
-/// and return its exit status. The wheel's `hl-replay` command calls this
-/// through `hl_replay.cli.main`. The GIL is released while it runs; a
+/// Run the `hyperghost` command line on `args` (without the program name)
+/// and return its exit status. The wheel's `hyperghost` command calls this
+/// through `hyperghost.cli.main`. The GIL is released while it runs; a
 /// panic is reported on stderr and gives status 101, as the binary's would.
 /// Chain height of each fill's block (`None` for Oxford data, and for a
 /// fill outside `events`), where `events` are the blocks from index
@@ -1617,7 +1617,7 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
 fn fill_heights_in(
     events: &[Event],
     first: u64,
-    fills: &[hl_replay::sim::SimFill],
+    fills: &[hyperghost::sim::SimFill],
 ) -> Vec<Option<u64>> {
     let mut heights: Vec<Option<u64>> = Vec::new();
     let mut at = 0;
@@ -1771,7 +1771,7 @@ fn simulate_segments<'py>(
 #[pyfunction]
 fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
     py.detach(|| {
-        let code = std::panic::catch_unwind(|| hl_replay::cli::run(args));
+        let code = std::panic::catch_unwind(|| hyperghost::cli::run(args));
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let _ = std::io::Write::flush(&mut std::io::stderr());
         match code {
@@ -1784,7 +1784,7 @@ fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
 }
 
 #[pymodule]
-fn _hl_replay(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;

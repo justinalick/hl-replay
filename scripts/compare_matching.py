@@ -12,7 +12,7 @@ READER = Path(__file__).resolve().parents[1] / "python/tests/test_matching_vecto
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="path to the built hl-replay CLI")
+    parser.add_argument("binary", type=Path, help="path to the built hyperghost CLI")
     parser.add_argument("--seed", type=int, default=0, help="first unsigned 64-bit seed")
     parser.add_argument("--count", type=int, default=10, help="number of consecutive seeds")
     args = parser.parse_args()

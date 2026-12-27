@@ -1,19 +1,19 @@
-"""What public data hl-replay can read, and a fetcher for it that needs no node.
+"""What public data hyperghost can read, and a fetcher for it that needs no node.
 
 ::
 
-    from hl_replay import data
-    import hl_replay
+    from hyperghost import data
+    import hyperghost
 
     for source in data.coverage():
         print(source["name"], source["start"], source["end"])
 
     paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="july")
-    r = hl_replay.OxfordReplay(*paths, coin="SOL")
+    r = hyperghost.OxfordReplay(*paths, coin="SOL")
 
 Two public datasets have L4 data with order statuses, both CC BY 4.0 on
 Zenodo, and each has a fetcher that reads one window straight from there and
-writes the three files :class:`hl_replay.OxfordReplay` takes:
+writes the three files :class:`hyperghost.OxfordReplay` takes:
 
 - :func:`fetch_july_2026`: ten perps, July 2026, with priority fees (Zhai,
   doi:10.5281/zenodo.24563234).
@@ -46,7 +46,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # lzma, urllib.request and http.client are imported where they are used:
-# some source-built Pythons lack _lzma, and `import hl_replay` must not need it.
+# some source-built Pythons lack _lzma, and `import hyperghost` must not need it.
 
 __all__ = ["FetchError", "coverage", "fetch_july_2026", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node",
            "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS", "JULY_2026_DOI"]
@@ -98,7 +98,7 @@ ATTRIBUTION = (
     "Order Book Data from the Hyperliquid Exchange\", Zenodo, 2026, "
     "doi:10.5281/zenodo.18184441 (paper: SSRN 6465720). Licensed CC BY 4.0 "
     "(https://creativecommons.org/licenses/by/4.0/). Modified: see the manifest's "
-    "\"transformations\". The authors do not endorse hl-replay."
+    "\"transformations\". The authors do not endorse hyperghost."
 )
 TRANSFORMATIONS = [
     "Order statuses: only the chosen coin's accepted-orders member for the hour is read; only "
@@ -135,7 +135,7 @@ class FetchError(RuntimeError):
 
 
 def coverage() -> list[dict]:
-    """What data hl-replay can read without a node, and what needs one.
+    """What data hyperghost can read without a node, and what needs one.
 
     A list of JSON-safe dicts, one per source, each with ``"schema": 1``
     (the shape may gain keys; a key's meaning changes only with the schema
@@ -170,8 +170,8 @@ def coverage() -> list[dict]:
         "license": "CC-BY-4.0",
         "license_url": "https://creativecommons.org/licenses/by/4.0/",
         "attribution": ATTRIBUTION,
-        "fetch": "hl_replay.data.fetch_oxford",
-        "replay": "hl_replay.OxfordReplay",
+        "fetch": "hyperghost.data.fetch_oxford",
+        "replay": "hyperghost.OxfordReplay",
         "status_archive_bytes": dict(_STATUS_ARCHIVE_BYTES),
     }
     july = {
@@ -196,8 +196,8 @@ def coverage() -> list[dict]:
         "license": "CC-BY-4.0",
         "license_url": "https://creativecommons.org/licenses/by/4.0/",
         "attribution": _july2026.ATTRIBUTION,
-        "fetch": "hl_replay.data.fetch_july_2026",
-        "replay": "hl_replay.OxfordReplay",
+        "fetch": "hyperghost.data.fetch_july_2026",
+        "replay": "hyperghost.OxfordReplay",
     }
     bundled = [
         {
@@ -206,11 +206,11 @@ def coverage() -> list[dict]:
             "coins": ["BTC"],
             "start": "2025-11-30T23:59:59.867476878Z",
             "end": "2025-12-01T00:02:59.857930023Z",
-            "paths": "hl_replay.fixture_paths()",
-            "replay": "hl_replay.OxfordReplay(*hl_replay.fixture_paths())",
+            "paths": "hyperghost.fixture_paths()",
+            "replay": "hyperghost.OxfordReplay(*hyperghost.fixture_paths())",
             "license": "CC-BY-4.0",
             "attribution": ATTRIBUTION,
-            "notes": ["What was changed: hl_replay/fixture/ATTRIBUTION.md in the package."],
+            "notes": ["What was changed: hyperghost/fixture/ATTRIBUTION.md in the package."],
         },
         {
             "source": "bundled",
@@ -219,10 +219,10 @@ def coverage() -> list[dict]:
             "start": "2026-12-16T19:16:30.97Z",
             "end": "2026-12-16T19:28:19.42Z",
             "blocks": [1_260_150_001, 1_260_160_000],
-            "paths": "hl_replay.node_fixture_paths()",
-            "replay": "hl_replay.NodeReplay(**hl_replay.node_fixture_paths())",
-            "notes": ["Recorded by the hl-replay maintainers' own node; addresses replaced by "
-                      "pseudonyms (hl_replay/fixture/node/README.md)."],
+            "paths": "hyperghost.node_fixture_paths()",
+            "replay": "hyperghost.NodeReplay(**hyperghost.node_fixture_paths())",
+            "notes": ["Recorded by the hyperghost maintainers' own node; addresses replaced by "
+                      "pseudonyms (hyperghost/fixture/node/README.md)."],
         },
         {
             "source": "bundled",
@@ -231,9 +231,9 @@ def coverage() -> list[dict]:
             "start": "2026-12-17T03:43:00Z",
             "end": "2026-12-17T03:54:59Z",
             "blocks": [1_260_580_001, 1_260_590_000],
-            "paths": "hl_replay.node_fixture_paths(\"xyz:GOLD\")",
-            "replay": "hl_replay.NodeReplay(**hl_replay.node_fixture_paths(\"xyz:GOLD\"))",
-            "notes": ["Times to the minute; hl_replay/fixture/node_hip3/README.md has the exact span."],
+            "paths": "hyperghost.node_fixture_paths(\"xyz:GOLD\")",
+            "replay": "hyperghost.NodeReplay(**hyperghost.node_fixture_paths(\"xyz:GOLD\"))",
+            "notes": ["Times to the minute; hyperghost/fixture/node_hip3/README.md has the exact span."],
         },
     ]
     node = {
@@ -248,7 +248,7 @@ def coverage() -> list[dict]:
             "A node records from when you start it; it cannot fetch the past.",
         ],
         "docs": ["docs/record-a-node-window.md", "docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
-        "replay": "hl_replay.NodeReplay",
+        "replay": "hyperghost.NodeReplay",
     }
     out = [oxford, july, *bundled, node]
     for entry in out:
@@ -269,8 +269,8 @@ def fetch_oxford(
 ) -> tuple[str, str, str]:
     """Fetch one window of the Oxford L4 dataset; return (diffs, statuses, trades).
 
-    The tuple has the shape of :func:`hl_replay.fixture_paths`: pass it to
-    ``hl_replay.OxfordReplay(*paths, coin=coin)``.
+    The tuple has the shape of :func:`hyperghost.fixture_paths`: pass it to
+    ``hyperghost.OxfordReplay(*paths, coin=coin)``.
 
     ``coin`` is ``"BTC"``, ``"ETH"`` or ``"SOL"``. ``start`` is the start of
     one UTC hour of December 2025, as a ``datetime`` or an ISO 8601 string
@@ -390,7 +390,7 @@ def fetch_oxford(
                 "urls": [urls["order_statuses"], urls["book_diffs"], urls["trades"]],
             },
             "transformations": TRANSFORMATIONS,
-            "written_by": "hl_replay.data.fetch_oxford",
+            "written_by": "hyperghost.data.fetch_oxford",
             "coin": coin,
             "date": date,
             "hour": hour,
@@ -471,7 +471,7 @@ def fetch_july_2026(
 
     No account, no node and no key: the data is D. Zhai's open dataset on
     Zenodo (doi:10.5281/zenodo.24563234, CC BY 4.0). Pass the tuple to
-    ``hl_replay.OxfordReplay(*paths, coin=coin)``.
+    ``hyperghost.OxfordReplay(*paths, coin=coin)``.
 
     ``coin`` is one of :data:`JULY_2026_COINS`. ``start`` is the start of a
     UTC hour from 2026-07-01 00:00 to 2026-07-31 06:00, as a ``datetime`` or
@@ -534,11 +534,12 @@ def fetch_july_2026_rejected(
     return _july2026.fetch(coin, start, 60, dest, base_url, timeout, compresslevel, max_bytes, rejected=True)[0]
 
 
-# hl-replay distributes no node dataset (docs/dataset.md), so fetch_node has
+# hyperghost distributes no node dataset (docs/dataset.md), so fetch_node has
 # no default address: it reads archives that someone else hosts or built.
 NODE_DATASET_URL = None
 NODE_ARCHIVES = ()
-_NODE_FORMAT = "hl-replay-dataset"
+_NODE_FORMAT = "hyperghost-dataset"
+_OLD_NODE_FORMAT = "hl-replay-dataset"  # as written up to 0.12.0
 _NODE_STREAMS = ("diffs", "fills", "statuses")
 
 
@@ -558,12 +559,12 @@ def fetch_node(
     """Fetch one archive of pseudonymized node data from a mirror or a
     directory: a market's blocks on one UTC day, in the layout
     ``scripts/build_dataset.py`` writes (docs/build-an-archive.md).
-    hl-replay hosts no such archives (docs/dataset.md), so ``base_url`` is
+    hyperghost hosts no such archives (docs/dataset.md), so ``base_url`` is
     required. Returns the keyword arguments of
-    :class:`hl_replay.NodeReplay`::
+    :class:`hyperghost.NodeReplay`::
 
         paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data", base_url=mirror)
-        r = hl_replay.NodeReplay(**paths)   # every checkpoint checked on load
+        r = hyperghost.NodeReplay(**paths)   # every checkpoint checked on load
 
     ``blocks=(first, last)`` fetches only the checkpoint intervals that
     cover those blocks (an interval is 10,000 blocks, about 12 minutes),
@@ -580,7 +581,7 @@ def fetch_node(
     """
     base = base_url if base_url is not None else NODE_DATASET_URL
     if base is None:
-        raise FetchError("hl-replay distributes no node dataset, so there is no default address: pass "
+        raise FetchError("hyperghost distributes no node dataset, so there is no default address: pass "
                          "base_url= a mirror URL or a directory of archives built with "
                          "scripts/build_dataset.py (docs/build-an-archive.md), or record your own "
                          "window (docs/record-a-node-window.md)")
@@ -596,9 +597,9 @@ def fetch_node(
         raise FetchError(f"no archive {name} at {src}: {e}") from e
     except ValueError as e:
         raise FetchError(f"{name}/manifest.json at {src} is not JSON ({e})") from e
-    if m.get("format") != _NODE_FORMAT or m.get("version") != 1:
+    if m.get("format") not in (_NODE_FORMAT, _OLD_NODE_FORMAT) or m.get("version") != 1:
         raise FetchError(f"{name}/manifest.json is format {m.get('format')!r} version {m.get('version')!r}; "
-                         f"this hl-replay reads {_NODE_FORMAT!r} version 1: upgrade hl-replay")
+                         f"this hyperghost reads {_NODE_FORMAT!r} version 1: upgrade hyperghost")
     if m.get("market") != market or m.get("day") != day:
         raise FetchError(f"{name}/manifest.json describes {m.get('market')!r} on {m.get('day')!r}, "
                          f"not {market!r} on {day!r}")
@@ -653,14 +654,14 @@ def fetch_node(
 
 def node_segments(paths: dict):
     """The archive :func:`fetch_node` returned, one checkpoint interval at a
-    time: yields a verified :class:`hl_replay.NodeReplay` per interval, in
-    order, for :func:`hl_replay.simulate_segments`, so a long archive needs
+    time: yields a verified :class:`hyperghost.NodeReplay` per interval, in
+    order, for :func:`hyperghost.simulate_segments`, so a long archive needs
     the memory of one interval::
 
         paths = data.fetch_node("BTC", "2026-12-16", dest="hl-data", base_url=mirror)
-        sim = hl_replay.simulate_segments(data.node_segments(paths), MyQuoter())
+        sim = hyperghost.simulate_segments(data.node_segments(paths), MyQuoter())
     """
-    import hl_replay
+    import hyperghost
 
     diffs, fills, cks = paths["diffs"], paths["fills"], paths["checkpoints"]
     statuses = paths.get("statuses")
@@ -668,7 +669,7 @@ def node_segments(paths: dict):
         raise ValueError("paths must hold one diffs, fills (and statuses) file per interval and one "
                          "checkpoint more, as fetch_node returns them")
     for i in range(len(diffs)):
-        yield hl_replay.NodeReplay(diffs[i], fills[i], cks[i:i + 2], paths["coin"], paths["sz_decimals"],
+        yield hyperghost.NodeReplay(diffs[i], fills[i], cks[i:i + 2], paths["coin"], paths["sz_decimals"],
                                    statuses=statuses[i] if statuses else None)
 
 
@@ -711,7 +712,7 @@ class _Source:
         return b"".join(self.chunks(rel))
 
 
-def _check_existing(final, names, expect, writer="hl_replay.data.fetch_oxford"):
+def _check_existing(final, names, expect, writer="hyperghost.data.fetch_oxford"):
     """A set published by an earlier fetch of the same request: same schema,
     writer, window and source URLs, and files matching their SHA-256."""
     why = None
@@ -719,7 +720,7 @@ def _check_existing(final, names, expect, writer="hl_replay.data.fetch_oxford"):
         m = json.loads((final / names["manifest"]).read_text(encoding="utf-8"))
         if type(m.get("schema")) is not int or m["schema"] != SCHEMA:
             why = f"manifest schema {m.get('schema')!r}, expected {SCHEMA}"
-        elif m.get("written_by") != writer:
+        elif m.get("written_by") not in (writer, writer.replace("hyperghost", "hl_replay")):  # as written up to 0.12.0
             why = f"written by {m.get('written_by')!r}"
         elif any(m.get(k) != expect[k] for k in ("coin", "date", "hour", "window_seconds")):
             why = "its manifest records another window"
@@ -818,7 +819,7 @@ class _Http:
         import urllib.error
         import urllib.request
 
-        headers = {"User-Agent": "hl-replay-data/1"}
+        headers = {"User-Agent": "hyperghost-data/1"}
         if byte_range:
             headers["Range"] = f"bytes={byte_range[0]}-{byte_range[1]}"
         self.requests += 1

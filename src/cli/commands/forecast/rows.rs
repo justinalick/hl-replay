@@ -1,7 +1,7 @@
 //! Freeze each observation at placement-block close. Only the outcome
 //! may change as later node events arrive.
 use super::{Outcome, Row};
-use hl_replay::{Book, Event, EventKind, Side};
+use hyperghost::{Book, Event, EventKind, Side};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 #[allow(clippy::cast_precision_loss)]
@@ -108,7 +108,7 @@ pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::{Class, Px, RemoveReason, Sz};
+    use hyperghost::{Class, Px, RemoveReason, Sz};
 
     fn event(h: u64, oid: u64, kind: EventKind) -> Event {
         Event {

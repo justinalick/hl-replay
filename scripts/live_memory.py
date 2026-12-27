@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does `hl-replay serve` keep growing on a mainnet-sized book?
+"""Does `hyperghost serve` keep growing on a mainnet-sized book?
 
     cargo build --release --features server
     python3 scripts/live_memory.py --checkpoints 144     # a day, in minutes
@@ -173,7 +173,7 @@ class Server:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default="target/release/hl-replay")
+    ap.add_argument("--bin", default="target/release/hyperghost")
     ap.add_argument("--checkpoints", type=int, default=20)
     ap.add_argument("--blocks", type=int, default=8_300, help="between checkpoints (10 minutes on mainnet)")
     ap.add_argument("--orders", type=int, default=100_000)
@@ -207,21 +207,21 @@ def main():
                     if b % 1000 == 0:
                         feed.flush()
                         for s in servers:
-                            s.wait("hl_replay_head_block", feed.height - 1500)
+                            s.wait("hyperghost_head_block", feed.height - 1500)
                     if b == a.blocks // 2:
                         for s in servers:
                             threading.Thread(target=s.visit, daemon=True).start()
                 feed.flush()
                 for s in servers:
-                    s.wait("hl_replay_head_block", feed.height)
+                    s.wait("hyperghost_head_block", feed.height)
                 before = [s.rss() for s in servers]
                 feed.checkpoint()
-                last = [s.wait("hl_replay_verified_block", feed.height) for s in servers]
+                last = [s.wait("hyperghost_verified_block", feed.height) for s in servers]
                 rows.append({
                     "blocks": feed.height - FIRST + 1, "events": feed.events, "events_per_block": events,
                     "before_mb": before, "after_mb": [s.rss() for s in servers],
-                    "stops": [m["hl_replay_stops_total"] for m in last],
-                    "parts_mb": [{k.split('"')[1]: v / 1e6 for k, v in m.items() if k.startswith("hl_replay_memory_bytes")}
+                    "stops": [m["hyperghost_stops_total"] for m in last],
+                    "parts_mb": [{k.split('"')[1]: v / 1e6 for k, v in m.items() if k.startswith("hyperghost_memory_bytes")}
                                  for m in last],
                 })
                 r = rows[-1]

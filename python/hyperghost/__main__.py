@@ -1,4 +1,4 @@
-"""Local Python research CLI. Use hl-replay for standalone Rust reports."""
+"""Local Python research CLI. Use hyperghost for standalone Rust reports."""
 
 import argparse
 import json

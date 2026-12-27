@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import _hl_replay as native
+from . import _hyperghost as native
 
 
 def request(

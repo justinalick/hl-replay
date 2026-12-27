@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
+import hyperghost
 
 MARKETS = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "markets"
 
 
 @pytest.fixture(scope="module")
 def markets():
-    return hl_replay.Markets(str(MARKETS))
+    return hyperghost.Markets(str(MARKETS))
 
 
 def test_reads_main_and_hip3_markets(markets):
