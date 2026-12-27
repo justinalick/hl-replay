@@ -134,8 +134,14 @@ class Server:
                 if path.startswith("/real/"):
                     path = path[len("/real"):]
                 elif outer.mode == "redirect":
+                    # The address comes from the files served, not from the request.
+                    served = ("/" + f.relative_to(outer.root).as_posix() for f in outer.root.rglob("*"))
+                    target = next(("/real" + u for u in served if u == path), None)
+                    if target is None:
+                        self.send_error(404)
+                        return
                     self.send_response(302)
-                    self.send_header("Location", "/real" + path)
+                    self.send_header("Location", target)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -495,6 +501,21 @@ def test_published_modes_follow_umask(server, tmp_path):
     assert os.umask(old) == old  # the fetch read the umask without changing it
     for f in final.iterdir():
         assert f.stat().st_mode & 0o777 == (ref / "f").stat().st_mode & 0o777 == 0o640, f.name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix permission bits or umask")
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+def test_umask_probe_without_proc(tmp_path, monkeypatch, mask):
+    def no_proc(*a, **k):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(data, "open", no_proc, raising=False)  # as on macOS
+    old = os.umask(mask)
+    try:
+        assert data._current_umask(tmp_path) == mask
+    finally:
+        os.umask(old)
+    assert not list(tmp_path.iterdir())  # the probe is gone
 
 
 def test_redirect_keeps_range(server, tmp_path):
