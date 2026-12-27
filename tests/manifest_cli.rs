@@ -1,4 +1,4 @@
-//! `hl-replay manifest` on the test vector, the bundled fixtures, and the
+//! `hyperghost manifest` on the test vector, the bundled fixtures, and the
 //! differences it exists to find (docs/manifest.md).
 
 use std::collections::BTreeSet;
@@ -12,11 +12,11 @@ const VECTOR: &str = "tests/fixtures/block_manifest";
 
 // The same constants are in tests/block_manifest.rs and
 // python/tests/test_block_manifest.py.
-const SOL_SHA256: &str = "095cc99f183e3d3c3e1cd2a091ea006570cdea2e71f93732917dbbc3cdb5ac0d";
-const GOLD_SHA256: &str = "8d6d668d9b8b349401a98d927d2b516a65ff15d4f396edefe53839030f5fb3e7";
+const SOL_SHA256: &str = "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574";
+const GOLD_SHA256: &str = "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd";
 
 fn run<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .arg("manifest")
         .args(args)
         .output()
@@ -323,5 +323,5 @@ fn usage_errors_exit_2() {
     .map(|a| run(a).status.code())
     .collect();
     assert_eq!(codes, BTreeSet::from([Some(2)]));
-    assert!(text(&run(&["--help"]).stdout).contains("hl-replay manifest compare"));
+    assert!(text(&run(&["--help"]).stdout).contains("hyperghost manifest compare"));
 }

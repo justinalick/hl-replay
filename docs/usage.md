@@ -3,19 +3,19 @@
 ## Install
 
 ```text
-pip install hl-replay     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, extract, and the `hl-replay` command
+pip install hyperghost     # Python 3.9+: NodeReplay, OxfordReplay, Live, check, extract, and the `hyperghost` command
 ```
 
-The wheel carries the `hl-replay` command (check, extract, manifest, own-orders, order-latency, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hl_replay.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hl-replay --features server` (Rust 1.87+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
+The wheel carries the `hyperghost` command (check, extract, manifest, own-orders, order-latency, export, live, priority-fees and the execution tools), so no Rust is needed; from Python, `hyperghost.cli.main(["check", path])` runs it and returns the exit status. Only `serve` needs a Rust build: `cargo install --locked hyperghost --features server` (Rust 1.87+), which gives the same command without Python. To try the commands before you have a node, point them at the SOL fixture inside the Python package:
 
 ```text
-FIX=$(python3 -c 'import hl_replay; print(hl_replay.node_fixture_dir())')
-hl-replay check "$FIX"
-hl-replay extract "$FIX" --market SOL --out sol
-hl-replay own-orders "$FIX" --market SOL --user 0x000000000000000000000000000000000000000f
+FIX=$(python3 -c 'import hyperghost; print(hyperghost.node_fixture_dir())')
+hyperghost check "$FIX"
+hyperghost extract "$FIX" --market SOL --out sol
+hyperghost own-orders "$FIX" --market SOL --user 0x000000000000000000000000000000000000000f
 ```
 
-A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hl_replay.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Without a clone, save that metadata with one `perpDexs` request, one `meta` request for the main dex, and one `meta` request for **every** HIP-3 dex `perpDexs` lists, saved as `meta_<name>.json` (`--markets` reads them all, and stops on a missing one, whichever coin you replay):
+A HIP-3 market, `xyz:GOLD` with order statuses, is in `node_hip3` next to it (`hyperghost.node_fixture_dir("xyz:GOLD")`; `tests/fixtures/node_hip3` in a clone). Every command names a market the same way, `--market xyz:GOLD=4` (`szDecimals` from the `meta` info request; BTC, ETH and SOL are built in, and `--markets <dir>` reads saved metadata for any coin, see `scripts/fetch_markets.sh`). Without a clone, save that metadata with one `perpDexs` request, one `meta` request for the main dex, and one `meta` request for **every** HIP-3 dex `perpDexs` lists, saved as `meta_<name>.json` (`--markets` reads them all, and stops on a missing one, whichever coin you replay):
 
 ```text
 mkdir markets
@@ -32,14 +32,14 @@ Up to 0.5.2, `extract` and `own-orders` spell it `--coins`/`--sz-decimals xyz:GO
 
 ## Data without a node
 
-Two open datasets are on Zenodo, both CC BY 4.0: ten perps in July 2026, with priority fees (`hl_replay.data.fetch_july_2026`), and BTC, ETH and SOL in December 2025, before them (Oxford, `hl_replay.data.fetch_oxford`). Each fetcher reads one window with range requests, checks the request against the coverage before any network I/O, and writes the three files `OxfordReplay` takes, with a manifest of sources, changes and SHA-256. `hl_replay.data.coverage()` lists every source and the bundled fixtures. Any other month or market needs your own node. Costs, attribution and what a node adds: [data.md](data.md).
+Two open datasets are on Zenodo, both CC BY 4.0: ten perps in July 2026, with priority fees (`hyperghost.data.fetch_july_2026`), and BTC, ETH and SOL in December 2025, before them (Oxford, `hyperghost.data.fetch_oxford`). Each fetcher reads one window with range requests, checks the request against the coverage before any network I/O, and writes the three files `OxfordReplay` takes, with a manifest of sources, changes and SHA-256. `hyperghost.data.coverage()` lists every source and the bundled fixtures. Any other month or market needs your own node. Costs, attribution and what a node adds: [data.md](data.md).
 
 ```py
-from hl_replay import data
-import hl_replay
+from hyperghost import data
+import hyperghost
 
 paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="data/july")  # downloads: not run in CI
-r = hl_replay.OxfordReplay(*paths, coin="SOL")
+r = hyperghost.OxfordReplay(*paths, coin="SOL")
 ```
 
 ## From your node
@@ -50,15 +50,15 @@ No node yet? [Record a short node window](record-a-node-window.md) goes from ren
 hl-visor run-non-validator --write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block
 ```
 
-It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. Before replaying, run `hl-replay check ~/hl/data` (or `hl_replay.check(path)`): node writers drop and repeat blocks without an error, and it lists the block windows that are safe to replay ([docs/check.md](check.md)). A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too; [Making checkpoints](#making-checkpoints) gives both as commands. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails. The replay ends at the last checkpoint checked (`report["verified_to"]`); blocks after it were never checked, so they are left out and counted in `report["blocks_unchecked"]`.
+It writes hourly files under `~/hl/data/node_raw_book_diffs_by_block/hourly/{date}/{hour}`, `node_fills_by_block/...` and `node_order_statuses_by_block/...`. Before replaying, run `hyperghost check ~/hl/data` (or `hyperghost.check(path)`): node writers drop and repeat blocks without an error, and it lists the block windows that are safe to replay ([docs/check.md](check.md)). A replay starts from a checkpoint: the node saves its state every 10,000 blocks (`~/hl/data/periodic_abci_states/{date}/{height}.rmp`), and `hl-node compute-l4-snapshots` turns one into an L4 book. Name the output by its height; it is the book after that block, so the replay starts at the next one. An info-server `fileSnapshot` with `l4Snapshots` works too; [Making checkpoints](#making-checkpoints) gives both as commands. Pass every later checkpoint you have: each must match the replayed book exactly, queue order included, or loading fails. The replay ends at the last checkpoint checked (`report["verified_to"]`); blocks after it were never checked, so they are left out and counted in `report["blocks_unchecked"]`.
 
 ```python
-import hl_replay
+import hyperghost
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())  # bundled: 10,000 blocks of SOL
-# yours, by block range: hl_replay.NodeReplay.from_node_dir("~/hl/data", "checkpoints/", "SOL", 2,
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())  # bundled: 10,000 blocks of SOL
+# yours, by block range: hyperghost.NodeReplay.from_node_dir("~/hl/data", "checkpoints/", "SOL", 2,
 #     from_block=1_260_150_001, to_block=1_260_160_000)
-# or by file: hl_replay.NodeReplay(diffs="node_raw_book_diffs_by_block/hourly/20261216/19",
+# or by file: hyperghost.NodeReplay(diffs="node_raw_book_diffs_by_block/hourly/20261216/19",
 #     fills="node_fills_by_block/hourly/20261216/19",
 #     checkpoints=["l4_1260150000.json", "l4_1260160000.json"],
 #     coin="SOL", sz_decimals=2, statuses="node_order_statuses_by_block/hourly/20261216/19")
@@ -85,15 +85,15 @@ curl -s -X POST localhost:3001/info -H 'Content-Type: application/json' -d '{"ty
 mv /tmp/l4_now.json ~/l4_checkpoints/$(head -c 40 /tmp/l4_now.json | grep -o '[0-9]\+' | head -1).json
 ```
 
-A checkpoint directory is scanned by file name: hl-replay takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hl-replay live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape. Info-server snapshots with `includeUsers` carry every user's address: keep them private.
+A checkpoint directory is scanned by file name: hyperghost takes the height from the **last run of six or more digits** in the name and stops with an error naming any file with none (`1260150000.json`, `sol_1260150000_l4_checkpoint.json.gz` and `l4_1260150000.json` all work; `latest.json` is refused; `1260150000_20261216.json` would be read as height 20261216). `compute-l4-snapshots` output does not record its block, so name it after the `.rmp` file it came from. `hyperghost live --info-server` makes the second kind for you on a timer and names it. Releases up to 0.5.2 can't read the `[height, books]` shape. Info-server snapshots with `includeUsers` carry every user's address: keep them private.
 
 Rust:
 
 ```rust
-use hl_replay::node::{NodeReader, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{SimConfig, Simulator};
-use hl_replay::Scale;
+use hyperghost::node::{NodeReader, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{SimConfig, Simulator};
+use hyperghost::Scale;
 
 let scale = Scale::perp(2); // SOL
 let seed = read_checkpoint_file("l4_1260150000.json", "SOL", scale, Some(1_260_150_000))?;
@@ -105,20 +105,20 @@ let (window, report) = verified_replay(&data, &[seed, end], ReplayConfig::defaul
 let sim = Simulator::verified(window, SimConfig::default()).with_order_rules(scale);
 ```
 
-For long ranges, `hl_replay.NodeReplay.segments_from_node_dir(...)` (same arguments) yields one verified replay per checkpoint interval (10,000 blocks), each seeded from the checkpoint the previous one was checked against, so memory stays at one interval whatever the range. Rust: `NodeDir::segments(window)`, then `load` each.
+For long ranges, `hyperghost.NodeReplay.segments_from_node_dir(...)` (same arguments) yields one verified replay per checkpoint interval (10,000 blocks), each seeded from the checkpoint the previous one was checked against, so memory stays at one interval whatever the range. Rust: `NodeDir::segments(window)`, then `load` each.
 
 ### Many hours with the memory of one
 
-`hl_replay.simulate_segments(windows, strategy, ...)` runs one strategy across those intervals: the book, the strategy object and every hypothetical order, queue position and pending action carry from one interval to the next, and only one interval's events are in memory. The fills, orders, PnL and risk are the ones `simulate` gives over all the intervals at once (`python/tests/test_segments.py` checks this on the fixture cut in two). Options are those of `simulate`.
+`hyperghost.simulate_segments(windows, strategy, ...)` runs one strategy across those intervals: the book, the strategy object and every hypothetical order, queue position and pending action carry from one interval to the next, and only one interval's events are in memory. The fills, orders, PnL and risk are the ones `simulate` gives over all the intervals at once (`python/tests/test_segments.py` checks this on the fixture cut in two). Options are those of `simulate`.
 
 ```py
-windows = hl_replay.NodeReplay.segments_from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5,
+windows = hyperghost.NodeReplay.segments_from_node_dir("~/hl/data", "~/l4_checkpoints", "BTC", 5,
                                                       from_block=1260140001, to_block=1260230000)
-sim = hl_replay.simulate_segments(windows, MyQuoter(), latency=2, maker_fee=0.00015)
+sim = hyperghost.simulate_segments(windows, MyQuoter(), latency=2, maker_fee=0.00015)
 sim.assumptions["segments"]        # every interval: seed height, verified to, checkpoints compared
 ```
 
-It works the same with `NodeReplay.segments_from_archive(...)` and `hl_replay.data.node_segments(paths)` for an archive built with `scripts/build_dataset.py` ([build and share an archive](build-an-archive.md)). A gap is never crossed: if an interval does not start at the checkpoint the one before ended at, or its seed is not the book the run carried, it raises and names the missing blocks. To go on past a gap, run each side as its own simulation and label them. Rust: `Runner::suspend` and `Runner::resume` (and the same on `Simulator` and `Replay`).
+It works the same with `NodeReplay.segments_from_archive(...)` and `hyperghost.data.node_segments(paths)` for an archive built with `scripts/build_dataset.py` ([build and share an archive](build-an-archive.md)). A gap is never crossed: if an interval does not start at the checkpoint the one before ended at, or its seed is not the book the run carried, it raises and names the missing blocks. To go on past a gap, run each side as its own simulation and label them. Rust: `Runner::suspend` and `Runner::resume` (and the same on `Simulator` and `Replay`).
 
 Measured memory: [benchmarks.md](benchmarks.md#memory-across-hours).
 
@@ -127,32 +127,32 @@ Measured memory: [benchmarks.md](benchmarks.md#memory-across-hours).
 The replay is also a book rebuilder: ask for the book after any block height (or any time) and get every resting order, in queue order, as a frame; or the price levels; or an L4 file in the node's own checkpoint layout, which seeds a later replay. Inside a window whose checkpoints matched, the rebuilt book is the one they vouched for; at a checkpoint's own block it equals the checkpoint, order for order (tested in CI on the fixture).
 
 ```python
-import hl_replay
+import hyperghost
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 book = r.book_at(block=1_260_155_000)   # side, px, sz, oid, level (0 = best), place (0 = front), size_ahead
 print(book.head(3))
 l2 = r.l2_at(10, time_ns=1_797_448_947_223_476_533)  # top ten levels; that time is block 1,260,155,000
 r.save_l4("sol_1260155000.json", "SOL", block=1_260_155_000)  # gzip if the name ends in .gz
 ```
 
-Rust: `hl_replay::snapshot::{book_at, l2, write_l2_csv, write_l4}` on a verified window (`book_at(window, At::Block(h))`).
+Rust: `hyperghost::snapshot::{book_at, l2, write_l2_csv, write_l4}` on a verified window (`book_at(window, At::Block(h))`).
 
 ### Check the simulator on your own orders
 
 If you trade, replay your own orders: each one goes through the simulator as a twin with the real order hidden, and its fills are set beside yours, at latency k = 1 to 6 blocks. Give your address (matched in the book diffs, never in any output), an API export, or oids; with your send times, k becomes a fitted latency. Details and how to read the table: [own-orders.md](own-orders.md).
 
 ```python
-import hl_replay
+import hyperghost
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 own = r.own_orders(users=["0x000000000000000000000000000000000000000f"])  # a pseudonym in the fixture
 print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best k: own.best_k
 ```
 
-CLI: `hl-replay own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hl_replay::own::own_orders` on a verified window.
+CLI: `hyperghost own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hyperghost::own::own_orders` on a verified window.
 
-To set the simulator's `latency` from your own orders instead of assuming it, `hl-replay order-latency <data dir> --market SOL --sent orders.csv` (Python `hl_replay.order_latency`) reports how many blocks passed between the last block your node had written when you sent each order and the block it landed in. It needs the raw book diffs and your send times, no checkpoint. Read its limits first, above all that it trusts your clock: [order-latency.md](order-latency.md).
+To set the simulator's `latency` from your own orders instead of assuming it, `hyperghost order-latency <data dir> --market SOL --sent orders.csv` (Python `hyperghost.order_latency`) reports how many blocks passed between the last block your node had written when you sent each order and the block it landed in. It needs the raw book diffs and your send times, no checkpoint. Read its limits first, above all that it trusts your clock: [order-latency.md](order-latency.md).
 
 ## From the Oxford dataset
 
@@ -164,11 +164,11 @@ Rust, placing a simulated post-only bid at the touch on the committed fixture (t
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::verified_replay;
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{SimConfig, Simulator, Tif};
-use hl_replay::{Scale, Side, Sz};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::verified_replay;
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{SimConfig, Simulator, Tif};
+use hyperghost::{Scale, Side, Sz};
 
 let dir = Path::new("tests/fixtures/oxford");
 let scale = Scale::for_coin("BTC").unwrap();
@@ -193,15 +193,15 @@ println!("{:?}, queue: {:?}", sim.order(id), sim.queue_position(id));
 
 `Simulator::verified` takes only a window that `verified_replay` reconciled. `Simulator::unverified` skips the check on purpose (hand-built events in tests). (`Simulator::new` was removed in 0.5.0.)
 
-Python (`pip install hl-replay`, or `pip install ./python` from a clone). The package ships the three-minute BTC fixture; `hl_replay.fixture_paths()` returns its three paths:
+Python (`pip install hyperghost`, or `pip install ./python` from a clone). The package ships the three-minute BTC fixture; `hyperghost.fixture_paths()` returns its three paths:
 
 ```python
-import hl_replay
+import hyperghost
 
-r = hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="BTC")
+r = hyperghost.OxfordReplay(*hyperghost.fixture_paths(), coin="BTC")
                                # the bundled 3 min of BTC; raises if files do not reconcile
-# your own Oxford hour: hl_replay.OxfordReplay(diffs_path, statuses_path, trades_path, coin="ETH")
-#     (fetch one with hl_replay.data.fetch_oxford, see data.md)
+# your own Oxford hour: hyperghost.OxfordReplay(diffs_path, statuses_path, trades_path, coin="ETH")
+#     (fetch one with hyperghost.data.fetch_oxford, see data.md)
 events = r.events()            # Polars: one row per book event
 top = r.top_of_book(depth=5)   # Polars: one row per block, top five levels
 ```
@@ -211,7 +211,7 @@ A strategy in Python: rest a bid of 0.001 BTC at the touch and move it to every 
 On Oxford and July 2026 data the seed book holds only the orders resting before the window that some event in the window later fills, resizes or cancels; orders that rested untouched through the window never appear. The book and queue a strategy sees (`ctx.best_bid`, `ctx.bid_size`, the size ahead in `ctx.resting`; `Ctx::book` and `Ctx::queue_position` in Rust) are therefore conditioned on future events: every seed order is touched (filled, resized or cancelled) at least once in the window, and a strategy can exploit that without meaning to. Node data seeds from a checkpoint that lists every resting order, so use [node data](#from-your-node) for strategy research and read Oxford strategy results with this bias in mind.
 
 ```python
-class Chase(hl_replay.Strategy):
+class Chase(hyperghost.Strategy):
     def __init__(self):
         self.id = None
 
@@ -255,10 +255,10 @@ A nonfinite fee or valuation raises `ValueError`.
 Export to [hftbacktest](https://github.com/nkaz001/hftbacktest)'s L3 (market-by-order) feed, verified first, one file per market ([docs/hftbacktest.md](hftbacktest.md)):
 
 ```text
-hl-replay export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints --market SOL=2 --out feeds/
+hyperghost export hftbacktest ~/hl/data --checkpoints ~/l4_checkpoints --market SOL=2 --out feeds/
 ```
 
-Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour (from Python, `hl_replay.data.fetch_oxford("BTC", "2025-12-01T00:00Z", minutes=60, dest="data/oxford_h0")` writes the same three files; see [data.md](data.md)):
+Reproduce the study's pooled numbers from the committed per-hour sums in seconds with `scripts/m9_reproduce.sh sums /tmp/m9`, or from Zenodo in hours with `scripts/m9_reproduce.sh full <dir>`. Both check every number against `docs/m9-results-0.4.0.json` (`sums-0.3.0` reproduces the 0.3.0 numbers against `docs/m9-results.json`) and every extract against the SHA-256 in `docs/m9-hours.tsv`. Run the study on one hour (from Python, `hyperghost.data.fetch_oxford("BTC", "2025-12-01T00:00Z", minutes=60, dest="data/oxford_h0")` writes the same three files; see [data.md](data.md)):
 
 ```text
 python3 -I scripts/extract_oxford_fixture.py --seconds 3590 --out data/oxford_h0
@@ -273,8 +273,8 @@ cargo run --release --example cancel_first -- \
 `mcp/` is an MCP server over the Python bindings: load a verified window, read the book, simulate one order, follow its queue position. It refuses windows that do not reconcile, and every result carries the model's limits. In Claude Code:
 
 ```text
-/plugin marketplace add justinalick/hl-replay
-/plugin install hl-replay@hl-replay
+/plugin marketplace add justinalick/hyperghost
+/plugin install hyperghost@hyperghost
 ```
 
 Details: [mcp/README.md](../mcp/README.md).

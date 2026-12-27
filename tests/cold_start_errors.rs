@@ -5,12 +5,12 @@ use std::process::Command;
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 
 fn own_orders(users: &[&str]) -> (i32, String, String) {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_hl-replay"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hyperghost"));
     c.args(["own-orders", NODE, "--market", "SOL"]);
     for u in users {
         c.args(["--user", u]);
     }
-    let o = c.output().expect("run hl-replay");
+    let o = c.output().expect("run hyperghost");
     (
         o.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&o.stdout).into_owned(),

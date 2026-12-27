@@ -1,22 +1,22 @@
 # Data without a node
 
-hl-replay needs order-by-order (L4) data. This page lists what you can get without running a Hyperliquid node, what it costs to fetch, and what you cannot get without a node.
+hyperghost needs order-by-order (L4) data. This page lists what you can get without running a Hyperliquid node, what it costs to fetch, and what you cannot get without a node.
 
 ## What exists
 
 | Source | Coins | Time (UTC, inclusive) | Matching rules | How to get it |
 |---|---|---|---|---|
-| July 2026 dataset (Zhai) | BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR, PUMP | 2026-07-01 00:00 to 2026-07-31 06:59:59, 706 hours | July 2026: priority fees, paid queue places | `hl_replay.data.fetch_july_2026`, one hour or less from the start of an hour |
-| Oxford L4 dataset | BTC, ETH, SOL | 2025-12-01 00:00 to 2025-12-31 23:59:59 | December 2025: no priority fees, no ALO priority | `hl_replay.data.fetch_oxford`, one window of up to 3,590 s from the start of an hour |
-| Bundled Oxford fixture | BTC | 2025-11-30 23:59:59.867476878 to 2025-12-01 00:02:59.857930023 (first and last order status) | December 2025 | `hl_replay.fixture_paths()` |
-| Bundled node fixture | SOL | 2026-12-16 19:16:30.97 to 19:28:19.42 (blocks 1260150001 to 1260160000) | Current, priority placements included | `hl_replay.node_fixture_paths()` |
-| Bundled node fixture | xyz:GOLD (HIP-3) | 2026-12-17 03:43 to 03:54 (blocks 1260580001 to 1260590000) | Current, with order statuses | `hl_replay.node_fixture_paths("xyz:GOLD")` |
+| July 2026 dataset (Zhai) | BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR, PUMP | 2026-07-01 00:00 to 2026-07-31 06:59:59, 706 hours | July 2026: priority fees, paid queue places | `hyperghost.data.fetch_july_2026`, one hour or less from the start of an hour |
+| Oxford L4 dataset | BTC, ETH, SOL | 2025-12-01 00:00 to 2025-12-31 23:59:59 | December 2025: no priority fees, no ALO priority | `hyperghost.data.fetch_oxford`, one window of up to 3,590 s from the start of an hour |
+| Bundled Oxford fixture | BTC | 2025-11-30 23:59:59.867476878 to 2025-12-01 00:02:59.857930023 (first and last order status) | December 2025 | `hyperghost.fixture_paths()` |
+| Bundled node fixture | SOL | 2026-12-16 19:16:30.97 to 19:28:19.42 (blocks 1260150001 to 1260160000) | Current, priority placements included | `hyperghost.node_fixture_paths()` |
+| Bundled node fixture | xyz:GOLD (HIP-3) | 2026-12-17 03:43 to 03:54 (blocks 1260580001 to 1260590000) | Current, with order statuses | `hyperghost.node_fixture_paths("xyz:GOLD")` |
 | Your own node | Any perp or HIP-3 market | From when you start it | Current | [usage.md](usage.md#from-your-node), [live.md](live.md), [extract.md](extract.md) |
 
 The same table is available in code, as JSON-safe dicts. Each carries `"schema": 1`; keys may be added, and a key's meaning changes only with the schema number.
 
 ```python
-from hl_replay import data
+from hyperghost import data
 
 for source in data.coverage():
     print(source["source"], source["name"], source["coins"], source["start"], source["end"])
@@ -24,7 +24,7 @@ for source in data.coverage():
 
 The July 2026 dataset is: D. Zhai, "Hyperliquid Perpetual Futures Level-4 Limit Order Book Dataset", Zenodo record 24563234, [doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234) (paper: arXiv:2608.04373), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-The Oxford dataset is: J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange", Zenodo record 18184441, [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441) (paper: SSRN 6465720), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its archives hold every hour of December 2025. Some hours have faults in the dataset's files. The cancel-first study found 39 among the 720 coin-hours it sampled (10 days), the same 13 hours for all three coins ([m9-hours.tsv](m9-hours.tsv), status `excluded:...`; [cancel-first.md](cancel-first.md)). `fetch_oxford` refuses these hours before any network request (`hl_replay.data.KNOWN_BAD_HOURS`, and `known_bad_hours` in `coverage()`):
+The Oxford dataset is: J. Albers, M. Cucuringu, S. Howison, A. Y. Shestopaloff, "An Open Book: Level 4 Order Book Data from the Hyperliquid Exchange", Zenodo record 18184441, [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441) (paper: SSRN 6465720), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its archives hold every hour of December 2025. Some hours have faults in the dataset's files. The cancel-first study found 39 among the 720 coin-hours it sampled (10 days), the same 13 hours for all three coins ([m9-hours.tsv](m9-hours.tsv), status `excluded:...`; [cancel-first.md](cancel-first.md)). `fetch_oxford` refuses these hours before any network request (`hyperghost.data.KNOWN_BAD_HOURS`, and `known_bad_hours` in `coverage()`):
 
 | Date | Hours (UTC) | Fault |
 |---|---|---|
@@ -43,11 +43,11 @@ The other 21 days were never checked hour by hour, so they may hold more faulty 
 ## An hour of July 2026
 
 ```py
-from hl_replay import data
-import hl_replay
+from hyperghost import data
+import hyperghost
 
 paths = data.fetch_july_2026("SOL", "2026-07-25T07:00Z", dest="july")
-r = hl_replay.OxfordReplay(*paths, coin="SOL")   # same three inputs as the Oxford data
+r = hyperghost.OxfordReplay(*paths, coin="SOL")   # same three inputs as the Oxford data
 print(r.report)
 ```
 
@@ -88,11 +88,11 @@ On load, every diff is checked against its order status and every fill against i
 ## Fetch a window
 
 ```py
-from hl_replay import data
-import hl_replay
+from hyperghost import data
+import hyperghost
 
 paths = data.fetch_oxford("ETH", "2025-12-09T14:00Z", minutes=10, dest="oxford")
-r = hl_replay.OxfordReplay(*paths, coin="ETH")   # pass the coin: the default is BTC
+r = hyperghost.OxfordReplay(*paths, coin="ETH")   # pass the coin: the default is BTC
 print(r.report)
 ```
 
@@ -100,9 +100,9 @@ print(r.report)
 
 - `start` is the start of a UTC hour, as an ISO 8601 string or a `datetime`. A naive `datetime` or a string with no zone is taken as UTC; an aware one is converted. The book diffs carry no time, so a window cannot start in the middle of an hour.
 - The window starts at the hour file's first order status (block time; the 00:00 file of 2025-12-01 starts at 23:59:59.867 the day before) and lasts `minutes`, 1 to 60. It is capped at 3,590 s, because the hour's status file must hold a status past the window's end. `minutes=60` therefore gives 59 minutes 50 seconds.
-- Checked before any network request: the coin, `minutes`, `max_bytes`, that `start` is the start of an hour inside the coverage above, and that it is not a known-bad hour (each raises `ValueError` naming what is available or why); whether this window is already in `dest`; and, only when a download is needed, that this Python has the `lzma` module (`FetchError` if not; `import hl_replay` and reusing a set on disk work without it). Not checked in advance: whether the hour's data is complete, and free disk space.
+- Checked before any network request: the coin, `minutes`, `max_bytes`, that `start` is the start of an hour inside the coverage above, and that it is not a known-bad hour (each raises `ValueError` naming what is available or why); whether this window is already in `dest`; and, only when a download is needed, that this Python has the `lzma` module (`FetchError` if not; `import hyperghost` and reusing a set on disk work without it). Not checked in advance: whether the hour's data is complete, and free disk space.
 - A window already fetched into `dest` is returned as it is, with no download, if its manifest is schema 1, written by `fetch_oxford`, for the same coin, hour, window length and source URLs (so the same `base_url`), and its files match their SHA-256. Otherwise `FetchError` asks you to remove the directory; nothing is overwritten.
-- The files are written into a temporary directory inside `dest` and published with one directory rename, next to `<coin>_<yyyymmdd>_<hh>_manifest.json` (`"schema": 1`): source URLs, DOI, license, attribution, the changes made, the window, record counts, bytes and requests used and the SHA-256 of each file. A server that ignores the `Range` header, a body cut short, a truncated or malformed archive member, `max_bytes` exceeded, or a window the data does not cover raises `hl_replay.data.FetchError`, removes the temporary directory and leaves earlier fetches untouched. Two fetches of the same window at once publish one set; the loser returns the winner's files.
+- The files are written into a temporary directory inside `dest` and published with one directory rename, next to `<coin>_<yyyymmdd>_<hh>_manifest.json` (`"schema": 1`): source URLs, DOI, license, attribution, the changes made, the window, record counts, bytes and requests used and the SHA-256 of each file. A server that ignores the `Range` header, a body cut short, a truncated or malformed archive member, `max_bytes` exceeded, or a window the data does not cover raises `hyperghost.data.FetchError`, removes the temporary directory and leaves earlier fetches untouched. Two fetches of the same window at once publish one set; the loser returns the winner's files.
 - `max_bytes=N` stops the fetch with `FetchError` once more than `N` bytes have been downloaded (at most 64 KiB past `N`). There is no resume: a failed or stopped fetch starts again from the beginning.
 - Only the standard library is used (`urllib`), so HTTP proxies are taken from the usual environment variables. `base_url` points it at a mirror with Zenodo's layout (`<base_url><archive>/content`).
 
@@ -127,7 +127,7 @@ To fetch many hours, `scripts/mirror_oxford.py` (from a clone) downloads the arc
 ## Known limitations
 
 - **Quiet end of window.** The book diffs carry no time, so the fetcher finds the window's end by the first diff with no status inside the window. If the last order that rests in the window was placed more than 10 s before the window's end, it takes that as data missing from the hour and refuses the window (`FetchError`, "taken as data missing"). This fails safe, never returning a short window as complete, but a genuinely quiet stretch at the end of a window is refused too; try another `minutes`. The rule comes from `scripts/extract_oxford_fixture.py`.
-- **Window edge to within a block.** The end of the diffs is exact to within one block, not to the nanosecond (`hl_replay/fixture/ATTRIBUTION.md`).
+- **Window edge to within a block.** The end of the diffs is exact to within one block, not to the nanosecond (`hyperghost/fixture/ATTRIBUTION.md`).
 - **Known-bad hours** are known only for the 10 sampled days (above).
 
 ## License and attribution
@@ -139,16 +139,16 @@ Both datasets are CC BY 4.0. The files `fetch_july_2026` writes are a modified e
 - say the data was modified, and how (the manifest's `transformations`, or this section),
 - do not suggest that the authors endorse your work.
 
-The bundled Oxford fixture's own notes are in `hl_replay/fixture/ATTRIBUTION.md` in the package. The node fixtures were recorded by this project's own node; what was changed is in the `README.md` next to them.
+The bundled Oxford fixture's own notes are in `hyperghost/fixture/ATTRIBUTION.md` in the package. The node fixtures were recorded by this project's own node; what was changed is in the `README.md` next to them.
 
 ## What you cannot get without a node
 
 - **Any month but December 2025 and July 2026**, apart from the two bundled 12-minute node fixtures of December 2026.
 - **Any coin outside those datasets**, including HIP-3 markets (apart from the bundled `xyz:GOLD` fixture).
 - **Node-verified replays.** Node data is checked against the node's own L4 checkpoints; neither dataset has book snapshots, so both are checked for internal consistency only ([correctness.md](correctness.md)).
-- **Live books.** `hl_replay.Live` follows a running node's files ([live.md](live.md)).
+- **Live books.** `hyperghost.Live` follows a running node's files ([live.md](live.md)).
 - **The past from a new node.** A node records from when you start it.
 
-**Hyperliquid's own buckets do not fill the gap.** `hyperliquid-archive` holds L2 snapshots and asset contexts; `hl-mainnet-node-data` holds fills, trades, blocks and the submitted actions (`replica_cmds`) ([Hyperliquid docs](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data), read 2026-12-27). Neither has book diffs, order statuses or L4 checkpoints, so neither can be replayed on its own. Vendors sell L4 history; hl-replay reads it when it is in the node's own format.
+**Hyperliquid's own buckets do not fill the gap.** `hyperliquid-archive` holds L2 snapshots and asset contexts; `hl-mainnet-node-data` holds fills, trades, blocks and the submitted actions (`replica_cmds`) ([Hyperliquid docs](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data), read 2026-12-27). Neither has book diffs, order statuses or L4 checkpoints, so neither can be replayed on its own. Vendors sell L4 history; hyperghost reads it when it is in the node's own format.
 
-To record your own data, run a non-validator node with `--write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block` ([usage.md](usage.md#from-your-node)), make checkpoints ([usage.md](usage.md#making-checkpoints)), check the files with `hl-replay check` ([check.md](check.md)) and keep only the coins you replay with `hl-replay extract` ([extract.md](extract.md)). [Record a short node window](record-a-node-window.md) walks through it: what to rent, what to run, roughly what it costs and how to check the result. hl-replay hosts no node data ([2026 data](dataset.md)); the two bundled fixtures are all it ships from 2026.
+To record your own data, run a non-validator node with `--write-raw-book-diffs --write-fills --write-order-statuses --batch-by-block` ([usage.md](usage.md#from-your-node)), make checkpoints ([usage.md](usage.md#making-checkpoints)), check the files with `hyperghost check` ([check.md](check.md)) and keep only the coins you replay with `hyperghost extract` ([extract.md](extract.md)). [Record a short node window](record-a-node-window.md) walks through it: what to rent, what to run, roughly what it costs and how to check the result. hyperghost hosts no node data ([2026 data](dataset.md)); the two bundled fixtures are all it ships from 2026.

@@ -2,7 +2,7 @@ import csv
 import io
 
 import pytest
-from hl_replay import benchmark, cost, review
+from hyperghost import benchmark, cost, review
 
 BOOK = {
     "market": "X",

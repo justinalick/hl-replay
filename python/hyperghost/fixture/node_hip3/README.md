@@ -50,4 +50,4 @@ Same as `tests/fixtures/node/README.md`: the node's `--batch-by-block` lines, on
 
 ## Rebuild check
 
-`hl_replay.NodeReplay` seeded from `xyzGOLD_1260580000_l4_checkpoint.json.gz` (`sz_decimals=4`, with the statuses) replays all 30,590 diffs and reproduces `xyzGOLD_1260590000_l4_checkpoint.json.gz` exactly, queue order included (`checkpoints_checked` 1, 3,695 orders on 2,633 price levels, `fills_unmatched` 0, `removes_unexplained` 0). The same check over the whole recording (blocks 1260570001 to 1260630000) matched all six later checkpoints for both `xyz:GOLD` and `xyz:SP500`.
+`hyperghost.NodeReplay` seeded from `xyzGOLD_1260580000_l4_checkpoint.json.gz` (`sz_decimals=4`, with the statuses) replays all 30,590 diffs and reproduces `xyzGOLD_1260590000_l4_checkpoint.json.gz` exactly, queue order included (`checkpoints_checked` 1, 3,695 orders on 2,633 price levels, `fills_unmatched` 0, `removes_unexplained` 0). The same check over the whole recording (blocks 1260570001 to 1260630000) matched all six later checkpoints for both `xyz:GOLD` and `xyz:SP500`.

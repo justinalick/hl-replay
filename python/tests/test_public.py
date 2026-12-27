@@ -2,12 +2,12 @@ import json
 import os
 from pathlib import Path
 
-import hl_replay as h
+import hyperghost as h
 import pytest
-from hl_replay.policies import compare
-from hl_replay.research import _cohort, explain_order, quality, survival, tables
-from hl_replay.selection import _score, audit
-from hl_replay.shadow import Journal, parity
+from hyperghost.policies import compare
+from hyperghost.research import _cohort, explain_order, quality, survival, tables
+from hyperghost.selection import _score, audit
+from hyperghost.shadow import Journal, parity
 
 
 @pytest.fixture(scope="module")
@@ -220,7 +220,7 @@ def test_book_review(btc):
 
 
 def test_paired_and_strata(btc):
-    from hl_replay.policies import paired
+    from hyperghost.policies import paired
 
     study = paired(btc, [(30, 60), (31, 61)], side="buy", size=0.002, limit=90500)
     assert all(x["p95_bps"] >= x["median_bps"] for x in study["summary"])

@@ -3,10 +3,10 @@
 Who it is for: a researcher who wants standard order-book statistics from Hyperliquid's L4 data, the same way every time, with a definition they can cite. What they do today: write their own pass over `events()`, each a little different. What it does not do: label wallets (the frames carry no address, and nothing here can add one), or say why traders behave as they do.
 
 ```python
-import hl_replay
-from hl_replay import metrics
+import hyperghost
+from hyperghost import metrics
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths("xyz:GOLD"))   # bundled, with order statuses
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))   # bundled, with order statuses
 metrics.order_lifetimes(r)
 metrics.cancel_to_fill(r)
 metrics.depth_survival(r, blocks=20, every=100)

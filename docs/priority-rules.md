@@ -4,7 +4,7 @@
 
 ## Addendum, 2026-12-27: corrected in-block labels
 
-The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hl-replay/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures for the post-only arm. In parentheses, the ones published before.
+The same 681 coin-hours, rerun with the wrong in-block labels of [issue 30](https://github.com/justinalick/hyperghost/issues/30) corrected ([how, and how well](sorted-labels.md)). These are the current figures for the post-only arm. In parentheses, the ones published before.
 
 | | BTC | ETH | SOL | pooled |
 |---|---:|---:|---:|---:|

@@ -1,6 +1,6 @@
 //! Submitted aggressor limits, in recorded bundle order. Responses are never decoded.
 use super::{Flow, Flows};
-use hl_replay::{Scale, Side, node};
+use hyperghost::{Scale, Side, node};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json, value::RawValue};
 use std::{collections::HashSet, io::BufRead};

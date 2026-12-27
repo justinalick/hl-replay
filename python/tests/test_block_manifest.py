@@ -1,6 +1,6 @@
 """The block manifest reference (scripts/block_manifest.py) against its test
 vector, the bundled fixtures, the differences it exists to find, and
-`hl-replay manifest`."""
+`hyperghost manifest`."""
 
 import copy
 import gzip
@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
-from hl_replay import cli
+from hyperghost import cli
 
 ROOT = Path(__file__).parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -25,10 +25,10 @@ spec.loader.exec_module(bm)
 VECTOR_FILES = {s: str(VECTOR / f"{s}.jsonl") for s in bm.STREAMS}
 VECTOR_CHECKPOINTS = {h: str(VECTOR / f"checkpoint_{h}.json") for h in (100, 106)}
 
-# tests/block_manifest.rs builds the same bytes from hl-replay's own reader
+# tests/block_manifest.rs builds the same bytes from hyperghost's own reader
 # and book. Change both together.
-SOL_SHA256 = "095cc99f183e3d3c3e1cd2a091ea006570cdea2e71f93732917dbbc3cdb5ac0d"
-GOLD_SHA256 = "8d6d668d9b8b349401a98d927d2b516a65ff15d4f396edefe53839030f5fb3e7"
+SOL_SHA256 = "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574"
+GOLD_SHA256 = "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd"
 
 
 def fixture(directory, name, first, last, streams):

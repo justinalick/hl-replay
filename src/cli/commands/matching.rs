@@ -2,10 +2,10 @@
 mod trace;
 use std::{collections::BTreeMap, fmt, fs, marker::PhantomData};
 
-use hl_replay::book::Book;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, SimConfig, Simulator, Tif};
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::book::Book;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{CancelTiming, SimConfig, Simulator, Tif};
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 

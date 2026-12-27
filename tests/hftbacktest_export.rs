@@ -1,8 +1,8 @@
 //! hftbacktest export on the committed fixture: the `.npy` round-trips and
 //! replaying it as an L3 feed rebuilds the same book.
 
-use hl_replay::EventKind;
-use hl_replay::hftbacktest::{self, flags};
+use hyperghost::EventKind;
+use hyperghost::hftbacktest::{self, flags};
 use rustc_hash::FxHashMap;
 
 #[allow(missing_docs, dead_code)]
@@ -119,9 +119,9 @@ fn npy_round_trips_and_rebuilds_the_book() {
 /// feed can only append.
 #[test]
 fn node_export_counts_insert_before_placements() {
-    use hl_replay::Scale;
-    use hl_replay::node::{self, NodeReader};
-    use hl_replay::replay::ReplayConfig;
+    use hyperghost::Scale;
+    use hyperghost::node::{self, NodeReader};
+    use hyperghost::replay::ReplayConfig;
 
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
     let scale = Scale::perp(2);

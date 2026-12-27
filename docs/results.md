@@ -20,9 +20,9 @@ Studies on 681 Oxford coin-hours (plans committed first, day-clustered bootstrap
 
 ## Execution tools (experimental)
 
-Twelve offline tools ([guide](execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them, in Python and in its `hl-replay` command; a cargo build needs `cargo install --locked hl-replay --features tools`.
+Twelve offline tools ([guide](execution-tools.md)): the cost of a size on a book snapshot, shortfall from your own fills export, missed-fill markouts, take-versus-post and priority-fee comparisons. Tested on the bundled fixtures only. The wheel includes them, in Python and in its `hyperghost` command; a cargo build needs `cargo install --locked hyperghost --features tools`.
 
-`hl-replay matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](execution-tools.md#check-recorded-orders), [reconstruct historical fills](execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](execution-tools.md#forecast-maker-fills). Use [matching verification](execution-tools.md#12-compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
+`hyperghost matching --json` runs eleven bid cases. Add `--suite v3` before `--json` for 14 ask and replacement cases. Compare [per-block traces](execution-tools.md#locate-the-first-differing-block), run seeded scenarios, [score recorded orders](execution-tools.md#check-recorded-orders), [reconstruct historical fills](execution-tools.md#reconstruct-historical-fills), or [backtest fill probabilities](execution-tools.md#forecast-maker-fills). Use [matching verification](execution-tools.md#12-compare-matching-engines) to compare another engine's fills, cancellations and queue positions offline.
 
 ## How it works
 
@@ -40,5 +40,5 @@ flowchart LR
 2. **Replay by block** in Hyperliquid's order: post-only, then cancels, then GTC and IOC. Integer prices, O(1) book updates.
 3. **Simulate:** a hypothetical order fills when trades consume the queue ahead of it or cross its price.
 
-Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs and targeted tests 9 seeded priority-fee bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](correctness.md)). Every number we had to correct: [corrections.md](corrections.md). Design: [DESIGN.md](../DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hl-replay/viewer/).
+Tests: 20 of 23 injected corruption kinds always caught, a reference matcher catches 13 seeded engine bugs and targeted tests 9 seeded priority-fee bugs, 1,085 of 1,095 mutants killed (a 2026-12-13 run on 0.1.2-era code; node, live and priority code added since was never mutation-tested) ([correctness.md](correctness.md)). Every number we had to correct: [corrections.md](corrections.md). Design: [DESIGN.md](../DESIGN.md). [Watch a replay in the browser](https://justinalick.com/projects/hyperghost/viewer/).
 

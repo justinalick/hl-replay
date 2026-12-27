@@ -10,9 +10,9 @@ use std::io::BufRead;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hl_replay::Scale;
-use hl_replay::live::{Health, Live, LiveConfig, Note};
-use hl_replay::node::open;
+use hyperghost::Scale;
+use hyperghost::live::{Health, Live, LiveConfig, Note};
+use hyperghost::node::open;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -140,7 +140,7 @@ struct Node {
 impl Node {
     fn new(name: &str, fills17: impl FnOnce(&[u8]) -> Vec<u8>) -> Self {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("hl-replay-live-zst-{name}-{}", std::process::id()));
+            .join(format!("hyperghost-live-zst-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         // Removed again on drop, even when a step below fails.
         let node = Self { root: root.clone() };

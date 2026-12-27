@@ -4,7 +4,7 @@ use std::process::Command;
 
 #[test]
 fn forecasts_verified_sol_without_order_statuses() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(["forecast", "tests/fixtures/node", "SOL", "2"])
         .output()
         .unwrap();
@@ -52,7 +52,7 @@ fn rejects_unverified_inputs_and_unknown_options() {
         ],
         vec!["forecast", "tests/fixtures", "SOL", "2"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        let output = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
             .args(args)
             .output()
             .unwrap();
@@ -77,7 +77,7 @@ fn sparse_gold_reports_uncertainty_and_only_complete_test_decisions() {
         };
         std::fs::copy(entry.path(), dir.join(name)).unwrap();
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .arg("forecast")
         .arg(&archive)
         .args(["xyz:GOLD", "4", "--outcomes", "--rows"])
@@ -128,7 +128,7 @@ fn check_outcomes(r: &Value) {
 
 #[test]
 fn outcome_timing_matches_verified_sol_labels() {
-    let output = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(["forecast", "tests/fixtures/node", "SOL", "2", "--outcomes"])
         .output()
         .unwrap();

@@ -9,7 +9,7 @@ from hl_market import l4, replay, scanner, store, web
 
 @pytest.mark.parametrize("coin,books,fills", [("SOL", 8259, 931), ("BTC", 1776, 3253)])
 def test_archive(tmp_path, coin, books, fills):
-    h = pytest.importorskip("hl_replay")
+    h = pytest.importorskip("hyperghost")
     path = tmp_path / "archive"
     source = "node" if coin == "SOL" else "oxford"
     session = (
@@ -138,7 +138,7 @@ def test_mirror():
 
 
 def test_native_queue():
-    h = pytest.importorskip("hl_replay")
+    h = pytest.importorskip("hyperghost")
     with h.LiveDemo(speed=5) as demo:
         for u in demo.live.updates(seconds=8):
             if u["health"]["serving"]:
@@ -159,7 +159,7 @@ def test_native_burst_to_sqlite(tmp_path, coin):
     import gzip
     import shutil
 
-    h = pytest.importorskip("hl_replay")
+    h = pytest.importorskip("hyperghost")
     paths = h.node_fixture_paths(coin)
     archived = h.NodeReplay(**paths)
     checkpoint = Path(paths["checkpoints"][0])

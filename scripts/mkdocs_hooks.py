@@ -9,7 +9,7 @@ that is broken inside docs/.
 import posixpath
 import re
 
-REPO = "https://github.com/justinalick/hl-replay/blob/main/"
+REPO = "https://github.com/justinalick/hyperghost/blob/main/"
 _LINK = re.compile(r"\]\((\.\./[^)\s#]+)(#[^)\s]*)?\)")
 
 

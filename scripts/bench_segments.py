@@ -1,11 +1,11 @@
 """Peak memory and time of one simulation over a dataset archive, whole
-against interval by interval (hl_replay.simulate_segments), and whether the
+against interval by interval (hyperghost.simulate_segments), and whether the
 two give the same fills.
 
     python3 scripts/bench_segments.py ARCHIVE_DIR
 
 ARCHIVE_DIR is one archive as scripts/build_dataset.py or
-hl_replay.data.fetch_node writes it (docs/build-an-archive.md). Each mode runs in its own process, so
+hyperghost.data.fetch_node writes it (docs/build-an-archive.md). Each mode runs in its own process, so
 its peak resident set is its own. Prints one JSON object.
 """
 
@@ -27,10 +27,10 @@ def paths_of(d: Path):
 
 
 def child(d: Path, mode: str):
-    import hl_replay
-    from hl_replay import data
+    import hyperghost
+    from hyperghost import data
 
-    class Quoter(hl_replay.Strategy):
+    class Quoter(hyperghost.Strategy):
         """Join the touch with one lot each side, re-quote every 200 blocks."""
 
         def __init__(self):
@@ -49,15 +49,15 @@ def child(d: Path, mode: str):
     q.lot = {"BTC": 0.001, "ETH": 0.01, "SOL": 0.2}.get(p["coin"], 1.0)
     t = time.time()
     if mode == "whole":
-        sim = hl_replay.NodeReplay(**p).simulate(q, latency=2)
+        sim = hyperghost.NodeReplay(**p).simulate(q, latency=2)
     else:
-        sim = hl_replay.simulate_segments(data.node_segments(p), q, latency=2)
+        sim = hyperghost.simulate_segments(data.node_segments(p), q, latency=2)
     secs = time.time() - t
     h = hashlib.sha256(sim.fills.write_csv().encode()).hexdigest()
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KiB on Linux
     print(json.dumps({"mode": mode, "seconds": round(secs, 1), "peak_rss_mb": round(peak / 1024),
                       "fills": sim.fills.height, "blocks": sim.blocks, "fills_sha256": h,
-                      "hl_replay": hl_replay.__version__}))
+                      "hyperghost": hyperghost.__version__}))
 
 
 def main():

@@ -1,10 +1,10 @@
 {
-  "name": "hl-replay",
+  "name": "hyperghost",
   "owner": { "name": "Justin Alick", "url": "https://github.com/justinalick" },
-  "description": "hl-replay: execution simulator for Hyperliquid's L4 order book (Oxford dataset, December 2025)",
+  "description": "hyperghost: execution simulator for Hyperliquid's L4 order book (Oxford dataset, December 2025)",
   "plugins": [
     {
-      "name": "hl-replay",
+      "name": "hyperghost",
       "source": "./plugin",
       "description": "MCP server and skills to replay a verified Oxford L4 window and simulate one order with exact queue position"
     }

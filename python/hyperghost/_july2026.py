@@ -1,4 +1,4 @@
-"""The fetcher behind :func:`hl_replay.data.fetch_july_2026`.
+"""The fetcher behind :func:`hyperghost.data.fetch_july_2026`.
 
 The dataset is one tar per coin of order statuses, one tar of book diffs and
 one of trades. The tars are uncompressed and each hour is its own xz file
@@ -30,13 +30,13 @@ FIRST_HOUR = datetime(2026, 7, 1, 0, tzinfo=timezone.utc)
 LAST_HOUR = datetime(2026, 7, 31, 6, tzinfo=timezone.utc)
 # The dataset's node wrote insertBefore from 2026-07-18 07:19:34 (block 1076892548).
 PAID_PLACES_FROM = datetime(2026, 7, 18, 8, tzinfo=timezone.utc)
-WRITER = "hl_replay.data.fetch_july_2026"
+WRITER = "hyperghost.data.fetch_july_2026"
 ATTRIBUTION = (
     "D. Zhai, \"Hyperliquid Perpetual Futures Level-4 Limit Order Book Dataset\", Zenodo, 2026, "
     "doi:10.5281/zenodo.24563234 (companion paper: arXiv:2608.04373), in the format of J. Albers, "
     "M. Cucuringu, S. Howison, A. Y. Shestopaloff, doi:10.5281/zenodo.18184441. Licensed CC BY 4.0 "
     "(https://creativecommons.org/licenses/by/4.0/). Modified: see the manifest's "
-    "\"transformations\". The authors do not endorse hl-replay."
+    "\"transformations\". The authors do not endorse hyperghost."
 )
 TRANSFORMATIONS = [
     "Only the chosen coin and the blocks of the window are kept, found by block time.",
@@ -182,7 +182,7 @@ class _Xz:
             found = "none"
         if found != (name, size):
             raise error(f"{url}: expected member {name} of {size} bytes at offset {off}, found {found}. The "
-                        "archive is not the version hl-replay has an index for")
+                        "archive is not the version hyperghost has an index for")
 
     def __iter__(self):
         while self.left:

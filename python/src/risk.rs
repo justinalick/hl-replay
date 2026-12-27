@@ -14,7 +14,7 @@ impl Session {
         sim: &Simulator<'_>,
         mut pnl: Pnl,
     ) -> Result<(Pnl, (f64, f64), Option<Pnl>), &'static str> {
-        let div = self.px_div * self.sz_div * hl_replay::priority::RATE_DENOM as f64;
+        let div = self.px_div * self.sz_div * hyperghost::priority::RATE_DENOM as f64;
         let placement = sim.try_alo_priority_fees()? as f64 / div;
         let taker = sim.taker_priority_fees()? as f64 / div;
         pnl.fees += placement + taker;

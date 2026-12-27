@@ -1,5 +1,5 @@
 //! Confirm the decoder's placement classes using open statuses alone.
-use hl_replay::{Class, Event, EventKind};
+use hyperghost::{Class, Event, EventKind};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{collections::HashMap, io::BufRead};
 
@@ -72,7 +72,7 @@ pub(super) fn check(reader: impl BufRead, coin: &str, events: &[Event]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::{Px, Side, Sz};
+    use hyperghost::{Px, Side, Sz};
 
     #[test]
     fn missing_and_contradictory_statuses_do_not_fall_back_to_fill_identity() {

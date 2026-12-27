@@ -37,11 +37,11 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{Status, Tif};
-use hl_replay::source::{Loaded, Market, NodeDir, OxfordFiles, Source, Window};
-use hl_replay::{Book, Event, EventKind, RemoveReason, Side, Sz};
+use hyperghost::fidelity::{self, Fate, HeldOut, HoldoutOpts};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{Status, Tif};
+use hyperghost::source::{Loaded, Market, NodeDir, OxfordFiles, Source, Window};
+use hyperghost::{Book, Event, EventKind, RemoveReason, Side, Sz};
 use serde_json::json;
 
 /// Where the events come from.
@@ -265,13 +265,13 @@ fn traded(
 #[allow(clippy::too_many_lines)] // one report, built in order
 fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let market = match (&a.markets, a.sz_decimals) {
-        (Some(dir), _) => hl_replay::Markets::from_info_dir(dir)?
+        (Some(dir), _) => hyperghost::Markets::from_info_dir(dir)?
             .get(&a.coin)?
             .clone(),
         (None, Some(d)) => Market::perp(&a.coin, d),
         (None, None) => Market::perp(
             &a.coin,
-            hl_replay::Scale::for_coin(&a.coin)
+            hyperghost::Scale::for_coin(&a.coin)
                 .ok_or("give --markets or --sz-decimals for this coin")?
                 .sz_decimals,
         ),

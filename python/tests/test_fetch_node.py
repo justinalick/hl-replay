@@ -1,4 +1,4 @@
-"""hl_replay.data.fetch_node against a local mirror built from the bundled
+"""hyperghost.data.fetch_node against a local mirror built from the bundled
 SOL fixture: served over HTTP and read as a directory. No network."""
 
 import functools
@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
-from hl_replay import data
+import hyperghost
+from hyperghost import data
 
 DAY = "2026-12-16"
 
@@ -27,7 +27,7 @@ def mirror(tmp_path_factory):
     root = tmp_path_factory.mktemp("mirror")
     d = root / f"sol-{DAY}"
     d.mkdir()
-    fx = hl_replay.node_fixture_paths()
+    fx = hyperghost.node_fixture_paths()
     files = []
     for stream in ("diffs", "fills"):
         p = Path(fx[stream])
@@ -39,7 +39,7 @@ def mirror(tmp_path_factory):
         shutil.copy(p, d / p.name)
         files.append({"stream": "checkpoint", "path": p.name, "height": h,
                       "bytes": p.stat().st_size, "sha256": sha(p)})
-    m = {"format": "hl-replay-dataset", "version": 1, "market": "SOL", "day": DAY,
+    m = {"format": "hyperghost-dataset", "version": 1, "market": "SOL", "day": DAY,
          "from_block": 1260150001, "to_block": 1260160000, "sz_decimals": 2, "files": files}
     (d / "manifest.json").write_text(json.dumps(m))
     return root
@@ -57,7 +57,7 @@ def http(mirror):
 
 
 def fixture_replay():
-    return hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 
 
 @pytest.mark.parametrize("kind", ["http", "dir"])
@@ -65,7 +65,7 @@ def test_fetch_replays_like_the_fixture(kind, http, mirror, tmp_path):
     base = http if kind == "http" else mirror
     paths = data.fetch_node("SOL", DAY, tmp_path, base_url=base)
     assert paths["coin"] == "SOL" and paths["sz_decimals"] == 2 and paths["statuses"] is None
-    r = hl_replay.NodeReplay(**paths)
+    r = hyperghost.NodeReplay(**paths)
     want = fixture_replay().report
     assert r.report == want
     assert r.report["checkpoints_checked"] == 1

@@ -1,5 +1,5 @@
 //! Execution reports shared with the CLI.
-use hl_replay::{
+use hyperghost::{
     benchmark,
     execution_cost::{self, Request},
     review,
@@ -52,7 +52,7 @@ pub(super) fn trace(
     count: usize,
     unknown: bool,
 ) -> PyResult<String> {
-    use hl_replay::{
+    use hyperghost::{
         EventKind, RemoveReason, Side,
         fidelity::{self, HoldoutOpts},
     };

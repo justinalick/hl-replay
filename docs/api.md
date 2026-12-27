@@ -4,7 +4,7 @@ Generated from the docstrings of the installed package. Each section lists
 one module. `Context`, the object a strategy receives, is described in
 [adding a strategy](extending.md#a-strategy).
 
-::: hl_replay
+::: hyperghost
     options:
       members:
         - NodeReplay
@@ -22,7 +22,7 @@ one module. `Context`, the object a strategy receives, is described in
         - node_fixture_dir
         - fixture_paths
 
-::: hl_replay.data
+::: hyperghost.data
     options:
       members:
         - coverage
@@ -31,8 +31,8 @@ one module. `Context`, the object a strategy receives, is described in
         - node_segments
         - FetchError
 
-::: hl_replay.kit
+::: hyperghost.kit
 
-::: hl_replay.metrics
+::: hyperghost.metrics
 
-::: hl_replay.policies
+::: hyperghost.policies

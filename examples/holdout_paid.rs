@@ -24,12 +24,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use hl_replay::fidelity::{self, Fate, HeldOut, HoldoutOpts};
-use hl_replay::priority::{self, Placements};
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::Tif;
-use hl_replay::source::{Loaded, Market, NodeDir, Source, Window};
-use hl_replay::{Book, Event, EventKind, RemoveReason, Scale};
+use hyperghost::fidelity::{self, Fate, HeldOut, HoldoutOpts};
+use hyperghost::priority::{self, Placements};
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::Tif;
+use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::{Book, Event, EventKind, RemoveReason, Scale};
 use serde_json::json;
 
 /// Clusters of the bootstrap: five minutes of add time.
@@ -365,7 +365,7 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     };
     eprintln!("verified: {} events", events.len());
 
-    let rates = priority::read_replica(hl_replay::node::open_many(&a.pos[5..])?, &[asset])?;
+    let rates = priority::read_replica(hyperghost::node::open_many(&a.pos[5..])?, &[asset])?;
     if !(rates.covers(first.ts_ns) && rates.covers(last.ts_ns)) {
         return Err("the replica_cmds files do not cover the window".into());
     }

@@ -1,7 +1,7 @@
-//! The `hl-replay` command line, as a library function so that the Python
-//! wheel can run it without Rust installed (`pip install hl-replay` gives
-//! the `hl-replay` command). One subcommand per job; each lives in its own
-//! function. The `hl-replay` binary only calls [`run`].
+//! The `hyperghost` command line, as a library function so that the Python
+//! wheel can run it without Rust installed (`pip install hyperghost` gives
+//! the `hyperghost` command). One subcommand per job; each lives in its own
+//! function. The `hyperghost` binary only calls [`run`].
 
 mod commands;
 #[cfg(feature = "tools")]
@@ -13,8 +13,8 @@ use std::process::ExitCode;
 /// end given leaves out checkpoints the data does not reach and lists
 /// them in the report. Say so, as `extract` does: the window is shorter
 /// than the checkpoints suggest.
-fn warn_beyond_data(loaded: &hl_replay::source::Loaded) {
-    if let hl_replay::source::Loaded::Node { data, checkpoints } = loaded {
+fn warn_beyond_data(loaded: &hyperghost::source::Loaded) {
+    if let hyperghost::source::Loaded::Node { data, checkpoints } = loaded {
         let beyond = &data.report.checkpoints_beyond_data;
         if let (false, Some(end)) = (beyond.is_empty(), checkpoints.last()) {
             eprintln!(
@@ -26,7 +26,7 @@ fn warn_beyond_data(loaded: &hl_replay::source::Loaded) {
 }
 
 const USAGE: &str = "\
-hl-replay: check and replay Hyperliquid node output
+hyperghost: check and replay Hyperliquid node output
 
 Markets: every command names a market as --market COIN=szDecimals
 (--market SOL=2, --market xyz:GOLD=4), or --market COIN with
@@ -34,18 +34,18 @@ Markets: every command names a market as --market COIN=szDecimals
 the requests under Install in the usage guide) or for BTC, ETH and
 SOL, which are built in. szDecimals comes from the meta info request;
 HIP-3 coins take their dex prefix.
-Guide: https://justinalick.github.io/hl-replay/usage/
+Guide: https://justinalick.github.io/hyperghost/usage/
 
 Usage:
-  hl-replay check <dir or file> [--checkpoints <dir>] [--clocks] [--json]
+  hyperghost check <dir or file> [--checkpoints <dir>] [--clocks] [--json]
       Scan by-block node files (book diffs, fills, order statuses) and
       checkpoints for gaps, rewinds, repeats and cut-off lines; list the
       block windows that are safe to replay. --checkpoints names a
       directory of L4 checkpoints named by height, if they are kept apart. Exit 0 when clean, 1 when
       problems were found, 2 on a usage or I/O error.
       --clocks reports adjacent block times without changing exit status.
-  hl-replay own-orders <dir> [--checkpoints <dir>] --market <COIN[=N]> <whose orders> [options]
-  hl-replay own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --market <COIN[=N]> ...
+  hyperghost own-orders <dir> [--checkpoints <dir>] --market <COIN[=N]> <whose orders> [options]
+  hyperghost own-orders --diffs <f>... --fills <f>... --checkpoint <f>... --market <COIN[=N]> ...
       Checkpoints are read from the data directory unless
       --checkpoints names another. Replay your own orders as hypothetical twins, each with the real
       order hidden, and compare the twins' fills with the fills you got,
@@ -65,8 +65,8 @@ Usage:
         --json                JSON report; --per-order adds one row per
                               order (oids, prices: keep it private)
       Exit 0 on a report, 2 on a usage, I/O or verification error.
-  hl-replay order-latency <node data dir> --market <COIN> --sent <log.csv> [options]
-  hl-replay order-latency --diffs <f>... [--fills <f>...] --market <COIN> --sent <log.csv> [options]
+  hyperghost order-latency <node data dir> --market <COIN> --sent <log.csv> [options]
+  hyperghost order-latency --diffs <f>... [--fills <f>...] --market <COIN> --sent <log.csv> [options]
       Measure your order latency in blocks, for the simulator's latency
       setting: for each order in your log, the blocks from the last one
       your node had written when you sent it to the one it landed in.
@@ -88,10 +88,10 @@ Usage:
       moves if your clock is off, and what the data says about the
       clocks. Exit 0 on a report, 2 on an error or when no order could be
       measured.
-  hl-replay export hftbacktest <node data dir> [--checkpoints <dir>]
+  hyperghost export hftbacktest <node data dir> [--checkpoints <dir>]
           --market <COIN[=N]>... [--markets <dir>] [--from <block>] [--to <block>]
           [--out <dir>] [--feed-latency-ns <ns>] [--json [--audit]]
-  hl-replay export hftbacktest --oxford <diffs> <statuses> <trades>
+  hyperghost export hftbacktest --oxford <diffs> <statuses> <trades>
           --market <COIN[=N]> [--out <dir>] [--feed-latency-ns <ns>] [--json [--audit]]
       --audit adds verified window counts and observed event and feed
       time ranges to JSON. Feed latency must be nonnegative.
@@ -102,7 +102,7 @@ Usage:
       e.g. --market SOL=2 --market xyz:GOLD=4. Prints what the format could not carry: adds placed
       in front of a resting order (insertBefore), which hftbacktest
       appends to the back of their level.
-  hl-replay extract <dir or file>... --market <COIN[=N]>... --out <dir>
+  hyperghost extract <dir or file>... --market <COIN[=N]>... --out <dir>
           [--from <block>] [--to <block>] [--checkpoints <dir>]
           [--markets <dir>] [--no-verify] [--json]
       Keep only the coins and blocks you replay: write a new directory
@@ -116,22 +116,22 @@ Usage:
       and --statuses name files directly.
       Exit 0 when written and verified, 1 when verification failed, 2 on
       any other error.
-  hl-replay manifest write <node data dir> --market <COIN[=N]> --out <file>
+  hyperghost manifest write <node data dir> --market <COIN[=N]> --out <file>
           [--checkpoints <dir>] [--markets <dir>] [--from <block>] [--to <block>]
-  hl-replay manifest write [--diffs <f>...] [--fills <f>...] [--statuses <f>...]
+  hyperghost manifest write [--diffs <f>...] [--fills <f>...] [--statuses <f>...]
           [--checkpoint [HEIGHT=]<f>...] --market <COIN[=N]> --out <file> [...]
       One line per block: what each stream held (events and a digest, or
       missing) and a digest of the whole book after it. To find where your
       reader and this one part, write the same file with yours. From a
       directory it covers the first checkpoint to the last. Not anonymous:
       don't share one made from data you keep private.
-  hl-replay manifest compare <a> <b>
+  hyperghost manifest compare <a> <b>
       The first block that differs, in what, and what was not compared.
       Exit 0 when nothing compared differs, 1 at a difference, 2 when the
       files can't be compared.
-  hl-replay manifest show <block> <the inputs of write> [--whole-book]
+  hyperghost manifest show <block> <the inputs of write> [--whole-book]
       The text hashed for one block, to diff against your reader's.
-  hl-replay live <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
+  hyperghost live <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
           [--depth <n>] [--every-ms <ms>] [--for <seconds>] [--json]
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
@@ -153,7 +153,7 @@ Usage:
       newest block is under --max-age seconds old, default 120; else 503
       and why) and /metrics (Prometheus). Exit 0, 1 when it failed while
       running (restart it), 2 on a usage error.
-  hl-replay serve <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
+  hyperghost serve <node data dir> --checkpoints <dir> --market <COIN[=N]>... [--markets <dir>]
           [--listen <addr:port>] [--max-clients <n>] [--for <seconds>]
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
@@ -166,15 +166,15 @@ Usage:
       (default 64) behind is disconnected. Needs a build with
       --features server. Exit codes and --metrics as for live. Running it
       as a service: docs/running-live.md.
-  hl-replay live --demo <node fixture dir> [--speed <x>] [--market <COIN[=N]>]...
+  hyperghost live --demo <node fixture dir> [--speed <x>] [--market <COIN[=N]>]...
       No node? Plays a recorded node fixture (the repository's
       tests/fixtures/node, or the one pip installs, whose path Python's
-      hl_replay.node_fixture_dir() gives) into a temporary
+      hyperghost.node_fixture_dir() gives) into a temporary
       directory as a node writes it, at the recorded block pace times
       --speed (default 1), and follows it as above until the last block,
       checking each checkpoint as it lands. --market defaults to the
       bundled fixtures' coin (SOL=2, xyz:GOLD=4).
-  hl-replay priority-fees <node data dir> [--checkpoints <dir>] --market <COIN[=N]>
+  hyperghost priority-fees <node data dir> [--checkpoints <dir>] --market <COIN[=N]>
           --replica <file>... [--asset <id>] [--from <block>] [--to <block>] [--json]
       What other makers paid for post-only (ALO) priority: read the
       rates of the coin's post-only orders from the node's replica_cmds
@@ -186,38 +186,38 @@ Usage:
       ETH (1) and SOL (5). Fees are charged at placement whether or not
       the order fills. Exit 0 on a report, 2 on a usage, I/O or
       verification error.
-  hl-replay cost (--demo SOL | --book FILE) --side buy|sell (--size BASE | --quote-budget QUOTE)
+  hyperghost cost (--demo SOL | --book FILE) --side buy|sell (--size BASE | --quote-budget QUOTE)
           [--limit PRICE | --limit-bps BPS] [--fee-bps BPS] [--json]
       Snapshot walk only. Quote budgets are buy-only and exclude fees.
-  hl-replay review --fills FILE [--intent FILE] [--json]
+  hyperghost review --fills FILE [--intent FILE] [--json]
       Local JSON or CSV fills. Optional parent instructions enable shortfall.
-  hl-replay benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
+  hyperghost benchmark --html | --csv | --inputs | --verify DIR | --uncertainty
       Write offline explorer, historical rows, input inventory or coverage to stdout.
       Use --uncertainty for day-clustered fill notional intervals.
-  hl-replay forecast DIR COIN SZ_DECIMALS [--rows] [--outcomes]
+  hyperghost forecast DIR COIN SZ_DECIMALS [--rows] [--outcomes]
       Backtest next-20-block maker fill probabilities for newly resting orders.
       Use --rows for individual probabilities and fill labels.
       Use --outcomes for cumulative fill and removal counts by queue position.
-  hl-replay holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
+  hyperghost holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.
-  hl-replay matching [--suite v2|v3] --vectors | --json | --verify FILE
-  hl-replay matching [--suite v2|v3 | --seed N] --trace | --verify-trace FILE
-  hl-replay matching --seed N --vectors
+  hyperghost matching [--suite v2|v3] --vectors | --json | --verify FILE
+  hyperghost matching [--suite v2|v3 | --seed N] --trace | --verify-trace FILE
+  hyperghost matching --seed N --vectors
       Export cases, run the simulator or verify results. Default v2 covers bids.
       Use v3 for asks, modifications and field-level diagnostics.
       Exit 0 for agreement, 1 for differences, 2 for invalid input or usage.
-  hl-replay --version
-  hl-replay --help
+  hyperghost --version
+  hyperghost --help
 
-Docs: https://justinalick.github.io/hl-replay/check/
-      https://justinalick.github.io/hl-replay/own-orders/
-      https://justinalick.github.io/hl-replay/hftbacktest/
-      https://justinalick.github.io/hl-replay/extract/
-      https://justinalick.github.io/hl-replay/manifest/
-      https://justinalick.github.io/hl-replay/live/
-      https://justinalick.github.io/hl-replay/server/
-      https://justinalick.github.io/hl-replay/priority-fees/";
+Docs: https://justinalick.github.io/hyperghost/check/
+      https://justinalick.github.io/hyperghost/own-orders/
+      https://justinalick.github.io/hyperghost/hftbacktest/
+      https://justinalick.github.io/hyperghost/extract/
+      https://justinalick.github.io/hyperghost/manifest/
+      https://justinalick.github.io/hyperghost/live/
+      https://justinalick.github.io/hyperghost/server/
+      https://justinalick.github.io/hyperghost/priority-fees/";
 
 /// The command being run, so a usage error shows only its section. Set on
 /// every [`run`]: the Python package can run several commands in one
@@ -234,11 +234,11 @@ fn help_for(cmd: Option<&str>) -> String {
     let Some(cmd) = cmd else {
         return USAGE.to_owned();
     };
-    let head = format!("  hl-replay {cmd}");
+    let head = format!("  hyperghost {cmd}");
     let mut out = Vec::new();
     let mut inside = false;
     for line in USAGE.lines() {
-        if line.starts_with("  hl-replay ") {
+        if line.starts_with("  hyperghost ") {
             inside = line.starts_with(&head);
         } else if line.is_empty() {
             inside = false;
@@ -268,8 +268,8 @@ fn help_for(cmd: Option<&str>) -> String {
         })
         .unwrap_or_default();
     format!(
-        "Usage:\n{}{markets}\n\nDocs: https://justinalick.github.io/hl-replay/{doc}/\n\
-         All commands: hl-replay --help",
+        "Usage:\n{}{markets}\n\nDocs: https://justinalick.github.io/hyperghost/{doc}/\n\
+         All commands: hyperghost --help",
         out.join("\n")
     )
 }
@@ -328,7 +328,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
         Some("serve") => serve(&args[1..]),
         Some("priority-fees") => priority_fees(&args[1..]),
         Some("--version" | "-V") => {
-            println!("hl-replay {}", env!("CARGO_PKG_VERSION"));
+            println!("hyperghost {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some("--help" | "-h" | "help") => {
@@ -373,10 +373,10 @@ fn check(args: &[String]) -> ExitCode {
     };
     let checkpoints = checkpoints.as_deref().map(std::path::Path::new);
     let result = if clocks {
-        hl_replay::check::check_with_clocks(&path, checkpoints)
+        hyperghost::check::check_with_clocks(&path, checkpoints)
     } else {
-        hl_replay::check::check_with(&path, checkpoints).map(|report| {
-            hl_replay::check::ClockCheck {
+        hyperghost::check::check_with(&path, checkpoints).map(|report| {
+            hyperghost::check::ClockCheck {
                 report,
                 clocks: Vec::new(),
             }
@@ -529,18 +529,18 @@ fn own_orders(args: &[String]) -> ExitCode {
     }
 }
 
-fn own_market(o: &OwnArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
+fn own_market(o: &OwnArgs, coin: &str) -> Result<hyperghost::Market, OwnErr> {
     if let (Some(d), Some(_)) = (o.sz_decimals, &o.markets) {
-        return Ok(hl_replay::Market::perp(coin, d));
+        return Ok(hyperghost::Market::perp(coin, d));
     }
     if let Some(dir) = &o.markets {
-        return hl_replay::Markets::from_info_dir(dir)
+        return hyperghost::Markets::from_info_dir(dir)
             .and_then(|m| m.get(coin).cloned())
             .map_err(|e| OwnErr::Fail(format!("{dir}: {e}")));
     }
     o.sz_decimals
-        .or_else(|| hl_replay::Scale::for_coin(coin).map(|s| s.sz_decimals))
-        .map(|d| hl_replay::Market::perp(coin, d))
+        .or_else(|| hyperghost::Scale::for_coin(coin).map(|s| s.sz_decimals))
+        .map(|d| hyperghost::Market::perp(coin, d))
         .ok_or_else(|| {
             OwnErr::Usage(format!(
                 "give --market {coin}=szDecimals or --markets <dir>: szDecimals for {coin:?} is not built in"
@@ -550,9 +550,9 @@ fn own_market(o: &OwnArgs, coin: &str) -> Result<hl_replay::Market, OwnErr> {
 
 fn own_files(
     o: &OwnArgs,
-    w: hl_replay::source::Window,
-) -> Result<hl_replay::source::NodeFiles, OwnErr> {
-    use hl_replay::source::{NodeDir, NodeFiles};
+    w: hyperghost::source::Window,
+) -> Result<hyperghost::source::NodeFiles, OwnErr> {
+    use hyperghost::source::{NodeDir, NodeFiles};
     match (&o.dir, o.diffs.is_empty()) {
         (Some(dir), true) => {
             // Checkpoints default to the data directory (the bundled
@@ -579,10 +579,10 @@ fn own_files(
 /// export.
 fn own_oids(
     o: &OwnArgs,
-    files: &hl_replay::source::NodeFiles,
+    files: &hyperghost::source::NodeFiles,
     coin: &str,
 ) -> Result<rustc_hash::FxHashSet<u64>, OwnErr> {
-    use hl_replay::own;
+    use hyperghost::own;
     let mut users = o.users.clone();
     if let Some(f) = &o.users_file {
         let t = std::fs::read_to_string(f).map_err(|e| OwnErr::Fail(format!("{f}: {e}")))?;
@@ -600,7 +600,7 @@ fn own_oids(
     }
     let mut oids = rustc_hash::FxHashSet::default();
     if !users.is_empty() {
-        let r = hl_replay::node::open_many(&files.diffs)
+        let r = hyperghost::node::open_many(&files.diffs)
             .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
         let found = own::oids_of_users(r, coin, &users, o.from, o.to)
             .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
@@ -638,8 +638,8 @@ fn own_oids(
 }
 
 fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
-    use hl_replay::own;
-    use hl_replay::source::{Loaded, Source, Window};
+    use hyperghost::own;
+    use hyperghost::source::{Loaded, Source, Window};
 
     let o = parse_own(args).map_err(OwnErr::Usage)?;
     let coin = o
@@ -666,10 +666,10 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
     let clock = if sent.is_empty() {
         None
     } else {
-        let r = hl_replay::node::open_many(&files.diffs)
+        let r = hyperghost::node::open_many(&files.diffs)
             .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
         let none = rustc_hash::FxHashSet::default();
-        let scan = hl_replay::order_latency::scan(r, None, &coin, &none)
+        let scan = hyperghost::order_latency::scan(r, None, &coin, &none)
             .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
         Some(scan.chain_clock(None))
     };
@@ -680,7 +680,7 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
         Loaded::Oxford { .. } => None,
     };
     let window = loaded
-        .verify(hl_replay::replay::ReplayConfig::default())
+        .verify(hyperghost::replay::ReplayConfig::default())
         .map_err(|v| {
             OwnErr::Fail(format!(
                 "the data did not verify, so nothing is reported: {v}"
@@ -719,7 +719,7 @@ struct ExportArgs {
     dir: Option<String>,
     checkpoints: Option<String>,
     oxford: Option<[String; 3]>,
-    markets: Vec<hl_replay::source::Market>,
+    markets: Vec<hyperghost::source::Market>,
     from: Option<u64>,
     to: Option<u64>,
     out: String,
@@ -763,9 +763,9 @@ fn parse_market(s: &str) -> Result<MarketArg, String> {
 fn resolve_markets(
     args: &[MarketArg],
     dir: Option<&str>,
-) -> Result<Vec<hl_replay::Market>, String> {
+) -> Result<Vec<hyperghost::Market>, String> {
     let saved = dir
-        .map(|d| hl_replay::Markets::from_info_dir(d).map_err(|e| format!("--markets {d}: {e}")))
+        .map(|d| hyperghost::Markets::from_info_dir(d).map_err(|e| format!("--markets {d}: {e}")))
         .transpose()?;
     args.iter()
         .map(|a| {
@@ -777,7 +777,7 @@ fn resolve_markets(
                         .and_then(|m| m.get(&a.coin).ok())
                         .map(|m| m.scale.sz_decimals)
                 })
-                .or_else(|| hl_replay::Scale::for_coin(&a.coin).map(|s| s.sz_decimals))
+                .or_else(|| hyperghost::Scale::for_coin(&a.coin).map(|s| s.sz_decimals))
                 .ok_or_else(|| {
                     format!(
                         "--market {c}: szDecimals not known; give --market {c}=szDecimals \
@@ -785,7 +785,7 @@ fn resolve_markets(
                         c = a.coin
                     )
                 })?;
-            Ok(hl_replay::Market::perp(&a.coin, d))
+            Ok(hyperghost::Market::perp(&a.coin, d))
         })
         .collect()
 }
@@ -871,8 +871,8 @@ fn npy_name(coin: &str) -> String {
 }
 
 fn export(args: &[String]) -> ExitCode {
-    use hl_replay::hftbacktest::export_files_audited;
-    use hl_replay::source::{NodeDir, OxfordFiles, Window};
+    use hyperghost::hftbacktest::export_files_audited;
+    use hyperghost::source::{NodeDir, OxfordFiles, Window};
 
     match args.first().map(String::as_str) {
         Some("hftbacktest") => {}
@@ -923,7 +923,7 @@ fn export(args: &[String]) -> ExitCode {
         };
         match dir.segments(w) {
             Ok(segs) => export_files_audited(&dir, &a.markets, &segs, &paths, a.latency),
-            Err(e) => Err(hl_replay::hftbacktest::ExportError::Source(e)),
+            Err(e) => Err(hyperghost::hftbacktest::ExportError::Source(e)),
         }
     };
     let reports = match result {
@@ -939,7 +939,7 @@ fn export(args: &[String]) -> ExitCode {
 fn print_reports(
     a: &ExportArgs,
     paths: &[std::path::PathBuf],
-    reports: &[hl_replay::hftbacktest::AuditedExport],
+    reports: &[hyperghost::hftbacktest::AuditedExport],
 ) -> ExitCode {
     if a.json {
         let rows: Vec<serde_json::Value> = a
@@ -1003,7 +1003,7 @@ fn list(v: &str) -> Vec<String> {
 
 #[allow(clippy::too_many_lines)] // one flat argument loop
 fn extract(args: &[String]) -> ExitCode {
-    use hl_replay::extract::{Archive, Input, Options};
+    use hyperghost::extract::{Archive, Input, Options};
     use std::path::PathBuf;
 
     let mut opts = Options::default();
@@ -1127,7 +1127,7 @@ fn extract(args: &[String]) -> ExitCode {
     input.statuses.extend(named_statuses);
 
     // szDecimals: --sz-decimals, then --info, then the built-in coins.
-    let markets = match info.as_deref().map(hl_replay::Markets::from_info_dir) {
+    let markets = match info.as_deref().map(hyperghost::Markets::from_info_dir) {
         Some(Ok(m)) => Some(m),
         Some(Err(e)) => return fail(&format!("--info: {e}")),
         None => None,
@@ -1141,7 +1141,7 @@ fn extract(args: &[String]) -> ExitCode {
             .as_ref()
             .and_then(|m| m.get(c).ok())
             .map(|m| m.scale.sz_decimals)
-            .or_else(|| hl_replay::Scale::for_coin(c).map(|s| s.sz_decimals));
+            .or_else(|| hyperghost::Scale::for_coin(c).map(|s| s.sz_decimals));
         match d {
             Some(d) => {
                 opts.sz_decimals.insert(c.clone(), d);
@@ -1157,7 +1157,7 @@ fn extract(args: &[String]) -> ExitCode {
     }
 
     let started = std::time::Instant::now();
-    let m = match hl_replay::extract::extract(&input, &opts, &out) {
+    let m = match hyperghost::extract::extract(&input, &opts, &out) {
         Ok(m) => m,
         Err(e) => return fail(&e),
     };
@@ -1265,11 +1265,11 @@ impl From<String> for LiveEnd {
     }
 }
 
-impl From<hl_replay::live::LiveError> for LiveEnd {
-    fn from(e: hl_replay::live::LiveError) -> Self {
+impl From<hyperghost::live::LiveError> for LiveEnd {
+    fn from(e: hyperghost::live::LiveError) -> Self {
         match e {
-            hl_replay::live::LiveError::Config(m) => Self::Usage(m),
-            hl_replay::live::LiveError::Io(e) => Self::Failed(e.to_string()),
+            hyperghost::live::LiveError::Config(m) => Self::Usage(m),
+            hyperghost::live::LiveError::Io(e) => Self::Failed(e.to_string()),
         }
     }
 }
@@ -1288,17 +1288,17 @@ fn live_exit(r: Result<(), LiveEnd>) -> ExitCode {
 /// Opens the node's directory. Every failure here exits 1, a missing
 /// directory included: after a reboot this may start before the node has
 /// written anything, and a service manager must try again.
-fn open_live(cfg: hl_replay::live::LiveConfig) -> Result<hl_replay::live::Live, LiveEnd> {
-    hl_replay::live::Live::open(cfg).map_err(|e| LiveEnd::Failed(e.to_string()))
+fn open_live(cfg: hyperghost::live::LiveConfig) -> Result<hyperghost::live::Live, LiveEnd> {
+    hyperghost::live::Live::open(cfg).map_err(|e| LiveEnd::Failed(e.to_string()))
 }
 
 /// The endpoint of `--metrics`, if asked for.
-fn start_monitor(out: &LiveOut) -> Result<Option<hl_replay::monitor::Monitor>, LiveEnd> {
+fn start_monitor(out: &LiveOut) -> Result<Option<hyperghost::monitor::Monitor>, LiveEnd> {
     let Some(cfg) = out.monitor.clone() else {
         return Ok(None);
     };
     let listen = cfg.listen.clone();
-    let m = hl_replay::monitor::Monitor::bind(cfg)
+    let m = hyperghost::monitor::Monitor::bind(cfg)
         .map_err(|e| LiveEnd::Failed(format!("--metrics {listen}: {e}")))?;
     eprintln!(
         "health and metrics on http://{0}/healthz and http://{0}/metrics",
@@ -1307,19 +1307,19 @@ fn start_monitor(out: &LiveOut) -> Result<Option<hl_replay::monitor::Monitor>, L
     Ok(Some(m))
 }
 
-/// What `hl-replay live` prints and for how long.
+/// What `hyperghost live` prints and for how long.
 struct LiveOut {
     /// The fake node of `--demo`: kept alive for the run.
-    demo: Option<hl_replay::live::demo::Demo>,
+    demo: Option<hyperghost::live::demo::Demo>,
     depth: usize,
     every: std::time::Duration,
     secs: Option<u64>,
     json: bool,
-    monitor: Option<hl_replay::monitor::MonitorConfig>,
+    monitor: Option<hyperghost::monitor::MonitorConfig>,
 }
 
 #[allow(clippy::too_many_lines)] // one arm per option
-fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut), String> {
+fn parse_live(args: &[String]) -> Result<(hyperghost::live::LiveConfig, LiveOut), String> {
     use std::time::Duration;
     let (mut root, mut checkpoints, mut market_args) = (None, None, Vec::new());
     let mut markets_dir = None;
@@ -1384,7 +1384,7 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
     }
     match (metrics, max_age) {
         (Some(listen), age) => {
-            let mut m = hl_replay::monitor::MonitorConfig {
+            let mut m = hyperghost::monitor::MonitorConfig {
                 listen,
                 ..Default::default()
             };
@@ -1405,7 +1405,7 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
         if market_args.is_empty() {
             market_args.push(demo_market(std::path::Path::new(dir))?);
         }
-        let d = hl_replay::live::demo::Demo::start(std::path::Path::new(dir), speed)
+        let d = hyperghost::live::demo::Demo::start(std::path::Path::new(dir), speed)
             .map_err(|e| format!("live --demo: {e}"))?;
         root = Some(d.root().display().to_string());
         checkpoints = Some(d.checkpoints().display().to_string());
@@ -1422,9 +1422,9 @@ fn parse_live(args: &[String]) -> Result<(hl_replay::live::LiveConfig, LiveOut),
         return Err("live: give at least one --market COIN=szDecimals".into());
     }
     let markets = resolve_markets(&market_args, markets_dir.as_deref())?;
-    let ms: Vec<(&str, hl_replay::Scale)> =
+    let ms: Vec<(&str, hyperghost::Scale)> =
         markets.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
-    let mut cfg = hl_replay::live::LiveConfig::new(&root, &checkpoints, &ms);
+    let mut cfg = hyperghost::live::LiveConfig::new(&root, &checkpoints, &ms);
     cfg.statuses = statuses;
     cfg.info_server = info;
     cfg.snapshot_every = Duration::from_secs(snap_every);
@@ -1450,9 +1450,9 @@ fn demo_market(dir: &std::path::Path) -> Result<MarketArg, String> {
     Err("live --demo: give --market COIN=szDecimals for this fixture".into())
 }
 
-fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
-    use hl_replay::live::Health;
-    use hl_replay::snapshot::{decimal, l2};
+fn live_print(l: &hyperghost::live::Live, depth: usize, json: bool) {
+    use hyperghost::live::Health;
+    use hyperghost::snapshot::{decimal, l2};
     let (head, ts) = l.head().unwrap_or((0, 0));
     let verified = match l.health() {
         Health::Serving { verified } => Some(*verified),
@@ -1469,7 +1469,7 @@ fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
                     .into_iter()
                     .map(|x| {
                         (
-                            if x.side == hl_replay::Side::Bid {
+                            if x.side == hyperghost::Side::Bid {
                                 "bid"
                             } else {
                                 "ask"
@@ -1524,8 +1524,8 @@ fn live_print(l: &hl_replay::live::Live, depth: usize, json: bool) {
 }
 
 #[allow(clippy::cast_precision_loss)] // durations far below 2^52 ns, shown to 2 digits
-fn live_summary(s: &hl_replay::live::Stats, json: bool) {
-    use hl_replay::live::Stats;
+fn live_summary(s: &hyperghost::live::Stats, json: bool) {
+    use hyperghost::live::Stats;
     let q = |v: &[u64], x: f64| Stats::quantile(v, x);
     if json {
         let summary = serde_json::json!({
@@ -1571,7 +1571,7 @@ fn live_summary(s: &hl_replay::live::Stats, json: bool) {
 }
 
 fn live_run(args: &[String]) -> Result<(), LiveEnd> {
-    use hl_replay::live::Health;
+    use hyperghost::live::Health;
     use std::time::{Duration, Instant};
     let (cfg, out) = parse_live(args)?;
     let monitor = start_monitor(&out)?;
@@ -1637,7 +1637,7 @@ fn serve(args: &[String]) -> ExitCode {
     }
     usage(
         "serve: this build has no server; install with \
-         `cargo install --locked hl-replay --features server`",
+         `cargo install --locked hyperghost --features server`",
     )
 }
 
@@ -1648,7 +1648,7 @@ fn serve(args: &[String]) -> ExitCode {
 
 #[cfg(feature = "server")]
 fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
-    use hl_replay::server::{Server, ServerConfig};
+    use hyperghost::server::{Server, ServerConfig};
     use std::time::{Duration, Instant};
     let mut scfg = ServerConfig::default();
     let mut rest = Vec::new();
@@ -1732,7 +1732,7 @@ struct PrioArgs {
     replica: Vec<String>,
     asset: Option<u32>,
     markets: Option<String>,
-    window: hl_replay::source::Window,
+    window: hyperghost::source::Window,
     json: bool,
 }
 
@@ -1799,14 +1799,14 @@ fn priority_fees(args: &[String]) -> ExitCode {
     }
 }
 
-fn prio_market(o: &PrioArgs, m: &MarketArg) -> Result<hl_replay::Market, OwnErr> {
+fn prio_market(o: &PrioArgs, m: &MarketArg) -> Result<hyperghost::Market, OwnErr> {
     let mut market = resolve_markets(std::slice::from_ref(m), o.markets.as_deref())
         .map_err(OwnErr::Usage)?
         .remove(0);
     let saved = o
         .markets
         .as_deref()
-        .and_then(|d| hl_replay::Markets::from_info_dir(d).ok())
+        .and_then(|d| hyperghost::Markets::from_info_dir(d).ok())
         .and_then(|ms| ms.get(&m.coin).ok().map(|x| x.asset));
     market.asset = o
         .asset
@@ -1822,7 +1822,7 @@ fn prio_market(o: &PrioArgs, m: &MarketArg) -> Result<hl_replay::Market, OwnErr>
 }
 
 fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
-    use hl_replay::source::Source;
+    use hyperghost::source::Source;
 
     let fail = |m: String| OwnErr::Fail(m);
     let dir = o.dir.as_deref().unwrap_or_default();
@@ -1834,13 +1834,13 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
         .ok_or_else(|| OwnErr::Usage("--market".into()))?;
     let market = prio_market(o, arg)?;
     let coin = market.coin.clone();
-    let rates = hl_replay::node::open_many(&o.replica)
+    let rates = hyperghost::node::open_many(&o.replica)
         .map_err(|e| e.to_string())
         .and_then(|r| {
-            hl_replay::priority::read_replica(r, &[market.asset]).map_err(|e| e.to_string())
+            hyperghost::priority::read_replica(r, &[market.asset]).map_err(|e| e.to_string())
         })
         .map_err(|e| fail(format!("reading replica_cmds: {e}")))?;
-    let files = hl_replay::source::NodeDir::new(dir, cks)
+    let files = hyperghost::source::NodeDir::new(dir, cks)
         .files(o.window)
         .map_err(|e| fail(format!("{dir}: {e}")))?;
     let loaded = files
@@ -1848,13 +1848,13 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
         .map_err(|e| fail(e.to_string()))?;
     warn_beyond_data(&loaded);
     let window = loaded
-        .verify(hl_replay::replay::ReplayConfig::default())
+        .verify(hyperghost::replay::ReplayConfig::default())
         .map_err(|v| {
             fail(format!(
                 "the data did not verify, so nothing is reported: {v}"
             ))
         })?;
-    let d = hl_replay::priority::distribution(window.into_replay(), &rates)
+    let d = hyperghost::priority::distribution(window.into_replay(), &rates)
         .map_err(|e| fail(e.to_string()))?;
     if o.json {
         let mut v = d.to_json();

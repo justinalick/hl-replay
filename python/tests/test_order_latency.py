@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import polars as pl
 import pytest
 
-import hl_replay
+import hyperghost
 
 USER = "0x000000000000000000000000000000000000000f"
 
@@ -23,7 +23,7 @@ def _ns(s: str) -> int:
 
 @pytest.fixture(scope="module")
 def paths():
-    return hl_replay.node_fixture_paths()
+    return hyperghost.node_fixture_paths()
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +42,7 @@ def log(paths):
 
 
 def test_lag_is_the_lag_built_in(paths, log):
-    r = hl_replay.order_latency(paths["diffs"], "SOL", log)
+    r = hyperghost.order_latency(paths["diffs"], "SOL", log)
     assert r["basis"] == "node_write"
     assert r["place"]["measured"] == len(log) == 701
     assert r["place"]["chain_blocks"] == {5: 701}
@@ -55,21 +55,21 @@ def test_lag_is_the_lag_built_in(paths, log):
 
 
 def test_inputs_and_options(paths, log, tmp_path):
-    base = hl_replay.order_latency(paths["diffs"], "SOL", log)
-    frame = hl_replay.order_latency([paths["diffs"]], "SOL", pl.DataFrame(log))
+    base = hyperghost.order_latency(paths["diffs"], "SOL", log)
+    frame = hyperghost.order_latency([paths["diffs"]], "SOL", pl.DataFrame(log))
     assert frame["place"] == base["place"]
     csv = tmp_path / "sent.csv"
     csv.write_text("oid,sent_ns\n" + "".join(f"{r['oid']},{r['sent_ns']}\n" for r in log))
-    assert hl_replay.order_latency(paths["diffs"], "SOL", csv)["place"] == base["place"]
+    assert hyperghost.order_latency(paths["diffs"], "SOL", csv)["place"] == base["place"]
     # A strategy that reads each line 100 ms after the node wrote it had
     # seen fewer blocks, so its orders took more blocks to land.
-    slow = hl_replay.order_latency(paths["diffs"], "SOL", log, feed_delay_ms=100)
+    slow = hyperghost.order_latency(paths["diffs"], "SOL", log, feed_delay_ms=100)
     assert slow["place"]["mean_replay_blocks"] > base["place"]["mean_replay_blocks"] + 0.5
     shift = next(s for s in base["sensitivity"] if s["shift_ms"] == 100)
     assert shift["mean"] == pytest.approx(slow["place"]["mean_replay_blocks"])
-    rows = hl_replay.order_latency(paths["diffs"], "SOL", log, per_order=True)["orders"]
+    rows = hyperghost.order_latency(paths["diffs"], "SOL", log, per_order=True)["orders"]
     assert len(rows) == 701 and all(o["chain_blocks"] == 5 for o in rows)
     with pytest.raises(ValueError, match="basis"):
-        hl_replay.order_latency(paths["diffs"], "SOL", log, basis="wall")
+        hyperghost.order_latency(paths["diffs"], "SOL", log, basis="wall")
     with pytest.raises(ValueError, match="sent_ns"):
-        hl_replay.order_latency(paths["diffs"], "SOL", [{"oid": 1}])
+        hyperghost.order_latency(paths["diffs"], "SOL", [{"oid": 1}])

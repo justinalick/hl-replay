@@ -1,7 +1,7 @@
 name: Docs site
 
 # Builds the docs site from main and publishes it to GitHub Pages at
-# https://justinalick.github.io/hl-replay/. Notebooks are rendered from
+# https://justinalick.github.io/hyperghost/. Notebooks are rendered from
 # their stored outputs (CI's "notebooks and docs site" job checks that
 # those outputs are current); they are not executed here.
 

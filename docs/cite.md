@@ -1,16 +1,16 @@
 # How to cite
 
-If you use hl-replay in published work, cite the software version you used.
+If you use hyperghost in published work, cite the software version you used.
 The release metadata lives in
-[CITATION.cff](https://github.com/justinalick/hl-replay/blob/main/CITATION.cff),
+[CITATION.cff](https://github.com/justinalick/hyperghost/blob/main/CITATION.cff),
 and GitHub's "Cite this repository" button turns it into APA or BibTeX.
 
 ```bibtex
-@software{hl_replay,
+@software{hyperghost,
   author  = {Alick, Justin},
-  title   = {hl-replay: execution simulator for Hyperliquid's order-by-order (L4) book},
-  url     = {https://github.com/justinalick/hl-replay},
-  version = {0.12.0},
+  title   = {hyperghost: execution simulator for Hyperliquid's order-by-order (L4) book},
+  url     = {https://github.com/justinalick/hyperghost},
+  version = {0.13.0},
   year    = {2026},
   license = {MIT OR Apache-2.0}
 }
@@ -46,7 +46,7 @@ If it uses the July 2026 data:
 
 A citation names the code. These steps let a reader rerun it.
 
-1. **Record the version.** `hl_replay.__version__` gives the version; every
+1. **Record the version.** `hyperghost.__version__` gives the version; every
    `Simulation.assumptions` dict also records it, with the latency, fees and
    fill rules used.
 2. **Record the data.** For the Oxford and July 2026 data, record the

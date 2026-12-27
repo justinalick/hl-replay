@@ -783,37 +783,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hl-replay"
-version = "0.12.0"
-dependencies = [
- "criterion",
- "csv",
- "dhat",
- "flate2",
- "hftbacktest",
- "notify",
- "proptest",
- "rust_decimal",
- "rustc-hash 2.1.4",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tungstenite",
-]
-
-[[package]]
-name = "hl-replay-py"
-version = "0.12.0"
-dependencies = [
- "flate2",
- "hl-replay",
- "pyo3",
- "serde_json",
-]
-
-[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -845,6 +814,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "hyperghost"
+version = "0.13.0"
+dependencies = [
+ "criterion",
+ "csv",
+ "dhat",
+ "flate2",
+ "hftbacktest",
+ "notify",
+ "proptest",
+ "rust_decimal",
+ "rustc-hash 2.1.4",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tungstenite",
+]
+
+[[package]]
+name = "hyperghost-py"
+version = "0.13.0"
+dependencies = [
+ "flate2",
+ "hyperghost",
+ "pyo3",
+ "serde_json",
 ]
 
 [[package]]

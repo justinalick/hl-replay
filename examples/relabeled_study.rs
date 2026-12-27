@@ -18,11 +18,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::replay::next_block;
-use hl_replay::study::{self, Arm, DEFAULT_HORIZONS_NS, Report};
-use hl_replay::{Class, Event, Scale};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::replay::next_block;
+use hyperghost::study::{self, Arm, DEFAULT_HORIZONS_NS, Report};
+use hyperghost::{Class, Event, Scale};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

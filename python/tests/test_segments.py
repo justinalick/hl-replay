@@ -9,12 +9,12 @@ from it, and both are verified on load."""
 import polars as pl
 import pytest
 
-import hl_replay
+import hyperghost
 
 MID = 1_260_155_000
 
 
-class Quoter(hl_replay.Strategy):
+class Quoter(hyperghost.Strategy):
     """Quote one tick inside the touch, re-quote every 400 blocks."""
 
     def __init__(self):
@@ -33,13 +33,13 @@ class Quoter(hl_replay.Strategy):
 
 @pytest.fixture(scope="module")
 def windows(tmp_path_factory):
-    fx = hl_replay.node_fixture_paths()
-    whole = hl_replay.NodeReplay(**fx)
+    fx = hyperghost.node_fixture_paths()
+    whole = hyperghost.NodeReplay(**fx)
     mid = tmp_path_factory.mktemp("mid") / f"sol_{MID}_l4_checkpoint.json.gz"
     whole.save_l4(str(mid), "SOL", block=MID)
     c0, c1 = fx["checkpoints"]
-    first = hl_replay.NodeReplay(fx["diffs"], fx["fills"], [c0, str(mid)], "SOL", 2, to_block=MID)
-    second = hl_replay.NodeReplay(fx["diffs"], fx["fills"], [str(mid), c1], "SOL", 2)
+    first = hyperghost.NodeReplay(fx["diffs"], fx["fills"], [c0, str(mid)], "SOL", 2, to_block=MID)
+    second = hyperghost.NodeReplay(fx["diffs"], fx["fills"], [str(mid), c1], "SOL", 2)
     return whole, first, second
 
 
@@ -49,7 +49,7 @@ def test_two_windows_give_the_whole_run(windows):
     assert second.report["checkpoints_checked"] == 1
     a = whole.simulate(Quoter(), latency=2, maker_fee=-0.00002, risk=True)
     q = Quoter()
-    b = hl_replay.simulate_segments([first, second], q, latency=2, maker_fee=-0.00002, risk=True)
+    b = hyperghost.simulate_segments([first, second], q, latency=2, maker_fee=-0.00002, risk=True)
     assert len(a.fills) > 0
     assert a.fills.equals(b.fills)
     assert a.orders.equals(b.orders)
@@ -65,27 +65,27 @@ def test_two_windows_give_the_whole_run(windows):
 def test_a_gap_is_never_crossed(windows):
     whole, first, second = windows
     with pytest.raises(ValueError, match="ended at"):
-        hl_replay.simulate_segments([first, first], Quoter(), latency=2)
+        hyperghost.simulate_segments([first, first], Quoter(), latency=2)
     with pytest.raises(ValueError, match="at least one window"):
-        hl_replay.simulate_segments([], Quoter())
+        hyperghost.simulate_segments([], Quoter())
     with pytest.raises(TypeError, match="NodeReplay"):
-        hl_replay.simulate_segments([object()], Quoter())
+        hyperghost.simulate_segments([object()], Quoter())
 
 
 def test_strategy_errors_surface(windows):
     _, first, second = windows
     t = second._first_last()[1]  # first event time of window 2
 
-    class Boom(hl_replay.Strategy):
+    class Boom(hyperghost.Strategy):
         def on_block(self, ctx):
             if ctx.ts_ns > t:
                 raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
-        hl_replay.simulate_segments([first, second], Boom())
+        hyperghost.simulate_segments([first, second], Boom())
 
 
-class Taker(hl_replay.Strategy):
+class Taker(hyperghost.Strategy):
     """Buy and sell a large IOC order every 40 blocks."""
 
     def on_block(self, ctx):
@@ -98,7 +98,7 @@ def test_a_taker_rate_across_windows_gives_the_whole_run(windows):
     whole, first, second = windows
     opts = dict(latency=12, taker_rate_bps=8.0, hype_px=30.0, risk=True)
     a = whole.simulate(Taker(), **opts)
-    b = hl_replay.simulate_segments([first, second], Taker(), **opts)
+    b = hyperghost.simulate_segments([first, second], Taker(), **opts)
     assert len(a.fills) > 0
     assert a.fills.equals(b.fills) and a.orders.equals(b.orders) and a.pnl == b.pnl
 
@@ -124,4 +124,4 @@ def test_bad_taker_rates_raise(windows):
         with pytest.raises(ValueError):
             whole.simulate(Taker(), **kw)
     with pytest.raises(ValueError, match="before the fees"):
-        hl_replay.OxfordReplay(*hl_replay.fixture_paths(), "BTC").simulate(Taker(), taker_rate_bps=1)
+        hyperghost.OxfordReplay(*hyperghost.fixture_paths(), "BTC").simulate(Taker(), taker_rate_bps=1)

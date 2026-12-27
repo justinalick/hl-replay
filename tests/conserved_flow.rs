@@ -25,11 +25,11 @@
 //! Everyone's actions are the same in both worlds. How others would react
 //! to the order is not modeled here or anywhere else in the crate.
 
-use hl_replay::book::Book;
-use hl_replay::fidelity;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator, Tif};
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::book::Book;
+use hyperghost::fidelity;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator, Tif};
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use proptest::prelude::*;
 
 /// Order id of `X`.

@@ -1,12 +1,12 @@
 # Limits of a simulation result
 
-Every `Simulation` from `simulate` carries `assumptions`, a JSON-safe record of what the result rests on, and `caveats`, a short list of `{"code", "text", "doc"}` derived from `assumptions` alone (`hl_replay.caveats.caveats`, a pure function). This page lists every caveat code: what triggers it, which way it biases a result where the evidence says so, and where that evidence is. The keys of `assumptions` are documented on `hl_replay.Simulation`.
+Every `Simulation` from `simulate` carries `assumptions`, a JSON-safe record of what the result rests on, and `caveats`, a short list of `{"code", "text", "doc"}` derived from `assumptions` alone (`hyperghost.caveats.caveats`, a pure function). This page lists every caveat code: what triggers it, which way it biases a result where the evidence says so, and where that evidence is. The keys of `assumptions` are documented on `hyperghost.Simulation`.
 
 ```python
-import json, hl_replay
+import json, hyperghost
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
-sim = r.simulate(hl_replay.Strategy())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
+sim = r.simulate(hyperghost.Strategy())
 record = json.dumps({"assumptions": sim.assumptions, "caveats": sim.caveats}, allow_nan=False)
 print([c["code"] for c in sim.caveats])
 # ['fills_err_low', 'no_reaction', 'order_types_guessed', 'priority_fees_unpaid']
@@ -42,7 +42,7 @@ With `impact=True` they take size from the historical orders they hit and each l
 
 `latency` counts blocks that touch the coin, the replay's time unit, not milliseconds: an action submitted after block `t` takes effect in block `t + latency`. That is at least `latency` chain blocks, and longer in wall-clock time when the coin is quiet (offline, about 86 ms per SOL block). `assumptions["options"]["latency_unit"]` is always `"blocks"`.
 
-**Evidence:** [latency.md](latency.md#limits), [README](../README.md#hl-replay).
+**Evidence:** [latency.md](latency.md#limits), [README](../README.md#hyperghost).
 
 ## `cancel_timing_counterfactual`
 

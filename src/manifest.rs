@@ -1,4 +1,4 @@
-//! `hl-replay manifest` (feature `tools`): one line per block of recorded
+//! `hyperghost manifest` (feature `tools`): one line per block of recorded
 //! node output, with what each stream held and the book after the block, so
 //! that two readers can find the first block where they differ.
 //!
@@ -31,7 +31,7 @@ use crate::snapshot::decimal;
 mod compare;
 pub use compare::{Comparison, compare};
 
-const FORMAT: &str = "hl-replay block manifest";
+const FORMAT: &str = "l4 block manifest";
 const VERSION: u64 = 1;
 const TAG: &str = "hlbm1";
 /// More blocks than this in one file is a damaged block number or a slip in

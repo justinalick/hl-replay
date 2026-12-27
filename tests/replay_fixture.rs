@@ -1,9 +1,9 @@
 //! Replay on the committed fixture: block and batch structure, determinism,
 //! gaps.
 
-use hl_replay::Class;
-use hl_replay::oxford::Joined;
-use hl_replay::replay::{Digest, Replay, ReplayConfig};
+use hyperghost::Class;
+use hyperghost::oxford::Joined;
+use hyperghost::replay::{Digest, Replay, ReplayConfig};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -34,7 +34,7 @@ fn joined() -> Joined {
     common::load().reconciled()
 }
 
-fn run(joined: &Joined) -> (u64, Digest, hl_replay::Snapshot) {
+fn run(joined: &Joined) -> (u64, Digest, hyperghost::Snapshot) {
     let mut r = Replay::new(
         joined.seeded_book().unwrap(),
         &joined.events,

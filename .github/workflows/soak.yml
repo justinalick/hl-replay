@@ -1,6 +1,6 @@
 name: Live soak
 
-# `hl-replay serve` against a fake node that misbehaves, about a minute.
+# `hyperghost serve` against a fake node that misbehaves, about a minute.
 # Its own workflow because it depends on timing. The day-long run is by hand:
 # docs/running-live.md.
 on:

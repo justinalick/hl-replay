@@ -4,13 +4,13 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::market::{Market, Markets};
-use hl_replay::multi::MultiReplay;
-use hl_replay::node::{self, Checkpoint, NodeData, NodeReader, read_checkpoint_file};
-use hl_replay::replay::{Digest, Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator, Tif};
-use hl_replay::strategy::{Fees, Pnl};
-use hl_replay::{Side, Sz};
+use hyperghost::market::{Market, Markets};
+use hyperghost::multi::MultiReplay;
+use hyperghost::node::{self, Checkpoint, NodeData, NodeReader, read_checkpoint_file};
+use hyperghost::replay::{Digest, Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator, Tif};
+use hyperghost::strategy::{Fees, Pnl};
+use hyperghost::{Side, Sz};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 

@@ -1,14 +1,14 @@
 {
-  "name": "hl-replay",
-  "displayName": "hl-replay",
+  "name": "hyperghost",
+  "displayName": "hyperghost",
   "version": "0.1.0",
   "description": "Replay a verified Hyperliquid L4 window from the Oxford dataset and simulate one order with exact queue position, block-batch matching and latency in blocks",
   "author": {
     "name": "Justin Alick",
     "url": "https://github.com/justinalick"
   },
-  "homepage": "https://github.com/justinalick/hl-replay",
-  "repository": "https://github.com/justinalick/hl-replay",
+  "homepage": "https://github.com/justinalick/hyperghost",
+  "repository": "https://github.com/justinalick/hyperghost",
   "license": "MIT OR Apache-2.0",
   "keywords": [
     "hyperliquid",

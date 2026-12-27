@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Save Hyperliquid's market metadata for hl-replay's Markets::from_info_dir:
+# Save Hyperliquid's market metadata for hyperghost's Markets::from_info_dir:
 # perpDexs.json, meta.json (main dex) and meta_<dex>.json for each HIP-3 dex.
 # Usage: scripts/fetch_markets.sh OUT_DIR [INFO_URL]
 # INFO_URL defaults to the public API (testnet: https://api.hyperliquid-testnet.xyz/info).

@@ -1,10 +1,10 @@
-//! `hl-replay manifest`: write, compare and show per-block manifests.
+//! `hyperghost manifest`: write, compare and show per-block manifests.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hl_replay::manifest::{self, Inputs};
-use hl_replay::source::{NodeDir, Window, height_in_name};
+use hyperghost::manifest::{self, Inputs};
+use hyperghost::source::{NodeDir, Window, height_in_name};
 
 use super::{MarketArg, current_command, help_for, parse_market, resolve_markets, usage};
 

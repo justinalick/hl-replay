@@ -1,10 +1,10 @@
 //! Book rebuilding: the book at a checkpoint's block equals the node's own
 //! checkpoint, and an exported L4 file reads back as the same book.
 
-use hl_replay::node::{NodeReader, open, read_checkpoint, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::snapshot::{At, book_at, l2, write_l2_csv, write_l4};
-use hl_replay::{Scale, Side};
+use hyperghost::node::{NodeReader, open, read_checkpoint, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::snapshot::{At, book_at, l2, write_l2_csv, write_l4};
+use hyperghost::{Scale, Side};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -14,7 +14,7 @@ fn scale() -> Scale {
     Scale::perp(2)
 }
 
-fn checkpoint(h: u64) -> hl_replay::node::Checkpoint {
+fn checkpoint(h: u64) -> hyperghost::node::Checkpoint {
     read_checkpoint_file(
         format!("{DIR}/sol_{h}_l4_checkpoint.json.gz"),
         "SOL",

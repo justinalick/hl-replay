@@ -6,12 +6,12 @@
 use std::io::Read;
 use std::num::NonZeroU64;
 
-use hl_replay::node::{
+use hyperghost::node::{
     Checkpoint, NodeData, NodeReader, open, read_checkpoint, read_checkpoint_file, verified_replay,
 };
-use hl_replay::replay::ReplayConfig;
-use hl_replay::sim::{SimConfig, Simulator, Tif};
-use hl_replay::{Px, Scale, Side, Sz};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::sim::{SimConfig, Simulator, Tif};
+use hyperghost::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -39,7 +39,7 @@ fn diffs() -> Box<dyn std::io::BufRead> {
     open(format!("{}_node_raw_book_diffs.jsonl.gz", base())).unwrap()
 }
 
-fn try_read(fills: &[u8]) -> Result<NodeData, hl_replay::node::NodeError> {
+fn try_read(fills: &[u8]) -> Result<NodeData, hyperghost::node::NodeError> {
     NodeReader::new("SOL", scale()).read(diffs(), fills)
 }
 
@@ -269,7 +269,7 @@ fn alo_ask_at_our_price(statuses: Option<&str>) -> Sz {
     // The book after block 104: the fillers and the post-only ask rest.
     let mut end = seed.clone();
     end.height = 104;
-    let filler_order = |oid| hl_replay::node::CheckpointOrder {
+    let filler_order = |oid| hyperghost::node::CheckpointOrder {
         oid,
         side: Side::Bid,
         px: Px(90_000),
@@ -281,7 +281,7 @@ fn alo_ask_at_our_price(statuses: Option<&str>) -> Sz {
         .extend([filler_order(1101), filler_order(1102), filler_order(1104)]);
     end.asks.insert(
         0,
-        hl_replay::node::CheckpointOrder {
+        hyperghost::node::CheckpointOrder {
             oid: 50,
             side: Side::Ask,
             px: Px(110_000),

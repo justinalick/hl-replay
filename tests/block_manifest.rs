@@ -1,5 +1,5 @@
 //! The block manifest (docs/manifest.md) built a third way: diffs and books
-//! come from hl-replay's own node reader and book, not from `hl-replay
+//! come from hyperghost's own node reader and book, not from `hyperghost
 //! manifest` or the Python reference (`scripts/block_manifest.py`). All must
 //! give the same file, byte for byte, on the two bundled node fixtures.
 
@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::BufRead;
 
-use hl_replay::Scale;
-use hl_replay::book::Book;
-use hl_replay::event::{Event, EventKind, Side};
-use hl_replay::node::{self, NodeReader};
-use hl_replay::num::{Px, Sz};
-use hl_replay::snapshot::decimal;
+use hyperghost::Scale;
+use hyperghost::book::Book;
+use hyperghost::event::{Event, EventKind, Side};
+use hyperghost::node::{self, NodeReader};
+use hyperghost::num::{Px, Sz};
+use hyperghost::snapshot::decimal;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -178,7 +178,7 @@ fn manifest(coin: &Coin, stem: &str, first: u64, last: u64, with_statuses: bool)
 
     let mut out = format!(
         concat!(
-            r#"{{"format":"hl-replay block manifest","version":1,"coin":"{}","from":{},"to":{},"#,
+            r#"{{"format":"l4 block manifest","version":1,"coin":"{}","from":{},"to":{},"#,
             r#""streams":["diffs","fills"{}],"start":{{"block":{},{}}},"seeded":[{}],"checked":[{}]}}"#,
             "\n"
         ),
@@ -255,7 +255,7 @@ fn sol_fixture_gives_the_reference_file() {
             1_260_160_000,
             false
         ),
-        "095cc99f183e3d3c3e1cd2a091ea006570cdea2e71f93732917dbbc3cdb5ac0d"
+        "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574"
     );
 }
 
@@ -273,6 +273,6 @@ fn gold_fixture_gives_the_reference_file() {
             1_260_590_000,
             true
         ),
-        "8d6d668d9b8b349401a98d927d2b516a65ff15d4f396edefe53839030f5fb3e7"
+        "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd"
     );
 }

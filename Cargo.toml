@@ -1,11 +1,11 @@
 [package]
-name = "hl-replay"
-version = "0.12.0"
+name = "hyperghost"
+version = "0.13.0"
 edition = "2024"
 rust-version = "1.87"
 description = "Execution simulator for Hyperliquid's order-by-order (L4) book: replay your own node's files or the Oxford L4 dataset, verified against L4 checkpoints, with exact queue position and simulated fills"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/justinalick/hl-replay"
+repository = "https://github.com/justinalick/hyperghost"
 readme = "README.md"
 keywords = ["hyperliquid", "orderbook", "backtesting", "microstructure", "simulation"]
 categories = ["simulation", "finance"]
@@ -22,23 +22,23 @@ rustc-hash = "2"
 ruzstd = { version = "0.9.1", features = ["hash"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-# Only for `hl-replay review`, `benchmark` and `manifest` (feature "tools").
+# Only for `hyperghost review`, `benchmark` and `manifest` (feature "tools").
 csv = { version = "1.3", optional = true }
 rust_decimal = { version = "1.36", default-features = false, features = ["std"], optional = true }
 sha2 = { version = "0.10", optional = true }
-# Only for `hl-replay serve` (feature "server").
+# Only for `hyperghost serve` (feature "server").
 tungstenite = { version = "0.30", optional = true }
 
 [features]
-# The `hl-replay` command line as a library function (`cli::run`), so the
+# The `hyperghost` command line as a library function (`cli::run`), so the
 # Python wheel can carry the command. On by default; the binary needs it.
 default = ["cli"]
 cli = []
-# A websocket server for live books: `cargo install --locked hl-replay --features server`.
+# A websocket server for live books: `cargo install --locked hyperghost --features server`.
 server = ["dep:tungstenite"]
 # Fill review, benchmark verification (docs/execution-tools.md) and block
 # manifests (docs/manifest.md):
-# `cargo install --locked hl-replay --features tools`. The Python wheel has it on.
+# `cargo install --locked hyperghost --features tools`. The Python wheel has it on.
 tools = ["dep:csv", "dep:rust_decimal", "dep:sha2"]
 
 [dev-dependencies]
@@ -70,8 +70,8 @@ must_use_candidate = "allow"
 missing_panics_doc = "allow"
 
 [[bin]]
-name = "hl-replay"
-path = "src/bin/hl-replay.rs"
+name = "hyperghost"
+path = "src/bin/hyperghost.rs"
 required-features = ["cli"]
 
 [[example]]

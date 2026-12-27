@@ -1,4 +1,4 @@
-//! hl-replay: an execution simulator for Hyperliquid's L4 order book.
+//! hyperghost: an execution simulator for Hyperliquid's L4 order book.
 //!
 //! The pipeline, one module per stage:
 //!
@@ -26,11 +26,11 @@
 //! use std::num::NonZeroU64;
 //! use std::path::Path;
 //!
-//! use hl_replay::oxford::{self, diff::parse_diffs};
-//! use hl_replay::reconcile::verified_replay;
-//! use hl_replay::replay::ReplayConfig;
-//! use hl_replay::sim::{SimConfig, Simulator, Tif};
-//! use hl_replay::{Scale, Side, Sz};
+//! use hyperghost::oxford::{self, diff::parse_diffs};
+//! use hyperghost::reconcile::verified_replay;
+//! use hyperghost::replay::ReplayConfig;
+//! use hyperghost::sim::{SimConfig, Simulator, Tif};
+//! use hyperghost::{Scale, Side, Sz};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let dir = Path::new("tests/fixtures/oxford");
@@ -69,7 +69,7 @@
 //! Design and decisions: `DESIGN.md`. Milestones: `ROADMAP.md`.
 
 // The command line (`cli`) was the binary and names this crate by name.
-extern crate self as hl_replay;
+extern crate self as hyperghost;
 
 #[cfg(feature = "tools")]
 pub mod benchmark;

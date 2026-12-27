@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from hl_replay_mcp import server
-from hl_replay_mcp.core import CAVEATS, SUFFIXES, Refused, Store
+from hyperghost_mcp import server
+from hyperghost_mcp.core import CAVEATS, SUFFIXES, Refused, Store
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "oxford"
 STEM = str(FIX / "btc_20251201_00")
@@ -54,12 +54,12 @@ def test_refuses_missing_files(tmp_path):
 
 
 def test_fixture_keyword(monkeypatch):
-    import hl_replay
+    import hyperghost
 
-    monkeypatch.setattr(hl_replay, "fixture_paths", lambda: tuple(STEM + s for s in SUFFIXES.values()), raising=False)
+    monkeypatch.setattr(hyperghost, "fixture_paths", lambda: tuple(STEM + s for s in SUFFIXES.values()), raising=False)
     assert Store().load("fixture")["window"] == "btc_20251201_00"
-    monkeypatch.delattr(hl_replay, "fixture_paths")
-    with pytest.raises(Refused, match="0.4.1"):
+    monkeypatch.delattr(hyperghost, "fixture_paths")
+    with pytest.raises(Refused, match="upgrade it"):
         Store().load("fixture")
 
 
@@ -147,14 +147,14 @@ def test_window_id_collision_preserves_existing_windows(tmp_path):
 
 
 def test_runs_on_the_bindings_in_this_repository():
-    # The requirement once capped hl-replay below the current release, so
+    # The requirement once capped hyperghost below the current release, so
     # installing this package replaced the build under test with an old one.
     import re
     from importlib.metadata import version
 
     cargo = (Path(__file__).resolve().parents[2] / "python/Cargo.toml").read_text()
     here = re.search(r'^version = "([^"]+)"', cargo, re.M).group(1)
-    assert version("hl-replay") == here
+    assert version("hyperghost") == here
 
 
 def test_caveats_do_not_contradict_each_other():

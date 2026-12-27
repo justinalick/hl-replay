@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use hl_replay::Scale;
-use hl_replay::live::{Health, Live, LiveConfig, Note};
-use hl_replay::node::open;
+use hyperghost::Scale;
+use hyperghost::live::{Health, Live, LiveConfig, Note};
+use hyperghost::node::open;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -367,14 +367,14 @@ fn kept_snapshots_stay_kept() {
     assert!(kept.exists());
 }
 
-/// After a reboot `hl-replay live` can start before the node has written
+/// After a reboot `hyperghost live` can start before the node has written
 /// anything. That exits 1, so a service manager tries again; 2 is kept for
 /// a command that can never work.
 #[test]
 fn a_node_that_has_not_written_yet_is_worth_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let run = |market: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_hyperghost"))
             .arg("live")
             .arg(dir.path())
             .arg("--checkpoints")

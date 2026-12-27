@@ -69,7 +69,7 @@ pub(super) fn stage(paths: &[PathBuf]) -> io::Result<Vec<NamedTempFile>> {
         .zip(modes)
         .map(|(p, prior)| {
             let mut builder = tempfile::Builder::new();
-            builder.prefix(".hl-replay-").suffix(".npy.partial");
+            builder.prefix(".hyperghost-").suffix(".npy.partial");
             // For new outputs, ask for the same umask-filtered mode as
             // File::create. Keep replacements private until publication.
             if prior.is_none() {

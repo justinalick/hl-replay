@@ -1,7 +1,7 @@
 //! Market rules for several coins, HIP-3 included (ROADMAP.md M30).
 
-use hl_replay::market::{self, MarginMode, Market};
-use hl_replay::strategy::Fees;
+use hyperghost::market::{self, MarginMode, Market};
+use hyperghost::strategy::Fees;
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;

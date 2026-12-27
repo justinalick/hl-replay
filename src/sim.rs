@@ -996,7 +996,7 @@ impl<'a> Simulator<'a> {
     }
 
     /// Simulate on a replay nobody checked: hand-built events in tests,
-    /// or data from a source hl-replay cannot reconcile. Fills on such a
+    /// or data from a source hyperghost cannot reconcile. Fills on such a
     /// replay are only as good as its events. Wraps a replay that has not
     /// started yet, or that is between blocks.
     #[must_use]

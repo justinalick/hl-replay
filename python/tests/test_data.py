@@ -1,4 +1,4 @@
-"""hl_replay.data, offline: synthetic Zenodo archives on a local server.
+"""hyperghost.data, offline: synthetic Zenodo archives on a local server.
 
 The archives are rebuilt from the bundled Oxford fixture, with the fields
 the fetcher must remove put back (book diff `user`, trade addresses and
@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
-from hl_replay import data
+import hyperghost
+from hyperghost import data
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTRACTOR = ROOT / "scripts" / "extract_oxford_fixture.py"
@@ -54,7 +54,7 @@ def tar_bytes(members):
 @functools.lru_cache(maxsize=None)
 def source_members():
     """The hour's three source members, as Zenodo would hold them."""
-    diffs_p, stat_p, trades_p = hl_replay.fixture_paths()
+    diffs_p, stat_p, trades_p = hyperghost.fixture_paths()
     statuses = gzip.decompress(Path(stat_p).read_bytes())
     recs = [statuses[i:i + RECORD.size] for i in range(0, len(statuses), RECORD.size)]
     out = []
@@ -211,10 +211,10 @@ def test_fetch_reconciles_and_writes_manifest(server, tmp_path):
     assert len(st) % RECORD.size == 0
     assert all(st[i + 13] not in (0, 3, 6, 8, 15, 17) for i in range(0, len(st), RECORD.size))
     # Every kept record is the fixture's, byte for byte, in order.
-    fixture = gzip.decompress(Path(hl_replay.fixture_paths()[1]).read_bytes())
+    fixture = gzip.decompress(Path(hyperghost.fixture_paths()[1]).read_bytes())
     assert fixture.startswith(st)
 
-    r = hl_replay.OxfordReplay(*paths, coin="BTC")
+    r = hyperghost.OxfordReplay(*paths, coin="BTC")
     assert r.report["events"] > 0
 
 
@@ -327,7 +327,7 @@ def test_coverage_is_json_and_names_the_limits():
     assert (ox["start"], ox["end"]) == ("2025-12-01T00:00:00Z", "2025-12-31T23:59:59Z")
     assert ox["license"] == "CC-BY-4.0" and ox["doi"] == "10.5281/zenodo.18184441"
     assert {c["paths"] for c in cov if c["source"] == "bundled"} >= {
-        "hl_replay.fixture_paths()", "hl_replay.node_fixture_paths()"}
+        "hyperghost.fixture_paths()", "hyperghost.node_fixture_paths()"}
     node = next(c for c in cov if c["source"] == "your node")
     assert any("2026" in n for n in node["notes"])
 
@@ -428,7 +428,7 @@ def test_works_without_lzma_until_fetch(server, tmp_path):
     code = (
         "import sys\n"
         "sys.modules['_lzma'] = None\n"
-        "import hl_replay.data as d\n"
+        "import hyperghost.data as d\n"
         "assert d.coverage()[0]['coins'] == ['BTC', 'ETH', 'SOL']\n"
         "assert 'lzma' not in sys.modules or sys.modules['lzma'] is None\n"
         "try:\n"
@@ -470,6 +470,10 @@ def test_reuse_requires_the_same_request(server, tmp_path):
     man.write_text("{not json")
     with pytest.raises(data.FetchError, match="cannot be read"):
         data.fetch_oxford("BTC", START, minutes=2, dest=dest, base_url=server.base)
+    # A set fetched by 0.12.0 or earlier, under the project's old name.
+    man.write_text(good.replace("hyperghost.data", "hl_replay.data"))
+    assert "hl_replay.data" in man.read_text()
+    assert data.fetch_oxford("BTC", START, minutes=2, dest=dest, base_url=server.base) == paths
     man.write_text(good)
     assert tree(dest) == before and len(server.requests) == n  # nothing fetched, nothing overwritten
 
