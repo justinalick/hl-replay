@@ -845,6 +845,14 @@ impl ChainClock {
         n.checked_sub(1).map(|i| self.heights[i])
     }
 
+    /// When the block at `height` was seen, on [`Self::basis`]; `None` when
+    /// it is not in the file.
+    #[must_use]
+    pub fn seen_ns(&self, height: u64) -> Option<u64> {
+        let i = self.heights.binary_search(&height).ok()?;
+        Some(self.clock_ns[i])
+    }
+
     /// Blocks are missing from the file between heights `a` and `b`, so a
     /// count of blocks across them means nothing.
     #[must_use]

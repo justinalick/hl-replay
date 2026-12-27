@@ -5,6 +5,7 @@
 mod cost_series;
 mod live;
 mod multi;
+mod outside;
 mod risk;
 mod tools;
 
@@ -1786,6 +1787,7 @@ fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
 #[pymodule]
 fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
+    m.add_function(wrap_pyfunction!(outside::block_clock, m)?)?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;

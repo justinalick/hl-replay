@@ -1,0 +1,466 @@
+"""Outside prices and a hedge on a second market.
+
+A strategy that quotes one Hyperliquid market can also read prices from
+somewhere else (Binance, another Hyperliquid coin, your own signal) and
+hedge there with taker orders::
+
+    from hyperghost import outside
+
+    binance = outside.Feed(quotes)      # Polars: exch_ns, recv_ns, bid, ask, bid_sz, ask_sz
+    sim = outside.simulate(
+        replay, MyQuoter(), {"binance": binance},
+        hedges={"binance": outside.Hedge(delay_ms=5, fee=0.0004)},
+        latency=6, maker_fee=0.00015)
+    sim.total["net"]                    # both legs
+
+The point is time. At each block the strategy gets the last price your
+machine had **received** by the moment it could act on that block, and
+never one received after its order must already have been on its way. See
+``docs/outside-prices.md``.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+
+import polars as pl
+
+import hyperghost
+
+from ._hyperghost import block_clock as _block_clock
+
+__all__ = ["Feed", "Hedge", "simulate"]
+
+_MS = 1_000_000
+# A recording whose node wrote its median block later than this was catching
+# up, so its write times are no clock (the limit order-latency uses).
+_BEHIND_NS = 2_000 * _MS
+
+
+def _ns(ms, what: str) -> int:
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+        raise ValueError(f"{what} must be a number of milliseconds, 0 or more")
+    return round(ms * _MS)
+
+
+def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
+    """(stamp, seen) in ns of every replayed block."""
+    if block_seen != "node":
+        delay = _ns(block_seen, "block_seen")
+        stamps, _ = _block_clock(replay._session, None)
+        return stamps, [t + delay for t in stamps]
+    hint = "give the delay after the block's stamp in ms instead, such as block_seen=245"
+    diffs = getattr(replay, "_diffs", None)
+    if diffs is None:
+        raise ValueError(f"this data does not say when a node had each block: {hint}")
+    stamps, written = _block_clock(replay._session, diffs)
+    if written is None:
+        raise ValueError(f"the diffs carry no node write time (local_time): {hint}")
+    lag = sorted(w - t for w, t in zip(written, stamps))
+    if lag and lag[len(lag) // 2] > _BEHIND_NS:
+        raise ValueError(
+            f"the node wrote its median block {lag[len(lag) // 2] / 1e9:.0f} s after the block's stamp: it "
+            f"was catching up, so its write times do not say when you would have seen a block; {hint}")
+    return stamps, written
+
+
+class Feed:
+    """Prices from outside the replayed market, with the time each arrived.
+
+    ``data`` is a Polars frame with one row per message. Times are ns since
+    the Unix epoch:
+
+    - ``recv_ns``: when your machine received it, on the clock of the
+      machine that recorded the Hyperliquid data;
+    - ``exch_ns``: when the venue stamped it. Needed to hedge on the feed;
+    - ``bid``, ``ask`` (and ``bid_sz``, ``ask_sz``): the best quote, needed
+      to hedge on the feed. A null is an empty side;
+    - any other column, such as a signal of your own.
+
+    Without ``recv_ns``, give ``delay_ms``: every message is then taken as
+    received that long after ``exch_ns``. A constant is kinder than a real
+    connection, which is slowest when prices move.
+    """
+
+    def __init__(self, data: pl.DataFrame, *, delay_ms: float | None = None) -> None:
+        self._discrete = False
+        cols = set(data.columns)
+        if "recv_ns" in cols:
+            if delay_ms is not None:
+                raise ValueError("the data has recv_ns: leave delay_ms out")
+        elif "exch_ns" not in cols or delay_ms is None:
+            raise ValueError("a feed needs recv_ns, or exch_ns and delay_ms")
+        for c in ("recv_ns", "exch_ns"):
+            if c not in cols:
+                continue
+            s = data[c]
+            if not s.dtype.is_integer() or s.null_count():
+                raise ValueError(f"{c} must be integers (ns since the Unix epoch), with no nulls")
+            # 2001 to 2096 in ns; seconds, ms and us all fall below.
+            if len(s) and not (10**18 <= s.min() and s.max() < 4 * 10**18):
+                raise ValueError(f"{c} is not in ns since the Unix epoch: "
+                                 "multiply ms by 1_000_000 or us by 1_000")
+            data = data.with_columns(pl.col(c).cast(pl.Int64))
+        if not data.height:
+            raise ValueError("the feed is empty")
+        if delay_ms is not None:
+            data = data.with_columns(recv_ns=pl.col("exch_ns") + _ns(delay_ms, "delay_ms"))
+        prices = [c for c in ("bid", "ask", "bid_sz", "ask_sz") if c in cols]
+        data = data.with_columns(pl.col(prices).cast(pl.Float64).fill_nan(None))
+        for c in prices:
+            low = data[c].min()
+            if low is not None and (low < 0 or (low == 0 and c in ("bid", "ask"))
+                                    or not math.isfinite(data[c].max())):
+                raise ValueError(f"{c} must be positive and finite, or null for an empty side")
+        if {"bid", "ask"} <= cols:
+            crossed = data.filter(pl.col("bid") > pl.col("ask")).height
+            if crossed:
+                raise ValueError(f"{crossed} rows have a bid above the ask: drop or fix them")
+        self.delay_p50_ms: float | None = None
+        if "exch_ns" in cols:
+            self.delay_p50_ms = (data["recv_ns"] - data["exch_ns"]).median() / _MS
+            if self.delay_p50_ms < 0:
+                raise ValueError(
+                    f"the median message was received {-self.delay_p50_ms:.1f} ms before the venue stamped "
+                    "it: the two clocks disagree, or the columns are swapped")
+        self._by_recv = data.sort("recv_ns", maintain_order=True)
+        self._recv = self._by_recv["recv_ns"]
+        self._venue = None
+        if {"exch_ns", "bid", "ask"} <= cols:
+            self._venue = data.sort("exch_ns", maintain_order=True)
+
+    @classmethod
+    def from_replay(cls, replay, *, block_seen: str | float = "node") -> Feed:
+        """The best bid and ask of another Hyperliquid market, one row per
+        block that touches it: a ``NodeReplay``, an ``OxfordReplay``, or
+        consecutive windows of one market. ``block_seen`` is as in
+        :func:`simulate`. A hedge on it fills at the worse of the quotes
+        after the last block stamped before it arrives and after the next
+        one, since the data does not say where in a block it would land."""
+        frames = []
+        for r in ([replay] if hasattr(replay, "simulate") else replay):
+            stamps, seen = _clock(r, block_seen)
+            top = r.top_of_book()
+            frames.append(pl.DataFrame({
+                "exch_ns": stamps, "recv_ns": seen,
+                "bid": top["bid_px_0"], "ask": top["ask_px_0"],
+                "bid_sz": top["bid_sz_0"], "ask_sz": top["ask_sz_0"],
+            }))
+        if not frames:
+            raise ValueError("no windows")
+        feed = cls(pl.concat(frames))
+        feed._discrete = True
+        return feed
+
+
+@dataclass(frozen=True)
+class Hedge:
+    """How taker orders on a feed's venue trade.
+
+    ``delay_ms`` is the one-way time from your machine to the venue; the
+    fill is known to the strategy the same time after it happens. ``fee``
+    is the taker fee as a fraction of notional. A quote older than
+    ``max_quote_age_ms`` when the order arrives is a hole in the recording,
+    not a price: the order does not fill (status ``"no_quote"``)."""
+
+    delay_ms: float
+    fee: float
+    max_quote_age_ms: float = 5_000.0
+
+    def __post_init__(self):
+        _ns(self.delay_ms, "Hedge.delay_ms")
+        _ns(self.max_quote_age_ms, "Hedge.max_quote_age_ms")
+        if not math.isfinite(self.fee):
+            raise ValueError("Hedge.fee must be finite")
+
+
+class Tick:
+    """One message of a feed: its columns as attributes, ``mid``, and
+    ``age_ms``, the time since your machine received it."""
+
+    __slots__ = ("_frame", "_row", "age_ms")
+
+    def __init__(self, frame, row, age_ns):
+        self._frame, self._row, self.age_ms = frame, row, age_ns / _MS
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name not in self._frame.columns:
+            raise AttributeError(f"the feed has no column {name!r}")
+        return self._frame[name][self._row]
+
+    @property
+    def mid(self):
+        bid, ask = self.bid, self.ask
+        return None if bid is None or ask is None else (bid + ask) / 2
+
+
+class Context:
+    """What a strategy gets in :func:`simulate`: everything
+    :class:`hyperghost.Context` has, and
+
+    - ``feeds``: feed name to its last :class:`Tick` received, or None;
+    - ``hedge(name, side, sz)``: send a taker order, ``"buy"`` or
+      ``"sell"``, to a feed's venue; returns its id;
+    - ``hedge_fills``: the answers received since the last call, as dicts
+      with the columns of ``sim.hedges``;
+    - ``hedge_pending``: id to (name, side, sz) of hedges not answered yet;
+    - ``hedge_position``: name to the net size held there, by the answers
+      received;
+    - ``seen_ns``: when your machine had this block, which is when hedges
+      go out; ``prices_ns``: no price in ``feeds`` was received after it.
+    """
+
+    def __init__(self, base, run, at):
+        self._base, self._run = base, run
+        self.seen_ns = self.prices_ns = None
+        self.feeds = dict.fromkeys(run.feeds)
+        self.hedge_fills: list[dict] = []
+        if at is not None:
+            self.seen_ns, self.prices_ns = run.seen[at], run.prices[at]
+            for name, feed in run.feeds.items():
+                row = run.rows[name][at]
+                if row >= 0:
+                    self.feeds[name] = Tick(feed._by_recv, row, self.prices_ns - feed._recv[row])
+            self.hedge_fills = run.answers(self.seen_ns)
+        self.hedge_pending = {h["id"]: (h["feed"], h["side"], h["sz"]) for h in run.pending}
+        self.hedge_position = dict(run.position)
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name == "_base":
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
+    def hedge(self, name: str, side: str, sz: float) -> int:
+        if self.seen_ns is None:
+            raise ValueError("hedge from on_block: before the first block there is no send time")
+        h = self._run.send(name, side, sz, self.seen_ns)
+        self.hedge_pending[h["id"]] = (name, side, h["sz"])
+        return h["id"]
+
+
+_HEDGES = {"id": pl.Int64, "feed": pl.String, "side": pl.String, "sz": pl.Float64, "filled": pl.Float64,
+           "px": pl.Float64, "fee": pl.Float64, "status": pl.String, "sent_ns": pl.Int64,
+           "arrive_ns": pl.Int64, "known_ns": pl.Int64}
+
+
+class _Run(hyperghost.Strategy):
+    """The user's strategy as the simulator sees it: adds the feeds to each
+    call and carries the hedges."""
+
+    def __init__(self, strategy, feeds, hedges, block_seen, order_ns, k):
+        self.inner, self.feeds, self.venues = strategy, feeds, hedges
+        self.block_seen, self.order_ns, self.k = block_seen, order_ns, k
+        self.stamps: list[int] = []
+        self.seen: list[int] = []
+        self.prices: list[int] = []
+        self.rows: dict[str, list[int]] = {n: [] for n in feeds}
+        self.sent: list[dict] = []
+        self.pending: list[dict] = []
+        self.position = dict.fromkeys(hedges, 0.0)
+        self.used: dict[tuple, float] = {}
+
+    def add_window(self, replay) -> None:
+        stamps, seen = _clock(replay, self.block_seen)
+        floor = self.seen[-1] if self.seen else 0
+        prices = []
+        for i, s in enumerate(seen):
+            seen[i] = floor = max(floor, s)
+            # An order sent now lands k blocks on. Past the end of the window
+            # its block is not known yet, only that it is not earlier than
+            # the last one here.
+            lands = stamps[min(i + self.k, len(stamps) - 1)]
+            prices.append(min(floor, lands - self.order_ns))
+        self.stamps += stamps
+        self.seen += seen
+        self.prices += prices
+        cut = pl.Series(prices, dtype=pl.Int64)
+        for name, feed in self.feeds.items():
+            if prices:
+                self.rows[name] += [int(i) - 1 for i in feed._recv.search_sorted(cut, side="right")]
+
+    def on_start(self, ctx):
+        if hasattr(self.inner, "on_start"):
+            self.inner.on_start(Context(ctx, self, None))
+
+    def on_block(self, ctx):
+        if hasattr(self.inner, "on_block"):
+            self.inner.on_block(Context(ctx, self, ctx.block))
+
+    def answers(self, now: int) -> list[dict]:
+        out = [h for h in self.pending if h["known_ns"] <= now]
+        if out:
+            self.pending = [h for h in self.pending if h["known_ns"] > now]
+            for h in out:
+                self.position[h["feed"]] += h["filled"] if h["side"] == "buy" else -h["filled"]
+        return [dict(h) for h in out]
+
+    def send(self, name, side, sz, now) -> dict:
+        if name not in self.venues:
+            raise ValueError(f"no hedge venue {name!r}: give hedges={{{name!r}: Hedge(...)}} to simulate")
+        if side not in ("buy", "sell"):
+            raise ValueError("side must be 'buy' or 'sell'")
+        sz = float(sz)
+        if not (math.isfinite(sz) and sz > 0):
+            raise ValueError("a hedge size must be positive")
+        v = self.venues[name]
+        delay = _ns(v.delay_ms, "Hedge.delay_ms")
+        arrive = now + delay
+        px, filled, done = self._take(name, side, sz, arrive)
+        h = {"id": len(self.sent), "feed": name, "side": side, "sz": sz, "filled": filled, "px": px,
+             "fee": 0.0 if px is None else px * filled * v.fee,
+             "status": "no_quote" if px is None else "filled" if filled == sz else "partial" if filled else "missed",
+             "sent_ns": now, "arrive_ns": arrive, "known_ns": done + delay}
+        self.sent.append(h)
+        self.pending.append(h)
+        return h
+
+    def _take(self, name, side, sz, arrive):
+        """(price or None, size filled, time) of a taker order that reaches
+        the venue at ``arrive``: the touch, up to the size shown there that
+        this run has not taken already."""
+        feed = self.feeds[name]
+        q, times = feed._venue, feed._venue["exch_ns"]
+        at = int(times.search_sorted(arrive, side="right")) - 1
+        if at < 0 or arrive - times[at] > _ns(self.venues[name].max_quote_age_ms, "max_quote_age_ms"):
+            return None, 0.0, arrive
+        rows, done = [at], arrive
+        if feed._discrete and times[at] != arrive:
+            if at + 1 == len(times):
+                return None, 0.0, arrive
+            rows.append(at + 1)
+            done = times[at + 1]
+        col = "ask" if side == "buy" else "bid"
+        pxs = [q[col][r] for r in rows]
+        if None in pxs:
+            return None, 0.0, done
+        px = max(pxs) if side == "buy" else min(pxs)
+        if f"{col}_sz" in q.columns:
+            shown = min(q[f"{col}_sz"][r] or 0.0 for r in rows)
+            key = (name, side, rows[-1])
+            took = self.used.get(key, 0.0)
+            sz = min(sz, max(shown - took, 0.0))
+            self.used[key] = took + sz
+        return px, sz, done
+
+    def results(self):
+        """(frame, PnL per venue), every hedge included."""
+        frame = pl.DataFrame(self.sent, schema=_HEDGES)
+        pnl = {}
+        for name, v in self.venues.items():
+            mine = [h for h in self.sent if h["feed"] == name]
+            sign = lambda h: 1.0 if h["side"] == "buy" else -1.0
+            pos = math.fsum(sign(h) * h["filled"] for h in mine)
+            cash = -math.fsum(sign(h) * h["filled"] * h["px"] for h in mine if h["px"] is not None)
+            fees = math.fsum(h["fee"] for h in mine)
+            mark = None
+            if self.seen:
+                end = max([self.seen[-1]] + [h["known_ns"] for h in mine])
+                q = self.feeds[name]._venue
+                at = int(q["exch_ns"].search_sorted(end, side="right")) - 1
+                if at >= 0 and end - q["exch_ns"][at] <= _ns(v.max_quote_age_ms, "max_quote_age_ms"):
+                    b, a = q["bid"][at], q["ask"][at]
+                    mark = None if b is None or a is None else (b + a) / 2
+            flat = abs(pos) < 1e-12
+            inv = 0.0 if flat else None if mark is None else pos * mark
+            gross = None if inv is None else cash + inv
+            pnl[name] = {"position": 0.0 if flat else pos, "cash": cash, "mark": mark, "inventory": inv,
+                         "gross": gross, "fees": fees, "net": None if gross is None else gross - fees,
+                         "notional": math.fsum(h["filled"] * h["px"] for h in mine if h["px"] is not None),
+                         "hedges": len(mine), "unfilled": sum(h["filled"] < h["sz"] for h in mine)}
+        return frame, pnl
+
+
+def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedge] | None = None,
+             block_seen: str | float = "node", order_ms: float = 0.0, **options) -> hyperghost.Simulation:
+    """Run ``strategy`` on ``replay`` with outside prices and hedges.
+
+    ``replay`` is a ``NodeReplay``, an ``OxfordReplay``, or consecutive node
+    windows as :func:`hyperghost.simulate_segments` takes them. ``options``
+    are those of ``simulate`` (``latency``, fees, ``impact``...). The
+    strategy is an ordinary :class:`hyperghost.Strategy` whose ``ctx`` is a
+    :class:`Context`; one that ignores the additions gets the result plain
+    ``simulate`` gives.
+
+    ``block_seen`` says when the strategy has a block: ``"node"``, when the
+    node that recorded it had written it (its ``local_time``), or a delay in
+    ms after the block's stamp. The stamp itself is too early: the node in
+    the bundled SOL recording wrote a block a median 245 ms after it.
+
+    At each block the strategy gets the last message of each feed received
+    by then, but none received later than ``order_ms`` before the stamp of
+    the block its orders land in (``latency`` blocks on). Without that cap a
+    ``latency`` shorter than the node's delay would let an order trade on a
+    price that arrived after it. ``assumptions["outside"]["blocks_capped"]``
+    counts the blocks where it applied: if that is most of them, ``latency``
+    is too short for this node (``docs/order-latency.md``).
+
+    The result is a :class:`hyperghost.Simulation` (``pnl`` is the
+    Hyperliquid leg alone) with three more fields: ``hedges``, a frame with
+    one row per hedge; ``hedge_pnl``, venue name to ``position``, ``cash``,
+    ``mark``, ``inventory``, ``gross``, ``fees``, ``net``, ``notional``,
+    ``hedges`` and ``unfilled``; and ``total``, both legs together:
+    ``position``, ``gross``, ``fees`` and ``net``. A hedge sent just before
+    the end counts even if its answer came after it.
+    """
+    hedges = dict(hedges or {})
+    feeds = dict(feeds)
+    for name, f in feeds.items():
+        if not isinstance(f, Feed):
+            raise TypeError(f"feed {name!r} must be an outside.Feed")
+    for name, h in hedges.items():
+        if name not in feeds:
+            raise ValueError(f"hedge venue {name!r} has no feed")
+        if not isinstance(h, Hedge):
+            raise TypeError(f"hedges[{name!r}] must be an outside.Hedge")
+        if feeds[name]._venue is None:
+            raise ValueError(f"to hedge on {name!r} its feed needs exch_ns, bid and ask")
+    latency = options.get("latency", 1)
+    # Only a plain block count with no paid head start fixes the landing
+    # block. Otherwise assume the soonest one.
+    fixed = isinstance(latency, int) and not options.get("taker_rate_bps")
+    run = _Run(strategy, feeds, hedges, block_seen, _ns(order_ms, "order_ms"), max(latency, 1) if fixed else 1)
+    if hasattr(replay, "simulate"):
+        run.add_window(replay)
+        sim = replay.simulate(run, **options)
+    elif isinstance(replay, Iterable):
+        def windows():
+            for r in replay:
+                run.add_window(r)
+                yield r
+
+        sim = hyperghost.simulate_segments(windows(), run, **options)
+    else:
+        raise TypeError("replay must be a NodeReplay, an OxfordReplay or consecutive NodeReplay windows")
+    for name, rows in run.rows.items():
+        if rows and max(rows) < 0:
+            raise ValueError(f"feed {name!r} has no message received during the replay: check that both "
+                             "cover the same time")
+
+    sim.hedges, sim.hedge_pnl = run.results()
+    legs = [sim.pnl, *sim.hedge_pnl.values()]
+    add = lambda k: None if any(p[k] is None for p in legs) else math.fsum(p[k] for p in legs)
+    sim.total = {k: add(k) for k in ("position", "gross", "fees", "net")}
+
+    lag = sorted(s - t for s, t in zip(run.seen, run.stamps))
+    n = len(lag)
+    a = sim.assumptions
+    a["strategy"] = type(strategy).__name__
+    a["outside"] = {
+        "block_seen": block_seen if block_seen == "node" else float(block_seen),
+        "block_seen_p50_ms": lag[n // 2] / _MS if n else None,
+        "order_ms": float(order_ms),
+        "blocks_capped": sum(p < s for p, s in zip(run.prices, run.seen)),
+        "feeds": {name: {
+            "messages": f._by_recv.height,
+            "delay_p50_ms": f.delay_p50_ms,
+            "blocks_without_price": sum(r < 0 for r in run.rows[name]),
+            "longest_silence_ms": max(
+                ((p - f._recv[r]) / _MS for p, r in zip(run.prices, run.rows[name]) if r >= 0), default=None),
+        } for name, f in feeds.items()},
+        "hedges": {name: {**asdict(h), "sizes_known": {"bid_sz", "ask_sz"} <= set(feeds[name]._venue.columns),
+                          "hyperliquid": feeds[name]._discrete} for name, h in hedges.items()},
+    }
+    sim.caveats = hyperghost.caveats.caveats(a)
+    return sim

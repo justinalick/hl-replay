@@ -47,6 +47,8 @@ CODES = (
     "priority_rates_partial",
     "priority_rates_supplied",
     "priority_outside_fee_era",
+    "outside_prices",
+    "hedge_at_the_touch",
 )
 
 
@@ -127,6 +129,39 @@ def caveats(assumptions: dict) -> list[dict]:
             "as post-only, which sets where they run inside their block.",
         ))
     out.extend(_priority(prio))
+    out.extend(_outside(assumptions.get("outside")))
+    return out
+
+
+def _outside(outside: dict | None) -> list[dict]:
+    """For results of ``hyperghost.outside.simulate``."""
+    if not outside:
+        return []
+    out = []
+    blocks = outside.get("blocks_capped") or 0
+    if outside.get("feeds"):
+        worst = max((f.get("longest_silence_ms") or 0 for f in outside["feeds"].values()), default=0)
+        text = (
+            "Outside prices are placed by the receive times given, which nothing here can check: "
+            "a recording whose clock runs behind the node's shows prices too early. The longest a "
+            f"strategy went on one message was {worst / 1000:.1f} s."
+        )
+        if blocks:
+            text += (
+                f" In {blocks} blocks an order would have landed before the node had written the "
+                "block it reacted to, so prices there stop earlier: with many of them, latency is "
+                "too short for this node."
+            )
+        out.append(_c("outside_prices", text))
+    if outside.get("hedges"):
+        text = (
+            "Hedges are taker orders filled at the best quote after a constant delay, with no price "
+            "impact and no reaction. Both legs' cash is added as one currency, and funding, margin "
+            "and transfers are left out."
+        )
+        if not all(h.get("sizes_known") for h in outside["hedges"].values()):
+            text += " A feed without sizes fills any size at the touch."
+        out.append(_c("hedge_at_the_touch", text))
     return out
 
 
