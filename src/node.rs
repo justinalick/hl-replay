@@ -172,7 +172,7 @@ const ZSTD_MAX_WINDOW: u64 = 1 << 27;
 /// compares the checksum, so this drives its `FrameDecoder` directly.
 struct ZstFrames<R: BufRead> {
     src: R,
-    dec: ruzstd::frame_decoder::FrameDecoder,
+    dec: ruzstd::decoding::FrameDecoder,
     /// The file, for messages.
     name: String,
     /// Frames begun so far, skippable ones included: the current frame's
@@ -186,6 +186,68 @@ struct ZstFrames<R: BufRead> {
     produced: u64,
     /// The first decoding error, returned again on every later read.
     failed: Option<String>,
+}
+
+/// What a zstd frame's header says, read as RFC 8878 (section 3.1) lays it
+/// out: ruzstd does not give out the reserved bit, or whether a content size
+/// was declared.
+enum ZstHeader {
+    Data(ZstFrame),
+    /// A skippable frame and the length of its content.
+    Skip(u32),
+}
+
+struct ZstFrame {
+    /// The descriptor's reserved bit, which must be 0.
+    reserved: bool,
+    /// `Window_Size` in bytes: the content size in a single-segment frame.
+    window: u64,
+    /// `Frame_Content_Size`, if the header has one.
+    content_size: Option<u64>,
+}
+
+impl ZstHeader {
+    fn read(r: &mut impl Read) -> std::io::Result<Self> {
+        let mut u = |n: usize| -> std::io::Result<u64> {
+            let mut b = [0; 8];
+            r.read_exact(&mut b[..n])?;
+            Ok(u64::from_le_bytes(b))
+        };
+        let magic = u(4)?;
+        if (0x184D_2A50..=0x184D_2A5F).contains(&magic) {
+            let length = u(4)?;
+            return Ok(Self::Skip(u32::try_from(length).expect("4 bytes")));
+        }
+        if magic != 0xFD2F_B528 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("wrong magic number 0x{magic:08X}"),
+            ));
+        }
+        let descriptor = u(1)?;
+        let single_segment = descriptor & 0x20 != 0;
+        let window = if single_segment {
+            None
+        } else {
+            let w = u(1)?;
+            let base = 1 << (10 + (w >> 3));
+            Some(base + base / 8 * (w & 7))
+        };
+        // The dictionary id: ruzstd refuses a frame that needs one.
+        u([0, 1, 2, 4][(descriptor & 3) as usize])?;
+        let content_size = match descriptor >> 6 {
+            0 if single_segment => Some(u(1)?),
+            0 => None,
+            1 => Some(u(2)? + 256),
+            2 => Some(u(4)?),
+            _ => Some(u(8)?),
+        };
+        Ok(Self::Data(ZstFrame {
+            reserved: descriptor & 8 != 0,
+            window: window.or(content_size).expect("one of them is there"),
+            content_size,
+        }))
+    }
 }
 
 /// Reads through to `src`, keeping a copy of every byte read.
@@ -208,7 +270,7 @@ impl<R: BufRead> ZstFrames<R> {
     fn new(src: R, name: &str) -> std::io::Result<Self> {
         let mut z = Self {
             src,
-            dec: ruzstd::frame_decoder::FrameDecoder::new(),
+            dec: ruzstd::decoding::FrameDecoder::new(),
             name: name.to_owned(),
             frame: 0,
             in_frame: false,
@@ -230,7 +292,6 @@ impl<R: BufRead> ZstFrames<R> {
     /// At a frame boundary: start the next data frame, skipping skippable
     /// frames. `Ok(false)` at a clean end of the file.
     fn next_frame(&mut self) -> std::io::Result<bool> {
-        use ruzstd::frame::ReadFrameHeaderError;
         loop {
             if self.src.fill_buf()?.is_empty() {
                 if self.frame == 0 {
@@ -249,11 +310,11 @@ impl<R: BufRead> ZstFrames<R> {
                 src: &mut self.src,
                 seen: Vec::with_capacity(18),
             };
-            let header = ruzstd::frame::read_frame_header(&mut rec);
+            let header = ZstHeader::read(&mut rec);
             let seen = rec.seen;
             let frame = match header {
-                Ok((frame, _)) => frame,
-                Err(ReadFrameHeaderError::SkipFrame { length, .. }) => {
+                Ok(ZstHeader::Data(frame)) => frame,
+                Ok(ZstHeader::Skip(length)) => {
                     let want = u64::from(length);
                     let got = std::io::copy(&mut (&mut self.src).take(want), &mut std::io::sink())?;
                     if got != want {
@@ -273,32 +334,22 @@ impl<R: BufRead> ZstFrames<R> {
                     )));
                 }
             };
-            let h = &frame.header;
-            if h.descriptor.reserved_flag() {
+            if frame.reserved {
                 // `zstd -t`: "Unsupported frame parameter".
                 return Err(self.fail("bad frame header: reserved bit set"));
             }
-            let window = match h.window_size() {
-                Ok(w) => w,
-                Err(e) => return Err(self.fail(format!("bad frame header: {e}"))),
-            };
-            // R3(a): one limit for every frame, zstd's. ruzstd has none
-            // for a new decoder's first frame and 100 MiB on a reset.
+            let window = frame.window;
+            // R3(a): one limit for every frame, zstd's. ruzstd's own is
+            // 100 MiB.
             if window > ZSTD_MAX_WINDOW {
                 return Err(self.fail(format!(
                     "window of {window} bytes is over zstd's limit of {ZSTD_MAX_WINDOW} \
                      (128 MiB; `zstd -d` needs --long for it too)"
                 )));
             }
-            self.declared = match h.descriptor.frame_content_size_bytes() {
-                Ok(0) => None,
-                Ok(_) => Some(h.frame_content_size()),
-                Err(e) => return Err(self.fail(format!("bad frame header: {e:?}"))),
-            };
+            self.declared = frame.content_size;
             self.produced = 0;
-            // A new decoder for every frame: `reset` would refuse a window
-            // over ruzstd's 100 MiB that the first frame was allowed.
-            self.dec = ruzstd::frame_decoder::FrameDecoder::new();
+            self.dec.set_max_window_size(ZSTD_MAX_WINDOW);
             if let Err(e) = self.dec.reset(&mut &seen[..]) {
                 return Err(self.fail(e));
             }
@@ -337,7 +388,7 @@ impl<R: BufRead> ZstFrames<R> {
 
 impl<R: BufRead> Read for ZstFrames<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use ruzstd::frame_decoder::BlockDecodingStrategy;
+        use ruzstd::decoding::BlockDecodingStrategy;
         if let Some(msg) = &self.failed {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

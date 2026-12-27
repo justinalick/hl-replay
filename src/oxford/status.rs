@@ -114,7 +114,7 @@ impl StatusRecord {
 /// Returns [`IngestError`] if the length is not a multiple of the record size or `ts`
 /// goes backwards.
 pub fn parse_statuses(bytes: &[u8]) -> Result<Vec<StatusRecord>, IngestError> {
-    if bytes.len() % RECORD_LEN != 0 {
+    if !bytes.len().is_multiple_of(RECORD_LEN) {
         return Err(IngestError::Record {
             index: bytes.len() / RECORD_LEN,
             msg: format!(

@@ -44,7 +44,7 @@ With `with_alo_priority(own_rate, rates)` the simulator knows what every real po
 
 1. goes ahead of the orders at the back of its level that were placed less than 400 ms before it and paid less (`priority_jumped`);
 2. while its own 400 ms window is open, falls behind any later add at its level that paid more (`priority_passed`); an equal rate keeps time order;
-3. is fixed in place once its window closes.
+3. is fixed in place once its window closes, or once the window of an older order it went ahead of closes, if that order still rests behind it.
 
 An oid missing from `rates` counts as unpaid, so `rates` must cover the replayed blocks; the exception is an add the data shows jumping (`insertBefore`), which did pay something, so it is placed as it would be without rates (the lower bound below) rather than as unpaid. Without rates, the simulator falls back to the bounds it had before: adds the data shows jumping (`insertBefore`) go ahead (a lower bound), or every add in the window does (`assume_window_adds_paid`, the upper one).
 
@@ -81,6 +81,8 @@ That is the docs' sort rule, seen in 860,000 placements, and a check that rates 
 | SOL | 1,132,159 | 23.7% | 0.0002 | 0.0017 | 0.0178 | 0.100 | 104 |
 
 The two hours differ by under 2 points in the share that paid. Rates are small: the median payer on BTC pays 0.0008 bp, and nobody paid more than 0.12 bp. Paying is concentrated at the touch.
+
+> **Awaiting a rerun:** the paid rows of the next table were computed before a fix to `Simulator::with_alo_priority` (see the [changelog](../CHANGELOG.md)): an order that had outbid an older one could still be passed after its place was locked. The fix can only lower "size that outbid it later" and raise fills. The unpaid row is not affected.
 
 **What a rate buys** (`examples/priority_effect.rs`; rerun on 2026-12-25 after the node reader's class fix of 2026-12-24, every number unchanged: [corrections](corrections.md)): one lot bid at the BTC best bid every 100 blocks, canceled 100 blocks later, 770 that rested, latency 1 block:
 
