@@ -64,6 +64,7 @@ pub(super) fn trace(
         paid_takers: s.paid.as_deref().cloned(),
         replay: s.cfg,
         assume_window_adds_paid: false,
+        first_in_block: false,
     };
     let hs = fidelity::holdout_observed(&s.seed, &s.events, &ids, &opts, |oid, f| {
         predicted.push((oid, f.ts_ns, f.px.0, f.sz.0, f.block));

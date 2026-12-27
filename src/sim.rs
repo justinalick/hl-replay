@@ -674,6 +674,8 @@ struct State {
     hidden: Vec<Option<u64>>,
     /// [`Simulator::assume_window_adds_paid`].
     all_paid: bool,
+    /// [`Simulator::assume_first_in_block`].
+    first_in_block: bool,
     /// [`Simulator::with_alo_priority`]: own rate, historical rates.
     prio: Option<(u64, Arc<FxHashMap<u64, u64>>)>,
     /// Cumulative raw placement fees. Overflow is permanent for this replay.
@@ -816,6 +818,28 @@ impl<'a> Simulator<'a> {
     #[must_use]
     pub fn assume_window_adds_paid(mut self) -> Self {
         self.st.all_paid = true;
+        self
+    }
+
+    /// Take the optimistic bound of where a post-only order lands inside
+    /// its block: it runs in the block's first batch, ahead of the recorded
+    /// post-only adds, so it is in front of those at its price and live for
+    /// the takers of every batch. The default runs it in the last batch,
+    /// behind that batch's recorded post-only adds, which is the other
+    /// bound. The data does not show when in a block an order that was
+    /// never sent would have arrived, so the truth lies between the two.
+    ///
+    /// An order that would cross the book at the start of its block, and so
+    /// be rejected there, runs in the last batch as by default: the bound
+    /// takes the better of the two places.
+    ///
+    /// Only fresh post-only placements move. Modifies, cancels, and GTC and
+    /// IOC orders stay in the last batch. The bound can place the order
+    /// ahead of an add it would have been behind, so its fills are an upper
+    /// bound from placement, not a prediction.
+    #[must_use]
+    pub fn assume_first_in_block(mut self) -> Self {
+        self.st.first_in_block = true;
         self
     }
 
@@ -1249,7 +1273,8 @@ impl State {
             .map(|(px, _)| px)
     }
 
-    fn place_alo(&mut self, book: &Book, b: &Batch, id: OrderId) {
+    /// Whether post-only order `id` would cross the book as it stands.
+    fn alo_crosses(&self, book: &Book, id: OrderId) -> bool {
         let o = self.orders[id.0 as usize];
         let opp = |side| match side {
             Side::Bid => Side::Ask,
@@ -1263,11 +1288,15 @@ impl State {
                 Side::Ask => book.best_bid(),
             }
         };
-        let crosses = match o.side {
+        match o.side {
             Side::Bid => best.is_some_and(|a| o.px >= a),
             Side::Ask => best.is_some_and(|b| o.px <= b),
-        };
-        if crosses {
+        }
+    }
+
+    fn place_alo(&mut self, book: &Book, b: &Batch, id: OrderId) {
+        let o = self.orders[id.0 as usize];
+        if self.alo_crosses(book, id) {
             self.orders[id.0 as usize].status = Status::Rejected;
         } else {
             self.rest(book, id, o.sz, b.ts_ns);
@@ -1454,7 +1483,24 @@ impl State {
 impl Observer for State {
     fn on_phase(&mut self, book: &Book, b: &Batch, phase: Class) {
         self.block = b.block;
-        // Hypothetical actions join the last batch of their block.
+        if self.pending.is_empty() {
+            return;
+        }
+        // The optimistic bound: fresh post-only placements run ahead of the
+        // recorded post-only adds of the block's first batch.
+        if self.first_in_block && b.nth == 0 && phase == Class::Maker {
+            // One that would cross there waits for the last batch.
+            let first = self.take_due(b, |s, a| match a {
+                Action::Place(id) => {
+                    s.orders[id.0 as usize].tif == Tif::Alo && !s.alo_crosses(book, id)
+                }
+                _ => false,
+            });
+            for &a in &first {
+                self.run_order_action(book, b, a);
+            }
+        }
+        // Every other hypothetical action joins the last batch of its block.
         if self.pending.is_empty() || !b.last {
             return;
         }
@@ -2224,6 +2270,76 @@ mod tests {
         assert_eq!(s.order(id).live_block, 1);
         let got: Vec<_> = s.fills().iter().map(|f| (f.block, f.sz.0)).collect();
         assert_eq!(got, [(1, 1)], "live for the second batch's trade only");
+    }
+
+    /// [`Simulator::assume_first_in_block`]: a post-only order runs in the
+    /// first batch of its block, so the takers of every batch reach it.
+    #[test]
+    fn first_in_block_joins_the_first_batch() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 5); // block 0
+        e.fill(20, 1, ASK, 100, 5, 4); // block 1, first batch
+        e.add(20, 2, BID, 50, 1); // block 1, second batch
+        e.fill(20, 1, ASK, 100, 4, 3);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers).assume_first_in_block();
+        step(&mut s);
+        let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(id).live_block, 1);
+        assert_eq!(s.order(id).filled, Sz(2), "both batches' trades");
+    }
+
+    /// First in its block, a post-only order is ahead of the block's
+    /// recorded post-only adds at its price; by default it is behind them.
+    #[test]
+    fn first_in_block_goes_ahead_of_the_blocks_post_only_adds() {
+        let run = |first: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, ASK, 100, 5); // block 0
+            e.add(20, 2, ASK, 99, 3); // block 1: a post-only add at our price
+            e.fill(20, 2, ASK, 99, 3, 1); // and a taker for 2 of it
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            if first {
+                s = s.assume_first_in_block();
+            }
+            step(&mut s);
+            let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+            step(&mut s);
+            (s.order(id).filled, s.queue_position(id).map(|q| q.ahead))
+        };
+        assert_eq!(run(false), (Sz(0), Some(Sz(1))), "behind the add");
+        assert_eq!(run(true), (Sz(2), Some(Sz(0))), "ahead of it");
+    }
+
+    /// An order that would cross at the start of its block is not rejected
+    /// there: it runs in the last batch, as without the bound.
+    #[test]
+    fn first_in_block_falls_back_when_the_order_would_cross() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 99, 5); // block 0: a bid at our price
+        e.gone(20, 1, BID, 99, RemoveReason::Fill); // block 1, first batch: it trades away
+        e.add(20, 2, ASK, 100, 1); // block 1, second batch
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers).assume_first_in_block();
+        step(&mut s);
+        let id = s.submit(ASK, Px(99), Sz(10), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(id).status, Status::Resting);
+    }
+
+    /// The bound moves post-only placements only: a GTC order still runs
+    /// with the takers of the last batch.
+    #[test]
+    fn first_in_block_leaves_takers_in_the_last_batch() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 5); // block 0
+        e.fill(20, 1, ASK, 100, 5, 4); // block 1, first batch
+        e.add(20, 2, BID, 50, 1); // block 1, second batch
+        e.fill(20, 1, ASK, 100, 4, 3);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers).assume_first_in_block();
+        step(&mut s);
+        let id = s.submit(ASK, Px(99), Sz(10), Tif::Gtc);
+        step(&mut s);
+        assert_eq!(s.order(id).filled, Sz(1), "the second batch's trade only");
     }
 
     /// A cancel joins the last batch too: the takers of an earlier batch in

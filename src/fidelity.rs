@@ -376,6 +376,11 @@ pub struct HoldoutOpts {
     /// the post-only priority window goes ahead of the twin (the
     /// pessimistic bound), not only adds the data proves paid.
     pub assume_window_adds_paid: bool,
+    /// [`Simulator::assume_first_in_block`]: a post-only twin runs first in
+    /// its block, ahead of the recorded post-only adds (the optimistic
+    /// bound of placement). The twin can then sit ahead of the real order
+    /// and fill where it did not.
+    pub first_in_block: bool,
     /// Replay settings: those of the verified replay the events came from
     /// (node data turns off the block-height check, since a coin has no
     /// event in most blocks).
@@ -440,6 +445,9 @@ pub fn holdout_observed(
     }
     if opts.assume_window_adds_paid {
         sim = sim.assume_window_adds_paid();
+    }
+    if opts.first_in_block {
+        sim = sim.assume_first_in_block();
     }
     let mut twin: FxHashMap<u64, OrderId> = FxHashMap::default();
     let mut twin_ahead: FxHashMap<u64, Sz> = FxHashMap::default();
