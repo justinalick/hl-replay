@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
 import hl_replay
+from hl_replay import kit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,3 +62,15 @@ def test_no_rust_doc_says_oxford_fill_rates_are_an_upper_bound():
     for path in sorted((ROOT / "src").rglob("*.rs")):
         words = re.sub(r"\s*\n\s*//[/!]\s*", " ", path.read_text(encoding="utf-8"))
         assert not re.search(r"fill rates? (are|is) an upper bound", words), path.name
+
+
+def test_an_archive_without_statuses_loads(tmp_path):
+    files = [{"stream": s, "path": p, "from": 1, "to": 2}
+             for s, p in (("diffs", "d"), ("fills", "f"), ("checkpoint", "c0"), ("checkpoint", "c1"))]
+    for f in files:
+        (tmp_path / f["path"]).write_text("")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"market": "SOL", "sz_decimals": 2, "files": files}))
+    _, paths = kit._archive_paths(tmp_path)
+    assert paths["statuses"] is None
+    assert len(paths["checkpoints"]) == 2
