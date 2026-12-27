@@ -87,13 +87,15 @@ Sums: `study/fidelity-node/trace_sums.json` (no order ids, prices or addresses).
 
 ## The placement bracket
 
-The 3.2 placement points are one thing the data cannot show: when inside its block an order arrived. The simulator puts a post-only order in the last batch of its block, behind that batch's recorded post-only adds. Read from the event dumps, that put 1,417 twins behind the exact place:
+The 3.2 placement points are about where in its block an order ran. The simulator puts a post-only order in the last batch of its block, behind that batch's recorded post-only adds. Read from the event dumps, that put 1,417 twins behind the exact place:
 
 - **1.89 points (827 twins):** other post-only adds at the same price came after the real order in its batch, and the twin is behind all of them.
 - **1.20 points (553 twins):** the block ran in more than one batch and the real order was in an earlier one.
 - 0.07 points (37 twins): neither.
 
-Placing the twin at the real order's own rank would be the exact-place column, which uses the answer. An order that was never sent has no rank. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a; the default columns are identical, row for row, to the run above.
+That split says how the twin fell behind, not why the real order ran earlier. There are two reasons, and only one is out of the data's reach. An order that paid a priority fee runs ahead of the orders in its block that paid less, and this test's twins pay nothing, including the twins of orders that paid but had nobody to go ahead of (those carry no `insertBefore` and are held out here). A separate test that gives each twin its own order's rate, from the node's `replica_cmds`, finds 62.6% on these same orders and 1.1 points left to placement ([pull request 168](https://github.com/justinalick/hl-replay/pull/168), a separate change not yet merged with this one). So about two of the 3.2 points are the missing fee, which `Simulator::with_alo_priority` models when the rates are known, and about one is when the order arrived inside its block, which no recording shows for an order that was never sent.
+
+For that last part, placing the twin at the real order's own rank would be the exact-place column, which uses the answer. So the simulator now has the other bound, `Simulator::assume_first_in_block`: a post-only order runs in the first batch of its block, ahead of the recorded post-only adds (and in the last batch, as by default, if it would cross the book at the start of the block). The definition was fixed before this run. Same six windows and orders, at 7ed6d2a; the default columns are identical, row for row, to the run above.
 
 | | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First: filled beyond the real order |
 |---|---:|---:|---:|---:|---:|---:|
@@ -105,6 +107,7 @@ Placing the twin at the real order's own rank would be the exact-place column, w
 - **Recall moves from 60.5% to 62.4%.** First in block recovers 1.9 of the 3.2 points. It stays under the exact place because a twin that would cross at the start of its block falls back to the last batch.
 - **First in block invents fills; the default does not.** Of 4,510,947 held-out orders that never traded, the default twin filled 0 and the first-in-block twin filled 3,328 (0.074%), for $14.1 M, which is 5.1% of real fill notional. On orders that did trade it fills another 0.5% beyond what the real order got. A twin placed first can sit ahead of where the real order was.
 - **So the two settings bracket placement**, and the default is the side that never fills where the real order did not. No interval is given: this is a sensitivity on the same orders, not a new estimate. For your own order, run both. The gap between them is what in-block arrival is worth to that order.
+- **This run's twins pay no fee**, so the 1.9 points first-in-block recovers overlap with the two points the missing fee explains. The bracket with each twin paying its own order's rate has not been run; it needs both changes together.
 
 ## By order size
 
