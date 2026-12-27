@@ -64,6 +64,7 @@ pub(super) fn trace(
         paid_takers: s.paid.as_deref().cloned(),
         replay: s.cfg,
         assume_window_adds_paid: false,
+        first_in_block: false,
         alo_rates: None,
         twin_rate: None,
     };
