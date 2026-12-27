@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **New: `hyperghost fill-test` checks any fill simulator against real orders** ([docs/fill-test.md](docs/fill-test.md)). `make` turns a node recording into a market file, a list of real orders taken out of it, and what each one traded. Your simulator, in any language, says what filled; `score` compares. The trades that hit the listed orders stay in the market, without saying who was hit, so the test doesn't have the held-out test's flaw. No test is written unless plain price-time priority gets every answer from the public files alone. `scripts/fill_test_reference.py` does that without hyperghost, and also has the control: filling on any trade at the price wrongly fills 100 of 102 SOL orders that the queue passed over.
+  - hyperghost's own simulator finds 274 of 293 filled SOL orders and 22 of 36 on xyz:GOLD, or 282 and 35 when it assumes orders land first in their block. Every miss is an order whose place in the queue it can't know.
+  - Rust: `fill_test::{make, solve, simulate, score}`.
+
+  **Still can't do (fill test):** use Oxford-format hours (they lack the full opening book), ask about orders that take, or test latency.
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
 
