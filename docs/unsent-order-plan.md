@@ -1,6 +1,6 @@
 # Plan: how accurate is the simulator for an order that was never sent
 
-Written on 2026-12-27, before any of it is run. Nothing here is a result. It is a design for review: the test needs real orders from a funded account, which is the maintainer's decision.
+Written on 2026-12-27, before any of it is run. Nothing here is a result. It holds two designs: a live test that needs real orders from a funded account, which is the maintainer's decision, and a test on public data that needs none.
 
 ## 1. Question
 
@@ -37,18 +37,48 @@ The coin makes the two arms alike in everything but the sending. The real fills 
 - The node records the coin for the whole run, and the window must verify against its checkpoints, or the run is discarded.
 - Inventory from fills is closed outside the measured window and is not part of the result.
 
-## 4. What it needs
+## 4. A second design that needs no orders of ours: orders the exchange rejected
+
+Added the same day, before any fill on this data was looked at. Only counts of rejected orders by reason were read (below).
+
+Zhai's July 2026 dataset (doi:10.5281/zenodo.24563234, CC BY 4.0; ten perpetuals, 706 hours, same file layout as the Oxford release) keeps what the Oxford release also has but this project never used: the orders the exchange **rejected**. A post-only order rejected for a reason of the account, not of its price, is an order that someone sent, at a known block, side, price and size, and that never entered the book. It is absent from the market's history without anyone hiding it. That is the skipped arm of section 3, already recorded, at no cost.
+
+On NEAR alone (the smallest file), July has 2,142,359 post-only orders rejected for margin (`perpMarginRejected`) from 129 wallets and 24,420 rejected for too many open orders (`tooManyOpenOrdersRejected`) from 10 wallets. `badAloPxRejected` (the order would have crossed) is not used: that reason is the price.
+
+**Arms.**
+
+- **Rejected arm.** Post-only limit orders rejected with `perpMarginRejected`, `perpMaxPositionRejected` or `tooManyOpenOrdersRejected`. The simulator places each in the block that rejected it, with the default placement, and with the first-in-block bound as a second run.
+- **Accepted arm.** For each rejected order, the accepted post-only orders of the same wallet, coin and side, added within 20 blocks either way, at the same distance in ticks from the best price on their side. A rejected order with no such match is dropped and counted.
+- **Lifetime.** A rejected order has no cancel. The simulated order is canceled after the lifetime of its matched accepted order (the nearest in blocks; ties by lower order id), or at that order's fill.
+
+**Primary number.** Simulated fill notional over order notional in the rejected arm, divided by real fill notional over order notional in the matched accepted arm. 1.0 means no bias. Interval: wild cluster bootstrap-t with days as clusters, as in the held-out test. Reported per rejection reason and pooled, with the held-out recall of the same accepted orders beside it.
+
+**Why it is not the answer handed back.** No fill of any real order is given to the simulator. The rejected orders have no fills at all; the comparison is between two groups of orders.
+
+**What can make it wrong, stated before the result.**
+
+- The two arms are alike only if rejection does not depend on what the market does next. Margin rejections fall on the side that adds to a position, so the match is by side, wallet and time. Rejection for too many open orders depends on the wallet's order count, which is the cleaner case, and is reported separately for that reason.
+- These are the orders of wallets that run into account limits, at the sizes they use. It is not a sample of all orders.
+- Balance check, reported with the result: order size, distance from best, and the spread at placement, in each arm. If size differs by more than 10% between the arms after matching, the result is reported as failed, not adjusted.
+
+**Also from the rejected files:** IOC orders that found nothing at their limit (`iocCancelRejected`; 1,739,273 on NEAR). Their size at each limit price, with the unfilled remainders of IOC orders that traded in part, bounds the taker size the record cuts off, which is the one mechanical shortfall of a simulated order besides placement ([fidelity.md](fidelity.md#why-the-held-out-test-is-a-floor)). Reported as that size over maker fill notional.
+
+**The Oxford release has rejected files too** (this project's mirror and `fetch_oxford` drop them). The same test can run on December 2025 as a second sample, after the July one, with the same rules.
+
+**Order of work.** The reader for this dataset and a held-out run on it belong to other work in progress, with hours committed in advance. This test runs after those, on the same hours.
+
+## 5. What the live test needs
 
 - A node recording of the run ([record-a-node-window.md](record-a-node-window.md)).
 - An account with a small balance, and a sender that reads its key from the environment. No key, address or account detail goes in the repository, the outputs or the docs. Published outputs are sums.
 - Code: a sender (small, outside the library) and a report that reads the decision log and the recording. Neither exists yet.
 
-## 5. What it will not show
+## 6. What neither will show
 
 - Sizes above the minimum, other coins, or other days.
-- A strategy's profit. It measures fill bias for one kind of order.
+- A strategy's profit. Each measures fill bias for one kind of order.
 - Reactions that build over many orders, such as others learning a pattern.
 
-## 6. Until it is run
+## 7. Until one is run
 
 The simulator's statement for a never-sent order is: under fixed behavior the error is in-block placement and takers cut off at their limit ([fidelity.md](fidelity.md#why-the-held-out-test-is-a-floor)), bracketed by `Simulator::assume_first_in_block` and the default; how others react is not measured.
