@@ -63,8 +63,11 @@ fn drop_diff(m: &mut Mutant, s: &Site) {
 }
 
 fn halve_add(m: &mut Mutant, s: &Site) {
-    if let DiffKind::New { sz } = m.diffs[s.at].kind {
-        m.diffs[s.at].kind = DiffKind::New { sz: Sz(sz.0 / 2) };
+    if let DiffKind::New { sz, insert_before } = m.diffs[s.at].kind {
+        m.diffs[s.at].kind = DiffKind::New {
+            sz: Sz(sz.0 / 2),
+            insert_before,
+        };
     }
 }
 
