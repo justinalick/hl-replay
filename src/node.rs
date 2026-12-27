@@ -126,6 +126,9 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 /// silent end of data. A bad first frame header fails here, as
 /// [`NodeError::Io`]; later ones fail on read.
 ///
+/// A compressed file that unpacks to over 64 MiB and over 200 times its
+/// size (real ones: under 30) fails on read, as `InvalidData`.
+///
 /// # Errors
 ///
 /// Returns the I/O error if the file cannot be opened, a record error for
@@ -140,6 +143,15 @@ pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn BufRead>, NodeError> {
 /// and goes into messages. For a reader that must decode the very bytes
 /// it checked (live prevalidation, audit finding R4b).
 pub(crate) fn open_file(f: std::fs::File, path: &Path) -> Result<Box<dyn BufRead>, NodeError> {
+    open_within(f, path, crate::unpack::LIMIT)
+}
+
+fn open_within(
+    f: std::fs::File,
+    path: &Path,
+    limit: crate::unpack::Limit,
+) -> Result<Box<dyn BufRead>, NodeError> {
+    use crate::unpack::limited;
     let name = path.to_string_lossy();
     if name.ends_with(".lz4") {
         return Err(rec(
@@ -149,12 +161,14 @@ pub(crate) fn open_file(f: std::fs::File, path: &Path) -> Result<Box<dyn BufRead
         ));
     }
     Ok(if name.ends_with(".gz") {
-        Box::new(BufReader::with_capacity(
-            1 << 20,
-            flate2::read::MultiGzDecoder::new(f),
-        ))
+        let r = limited(f, limit, |f| {
+            Ok::<_, NodeError>(flate2::read::MultiGzDecoder::new(f))
+        })?;
+        Box::new(BufReader::with_capacity(1 << 20, r))
     } else if name.ends_with(".zst") {
-        let z = ZstFrames::new(BufReader::new(f), name.as_ref())?;
+        let z = limited(f, limit, |f| {
+            ZstFrames::new(BufReader::new(f), name.as_ref())
+        })?;
         Box::new(BufReader::with_capacity(1 << 20, z))
     } else {
         Box::new(BufReader::with_capacity(1 << 20, f))
@@ -2018,6 +2032,29 @@ fn sz_hint(coin: &str, e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_files_are_held_to_their_limit() {
+        use crate::unpack::{LIMIT, tests as unpack};
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let dir = tempfile::tempdir().unwrap();
+        let text = unpack::text();
+        let zst = compress_to_vec(&text[..], CompressionLevel::Fastest);
+        for (name, bytes) in [("16.gz", unpack::packed()), ("16.zst", zst)] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let read = |limit| {
+                let f = std::fs::File::open(&p).unwrap();
+                let mut out = Vec::new();
+                let mut r = open_within(f, &p, limit).unwrap();
+                r.read_to_end(&mut out).map(|_| out)
+            };
+            assert_eq!(read(LIMIT).unwrap(), text, "{name}");
+            let e = read(unpack::TIGHT).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{name}: {e}");
+            assert!(e.to_string().contains("times its size"), "{name}: {e}");
+        }
+    }
 
     #[test]
     fn missing_book_names_the_hip3_coin() {

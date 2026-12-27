@@ -109,6 +109,7 @@ pub mod source;
 pub mod strategy;
 pub mod study;
 pub mod toxicity;
+mod unpack;
 
 pub use book::{Book, BookError, Snapshot};
 pub use event::{Class, Event, EventKind, RemoveReason, Side};

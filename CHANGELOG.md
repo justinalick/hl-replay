@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Refused now, accepted before:** a `.gz` or `.zst` input that unpacks to over 64 MiB and over 200 times its size (the committed node, checkpoint and Oxford files unpack to under 30 times); an `extract` archive whose manifest names a file outside its directory; an info-server answer over 1 MiB (the snapshot itself goes to a file and has no such limit).
+
 ## 0.12.0 (2026-12-27)
 
 `live` and `serve` made fit to be left running, and what two 24-hour runs on a real mainnet node found. Neither run was a clean pass: every checkpoint matched, but the first had three stops and memory rose in both. The causes are fixed, tested without a node, and not yet proven over a day on one.
