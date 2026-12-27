@@ -21,7 +21,7 @@
 //!
 //! `--first-in-block` replaces step 3 with one more pass over every eligible
 //! order: the twin pays what the order paid and is placed first in its block
-//! ([`hl_replay::sim::Simulator::assume_first_in_block`]), the other bound of
+//! ([`hyperghost::sim::Simulator::assume_first_in_block`]), the other bound of
 //! in-block placement (`docs/fidelity-node.md`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
