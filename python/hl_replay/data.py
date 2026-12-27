@@ -16,9 +16,10 @@ and SOL, December 2025, before priority fees (Albers, Cucuringu, Howison,
 Shestopaloff; Zenodo record 18184441, doi:10.5281/zenodo.18184441, CC BY
 4.0). :func:`fetch_oxford` reads one window of it straight from Zenodo with
 HTTP range requests and writes the three files :class:`hl_replay.OxfordReplay`
-takes. Anything from 2026, and anything after the priority-fee cutover
-(2026-04-13), needs your own node (``docs/usage.md``, ``docs/live.md``,
-``docs/extract.md``). See ``docs/data.md``.
+takes. Beyond the bundled fixtures, anything hl-replay reads from 2026, and
+from after the priority-fee cutover (2026-04-13), comes from a node
+(``docs/usage.md``, ``docs/live.md``, ``docs/extract.md``). A public dataset of
+July 2026 exists, which hl-replay does not read yet. See ``docs/data.md``.
 
 Standard library only. The fetch logic is a port of
 ``scripts/extract_oxford_fixture.py`` in the repository (which uses curl):
@@ -133,7 +134,8 @@ def coverage() -> list[dict]:
     (the shape may gain keys; a key's meaning changes only with the schema
     number). Times are UTC, ISO 8601, inclusive. Sources: the Oxford L4
     dataset (:func:`fetch_oxford`), the fixtures bundled with the package,
-    and your own node, the only source for anything from 2026.
+    and your own node. A public dataset of July 2026 exists too, but
+    hl-replay does not read it yet (docs/data.md), so it is not listed.
     """
     oxford = {
         "source": "oxford",
@@ -211,7 +213,8 @@ def coverage() -> list[dict]:
         "notes": [
             "Everything from 2026, including every block after the priority-fee cutover "
             f"({PRIORITY_FEES_FROM}), needs your own node: hl-replay distributes no 2026 "
-            "dataset beyond the bundled fixtures (docs/dataset.md).",
+            "dataset beyond the bundled fixtures, and does not read the public one of July 2026 "
+            "yet (doi:10.5281/zenodo.24563234, docs/data.md).",
             "A node records from when you start it; it cannot fetch the past.",
         ],
         "docs": ["docs/record-a-node-window.md", "docs/usage.md#from-your-node", "docs/live.md", "docs/extract.md"],
@@ -680,7 +683,8 @@ def _validate(coin, start, minutes):
     t = _parse_start(start)
     if not OXFORD_FIRST_HOUR <= t <= OXFORD_LAST_HOUR + timedelta(minutes=59, seconds=59, microseconds=999_999):
         later = (" Data from 2026, including everything after the priority-fee cutover "
-                 f"({PRIORITY_FEES_FROM}), needs your own node (docs/data.md)." if t.year >= 2026 else "")
+                 f"({PRIORITY_FEES_FROM}), needs your own node: hl-replay does not read the public "
+                 "July 2026 dataset yet (docs/data.md)." if t.year >= 2026 else "")
         raise ValueError(f"{t:%Y-%m-%dT%H:%M:%SZ} is outside the data: {avail}.{later}")
     if (t.minute, t.second, t.microsecond) != (0, 0, 0):
         raise ValueError(f"start {t:%Y-%m-%dT%H:%M:%SZ} must be the start of a UTC hour: the dataset's "
