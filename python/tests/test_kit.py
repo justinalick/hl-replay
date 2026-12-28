@@ -115,6 +115,27 @@ def test_sweep_reproduces_from_its_saved_config(tmp_path):
     assert all(w["seed_block"] < w["to_block"] for w in a["windows"])
 
 
+def test_a_sweep_saves_only_what_strict_json_can_hold(tmp_path, monkeypatch):
+    """`float("inf")` is how "no position limit" is said in Python, and it
+    is the default of `InventorySkew`. In a grid it went into the result
+    file as `Infinity`, which is not JSON: jq and JavaScript refuse the
+    whole file. Refused before the first run, as walk_forward refuses it;
+    kept in memory, the same sweep still runs."""
+    unlimited = {**CONFIG, "grid": {"size": [0.3], "max_position": [1, float("inf")]}}
+    kept = kit.sweep(unlimited, workers=1)
+    assert kept["variants_tried"] == 2 and len(kept["test"]) == 1
+
+    def unexpected(*a, **k):
+        raise AssertionError("ran a simulation before checking the config")
+
+    monkeypatch.setattr(kit, "_map", unexpected)
+    out = tmp_path / "sweep.json"
+    for config in (unlimited, {**CONFIG, "simulate": {"latency": 2, "maker_fee": float("nan")}}):
+        with pytest.raises(ValueError, match="not finite"):
+            kit.sweep(config, out=out)
+    assert not out.exists()
+
+
 def test_sweep_needs_held_out_windows():
     with pytest.raises(ValueError, match="held-out"):
         kit.sweep({**CONFIG, "test": []})

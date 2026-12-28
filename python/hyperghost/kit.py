@@ -491,6 +491,19 @@ def _grid(grid):
         yield dict(zip(keys, values))
 
 
+def _strict_config(cfg) -> None:
+    """Refuse a config that strict JSON cannot hold. A result holds its
+    config, and `json.dumps` writes inf and NaN as `Infinity` and `NaN`,
+    which no strict parser reads. Called before the first run, not when the
+    file is written and every run has been made."""
+    try:
+        json.dumps(cfg, allow_nan=False)
+    except ValueError:
+        raise ValueError("the config holds a number that is not finite (inf or NaN), and the result file "
+                         "is strict JSON, which has none: leave that setting out to get its default, give "
+                         "a large number, or run without 'out'") from None
+
+
 def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None = None) -> dict:
     """Run every variant of a strategy over training windows in parallel,
     choose one on them, and report it on held-out windows.
@@ -522,7 +535,8 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     for archives, a SHA-256 of the files used), and ``variants_tried``: report it with any result, since
     the best of many variants is biased upward. Running the saved
     ``config`` again gives the same rows. With ``out``, the result is
-    written there as JSON.
+    written there as strict JSON, so a config that holds inf or NaN is
+    refused before the first run.
 
     With ``workers=1``, preflight can retain verified node recordings for
     this call (up to 128 MiB of estimated native buffers). Strategies and
@@ -532,6 +546,8 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     if not isinstance(config, dict):
         config = json.loads(Path(config).read_text())
     cfg = json.loads(json.dumps(config))  # plain JSON, a copy
+    if out is not None:
+        _strict_config(cfg)
     for k in ("strategy", "grid", "train", "test"):
         if k not in cfg:
             raise ValueError(f"the sweep config needs {k!r} (see hyperghost.kit.sweep)")
@@ -601,7 +617,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
         ],
     }
     if out is not None:
-        Path(out).write_text(json.dumps(result, indent=1) + "\n")
+        Path(out).write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
     return result
 
 

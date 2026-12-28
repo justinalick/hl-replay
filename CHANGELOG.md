@@ -93,6 +93,7 @@
 - `hyperghost odds` refuses a recording under two minutes, with the reason and exit status 2. It printed `"orders":0` and every score null with status 0, because an order is scored only with a minute of trades before it and a minute after.
 - `backtest.break_even` names drawn delays by `Delays.describe()` in its rows, `break_even`, `clear_to` and `profitable_again`. It copied the whole delays dict, samples included, into each: about 1 MB of text for one log. Delays that draw nothing got the "one draw" caveat.
 - `backtest.break_even` and `backtest.walk_forward` refuse a config that holds `inf` or NaN before any run when `out` is given. They made every run and then failed to save, with Python's "Out of range float values are not JSON compliant".
+- `kit.sweep` refuses such a config too when `out` is given. It saved the result with `Infinity` or `NaN` in it, which is not JSON: Python reads that file back, and jq, JavaScript and every strict parser refuse all of it. A grid such as `"max_position": [1, float("inf")]`, the plain way to try a strategy with and without a position limit, was enough. Kept in memory, without `out`, such a sweep runs as before.
 - Docs: [order-outcomes](docs/order-outcomes.md) now says why `order_types_guessed` can exceed `orders`, and its rebuild no longer asks for scipy. [outside-prices](docs/outside-prices.md) said a feed that ended before the replay is refused, which it is not.
 
 ### Faster

@@ -64,7 +64,7 @@ Sweeps and walk-forward tests count each distinct JSON value in a grid dimension
   - `horizon_truncated`, the fills whose markout ran to the end of the window instead of the full horizon. Read it against `fills` before comparing `markout` across rows: in a short held-out window most fills can be cut short, and such a fill's markout runs to the last block, so it holds what would otherwise be that fill's inventory term
   - `gross`
 
-  `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`. The config is checked before anything runs: an empty `train` list or a `select` that is not a numeric row field raises.
+  `select` names the row field to maximize on the training windows: `net` by default, or another numeric field such as `spread` or `gross`. The config is checked before anything runs: an empty `train` list or a `select` that is not a numeric row field raises. With `out`, so does a config that holds `inf` or NaN: the result is saved with its config as strict JSON, which has neither. Leave that setting out for its default, or give a large number.
 - Workers are started with `spawn`: in a script, call `sweep` under `if __name__ == "__main__":`. A custom strategy must be importable (`"mypackage.module:Class"`).
 
 ## Limits

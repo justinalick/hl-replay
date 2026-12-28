@@ -465,14 +465,7 @@ def _config(config, need, optional, out=None):
         config = json.loads(Path(config).read_text())
     cfg = json.loads(json.dumps(config))  # plain JSON, a copy
     if out is not None:
-        # The result holds the config, and its file is strict JSON. Say so
-        # now, not when the file is written and every run has been made.
-        try:
-            json.dumps(cfg, allow_nan=False)
-        except ValueError:
-            raise ValueError("the config holds a number that is not finite (inf or NaN), and the result file "
-                             "is strict JSON, which has none: leave that setting out to get its default, give "
-                             "a large number, or run without 'out'") from None
+        kit._strict_config(cfg)
     for k in need:
         if k not in cfg:
             raise ValueError(f"the config needs {k!r} (see docs/backtest.md)")
