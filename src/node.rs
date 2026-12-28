@@ -588,9 +588,14 @@ impl Checkpoint {
                     ));
                 }
             }
-            for o in list {
-                book.add(o.oid, side, o.px, o.sz, None)
-                    .map_err(|e| format!("checkpoint {}: {e}", self.height))?;
+            // SortedLevels stores the best level last. Append levels from
+            // worst to best instead of moving the whole vector on each new
+            // price. Only reverse the groups, never FIFO within a price.
+            for level in list.chunk_by(|a, b| a.px == b.px).rev() {
+                for o in level {
+                    book.add(o.oid, side, o.px, o.sz, None)
+                        .map_err(|e| format!("checkpoint {}: {e}", self.height))?;
+                }
             }
         }
         Ok(book)
@@ -2289,6 +2294,48 @@ mod tests {
         NodeReader::new("SOL", Scale::perp(2))
             .read(diffs.join("\n").as_bytes(), fills.join("\n").as_bytes())
             .unwrap()
+    }
+
+    #[test]
+    fn seeding_keeps_fifo_at_every_price_and_checks_the_input_order() {
+        let orders = |side, prices: [i64; 6], start: u64| {
+            prices
+                .into_iter()
+                .zip(start..)
+                .map(|(px, oid)| CheckpointOrder {
+                    oid,
+                    side,
+                    px: Px(px),
+                    sz: Sz(oid),
+                    tif: None,
+                    ts_ms: None,
+                })
+                .collect()
+        };
+        let mut ck = Checkpoint {
+            height: 55,
+            bids: orders(Side::Bid, [99, 99, 98, 97, 97, 97], 10),
+            asks: orders(Side::Ask, [100, 100, 100, 102, 104, 104], 20),
+        };
+        let mut book = ck.book(0, 0).unwrap();
+        book.check_structure().unwrap();
+        assert_eq!(book.snapshot(), ck.snapshot());
+        // A later insertBefore still addresses the correct order and level.
+        book.add(40, Side::Ask, Px(104), Sz(3), Some(25)).unwrap();
+        assert_eq!(
+            book.snapshot().asks[2].1,
+            [(24, Sz(24)), (40, Sz(3)), (25, Sz(25))]
+        );
+        ck.bids.swap(0, 5);
+        assert!(ck.book(0, 0).err().unwrap().contains("not sorted"));
+        ck.bids.swap(0, 5);
+        ck.asks.swap(0, 5);
+        assert!(ck.book(0, 0).err().unwrap().contains("not sorted"));
+        ck.asks.swap(0, 5);
+        ck.asks[0].oid = ck.bids[5].oid;
+        assert!(ck.book(0, 0).is_err());
+        ck.asks.clear();
+        assert_eq!(ck.book(0, 0).unwrap().snapshot(), ck.snapshot());
     }
 
     #[test]
