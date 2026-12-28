@@ -162,6 +162,49 @@ mod bench {
         report("reconnect", recovery, 0, None);
     }
 
+    // Hold the consumer for 1,024 blocks, then read everything available
+    // after each new block. Never give the producer an idle flush.
+    fn burst(frames: &[Frame]) {
+        use std::io::Read;
+        let mut publisher = Publisher::new(1, 1 << 20);
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        publisher.attach(writer).unwrap();
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        let mut encoded = Vec::new();
+        let mut chunk = [0; 8192];
+        let mut backlog = 0;
+        for (i, frame) in frames.iter().enumerate() {
+            frame.encode(&mut encoded).unwrap();
+            expected.extend_from_slice(&encoded);
+            publisher.service(Some(frame)).unwrap();
+            if i < 1023 {
+                continue;
+            }
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => panic!("publisher disconnected during burst"),
+                    Ok(n) => actual.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            if i == 1023 {
+                backlog = expected.len() - actual.len();
+            }
+            if actual.len() == expected.len() {
+                assert!(actual == expected, "corruption on catch-up");
+                println!(
+                    "burst: {backlog} pending bytes drained in {} additional blocks",
+                    i - 1023
+                );
+                return;
+            }
+        }
+        panic!("consumer never caught up");
+    }
+
     pub fn run() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -176,6 +219,7 @@ mod bench {
             }
             return;
         }
+        burst(&frames);
         let mut dst = vec![0; 1 << 20];
         let mut copy = vec![];
         for f in &frames {

@@ -931,8 +931,14 @@ mod native {
             assert_eq!(fast.read().unwrap(), &f);
         }
         let mut count = 0;
-        while slow.read().is_ok() {
-            count += 1;
+        loop {
+            match slow.read() {
+                Ok(_) => count += 1,
+                Err(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+                    break;
+                }
+            }
         }
         assert!(count < 4096);
         p.reset();
@@ -947,6 +953,217 @@ mod native {
     }
 
     #[test]
+    fn mismatched_maker_stops_before_the_conflicting_block() {
+        let mut writer = Writer::new("maker-conflict");
+        let mut live = idle_view(&writer);
+        let index = writer
+            .fills
+            .iter()
+            .position(|line| line.contains(r#""crossed":false"#))
+            .unwrap();
+        let height = SEED + 1 + index as u64;
+        assert!(height > SEED + 10);
+        let mut raw: Value = serde_json::from_str(&writer.fills[index]).unwrap();
+        let maker = raw["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row[1]["crossed"] == false)
+            .unwrap();
+        maker[1]["px"] = json!("1.0");
+        writer.fills[index] = raw.to_string();
+        writer.write(SEED + 11, height);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline);
+            let (progress, block) = live.poll_block().unwrap();
+            assert!(block.is_none_or(|b| b.height < height));
+            if progress
+                .notes
+                .iter()
+                .any(|n| matches!(n,Note::Stopped{reason} if reason.contains("maker fills")))
+            {
+                assert!(live.book("SOL").is_none());
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_frame_closes_every_peer_and_clears_old_encoded_data() {
+        let mut publisher = Publisher::new(2, 1024);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        let (other, second) = UnixStream::pair().unwrap();
+        publisher.attach(other).unwrap();
+        let mut huge = sample(2);
+        huge.fills.resize(42000, (1, true, 99, 1));
+        let mut out = wire(&sample(1));
+        assert!(huge.encode(&mut out).is_err());
+        assert_eq!(out.len(), 0);
+        assert!(publisher.service(Some(&huge)).is_err());
+        for socket in [rx, second] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert_eq!(
+                Reader::new(socket).read().unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_metadata_or_quantity_poisons_the_interval() {
+        let first = Frame {
+            verified: 8,
+            ts_ns: 90,
+            ..sample(10)
+        };
+        let next = Frame {
+            ts_ns: 90,
+            verified: 9,
+            ..sample(11)
+        };
+        let mut zero = wire(&next);
+        let lots = zero.len() - 8;
+        zero[lots..].fill(0);
+        let mut future = wire(&next);
+        future[32..40].copy_from_slice(&12u64.to_le_bytes());
+        for bad in [
+            zero,
+            future,
+            wire(&Frame {
+                ts_ns: 89,
+                ..next.clone()
+            }),
+            wire(&Frame {
+                verified: 7,
+                ..next.clone()
+            }),
+        ] {
+            let input = [wire(&first), bad, wire(&next)].concat();
+            let mut reader = Reader::new(input.as_slice());
+            assert_eq!(reader.read().unwrap(), &first);
+            assert!(reader.read().is_err());
+            assert!(reader.read().is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_maker_final_fill_and_recovery_after_bad_block() {
+        use hyperghost::{
+            Class, Event, EventKind, Px, RemoveReason, Sz,
+            live::{BlockMarket, LiveBlock},
+        };
+        let book = Book::with_capacity(16, 4);
+        let event = |seq, kind| Event {
+            block: Some(10),
+            ts_ns: 123,
+            oid: 42,
+            seq,
+            side: Side::Ask,
+            px: Px(99),
+            class: Class::Taker,
+            kind,
+        };
+        let events = [
+            event(
+                1,
+                EventKind::Fill {
+                    before: Sz(10),
+                    after: Sz(7),
+                },
+            ),
+            event(
+                2,
+                EventKind::Resize {
+                    before: Sz(7),
+                    after: Sz(5),
+                },
+            ),
+            event(
+                3,
+                EventKind::Fill {
+                    before: Sz(5),
+                    after: Sz(0),
+                },
+            ),
+            event(
+                4,
+                EventKind::Remove {
+                    reason: RemoveReason::Fill,
+                },
+            ),
+        ];
+        let mut block = LiveBlock {
+            height: 10,
+            ts_ns: 123,
+            verified: 8,
+            markets: vec![BlockMarket {
+                coin: "SOL",
+                scale: scale(),
+                book: &book,
+                events: &events,
+            }],
+        };
+        let mut publisher = Publisher::new(1, 1024);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = Reader::new(rx);
+        let mut scratch = Frame::default();
+        publisher.publish(&block, 1, &mut scratch).unwrap();
+        assert_eq!(
+            reader.read().unwrap().fills,
+            [(42, true, 99, 3), (42, true, 99, 5)]
+        );
+        let bad = [event(
+            5,
+            EventKind::Fill {
+                before: Sz(1),
+                after: Sz(2),
+            },
+        )];
+        block.markets[0].events = &bad;
+        assert!(publisher.publish(&block, 1, &mut scratch).is_err());
+        assert_eq!(
+            reader.read().unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        block.height = 12;
+        block.markets[0].events = &events;
+        assert!(scratch.capture(&block, 1).is_err());
+        block.markets[0].events = &[];
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        publisher.publish(&block, 1, &mut scratch).unwrap();
+        let mut fresh = Reader::new(rx);
+        let recovered = fresh.read().unwrap();
+        assert_eq!(recovered.height, 12);
+        assert_eq!(recovered.fills.len(), 0);
+    }
+
+    fn raw_makers(line: &str) -> Vec<(u64, bool, i64, u64)> {
+        let data: Value = serde_json::from_str(line).unwrap();
+        data["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| &pair[1])
+            .filter(|row| row["crossed"] == false && row["coin"] == "SOL")
+            .map(|row| {
+                (
+                    row["oid"].as_u64().unwrap(),
+                    row["side"] == "A",
+                    scale().parse_px(row["px"].as_str().unwrap()).unwrap().0,
+                    scale().parse_sz(row["sz"].as_str().unwrap()).unwrap().0,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
     fn live_frames_match_reference_levels_and_maker_order() {
         use tungstenite::{WebSocket, protocol::Role};
         let writer = Writer::new("binary");
@@ -957,6 +1174,7 @@ mod native {
         let (tx, rx) = UnixStream::pair().unwrap();
         let mut publisher = Publisher::new(1, 1 << 20);
         publisher.attach(tx).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let mut reader = Reader::new(rx);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -971,9 +1189,8 @@ mod native {
                 let (_, Some(block)) = live.poll_block().unwrap() else {
                     continue;
                 };
-                frame.capture(&block, 1).unwrap();
+                publisher.publish(&block, 1, &mut frame).unwrap();
                 assert_eq!(frame.height, h);
-                publisher.service(Some(&frame)).unwrap();
                 ws.send(Message::text(serde_json::to_string(&frame).unwrap()))
                     .unwrap();
                 let got = reader.read().unwrap();
@@ -992,16 +1209,8 @@ mod native {
                             .iter()
                             .map(|l| (l.px.0, l.sz.0, l.orders)))
                 );
-                assert!(
-                    got.fills
-                        .iter()
-                        .copied()
-                        .eq(market.events.iter().filter_map(|e| match e.kind {
-                            hyperghost::EventKind::Fill { before, after } =>
-                                Some((e.oid, e.side == Side::Ask, e.px.0, before.0 - after.0)),
-                            _ => None,
-                        }))
-                );
+                let index = usize::try_from(h - SEED - 1).unwrap();
+                assert_eq!(got.fills, raw_makers(&writer.fills[index]), "height {h}");
                 fills += got.fills.len();
                 break;
             }

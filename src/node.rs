@@ -874,9 +874,11 @@ enum DiffBody<'a> {
 struct FillEv<'a> {
     #[serde(borrow)]
     coin: &'a str,
-    /// Read only for the rate of a taker that paid for priority.
+    // Older extracts may omit these. Check them when joining maker updates.
     #[serde(default, borrow)]
-    px: &'a str,
+    px: Option<&'a str>,
+    #[serde(default, borrow)]
+    side: Option<&'a str>,
     #[serde(borrow)]
     sz: &'a str,
     oid: u64,
@@ -996,7 +998,7 @@ pub struct NodeReport {
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
     /// Fills that never touched the book, left out of
-    /// [`Self::fills_unmatched`]: no `update` diff, and a `dir` no book trade
+    /// [`Self::fills_unmatched`]: a `dir` no book trade
     /// has (a backstop liquidation, a netting between vaults).
     pub fills_off_book: usize,
     /// Adds whose time in force no data gave, taken as post-only (ALO):
@@ -1603,12 +1605,12 @@ impl LiveDecoder {
 /// A maker fill waiting for its `update` diff.
 struct MakerFill {
     oid: u64,
+    px: Option<Px>,
+    side: Option<Side>,
     sz: Sz,
     class: Class,
     /// The order that took it.
     taker: Option<u64>,
-    /// Either side's `dir` says it was no book trade ([`off_book`]).
-    off_book: bool,
 }
 
 struct State<'r> {
@@ -1670,7 +1672,7 @@ impl<'r> State<'r> {
                     // NaN for a price or size that does not parse: the
                     // order's rate is then unknown.
                     let num = |x: &str| x.parse::<f64>().unwrap_or(f64::NAN);
-                    let notional = num(f.px) * num(f.sz);
+                    let notional = num(f.px.unwrap_or_default()) * num(f.sz);
                     match self.paying.iter_mut().find(|p| p.0 == f.oid) {
                         Some(p) => {
                             p.1 += gas;
@@ -1701,12 +1703,31 @@ impl<'r> State<'r> {
             let (class, taker_off, taker) = taker_class
                 .get(&f.tid)
                 .map_or((Class::Taker, false, None), |&(c, o, t)| (c, o, Some(t)));
+            // A transfer away from the book must never turn a coincident
+            // resize into an execution, even if its oid and quantity match.
+            if taker_off || off_book(f.dir) {
+                self.report.fills_off_book += 1;
+                continue;
+            }
+            let px =
+                f.px.map(|p| self.r.scale.parse_px(p))
+                    .transpose()
+                    .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
+            let side = f
+                .side
+                .map(|s| {
+                    parse_side(s).ok_or_else(|| {
+                        rec("fills", line, format!("oid {}: invalid side {s}", f.oid))
+                    })
+                })
+                .transpose()?;
             out.push(MakerFill {
                 oid: f.oid,
+                px,
+                side,
                 sz,
                 class,
                 taker,
-                off_book: taker_off || off_book(f.dir),
             });
         }
         Ok(out)
@@ -1748,7 +1769,7 @@ impl<'r> State<'r> {
                         (kind, class, None)
                     }
                     DiffBody::Update(u) => self
-                        .update_kind(e.oid, &u, &mut maker)
+                        .update_kind(e.oid, side, px, &u, &mut maker)
                         .map_err(|err| bad(&err))?,
                 }
             };
@@ -1800,12 +1821,8 @@ impl<'r> State<'r> {
             });
         }
         for m in maker {
-            if m.off_book {
-                self.report.fills_off_book += 1;
-            } else {
-                self.report.fills_unmatched += 1;
-                self.unmatched_oid.get_or_insert(m.oid);
-            }
+            self.report.fills_unmatched += 1;
+            self.unmatched_oid.get_or_insert(m.oid);
         }
         let from = self.paid_takers.len();
         for (oid, gas, notional) in self.paying.drain(..) {
@@ -1889,15 +1906,21 @@ impl<'r> State<'r> {
     fn update_kind(
         &mut self,
         oid: u64,
+        side: Side,
+        px: Px,
         u: &UpdateBody,
         maker: &mut VecDeque<MakerFill>,
     ) -> Result<(EventKind, Class, Option<u64>), NumError> {
         let before = self.r.scale.parse_sz(u.orig_sz)?;
         let after = self.r.scale.parse_sz(u.new_sz)?;
         let cut = before.0.checked_sub(after.0);
-        let hit = maker
-            .iter()
-            .position(|m| m.oid == oid && Some(m.sz.0) == cut);
+        let hit = maker.iter().position(|m| {
+            m.oid == oid
+                && m.sz.0 != 0
+                && Some(m.sz.0) == cut
+                && m.side.is_none_or(|s| s == side)
+                && m.px.is_none_or(|p| p == px)
+        });
         Ok(if let Some(m) = hit.and_then(|k| maker.remove(k)) {
             self.report.fills += 1;
             if after.0 == 0 {
@@ -2336,6 +2359,37 @@ mod tests {
         let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
         assert_eq!(a.snapshot(), b.snapshot());
         assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());
+    }
+
+    #[test]
+    fn maker_identity_and_transfer_collisions_are_not_trades() {
+        let diff = line(
+            101,
+            r#"{"oid":8,"coin":"SOL","side":"A","px":"11","raw_book_diff":{"update":{"origSz":"2","newSz":"1"}}}"#,
+        );
+        let decode = |fields: &str| {
+            data(
+                std::slice::from_ref(&diff),
+                &[line(
+                    101,
+                    &format!(
+                        r#"["u",{{"coin":"SOL","oid":8,"sz":"1","crossed":false,"tid":1{fields}}}]"#
+                    ),
+                )],
+            )
+        };
+        for fields in [r#","px":"12""#, r#","side":"B""#] {
+            let d = decode(fields);
+            assert_eq!(d.report.fills, 0);
+            assert!(check_fills(&d.report).is_err());
+        }
+        let d = decode(r#","dir":"Net Child Vaults""#);
+        assert!(matches!(d.events[0].kind, EventKind::Resize { .. }));
+        assert_eq!(d.report.fills_off_book, 1);
+        assert_eq!(d.report.fills_unmatched, 0);
+        for fields in ["", r#","px":"11.00","side":"A""#] {
+            assert_eq!(decode(fields).report.fills, 1);
+        }
     }
 
     /// A backstop liquidation and a netting between vaults are written as

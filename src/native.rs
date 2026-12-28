@@ -3,7 +3,7 @@ use crate::Side;
 use crate::live::LiveBlock;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
@@ -67,16 +67,26 @@ impl Frame {
             );
         }
         self.fills.clear();
-        self.fills.extend(
-            m.executions()
-                .take(LIMIT / 25 + 1)
-                .map(|(e, q)| (e.oid, e.side == Side::Ask, e.px.0, q.0)),
-        );
+        for e in m.events {
+            if let crate::EventKind::Fill { before, after } = e.kind {
+                let lots = before.0.checked_sub(after.0).ok_or_else(invalid)?;
+                if lots == 0
+                    || self.fills.len() >= LIMIT / 25
+                    || e.block != Some(b.height)
+                    || e.ts_ns != b.ts_ns
+                {
+                    return Err(invalid());
+                }
+                self.fills.push((e.oid, e.side == Side::Ask, e.px.0, lots));
+            }
+        }
         self.size().map(|_| ())
     }
 
     fn size(&self) -> io::Result<usize> {
         if self.revision == 0
+            || self.verified > self.height
+            || self.fills.iter().any(|f| f.3 == 0)
             || self.coin.is_empty()
             || self.coin.len() > 255
             || self.bids.len() > DEPTH
@@ -99,8 +109,8 @@ impl Frame {
     /// # Errors
     /// Returns invalid data on oversize or missing definition.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let n = self.size()?;
         out.clear();
+        let n = self.size()?;
         out.reserve(n + 4);
         out.extend(u32::try_from(n).unwrap().to_le_bytes());
         out.extend(MAGIC);
@@ -140,8 +150,13 @@ impl Frame {
         }
         let revision = u64::from_le_bytes(take(&mut bytes)?);
         let height = u64::from_le_bytes(take(&mut bytes)?);
-        self.ts_ns = u64::from_le_bytes(take(&mut bytes)?);
-        self.verified = u64::from_le_bytes(take(&mut bytes)?);
+        let ts_ns = u64::from_le_bytes(take(&mut bytes)?);
+        let verified = u64::from_le_bytes(take(&mut bytes)?);
+        if verified > height || verified < self.verified || ts_ns < self.ts_ns {
+            return Err(invalid());
+        }
+        self.ts_ns = ts_ns;
+        self.verified = verified;
         let px = u32::from_le_bytes(take(&mut bytes)?);
         let sz = u32::from_le_bytes(take(&mut bytes)?);
         let [name, bids, asks, flags] = take(&mut bytes)?;
@@ -191,12 +206,12 @@ impl Frame {
                 [1] => true,
                 _ => return Err(invalid()),
             };
-            self.fills.push((
-                oid,
-                ask,
-                i64::from_le_bytes(take(&mut bytes)?),
-                u64::from_le_bytes(take(&mut bytes)?),
-            ));
+            let price = i64::from_le_bytes(take(&mut bytes)?);
+            let lots = u64::from_le_bytes(take(&mut bytes)?);
+            if lots == 0 {
+                return Err(invalid());
+            }
+            self.fills.push((oid, ask, price, lots));
         }
         Ok(())
     }
@@ -247,22 +262,32 @@ struct Peer<W> {
 }
 impl<W: Write> Peer<W> {
     fn send(&mut self, mut bytes: &[u8], limit: usize) -> bool {
-        let queued = !self.pending.is_empty();
-        let chunk = if queued {
-            self.pending.as_slices().0
-        } else {
-            bytes
-        };
-        if !chunk.is_empty() {
-            match self.socket.write(chunk) {
-                Ok(0) => return false,
-                Ok(n) if queued => {
-                    self.pending.drain(..n);
-                }
-                Ok(n) => bytes = &bytes[n..],
-                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-                Err(_) => return false,
+        let queued = self.pending.len();
+        let result = if queued == 0 {
+            if bytes.is_empty() {
+                return true;
             }
+            self.socket.write(bytes)
+        } else {
+            // A peer that becomes writable must catch up even if every poll
+            // produces a new frame. Include both halves of the ring first.
+            let (first, second) = self.pending.as_slices();
+            self.socket.write_vectored(&[
+                IoSlice::new(first),
+                IoSlice::new(second),
+                IoSlice::new(bytes),
+            ])
+        };
+        match result {
+            Ok(0) => return false,
+            Ok(n) => {
+                if queued != 0 {
+                    self.pending.drain(..queued.min(n));
+                }
+                bytes = &bytes[n.saturating_sub(queued)..];
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => (),
+            Err(_) => return false,
         }
         if bytes.len() > limit - self.pending.len() {
             return false;
@@ -323,16 +348,46 @@ impl Publisher {
     pub fn reset(&mut self) {
         self.peers.clear();
     }
+    /// Capture a live block, closing all readers if capture fails.
+    /// # Errors
+    /// Returns capture or service errors. A failed block is a gap.
+    pub fn publish(
+        &mut self,
+        block: &LiveBlock<'_>,
+        revision: u64,
+        scratch: &mut Frame,
+    ) -> io::Result<()> {
+        if let Err(e) = scratch.capture(block, revision) {
+            self.reset();
+            return Err(e);
+        }
+        self.service(Some(scratch))
+    }
+
     /// Accept one peer and flush queued bytes even between blocks.
     /// # Errors
     /// Returns listener errors. Failed or lagging peers are disconnected.
     pub fn service(&mut self, frame: Option<&Frame>) -> io::Result<()> {
         if let Some(listener) = &self.listener {
             match listener.accept() {
-                Ok((socket, _)) if self.peers.len() < self.max_clients => self.attach(socket)?,
+                Ok((socket, _)) if self.peers.len() < self.max_clients => {
+                    // A failed setup affects only this incoming connection.
+                    if let Err(e) = self.attach(socket) {
+                        eprintln!("native client setup failed: {e}");
+                    }
+                }
                 Ok(_) => (),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-                Err(e) => return Err(e),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock
+                            | ErrorKind::Interrupted
+                            | ErrorKind::ConnectionAborted
+                    ) => {}
+                Err(e) => {
+                    self.reset();
+                    return Err(e);
+                }
             }
         }
         self.buf.clear();
@@ -350,6 +405,25 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_peer_catches_up_without_an_idle_poll() {
+        let (tx, mut rx) = UnixStream::pair().unwrap();
+        let mut pending = VecDeque::with_capacity(8);
+        pending.extend(b"abcdefgh");
+        pending.drain(..6);
+        pending.extend(b"ijkl");
+        assert_eq!(pending.as_slices().1, b"ijkl");
+        let mut peer = Peer {
+            socket: tx,
+            pending,
+        };
+        assert!(peer.send(b"mnop", 8));
+        assert!(peer.pending.is_empty());
+        let mut got = [0; 10];
+        rx.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ghijklmnop");
+    }
 
     #[test]
     fn short_writes_wrap_then_overflow() {

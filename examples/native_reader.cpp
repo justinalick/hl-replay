@@ -38,6 +38,31 @@ void read_exact(unsigned char *p, std::size_t n) {
     require(bool(std::cin.read(reinterpret_cast<char*>(p), n)));
 }
 
+// Reject truncated, overlong, surrogate and out-of-range UTF-8 sequences.
+void check_symbol(const std::string &name) {
+    std::size_t i = 0;
+    auto next = [&] {
+        require(i < name.size());
+        return static_cast<unsigned char>(name[i++]);
+    };
+    while (i < name.size()) {
+        const auto lead = next();
+        if (lead < 0x80) continue;
+        require(lead >= 0xc2 && lead <= 0xf4);
+        const int count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        for (int j = 0; j < count; ++j) {
+            const auto byte = next();
+            require(byte >= 0x80 && byte <= 0xbf);
+            if (j == 0) {
+                if (lead == 0xe0) require(byte >= 0xa0);
+                if (lead == 0xed) require(byte < 0xa0);
+                if (lead == 0xf0) require(byte >= 0x90);
+                if (lead == 0xf4) require(byte < 0x90);
+            }
+        }
+    }
+}
+
 // Validate all lengths before walking variable-length records.
 void read_block(Block &b, std::vector<unsigned char> &buf) {
     unsigned char length[4];
@@ -59,6 +84,8 @@ void read_block(Block &b, std::vector<unsigned char> &buf) {
     const auto fills = in.take(4);
     require(52 + name + 20*(bids+asks) + 25*fills == n);
     b.symbol.assign(reinterpret_cast<const char*>(in.p), name);
+    require(b.verified <= b.height);
+    check_symbol(b.symbol);
     in.p += name;
     b.bids.resize(bids);
     b.asks.resize(asks);
@@ -69,6 +96,7 @@ void read_block(Block &b, std::vector<unsigned char> &buf) {
         const auto oid = in.take(8), ask = in.take(1);
         require(ask <= 1);
         f = {oid, ask == 1, in.price(), in.take(8)};
+        require(f.lots > 0);
     }
 }
 
@@ -79,6 +107,7 @@ int main() try {
         read_block(b, buf);
         if (last.revision)
             require(last.height != UINT64_MAX && last.height+1 == b.height &&
+                    last.ts_ns <= b.ts_ns && last.verified <= b.verified &&
                     last.symbol == b.symbol && last.revision == b.revision &&
                     last.px_decimals == b.px_decimals && last.sz_decimals == b.sz_decimals);
         // Consume only here. Check symbol, revision and freshness against desk policy.

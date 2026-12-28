@@ -53,7 +53,8 @@ socat -u UNIX-CONNECT:"$dir/sol.sock" - | ./native_reader
 ## Continuity and failure handling
 
 Every connection starts a new interval. Within it heights must increment by
-one, and symbol, scales and revision must remain fixed. On any error discard
+one, and symbol, scales and revision must remain fixed. Exchange time and verified
+height cannot decrease. The verified checkpoint cannot exceed the block height. On any error discard
 the partial block, stop using the old book and reconnect with a fresh reader.
 Reconcile missed executions from a separate recording before resuming any
 stateful strategy. A new full snapshot alone cannot recover missed fills.
@@ -63,7 +64,13 @@ accepted by the kernel can arrive before EOF. Monitor freshness independently.
 The client limit and pending-byte budget apply separately to each transport.
 Each turn accepts at most one native connection, encodes once and attempts
 one nonblocking write per peer. An overflowing peer is closed, even mid-frame.
-An unrepresentable block terminates the serving command with an error.
+If the socket becomes writable during continuous traffic, one vectored write
+drains queued bytes ahead of the new block. The byte budget applies to the
+unsent remainder. If a block cannot be represented, the publisher closes
+all native peers, logs the gap and continues serving WebSocket clients.
+Library callers should use `Publisher::publish` for the same fail-closed
+capture behavior. A failure to capture or encode requires discarding the
+scratch frame. Never send the previous buffer again.
 The default WebSocket-only loop is unchanged when the flags are absent.
 
 ## Wire contract
@@ -88,8 +95,13 @@ nonzero flags, bad counts, invalid sides and trailing bytes.
 
 Each level is i64 price, u64 total lots, u32 order count, best first.
 Each execution is u64 maker order ID, u8 maker side (0 bid, 1 ask), i64
-price, u64 executed lots. Preserve input order, including repeated maker IDs
-and final fills. Divide price and lots by ten raised to their respective
+price, u64 executed lots (positive). Executions follow the joined book
+diff order, including repeated maker IDs and final fills. Resizes and removals
+are not executions. Both the live and batch node readers match maker side
+and price when supplied in addition to order ID and quantity. An unmatched
+book fill stops live delivery and fails verified replay. Older inputs missing
+those fields rely on the diff. Transfers classified off-book are excluded
+before matching. Divide price and lots by ten raised to their respective
 decimal counts. Body length must equal `52 + S + 20*(B+A) + 25*F`.
 The last byte completes the block. There is no partial update mode.
 
@@ -100,7 +112,7 @@ cargo build --locked --release --features server --example serve_latency --examp
 taskset -c 1,2 target/release/examples/serve_latency --blocks 400
 taskset -c 1,2 target/release/examples/native_latency
 cargo test --features server --lib --test native_alloc --test server_fixture -- --nocapture
-target/release/examples/native_latency --stream | ./native_reader
+python3 scripts/test_native_reader.py target/release/examples/native_latency ./native_reader
 ```
 
 The first benchmark uses the existing l4Book subscription at recorded pace.
@@ -114,7 +126,7 @@ with TCP_NODELAY. HGB1 uses the publisher and reader over a connected Unix
 socket pair. This JSON schema is a benchmark control. The public l4Book
 channel carries different data. Neither benchmark measures trading latency.
 
-### Shared-host sample
+### Original shared-host sample before review
 
 Linux VM on AMD EPYC 9V74 with process affinity restricted to CPUs 1 and 2.
 These CPUs were shared. The recorded-pace WebSocket profile on the original
@@ -154,3 +166,51 @@ budget. These comparisons change both transport and serialization.
   filesystem connect, waiting for new data and any reconciliation.
 * A hot in-memory frame copy took 40 ns median and 60 ns p99 including timer
   overhead. This alone provides little reason to introduce shared memory.
+
+### Review rerun
+
+Same fixture, release profile and CPU affinity. The Rust stream matched the
+pre-review build byte for byte (8,613,275 bytes). The independent check
+compares all 931 executions with the raw maker rows, including order, side,
+price and lots. A separate recorded-pace WebSocket run, concurrent with other
+tests, returned 340 matched updates. Node write to book was 274 µs median,
+book to client 457 µs and overall 795 µs (202.881 ms p99).
+
+The benchmark now holds a reader for 1,024 blocks before timing the paired
+runs. On resumption, 801,454 pending bytes drained in four additional blocks
+with no idle flush. Every byte matched the expected ordered stream. The
+count depends on kernel buffers. A client that exceeds its pending budget
+must still reconnect.
+
+After the tests finished, the four delivery rounds gave the following
+microsecond percentiles. CPU units are as above.
+
+| Round | Transport | p50 | p99 | p99.9 | CPU ticks |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | WS-JSON | 19.930 | 137.989 | 420.286 | 33 |
+| 1 | UDS-HGB1 | 10.936 | 28.533 | 143.938 | 17 |
+| 2 | UDS-HGB1 | 10.726 | 26.770 | 42.965 | 17 |
+| 2 | WS-JSON | 19.760 | 44.207 | 75.875 | 29 |
+| 3 | WS-JSON | 19.429 | 40.041 | 61.212 | 29 |
+| 3 | UDS-HGB1 | 10.516 | 25.037 | 51.138 | 14 |
+| 4 | UDS-HGB1 | 2.464 | 532.195 | 1879.345 | 44 |
+| 4 | WS-JSON | 19.455 | 139.126 | 179.357 | 31 |
+
+Round four lost both tail comparisons. Fresh socket-pair recovery medians
+were 2.674–3.175 µs. Warmed allocation counts and payload sizes were unchanged.
+
+To check whether the higher medians came from the revision, we ran the
+original and revised binaries in order original, revised, revised, original.
+These are medians of eight round percentiles per build and transport in µs.
+
+| Build | Transport | p50 | p99 | p99.9 |
+| --- | --- | ---: | ---: | ---: |
+| 72191c3 | WS-JSON | 19.224 | 44.395 | 87.545 |
+| 72191c3 | UDS-HGB1 | 10.654 | 85.001 | 187.804 |
+| Revised | WS-JSON | 19.104 | 57.350 | 185.268 |
+| Revised | UDS-HGB1 | 10.486 | 28.779 | 76.183 |
+
+The native medians were similar across builds. Both transports showed large
+tail variation. Treat the observed 1.8× median advantage over matched JSON
+as specific to this host. Recheck under production load before sizing queues
+or setting stale-feed deadlines.

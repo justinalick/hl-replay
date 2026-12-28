@@ -1721,12 +1721,14 @@ impl NativeFeed {
         // Startup catch-up can deliver a block with Progress.blocks == 0.
         let delivered = block.is_some();
         if let Some(b) = block {
-            self.frame
-                .capture(&b, self.revision)
-                .map_err(|e| e.to_string())?;
-            self.publisher
-                .service(Some(&self.frame))
-                .map_err(|e| e.to_string())?;
+            if let Err(e) = self.publisher.publish(&b, self.revision, &mut self.frame) {
+                if e.kind() != std::io::ErrorKind::InvalidData {
+                    return Err(LiveEnd::Failed(e.to_string()));
+                }
+                // Preserve WebSocket delivery. The native peers were closed
+                // before any part of the unrepresentable block was sent.
+                eprintln!("native gap at block {}: {e}", b.height);
+            }
         } else if matches!(live.health(), Health::Serving { .. }) {
             self.publisher.service(None).map_err(|e| e.to_string())?;
         }
