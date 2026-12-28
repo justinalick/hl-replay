@@ -95,4 +95,6 @@ On NEAR alone (the smallest file), July has 2,142,359 post-only orders rejected 
 
 ## 7. Until one is run
 
+The rejected-order test of section 4 has been run and does not settle it: the exchange does not reject at random, so its two arms are not alike ([unsent-rejected.md](unsent-rejected.md)). The live test of section 3 has not been run.
+
 The simulator's statement for a never-sent order is: under fixed behavior the error is in-block placement and takers cut off at their limit ([fidelity.md](fidelity.md#why-the-held-out-test-is-a-floor)), bracketed by `Simulator::assume_first_in_block` and the default; how others react is not measured.

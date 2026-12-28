@@ -59,7 +59,7 @@ What still makes a simulated order fill less than a real one would have:
 - **Takers cut off at their limit.** An IOC that ran out of book at its limit shows only what it traded. With your order there it would have traded more. How much that is on real data is not measured here.
 - **Behavior is held fixed**, as everywhere in a replay.
 
-This is not a new headline number. Real data has no record of what an order that was never sent would have filled, so the conserved-flow case can be checked only on a synthetic engine. Two designs that could measure it on real orders, one with live orders sent at random and one on the orders the exchange rejected, are written down in [unsent-order-plan.md](unsent-order-plan.md); neither has been run. A test that credited the hidden order's own fills back to its twin would score near 100% at the exact place by construction, so it is not run. The held-out numbers stay as reported.
+This is not a new headline number. Real data has no record of what an order that was never sent would have filled, so the conserved-flow case can be checked only on a synthetic engine. Two designs that could measure it on real orders, one with live orders sent at random and one on the orders the exchange rejected, are written down in [unsent-order-plan.md](unsent-order-plan.md). The second has been run on July 2026 and does not settle it, because the exchange does not reject at random ([unsent-rejected.md](unsent-rejected.md)). The first has not been run. A test that credited the hidden order's own fills back to its twin would score near 100% at the exact place by construction, so it is not run. The held-out numbers stay as reported.
 
 ## What this means for a user
 

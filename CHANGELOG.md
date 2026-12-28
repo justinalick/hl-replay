@@ -16,6 +16,8 @@
 
 - **The placement bracket with real fee rates.** With each twin paying its own order's priority fee (`examples/holdout_paid --first-in-block`, `scripts/fidelity_paid.py bracket`), the two settings sit on either side of the real place: 64.0% last in block, 65.3% at the exact place, 66.3% first in block, on 5.3 M held-out orders. First in block also fills orders that never traded, for 5.3% of real fill notional, so it stays a bound and the default stays the default ([docs](docs/fidelity-node.md#the-bracket-with-real-fee-rates)).
 
+- **The rejected-order test was run and does not measure what it was meant to** ([docs/unsent-rejected.md](docs/unsent-rejected.md)). On 387 coin-hours of July 2026 the simulator fills post-only orders the exchange rejected at 0.30 [0.26, 0.35] of the rate their paired accepted orders really filled. A split made after that result shows the two groups are not alike (0.51 when the pair came before the rejection, 0.15 when it came after), so the number is reported as a failed comparison, not as the simulator's bias. `examples/rejected_hour`, `scripts/unsent_rejected.py`, sums in `study/fidelity-july/rejected_sums.json.gz`.
+
 ## 0.13.0 (2026-12-27)
 
 **The project is now called hyperghost.** The rename changes no result; what else is new follows it.

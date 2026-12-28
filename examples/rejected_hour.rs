@@ -26,12 +26,12 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::fidelity::{self, HoldoutOpts};
-use hl_replay::oxford::StatusRecord;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
-use hl_replay::source::{Market, OxfordFiles, Source, Window};
-use hl_replay::{Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
+use hyperghost::fidelity::{self, HoldoutOpts};
+use hyperghost::oxford::StatusRecord;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::source::{Market, OxfordFiles, Source, Window};
+use hyperghost::{Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use serde_json::json;
 
 const RECORD: usize = 70;
@@ -151,7 +151,7 @@ fn spread(b: &BlockInfo) -> Option<i64> {
 /// and whether the simulator rejected it for crossing.
 #[allow(clippy::cast_possible_truncation)] // block counts
 fn simulate(
-    start: &hl_replay::Book,
+    start: &hyperghost::Book,
     events: &[Event],
     cfg: ReplayConfig,
     blocks: &[BlockInfo],
