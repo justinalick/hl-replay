@@ -507,16 +507,24 @@ impl Book {
 
     /// Orders at one level in queue order.
     pub fn level_orders(&self, side: Side, px: Px) -> Vec<SnapOrder> {
-        let mut out = Vec::new();
-        if let Some(l) = self.levels_ref(side).get(px) {
-            let mut s = l.head;
-            while s != NIL {
-                let n = &self.nodes[s as usize];
-                out.push((n.oid, n.sz));
-                s = n.next;
+        self.iter_level_orders(side, px).collect()
+    }
+
+    /// Walk the linked queue without materializing a snapshot.
+    pub(crate) fn iter_level_orders(
+        &self,
+        side: Side,
+        px: Px,
+    ) -> impl Iterator<Item = SnapOrder> + '_ {
+        let mut slot = self.levels_ref(side).get(px).map_or(NIL, |l| l.head);
+        std::iter::from_fn(move || {
+            if slot == NIL {
+                return None;
             }
-        }
-        out
+            let node = &self.nodes[slot as usize];
+            slot = node.next;
+            Some((node.oid, node.sz))
+        })
     }
 
     /// Total size resting ahead of `oid` in its level.
