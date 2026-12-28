@@ -59,6 +59,7 @@ nav:
       - "Manifest: find the first block where two readers differ": manifest.md
       - Live books from a running node: live.md
       - Websocket server: server.md
+      - Native block feed: native-feed.md
       - "Leave it running: service, alerts, proxy": running-live.md
       - Replay your own orders: own-orders.md
       - "Desk checks: account, limits, feeds": desk-checks.md

@@ -10,6 +10,8 @@ hyperghost serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 --market xyz:GOL
 
 The options are those of `hyperghost live` (node data directory, `--checkpoints`, `--market`, `--markets`, `--info-server`, `--snapshot-every`, `--max-unverified`, `--no-statuses`, `--for`), plus `--listen <addr:port>` (default `127.0.0.1:8000`) `--max-clients <n>` (default 256), `--max-buffer-mb <n>` (default 64) and, as for `live`, `--metrics <addr:port>` with `--max-age <seconds>`. To leave it running as a service, with alerts and a proxy: [running-live.md](running-live.md). The server sends no user addresses, but anyone who can connect sees the books: if you listen beyond localhost, put it behind your own firewall or proxy. It has no TLS and no authentication.
 
+For a local single-market Rust or C++ consumer, see [the opt-in binary block feed](native-feed.md).
+
 ## Requests
 
 The request format is the one Hyperliquid's API and `order_book_server` use:

@@ -829,6 +829,7 @@ dependencies = [
  "proptest",
  "rust_decimal",
  "rustc-hash 2.1.4",
+ "rustix",
  "ruzstd",
  "serde",
  "serde_json",

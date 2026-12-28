@@ -29,13 +29,16 @@ sha2 = { version = "0.10", optional = true }
 # Only for `hyperghost serve` (feature "server").
 tungstenite = { version = "0.30", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net", "thread"], optional = true }
+
 [features]
 # The `hyperghost` command line as a library function (`cli::run`), so the
 # Python wheel can carry the command. On by default; the binary needs it.
 default = ["cli"]
 cli = []
 # A websocket server for live books: `cargo install --locked hyperghost --features server`.
-server = ["dep:tungstenite"]
+server = ["dep:tungstenite", "dep:rustix"]
 # Fill review, benchmark verification (docs/execution-tools.md) and block
 # manifests (docs/manifest.md):
 # `cargo install --locked hyperghost --features tools`. The Python wheel has it on.
@@ -101,3 +104,7 @@ required-features = ["tools"]
 [[test]]
 name = "manifest_cli"
 required-features = ["tools"]
+
+[[example]]
+name = "native_latency"
+required-features = ["server"]

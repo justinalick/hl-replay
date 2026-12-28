@@ -833,3 +833,689 @@ fn block_end_follows_all_updates_even_for_quiet_blocks() {
     }
     reader.join().unwrap();
 }
+
+#[cfg(unix)]
+mod native {
+    use super::*;
+    use hyperghost::native::{Frame, Publisher, Reader};
+    use std::os::unix::net::UnixStream;
+
+    fn sample(height: u64) -> Frame {
+        Frame {
+            coin: "SOL".into(),
+            revision: 9,
+            height,
+            bids: vec![(100, 2, 1)],
+            asks: vec![(101, 4, 2)],
+            fills: vec![(u64::MAX, true, 101, 3)],
+            ..Frame::default()
+        }
+    }
+    fn wire(f: &Frame) -> Vec<u8> {
+        let mut buf = vec![];
+        f.encode(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn inline_reader_requires_one_complete_contiguous_packet() {
+        use hyperghost::native::InlineReader;
+        let mut reader = InlineReader::default();
+        for h in 1..=3 {
+            assert_eq!(reader.read(&wire(&sample(h))).unwrap(), &sample(h));
+        }
+        let next = wire(&sample(4));
+        let mut changed = sample(4);
+        changed.revision += 1;
+        let mut corrupt = next.clone();
+        corrupt[4] ^= 1;
+        for packet in [wire(&sample(5)), wire(&changed), corrupt, next.repeat(2)] {
+            let mut r = InlineReader::default();
+            r.read(&wire(&sample(3))).unwrap();
+            assert!(r.read(&packet).is_err());
+            assert!(r.read(&next).is_err());
+        }
+        for end in 0..next.len() {
+            let mut r = InlineReader::default();
+            assert!(r.read(&next[..end]).is_err());
+            assert!(r.read(&next).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serve_rejects_invalid_cpu_placement_before_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("feed");
+        for (pair, reason) in [("0", "needs writer,reader"), ("0,0", "distinct CPUs")] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                .arg("serve")
+                .arg(root.path())
+                .arg("--checkpoints")
+                .arg(root.path())
+                .args(["--market", "SOL=2", "--native-socket"])
+                .arg(&socket)
+                .args([
+                    "--native-revision",
+                    "1",
+                    "--native-cpus",
+                    pair,
+                    "--for",
+                    "1",
+                ])
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(reason), "{error}");
+            assert!(!socket.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_inherit_only_background_cpus_and_caller_recovers() {
+        use hyperghost::native::linux::with_background_cpus;
+        use rustix::thread::{CpuSet, sched_getaffinity};
+        let mask = || sched_getaffinity(None).unwrap();
+        let original = mask();
+        let cpus: Vec<_> = (0..CpuSet::MAX_CPU)
+            .filter(|&i| original.is_set(i))
+            .collect();
+        let writer = cpus[0];
+        assert!(with_background_cpus(writer, writer, || panic!()).is_err());
+        assert!(with_background_cpus(writer, CpuSet::MAX_CPU, || panic!()).is_err());
+        assert_eq!(mask(), original);
+        let Some(&reader) = cpus.get(1) else { return };
+        let mut pair = CpuSet::new();
+        pair.set(writer);
+        pair.set(reader);
+        std::thread::spawn(move || {
+            rustix::thread::sched_setaffinity(None, &pair).unwrap();
+            assert!(with_background_cpus(writer, reader, || panic!()).is_err());
+            assert_eq!(mask(), pair);
+        })
+        .join()
+        .unwrap();
+        if cpus.len() > 2 {
+            let worker = with_background_cpus(writer, reader, || std::thread::spawn(mask)).unwrap();
+            assert_eq!(mask(), original);
+            let mut expected = original;
+            expected.unset(writer);
+            expected.unset(reader);
+            assert_eq!(worker.join().unwrap(), expected);
+            let result = std::panic::catch_unwind(|| {
+                let _ = with_background_cpus(writer, reader, || panic!("init"));
+            });
+            assert!(result.is_err());
+            assert_eq!(mask(), original);
+        }
+    }
+
+    #[test]
+    fn buffered_reader_reuses_prefetched_frames_and_fails_closed() {
+        use std::cell::Cell;
+        use std::io::{self, Read};
+        struct Counted<'a> {
+            data: &'a [u8],
+            calls: &'a Cell<usize>,
+            chunk: usize,
+        }
+        impl Read for Counted<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.calls.set(self.calls.get() + 1);
+                let n = self.chunk.min(out.len());
+                self.data.read(&mut out[..n])
+            }
+        }
+        let calls = Cell::new(0);
+        let stream = [wire(&sample(1)), wire(&sample(2)), wire(&sample(4))].concat();
+        let mut reader = Reader::buffered(Counted {
+            data: &stream,
+            calls: &calls,
+            chunk: 8192,
+        });
+        assert_eq!(reader.read().unwrap(), &sample(1));
+        assert_eq!(reader.read().unwrap(), &sample(2));
+        assert!(reader.read().is_err());
+        assert!(reader.read().is_err());
+        assert_eq!(calls.get(), 1);
+        let mut big = sample(2);
+        big.fills.resize(512, (7, false, 98, 42));
+        let mut bytes = [wire(&sample(1)), wire(&big), wire(&sample(3))].concat();
+        bytes.pop();
+        for chunk in [1, 3, 8192] {
+            let mut reader = Reader::buffered(Counted {
+                data: &bytes,
+                calls: &calls,
+                chunk,
+            });
+            assert_eq!(reader.read().unwrap(), &sample(1));
+            assert_eq!(reader.read().unwrap(), &big);
+            assert_eq!(
+                reader.read().unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            assert!(reader.read().is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn burst_poll_preserves_blocking_mode_timeout_and_terminal_eof() {
+        use hyperghost::native::linux::BurstInput;
+        use std::io::ErrorKind;
+        let (tx, rx) = UnixStream::pair().unwrap();
+        assert!(BurstInput::new(rx, Duration::from_millis(2)).is_err());
+        drop(tx);
+        for budget in [Duration::ZERO, Duration::from_micros(50)] {
+            let (mut tx, rx) = UnixStream::pair().unwrap();
+            rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let alias = rx.try_clone().unwrap();
+            let mut reader = Reader::buffered(BurstInput::new(rx, budget).unwrap());
+            tx.write_all(&wire(&sample(1))).unwrap();
+            assert_eq!(reader.read().unwrap(), &sample(1));
+            // Wait past the polling budget, then finish a split frame.
+            let sender = std::thread::spawn(move || {
+                let bytes = wire(&sample(2));
+                tx.write_all(&bytes[..2]).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+                tx.write_all(&bytes[2..]).unwrap();
+                tx.write_all(&wire(&sample(3))[..11]).unwrap();
+            });
+            assert_eq!(reader.read().unwrap(), &sample(2));
+            sender.join().unwrap();
+            assert_eq!(reader.read().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+            assert!(reader.read().is_err());
+            assert_eq!(alias.read_timeout().unwrap(), Some(Duration::from_secs(2)));
+        }
+        let (_tx, rx) = UnixStream::pair().unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let mut reader = Reader::buffered(BurstInput::new(rx, Duration::from_micros(10)).unwrap());
+        assert!(matches!(
+            reader.read().unwrap_err().kind(),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut
+        ));
+        assert!(reader.read().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn placement_only_narrows_the_worker_mask() {
+        use hyperghost::native::linux::pin_current_thread;
+        use rustix::thread::{CpuSet, sched_getaffinity};
+        let original = sched_getaffinity(None).unwrap();
+        assert!(pin_current_thread(CpuSet::MAX_CPU).is_err());
+        std::thread::spawn(move || {
+            let cpu = (0..CpuSet::MAX_CPU).find(|&i| original.is_set(i)).unwrap();
+            pin_current_thread(cpu).unwrap();
+            let mask = sched_getaffinity(None).unwrap();
+            assert_eq!(mask.count(), 1);
+            assert!(mask.is_set(cpu));
+            assert!(pin_current_thread((cpu + 1) % CpuSet::MAX_CPU).is_err());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(sched_getaffinity(None).unwrap(), original);
+    }
+
+    #[test]
+    fn every_truncation_is_a_terminal_gap() {
+        let bytes = wire(&sample(1));
+        for i in 0..bytes.len() {
+            let mut r = Reader::new(&bytes[..i]);
+            assert!(r.read().is_err());
+            assert!(r.read().is_err());
+        }
+        for offset in [3, 7, 51, 55, bytes.len() - 17] {
+            let mut bad = bytes.clone();
+            bad[offset] = 255;
+            bad.extend(&bytes);
+            let mut r = Reader::new(bad.as_slice());
+            assert!(r.read().is_err());
+            assert!(r.read().is_err());
+        }
+        for next in [
+            sample(1),
+            sample(3),
+            Frame {
+                revision: 10,
+                ..sample(2)
+            },
+            Frame {
+                coin: "ETH".into(),
+                ..sample(2)
+            },
+            Frame {
+                sz_decimals: 3,
+                ..sample(2)
+            },
+        ] {
+            let both = [bytes.clone(), wire(&next)].concat();
+            let mut r = Reader::new(both.as_slice());
+            assert_eq!(r.read().unwrap(), &sample(1));
+            assert!(r.read().is_err());
+        }
+    }
+
+    // CI must actually bind a pathname. Local sandboxes may forbid AF_UNIX
+    // creation while still allowing connected pairs.
+    fn restricted(e: &std::io::Error) -> bool {
+        e.kind() == std::io::ErrorKind::PermissionDenied
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+    }
+
+    #[test]
+    fn filesystem_serve_rebinds_after_crash_and_operator_cleanup() {
+        use std::process::Command;
+        struct ServerProcess(std::process::Child);
+        impl Drop for ServerProcess {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        for revision in [1, 2] {
+            let writer = Writer::new("native-rebind");
+            writer.checkpoint(SEED);
+            let mut process = ServerProcess(
+                Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                    .arg("serve")
+                    .arg(&writer.root)
+                    .arg("--checkpoints")
+                    .arg(&writer.ck)
+                    .args([
+                        "--market",
+                        "SOL=2",
+                        "--listen",
+                        "127.0.0.1:0",
+                        "--native-socket",
+                    ])
+                    .arg(&path)
+                    .arg("--native-revision")
+                    .arg(revision.to_string())
+                    .args(["--for", "60"])
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let socket = loop {
+                assert!(
+                    process.0.try_wait().unwrap().is_none(),
+                    "serve exited before connect"
+                );
+                match UnixStream::connect(&path) {
+                    Ok(s) => break s,
+                    Err(e)
+                        if Instant::now() < deadline
+                            && matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound
+                                    | std::io::ErrorKind::ConnectionRefused
+                            ) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("connect: {e}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            assert!(Publisher::bind(&path, 1, 1024).is_err());
+            let mut reader = Reader::new(socket);
+            writer.write(SEED + 1, SEED + 3);
+            for height in SEED + 1..=SEED + 3 {
+                let frame = reader.read().unwrap();
+                assert_eq!((frame.height, frame.revision), (height, revision));
+                assert_eq!(frame.coin, "SOL");
+            }
+            drop(process);
+            assert_eq!(
+                reader.read().unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            // Never replace a stale path on bind. The owner has reaped the
+            // old process and can now remove its socket in this private dir.
+            assert!(Publisher::bind(&path, 1, 1024).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn stalled_peer_isolated_and_restart_requires_new_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        let (mut p, bound) = match Publisher::bind(&path, 2, 1024) {
+            Ok(p) => {
+                assert!(Publisher::bind(&path, 2, 1024).is_err());
+                (p, true)
+            }
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem sockets denied, testing connected Unix streams");
+                (Publisher::new(2, 1024), false)
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let connect = |p: &mut Publisher| {
+            let s = if bound {
+                UnixStream::connect(&path).unwrap()
+            } else {
+                let (tx, rx) = UnixStream::pair().unwrap();
+                p.attach(tx).unwrap();
+                rx
+            };
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            Reader::new(s)
+        };
+        let mut slow = connect(&mut p);
+        p.service(None).unwrap();
+        let mut fast = connect(&mut p);
+        let mut f = sample(1);
+        f.fills.resize(128, (1, false, 10, 1));
+        for h in 1..=4096 {
+            f.height = h;
+            p.service(Some(&f)).unwrap();
+            assert_eq!(fast.read().unwrap(), &f);
+        }
+        let mut count = 0;
+        loop {
+            match slow.read() {
+                Ok(_) => count += 1,
+                Err(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+                    break;
+                }
+            }
+        }
+        assert!(count < 4096);
+        p.reset();
+        assert!(fast.read().is_err());
+        let mut fresh = connect(&mut p);
+        p.service(Some(&sample(9000))).unwrap();
+        assert_eq!(fresh.read().unwrap(), &sample(9000));
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        tx.write_all(&wire(&sample(9001))[..60]).unwrap();
+        drop(tx);
+        assert!(Reader::new(rx).read().is_err());
+    }
+
+    #[test]
+    fn mismatched_maker_stops_before_the_conflicting_block() {
+        let mut writer = Writer::new("maker-conflict");
+        let mut live = idle_view(&writer);
+        let index = writer
+            .fills
+            .iter()
+            .position(|line| line.contains(r#""crossed":false"#))
+            .unwrap();
+        let height = SEED + 1 + index as u64;
+        assert!(height > SEED + 10);
+        let mut raw: Value = serde_json::from_str(&writer.fills[index]).unwrap();
+        let maker = raw["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row[1]["crossed"] == false)
+            .unwrap();
+        maker[1]["px"] = json!("1.0");
+        writer.fills[index] = raw.to_string();
+        writer.write(SEED + 11, height);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < deadline);
+            let (progress, block) = live.poll_block().unwrap();
+            assert!(block.is_none_or(|b| b.height < height));
+            if progress
+                .notes
+                .iter()
+                .any(|n| matches!(n,Note::Stopped{reason} if reason.contains("maker fills")))
+            {
+                assert!(live.book("SOL").is_none());
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_frame_closes_every_peer_and_clears_old_encoded_data() {
+        let mut publisher = Publisher::new(2, 1024);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        let (other, second) = UnixStream::pair().unwrap();
+        publisher.attach(other).unwrap();
+        // Darwin can return EINVAL for SO_RCVTIMEO after peer shutdown.
+        for socket in [&rx, &second] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
+        let mut huge = sample(2);
+        huge.fills.resize(42000, (1, true, 99, 1));
+        let mut out = wire(&sample(1));
+        assert!(huge.encode(&mut out).is_err());
+        assert_eq!(out.len(), 0);
+        assert!(publisher.service(Some(&huge)).is_err());
+        for socket in [rx, second] {
+            assert_eq!(
+                Reader::new(socket).read().unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_metadata_or_quantity_poisons_the_interval() {
+        let first = Frame {
+            verified: 8,
+            ts_ns: 90,
+            ..sample(10)
+        };
+        let next = Frame {
+            ts_ns: 90,
+            verified: 9,
+            ..sample(11)
+        };
+        let mut zero = wire(&next);
+        let lots = zero.len() - 8;
+        zero[lots..].fill(0);
+        let mut future = wire(&next);
+        future[32..40].copy_from_slice(&12u64.to_le_bytes());
+        for bad in [
+            zero,
+            future,
+            wire(&Frame {
+                ts_ns: 89,
+                ..next.clone()
+            }),
+            wire(&Frame {
+                verified: 7,
+                ..next.clone()
+            }),
+        ] {
+            let input = [wire(&first), bad, wire(&next)].concat();
+            let mut reader = Reader::new(input.as_slice());
+            assert_eq!(reader.read().unwrap(), &first);
+            assert!(reader.read().is_err());
+            assert!(reader.read().is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_maker_final_fill_and_recovery_after_bad_block() {
+        use hyperghost::{
+            Class, Event, EventKind, Px, RemoveReason, Sz,
+            live::{BlockMarket, LiveBlock},
+        };
+        let book = Book::with_capacity(16, 4);
+        let event = |seq, kind| Event {
+            block: Some(10),
+            ts_ns: 123,
+            oid: 42,
+            seq,
+            side: Side::Ask,
+            px: Px(99),
+            class: Class::Taker,
+            kind,
+        };
+        let events = [
+            event(
+                1,
+                EventKind::Fill {
+                    before: Sz(10),
+                    after: Sz(7),
+                },
+            ),
+            event(
+                2,
+                EventKind::Resize {
+                    before: Sz(7),
+                    after: Sz(5),
+                },
+            ),
+            event(
+                3,
+                EventKind::Fill {
+                    before: Sz(5),
+                    after: Sz(0),
+                },
+            ),
+            event(
+                4,
+                EventKind::Remove {
+                    reason: RemoveReason::Fill,
+                },
+            ),
+        ];
+        let mut block = LiveBlock {
+            height: 10,
+            ts_ns: 123,
+            verified: 8,
+            markets: vec![BlockMarket {
+                coin: "SOL",
+                scale: scale(),
+                book: &book,
+                events: &events,
+            }],
+        };
+        let mut publisher = Publisher::new(1, 1024);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = Reader::new(rx);
+        let mut scratch = Frame::default();
+        publisher.publish(&block, 1, &mut scratch).unwrap();
+        assert_eq!(
+            reader.read().unwrap().fills,
+            [(42, true, 99, 3), (42, true, 99, 5)]
+        );
+        let bad = [event(
+            5,
+            EventKind::Fill {
+                before: Sz(1),
+                after: Sz(2),
+            },
+        )];
+        block.markets[0].events = &bad;
+        assert!(publisher.publish(&block, 1, &mut scratch).is_err());
+        assert_eq!(
+            reader.read().unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        block.height = 12;
+        block.markets[0].events = &events;
+        assert!(scratch.capture(&block, 1).is_err());
+        block.markets[0].events = &[];
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        publisher.publish(&block, 1, &mut scratch).unwrap();
+        let mut fresh = Reader::new(rx);
+        let recovered = fresh.read().unwrap();
+        assert_eq!(recovered.height, 12);
+        assert_eq!(recovered.fills.len(), 0);
+    }
+
+    fn raw_makers(line: &str) -> Vec<(u64, bool, i64, u64)> {
+        let data: Value = serde_json::from_str(line).unwrap();
+        data["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| &pair[1])
+            .filter(|row| row["crossed"] == false && row["coin"] == "SOL")
+            .map(|row| {
+                (
+                    row["oid"].as_u64().unwrap(),
+                    row["side"] == "A",
+                    scale().parse_px(row["px"].as_str().unwrap()).unwrap().0,
+                    scale().parse_sz(row["sz"].as_str().unwrap()).unwrap().0,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_frames_match_reference_levels_and_maker_order() {
+        use tungstenite::{WebSocket, protocol::Role};
+        let writer = Writer::new("binary");
+        writer.checkpoint(SEED);
+        writer.write(SEED + 1, SEED + 1000);
+        let mut live = Live::open(writer.cfg()).unwrap();
+        let mut frame = Frame::default();
+        let (tx, rx) = UnixStream::pair().unwrap();
+        let mut publisher = Publisher::new(1, 1 << 20);
+        publisher.attach(tx).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = Reader::new(rx);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let mut ws = WebSocket::from_raw_socket(server, Role::Server, None);
+        let mut reference = WebSocket::from_raw_socket(client, Role::Client, None);
+        let mut fills = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for h in SEED + 1..=SEED + 1000 {
+            loop {
+                assert!(Instant::now() < deadline);
+                let (_, Some(block)) = live.poll_block().unwrap() else {
+                    continue;
+                };
+                publisher.publish(&block, 1, &mut frame).unwrap();
+                assert_eq!(frame.height, h);
+                ws.send(Message::text(serde_json::to_string(&frame).unwrap()))
+                    .unwrap();
+                let got = reader.read().unwrap();
+                let text = reference.read().unwrap();
+                assert_eq!(
+                    got,
+                    &serde_json::from_str::<Frame>(text.to_text().unwrap()).unwrap()
+                );
+                let market = &block.markets[0];
+                assert!(
+                    got.bids
+                        .iter()
+                        .chain(&got.asks)
+                        .copied()
+                        .eq(hyperghost::snapshot::l2(market.book, 20)
+                            .iter()
+                            .map(|l| (l.px.0, l.sz.0, l.orders)))
+                );
+                let index = usize::try_from(h - SEED - 1).unwrap();
+                assert_eq!(got.fills, raw_makers(&writer.fills[index]), "height {h}");
+                fills += got.fills.len();
+                break;
+            }
+        }
+        assert!(fills > 0);
+    }
+}

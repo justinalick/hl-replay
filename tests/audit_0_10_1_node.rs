@@ -309,8 +309,9 @@ fn checked_and_correct() {
     ]
     .join(",");
     let fill = |coin: &str, oid: u64, crossed: bool, tid: u64, twap: &str| {
+        let side = if crossed { "B" } else { "A" };
         format!(
-            r#"["u",{{"coin":"{coin}","px":"11.0","sz":"1.0","side":"B","time":1,"oid":{oid},"crossed":{crossed},"tid":{tid},"twapId":{twap}}}]"#
+            r#"["u",{{"coin":"{coin}","px":"11.0","sz":"1.0","side":"{side}","time":1,"oid":{oid},"crossed":{crossed},"tid":{tid},"twapId":{twap}}}]"#
         )
     };
     let fills = [

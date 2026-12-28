@@ -879,9 +879,11 @@ enum DiffBody<'a> {
 struct FillEv<'a> {
     #[serde(borrow)]
     coin: &'a str,
-    /// Read only for the rate of a taker that paid for priority.
+    // Older extracts may omit these. Check them when joining maker updates.
     #[serde(default, borrow)]
-    px: &'a str,
+    px: Option<&'a str>,
+    #[serde(default, borrow)]
+    side: Option<&'a str>,
     #[serde(borrow)]
     sz: &'a str,
     oid: u64,
@@ -904,6 +906,16 @@ struct FillEv<'a> {
 #[must_use]
 pub fn off_book(dir: Option<&RawValue>) -> bool {
     dir.is_some_and(|d| !is_book_dir(d.get().trim_matches('"')))
+}
+
+/// Whether `dir` is a transfer known never to touch the book. A label that
+/// is neither this nor a book trade's is judged by the diffs: if one shows
+/// the order trading, it traded.
+fn known_transfer(dir: Option<&RawValue>) -> bool {
+    dir.is_some_and(|d| {
+        let d = d.get().trim_matches('"');
+        d.starts_with("Liquidated ") || matches!(d, "Auto-Deleveraging" | "Net Child Vaults")
+    })
 }
 
 /// Whether `dir` is one an order book trade has (see [`off_book`]).
@@ -1001,8 +1013,8 @@ pub struct NodeReport {
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
     /// Fills that never touched the book, left out of
-    /// [`Self::fills_unmatched`]: no `update` diff, and a `dir` no book trade
-    /// has (a backstop liquidation, a netting between vaults).
+    /// [`Self::fills_unmatched`]: a known transfer (a backstop liquidation, a
+    /// netting between vaults), or a `dir` no book trade has and no `update` diff.
     pub fills_off_book: usize,
     /// Adds whose time in force no data gave, taken as post-only (ALO):
     /// most resting orders are, and a post-only add never trades with a
@@ -1608,6 +1620,8 @@ impl LiveDecoder {
 /// A maker fill waiting for its `update` diff.
 struct MakerFill {
     oid: u64,
+    px: Option<Px>,
+    side: Option<Side>,
     sz: Sz,
     class: Class,
     /// The order that took it.
@@ -1666,7 +1680,7 @@ impl<'r> State<'r> {
     fn block_fills(&mut self, fills: &[&FillEv], line: usize) -> Result<Vec<MakerFill>, NodeError> {
         self.takers.clear();
         self.paying.clear();
-        let mut taker_class: FxHashMap<u64, (Class, bool, u64)> = FxHashMap::default();
+        let mut taker_class: FxHashMap<u64, (Class, Option<&RawValue>, u64)> = FxHashMap::default();
         for f in fills {
             if f.crossed {
                 if let Some(gas) = gas_paid(f.priority_gas) {
@@ -1675,7 +1689,7 @@ impl<'r> State<'r> {
                     // NaN for a price or size that does not parse: the
                     // order's rate is then unknown.
                     let num = |x: &str| x.parse::<f64>().unwrap_or(f64::NAN);
-                    let notional = num(f.px) * num(f.sz);
+                    let notional = num(f.px.unwrap_or_default()) * num(f.sz);
                     match self.paying.iter_mut().find(|p| p.0 == f.oid) {
                         Some(p) => {
                             p.1 += gas;
@@ -1690,7 +1704,7 @@ impl<'r> State<'r> {
                 } else {
                     Class::Taker
                 };
-                taker_class.insert(f.tid, (c, off_book(f.dir), f.oid));
+                taker_class.insert(f.tid, (c, f.dir, f.oid));
             }
         }
         let mut out = Vec::new();
@@ -1703,15 +1717,35 @@ impl<'r> State<'r> {
                 .scale
                 .parse_sz(f.sz)
                 .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
-            let (class, taker_off, taker) = taker_class
+            let (class, taker_dir, taker) = taker_class
                 .get(&f.tid)
-                .map_or((Class::Taker, false, None), |&(c, o, t)| (c, o, Some(t)));
+                .map_or((Class::Taker, None, None), |&(c, d, t)| (c, d, Some(t)));
+            // A transfer away from the book must never turn a coincident
+            // resize into an execution, even if its oid and quantity match.
+            if known_transfer(taker_dir) || known_transfer(f.dir) {
+                self.report.fills_off_book += 1;
+                continue;
+            }
+            let px =
+                f.px.map(|p| self.r.scale.parse_px(p))
+                    .transpose()
+                    .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
+            let side = f
+                .side
+                .map(|s| {
+                    parse_side(s).ok_or_else(|| {
+                        rec("fills", line, format!("oid {}: invalid side {s}", f.oid))
+                    })
+                })
+                .transpose()?;
             out.push(MakerFill {
                 oid: f.oid,
+                px,
+                side,
                 sz,
                 class,
                 taker,
-                off_book: taker_off || off_book(f.dir),
+                off_book: off_book(taker_dir) || off_book(f.dir),
             });
         }
         Ok(out)
@@ -1753,7 +1787,7 @@ impl<'r> State<'r> {
                         (kind, class, None)
                     }
                     DiffBody::Update(u) => self
-                        .update_kind(e.oid, &u, &mut maker)
+                        .update_kind(e.oid, side, px, &u, &mut maker)
                         .map_err(|err| bad(&err))?,
                 }
             };
@@ -1894,15 +1928,21 @@ impl<'r> State<'r> {
     fn update_kind(
         &mut self,
         oid: u64,
+        side: Side,
+        px: Px,
         u: &UpdateBody,
         maker: &mut VecDeque<MakerFill>,
     ) -> Result<(EventKind, Class, Option<u64>), NumError> {
         let before = self.r.scale.parse_sz(u.orig_sz)?;
         let after = self.r.scale.parse_sz(u.new_sz)?;
         let cut = before.0.checked_sub(after.0);
-        let hit = maker
-            .iter()
-            .position(|m| m.oid == oid && Some(m.sz.0) == cut);
+        let hit = maker.iter().position(|m| {
+            m.oid == oid
+                && m.sz.0 != 0
+                && Some(m.sz.0) == cut
+                && m.side.is_none_or(|s| s == side)
+                && m.px.is_none_or(|p| p == px)
+        });
         Ok(if let Some(m) = hit.and_then(|k| maker.remove(k)) {
             self.report.fills += 1;
             if after.0 == 0 {
@@ -2383,6 +2423,47 @@ mod tests {
         let b = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
         assert_eq!(a.snapshot(), b.snapshot());
         assert!(read_checkpoint(info.as_bytes(), "SOL", Scale::perp(2), Some(99)).is_err());
+    }
+
+    #[test]
+    fn maker_identity_and_transfer_collisions_are_not_trades() {
+        let diff = line(
+            101,
+            r#"{"oid":8,"coin":"SOL","side":"A","px":"11","raw_book_diff":{"update":{"origSz":"2","newSz":"1"}}}"#,
+        );
+        let decode = |fields: &str| {
+            data(
+                std::slice::from_ref(&diff),
+                &[line(
+                    101,
+                    &format!(
+                        r#"["u",{{"coin":"SOL","oid":8,"sz":"1","crossed":false,"tid":1{fields}}}]"#
+                    ),
+                )],
+            )
+        };
+        for fields in [r#","px":"12""#, r#","side":"B""#] {
+            let d = decode(fields);
+            assert_eq!(d.report.fills, 0);
+            assert!(check_fills(&d.report).is_err());
+        }
+        for dir in [
+            "Net Child Vaults",
+            "Auto-Deleveraging",
+            "Liquidated Cross Long",
+        ] {
+            let d = decode(&format!(r#","dir":"{dir}""#));
+            assert!(matches!(d.events[0].kind, EventKind::Resize { .. }));
+            assert_eq!(d.report.fills_off_book, 1);
+            assert_eq!(d.report.fills_unmatched, 0);
+        }
+        // A label never seen before must not hide a trade the book shows.
+        let d = decode(r#","dir":"Some New Label""#);
+        assert!(matches!(d.events[0].kind, EventKind::Fill { .. }));
+        assert_eq!((d.report.fills, d.report.fills_off_book), (1, 0));
+        for fields in ["", r#","px":"11.00","side":"A""#] {
+            assert_eq!(decode(fields).report.fills, 1);
+        }
     }
 
     /// A backstop liquidation and a netting between vaults are written as
