@@ -65,6 +65,24 @@ one module. `Context`, the object a strategy receives, is described in
 
 ::: hyperghost.repair
 
+::: hyperghost.event_replay
+
+::: hyperghost.depth_hedge
+
+::: hyperghost.unwind
+
+::: hyperghost.congestion
+
+::: hyperghost.own_book
+
+::: hyperghost.queue_decision
+
+::: hyperghost.basis
+
+::: hyperghost.hedged_ledger
+
+::: hyperghost.capacity
+
 ::: hyperghost.metrics
 
 ::: hyperghost.outside

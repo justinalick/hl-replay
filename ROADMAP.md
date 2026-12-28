@@ -689,6 +689,14 @@ Who: someone already running a strategy, who brings their own records. Added on 
 - [ ] `feed_veto` and `clock_guard` are run on a recording with a stalled feed, and the false alarms are counted
 - [ ] `gateway` is compared with the venue's published limits again before each release, since they change
 
+### M55. Desk research
+
+Who: the same person as M54, asking what a one-market backtest leaves out. Added on 2026-12-28 from #230 to #236, #243 and #244 under the same words. The limits hold: everything is simulated, and the tests need nobody's real account.
+
+- [x] Nine modules with a page each, tested on made-up inputs ([desk research](docs/desk-research.md))
+- [ ] `event_replay` with `depth_hedge` gives the fills of `outside.simulate` on the bundled recording when both are set to the same rules
+- [ ] `queue_decision` is run on held-out July 2026 orders, and its preferred action beats always keeping or always canceling, or the page says it does not
+
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
 Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hyperghost/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hyperghost` wheel. Budget: 1 weekend; nothing else is added to it.

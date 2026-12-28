@@ -59,6 +59,7 @@ nav:
       - "Leave it running: service, alerts, proxy": running-live.md
       - Replay your own orders: own-orders.md
       - "Desk checks: account, limits, feeds": desk-checks.md
+      - "Desk research: hedges, exits, capacity": desk-research.md
       - Measure your order latency: order-latency.md
       - Random order delays: random-delays.md
       - Priority fees: priority-fees.md

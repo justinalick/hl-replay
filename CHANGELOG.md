@@ -31,6 +31,13 @@
 
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 
+- Live mode, with the same books, fills and orders as before on the bundled recordings and on an hour of BTC, ETH and SOL from July 2026:
+  - Finished and expired hypothetical orders no longer slow each block. With thousands placed during the hour, the median block takes about 0.1 ms instead of 0.9 (#239).
+  - A checkpoint is compared on a separate thread. The call that reports a match took 8 ms instead of 101 (#237). Blocks served meanwhile still count as unverified, and a mismatch still stops the book.
+  - Building the 11,891-order SOL book from a checkpoint takes 0.3 ms instead of 13 (#240).
+- `simulate` handles many orders or cancels landing in one block faster: a run that cancels 1,000 orders at a time took a third less time in all. Ordinary runs don't change (#241).
+- `shadow.parity` reads the recording once instead of once per row: about 10 times faster on 12 rows, more on longer journals (#242).
+
 ### New
 
 - **Refuse to decide on an old book.** `hyperghost.freshness.FrameGuard` checks each frame of `Live.poll_block` for age, silence, skipped blocks and distance from the last matched checkpoint (#213). For the websocket server, clients can subscribe to `blockEnd`, one message after each block's updates, and `hyperghost.deadline.DecisionGate` allows a decision only while the books are complete and fresh (#216). While such a client is connected the server reads one block at a time, about half as fast when catching up.
@@ -39,6 +46,11 @@
   - Feeds: count the trading done while a feed was late (`availability`, #223), add clock error to a book's age (`clock_guard`, #226), and compare a book with a second feed (`feed_veto`, #227).
   - Rules: HIP-3 market definitions as known at a block (`market_history`, #224), margin and open interest at entry and fill (`admission`, #225), and Hyperliquid's request limits (`gateway`, #229).
   - Records: mark results from a bad stretch and redo them (`repair`, #228).
+- **[Desk research](docs/desk-research.md)**: nine Python modules that simulate what a one-market backtest leaves out. None connects to an exchange or sends an order.
+  - Hedging: replay two venues on their own clocks (`event_replay`, #232), send hedges into moving depth (`depth_hedge`, #233), get flat with a venue down (`unwind`, #235), and draw latencies and rejections together (`congestion`, #231).
+  - Orders: match a taker order around your own resting ones (`own_book`, #230) and value a place in the queue against canceling (`queue_decision`, #236).
+  - Results: a HIP-3 perp against its futures basket (`basis`, #244), one PnL across venues and currencies (`hedged_ledger`, #234), and how much size a set of strategies can take (`capacity`, #243).
+- `Live.stats()` and the metrics page time each poll and each delivered block, idle calls and construction of the Python frame included (#238).
 - **Rust:** `Live::last_apply_span` and `Server::poll` (#216, #217).
 - **From a checkout:** `scripts/decision_trace.py` measures how old the book is when a reader decides (#217). `scripts/watch_report.py` and `scripts/service_evidence.py` score a recorded live run against limits set before it (#212, #218). `scripts/live_watch.py` keeps recording while the server is down (#211).
 - The docs site has the [one-minute BTC replay](https://justinalick.github.io/hyperghost/viewer/) that runs in the browser (#210).
