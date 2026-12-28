@@ -141,3 +141,33 @@ The endpoint has no password. Keep it on localhost or a private network.
 - Get past a finished compressed hour that is damaged: it exits 1 naming the file. Delete the file.
 - Report metrics from Python's `Live`. Its `health()` and `stats()` have the same facts.
 - Start alone on a new market list: a change of markets is a restart.
+
+## Audit a recorded run
+
+From a checkout, start with a fresh log and a newly started server. The counters
+include the server's entire lifetime. Use the same markets on both commands.
+These example limits illustrate the test. Choose them before collecting data.
+
+```sh
+python3 scripts/live_watch.py --coin SOL --coin BTC --seconds 86500 --out watch.jsonl
+python3 scripts/watch_report.py watch.jsonl --coin SOL --coin BTC \
+  --min-seconds 86400 --max-age-ms 2000 --max-unverified 10000 \
+  --max-gap-seconds 20 --max-compare-seconds 720
+```
+
+The report measures from the first metrics sample to the last. It includes
+nearest-rank median, p99 and worst head age, the longest scrape gap, and the
+longest gap between successful comparisons per market including both ends.
+A comparison checks two clients of the same server. A new matched node
+checkpoint is also required. A nonzero stop or mismatch counter, failed
+scrape, unhealthy response, missed comparison, disconnect recorded as
+`reconnect`, or even one sample beyond a limit fails the run. Counts for
+cumulative counters are **samples affected**, not distinct incidents.
+Exit 0 means the sampled checks passed, 1 means a failed report, 2 means
+bad input or insufficient rows.
+
+Head age uses the watcher's wall clock when it logs the sample minus the
+cached head's block timestamp. Synchronize the hosts. HTTP delay and metric
+caching contribute to age. Ten-second samples can miss brief outages. This
+cannot certify per-block delivery, detect every restart, measure memory
+growth or decide whether to quote.
