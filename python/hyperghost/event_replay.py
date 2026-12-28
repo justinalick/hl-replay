@@ -53,14 +53,19 @@ def ticks(venue, feed):
 
 
 def blocks(replay, *, block_seen="node", depth=1, venue="HL"):
-    """One completion per coin-touching replay block, including actual book columns."""
+    """One completion per coin-touching replay block, including actual book columns.
+
+    A reader gets blocks in order, so one written late holds back those after
+    it, as in outside.simulate.
+    """
     stamps, seen = _clock(replay, block_seen)
-    i = 0
+    i = floor = 0
     for chunk in replay.blocks(depth):
         for row in chunk.iter_rows(named=True):
             if i >= len(stamps) or row["ts_ns"] != stamps[i]:
                 raise ValueError("replay clock mismatch")
-            yield Event("block", venue, max(stamps[i], seen[i]), row, stamps[i])
+            floor = max(floor, stamps[i], seen[i])
+            yield Event("block", venue, floor, row, stamps[i])
             i += 1
     if i != len(stamps):
         raise ValueError("truncated replay")

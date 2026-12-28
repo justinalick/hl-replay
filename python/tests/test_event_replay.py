@@ -1,6 +1,7 @@
 import hyperghost as hg
 import polars as pl
 import pytest
+from hyperghost import event_replay
 from hyperghost.event_replay import Event, blocks, run, ticks
 from hyperghost.outside import Feed
 
@@ -63,3 +64,21 @@ def test_native_clock_and_feed():
     events = list(blocks(replay, block_seen=1))
     assert len(events) == replay.top_of_book().height
     assert all(x.recv_ns == x.exch_ns + 1000000 for x in events)
+
+
+def test_a_late_block_holds_back_the_blocks_after_it(monkeypatch):
+    replay = hg.NodeReplay(**hg.node_fixture_paths())
+    stamps, seen = event_replay._clock(replay, 245)
+    seen[10] = seen[13] + 1  # written after the next three blocks
+    monkeypatch.setattr(event_replay, "_clock", lambda *_: (stamps, seen))
+
+    class Order:
+        stamps = []
+
+        def on_block(self, event):
+            self.stamps.append(event.exch_ns)
+
+    events = list(blocks(replay))
+    assert [e.recv_ns for e in events[10:14]] == [seen[13] + 1] * 4
+    run(events[:50], Order())
+    assert Order.stamps == stamps[:50]
