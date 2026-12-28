@@ -152,6 +152,8 @@ def monitor(
     cost_per_lot=0,
 ):
     """One as-of evaluation. Times must already account for source staleness."""
+    if perp is None:
+        raise ValueError("need the perp's Book, with empty sides if none is shown")
     now = _utc(now)
     sizes = tuple(sizes)
     w = _basket(mix)

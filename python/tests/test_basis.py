@@ -92,3 +92,8 @@ def test_roll_chain_uses_previous_basket():
 def test_reject_target_before_first_expiry():
     with pytest.raises(ValueError):
         weights({"A": date(2026, 3, 1), "B": date(2026, 4, 1)}, date(2026, 2, 1))
+
+
+def test_a_missing_perp_book_says_so():
+    with pytest.raises(ValueError, match="perp's Book"):
+        monitor(t, timedelta(seconds=30), None, None, None, mix, {}, {}, [4])
