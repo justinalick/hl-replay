@@ -174,6 +174,9 @@ growth or decide whether to quote.
 
 ## Collect host evidence for an unattended day
 
+**Tested on made-up logs and a short demo only.** No mainnet day has been
+collected with it, and none is planned.
+
 Start from a newly started, synchronized service. Use the production
 allocator setting above. Record the server build and node revision in
 your run notes. On Linux, run the collector as the node's user with
@@ -183,18 +186,21 @@ remain visible between samples. Do not use a directory full of unrelated
 writes. The collector starts its own watcher. It never restarts a service.
 
 Save the following as `plan.json` before starting. Set limits appropriate
-to the intended use. These example byte counts correspond to the published
+to the intended use. The example age limit is the default of `/healthz`: one
+sample past it fails the day. A node writes its own checkpoint every 10,000
+blocks, about 12 minutes, and it is matched some blocks later, so the
+checkpoint limits must leave room for that. The byte counts correspond to the published
 service unit. The collector checks the two client settings against the
 server command line.
 
 ```json
 {
   "coins": ["SOL", "xyz:GOLD"],
-  "max_age_ms": 2000,
-  "max_unverified": 10000,
+  "max_age_ms": 120000,
+  "max_unverified": 12000,
   "max_gap_seconds": 20,
   "max_compare_seconds": 720,
-  "max_checkpoint_seconds": 720,
+  "max_checkpoint_seconds": 900,
   "memory_limit": 4294967296,
   "max_growth": 33554432,
   "clients": 32,
