@@ -197,7 +197,8 @@ jobs:
     name: python bindings on the declared floor (Python 3.9)
     needs: scope
     if: needs.scope.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: setup-python has no Python 3.9 for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
