@@ -167,6 +167,8 @@ struct State<'c> {
     live: VecDeque<Queue>,
     by_price: PriceIndex<usize>,
     next_mark: Vec<usize>,
+    filled: Vec<usize>,
+    owing: Vec<usize>,
     /// Index of the first twin whose last mid is not yet recorded.
     open: usize,
     next_instant: Option<u64>,
@@ -181,15 +183,26 @@ impl Observer for State<'_> {
         let (traded, left) = event_sizes(book, e);
         self.by_price.reached(e, traded, |out| {
             let q = &mut self.live[out - self.open];
-            if q.on_flow(e, traded, left, None) > 0 && self.twins[out].fill_ns.is_none() {
+            let owed = q.owed();
+            if q.on_flow(e, traded, left, None) > 0 {
+                // Each twin is one lot. Keep its price marks running, but
+                // retire it from event dispatch when this block ends.
+                self.filled.push(out);
                 self.twins[out].fill_ns = e.ts_ns.checked_sub(self.cfg.start_ns);
+            } else if owed.0 == 0 && q.owed().0 > 0 {
+                self.owing.push(out);
             }
         });
     }
 
     fn on_block_end(&mut self, book: &Book, block: &Block) {
-        for l in &mut self.live {
-            l.end_block();
+        // Only an outstanding claim can change at block end.
+        for out in self.owing.drain(..) {
+            self.live[out - self.open].end_block();
+        }
+        for out in self.filled.drain(..) {
+            let t = &self.twins[out];
+            self.by_price.remove(t.side, t.px, out);
         }
         // Replay earlier blocks to build the starting book, but never
         // sample them as though they were at instant zero.
@@ -249,7 +262,9 @@ impl State<'_> {
         }
         while self.open < self.next_mark[hs.len() - 1] {
             let t = &mut self.twins[self.open];
-            self.by_price.remove(t.side, t.px, self.open);
+            if t.fill_ns.is_none() {
+                self.by_price.remove(t.side, t.px, self.open);
+            }
             t.anomalies = self
                 .live
                 .pop_front()
@@ -371,6 +386,8 @@ fn run_inner(
         twins: Vec::new(),
         live: VecDeque::new(),
         by_price: PriceIndex::default(),
+        filled: Vec::new(),
+        owing: Vec::new(),
         next_mark: vec![0; cfg.horizons_ns.len()],
         open: 0,
         next_instant: Some(0),
