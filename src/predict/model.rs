@@ -149,7 +149,9 @@ struct Fits {
 ///
 /// They were fitted on real orders of July 2026 and describe orders like
 /// those: ones people chose to send, keep and cancel. They do not say what
-/// an order you never cancel would do (`docs/order-outcomes.md`).
+/// an order you never cancel would do. On a recording five months later the
+/// bad-fill chances were 13 to 14 points too high; use them to rank fills
+/// (`docs/order-outcomes.md`).
 #[derive(Clone, Debug)]
 pub struct Models {
     bad_fill: Option<Fit>,

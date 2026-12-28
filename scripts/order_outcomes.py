@@ -5,7 +5,7 @@
     scripts/order_outcomes.py score <work dir> <scores.json> [--coins A,B] [--jobs N]
     scripts/order_outcomes.py markouts <work dir>
     scripts/order_outcomes.py export <work dir> <results.json> <models.json> <vectors.json>
-    scripts/order_outcomes.py report <scores.json> [--out results.json] > results.md
+    scripts/order_outcomes.py report <scores.json[.gz]> [--out results.json] > results.md
 
 Data: Zhai (2026), "Hyperliquid Perpetual Futures Level-4 Limit Order Book
 Dataset", doi:10.5281/zenodo.24563234, CC BY 4.0. Hours are cut out and
@@ -20,6 +20,7 @@ fills went on to make, by predicted chance; it was added after the results.
 
 import argparse
 import concurrent.futures as cf
+import gzip
 import hashlib
 import json
 import os
@@ -371,6 +372,11 @@ def markouts(a):
                   f"{mark[s].mean():+.2f} | {np.average(mark[s], weights=usd[s]):+.2f} | {losing} of 10 |")
 
 
+ABOUT = ("Fitted by scripts/order_outcomes.py on 2026-07-18 to 07-31 of D. Zhai, Hyperliquid Perpetual "
+         "Futures Level-4 Limit Order Book Dataset (2026), doi:10.5281/zenodo.24563234, CC BY 4.0. "
+         "See docs/order-outcomes.md.")
+
+
 def export(a):
     """Refit what passed on every day and write it for `src/predict/model.rs`."""
     work = Path(a.work).resolve()
@@ -380,7 +386,7 @@ def export(a):
             if r["ships"]:
                 ships.setdefault((t["model"], c), []).append(t["horizon_s"])
     short = lambda v: [float(f"{x:.6g}") for x in v]  # noqa: E731
-    models, vectors = {m: {} for m in MODELS}, []
+    models, vectors = {"about": ABOUT, **{m: {} for m in MODELS}}, []
     for (model, coin), horizons in sorted(ships.items()):
         m = MODELS[model]
         rows, ix = train_rows(work, coin, DEV_DAYS + fj.DAYS, model, np.random.default_rng(SEED))
@@ -417,7 +423,8 @@ CALIBRATED = (0.8, 1.25)  # predicted over observed
 
 def report(a):
     from m9_pooled import holm, wild_t
-    src = json.loads(Path(a.scores).read_text())
+    raw = Path(a.scores).read_bytes()
+    src = json.loads(gzip.decompress(raw) if a.scores.endswith(".gz") else raw)
     by = {(r["model"], r["horizon"], r["coin"], r["day"]): r for r in src["scores"]}
     days = sorted({r["day"] for r in src["scores"]})
 

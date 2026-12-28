@@ -566,6 +566,18 @@ Why: the maintainer approved it on 2026-12-27 ("Let's add them", to a ranked lis
 
 Scope: one weekend. No resting orders on two markets, no second order book beyond the best quote. Guide: [docs/outside-prices.md](docs/outside-prices.md).
 
+### M44. Chances of a fill, a cancel and a bad fill
+
+Why: the maintainer approved it on 2026-12-27 ("Let's do them all", to a list of probability models).
+
+- [x] Pass marks and test days committed before any test row was made
+- [x] Filled or canceled first at 1, 10 and 60 s: beats a lookup table on ten unseen days
+- [x] Bad fill at 1 and 10 s: beats it too. 60 s failed and is not shipped
+- [ ] Bad-fill chances that hold their level in another month. On twelve minutes of December they were 13 to 14 points too high
+- Dropped: a fill chance for simulated orders. The held-out tests hide the order they would learn from, and rejected orders gave no usable comparison
+
+Guide: [docs/order-outcomes.md](docs/order-outcomes.md).
+
 **If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.

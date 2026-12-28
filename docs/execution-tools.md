@@ -306,6 +306,8 @@ The normal node replay still needs the original recording, including maker fills
 
 At placement block close, what is the chance a newly resting order will trade in the next 20 chain blocks? Run the experimental backtest from a checkout with verified node checkpoints, diffs and fills. Status files are optional.
 
+This command fits on the recording it scores, and a cancel counts as a miss. For models tested on ten unseen days, with cancels as their own outcome, see [order-outcomes.md](order-outcomes.md).
+
 ```sh
 cargo build --locked --release --bin hyperghost
 target/release/hyperghost forecast tests/fixtures/node SOL 2 --outcomes

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **New: chances that an order is filled or canceled first, and that a fill turns bad** ([docs/order-outcomes.md](docs/order-outcomes.md)). `hyperghost odds DIR COIN SZ_DECIMALS` scores the bundled models on your node recording; in Rust, `predict::features` and `predict::Models` give the chances for your own order. Fitted on real orders of July 2026 for ten coins. The pass marks were public first, and each of ten test days was predicted from earlier days only.
+  - Filled or canceled first beats a lookup table by 11.2%, 7.9% and 8.3% in log loss at 1, 10 and 60 s. Bad fills pass at 1 s (6.0%) and 10 s (1.8%).
+  - **Bad fills at 60 s failed and are not included.**
+  - **On December 2026 data the bad-fill chances run 13 to 14 points too high**, and at 10 s they do worse than a constant. Check them with `odds` before you rely on them.
+
+  **Still can't do (chances):** give the fill chance of a simulated order, say what an order you never cancel would do, cover HIP-3 markets, or be called from Python. Fill chances above about 40% are overstated.
 - **New: outside prices and a hedge on a second market** ([docs/outside-prices.md](docs/outside-prices.md)). `hyperghost.outside.simulate` gives a strategy prices from Binance, another Hyperliquid market or your own signal, each from when your machine received it, and lets it hedge there with taker orders. A strategy has a block when your node had written it, not at the block's stamp (245 ms earlier at the median in the bundled SOL recording), and never sees a price received after its order must have been sent. `sim.hedges`, `sim.hedge_pnl` and `sim.total` report the second leg and both together. Works across hours, with `simulate_segments` windows. The Hyperliquid leg is simulated as before.
 
   **Still can't do (outside prices):** rest orders on two markets at once, walk past the best quote on the hedge venue, draw random hedge delays, count funding or a USDC/USDT gap, or run inside `kit.sweep`. No outside recording is included, and hedge fills are not checked against real ones.

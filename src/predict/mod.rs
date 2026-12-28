@@ -11,7 +11,37 @@
 //!   its profit against the later mid.
 //!
 //! Features never read an event of a later block. [`Models`] turns them into
-//! chances.
+//! chances. Read `docs/order-outcomes.md` first: the bad-fill chances ran
+//! about 13 points too high on a recording from December.
+//!
+//! ```
+//! use hyperghost::book::Book;
+//! use hyperghost::predict::{Models, Tape, features};
+//! use hyperghost::{Px, Scale, Side, Sz};
+//!
+//! let scale = Scale::for_coin("SOL").unwrap();
+//! let mut book = Book::default();
+//! book.add(1, Side::Bid, Px(120_000), Sz(500), None)?;
+//! book.add(2, Side::Bid, Px(120_000), Sz(100), None)?; // yours
+//! book.add(3, Side::Ask, Px(120_010), Sz(900), None)?;
+//!
+//! // Once per block: its time, the mid, USD traded into bids and into asks.
+//! let mut tape = Tape::default();
+//! for second in 0..=60 {
+//!     tape.push(second * 1_000_000_000, Some(120_005.0), [0.0, 250.0]);
+//! }
+//!
+//! // Your bid: 100 lots with 500 lots ahead of it.
+//! let order = (Side::Bid, Px(120_000), Sz(100), Sz(500));
+//! let x = features(&book, &tape, scale, order).unwrap();
+//! let models = Models::july_2026("SOL").unwrap();
+//! let odds = models.first(&x, false, 10).unwrap();
+//! assert!((odds.neither + odds.fill + odds.removed - 1.0).abs() < 1e-9);
+//! let bad = models.bad_fill(&x, 2_000_000_000, 10).unwrap();
+//! assert!((0.0..=1.0).contains(&bad));
+//! assert!(models.bad_fill(&x, 2_000_000_000, 60).is_none()); // failed its test
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod model;
 

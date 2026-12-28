@@ -71,6 +71,7 @@ nav:
       - "Plan: orders never sent": unsent-order-plan.md
       - Fill model for orders that pay a priority fee: fidelity-paid.md
       - Plan for orders that paid a priority fee: fidelity-paid-plan.md
+      - "Chances: fill, cancel first, bad fill": order-outcomes.md
       - Benchmarks: benchmarks.md
       - Execution tools: execution-tools.md
       - Corrections: corrections.md
