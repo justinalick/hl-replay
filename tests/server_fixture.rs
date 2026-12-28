@@ -856,6 +856,114 @@ mod native {
     }
 
     #[test]
+    fn buffered_reader_reuses_prefetched_frames_and_fails_closed() {
+        use std::cell::Cell;
+        use std::io::{self, Read};
+        struct Counted<'a> {
+            data: &'a [u8],
+            calls: &'a Cell<usize>,
+            chunk: usize,
+        }
+        impl Read for Counted<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.calls.set(self.calls.get() + 1);
+                let n = self.chunk.min(out.len());
+                self.data.read(&mut out[..n])
+            }
+        }
+        let calls = Cell::new(0);
+        let stream = [wire(&sample(1)), wire(&sample(2)), wire(&sample(4))].concat();
+        let mut reader = Reader::buffered(Counted {
+            data: &stream,
+            calls: &calls,
+            chunk: 8192,
+        });
+        assert_eq!(reader.read().unwrap(), &sample(1));
+        assert_eq!(reader.read().unwrap(), &sample(2));
+        assert!(reader.read().is_err());
+        assert!(reader.read().is_err());
+        assert_eq!(calls.get(), 1);
+        let mut big = sample(2);
+        big.fills.resize(512, (7, false, 98, 42));
+        let mut bytes = [wire(&sample(1)), wire(&big), wire(&sample(3))].concat();
+        bytes.pop();
+        for chunk in [1, 3, 8192] {
+            let mut reader = Reader::buffered(Counted {
+                data: &bytes,
+                calls: &calls,
+                chunk,
+            });
+            assert_eq!(reader.read().unwrap(), &sample(1));
+            assert_eq!(reader.read().unwrap(), &big);
+            assert_eq!(
+                reader.read().unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            assert!(reader.read().is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn burst_poll_preserves_blocking_mode_timeout_and_terminal_eof() {
+        use hyperghost::native::linux::BurstInput;
+        use std::io::ErrorKind;
+        let (tx, rx) = UnixStream::pair().unwrap();
+        assert!(BurstInput::new(rx, Duration::from_millis(2)).is_err());
+        drop(tx);
+        for budget in [Duration::ZERO, Duration::from_micros(50)] {
+            let (mut tx, rx) = UnixStream::pair().unwrap();
+            rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let alias = rx.try_clone().unwrap();
+            let mut reader = Reader::buffered(BurstInput::new(rx, budget).unwrap());
+            tx.write_all(&wire(&sample(1))).unwrap();
+            assert_eq!(reader.read().unwrap(), &sample(1));
+            // Wait past the polling budget, then finish a split frame.
+            let sender = std::thread::spawn(move || {
+                let bytes = wire(&sample(2));
+                tx.write_all(&bytes[..2]).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+                tx.write_all(&bytes[2..]).unwrap();
+                tx.write_all(&wire(&sample(3))[..11]).unwrap();
+            });
+            assert_eq!(reader.read().unwrap(), &sample(2));
+            sender.join().unwrap();
+            assert_eq!(reader.read().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+            assert!(reader.read().is_err());
+            assert_eq!(alias.read_timeout().unwrap(), Some(Duration::from_secs(2)));
+        }
+        let (_tx, rx) = UnixStream::pair().unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let mut reader = Reader::buffered(BurstInput::new(rx, Duration::from_micros(10)).unwrap());
+        assert!(matches!(
+            reader.read().unwrap_err().kind(),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut
+        ));
+        assert!(reader.read().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn placement_only_narrows_the_worker_mask() {
+        use hyperghost::native::linux::pin_current_thread;
+        use rustix::thread::{CpuSet, sched_getaffinity};
+        let original = sched_getaffinity(None).unwrap();
+        assert!(pin_current_thread(CpuSet::MAX_CPU).is_err());
+        std::thread::spawn(move || {
+            let cpu = (0..CpuSet::MAX_CPU).find(|&i| original.is_set(i)).unwrap();
+            pin_current_thread(cpu).unwrap();
+            let mask = sched_getaffinity(None).unwrap();
+            assert_eq!(mask.count(), 1);
+            assert!(mask.is_set(cpu));
+            assert!(pin_current_thread((cpu + 1) % CpuSet::MAX_CPU).is_err());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(sched_getaffinity(None).unwrap(), original);
+    }
+
+    #[test]
     fn every_truncation_is_a_terminal_gap() {
         let bytes = wire(&sample(1));
         for i in 0..bytes.len() {

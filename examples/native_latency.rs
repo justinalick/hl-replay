@@ -78,8 +78,8 @@ mod bench {
     thread_local! {
         static LAST_READ: std::cell::Cell<Option<Instant>> = const {std::cell::Cell::new(None)};
     }
-    struct TimedInput(UnixStream);
-    impl io::Read for TimedInput {
+    struct TimedInput<R>(R);
+    impl<R: io::Read> io::Read for TimedInput<R> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = io::Read::read(&mut self.0, buf)?;
             LAST_READ.set(Some(Instant::now()));
@@ -101,6 +101,13 @@ mod bench {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn placement() -> Option<(usize, usize)> {
+        let pair = std::env::var("HG_BENCH_CPUS").ok()?;
+        let (a, b) = pair.split_once(',').expect("HG_BENCH_CPUS=writer,reader");
+        Some((a.parse().unwrap(), b.parse().unwrap()))
+    }
+
     fn measure(
         name: &str,
         frames: &[Frame],
@@ -108,10 +115,15 @@ mod bench {
         mut receive: impl FnMut(&Frame) -> (Instant, Instant) + Send,
     ) {
         let serial = std::env::args().nth(1).as_deref() == Some("--serial");
+        let gap =
+            Duration::from_micros(std::env::var("HG_GAP_US").map_or(0, |s| s.parse().unwrap()));
         let mut samples = Vec::with_capacity(frames.len());
         let mut bytes = 0;
         let start = ticks();
         let mut record = |f: &Frame, read: &mut dyn FnMut(&Frame) -> (Instant, Instant)| {
+            if !gap.is_zero() {
+                thread::sleep(gap);
+            }
             let start = Instant::now();
             bytes += publish(f);
             let sent = Instant::now();
@@ -134,14 +146,28 @@ mod bench {
                 let (tx, rx) = mpsc::sync_channel(1);
                 let (ready, started) = mpsc::sync_channel(0);
                 scope.spawn(move || {
+                    #[cfg(target_os = "linux")]
+                    if let Some((_, cpu)) = placement() {
+                        hyperghost::native::linux::pin_current_thread(cpu).unwrap();
+                    }
                     ready.send(()).unwrap();
                     for f in frames {
                         tx.send(receive(f)).unwrap();
                     }
                 });
                 started.recv().unwrap();
+                #[cfg(target_os = "linux")]
+                let previous = placement().map(|(cpu, _)| {
+                    let mask = rustix::thread::sched_getaffinity(None).unwrap();
+                    hyperghost::native::linux::pin_current_thread(cpu).unwrap();
+                    mask
+                });
                 for f in frames {
                     record(f, &mut |_| rx.recv_timeout(Duration::from_secs(5)).unwrap());
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(mask) = previous {
+                    rustix::thread::sched_setaffinity(None, &mask).unwrap();
                 }
             });
         }
@@ -199,14 +225,14 @@ mod bench {
         tx.attach(server).unwrap();
         Reader::new(client)
     }
-    fn native(frames: &[Frame]) {
-        let mut tx = Publisher::new(1, 1 << 20);
-        let (server, socket) = UnixStream::pair().unwrap();
-        tx.attach(server).unwrap();
-        let mut rx = Reader::new(TimedInput(socket));
-        tx.service(None).unwrap();
+    fn delivery<R: io::Read + Send>(
+        name: &str,
+        frames: &[Frame],
+        tx: &mut Publisher,
+        mut rx: Reader<R>,
+    ) {
         measure(
-            "UDS-HGB1",
+            name,
             frames,
             |f| {
                 tx.service(Some(f)).unwrap();
@@ -219,6 +245,13 @@ mod bench {
                 (LAST_READ.get().unwrap(), done)
             },
         );
+    }
+
+    fn native(frames: &[Frame]) {
+        let mut tx = Publisher::new(1, 1 << 20);
+        let (server, socket) = UnixStream::pair().unwrap();
+        tx.attach(server).unwrap();
+        delivery("UDS-HGB1", frames, &mut tx, Reader::new(TimedInput(socket)));
         let mut recovery = Vec::new();
         for f in &frames[..1000] {
             tx.reset();
@@ -230,6 +263,32 @@ mod bench {
             assert_eq!(got, f);
         }
         report("reconnect", recovery, 0, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn handoff(frames: &[Frame]) {
+        use hyperghost::native::linux::BurstInput;
+        let modes = [
+            ("exact", None),
+            ("buffered", Some(0)),
+            ("spin10", Some(10)),
+            ("spin50", Some(50)),
+        ];
+        // Rotate the first mode to spread changes in host load across variants.
+        for round in 0..modes.len() {
+            for i in 0..modes.len() {
+                let (name, us) = modes[(round + i) % modes.len()];
+                let (server, socket) = UnixStream::pair().unwrap();
+                let mut tx = Publisher::new(1, 1 << 20);
+                tx.attach(server).unwrap();
+                if let Some(us) = us {
+                    let input = BurstInput::new(socket, Duration::from_micros(us)).unwrap();
+                    delivery(name, frames, &mut tx, Reader::buffered(TimedInput(input)));
+                } else {
+                    delivery(name, frames, &mut tx, Reader::new(TimedInput(socket)));
+                }
+            }
+        }
     }
 
     // Hold the consumer for 1,024 blocks, then read everything available
@@ -287,6 +346,11 @@ mod bench {
                 frame.encode(&mut buf).unwrap();
                 out.write_all(&buf).unwrap();
             }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if std::env::args().nth(1).as_deref() == Some("--handoff") {
+            handoff(&frames);
             return;
         }
         burst(&frames);

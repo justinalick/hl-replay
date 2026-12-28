@@ -34,6 +34,14 @@ fn warmed_codec_reuses_its_buffers() {
         assert_eq!(r.read().unwrap(), &f);
     }
     assert_eq!(count(), before);
+    let mut buffered = Reader::buffered(stream.as_slice());
+    buffered.read().unwrap();
+    let before = count();
+    for h in 2..=101 {
+        f.height = h;
+        assert_eq!(buffered.read().unwrap(), &f);
+    }
+    assert_eq!(count(), before);
     let before = count();
     for _ in 0..100 {
         let text = serde_json::to_string(&f).unwrap();

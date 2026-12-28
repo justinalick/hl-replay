@@ -217,6 +217,9 @@ impl Frame {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 /// Blocking consumer. Use a fresh reader after any error or reconnect.
 pub struct Reader<R> {
     input: R,
@@ -224,6 +227,14 @@ pub struct Reader<R> {
     frame: Frame,
     failed: bool,
 }
+impl<R: Read> Reader<std::io::BufReader<R>> {
+    /// Read ahead across frames to avoid a second syscall for the body.
+    /// Keep one reader for the connection: discarding it loses prefetched bytes.
+    pub fn buffered(input: R) -> Self {
+        Self::new(std::io::BufReader::with_capacity(8192, input))
+    }
+}
+
 impl<R: Read> Reader<R> {
     /// Start a new continuity interval.
     pub fn new(input: R) -> Self {

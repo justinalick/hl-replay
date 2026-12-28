@@ -241,3 +241,60 @@ binary twice with a new reader and revision after killing and reaping
 the first process. A second bind must fail both during service and after
 a crash until the supervisor removes its own stale socket. A local sandbox
 that denies Unix socket creation can still run the connected-pair tests.
+
+### Choosing a reader and CPU placement
+
+`Reader::new(socket)` keeps the exact-read behavior. With a dedicated stream,
+`Reader::buffered(socket)` fetches up to 8 KiB per refill, so a typical SOL
+frame can arrive in one syscall. It handles fragmented and larger frames.
+Keep the reader for the lifetime of the connection because it may already
+hold later blocks. Always check block age before acting on buffered data.
+
+For Linux burst consumers, the following example uses a bounded polling window
+and an explicit CPU from the worker's allowed set.
+
+```rust
+use hyperghost::native::{Reader, linux::{BurstInput, pin_current_thread}};
+use std::{io, os::unix::net::UnixStream, time::Duration};
+
+fn worker(path: &str, cpu: usize) -> io::Result<()> {
+    pin_current_thread(cpu)?;
+    let socket = UnixStream::connect(path)?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let input = BurstInput::new(socket, Duration::from_micros(10))?;
+    let mut reader = Reader::buffered(input);
+    loop {
+        let block = reader.read()?;
+        // Enforce age, definition and risk checks here before acting.
+        std::hint::black_box(block);
+    }
+}
+```
+
+Polling uses per-call nonblocking receives, then falls back to a blocking read.
+The budget is per refill, capped at 1 ms. The socket timeout starts with the
+blocking fallback. A zero budget disables polling. Use a blocking socket.
+A quiet feed usually outlasts a short polling window. The next arrival still
+needs a wakeup, so measure your actual interarrival pattern and CPU cost.
+
+Affinity is optional and affects only the calling thread and threads it
+subsequently creates. Pin dedicated workers after spawning their siblings.
+Use an allowed CPU, check for contention and avoid assuming that adjacent
+CPU IDs are separate physical cores. This changes neither scheduling
+priority nor CPU isolation.
+
+On Linux, compare exact reads, buffered reads, and 10 and 50 µs polling
+windows with identical messages. The benchmark rotates the four variants.
+Use CPUs available in your own affinity mask.
+
+```sh
+bench=target/release/examples/native_latency
+taskset -c 1,2 "$bench" --handoff
+HG_BENCH_CPUS=1,2 taskset -c 1,2 "$bench" --handoff
+HG_BENCH_CPUS=1,2 HG_GAP_US=100 taskset -c 1,2 "$bench" --handoff
+```
+
+The CPU pair assigns writer then reader. The optional gap sleeps before
+timing each send. Actual sleep can exceed the requested interval. CPU
+ticks include both threads, validation and acknowledgement. Compare
+multiple runs and check the slowest samples as well as round percentiles.
