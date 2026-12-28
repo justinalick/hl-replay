@@ -384,7 +384,7 @@ fn market(
 /// over the public texts ([`super::solve`]) does not reach every real
 /// answer.
 pub fn make(recording: Reconciled<'_>, scale: Scale, opts: Options) -> Result<FillTest> {
-    if !recording.starts_from_whole_book() {
+    if !recording.starts_from_every_resting_order() {
         return Err(FillTestError::new(
             "the recording does not start from the whole book: it holds only the older \
              orders that its own events touch, and a test needs every order that was \
