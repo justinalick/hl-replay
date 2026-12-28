@@ -89,6 +89,8 @@ result["test"], result["folds"]
   - `train_net_marked_down`: the training net less that;
   - `luck_p`: how often luck alone does at least as well.
 
+These three fields are null when training has too few active stretches or neighboring stretches still move together. Redrawing those stretches independently would discard that dependence.
+
 The correction is White's reality check (*A Reality Check for Data Snooping*, Econometrica, 2000): each variant's average is removed, the same stretches of time are drawn for all of them, and the best total is kept, 2,000 times. Twenty variants that trade almost alike then count as about one try, not twenty, which formulas that take only the number of tries get wrong. On made-up variants with no edge, `luck_p` was 0.05 or less in 2% to 8% of 250 trials per setting, against the 5% it should be.
 
 It corrects for the grid it sees. If you look at `test`, change the grid and run again, `test` is a training number too, and nothing here can tell.
