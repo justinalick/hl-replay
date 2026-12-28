@@ -3,6 +3,8 @@
 
     scripts/order_outcomes.py rows <work dir> <predict_rows binary> dev|test [--hours YYYYMMDD_HH,...]
     scripts/order_outcomes.py score <work dir> <scores.json> [--coins A,B] [--jobs N]
+    scripts/order_outcomes.py markouts <work dir>
+    scripts/order_outcomes.py export <work dir> <results.json> <models.json> <vectors.json>
     scripts/order_outcomes.py report <scores.json> [--out results.json] > results.md
 
 Data: Zhai (2026), "Hyperliquid Perpetual Futures Level-4 Limit Order Book
@@ -11,6 +13,9 @@ stripped of trader addresses by `scripts/fidelity_july.py`, then reduced to
 one row per order or fill. The hours' extracts stay in <work dir>/tmp, so a
 second run downloads nothing. `score` predicts each test day from models fitted
 on the days before it and keeps sums per coin and day, which `report` reads.
+`export` refits the models that passed on all days, for `src/predict`, with a
+few of their predictions to test the Rust code against. `markouts` prints what
+fills went on to make, by predicted chance; it was added after the results.
 """
 
 import argparse
@@ -82,13 +87,17 @@ def rows(a):
     work = Path(a.work).resolve()
     (work / "rows").mkdir(parents=True, exist_ok=True)
     failed_file = work / f"failed_{a.part}.json"
-    failed = {}
+    failed = json.loads(failed_file.read_text()) if failed_file.exists() else {}
     for hour in a.hours.split(",") if a.hours else hours_of(a.part, work):
         t = time.time()
+        have = [c for c in fj.COINS if (work / "rows" / f"{c}_{hour}.json").exists() or f"{c}_{hour}" in failed]
+        if len(have) == len(fj.COINS):
+            continue
         try:
             folders = fetch(hour, work)
         except ValueError as e:  # the hour's own data, not the network
             failed.update({f"{c}_{hour}": f"hour: {e}" for c in fj.COINS})
+            failed_file.write_text(json.dumps(failed, indent=1, sort_keys=True))
             print(f"{hour}: FAILED {e}", flush=True)
             continue
         if a.binary == "-":  # download only
@@ -104,9 +113,8 @@ def rows(a):
             errs = dict(zip(fj.COINS, ex.map(one, fj.COINS)))
         bad = {f"{c}_{hour}": e for c, e in errs.items() if e}
         failed.update(bad)
-        print(f"{hour}: {time.time() - t:.0f} s" + (f", FAILED {bad}" if bad else ""), flush=True)
-    if a.binary != "-":
         failed_file.write_text(json.dumps(failed, indent=1, sort_keys=True))
+        print(f"{hour}: {time.time() - t:.0f} s" + (f", FAILED {bad}" if bad else ""), flush=True)
 
 
 # --- models -----------------------------------------------------------------
@@ -338,6 +346,69 @@ def score(a):
     Path(a.scores).write_text(json.dumps({"scores": res, "left_out": left_out, "failed": failed}, indent=1))
 
 
+def markouts(a):
+    """Mean markout of fills by predicted chance of a bad one, BTC, ETH and SOL. Not in the plan."""
+    work, m = Path(a.work).resolve(), MODELS["bad_fill"]
+    print("| Horizon | Predicted chance | Fills | Share of USD | Mean, bps | Mean by USD, bps | Days with a loss |")
+    print("|---|---|---:|---:|---:|---:|---:|")
+    for h in (1, 10):
+        got = []
+        for coin in fj.PERPS:
+            for i, day in enumerate(fj.DAYS):
+                train, ix = load(work, coin, [d for d in DEV_DAYS + fj.DAYS if d < day], "hits")
+                test, _ = load(work, coin, [day], "hits")
+                x, names = inputs(train, ix, "bad_fill")
+                z, knots = design(x, names)
+                mean, sd, beta = fit(z, label(train, ix, "bad_fill", h), np.ones(len(z)), 2, m["ridge"][h])
+                zt, _ = design(inputs(test, ix, "bad_fill")[0], names, knots)
+                got.append(np.column_stack([softmax(standard(zt, mean, sd), beta)[:, 1], test[:, ix[f"markout_{h}s"]],
+                                            test[:, ix["usd"]], np.full(len(test), i)]))
+        p, mark, usd, day = np.concatenate(got).T
+        for lo in (0, 0.2, 0.4, 0.6, 0.8):
+            s = (p >= lo) & ((p < lo + 0.2) | (lo == 0.8))
+            losing = sum(mark[s & (day == d)].mean() < 0 for d in range(len(fj.DAYS)))
+            print(f"| {h} s | {100 * lo:.0f}% to {100 * lo + 20:.0f}% | {s.sum():,} | {100 * usd[s].sum() / usd.sum():.0f}% | "
+                  f"{mark[s].mean():+.2f} | {np.average(mark[s], weights=usd[s]):+.2f} | {losing} of 10 |")
+
+
+def export(a):
+    """Refit what passed on every day and write it for `src/predict/model.rs`."""
+    work = Path(a.work).resolve()
+    ships = {}
+    for t in json.loads(Path(a.results).read_text())["tests"]:
+        for c, r in t["coins"].items():
+            if r["ships"]:
+                ships.setdefault((t["model"], c), []).append(t["horizon_s"])
+    short = lambda v: [float(f"{x:.6g}") for x in v]  # noqa: E731
+    models, vectors = {m: {} for m in MODELS}, []
+    for (model, coin), horizons in sorted(ships.items()):
+        m = MODELS[model]
+        rows, ix = train_rows(work, coin, DEV_DAYS + fj.DAYS, model, np.random.default_rng(SEED))
+        w = rows[:, ix["weight"]].astype(float) if model == "first" else np.ones(len(rows))
+        x, names = inputs(rows, ix, model)
+        z, knots = design(x, names)
+        beta = {}
+        for h in horizons:
+            mean, sd, b = fit(z, label(rows, ix, model, h), w, m["classes"], m["ridge"][h])
+            beta[str(h)] = [short(r) for r in b]
+        kept = {"knots": {k: short(v) for k, v in knots.items() if len(v)}, "mean": short(mean),
+                "scale": short(1 / sd), "beta": beta}
+        models[model][coin] = kept
+        # Predict from the rounded numbers, as Rust does.
+        some = x[:: max(len(x) // 5, 1)][:5]
+        zs, _ = design(some, names, {n: kept["knots"].get(n, []) for n in names})
+        s = np.clip((zs - np.float32(kept["mean"])) * np.float32(kept["scale"]), -CLIP, CLIP)
+        for h in horizons:
+            e = np.column_stack([np.zeros(len(s))] + [b[0] + s @ np.array(b[1:]) for b in beta[str(h)]])
+            p = np.exp(e - e.max(1, keepdims=True))
+            p /= p.sum(1, keepdims=True)
+            vectors += [{"model": model, "coin": coin, "horizon": h, "x": [float(v) for v in r[:-1]],
+                         "last": float(r[-1]), "p": q.tolist()} for r, q in zip(some, p)]
+        print(f"{model} {coin} {horizons}", file=sys.stderr, flush=True)
+    Path(a.models).write_text(json.dumps(models, separators=(",", ":")) + "\n")
+    Path(a.vectors).write_text(json.dumps(vectors, separators=(",", ":")) + "\n")
+
+
 # --- report -----------------------------------------------------------------
 
 MIN_GAIN = 0.01  # of the table's log loss
@@ -459,6 +530,15 @@ def main():
     r.add_argument("--days", help="only for trying the script on the development days")
     r.add_argument("--jobs", type=int, default=4)
     r.set_defaults(f=score)
+    r = sub.add_parser("markouts")
+    r.add_argument("work")
+    r.set_defaults(f=markouts)
+    r = sub.add_parser("export")
+    r.add_argument("work")
+    r.add_argument("results", help="results.json from report")
+    r.add_argument("models")
+    r.add_argument("vectors")
+    r.set_defaults(f=export)
     r = sub.add_parser("report")
     r.add_argument("scores")
     r.add_argument("--out")

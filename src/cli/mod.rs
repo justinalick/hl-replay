@@ -198,6 +198,9 @@ Usage:
       Backtest next-20-block maker fill probabilities for newly resting orders.
       Use --rows for individual probabilities and fill labels.
       Use --outcomes for cumulative fill and removal counts by queue position.
+  hyperghost odds DIR COIN SZ_DECIMALS [--rows]
+      Score the bundled July 2026 outcome models on your node recording.
+      Use --rows for each order's and fill's chances next to what happened.
   hyperghost holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.
@@ -252,6 +255,7 @@ fn help_for(cmd: Option<&str>) -> String {
     }
     let doc = match cmd {
         "cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast" => "execution-tools",
+        "odds" => "order-outcomes",
         "export" => "hftbacktest",
         "serve" => "server",
         c => c,
@@ -263,7 +267,14 @@ fn help_for(cmd: Option<&str>) -> String {
         .filter(|_| {
             !matches!(
                 cmd,
-                "check" | "cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast"
+                "check"
+                    | "cost"
+                    | "review"
+                    | "benchmark"
+                    | "matching"
+                    | "holdout"
+                    | "forecast"
+                    | "odds"
             )
         })
         .unwrap_or_default();
@@ -291,6 +302,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
             "matching",
             "holdout",
             "forecast",
+            "odds",
             "check",
             "own-orders",
             "order-latency",
@@ -309,9 +321,9 @@ pub fn run(args: Vec<String>) -> ExitCode {
         }
     }
     match args.first().map(String::as_str) {
-        Some(cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast")) => {
-            commands::command(cmd, &args[1..])
-        }
+        Some(
+            cmd @ ("cost" | "review" | "benchmark" | "matching" | "holdout" | "forecast" | "odds"),
+        ) => commands::command(cmd, &args[1..]),
         Some("check") => check(&args[1..]),
         Some("own-orders") => own_orders(&args[1..]),
         Some("order-latency") => order_latency::run(&args[1..]),

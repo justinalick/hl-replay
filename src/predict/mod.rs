@@ -10,7 +10,12 @@
 //! - [`Hit`]: a maker fill, described by the book **one block earlier**, with
 //!   its profit against the later mid.
 //!
-//! Features never read an event of a later block.
+//! Features never read an event of a later block. [`Models`] turns them into
+//! chances.
+
+mod model;
+
+pub use model::{FirstOdds, Models};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 

@@ -2,6 +2,7 @@
 mod forecast;
 mod holdout;
 mod matching;
+mod odds;
 
 use hyperghost::execution_cost::{self, Request};
 #[cfg(feature = "tools")]
@@ -93,6 +94,9 @@ fn review(_: &mut Flags) -> Result<Value, String> {
 fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
     if cmd == "forecast" {
         return forecast::run(args);
+    }
+    if cmd == "odds" {
+        return odds::run(args);
     }
     if cmd == "holdout" {
         return holdout::run(args);
