@@ -44,13 +44,16 @@ A serving reader can be catching up. Use the timestamp of the delivered
 frame. A strategy that checks only on arrival cannot notice silence.
 With a build from this checkout, run the following on a single thread
 on **every timer tick**, even when there is no new block. Supply your own
-limits. The numbers below illustrate units only.
+limits. On our mainnet node the newest block was 0.84 s old at the median, and
+the distance to the last matched checkpoint climbs past 10,000 blocks with the
+node's own checkpoints (about 8,700 with a snapshot every 10 minutes). Limits
+below those block most frames.
 
 ```python
 from hyperghost.freshness import FrameGuard
 
-guard = FrameGuard(max_age_ns=500_000_000, max_silence_ns=250_000_000,
-                   max_unverified=1_000)
+guard = FrameGuard(max_age_ns=3_000_000_000, max_silence_ns=2_000_000_000,
+                   max_unverified=12_000)
 latest = None
 
 def tick(reader):
