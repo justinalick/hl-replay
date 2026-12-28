@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -1938,7 +1938,8 @@
+             });
+         }
+         for &id in &order {
+-            let filled = self.offer(id, e, sizes, Some(&mut pool));
++            let shared = self.cfg.impact;
++            let filled = self.offer(id, e, sizes, shared.then_some(&mut pool));
+             if filled > 0 {
+                 self.record_fill(self.slots[id.0 as usize], filled, e);
+             }

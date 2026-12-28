@@ -20,7 +20,7 @@ use hyperghost::Side;
 use hyperghost::num::Sz;
 use hyperghost::priority::{AloRates, read_replica};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::sim::{OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::sim::{Flow, OrderId, SimConfig, Simulator, Status, Tif};
 use hyperghost::source::{Loaded, NodeDir, Source, Window};
 
 #[derive(Default)]
@@ -39,6 +39,7 @@ fn run(loaded: &Loaded, rates: &AloRates, own: u64, every: u64) -> (Row, u128) {
         .expect("verified window");
     let cfg = SimConfig {
         latency: NonZeroU64::MIN,
+        flow: Flow::PerOrder, // each probe is its own question
         ..SimConfig::default()
     };
     let mut sim = Simulator::verified(window, cfg).with_alo_priority(own, rates.rate_map());

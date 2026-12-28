@@ -15,7 +15,7 @@ use hyperghost::hftbacktest::{Converter, HbtEvent, flags};
 use hyperghost::node::{self, Checkpoint, NodeData, NodeReader, read_checkpoint_file};
 use hyperghost::priority;
 use hyperghost::replay::{Block, Replay, ReplayConfig};
-use hyperghost::sim::{CancelTiming, OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::sim::{CancelTiming, Flow, OrderId, SimConfig, Simulator, Status, Tif};
 use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -314,6 +314,7 @@ fn setups(paid: &[u64]) -> Vec<(&'static str, Setup)> {
     let cfg = |latency: u64, cancel_timing, impact| SimConfig {
         latency: NonZeroU64::new(latency).unwrap(),
         cancel_timing,
+        flow: Flow::Shared,
         impact,
     };
     vec![

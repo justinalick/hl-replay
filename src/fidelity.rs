@@ -29,7 +29,7 @@ use crate::num::{Px, Sz};
 use crate::price_index::PriceIndex;
 use crate::priority::AloRates;
 use crate::replay::{Replay, ReplayConfig, ReplayError, next_block};
-use crate::sim::{Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif, event_sizes};
+use crate::sim::{Flow, Liquidity, OrderId, Queue, SimConfig, Simulator, Status, Tif, event_sizes};
 
 /// How a held-out order ended in the data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,11 +399,11 @@ pub(crate) fn exact_place(
 /// Hold out each order in `oids` (from [`candidates`]) and predict it.
 ///
 /// One [`Simulator`] runs over `events` from `start` at latency 1, the
-/// default cancel timing and no impact. Each twin is submitted after the
+/// default cancel timing, no impact and [`Flow::PerOrder`]. Each twin is submitted after the
 /// block before the order's add, so it reaches the book in the order's
 /// block, placed by Hyperliquid's sort as any hypothetical order is. The
-/// twins never interact (no impact mode), and each hides only its own
-/// order, so they are as good as one run per order. Results come back in
+/// twins never interact (each reads the flow on its own), and each hides
+/// only its own order, so they are as good as one run per order. Results come back in
 /// the order of `oids`; an oid with no add in `events` is skipped.
 ///
 /// # Errors
@@ -496,7 +496,10 @@ pub fn holdout_observed(
     }
     let mut sim = Simulator::unverified(
         Replay::new(start.clone(), events, opts.replay),
-        SimConfig::default(),
+        SimConfig {
+            flow: Flow::PerOrder,
+            ..SimConfig::default()
+        },
     );
     if let Some(p) = &opts.paid_takers {
         sim = sim.with_paid_takers(p.iter().copied());
