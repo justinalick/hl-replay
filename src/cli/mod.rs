@@ -158,6 +158,7 @@ Usage:
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
           [--metrics <addr:port>] [--max-age <seconds>] [--max-buffer-mb <n>]
+          [--native-socket <private-path> --native-revision <n>] (Unix, one coin)
       Live mode behind a websocket server (default --listen 127.0.0.1:8000):
       l2Book and l4Book in the message format of Hyperliquid's
       order_book_server (no user addresses), plus status and orderQueue
@@ -1670,15 +1671,96 @@ fn serve(args: &[String]) -> ExitCode {
     live_exit(serve_run(args))
 }
 
+#[cfg(all(feature = "server", unix))]
+struct NativeFeed {
+    publisher: hyperghost::native::Publisher,
+    revision: u64,
+    frame: hyperghost::native::Frame,
+}
+
+#[cfg(all(feature = "server", unix))]
+impl NativeFeed {
+    fn bind(
+        socket: Option<&str>,
+        revision: Option<u64>,
+        cfg: &hyperghost::server::ServerConfig,
+        markets: usize,
+    ) -> Result<Option<Self>, LiveEnd> {
+        match (socket, revision) {
+            (None, None) => Ok(None),
+            (Some(path), Some(revision)) if markets == 1 => Ok(Some(Self {
+                publisher: hyperghost::native::Publisher::bind(
+                    std::path::Path::new(path),
+                    cfg.max_clients,
+                    cfg.max_buffer,
+                )
+                .map_err(|e| format!("native socket {path}: {e}"))?,
+                revision,
+                frame: hyperghost::native::Frame::default(),
+            })),
+            _ => Err(
+                "serve: native feed requires one coin, --native-socket and --native-revision"
+                    .to_owned()
+                    .into(),
+            ),
+        }
+    }
+
+    fn poll(
+        &mut self,
+        live: &mut hyperghost::live::Live,
+    ) -> Result<(hyperghost::live::Progress, bool), LiveEnd> {
+        use hyperghost::live::{Health, Note};
+        let (p, block) = live.poll_block()?;
+        if p.notes
+            .iter()
+            .any(|n| matches!(n, Note::Stopped { .. } | Note::Seeded { .. }))
+        {
+            self.publisher.reset();
+        }
+        // Startup catch-up can deliver a block with Progress.blocks == 0.
+        let delivered = block.is_some();
+        if let Some(b) = block {
+            self.frame
+                .capture(&b, self.revision)
+                .map_err(|e| e.to_string())?;
+            self.publisher
+                .service(Some(&self.frame))
+                .map_err(|e| e.to_string())?;
+        } else if matches!(live.health(), Health::Serving { .. }) {
+            self.publisher.service(None).map_err(|e| e.to_string())?;
+        }
+        Ok((p, delivered))
+    }
+}
+
 #[cfg(feature = "server")]
 fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     use hyperghost::server::{Server, ServerConfig};
     use std::time::{Duration, Instant};
     let mut scfg = ServerConfig::default();
+    #[cfg(unix)]
+    let (mut socket, mut revision) = (None, None);
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            #[cfg(unix)]
+            "--native-socket" => {
+                socket = Some(
+                    it.next()
+                        .ok_or_else(|| "missing native socket path".to_owned())?,
+                );
+            }
+            #[cfg(unix)]
+            "--native-revision" => {
+                revision = Some(
+                    it.next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| "expected positive native revision".to_owned())?,
+                );
+            }
             "--listen" => scfg.listen.clone_from(
                 it.next()
                     .ok_or_else(|| "--listen needs addr:port".to_owned())?,
@@ -1711,6 +1793,13 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     let idle = cfg.poll_every;
     let monitor = start_monitor(&out)?;
     let mut live = open_live(cfg)?;
+    #[cfg(unix)]
+    let mut native = NativeFeed::bind(
+        socket.map(String::as_str),
+        revision,
+        &scfg,
+        live.markets().len(),
+    )?;
     let mut server = Server::bind(scfg.clone())
         .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
     eprintln!(
@@ -1719,11 +1808,18 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     );
     let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
     while until.is_none_or(|u| Instant::now() < u) {
-        let p = server.poll(&mut live)?;
+        #[cfg(unix)]
+        let (p, delivered) = if let Some(feed) = &mut native {
+            feed.poll(&mut live)?
+        } else {
+            (server.poll(&mut live)?, false)
+        };
+        #[cfg(not(unix))]
+        let (p, delivered) = (server.poll(&mut live)?, false);
         for n in &p.notes {
             eprintln!("{n}");
         }
-        let busy = server.service(&live, &p.notes);
+        let busy = server.service(&live, &p.notes) || delivered;
         if let Some(m) = &monitor {
             m.update(&live, |out| server.metrics(out));
         }

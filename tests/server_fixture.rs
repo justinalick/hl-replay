@@ -831,3 +831,181 @@ fn block_end_follows_all_updates_even_for_quiet_blocks() {
     }
     reader.join().unwrap();
 }
+
+#[cfg(unix)]
+mod native {
+    use super::*;
+    use hyperghost::native::{Frame, Publisher, Reader};
+    use std::os::unix::net::UnixStream;
+
+    fn sample(height: u64) -> Frame {
+        Frame {
+            coin: "SOL".into(),
+            revision: 9,
+            height,
+            bids: vec![(100, 2, 1)],
+            asks: vec![(101, 4, 2)],
+            fills: vec![(u64::MAX, true, 101, 3)],
+            ..Frame::default()
+        }
+    }
+    fn wire(f: &Frame) -> Vec<u8> {
+        let mut buf = vec![];
+        f.encode(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn every_truncation_is_a_terminal_gap() {
+        let bytes = wire(&sample(1));
+        for i in 0..bytes.len() {
+            let mut r = Reader::new(&bytes[..i]);
+            assert!(r.read().is_err());
+            assert!(r.read().is_err());
+        }
+        for offset in [3, 7, 51, 55, bytes.len() - 17] {
+            let mut bad = bytes.clone();
+            bad[offset] = 255;
+            bad.extend(&bytes);
+            let mut r = Reader::new(bad.as_slice());
+            assert!(r.read().is_err());
+            assert!(r.read().is_err());
+        }
+        for next in [
+            sample(1),
+            sample(3),
+            Frame {
+                revision: 10,
+                ..sample(2)
+            },
+            Frame {
+                coin: "ETH".into(),
+                ..sample(2)
+            },
+            Frame {
+                sz_decimals: 3,
+                ..sample(2)
+            },
+        ] {
+            let both = [bytes.clone(), wire(&next)].concat();
+            let mut r = Reader::new(both.as_slice());
+            assert_eq!(r.read().unwrap(), &sample(1));
+            assert!(r.read().is_err());
+        }
+    }
+
+    #[test]
+    fn stalled_peer_isolated_and_restart_requires_new_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        let (mut p, bound) = match Publisher::bind(&path, 2, 1024) {
+            Ok(p) => {
+                assert!(Publisher::bind(&path, 2, 1024).is_err());
+                (p, true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("filesystem sockets denied, testing connected Unix streams");
+                (Publisher::new(2, 1024), false)
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let connect = |p: &mut Publisher| {
+            let s = if bound {
+                UnixStream::connect(&path).unwrap()
+            } else {
+                let (tx, rx) = UnixStream::pair().unwrap();
+                p.attach(tx).unwrap();
+                rx
+            };
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            Reader::new(s)
+        };
+        let mut slow = connect(&mut p);
+        p.service(None).unwrap();
+        let mut fast = connect(&mut p);
+        let mut f = sample(1);
+        f.fills.resize(128, (1, false, 10, 1));
+        for h in 1..=4096 {
+            f.height = h;
+            p.service(Some(&f)).unwrap();
+            assert_eq!(fast.read().unwrap(), &f);
+        }
+        let mut count = 0;
+        while slow.read().is_ok() {
+            count += 1;
+        }
+        assert!(count < 4096);
+        p.reset();
+        assert!(fast.read().is_err());
+        let mut fresh = connect(&mut p);
+        p.service(Some(&sample(9000))).unwrap();
+        assert_eq!(fresh.read().unwrap(), &sample(9000));
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        tx.write_all(&wire(&sample(9001))[..60]).unwrap();
+        drop(tx);
+        assert!(Reader::new(rx).read().is_err());
+    }
+
+    #[test]
+    fn live_frames_match_reference_levels_and_maker_order() {
+        use tungstenite::{WebSocket, protocol::Role};
+        let writer = Writer::new("binary");
+        writer.checkpoint(SEED);
+        writer.write(SEED + 1, SEED + 1000);
+        let mut live = Live::open(writer.cfg()).unwrap();
+        let mut frame = Frame::default();
+        let (tx, rx) = UnixStream::pair().unwrap();
+        let mut publisher = Publisher::new(1, 1 << 20);
+        publisher.attach(tx).unwrap();
+        let mut reader = Reader::new(rx);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let mut ws = WebSocket::from_raw_socket(server, Role::Server, None);
+        let mut reference = WebSocket::from_raw_socket(client, Role::Client, None);
+        let mut fills = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for h in SEED + 1..=SEED + 1000 {
+            loop {
+                assert!(Instant::now() < deadline);
+                let (_, Some(block)) = live.poll_block().unwrap() else {
+                    continue;
+                };
+                frame.capture(&block, 1).unwrap();
+                assert_eq!(frame.height, h);
+                publisher.service(Some(&frame)).unwrap();
+                ws.send(Message::text(serde_json::to_string(&frame).unwrap()))
+                    .unwrap();
+                let got = reader.read().unwrap();
+                let text = reference.read().unwrap();
+                assert_eq!(
+                    got,
+                    &serde_json::from_str::<Frame>(text.to_text().unwrap()).unwrap()
+                );
+                let market = &block.markets[0];
+                assert!(
+                    got.bids
+                        .iter()
+                        .chain(&got.asks)
+                        .copied()
+                        .eq(hyperghost::snapshot::l2(market.book, 20)
+                            .iter()
+                            .map(|l| (l.px.0, l.sz.0, l.orders)))
+                );
+                assert!(
+                    got.fills
+                        .iter()
+                        .copied()
+                        .eq(market.events.iter().filter_map(|e| match e.kind {
+                            hyperghost::EventKind::Fill { before, after } =>
+                                Some((e.oid, e.side == Side::Ask, e.px.0, before.0 - after.0)),
+                            _ => None,
+                        }))
+                );
+                fills += got.fills.len();
+                break;
+            }
+        }
+        assert!(fills > 0);
+    }
+}

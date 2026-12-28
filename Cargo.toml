@@ -101,3 +101,7 @@ required-features = ["tools"]
 [[test]]
 name = "manifest_cli"
 required-features = ["tools"]
+
+[[example]]
+name = "native_latency"
+required-features = ["server"]

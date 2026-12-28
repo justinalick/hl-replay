@@ -1,0 +1,386 @@
+//! Opt-in single-market block stream over Unix sockets. See docs/native-feed.md.
+use crate::Side;
+use crate::live::LiveBlock;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+
+const DEPTH: usize = 20;
+const LIMIT: usize = 1 << 20;
+const MAGIC: &[u8; 4] = b"HGB1";
+const HEADER: usize = 52;
+
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "invalid native block or stream gap")
+}
+
+/// One completed block. Prices and quantities use the included decimal scales.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    /// Operator-controlled definition revision, nonzero.
+    pub revision: u64,
+    /// Chain height.
+    pub height: u64,
+    /// Exchange time, nanoseconds.
+    pub ts_ns: u64,
+    /// Last matched checkpoint.
+    pub verified: u64,
+    /// Decimal places for prices.
+    pub px_decimals: u32,
+    /// Decimal places for lots.
+    pub sz_decimals: u32,
+    /// Symbol including DEX prefix.
+    pub coin: String,
+    /// Best first (price, lots, orders).
+    pub bids: Vec<(i64, u64, u32)>,
+    /// Best first (price, lots, orders).
+    pub asks: Vec<(i64, u64, u32)>,
+    /// Native order (maker oid, maker is ask, price, filled lots).
+    pub fills: Vec<(u64, bool, i64, u64)>,
+}
+
+impl Frame {
+    /// Reuse storage across blocks.
+    /// # Errors
+    /// Requires exactly one market and a representable block.
+    pub fn capture(&mut self, b: &LiveBlock<'_>, revision: u64) -> io::Result<()> {
+        let [m] = b.markets.as_slice() else {
+            return Err(invalid());
+        };
+        self.revision = revision;
+        self.height = b.height;
+        self.ts_ns = b.ts_ns;
+        self.verified = b.verified;
+        self.px_decimals = m.scale.px_decimals;
+        self.sz_decimals = m.scale.sz_decimals;
+        self.coin.clear();
+        self.coin.push_str(m.coin);
+        for (side, out) in [(Side::Bid, &mut self.bids), (Side::Ask, &mut self.asks)] {
+            out.clear();
+            out.extend(
+                m.book
+                    .levels_best_first(side)
+                    .take(DEPTH)
+                    .map(|(p, l)| (p.0, l.total, l.count)),
+            );
+        }
+        self.fills.clear();
+        self.fills.extend(
+            m.executions()
+                .take(LIMIT / 25 + 1)
+                .map(|(e, q)| (e.oid, e.side == Side::Ask, e.px.0, q.0)),
+        );
+        self.size().map(|_| ())
+    }
+
+    fn size(&self) -> io::Result<usize> {
+        if self.revision == 0
+            || self.coin.is_empty()
+            || self.coin.len() > 255
+            || self.bids.len() > DEPTH
+            || self.asks.len() > DEPTH
+            || self.fills.len() > LIMIT / 25
+        {
+            return Err(invalid());
+        }
+        let n = HEADER
+            + self.coin.len()
+            + 20 * (self.bids.len() + self.asks.len())
+            + 25 * self.fills.len();
+        if n > LIMIT {
+            return Err(invalid());
+        }
+        Ok(n)
+    }
+
+    /// Encode with length prefix into a reusable buffer.
+    /// # Errors
+    /// Returns invalid data on oversize or missing definition.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let n = self.size()?;
+        out.clear();
+        out.reserve(n + 4);
+        out.extend(u32::try_from(n).unwrap().to_le_bytes());
+        out.extend(MAGIC);
+        for v in [self.revision, self.height, self.ts_ns, self.verified] {
+            out.extend(v.to_le_bytes());
+        }
+        for v in [self.px_decimals, self.sz_decimals] {
+            out.extend(v.to_le_bytes());
+        }
+        for v in [self.coin.len(), self.bids.len(), self.asks.len(), 0] {
+            out.push(u8::try_from(v).unwrap());
+        }
+        out.extend(u32::try_from(self.fills.len()).unwrap().to_le_bytes());
+        out.extend(self.coin.as_bytes());
+        for &(p, q, c) in self.bids.iter().chain(&self.asks) {
+            out.extend(p.to_le_bytes());
+            out.extend(q.to_le_bytes());
+            out.extend(c.to_le_bytes());
+        }
+        for &(oid, ask, p, q) in &self.fills {
+            out.extend(oid.to_le_bytes());
+            out.push(u8::from(ask));
+            out.extend(p.to_le_bytes());
+            out.extend(q.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn decode(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        fn take<const N: usize>(s: &mut &[u8]) -> io::Result<[u8; N]> {
+            let (v, rest) = s.split_first_chunk::<N>().ok_or_else(invalid)?;
+            *s = rest;
+            Ok(*v)
+        }
+        if &take(&mut bytes)? != MAGIC {
+            return Err(invalid());
+        }
+        let revision = u64::from_le_bytes(take(&mut bytes)?);
+        let height = u64::from_le_bytes(take(&mut bytes)?);
+        self.ts_ns = u64::from_le_bytes(take(&mut bytes)?);
+        self.verified = u64::from_le_bytes(take(&mut bytes)?);
+        let px = u32::from_le_bytes(take(&mut bytes)?);
+        let sz = u32::from_le_bytes(take(&mut bytes)?);
+        let [name, bids, asks, flags] = take(&mut bytes)?;
+        let fills = u32::from_le_bytes(take(&mut bytes)?) as usize;
+        if flags != 0
+            || revision == 0
+            || name == 0
+            || usize::from(bids.max(asks)) > DEPTH
+            || fills > LIMIT / 25
+            || bytes.len() != usize::from(name) + 20 * usize::from(bids + asks) + 25 * fills
+        {
+            return Err(invalid());
+        }
+        let (symbol, rest) = bytes.split_at(usize::from(name));
+        bytes = rest;
+        let coin = std::str::from_utf8(symbol).map_err(|_| invalid())?;
+        if self.revision != 0
+            && (self.height.checked_add(1) != Some(height)
+                || revision != self.revision
+                || self.coin != coin
+                || px != self.px_decimals
+                || sz != self.sz_decimals)
+        {
+            return Err(invalid());
+        }
+        self.coin.clear();
+        self.coin.push_str(coin);
+        self.height = height;
+        self.revision = revision;
+        self.px_decimals = px;
+        self.sz_decimals = sz;
+        for (count, out) in [(bids, &mut self.bids), (asks, &mut self.asks)] {
+            out.clear();
+            for _ in 0..count {
+                out.push((
+                    i64::from_le_bytes(take(&mut bytes)?),
+                    u64::from_le_bytes(take(&mut bytes)?),
+                    u32::from_le_bytes(take(&mut bytes)?),
+                ));
+            }
+        }
+        self.fills.clear();
+        for _ in 0..fills {
+            let oid = u64::from_le_bytes(take(&mut bytes)?);
+            let ask = match take(&mut bytes)? {
+                [0] => false,
+                [1] => true,
+                _ => return Err(invalid()),
+            };
+            self.fills.push((
+                oid,
+                ask,
+                i64::from_le_bytes(take(&mut bytes)?),
+                u64::from_le_bytes(take(&mut bytes)?),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Blocking consumer. Use a fresh reader after any error or reconnect.
+pub struct Reader<R> {
+    input: R,
+    buf: Vec<u8>,
+    frame: Frame,
+    failed: bool,
+}
+impl<R: Read> Reader<R> {
+    /// Start a new continuity interval.
+    pub fn new(input: R) -> Self {
+        Self {
+            input,
+            buf: Vec::new(),
+            frame: Frame::default(),
+            failed: false,
+        }
+    }
+    /// Borrow a complete block until the next call.
+    /// # Errors
+    /// Any error including EOF means a gap. Subsequent calls fail closed.
+    pub fn read(&mut self) -> io::Result<&Frame> {
+        if self.failed {
+            return Err(invalid());
+        }
+        self.failed = true;
+        let mut len = [0; 4];
+        self.input.read_exact(&mut len)?;
+        let n = u32::from_le_bytes(len) as usize;
+        if !(HEADER..=LIMIT).contains(&n) {
+            return Err(invalid());
+        }
+        self.buf.resize(n, 0);
+        self.input.read_exact(&mut self.buf)?;
+        self.frame.decode(&self.buf)?;
+        self.failed = false;
+        Ok(&self.frame)
+    }
+}
+
+struct Peer<W> {
+    socket: W,
+    pending: VecDeque<u8>,
+}
+impl<W: Write> Peer<W> {
+    fn send(&mut self, mut bytes: &[u8], limit: usize) -> bool {
+        let queued = !self.pending.is_empty();
+        let chunk = if queued {
+            self.pending.as_slices().0
+        } else {
+            bytes
+        };
+        if !chunk.is_empty() {
+            match self.socket.write(chunk) {
+                Ok(0) => return false,
+                Ok(n) if queued => {
+                    self.pending.drain(..n);
+                }
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                Err(_) => return false,
+            }
+        }
+        if bytes.len() > limit - self.pending.len() {
+            return false;
+        }
+        self.pending.extend(bytes);
+        true
+    }
+}
+
+/// Nonblocking fan-out. Each peer has a bounded backlog and one write per turn.
+pub struct Publisher {
+    listener: Option<UnixListener>,
+    peers: Vec<Peer<UnixStream>>,
+    max_clients: usize,
+    limit: usize,
+    buf: Vec<u8>,
+}
+impl Publisher {
+    /// Bind in a private directory. Never unlink existing paths.
+    /// # Errors
+    /// Returns listener setup errors.
+    pub fn bind(path: &Path, max_clients: usize, limit: usize) -> io::Result<Self> {
+        let listener = UnixListener::bind(path)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener: Some(listener),
+            ..Self::new(max_clients, limit)
+        })
+    }
+
+    /// Publish to directly attached streams without a filesystem listener.
+    pub fn new(max_clients: usize, limit: usize) -> Self {
+        Self {
+            listener: None,
+            peers: Vec::new(),
+            max_clients,
+            limit,
+            buf: Vec::new(),
+        }
+    }
+
+    /// Add a connected stream, e.g. a socket pair.
+    /// # Errors
+    /// Returns an error if full or nonblocking mode is unavailable.
+    pub fn attach(&mut self, socket: UnixStream) -> io::Result<()> {
+        if self.peers.len() >= self.max_clients {
+            return Err(io::Error::other("native client limit"));
+        }
+        socket.set_nonblocking(true)?;
+        self.peers.push(Peer {
+            socket,
+            pending: VecDeque::new(),
+        });
+        Ok(())
+    }
+
+    /// Close all peers on loss of continuity.
+    pub fn reset(&mut self) {
+        self.peers.clear();
+    }
+    /// Accept one peer and flush queued bytes even between blocks.
+    /// # Errors
+    /// Returns listener errors. Failed or lagging peers are disconnected.
+    pub fn service(&mut self, frame: Option<&Frame>) -> io::Result<()> {
+        if let Some(listener) = &self.listener {
+            match listener.accept() {
+                Ok((socket, _)) if self.peers.len() < self.max_clients => self.attach(socket)?,
+                Ok(_) => (),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e),
+            }
+        }
+        self.buf.clear();
+        if let Some(f) = frame {
+            if let Err(e) = f.encode(&mut self.buf) {
+                self.reset();
+                return Err(e);
+            }
+        }
+        self.peers.retain_mut(|p| p.send(&self.buf, self.limit));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_writes_wrap_then_overflow() {
+        struct Sink(Vec<u8>, usize);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                if self.1 == 0 {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                let n = self.1.min(b.len());
+                self.0.extend(&b[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut peer = Peer {
+            socket: Sink(vec![], 0),
+            pending: VecDeque::with_capacity(8),
+        };
+        assert!(peer.send(b"abcdef", 8));
+        peer.socket.1 = 4;
+        assert!(peer.send(b"ghijkl", 8));
+        assert_eq!(peer.pending.as_slices().1, b"ijkl");
+        while !peer.pending.is_empty() {
+            assert!(peer.send(&[], 8));
+        }
+        assert_eq!(peer.socket.0, b"abcdefghijkl");
+        peer.socket.1 = 0;
+        assert!(peer.send(&[1; 8], 8));
+        assert!(!peer.send(&[2], 8));
+    }
+}
