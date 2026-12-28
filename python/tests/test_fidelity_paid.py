@@ -9,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import fidelity_paid as paid
+from test_fidelity_node_days import assert_same_figures
 
 KEYS = ["bucket", "group", "fate", "ahead_usd", "rate"]
 SUMS = [
@@ -119,6 +120,7 @@ def test_outputs_that_count_buckets_differently_are_not_added_up(tmp_path):
 
 # The published test: BTC, ETH and SOL, 2026-12-16 (docs/fidelity-paid.md).
 PUBLISHED = ROOT / "study/fidelity-paid"
+DOCS = ROOT / "docs"
 COUNTS = ("orders", "traded", "twin_traded", "false_fills", "both_filled", "same_first_block", "placed",
           "place_same", "place_ahead", "place_behind", "zero_placed", "top_false_fills", "first_false_fills")
 
@@ -167,6 +169,34 @@ def test_the_utc_sums_hold_the_same_orders_as_the_first_published_sums():
         s = read_sums(PUBLISHED / "paid_sums_utc.json.gz")
         s["buckets"][0]["orders"] += 1
         same_orders(s, read_sums(PUBLISHED / "paid_sums.json.gz"))
+
+
+def test_the_published_report_reproduces(tmp_path, capsys):
+    target = tmp_path / "results.json"
+    paid.report(str(PUBLISHED / "paid_sums_utc.json.gz"), str(target))
+    text = capsys.readouterr().out
+    assert text.strip() == (DOCS / "fidelity-paid-results.md").read_text(encoding="utf-8").strip()
+    assert ("| Paid and went ahead (`insertBefore`) | 780,042 | 15,464 | 93,396,115 | 68.2% [64.2, 71.5] | "
+            "70.2% [66.5, 73.4] | 97.0% [96.1, 97.8] |") in text
+    assert "| **All held-out orders** | 5,323,418 | 47,893 | 370,840,248 | 64.0% [57.6, 70.0] |" in text
+    published = json.loads((DOCS / "fidelity-paid-results.json").read_text(encoding="utf-8"))
+    assert_same_figures(json.loads(target.read_text()), published)
+
+
+def test_the_page_gives_the_intervals_of_the_report():
+    page = (DOCS / "fidelity-paid.md").read_text(encoding="utf-8")
+    fills = page[page.index("## Fills"):page.index("## What it does to the earlier number")]
+    groups = json.loads((DOCS / "fidelity-paid-results.json").read_text(encoding="utf-8"))["groups"]
+    with_ci = lambda r, k: f"{100 * r[k]:.1f}% [{100 * r[k + '_ci'][0]:.1f}, {100 * r[k + '_ci'][1]:.1f}]"  # noqa: E731
+    for name, g in (("**Paid and went ahead**", "jumped"), ("Paid, nobody to go ahead of", "paid_back"),
+                    ("Post-only, paid nothing", "unpaid"), ("GTC that came to rest", "gtc"), ("**All**", "all")):
+        row = next(line for line in fills.splitlines() if line.startswith(f"| {name} |"))
+        cells = [c.strip().replace("*", "") for c in row.split("|")]
+        assert cells[4] == with_ci(groups[g], "recall"), g
+        assert cells[5] == f"{100 * groups[g]['exact']:.1f}%", g
+        if g != "gtc":
+            assert cells[6] == with_ci(groups[g], "of_exact"), g
+    assert f"recovers **{with_ci(groups['jumped'], 'recall')}** of the real fill notional" in page
 
 
 def perps(name, *groups):

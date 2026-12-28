@@ -1,6 +1,8 @@
 # Do fills hold up for orders that pay a priority fee?
 
-**Answer.** Slightly worse than for orders that pay nothing, and close to the most this test can show. On BTC, ETH and SOL (our own node, 2026-12-16, 19:00 to 21:00 UTC), the simulator recovers **68.2% [64.7, 71.2]** of the real fill notional of held-out orders that paid to go ahead in the queue. At the real order's exact place the same data gives 70.2%, so 2.1 points are the simulator's placement and the rest is trades the test deletes when it hides the order ([why](fidelity.md#why-the-held-out-test-is-a-floor)). Against that ceiling the simulator reaches **97.0% [96.2, 97.8]** for these orders and 98.8% [98.1, 99.3] for post-only orders that paid nothing. 21 of 764,578 that never traded got a predicted fill.
+> **Corrected 2026-12-28.** Some intervals on this page were too narrow: all orders together had [59.5, 67.8] and now have [57.6, 70.0]. The five-minute buckets they redraw were counted from each window's first block, which cut the busiest five minutes of the evening (20:40 to 20:45 UTC, 13.4% of the held-out fill notional) in two. They now follow the UTC clock and each is drawn with every coin and both parts of the recording in it, as in [the node test](fidelity-node.md). That took a rerun of the six windows, which holds the same orders as the first run. The first row barely moves, from [64.7, 71.2] to [64.2, 71.5]: orders that paid to go ahead have 6.1% of their fills in those five minutes, and post-only orders that paid nothing have 19.3%. No rate or count changed. See [corrections](corrections.md).
+
+**Answer.** Slightly worse than for orders that pay nothing, and close to the most this test can show. On BTC, ETH and SOL (our own node, 2026-12-16, 19:00 to 21:00 UTC), the simulator recovers **68.2% [64.2, 71.5]** of the real fill notional of held-out orders that paid to go ahead in the queue. At the real order's exact place the same data gives 70.2%, so 2.1 points are the simulator's placement and the rest is trades the test deletes when it hides the order ([why](fidelity.md#why-the-held-out-test-is-a-floor)). Against that ceiling the simulator reaches **97.0% [96.1, 97.8]** for these orders and 98.8% [98.1, 99.2] for post-only orders that paid nothing. 21 of 764,578 that never traded got a predicted fill.
 
 If the simulated orders pay nothing, the 68.2% drops to 41.3%. That is why the earlier node test ([fidelity-node.md](fidelity-node.md)) had to leave them out.
 
@@ -29,13 +31,13 @@ This stage settled one choice the plan had left open. The simulator took an orde
 
 | BTC, ETH and SOL | Orders | Real fills (USD) | Fill recall | At the exact place | Twin / exact | False fills |
 |---|---:|---:|---|---|---|---:|
-| **Paid and went ahead** | 780,042 | 93.4 M | **68.2% [64.7, 71.2]** | 70.2% | **97.0%** [96.2, 97.8] | 21 |
-| Paid, nobody to go ahead of | 332,830 | 42.3 M | 60.1% [55.0, 64.5] | 63.2% | 95.2% [91.4, 97.6] | 1 |
-| Post-only, paid nothing | 4,194,015 | 191.6 M | 73.7% [67.1, 79.9] | 74.6% | 98.8% [98.1, 99.3] | 0 |
-| GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.8, 22.4] | 16.1% | 100.0% | 0 |
-| **All** | 5,323,418 | 370.8 M | **64.0% [59.5, 67.8]** | 65.3% | 97.9% [97.2, 98.5] | 22 |
+| **Paid and went ahead** | 780,042 | 93.4 M | **68.2% [64.2, 71.5]** | 70.2% | **97.0%** [96.1, 97.8] | 21 |
+| Paid, nobody to go ahead of | 332,830 | 42.3 M | 60.1% [54.7, 64.8] | 63.2% | 95.2% [91.3, 97.7] | 1 |
+| Post-only, paid nothing | 4,194,015 | 191.6 M | 73.7% [66.2, 81.5] | 74.6% | 98.8% [98.1, 99.2] | 0 |
+| GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.3, 22.9] | 16.1% | 100.0% | 0 |
+| **All** | 5,323,418 | 370.8 M | **64.0% [57.6, 70.0]** | 65.3% | 97.9% [97.1, 98.5] | 22 |
 
-Intervals are 95% bootstrap over five-minute buckets. They show the spread within one evening, not between days. **They are probably too narrow.** The buckets are counted from each window's first block, and on the earlier test of the same evening that cut the busiest five minutes in two: its interval went from [54.6, 65.6] to [52.1, 68.8] once the buckets followed the UTC clock ([fidelity-node.md](fidelity-node.md#results)). The intervals on this page were not recomputed, because that takes the order-level outputs, which are kept off the repository.
+Intervals are 95% bootstrap over the evening's 23 five-minute buckets of the UTC clock, each drawn with every coin and both parts of the recording in it. They show the spread within one evening, not between days. **They depend on where the five minutes begin.** Counted from each window's first block, as first published, the same orders gave [59.5, 67.8] in the last row: the second part of the recording starts at 20:03:25, so its buckets cut the busiest five minutes at 20:43:25 ([corrections](corrections.md)).
 
 - **Where the simulator loses.** It places a new order after its block's recorded post-only orders and then lets it go ahead by rate. 69.4% of the twins that paid to go ahead stand exactly where the real order stood, 30.5% behind it and 0.1% (608) ahead. Orders that paid nothing are much the same: 69.0% and 31.0%.
 - **By coin.** BTC 68.3%, ETH 69.2%, SOL 54.5%. SOL is low because its exact place is low too (55.1%).
@@ -52,7 +54,7 @@ The earlier test gave 60.5% with every twin paying nothing, on orders that took 
 |---|---:|---:|
 | Published: no twin pays | 60.5% | 3.2 points |
 | This run, orders that paid with nobody to go ahead of get twins that pay nothing | 60.3% | 3.3 points |
-| This run, each twin pays its own order's rate | 62.6% [56.9, 67.5] | 1.1 points |
+| This run, each twin pays its own order's rate | 62.6% [54.4, 70.3] | 1.1 points |
 
 So about two thirds of what looked like placement error came from giving twins of paying orders no fee. The second row is not identical to the first, probably because real orders' rates are now known: a later order that paid goes ahead of a twin that didn't by its rate, not only where the data shows a jump. That was not isolated. With the orders that went ahead included, the test runs on orders that took **83.4%** of maker fill notional (84.9% could be held out) and gives 64.0%.
 
@@ -67,8 +69,9 @@ So about two thirds of what looked like placement error came from giving twins o
 ## Deviations from the plan
 
 - The placement check skips the first 400 ms of each window, where the ages of resting orders are not known. That leaves out 129 orders that went ahead.
-- In the published sums, five-minute rows with fewer than 5 traded orders are joined to a neighbor so that no row is one trader's fill (4 GTC rows), and table rows that thin are dropped. Totals do not change. The interval of the GTC row moved, from [10.4, 22.8] to [10.8, 22.4]; no other did.
+- In the published sums, five-minute rows with fewer than 5 traded orders are joined to a neighbor so that no row is one trader's fill (13 rows: 9 of GTC orders, 2 of orders that went ahead, 2 of post-only orders that paid nothing), and table rows that thin are dropped. Totals do not change. With the rows joined the GTC row has [10.3, 22.9], without them [10.2, 22.8]; no other interval of the Fills table differs at one decimal. In the full tables SOL's row and one control differ, by at most 0.2 points.
 - Added after the results were seen: the section on the earlier number.
+- Changed after the results were seen, on 2026-12-28: which five minutes are one bucket. The plan said five-minute buckets as in the earlier node test, which counted them from each window's first block and drew each window's on their own. That test was corrected the same day, and this one with it (the note at the top).
 
 ## Rerun it
 
@@ -76,8 +79,8 @@ So about two thirds of what looked like placement error came from giving twins o
 # per window, about 4 minutes and 2 GB for 50,000 blocks of BTC
 cargo run --release --example holdout_paid -- <node dir> <checkpoints dir> BTC <label> 0 \
     <replica_cmds files...> --from <block> --to <block> > out/<label>.json
-scripts/fidelity_paid.py sums out paid_sums.json.gz
-scripts/fidelity_paid.py report paid_sums.json.gz > results.md
+scripts/fidelity_paid.py sums out paid_sums_utc.json.gz
+scripts/fidelity_paid.py report paid_sums_utc.json.gz > results.md
 ```
 
-The recordings are private. The sums behind every number here are in `study/fidelity-paid/paid_sums.json.gz` (no order ids, addresses or single orders), and `scripts/fidelity_paid.py report` rebuilds the tables from them. Placement and twins on the public xyz:GOLD fixture are tests: `tests/priority_fixture.rs`.
+The recordings are private. The sums behind every number here are in `study/fidelity-paid/paid_sums_utc.json.gz` (no order ids, addresses or single orders), and `scripts/fidelity_paid.py report` rebuilds the tables from them. The first run's sums are kept as `paid_sums.json.gz`. Their buckets are counted from each window's first block, which `holdout_paid --relative-buckets` still does, and `report` gives the intervals published before 2026-12-28 from them. Placement and twins on the public xyz:GOLD fixture are tests: `tests/priority_fixture.rs`.
