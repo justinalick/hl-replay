@@ -738,3 +738,96 @@ fn a_client_that_never_stops_sending_does_not_hold_up_the_loop() {
         turns.recv_timeout(patience).expect(name);
     }
 }
+
+#[test]
+fn block_end_follows_all_updates_even_for_quiet_blocks() {
+    let w = Writer::new("markers");
+    w.checkpoint(SEED);
+    w.write(SEED + 1, SEED + 10);
+    let mut live = Live::open(w.cfg()).unwrap();
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let step = |server: &mut Server, live: &mut Live| {
+        assert!(Instant::now() < deadline);
+        let p = server.poll(live).unwrap();
+        server.service(live, &p.notes);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    while live.head().map(|h| h.0) != Some(SEED + 10) || live.book("SOL").is_none() {
+        step(&mut server, &mut live);
+    }
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        for sub in [
+            json!({"type":"l4Book","coin":"SOL"}),
+            json!({"type":"blockEnd"}),
+            json!({"type":"l2Book","coin":"SOL","nLevels":1}),
+        ] {
+            ws.send(Message::text(
+                json!({"method":"subscribe","subscription":sub}).to_string(),
+            ))
+            .unwrap();
+        }
+        let mut markers = Vec::new();
+        let mut last_l2 = None;
+        let mut last_l4 = 0;
+        let mut quiet = 0;
+        while markers.len() < 201 {
+            let Message::Text(text) = ws.read().unwrap() else {
+                continue;
+            };
+            let msg: Value = serde_json::from_str(&text).unwrap();
+            let data = &msg["data"];
+            match s(&msg["channel"]) {
+                "l4Book" => {
+                    last_l4 = data.get("Snapshot").unwrap_or(&data["Updates"])["height"]
+                        .as_u64()
+                        .unwrap();
+                    assert!(last_l4 >= SEED + 10 + markers.len() as u64);
+                }
+                "l2Book" => {
+                    last_l2 = data["height"].as_u64();
+                    if markers.len() == 1 && last_l2 == Some(SEED + 10) {
+                        tx.send(()).unwrap();
+                    }
+                }
+                "blockEnd" => {
+                    let h = SEED + 10 + markers.len() as u64;
+                    assert_eq!(data["height"], h);
+                    assert_eq!(data["reset"], markers.is_empty());
+                    assert!(s(&data["timeNs"]).parse::<u64>().unwrap() > 0);
+                    if !markers.is_empty() {
+                        assert_eq!(last_l2, Some(h));
+                        if last_l4 < h {
+                            quiet += 1;
+                        }
+                    } else if last_l2.is_some() {
+                        tx.send(()).unwrap();
+                    }
+                    markers.push((
+                        data["generation"].as_u64().unwrap(),
+                        data["sequence"].as_u64().unwrap(),
+                    ));
+                }
+                "subscriptionResponse" => (),
+                _ => panic!("{msg}"),
+            }
+        }
+        assert!(quiet > 0 && quiet < 200);
+        assert!(markers.windows(2).all(|w| w[1] == (w[0].0, w[0].1 + 1)));
+    });
+    while rx.try_recv().is_err() && !reader.is_finished() {
+        step(&mut server, &mut live);
+    }
+    w.write(SEED + 11, SEED + 210);
+    while !reader.is_finished() {
+        step(&mut server, &mut live);
+    }
+    reader.join().unwrap();
+}

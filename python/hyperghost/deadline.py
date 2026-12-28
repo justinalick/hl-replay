@@ -1,0 +1,172 @@
+"""One WebSocket connection, one reader, one independent deadline watchdog."""
+
+import threading
+import time
+
+
+def _uint(n):
+    if type(n) is not int or n < 0:
+        raise ValueError("expected an unsigned integer")
+    return n
+
+
+class DecisionGate:
+    """Fence a downstream consumer after it has applied each L4 message.
+
+    The sink must be bounded and return True to acknowledge an event. Log
+    events to a durable destination in production. Create a new gate for
+    each socket. Start the watchdog with a context manager.
+    """
+
+    def __init__(self, markets, sink, record, *, max_age_ns, max_silence_ns,
+                 max_unverified, interval_ns, clock=time):
+        self.markets = frozenset(markets)
+        if not self.markets or isinstance(markets, str):
+            raise ValueError("supply a nonempty collection of market names")
+        self.age = _uint(max_age_ns)
+        self.silence = _uint(max_silence_ns)
+        self.distance = _uint(max_unverified)
+        self.interval = _uint(interval_ns)
+        if not 0 < self.interval <= min(self.age, self.silence):
+            raise ValueError("watch interval must fit both deadlines")
+        self.clock, self.sink, self.record = clock, sink, record
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.pending = {}
+        self.snapshots = {}
+        self.rebuilding = True
+        self.last = None
+        self.deadline = None
+        self.failed = False
+        self.closed = False
+        self.reason = None
+        self.serial = 0
+        self._signal("startup")
+
+    def _signal(self, reason):
+        self.reason = reason
+        self.serial += 1
+        event = dict(id=self.serial, kind="inhibit" if reason else "recover",
+                     reason=reason, key=self.last, at_ns=self.clock.monotonic_ns())
+        self.record(event.copy())
+        try:
+            ok = self.sink(event.copy()) is True
+        except Exception:
+            ok = False
+        self.record(dict(id=self.serial, kind="ack", ok=ok, at_ns=self.clock.monotonic_ns()))
+        if not ok:
+            self.failed = True
+            self.reason = "unacknowledged"
+            if reason is None:
+                self._signal("unacknowledged")
+
+    def _inhibit(self, reason, reset=False):
+        self.deadline = None
+        if reset:
+            self.rebuilding = True
+            self.snapshots.clear()
+            self.pending.clear()
+        if self.reason != reason:
+            self._signal(reason)
+
+    def _check(self):
+        if self.deadline is not None:
+            wall, mono = self.clock.time_ns(), self.clock.monotonic_ns()
+            if wall < self.stamp or mono < self.received:
+                self._inhibit("clock")
+            elif mono >= self.deadline or wall - self.stamp >= self.age:
+                self._inhibit("expired")
+        return self.last if self.deadline is not None and not (
+            self.reason or self.failed or self.pending or self.closed) else None
+
+    def eligible(self):
+        """Return (generation, sequence, height) or None at decision time."""
+        with self.lock:
+            return self._check()
+
+    def observe(self, message):
+        """Call only after applying the message to the corresponding book."""
+        with self.lock:
+            if self.closed or self.failed:
+                return
+            self._check()
+            try:
+                channel, data = message["channel"], message["data"]
+                if channel == "error" or (channel == "status" and data["serving"] is not True):
+                    self._inhibit("stopped", True)
+                elif channel == "l4Book":
+                    if "Snapshot" in data:
+                        snap = data["Snapshot"]
+                        if not self.rebuilding or not self.snapshots:
+                            self._inhibit("snapshot", True)
+                        coin = snap["coin"]
+                        if coin in self.snapshots or coin not in self.markets:
+                            raise ValueError
+                        self.snapshots[coin] = _uint(snap["height"])
+                    else:
+                        u = data["Updates"]
+                        coin, height = u["coin"], _uint(u["height"])
+                        if coin not in self.snapshots:
+                            raise ValueError
+                        if coin in self.pending and (
+                                self.last or height <= self.pending[coin]):
+                            raise ValueError
+                        self.pending[coin] = height
+                elif channel == "blockEnd":
+                    self._marker(data)
+            except (TypeError, ValueError, KeyError, AttributeError):
+                self._inhibit("invalid_stream", True)
+
+    def _marker(self, data):
+        g, seq, h = (_uint(data[k]) for k in ("generation", "sequence", "height"))
+        stamp = data["timeNs"]
+        if not isinstance(stamp, str) or not stamp.isascii() or not stamp.isdecimal():
+            raise ValueError
+        distance = _uint(data["blocksSinceVerified"])
+        # Blocks can pass between the book subscriptions and the first marker.
+        # The server sends every update after a snapshot, so earlier heights
+        # are complete there. After any later reset they must be current.
+        first = self.last is None
+        if self.snapshots.keys() != self.markets or any(
+                v > h or (v != h and not first) for v in self.pending.values()):
+            raise ValueError
+        if data["reset"] is not self.rebuilding:
+            raise ValueError
+        if self.rebuilding:
+            if self.last and g <= self.last[0]:
+                raise ValueError
+            if any(v > h or (v < h - 1 and not first) for v in self.snapshots.values()):
+                raise ValueError
+        elif data["reset"] is not False or not self.last or self.last[:3] != (g, seq-1, h-1):
+            raise ValueError
+        self.rebuilding = False
+        self.pending.clear()
+        self.last = g, seq, h
+        self.stamp = int(stamp)
+        self.received = self.clock.monotonic_ns()
+        age = self.clock.time_ns() - self.stamp
+        if not 0 <= age < self.age:
+            self._inhibit("age")
+        elif distance > self.distance:
+            self._inhibit("unverified")
+        else:
+            self.deadline = self.received + min(self.silence, self.age - age)
+            if self.reason:
+                self._signal(None)
+            self._check()
+
+    def _watch(self):
+        while not self.stop.wait(self.interval / 1e9):
+            self.eligible()
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self._watch, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        with self.lock:
+            self.closed = True
+            self._inhibit("closed", True)
+        self.stop.set()
+        self.thread.join()

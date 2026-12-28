@@ -121,3 +121,56 @@ The server's own hop is the book-to-client column: under 0.4 ms at the median an
 - Place hypothetical orders over the websocket (use `Live::place` in Rust or Python).
 - TLS, authentication or compression.
 - Give a benchmark-grade node-write-to-client figure: the one real-node run above was on a node fed in batches by one slow peer.
+
+## Opt in to one decision boundary per chain block
+
+On a dedicated connection subscribe to each required `l4Book` first, then
+send `{"method":"subscribe","subscription":{"type":"blockEnd"}}`. Keep
+subscriptions fixed for that connection. The CLI polls one block at a time
+while any such client is connected. This increases work for the entire
+server during bursts. On the SOL recording, one such client raised the time to
+catch up on 8,980 blocks from 0.23 to 0.47 s. Embedded servers should use `server.poll(&mut live)`
+followed by `server.service(&live, &progress.notes)` on every turn.
+The older batch loop can skip heights and must not drive decisions.
+
+A marker follows the existing subscriptions' updates, including on blocks
+with no changes to your markets. Its data includes `height`, `generation`,
+`sequence`, `reset`, `blocksSinceVerified` and `timeNs` (decimal string,
+chain time). Generation and sequence are scoped to the server process.
+A serving reseed advances generation, resets sequence and sends new
+snapshots. The first marker of a subscription is also flagged as a reset.
+Expect consecutive marker heights and sequences within a generation.
+A missing L4 change on a quiet block is normal. An unexpected marker gap
+requires rebuilding. Discard all local books on STOPPED or disconnect.
+
+### Supervising the consumer
+
+`hyperghost.deadline.DecisionGate` accepts one connection's decoded messages.
+Construct one per connection with your market list, bounded risk callback,
+event recorder and explicit nanosecond limits. Example integration sketch:
+
+```py
+from hyperghost.deadline import DecisionGate
+
+with DecisionGate(markets, risk_request, journal.append,
+                  max_age_ns=age_limit, max_silence_ns=silence_limit,
+                  max_unverified=block_limit, interval_ns=watch_interval) as gate:
+    for message in messages:
+        apply_or_clear_books(message)  # raise on an inconsistent update
+        gate.observe(message)
+        if message["channel"] == "blockEnd":
+            key = gate.eligible()
+            if key is not None:
+                evaluate_shadow(key)
+```
+
+Recheck the key immediately before use. Reject decisions for prior keys.
+The gate checks the complete set of snapshots, then marker continuity,
+age and silence. It inhibits during a partial update. On malformed input,
+discard the connection and rebuild. It does not validate order quantities.
+The watchdog runs on a separate thread. The detection delay includes
+the check interval and scheduling. Both callbacks must be fast, bounded
+and non-reentrant. An unacknowledged request latches the gate closed.
+A true acknowledgment means the supervisor accepted that transition.
+It says nothing about outstanding orders. The supervisor must independently
+expire its own lease if the process, callbacks or interpreter stop.

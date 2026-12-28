@@ -1,0 +1,131 @@
+import threading
+import time
+
+import pytest
+
+from hyperghost.deadline import DecisionGate
+
+
+class Clock:
+    now = 100
+    mono = 10
+
+    def time_ns(self):
+        return self.now
+
+    def monotonic_ns(self):
+        return self.mono
+
+
+def snapshot(height=1):
+    return dict(channel="l4Book", data={"Snapshot": dict(coin="SOL", height=height)})
+
+
+def end(h=1, g=1, seq=1, t=99, distance=1, reset=True):
+    return dict(channel="blockEnd", data=dict(
+        height=h, generation=g, sequence=seq, timeNs=str(t),
+        blocksSinceVerified=distance, reset=reset))
+
+
+def make(sink=lambda event: True):
+    log = []
+    gate = DecisionGate(["SOL"], sink, log.append, clock=Clock(), max_age_ns=10,
+                        max_silence_ns=5, max_unverified=3, interval_ns=1)
+    gate.observe(snapshot())
+    gate.observe(end())
+    return gate, log
+
+
+@pytest.mark.parametrize("message", [
+    end(1, 1, 2, reset=False), end(2, 1, 1, reset=False),
+    end(2, 0, 2, reset=False), end(2, 2, 2), end(2, 1, 2, 101, reset=False),
+    end(2, 1, 2, 90, reset=False), end(2, 1, 2, distance=4, reset=False),
+    end(2, 1, 2, t="x", reset=False), dict(channel="error", data="STOPPED"),
+    dict(channel="status", data={"serving": False}), snapshot(1), {},
+])
+def test_invalid_frames(message):
+    gate, log = make()
+    assert gate.eligible() == (1, 1, 1)
+    gate.observe(message)
+    assert gate.eligible() is None
+    assert log[-2]["kind"] == "inhibit" and log[-1]["ok"]
+
+
+def test_quiet_block_partial_and_reset():
+    gate, _ = make()
+    gate.observe(end(2, 1, 2, reset=False))
+    assert gate.eligible() == (1, 2, 2)
+    gate.observe(dict(channel="l4Book", data={"Updates": dict(coin="SOL", height=3)}))
+    assert gate.eligible() is None
+    gate.observe(end(3, 1, 3, reset=False))
+    assert gate.eligible() == (1, 3, 3)
+    gate.observe(dict(channel="error", data="STOPPED"))
+    gate.observe(end(4, 2, 0))
+    assert gate.eligible() is None
+    gate.observe(snapshot(1))
+    gate.observe(end(5, 2, 0))
+    assert gate.eligible() is None
+    gate.observe(snapshot(5))
+    gate.observe(end(5, 2, 0))
+    assert gate.eligible() == (2, 0, 5)
+
+
+def test_blocks_pass_while_subscribing():
+    def update(height):
+        return dict(channel="l4Book", data={"Updates": dict(coin="SOL", height=height)})
+
+    def fresh():
+        return DecisionGate(["SOL"], lambda event: True, [].append, clock=Clock(), max_age_ns=10,
+                            max_silence_ns=5, max_unverified=3, interval_ns=1)
+
+    gate = fresh()
+    for message in (snapshot(1), update(3), update(4), end(6, 1, 9)):
+        gate.observe(message)
+    assert gate.eligible() == (1, 9, 6)
+    # From the first marker on, two updates of one market need a marker between.
+    gate.observe(update(7))
+    gate.observe(update(8))
+    assert gate.eligible() is None
+
+    for messages in ((snapshot(1), update(4), update(4), end(6)),
+                     (snapshot(1), update(7), end(6)), (snapshot(7), end(6))):
+        gate = fresh()
+        for message in messages:
+            gate.observe(message)
+        assert gate.eligible() is None
+
+
+def test_wall_step():
+    gate, _ = make()
+    gate.clock.now = 80
+    assert gate.eligible() is None
+    gate.clock.now = 100
+    assert gate.eligible() is None
+
+
+def test_no_ack_latches():
+    gate, log = make(lambda event: event["kind"] != "recover")
+    assert gate.eligible() is None
+    assert any(e["kind"] == "ack" and not e["ok"] for e in log)
+    gate.observe(end(2, 1, 2, reset=False))
+    assert gate.eligible() is None
+
+
+def test_reader_stall_expires_without_reader_calls():
+    expired = threading.Event()
+    log = []
+
+    def risk(event):
+        if event["reason"] == "expired":
+            expired.set()
+        return True
+
+    with DecisionGate(["SOL"], risk, log.append, max_age_ns=2_000_000_000,
+                      max_silence_ns=50_000_000, interval_ns=1_000_000,
+                      max_unverified=10) as gate:
+        gate.observe(snapshot())
+        gate.observe(end(t=time.time_ns()))
+        assert expired.wait(3)
+        assert gate.eligible() is None
+    assert [x["kind"] for x in log[::2]] == ["inhibit", "inhibit", "recover", "inhibit", "inhibit"]
+    assert all(x["kind"] == "ack" for x in log[1::2])
