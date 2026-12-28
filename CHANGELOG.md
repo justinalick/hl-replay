@@ -4,6 +4,18 @@
 
 - **Corrected: the two-day node fill test's intervals were too narrow.** BTC+ETH+SOL recall on both days is 60.3% [54.0, 66.4], published as [55.8, 64.0]. Its five-minute buckets now follow the UTC clock. Recall does not change ([corrections](docs/corrections.md)). `scripts/fidelity_node.py sums` writes UTC buckets by default; `--relative-buckets` gives the old ones.
 
+### Breaking
+
+- Outside feeds reject any message received before its exchange timestamp, even when the median delay is positive. Check clock alignment before replaying the feed (#201).
+- Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
+- `fill-test score` rejects fills before the placement block. Fills in that block remain valid (#200).
+
+### Changed results
+
+- Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
+- Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).
+- Walk-forward reports leave the three luck estimates null when training buckets remain correlated at the longest usable duration (#199).
+
 ## 0.14.0 (2026-12-28)
 
 **If your strategy rests more than one order per side, its simulated fills will drop.** Your open orders now share the market instead of each filling on all of it. With one order per side nothing changes. `flow="per_order"` gives the old results.
