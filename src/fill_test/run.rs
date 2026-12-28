@@ -11,7 +11,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Sz};
 use crate::replay::{Replay, ReplayConfig};
-use crate::sim::{SimConfig, Simulator, Tif};
+use crate::sim::{Flow, SimConfig, Simulator, Tif};
 
 fn reply(fills: &[Fills]) -> String {
     let mut out = String::new();
@@ -289,7 +289,13 @@ pub fn simulate(market: &str, orders: &str, first_in_block: bool) -> Result<Stri
     let (places, cancels) = by_block(&orders, market.blocks.len())?;
     let events = without_orders(&market)?;
     let replay = Replay::new(market.start, &events, ReplayConfig::default());
-    let mut sim = Simulator::unverified(replay, SimConfig::default());
+    // The listed orders are unrelated: each is asked what it would trade on
+    // its own, so they don't share the market as one trader's orders would.
+    let config = SimConfig {
+        flow: Flow::PerOrder,
+        ..SimConfig::default()
+    };
+    let mut sim = Simulator::unverified(replay, config);
     if first_in_block {
         sim = sim.assume_first_in_block();
     }

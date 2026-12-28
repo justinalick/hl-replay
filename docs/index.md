@@ -52,8 +52,8 @@ page). CI executes each one and fails if any output changes.
   notional could still be filled from what was left, and the simulator got 94% of
   that. Seven other perps gave 56.8%. 17 of 82 million orders that never traded
   got a fill ([ten days of July 2026](fidelity-july.md)).
-- That holds for one order at a time. Several open at once on one side can fill
-  on the same traded size, so pass `impact=True` for a ladder
+- That test compares orders one at a time. Several of yours open at once share
+  what traded, each traded lot filling at most one of them
   ([limits](limits.md#no_reaction)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are tested on two hours of one evening

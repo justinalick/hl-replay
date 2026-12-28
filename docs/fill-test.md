@@ -114,7 +114,7 @@ Two rules for picking orders changed after the first run. Orders canceled after 
 
 These are two windows of 12 minutes, eight hours apart, and 36 filled orders is few. Read the scores as a check of mechanics, not as how often a simulator is right in general.
 
-Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--first-in-block`. The simulator reads books and fills rather than trades, so `run` first works out whom each trade would have hit had the listed orders never existed.
+Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--first-in-block`. Each listed order is simulated on its own (`flow="per_order"`), because the list is a set of unrelated orders and not one trader's. The simulator reads books and fills rather than trades, so `run` first works out whom each trade would have hit had the listed orders never existed.
 
 ## What a good score doesn't show
 

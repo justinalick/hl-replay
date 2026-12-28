@@ -51,7 +51,7 @@ use crate::num::Scale;
 use crate::order_latency::{Basis, ChainClock};
 use crate::reconcile::Reconciled;
 use crate::replay::ReplayError;
-use crate::sim::{Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use crate::sim::{Flow, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
 
 /// When you sent an order, and its cancel if you canceled it, by your own
 /// clock (ns since the Unix epoch).
@@ -1136,8 +1136,8 @@ struct Got {
 
 /// One simulator for all twins at one `k`: each lands where its plan says
 /// (a simulator at latency 1 submitting after the block before), hides its
-/// own order, and is canceled where the plan says. Without impact mode the
-/// twins never interact, so this equals one run per order.
+/// own order, and is canceled where the plan says. With [`Flow::PerOrder`]
+/// the twins never interact, so this equals one run per order.
 fn run_twins(
     start: &Book,
     events: &[Event],
@@ -1156,7 +1156,10 @@ fn run_twins(
     }
     let mut sim = Simulator::unverified(
         crate::replay::Replay::new(start.clone(), events, rcfg),
-        SimConfig::default(),
+        SimConfig {
+            flow: Flow::PerOrder,
+            ..SimConfig::default()
+        },
     );
     if let Some(p) = paid_takers {
         sim = sim.with_paid_takers(p.iter().copied());

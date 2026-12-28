@@ -1,13 +1,13 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 6e1da55..2bdc994 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -1551,7 +1551,7 @@ impl State {
-             (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
-         });
+@@ -1938,7 +1938,8 @@
+             });
+         }
          for &id in &order {
--            let filled = self.offer(id, e, (traded, left), Some(&mut pool));
-+            let filled = self.offer(id, e, (traded, left), None);
+-            let filled = self.offer(id, e, sizes, Some(&mut pool));
++            let shared = !self.cfg.impact;
++            let filled = self.offer(id, e, sizes, shared.then_some(&mut pool));
              if filled > 0 {
                  self.record_fill(self.slots[id.0 as usize], filled, e);
              }
