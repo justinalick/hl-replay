@@ -144,7 +144,7 @@ The latency bench times the same replay as whole passes and keeps the best pass 
 
 Each run of the latency bench also times, once, everything that comes before the replay. Every row is the median over the runs (5 on the fixture, 3 on the hour, on 2026-12-14, rustc 1.97.0), so the steps need not add up to the total.
 
-This table is from 2026-12-14. Loading has since become about twice as fast on another hour ([Loading an hour](#loading-an-hour-2026-12-28)); this hour was not rerun. The bench now loads the way the library does and prints reading and parsing as one step.
+This table is from 2026-12-14 and the bench was not rerun on the hour. Loading has since become about twice as fast, on this hour too: on 2026-12-28 an installed build loaded and reconciled it in 4.26 s where main took 8.26 s ([Loading an hour](#loading-an-hour-2026-12-28)). Those two figures were taken in one session and compare with each other, not with the total below, which is from another session and from the bench's build, whose gzip reader was already the faster one. The bench now loads the way the library does and prints reading and parsing as one step.
 
 | Step | Fixture | Hour |
 |---|---:|---:|
@@ -163,29 +163,29 @@ Nothing streams. The three files are read whole and the statuses are indexed by 
 Loading an hour of Oxford-layout files, from compressed files to verified events, takes about half the time it did, with the same events, trades, reconciliation report and final book, and the same peak memory. What changed:
 
 - **The three files are read and parsed side by side** (`oxford::read_window`): order statuses and trades each on a thread of their own, and the text of the book diffs cut at line ends into up to four pieces, one thread each. Rows and error messages are those of the one-thread parsers.
-- **Order ids are hashed so that neighbours share memory** (`oidmap`). In the BTC hour below, 94% of the events name an order within 65,536 ids of the newest one seen, and half of the orders rest for under half a second, so most lookups now land in memory the processor already holds.
+- **Order ids are hashed so that neighbours share memory** (`oidmap`). In the July BTC hour below, 94% of the events name an order within 65,536 ids of the newest one seen, and half of the orders rest for under half a second, so most lookups now land in memory the processor already holds.
 - **The check of the book's own bookkeeping reads less.** It reads the price levels a block changed after every block, and the whole book after the first block, every 64th and the last, where it read the whole book after every block. This is the one change that checks less than before; [DESIGN.md section 6](../DESIGN.md#6-reconciliation) says what it gives up. `HYPERGHOST_FULL_BOOK_CHECK=1` in the environment restores the old reading, and the table has a row for it.
 - **Installed builds unpack gzip with zlib-rs.** The benches and tests did already, through a dev-dependency, while installed builds used flate2's default reader, and zlib-rs unpacks these files in 10 to 30% less time. So the decompress rows on this page were timed on a build that nobody installed. Now the two are one build.
 
-**Data:** hour 2026-07-22 14:00 UTC of the [July 2026 dataset](data.md#an-hour-of-july-2026). **Machine:** shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz), rustc 1.100.1. A small program called the two functions behind `OxfordReplay` and the command line (`source::OxfordFiles::load`, then `reconcile::replay_oxford`) and was built against each commit as an installed build is. Seven runs each, taken in turn, median with the fastest and the slowest in brackets. "Before" was built from main at 089301e; the code that loads an hour and its dependencies are the same in 498a481, main when this was written.
+**Data:** hour 2026-07-22 14:00 UTC of the [July 2026 dataset](data.md#an-hour-of-july-2026) for BTC, ETH and SOL, and in the last column this page's hour of 2025-12-01 (the same 5,008,093 updates, extracted again from Zenodo). **Machine:** shared 4-vCPU cloud VM (Intel Xeon @ 2.10 GHz), rustc 1.100.1. A small program called the two functions behind `OxfordReplay` and the command line (`source::OxfordFiles::load`, then `reconcile::replay_oxford`) and was built against each commit as an installed build is. Seven runs each, taken in turn, median with the fastest and the slowest in brackets. "Before" was built from main at 089301e; the code that loads an hour and its dependencies are the same in 498a481, main when this was written. The December column was timed in a later session, in which the machine was less steady: its slowest runs are far from its medians.
 
-| | BTC | ETH | SOL |
-|---|---:|---:|---:|
-| Book updates | 3,061,122 | 2,516,034 | 1,049,251 |
-| Blocks | 43,444 | 43,279 | 41,301 |
-| Before | 4.68 s [4.50, 4.76] | 3.81 s [3.70, 4.00] | 1.51 s [1.48, 1.54] |
-| After | 2.35 s [2.25, 2.44] | 1.97 s [1.86, 2.15] | 0.82 s [0.81, 0.84] |
-| After, whole book read after every block | 3.48 s [3.35, 3.73] | 2.83 s [2.57, 3.00] | 1.20 s [1.18, 1.31] |
-| Whole-book reads, after | 680 | 678 | 647 |
-| Peak resident memory, before and after | 653 MB | 551 MB | 238 MB |
+| | BTC | ETH | SOL | BTC, 2025-12-01 |
+|---|---:|---:|---:|---:|
+| Book updates | 3,061,122 | 2,516,034 | 1,049,251 | 5,008,093 |
+| Blocks | 43,444 | 43,279 | 41,301 | 37,577 |
+| Before | 4.68 s [4.50, 4.76] | 3.81 s [3.70, 4.00] | 1.51 s [1.48, 1.54] | 8.26 s [8.08, 12.07] |
+| After | 2.35 s [2.25, 2.44] | 1.97 s [1.86, 2.15] | 0.82 s [0.81, 0.84] | 4.26 s [3.99, 4.99] |
+| After, whole book read after every block | 3.48 s [3.35, 3.73] | 2.83 s [2.57, 3.00] | 1.20 s [1.18, 1.31] | 5.80 s [5.28, 7.77] |
+| Whole-book reads, after | 680 | 678 | 647 | 589 |
+| Peak resident memory, before and after | 653 MB | 551 MB | 238 MB | 1,105 MB |
 
-**The outputs are the same.** On the three hours and on the fixture, every event, seed and trade, every count of the reconciliation report and the final book were hashed and compared with main's, with and without `HYPERGHOST_FULL_BOOK_CHECK`. `examples/inject_errors` prints the same bytes as on main under both settings: the same 43 of 8,675 injected errors get through, and none of the others is caught by the check that changed.
+**The outputs are the same.** On the four hours and on the fixture, every event, seed and trade, every count of the reconciliation report and the final book were hashed and compared with main's, with and without `HYPERGHOST_FULL_BOOK_CHECK`. `examples/inject_errors` prints the same bytes as on main under both settings: the same 43 of 8,675 injected errors get through, and none of the others is caught by the check that changed.
 
-**Memory.** Read side by side as first written, the BTC hour peaked at 711 MB, 9% over main. Two changes brought it back to 653 MB in every run: each piece's list of diffs gets its room before it is filled, and the diffs are parsed once the statuses are, so that the statuses' packed bytes are gone by then.
+**Memory.** Read side by side as first written, the July BTC hour peaked at 711 MB, 9% over main. Two changes brought it back to 653 MB in every run: each piece's list of diffs gets its room before it is filled, and the diffs are parsed once the statuses are, so that the statuses' packed bytes are gone by then.
 
 ### Where an hour's time goes
 
-The BTC hour above, by step. "Before" is one thread at a time, median of five runs; "after" is what `HYPERGHOST_DATA=... cargo bench --bench latency` prints, median of three runs. Both were taken in a later session than the table above, and the steps add up to 3% and 8% more than its totals.
+The July BTC hour above, by step. "Before" is one thread at a time, median of five runs; "after" is what `HYPERGHOST_DATA=... cargo bench --bench latency` prints, median of three runs. Both were taken in a later session than the table above, and the steps add up to 3% and 8% more than its totals.
 
 | Step | Before | After |
 |---|---:|---:|
