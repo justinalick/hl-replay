@@ -298,7 +298,14 @@ class Live:
 
     def stats(self) -> dict:
         """Blocks, events, latency (node write to book) and per-block cost
-        quantiles in ns."""
+        quantiles in ns. For each timing below, _count, _ns_sum and
+        _ns_max cover the reader lifetime. The maximum is None until a
+        sample arrives. poll counts every native poll, even idle calls.
+        delivery covers native calls returning a block. python_delivery
+        includes construction of the Python frame, while write_to_delivery
+        starts at the last node write of a fresh block and ends at native
+        delivery. Waits and strategy code are outside the call timers.
+        """
         return self._n.stats()
 
 

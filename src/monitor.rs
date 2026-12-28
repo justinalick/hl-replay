@@ -330,6 +330,34 @@ fn render(live: &Live, out: &mut String) {
         "Decoding and applying one block.",
         &stats.cost_hist,
     );
+    for (name, help, h) in [
+        (
+            "poll",
+            "Entire poll and poll_block calls, including idle calls and errors.",
+            &stats.poll_hist,
+        ),
+        (
+            "delivery",
+            "Entire poll_block calls returning a frame, including catch-up.",
+            &stats.delivery_hist,
+        ),
+        (
+            "write_to_delivery",
+            "Last node write to a fresh frame at the Rust delivery boundary.",
+            &stats.write_to_delivery_hist,
+        ),
+    ] {
+        histogram(out, &format!("hyperghost_{name}_seconds"), help, h);
+        if let Some(max) = h.max_ns() {
+            metric(
+                out,
+                &format!("hyperghost_{name}_max_seconds"),
+                "gauge",
+                &format!("Maximum since open. {help}"),
+                one(seconds(max)),
+            );
+        }
+    }
     metric(
         out,
         "hyperghost_build_info",

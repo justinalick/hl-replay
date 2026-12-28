@@ -132,6 +132,8 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path, monkeypatch):
     live = hyperghost.Live(tmp_path, ck, {"SOL": 2, "ETH": 4})
     files["raw_book_diffs"].write_text("\n".join(lines("raw_book_diffs")[:200]) + "\n")
     assert live.poll_block(2)["block"] is None
+    assert live.stats()["poll_count"] == 1
+    assert live.stats()["python_delivery_ns_max"] is None
     files["fills"].write_text("\n".join(lines("fills")[:200]) + "\n")
     frames = []
     for u in live.block_updates(depth=2, seconds=15):
@@ -159,6 +161,12 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path, monkeypatch):
     assert sol[0]["l2"] != sol[-1]["l2"]
     assert sol[-1]["l2"] == live.l2("SOL", 2)
     assert live.poll_block(2)["block"] is None
+    stats = live.stats()
+    assert stats["poll_count"] >= 202
+    assert stats["delivery_count"] == stats["python_delivery_count"] == 200
+    assert stats["python_delivery_ns_sum"] >= stats["delivery_ns_sum"]
+    assert stats["poll_ns_max"] >= stats["delivery_ns_max"] > 0
+    assert stats["write_to_delivery_count"] <= stats["latency_samples"]
 
 
 def test_chunked_events_equal_whole_session():

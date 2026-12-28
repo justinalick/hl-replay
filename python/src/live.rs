@@ -1,7 +1,7 @@
 //! `hyperghost.Live`: a verified L4 book from a running node (M31).
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyperghost::live::{Health, Live as RsLive, LiveConfig, PriorityFeed, VirtualState};
 use hyperghost::sim::Tif;
@@ -84,6 +84,7 @@ impl NativeDemo {
 #[pyclass(unsendable)]
 pub(crate) struct NativeLive {
     inner: RsLive,
+    python_delivery: hyperghost::live::Histogram,
 }
 
 impl NativeLive {
@@ -136,6 +137,7 @@ impl NativeLive {
         cfg.flow = crate::parse_flow(flow)?;
         Ok(Self {
             inner: RsLive::open(cfg).map_err(err)?,
+            python_delivery: hyperghost::live::Histogram::default(),
         })
     }
 
@@ -162,6 +164,7 @@ impl NativeLive {
         if depth == 0 {
             return Err(PyValueError::new_err("depth must be positive"));
         }
+        let start = Instant::now();
         let (p, block) = self.inner.poll_block().map_err(err)?;
         let out = PyDict::new(py);
         out.set_item("blocks", p.blocks)?;
@@ -222,6 +225,10 @@ impl NativeLive {
         }
         out.set_item("health", health)?;
         out.set_item("integrity", self.integrity(py)?)?;
+        if lag.is_some() {
+            self.python_delivery
+                .add(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
         Ok(out)
     }
 
@@ -442,6 +449,16 @@ impl NativeLive {
         for (name, v) in [("latency_ns", &s.latency_ns), ("cost_ns", &s.cost_ns)] {
             d.set_item(format!("{name}_p50"), Stats::quantile(v, 0.5))?;
             d.set_item(format!("{name}_p99"), Stats::quantile(v, 0.99))?;
+        }
+        for (name, h) in [
+            ("poll", &s.poll_hist),
+            ("delivery", &s.delivery_hist),
+            ("write_to_delivery", &s.write_to_delivery_hist),
+            ("python_delivery", &self.python_delivery),
+        ] {
+            d.set_item(format!("{name}_count"), h.count())?;
+            d.set_item(format!("{name}_ns_max"), h.max_ns())?;
+            d.set_item(format!("{name}_ns_sum"), h.sum_ns())?;
         }
         d.set_item("read_ns_per_block", s.read_ns.checked_div(s.blocks))?;
         Ok(d)

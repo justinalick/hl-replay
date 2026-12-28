@@ -1559,6 +1559,8 @@ fn live_summary(s: &hyperghost::live::Stats, json: bool) {
             "latency_ns_p99": q(&s.latency_ns, 0.99),
             "cost_ns_p50": q(&s.cost_ns, 0.5),
             "cost_ns_p99": q(&s.cost_ns, 0.99),
+            "poll_count": s.poll_hist.count(),
+            "poll_ns_max": s.poll_hist.max_ns(),
             "read_ns_per_block": s.read_ns.checked_div(s.blocks),
         });
         println!("{}", serde_json::json!({ "summary": summary }));

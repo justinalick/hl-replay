@@ -408,6 +408,13 @@ pub struct Stats {
     pub latency_hist: Histogram,
     /// Every block's cost (as `cost_ns`) since [`Live::open`].
     pub cost_hist: Histogram,
+    /// Entire polling calls including idle and error calls.
+    pub poll_hist: Histogram,
+    /// Entire single-block calls that produced a frame, including catch-up.
+    pub delivery_hist: Histogram,
+    /// Last node write to delivery of a fresh frame. Excludes catch-up,
+    /// missing write times and ordinary poll calls.
+    pub write_to_delivery_hist: Histogram,
 }
 
 /// Upper bounds of the [`Histogram`] buckets, ns: 50 us to 60 s.
@@ -436,12 +443,21 @@ pub struct Histogram {
     /// One count per bucket, and one for anything longer.
     counts: [u64; BUCKETS.len() + 1],
     sum_ns: u64,
+    max_ns: Option<u64>,
 }
 
 impl Histogram {
-    fn add(&mut self, ns: u64) {
+    /// Record one duration in nanoseconds.
+    pub fn add(&mut self, ns: u64) {
+        self.max_ns = Some(self.max_ns.unwrap_or_default().max(ns));
         self.counts[BUCKETS.partition_point(|&b| b < ns)] += 1;
         self.sum_ns = self.sum_ns.saturating_add(ns);
+    }
+
+    /// Longest duration in ns, or None before the first sample.
+    #[must_use]
+    pub fn max_ns(&self) -> Option<u64> {
+        self.max_ns
     }
 
     /// Durations counted.
@@ -1279,6 +1295,37 @@ impl BlockMarket<'_> {
     }
 }
 
+fn elapsed_ns(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+// Only borrow stats while building the frame from the live books.
+// Drop records idle polls and every error exit as well as deliveries.
+struct PollTimer<'a> {
+    start: Instant,
+    stats: &'a mut Stats,
+    delivered: bool,
+    written: Option<u64>,
+}
+
+impl Drop for PollTimer<'_> {
+    fn drop(&mut self) {
+        let ns = elapsed_ns(self.start);
+        self.stats.poll_hist.add(ns);
+        if self.delivered {
+            self.stats.delivery_hist.add(ns);
+            if let Some(written) = self.written {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+                self.stats
+                    .write_to_delivery_hist
+                    .add(now.saturating_sub(written));
+            }
+        }
+    }
+}
+
 /// Stamps include empty blocks, which the event log alone cannot represent.
 /// Only checkpoint catch-up needs a second set of books.
 #[derive(Default)]
@@ -1287,6 +1334,8 @@ struct Delivery {
     catchup: Vec<Book>,
     /// Height the catch-up books stand at.
     catchup_at: u64,
+    /// Only the fresh block decoded in the current call can supply this.
+    written: Option<u64>,
 }
 
 /// Start from a fresh info-server snapshot rather than a checkpoint more
@@ -1905,14 +1954,20 @@ impl Live {
     /// [`LiveError::Io`] when a file cannot be read, or a finished
     /// compressed hour is damaged.
     pub fn poll(&mut self) -> Result<Progress, LiveError> {
+        self.poll_progress(false)
+    }
+
+    fn poll_progress(&mut self, single: bool) -> Result<Progress, LiveError> {
+        let start = Instant::now();
         self.delivery = Delivery::default();
-        self.poll_inner(false)
+        let result = self.poll_inner(single);
+        self.stats.poll_hist.add(elapsed_ns(start));
+        result
     }
 
     #[cfg(feature = "server")]
     pub(crate) fn poll_single(&mut self) -> Result<Progress, LiveError> {
-        self.delivery = Delivery::default();
-        self.poll_inner(true)
+        self.poll_progress(true)
     }
 
     /// Per-input block integrity counters, including buffered lines.
@@ -1930,11 +1985,20 @@ impl Live {
     /// # Errors
     /// As for [`Self::poll`], or if a validated log cannot be replayed.
     pub fn poll_block(&mut self) -> Result<(Progress, Option<LiveBlock<'_>>), LiveError> {
-        let p = if self.delivery.catchup.is_empty() {
-            self.poll_inner(true)?
+        let start = Instant::now();
+        self.delivery.written = None;
+        let result = if self.delivery.catchup.is_empty() {
+            self.poll_inner(true)
         } else {
-            Progress::default()
+            Ok(Progress::default())
         };
+        let mut timer = PollTimer {
+            start,
+            stats: &mut self.stats,
+            delivered: false,
+            written: self.delivery.written,
+        };
+        let p = result?;
         let Health::Serving { verified } = self.health else {
             if p.blocks > 0 {
                 let h = self.head.expect("decoded block");
@@ -2002,6 +2066,7 @@ impl Live {
             });
         }
 
+        timer.delivered = true;
         Ok((
             p,
             Some(LiveBlock {
@@ -2415,6 +2480,7 @@ impl Live {
         if got.iter().all(|g| g.fresh) {
             let written = got.iter().map(|g| g.written_ns).max().unwrap_or(0);
             if written > 0 {
+                self.delivery.written = Some(written);
                 let late = done.saturating_sub(written);
                 keep_last(
                     &mut self.stats.latency_ns,
@@ -3423,6 +3489,43 @@ mod tests {
             steady += log.capacity();
         }
         assert_eq!(steady, 3 * log.capacity());
+    }
+
+    #[test]
+    fn poll_counts_idle_errors_and_fresh_delivery_separately() {
+        let mut stats = Stats::default();
+        for (delivered, written) in [
+            (false, None),
+            (false, Some(10)),
+            (true, None),
+            (true, Some(11)),
+        ] {
+            let _timer = PollTimer {
+                start: Instant::now()
+                    .checked_sub(Duration::from_millis(5))
+                    .unwrap(),
+                stats: &mut stats,
+                delivered,
+                written,
+            };
+        }
+        assert_eq!(stats.poll_hist.count(), 4);
+        assert_eq!(stats.delivery_hist.count(), 2);
+        assert_eq!(stats.write_to_delivery_hist.count(), 1);
+        assert!(stats.poll_hist.max_ns().unwrap() >= 5_000_000);
+        assert_eq!(stats.cost_hist.max_ns(), None);
+        let mut hist = Histogram::default();
+        for t in [0, 75_000_000, 1] {
+            hist.add(t);
+        }
+        assert_eq!(hist.max_ns(), Some(75_000_000));
+        assert_eq!(
+            hist.cumulative()
+                .find(|(b, _)| *b == Some(50_000_000))
+                .unwrap()
+                .1,
+            2
+        );
     }
 
     /// A long run reports its recent blocks, not its first million.
