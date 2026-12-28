@@ -182,6 +182,25 @@ def test_report_cli_identifies_basis_and_refuses_legacy_by_default(aggregate, tm
     assert "legacy method; not shared UTC clock buckets" in original.stdout
 
 
+def assert_same_figures(got, published, at="$"):
+    # Everything equal, and floats equal to twelve digits: `sum` adds floats
+    # with less rounding from Python 3.12 on, so a sum of thousands of
+    # orders ends in other digits on 3.9 to 3.11 (under 3e-15 of the value,
+    # measured). One order more or less moves a figure by 1e-9 or more.
+    if isinstance(published, dict):
+        assert isinstance(got, dict) and got.keys() == published.keys(), at
+        for key in published:
+            assert_same_figures(got[key], published[key], f"{at}.{key}")
+    elif isinstance(published, list):
+        assert isinstance(got, list) and len(got) == len(published), at
+        for i, pair in enumerate(zip(got, published)):
+            assert_same_figures(*pair, f"{at}[{i}]")
+    elif isinstance(published, float) or isinstance(got, float):
+        assert got == pytest.approx(published, rel=1e-12, abs=1e-12), at
+    else:
+        assert got == published, at
+
+
 def single_day(capsys, tmp_path, sums):
     out = tmp_path / "single.json"
     node.report(sums, out)
@@ -192,7 +211,7 @@ def test_the_single_day_report_reproduces_and_agrees_with_the_two_day_report(cap
     study = ROOT / "study/fidelity-node"
     result, text = single_day(capsys, tmp_path, study / "node_sums_utc.json.gz")
     assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
-    assert result == json.loads((ROOT / "docs/fidelity-node-results.json").read_text())
+    assert_same_figures(result, json.loads((ROOT / "docs/fidelity-node-results.json").read_text()))
     assert result["bucket_basis"] == node.UTC_BUCKETS
     # One day, one interval: the same orders and the same buckets, whichever script reports them.
     both, _ = days.report([study / "node_sums_utc.json.gz", study / "node_sums_20261224_utc.json.gz"])
