@@ -6,15 +6,19 @@
 
 ### Breaking
 
-- Outside feeds reject any message received before its exchange timestamp, even when the median delay is positive. Check clock alignment before replaying the feed (#201).
 - Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
 - `fill-test score` rejects fills before the placement block. Fills in that block remain valid (#200).
 
 ### Changed results
 
+- Outside feeds move a message received before its exchange timestamp to that timestamp. Earlier versions let a strategy see it early. `Feed.moved_rows` and `Feed.moved_max_ms` say how many moved and by how much at most, and the result's assumptions and `outside_prices` caveat repeat both. A feed whose median message is early is still refused (#201).
 - Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
 - Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).
 - Walk-forward reports leave the three luck estimates null when training buckets remain correlated at the longest usable duration (#199).
+
+### Faster
+
+- The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 
 ## 0.14.0 (2026-12-28)
 
