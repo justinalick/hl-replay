@@ -69,3 +69,66 @@ def test_an_account_past_its_limit_can_still_reduce():
         assert guard.reserve("less", "hedge", -5 * side, cut=1)
         # The first reduction may never fill, so the far side still binds.
         assert not guard.reserve("flip", "hedge", -18 * side, cut=1)
+
+
+def test_one_aggregate_per_cut_including_acknowledgments(monkeypatch):
+    from hyperghost import exposure
+
+    calls = []
+    original = exposure.lot_bounds
+
+    def count(position, sizes):
+        calls.append(len(sizes))
+        return original(position, sizes)
+
+    monkeypatch.setattr(exposure, "lot_bounds", count)
+    guard = ShadowLimits("desk", "SOL", 100, 100)
+    orders = tuple(Order(str(i), str(i), "s", 1) for i in range(30))
+    done = Order("old", "v", "s", 0, "filled")
+    guard.refresh(report(1, done, *orders))
+    with pytest.raises(ValueError, match="duplicate"):
+        guard.reserve("old", "s", 2, cut=1)
+    for i in range(20):
+        assert guard.reserve(f"ask{i}", "s", -2, cut=1)
+    assert calls == [30] + [1] * 20
+    assert not guard.reserve("large", "other", 31, cut=1)
+    with pytest.raises(OverflowError):
+        guard.reserve("large", "other", 2**64, cut=1)
+    assert guard.reserve("large", "other", 30, cut=1)
+    guard.refresh(report(2, *orders, Order("ask0", "a", "s", -1)))
+    assert guard.reserve("last", "s", 1, cut=2)
+    assert not guard.reserve("extra", "s", -1, cut=2)
+    assert guard.exposure().gross_working == 100
+
+
+def test_reservations_match_recomputation_across_cuts():
+    from random import Random
+    from hyperghost.exposure import bounds
+
+    rng = Random(1846)
+    pending = {}
+    guard = ShadowLimits("desk", "SOL", 100, 145)
+    for cut in range(1, 13):
+        position = rng.randint(-115, 115)
+        settled = tuple(
+            replace(pending.pop(client), state="canceled", remaining=0)
+            for client in list(pending)[::2]
+        )
+        view = report(cut, *settled)
+        guard.refresh(replace(view, observed=replace(view.observed, position=position)))
+        for i in range(40):
+            client = f"{cut}-{i}"
+            strategy = f"s{i % 4}"
+            lots = rng.choice([-17, -5, -2, 1, 6, 15])
+            intent = Order(client, None, strategy, lots, "pending")
+            risk = bounds(position, [*pending.values(), intent])
+            expected = risk.gross_working <= 145 and (
+                risk.maximum <= 100 if lots > 0 else risk.minimum >= -100
+            )
+            assert guard.reserve(client, strategy, lots, cut=cut) == expected
+            if expected:
+                pending[client] = intent
+            assert guard.exposure() == bounds(position, pending.values())
+        guard.invalidate()
+        with pytest.raises(RuntimeError):
+            guard.reserve("stale", "s", 1, cut=cut)

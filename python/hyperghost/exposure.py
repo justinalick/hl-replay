@@ -1,6 +1,7 @@
 """Shadow position reservations per account and market. No order transmission."""
 
 from dataclasses import dataclass
+from itertools import chain
 from threading import Lock
 
 from ._hyperghost import lot_bounds
@@ -47,17 +48,22 @@ class ShadowLimits:
         self._pending = {}
         self._working = {}
         self._cut = -1
+        self._clear_cut()
+
+    def _clear_cut(self):
         self._current = None
+        self._known = ()
+        self._totals = None
 
     def invalidate(self):
         """Block new reservations on a feed gap, expiry or unprocessed event."""
         with self._lock:
-            self._current = None
+            self._clear_cut()
 
     def refresh(self, report: Reconciliation):
         """Consume strictly advancing snapshots. Never release by absence."""
         with self._lock:
-            self._current = None
+            self._clear_cut()
             view = report.observed
             if (view.account, view.market) != self._scope or view.cut <= self._cut:
                 raise ValueError("wrong scope or stale watermark")
@@ -84,14 +90,16 @@ class ShadowLimits:
                         raise ValueError("reservation identity conflict")
             self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
             self._working = {k: o for k, o in indexed.items() if o.remaining}
+            # Terminal IDs still block reuse, even though they carry no risk.
+            self._known = indexed.keys()
             self._current = view
 
-    def _measure(self, extra=()):
+    def _measure(self):
         if self._current is None:
             raise RuntimeError("unknown exposure")
         return bounds(
             self._current.position,
-            (*self._current.orders, *self._pending.values(), *extra),
+            chain(self._working.values(), self._pending.values()),
         )
 
     def exposure(self):
@@ -104,19 +112,23 @@ class ShadowLimits:
         with self._lock:
             if self._current is None or cut != self._cut:
                 raise RuntimeError("unknown exposure")
-            if client in self._pending or any(
-                o.client == client for o in self._current.orders
-            ):
+            if client in self._pending or client in self._known:
                 raise ValueError("duplicate client id")
-            risk = self._measure((intent,))
+            if self._totals is None:
+                # Compute the cut once, without constructing the per-strategy
+                # report. Preserve lot_bounds' signed input checks.
+                leaves = chain(self._working.values(), self._pending.values())
+                self._totals = lot_bounds(
+                    self._current.position, [o.remaining for o in leaves]
+                )
+            low, high, gross = self._totals
+            dl, dh, dg = lot_bounds(0, [lots])
+            low, high, gross = low + dl, high + dh, gross + dg
             # An order can only move its own side of the interval. Checking the
             # other side would refuse the sale that brings a long back in limit.
-            breach = (
-                risk.maximum > self._absolute
-                if lots > 0
-                else risk.minimum < -self._absolute
-            )
-            if breach or risk.gross_working > self._gross:
+            breach = high > self._absolute if lots > 0 else low < -self._absolute
+            if breach or gross > self._gross:
                 return False
             self._pending[client] = intent
+            self._totals = low, high, gross
             return True
