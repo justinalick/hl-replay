@@ -599,7 +599,7 @@ Guide: [docs/order-outcomes.md](docs/order-outcomes.md).
 
 ## Milestones (after 0.14.0)
 
-Status: requested by the maintainer on 2026-12-28 ("lets develop a new roadmap of features"). Proposed order; it changes if the maintainer says so. M46 comes first even though earlier milestones have open boxes (an exception to rule 1); those boxes are M49. After this batch, a new feature needs a request from someone who would use it.
+Status: requested by the maintainer on 2026-12-28 ("lets develop a new roadmap of features"). Proposed order; it changes if the maintainer says so. M46 comes first even though earlier milestones have open boxes (an exception to rule 1); those boxes are M48. After this batch, a new feature needs a request from someone who would use it.
 
 ### M46. Backtests over many days of free 2026 data
 
@@ -626,15 +626,7 @@ Who: its users on Hyperliquid. Why: one of them [asked for block-batched matchin
 
 Dropped if it can't take an order-by-order feed.
 
-### M48. Order timing against a real order log
-
-Who: anyone who uses the delay settings. Why: [order-latency](docs/order-latency.md) has never been run on a real order log, because none is public.
-
-- [ ] One log with order ids and send times goes through `order-latency`. The log stays private, and only what its owner agrees to is published
-
-Dropped if nobody has such a log. It places no new orders.
-
-### M49. Close what is open
+### M48. Close what is open
 
 - [ ] The open boxes of M40 and M41
 - [ ] Boxes of finished milestones are ticked with where the work is, or say what is missing (M24, M26, M36, M38, M39)
