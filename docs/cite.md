@@ -10,7 +10,7 @@ and GitHub's "Cite this repository" button turns it into APA or BibTeX.
   author  = {Alick, Justin},
   title   = {hyperghost: execution simulator for Hyperliquid's order-by-order (L4) book},
   url     = {https://github.com/justinalick/hyperghost},
-  version = {0.14.0},
+  version = {0.15.0},
   year    = {2026},
   license = {MIT OR Apache-2.0}
 }

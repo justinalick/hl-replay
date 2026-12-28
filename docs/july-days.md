@@ -67,7 +67,7 @@ Run times are from a clean `pip install` on a cloud machine with 4 cores, with t
 ## Run it
 
 ```sh
-pip install ./python        # from a clone, until the next release
+pip install hyperghost
 python scripts/july_days.py july --out july-days-results.json
 ```
 

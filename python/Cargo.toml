@@ -1,6 +1,6 @@
 [package]
 name = "hyperghost-py"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.87"
 description = "Python bindings for hyperghost"
@@ -13,7 +13,7 @@ name = "_hyperghost"
 crate-type = ["cdylib"]
 
 [dependencies]
-hyperghost = { path = "..", version = "0.14.0", features = ["tools"] }
+hyperghost = { path = "..", version = "0.15.0", features = ["tools"] }
 flate2 = "1"
 serde_json = "1"
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }

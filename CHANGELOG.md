@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-28)
+
+**An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
+
+**Published numbers are corrected.** The node fill tests' intervals were too narrow, and the fill test's rows for hyperghost and hftbacktest were slightly off. Read these first if you quote either.
+
+**Some of your results can change:** paying post-only orders that share a queue with your own, runs with drawn delays that are cut into windows, hedges on a second Hyperliquid market, a strategy that acts on a `Context` it kept, and the verdict of a backtest over several days. See [Changed results](#changed-results).
+
+New: backtests over many days of free July 2026 data, nineteen modules for desk checks and desk research, and a local binary feed for Rust and C++ readers.
 
 - **Corrected: the two-day node fill test's intervals were too narrow.** BTC+ETH+SOL recall on both days is 60.3% [54.0, 66.4], published as [55.8, 64.0]. Its five-minute buckets now follow the UTC clock. Recall does not change ([corrections](docs/corrections.md)). `scripts/fidelity_node.py sums` writes UTC buckets by default; `--relative-buckets` gives the old ones.
 
