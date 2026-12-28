@@ -419,7 +419,18 @@ def _run(job, *, cache=_CACHE):
 
 def _grid(grid):
     keys = sorted(grid)
-    for values in itertools.product(*(grid[k] for k in keys)):
+
+    # Sweep sums rows by JSON parameters. Repeating a value would
+    # multiply that variant's score across every training window.
+    def distinct(options):
+        seen = set()
+        for option in options:
+            key = json.dumps(option, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                yield option
+
+    for values in itertools.product(*(distinct(grid[k]) for k in keys)):
         yield dict(zip(keys, values))
 
 

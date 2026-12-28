@@ -51,6 +51,8 @@ result = kit.sweep({
 result["variants_tried"], result["chosen"], result["test"]
 ```
 
+Sweeps and walk-forward tests count each distinct JSON value in a grid dimension once, in first-seen order. Repeating a value gives it no extra weight. The saved config keeps the original grid.
+
 - Every variant runs on every training window, in parallel (one process each, `workers=` to cap them). The variant with the best total `select` on the training windows is chosen, and only it is run on the test windows.
 - **Held out:** `sweep` refuses a config without test windows, or with a test window that starts before any training window ends, in any market. Block heights are one clock for every market, so a BTC test window in the same hours as an ETH training window, or a test day before the training day, is refused: the variant would be chosen on data from the test's own period. Split one archive by `blocks` as above, or use archives from different days when there are several ([dataset.md](dataset.md)).
 - **Report `variants_tried`.** The best of many variants is biased upward on the data it was chosen on; the result says how many were tried, and its caveats say so.
