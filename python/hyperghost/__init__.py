@@ -150,20 +150,25 @@ class Live:
         blocks, notes = self._n.poll()
         return {"blocks": blocks, "notes": notes}
 
-    def poll_block(self, depth: int = 20) -> dict:
+    def poll_block(self, depth: int = 20, *, include_l4: bool = True) -> dict:
         """Read at most one complete block, including empty blocks.
 
         A non-null block includes block_time_ns and markets[coin] with l2,
-        l4 and executions. Use these captured rows during catch-up because
+        l4 and executions. With include_l4=False the l4 key is omitted, while
+        every execution and the aggregate levels are still delivered.
+        Use these captured rows during catch-up because
         head() and l4() can already reflect a later block. A null block can
         carry health or checkpoint transitions. Use a dedicated Live reader.
         """
-        return self._n.poll_block(depth)
+        return self._n.poll_block(depth, include_l4)
 
-    def block_updates(self, depth: int = 20, seconds: float | None = None) -> Iterator[dict]:
+    def block_updates(
+        self, depth: int = 20, seconds: float | None = None, *, include_l4: bool = True
+    ) -> Iterator[dict]:
         """Yield every served block and control notifications, in order.
 
         Executions contain maker_oid, seq, px, sz and aggressor side B/A.
+        Pass include_l4=False to omit per-order queues from each market.
         Depth bounds the queues, never the executions. A reset invalidates
         previous state before applying the returned block, if present.
         """
@@ -171,7 +176,7 @@ class Live:
 
         end = None if seconds is None else time.monotonic() + seconds
         while end is None or time.monotonic() < end:
-            u = self.poll_block(depth)
+            u = self.poll_block(depth, include_l4=include_l4)
             if u["block"] is not None or u["notes"]:
                 yield u
             elif not u["blocks"]:

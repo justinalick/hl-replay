@@ -32,6 +32,7 @@ for update in reader.block_updates(depth=5):
         print(fill["maker_oid"], fill["side"], fill["px"], fill["sz"])
 ```
 
+- Pass `include_l4=False` to `poll_block` or `block_updates` to skip building per-order rows. The `l4` key is absent in this mode. The reader still tracks every order and delivers every block, aggregate level within depth and execution. The default includes queues.
 - `Live.poll_block(depth)` is the non-waiting version. A null block can indicate a control message, checkpoint loading or idle time. `blocks` counts newly decoded blocks. It can be zero while delivering a buffered block. Always check `block` for delivery.
 - Rust callers use `Live::poll_block()` to borrow one `LiveBlock` and its market books until the next poll. Each market exposes the native event slice and an `executions()` iterator over maker fill events and quantities. Repeated calls drain a burst. Only wait when no frame, decoded block or note was returned.
 - The stream begins after the seed checkpoint. Block timestamps survive empty markets and checkpoint catch-up. During catch-up read the returned frame because ordinary head accessors can already be ahead. Avoid mixing this cursor with `poll`, `run` or `updates` on the same reader. Those methods retain their latest-state semantics.

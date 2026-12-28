@@ -160,7 +160,13 @@ impl NativeLive {
 
     /// Deliver a single block, including its own depth, even during catch-up.
     #[allow(clippy::cast_precision_loss)]
-    fn poll_block<'py>(&mut self, py: Python<'py>, depth: usize) -> PyResult<Bound<'py, PyDict>> {
+    #[pyo3(signature = (depth, include_l4 = true))]
+    fn poll_block<'py>(
+        &mut self,
+        py: Python<'py>,
+        depth: usize,
+        include_l4: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
         if depth == 0 {
             return Err(PyValueError::new_err("depth must be positive"));
         }
@@ -196,12 +202,16 @@ impl NativeLive {
                     let side = if l.side == Side::Bid { "bid" } else { "ask" };
                     let px = l.px.0 as f64 / pd;
                     levels.push((side, px, l.sz.0 as f64 / sd, l.orders));
-                    for (oid, sz) in m.book.level_orders(l.side, l.px) {
-                        queue.push((side, px, oid, sz.0 as f64 / sd));
+                    if include_l4 {
+                        for (oid, sz) in m.book.level_orders(l.side, l.px) {
+                            queue.push((side, px, oid, sz.0 as f64 / sd));
+                        }
                     }
                 }
                 d.set_item("l2", levels)?;
-                d.set_item("l4", queue)?;
+                if include_l4 {
+                    d.set_item("l4", queue)?;
+                }
                 let mut executions = Vec::new();
                 for (e, sz) in m.executions() {
                     let fill = PyDict::new(py);
