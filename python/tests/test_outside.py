@@ -535,7 +535,8 @@ def test_no_block_is_seen_before_its_stamp(sol, clock, monkeypatch):
 def test_numpy_numbers_are_taken_as_the_same_python_numbers(sol, clock):
     import json
 
-    import numpy as np
+    # Skipped where numpy is not installed: the release build runs these tests on the wheel with pytest alone.
+    np = pytest.importorskip("numpy")
 
     feed = {"x": _feed(clock[0])}
     cuts = {}
