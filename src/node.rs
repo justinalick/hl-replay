@@ -2177,6 +2177,7 @@ pub fn verified_replay<'a>(
     let rec_report = crate::reconcile::Report {
         events: kept.len(),
         blocks: report.blocks_with_events - report.blocks_unchecked,
+        whole_book_checks: later.len(),
         seeds: seed.len(),
         ..Default::default()
     };

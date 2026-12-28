@@ -674,18 +674,18 @@ impl Source for OxfordFiles {
                 "Oxford files load as whole hours: leave the window unset",
             ));
         }
-        let ox = SourceError::Oxford;
-        let statuses =
-            oxford::parse_statuses(&oxford::read_gz(&self.statuses).map_err(ox)?).map_err(ox)?;
-        let diffs =
-            oxford::diff::parse_diffs(&oxford::read_gz(&self.diffs).map_err(ox)?, &m.coin, m.scale)
-                .map_err(ox)?;
-        let trades = oxford::parse_trades(
-            &oxford::read_gz(&self.trades).map_err(ox)?,
+        let oxford::Parsed {
+            diffs,
+            statuses,
+            trades,
+        } = oxford::read_window(
+            &[&self.diffs],
+            &[&self.statuses],
+            &[&self.trades],
             &m.coin,
             m.scale,
         )
-        .map_err(ox)?;
+        .map_err(SourceError::Oxford)?;
         let joined = oxford::join(&diffs, &statuses, &trades, m.scale);
         Ok(Loaded::Oxford {
             joined,

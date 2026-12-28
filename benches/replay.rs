@@ -1,6 +1,6 @@
 //! Throughput of each stage (criterion), on the committed fixture or on the
-//! extract in the directory named by `HYPERGHOST_DATA` (see
-//! `docs/benchmarks.md`).
+//! extract in the directory named by `HYPERGHOST_DATA`, of the coin named by
+//! `HYPERGHOST_COIN` when it is not BTC (see `docs/benchmarks.md`).
 
 // criterion's macros generate undocumented items.
 #![allow(missing_docs)]
@@ -29,22 +29,26 @@ fn benches(c: &mut Criterion) {
     let mut g = c.benchmark_group(name);
     g.sample_size(30);
 
+    // One parser at a time, on one thread. Loading runs them side by side
+    // (`oxford::read_window`); `cargo bench --bench latency` times that.
+    let texts = f.texts();
     g.throughput(Throughput::Elements(f.statuses.len() as u64));
     g.bench_function("parse_statuses", |b| {
-        b.iter(|| oxford::parse_statuses(black_box(&f.status_bytes)).unwrap());
+        b.iter(|| oxford::parse_statuses(black_box(&texts.statuses)).unwrap());
     });
 
     g.throughput(Throughput::Elements(f.trades.len() as u64));
     g.bench_function("parse_trades", |b| {
-        b.iter(|| oxford::parse_trades(black_box(&f.trades_text), "BTC", f.scale).unwrap());
+        b.iter(|| oxford::parse_trades(black_box(&texts.trades), &f.coin, f.scale).unwrap());
     });
 
     g.throughput(Throughput::Elements(n_events));
     g.bench_function("parse_diffs", |b| {
-        b.iter(|| parse_diffs(black_box(&f.diffs_text), "BTC", f.scale).unwrap());
+        b.iter(|| parse_diffs(black_box(&texts.diffs), &f.coin, f.scale).unwrap());
     });
 
-    let diffs = parse_diffs(&f.diffs_text, "BTC", f.scale).unwrap();
+    let diffs = parse_diffs(&texts.diffs, &f.coin, f.scale).unwrap();
+    drop(texts);
     g.bench_function("join", |b| {
         b.iter(|| {
             oxford::join(

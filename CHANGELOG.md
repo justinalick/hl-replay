@@ -17,6 +17,7 @@
 
 - Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
 - `fill-test score` rejects fills before the placement block. Fills in that block remain valid (#200).
+- Rust: `reconcile::Report` has a new public field, `whole_book_checks`, so code that builds a `Report` by hand must set it. By default a load also reads the book's own bookkeeping across the whole book less often than 0.14.0 did; `HYPERGHOST_FULL_BOOK_CHECK=1` restores every block (see [Faster](#faster)).
 
 ### Changed results
 
@@ -35,8 +36,20 @@
 - `hl-market status`, `export`, `scan`, `live` and `replay` end with one error line and exit status 2 on a tape that is missing or not a tape, as `liquidity` and `toxicity` did. Before, they printed a Python traceback.
 - **From a checkout:** `cargo run --release` in `xval/`, the command in [docs/cross-validation.md](docs/cross-validation.md), works again. It stopped when the crate got a second program. `xval/Cargo.lock` named 0.13.0, so `cargo build --locked` failed there; `scripts/check_version.sh` now checks it and `CITATION.cff` before a release.
 - **From a checkout:** `pip install ./terminal` left `build/` and `*.egg-info/` untracked, and `cargo package` stopped on them. Both are ignored now.
+- `serve --native-socket` ends with exit status 1 when its listener fails between two blocks, as it already did when the listener failed while a block was sent. Before, it ended with status 2 and the usage text, the status of a command line that can't work, which `deploy/hyperghost-serve.service` never restarts. A server out of file descriptors got there (#245).
+- `serve --native-cpus` keeps the threads that read a checkpoint, compare the book with it and ask the info server off the publisher's and the reader's CPUs, as [docs/native-feed.md](docs/native-feed.md#concurrent-workloads) says. They start while the server runs and inherited the publisher's one CPU, so each checkpoint was read and compared on the CPU set aside for the feed. In Rust, a `Live` opened inside `native::linux::with_background_cpus` keeps its later helper threads on those CPUs too (#237, #245).
 
 ### Faster
+
+- **Loading an hour of Oxford-layout data takes about half the time**, with the same events, trades, report and final book, and the same peak memory. An hour of July 2026 loads and reconciles in 2.4 s instead of 4.7 for BTC, 2.0 instead of 3.8 for ETH and 0.8 instead of 1.5 for SOL, and the December 2025 hour of the benchmarks page in 4.3 s instead of 8.3 ([benchmarks](docs/benchmarks.md#loading-an-hour-2026-12-28), #260). `OxfordReplay`, the commands that read these files and `source::OxfordFiles` gain; node data does not.
+  - The three files are read and parsed on threads, order ids are hashed so that neighbouring ids share memory, and installed builds unpack gzip with zlib-rs, as the benches and tests already did. Pinned to one core, where the threads gain nothing, the BTC hour still takes 3.2 s instead of 5.0.
+  - **The default checks less in one place.** The book's own bookkeeping (level totals and counts, queue links, the index of orders) was read across the whole book after every block. It is now read after every block at the price levels the block changed, and across the whole book after the first block, after every 64th and after the last. A fault of the book's own code at a level no event names is therefore found up to 64 blocks after it happened, or at the end of the window, and no longer in its own block; one that was undone again before then is not found. Bad input cannot hide there: of 8,675 injected input errors the same 43 get through as before, and this check never caught any of the others. Every other check runs as before ([DESIGN.md section 6](DESIGN.md#6-reconciliation)).
+  - **To keep the old check,** set `HYPERGHOST_FULL_BOOK_CHECK=1` in the environment: Python, the command line and Rust read it. The July BTC hour then loads in 3.5 s. `report["whole_book_checks"]` says how often the whole book was read.
+  - **Gzip files that `extract`, `manifest` and a `.gz` book export write hold the same lines in other bytes** than 0.14.0's installed builds wrote, because the compressor changed with the reader: 3% larger on the SOL recording's diffs. One version still gives the same bytes for the same input.
+  - **Rust:** `oxford::read_window`, `oxford::diff::parse_diffs_threaded`, `reconcile::BookCheck` and `reconcile::replay_oxford_with`. **Breaking:** `reconcile::Report` has a new public field, `whole_book_checks`.
+  - **From a checkout:** `cargo bench --bench latency` loads the way the library does and prints reading and parsing as one step. `HYPERGHOST_COIN` names the coin of `HYPERGHOST_DATA`.
+
+  **Still can't do (loading):** load an hour in a tenth of the time (only a file of already verified events would, backlog B10, not built), load node data any faster, or build the Python tables faster: `events()` still takes about 2 s on an hour of BTC.
 
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 

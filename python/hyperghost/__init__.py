@@ -765,8 +765,11 @@ class _Replay:
         else:
             verification = {
                 "kind": "oxford_cross_stream",
-                "checked": "book invariants at every block, every event against its order "
-                           "status, every fill against its trade",
+                "checked": "book invariants at every block (the book's own bookkeeping at "
+                           "the price levels each block changed, and across the whole "
+                           "book after input_counts['whole_book_checks'] of its blocks), "
+                           "every event against its order status, every fill against "
+                           "its trade",
                 "seed_height": None,
                 "verified_to": None,
                 "checkpoints_compared": None,
@@ -1229,6 +1232,14 @@ class OxfordReplay(_Replay):
     if they do not reconcile (book invariants at every block, every event
     against its order status, every fill against its trade), so every
     frame this class returns comes from a verified replay.
+
+    One of those invariants, the book's own bookkeeping, is read after
+    every block at the price levels the block changed and across the whole
+    book after the first block, every 64th and the last;
+    ``report["whole_book_checks"]`` counts the latter. Set
+    ``HYPERGHOST_FULL_BOOK_CHECK=1`` in the environment before loading to
+    read the whole book after every block, which takes about half again as
+    long and gives the same replay (``docs/correctness.md``).
     """
 
     _source = "oxford"

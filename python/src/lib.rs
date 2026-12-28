@@ -18,8 +18,8 @@ use hyperghost::check::WindowReader;
 use hyperghost::delays::{Action, Delays, Sample};
 use hyperghost::hftbacktest;
 use hyperghost::node::{self, NodeReader, PaidTaker, ranked_takers};
+use hyperghost::oxford;
 use hyperghost::oxford::hours::{Carried, Edges, older_orders};
-use hyperghost::oxford::{self, diff::parse_diffs};
 use hyperghost::reconcile::replay_oxford;
 use hyperghost::replay::{Replay, ReplayConfig, next_block};
 use hyperghost::sim::{
@@ -66,40 +66,18 @@ struct Session {
 }
 
 /// The parsed files of one window of an Oxford-layout dataset.
-struct OxfordFiles {
-    diffs: Vec<oxford::RawDiff>,
-    statuses: Vec<oxford::StatusRecord>,
-    trades: Vec<oxford::Trade>,
-}
+type OxfordFiles = oxford::Parsed;
 
 type OxfordPaths = (PathBuf, PathBuf, PathBuf);
 
 /// Read the files of one window. Several sets of files are read as one, end
 /// to end.
 fn read_oxford(files: &[OxfordPaths], coin: &str, scale: Scale) -> Result<OxfordFiles, String> {
-    fn text(e: impl std::fmt::Display) -> String {
-        e.to_string()
-    }
-    let read = |path: fn(&OxfordPaths) -> &PathBuf| {
-        let mut all = Vec::new();
-        for f in files {
-            let part = oxford::read_gz(path(f)).map_err(text)?;
-            if all.is_empty() {
-                all = part;
-            } else {
-                all.extend_from_slice(&part);
-            }
-        }
-        Ok::<_, String>(all)
+    let all = |pick: fn(&OxfordPaths) -> &PathBuf| -> Vec<&std::path::Path> {
+        files.iter().map(|f| pick(f).as_path()).collect()
     };
-    let statuses = oxford::parse_statuses(&read(|f| &f.1)?).map_err(text)?;
-    let diffs = parse_diffs(&read(|f| &f.0)?, coin, scale).map_err(text)?;
-    let trades = oxford::parse_trades(&read(|f| &f.2)?, coin, scale).map_err(text)?;
-    Ok(OxfordFiles {
-        diffs,
-        statuses,
-        trades,
-    })
+    oxford::read_window(&all(|f| &f.0), &all(|f| &f.1), &all(|f| &f.2), coin, scale)
+        .map_err(|e| e.to_string())
 }
 
 fn coin_scale(coin: &str) -> PyResult<Scale> {
@@ -152,6 +130,7 @@ fn oxford_session(
             ("events", r.events),
             ("blocks", r.blocks),
             ("blocks_with_several_batches", r.blocks_with_several_batches),
+            ("whole_book_checks", r.whole_book_checks),
             ("modifies", r.modifies),
             ("seeds", r.seeds),
             ("seeds_moved_ahead", r.seeds_moved_ahead),

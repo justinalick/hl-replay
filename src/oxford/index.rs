@@ -8,7 +8,7 @@
 //! lookups per event, each a likely cache miss. One map holds every view
 //! here, so an event costs one lookup.
 
-use rustc_hash::FxHashMap;
+use crate::oidmap::{OidBuildHasher, OidMap};
 
 use super::status::{StatusRecord, status_id};
 
@@ -44,7 +44,7 @@ pub(crate) struct OrderStatuses<'a> {
 /// Statuses indexed by oid.
 pub(crate) struct StatusIndex<'a> {
     statuses: &'a [StatusRecord],
-    map: FxHashMap<u64, Slots>,
+    map: OidMap<Slots>,
 }
 
 impl<'a> StatusIndex<'a> {
@@ -54,8 +54,8 @@ impl<'a> StatusIndex<'a> {
             u32::try_from(statuses.len()).is_ok_and(|n| n < NONE),
             "more than 4 billion statuses"
         );
-        let mut map: FxHashMap<u64, Slots> =
-            FxHashMap::with_capacity_and_hasher(statuses.len() / 2, rustc_hash::FxBuildHasher);
+        let mut map: OidMap<Slots> =
+            OidMap::with_capacity_and_hasher(statuses.len() / 2, OidBuildHasher::default());
         for (i, r) in (0u32..).zip(statuses) {
             let s = map.entry(r.oid).or_insert(Slots {
                 first: i,

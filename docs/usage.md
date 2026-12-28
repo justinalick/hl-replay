@@ -164,7 +164,7 @@ Rust, placing a simulated post-only bid at the touch on the committed fixture (t
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::oxford;
 use hyperghost::reconcile::verified_replay;
 use hyperghost::replay::ReplayConfig;
 use hyperghost::sim::{SimConfig, Simulator, Tif};
@@ -172,11 +172,15 @@ use hyperghost::{Scale, Side, Sz};
 
 let dir = Path::new("tests/fixtures/oxford");
 let scale = Scale::for_coin("BTC").unwrap();
-let statuses = oxford::parse_statuses(&oxford::read_gz(&dir.join("btc_20251201_00_order_statuses.bin.gz"))?)?;
-let diffs = parse_diffs(&oxford::read_gz(&dir.join("btc_20251201_00_book_diffs.jsonl.gz"))?, "BTC", scale)?;
-let trades = oxford::parse_trades(&oxford::read_gz(&dir.join("btc_20251201_00_trades.jsonl.gz"))?, "BTC", scale)?;
-let joined = oxford::join(&diffs, &statuses, &trades, scale);
-let window = verified_replay(&joined, &statuses, scale, ReplayConfig::default())?; // fails on any inconsistency
+let files = oxford::read_window(
+    &[&dir.join("btc_20251201_00_book_diffs.jsonl.gz")],
+    &[&dir.join("btc_20251201_00_order_statuses.bin.gz")],
+    &[&dir.join("btc_20251201_00_trades.jsonl.gz")],
+    "BTC",
+    scale,
+)?; // the three files, read and parsed side by side
+let joined = oxford::join(&files.diffs, &files.statuses, &files.trades, scale);
+let window = verified_replay(&joined, &files.statuses, scale, ReplayConfig::default())?; // fails on any inconsistency
 
 let cfg = SimConfig { latency: NonZeroU64::new(2).unwrap(), ..SimConfig::default() };
 let mut sim = Simulator::verified(window, cfg).with_order_rules(scale); // reject what Hyperliquid rejects

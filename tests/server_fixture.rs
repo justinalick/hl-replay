@@ -1106,16 +1106,18 @@ mod native {
             && std::env::var_os("GITHUB_ACTIONS").is_none()
     }
 
+    /// A `serve` process, killed and reaped when dropped.
+    struct ServerProcess(std::process::Child);
+    impl Drop for ServerProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn filesystem_serve_rebinds_after_crash_and_operator_cleanup() {
         use std::process::Command;
-        struct ServerProcess(std::process::Child);
-        impl Drop for ServerProcess {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("feed");
         match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
@@ -1190,6 +1192,237 @@ mod native {
             assert!(Publisher::bind(&path, 1, 1024).is_err());
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    /// A listener that fails between two blocks ends `serve` with exit 1,
+    /// a failure a restart may cure, as it does when it fails while a block
+    /// is sent. It used to exit 2 with the help, the code of a command
+    /// line that can't work, which the documented unit never restarts.
+    /// Here clients use up the server's file descriptors, so an accept
+    /// fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_native_listener_failure_between_blocks_exits_1() {
+        use std::io::Read as _;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        let writer = Writer::new("native-fds");
+        writer.checkpoint(SEED);
+        // 64 descriptors: about a dozen for the server itself, the rest
+        // for clients, of which it would take 256.
+        let mut process = ServerProcess(
+            Command::new("sh")
+                .args(["-c", r#"ulimit -n 64 && exec "$0" "$@""#])
+                .arg(env!("CARGO_BIN_EXE_hyperghost"))
+                .arg("serve")
+                .arg(&writer.root)
+                .arg("--checkpoints")
+                .arg(&writer.ck)
+                .args([
+                    "--market",
+                    "SOL=2",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--native-socket",
+                ])
+                .arg(&path)
+                .args(["--native-revision", "1", "--for", "60"])
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let socket = loop {
+            assert!(
+                process.0.try_wait().unwrap().is_none(),
+                "serve exited before connect"
+            );
+            match UnixStream::connect(&path) {
+                Ok(s) => break s,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("connect: {e}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        // Serving: between blocks it accepts on every turn.
+        let mut reader = Reader::new(socket);
+        writer.write(SEED + 1, SEED + 3);
+        for height in SEED + 1..=SEED + 3 {
+            assert_eq!(reader.read().unwrap().height, height);
+        }
+        let mut clients = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "serve still runs with {} clients",
+                clients.len()
+            );
+            if clients.len() < 200 {
+                clients.extend(UnixStream::connect(&path));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let mut said = String::new();
+        let mut stderr = process.0.stderr.take().unwrap();
+        stderr.read_to_string(&mut said).unwrap();
+        assert_eq!(status.code(), Some(1), "{said}");
+        assert!(said.contains("Too many open files"), "{said}");
+    }
+
+    /// One look at the threads of a `serve` process other than its first,
+    /// `main`: whether the checkpoint comparison is among them, allowed the
+    /// `background` CPUs only. Panics when a thread has worked while allowed
+    /// any other CPU.
+    #[cfg(target_os = "linux")]
+    fn comparison_in_background(main: i32, background: &rustix::thread::CpuSet) -> bool {
+        use rustix::thread::{CpuSet, Pid, sched_getaffinity};
+        let mut seen = false;
+        for task in fs::read_dir(format!("/proc/{main}/task"))
+            .unwrap()
+            .flatten()
+        {
+            let id: i32 = task.file_name().to_str().unwrap().parse().unwrap();
+            if id == main {
+                continue;
+            }
+            // Nanoseconds the thread has run, where the kernel keeps
+            // count. Read them first: see below. A thread may end between
+            // these reads.
+            let ns = fs::read_to_string(task.path().join("schedstat"))
+                .ok()
+                .and_then(|s| s.split(' ').next()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            let (Ok(name), Some(Ok(allowed))) = (
+                fs::read_to_string(task.path().join("comm")),
+                Pid::from_raw(id).map(|t| sched_getaffinity(Some(t))),
+            ) else {
+                continue;
+            };
+            if allowed == *background {
+                seen |= name.starts_with("checkpoint-veri");
+                continue;
+            }
+            // A new thread has its creator's CPUs until it first runs. A
+            // millisecond of work is far more than it needs to move.
+            let on: Vec<_> = (0..CpuSet::MAX_CPU)
+                .filter(|&c| allowed.is_set(c))
+                .collect();
+            assert!(
+                ns < 1_000_000,
+                "{} worked {} us allowed on CPUs {on:?}",
+                name.trim(),
+                ns / 1000
+            );
+        }
+        seen
+    }
+
+    /// `serve --native-cpus` keeps its helper threads off the publisher's
+    /// and the reader's CPUs for the whole run, not only at the start. The
+    /// threads that read a checkpoint and compare the book with it start
+    /// later, from the thread already pinned to the publisher's CPU, and
+    /// used to inherit that one CPU.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_started_later_stay_off_the_feed_cpus() {
+        use rustix::thread::{CpuSet, Pid, sched_getaffinity};
+        use std::process::Command;
+        let original = sched_getaffinity(None).unwrap();
+        let cpus: Vec<_> = (0..CpuSet::MAX_CPU)
+            .filter(|&i| original.is_set(i))
+            .collect();
+        let [publisher, reader, _, ..] = cpus[..] else {
+            eprintln!("fewer than three CPUs allowed");
+            return;
+        };
+        let mut background = original;
+        background.unset(publisher);
+        background.unset(reader);
+        let mut pinned = CpuSet::new();
+        pinned.set(publisher);
+        let dir = tempfile::tempdir().unwrap();
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        // The comparison lasts some 20 ms. Should no look catch it, run
+        // again.
+        for attempt in 0..3 {
+            let path = dir.path().join(format!("feed{attempt}"));
+            let log = dir.path().join(format!("log{attempt}"));
+            let writer = Writer::new("native-helpers");
+            writer.checkpoint(SEED);
+            let mut process = ServerProcess(
+                Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                    .arg("serve")
+                    .arg(&writer.root)
+                    .arg("--checkpoints")
+                    .arg(&writer.ck)
+                    .args([
+                        "--market",
+                        "SOL=2",
+                        "--listen",
+                        "127.0.0.1:0",
+                        "--native-socket",
+                    ])
+                    .arg(&path)
+                    .args(["--native-revision", "1", "--native-cpus"])
+                    .arg(format!("{publisher},{reader}"))
+                    .args(["--for", "120"])
+                    .stderr(fs::File::create(&log).unwrap())
+                    .spawn()
+                    .unwrap(),
+            );
+            let main = i32::try_from(process.0.id()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut fed = false;
+            loop {
+                assert!(
+                    process.0.try_wait().unwrap().is_none(),
+                    "serve exited early"
+                );
+                assert!(Instant::now() < deadline, "no checkpoint comparison");
+                // The socket exists once the caller is pinned. Then the
+                // whole recording and its closing checkpoint: one long
+                // comparison.
+                if !fed && path.exists() {
+                    assert_eq!(sched_getaffinity(Pid::from_raw(main)).unwrap(), pinned);
+                    writer.write(SEED + 1, END);
+                    writer.checkpoint(END);
+                    fed = true;
+                }
+                if comparison_in_background(main, &background) {
+                    return;
+                }
+                if fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("book matches checkpoint")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        panic!("never caught the comparison off the feed CPUs");
     }
 
     #[test]

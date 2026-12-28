@@ -1737,7 +1737,12 @@ impl NativeFeed {
                 eprintln!("native gap at block {}: {e}", b.height);
             }
         } else if matches!(live.health(), Health::Serving { .. }) {
-            busy = self.publisher.service_idle().map_err(|e| e.to_string())?;
+            // A listener failure is not a wrong command line: exit 1, as
+            // when it fails while a block is sent, so a supervisor restarts.
+            busy = self
+                .publisher
+                .service_idle()
+                .map_err(|e| LiveEnd::Failed(e.to_string()))?;
         }
         Ok((p, busy))
     }

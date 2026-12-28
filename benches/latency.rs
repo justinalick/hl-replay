@@ -6,9 +6,12 @@
 //! the timer pair itself is measured and reported so it can be subtracted.
 //!
 //! The input is the committed fixture, or the extract in the directory
-//! named by `HYPERGHOST_DATA` (see `docs/benchmarks.md`). The bench also
-//! prints how long the input took from compressed files to verified events,
-//! and the memory that took.
+//! named by `HYPERGHOST_DATA`, of the coin named by `HYPERGHOST_COIN` when
+//! it is not BTC (see `docs/benchmarks.md`). The bench also prints how long
+//! the input took from compressed files to verified events, loaded the way
+//! the library loads it, how often the whole book's structure was checked
+//! on the way (`HYPERGHOST_FULL_BOOK_CHECK=1` makes that every block), and
+//! the memory it took.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -109,6 +112,37 @@ fn node_input() -> (hyperghost::Book, Vec<hyperghost::Event>) {
     (seed, data.events)
 }
 
+/// What was loaded, the time of each step from the compressed files to
+/// verified events, and the peak memory after them.
+fn print_ingest(f: &common::Fixture) {
+    println!(
+        "input: {}, {} ({} events)",
+        f.dir.display(),
+        f.coin,
+        f.joined.events.len()
+    );
+    println!("from compressed files to verified events, one run:");
+    for (step, took) in &f.ingest {
+        println!("  {step:<31} {:>8.3} s", took.as_secs_f64());
+    }
+    let total: f64 = f.ingest.iter().map(|(_, took)| took.as_secs_f64()).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let m = f.joined.events.len() as f64;
+    println!(
+        "  {:<31} {total:>8.3} s, {:.2} M events/s",
+        "total",
+        m / total / 1e6
+    );
+    println!(
+        "book structure: the whole book checked after {} of {} blocks",
+        f.whole_book_checks, f.blocks
+    );
+    match f.peak_rss {
+        Some(bytes) => println!("peak resident memory: {} MB", bytes / (1 << 20)),
+        None => println!("peak resident memory: not measured on this system"),
+    }
+}
+
 fn main() {
     let (seeded, owned);
     if std::env::var_os("HYPERGHOST_NODE").is_some() {
@@ -117,27 +151,7 @@ fn main() {
         owned = events;
     } else {
         let f = common::load();
-        println!(
-            "input: {} ({} events)",
-            f.dir.display(),
-            f.joined.events.len()
-        );
-        println!("from compressed files to verified events, one run:");
-        for (step, took) in &f.ingest {
-            println!("  {step:<28} {:>8.3} s", took.as_secs_f64());
-        }
-        let total: f64 = f.ingest.iter().map(|(_, took)| took.as_secs_f64()).sum();
-        #[allow(clippy::cast_precision_loss)]
-        let m = f.joined.events.len() as f64;
-        println!(
-            "  {:<28} {total:>8.3} s, {:.2} M events/s",
-            "total",
-            m / total / 1e6
-        );
-        match f.peak_rss {
-            Some(bytes) => println!("peak resident memory: {} MB", bytes / (1 << 20)),
-            None => println!("peak resident memory: not measured on this system"),
-        }
+        print_ingest(&f);
         seeded = f.joined.seeded_book().unwrap();
         owned = f.joined.events;
     }

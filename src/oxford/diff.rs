@@ -106,6 +106,17 @@ enum Obj<'a> {
 /// price or size that does not fit `scale`.
 pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>, IngestError> {
     let mut out = Vec::new();
+    parse_diffs_into(&mut out, text, coin, scale)?;
+    Ok(out)
+}
+
+/// [`parse_diffs`], with the diffs pushed onto `out`.
+fn parse_diffs_into(
+    out: &mut Vec<RawDiff>,
+    text: &[u8],
+    coin: &str,
+    scale: Scale,
+) -> Result<(), IngestError> {
     for (index, line) in text.split(|&b| b == b'\n').enumerate() {
         if line.is_empty() {
             continue;
@@ -143,7 +154,132 @@ pub fn parse_diffs(text: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>
             kind,
         });
     }
+    Ok(())
+}
+
+/// A text shorter than this per piece is not worth a thread.
+const MIN_PIECE: usize = 1 << 20;
+
+/// No line that parses is shorter than this: the five keys and their
+/// punctuation take 47 bytes, and the shortest values 17 more. It only
+/// sizes a piece's list before it is filled, so that the list never has to
+/// move: a wrong guess costs a reallocation, not a diff.
+const SHORTEST_LINE: usize = 64;
+
+/// [`parse_diffs`] of one piece, into a list given its room at the start.
+/// Lists that grow as they fill leave their outgrown copies behind in each
+/// thread's own heap, which on an hour of BTC was 100 MB of memory.
+fn parse_piece(piece: &[u8], coin: &str, scale: Scale) -> Result<Vec<RawDiff>, IngestError> {
+    let mut out = Vec::with_capacity(piece.len() / SHORTEST_LINE + 1);
+    parse_diffs_into(&mut out, piece, coin, scale)?;
     Ok(out)
+}
+
+/// [`parse_diffs`] with the text cut at line ends into up to `threads`
+/// pieces, each parsed on a thread of its own. The diffs come back in the
+/// order of the text, and an error is the one [`parse_diffs`] returns: the
+/// first bad line, under its index in the whole text.
+///
+/// # Errors
+///
+/// As [`parse_diffs`].
+///
+/// # Panics
+///
+/// If a parser thread panics, which no input should cause.
+pub fn parse_diffs_threaded(
+    text: &[u8],
+    coin: &str,
+    scale: Scale,
+    threads: usize,
+) -> Result<Vec<RawDiff>, IngestError> {
+    parse_pieces(text, coin, scale, threads).map(concat)
+}
+
+/// The diffs of each piece of `text`, in the order of the text: what
+/// [`parse_diffs_threaded`] joins. A caller that owns the text can drop it
+/// before [`concat`] copies the diffs into one list, which keeps the two
+/// from being in memory together.
+pub(super) fn parse_pieces(
+    text: &[u8],
+    coin: &str,
+    scale: Scale,
+    threads: usize,
+) -> Result<Vec<Vec<RawDiff>>, IngestError> {
+    parse_pieces_of(threads.min(text.len() / MIN_PIECE), text, coin, scale)
+}
+
+/// One list from the pieces', in order.
+pub(super) fn concat(mut pieces: Vec<Vec<RawDiff>>) -> Vec<RawDiff> {
+    if pieces.len() == 1 {
+        return pieces.remove(0);
+    }
+    let mut out = Vec::with_capacity(pieces.iter().map(Vec::len).sum());
+    for mut diffs in pieces {
+        out.append(&mut diffs);
+    }
+    out
+}
+
+/// [`parse_diffs`] over `pieces` runs of whole lines, about equal in bytes.
+fn parse_pieces_of(
+    pieces: usize,
+    text: &[u8],
+    coin: &str,
+    scale: Scale,
+) -> Result<Vec<Vec<RawDiff>>, IngestError> {
+    if pieces < 2 {
+        return parse_diffs(text, coin, scale).map(|diffs| vec![diffs]);
+    }
+    // Piece i is text[starts[i]..starts[i + 1]], and starts after a newline.
+    let mut starts = Vec::with_capacity(pieces + 1);
+    let mut start = 0;
+    starts.push(start);
+    for i in 1..pieces {
+        // A line longer than a share pushes the next cut past it.
+        let from = (text.len() / pieces * i).max(start);
+        let Some(end_of_line) = text[from..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        start = from + end_of_line + 1;
+        starts.push(start);
+    }
+    starts.push(text.len());
+    let parsed: Vec<Result<Vec<RawDiff>, IngestError>> = std::thread::scope(|s| {
+        let rest: Vec<_> = starts
+            .windows(2)
+            .skip(1)
+            .map(|w| {
+                let piece = &text[w[0]..w[1]];
+                s.spawn(move || parse_piece(piece, coin, scale))
+            })
+            .collect();
+        let first = parse_piece(&text[..starts[1]], coin, scale);
+        std::iter::once(first)
+            .chain(
+                rest.into_iter()
+                    .map(|h| h.join().expect("a diff parser thread panicked")),
+            )
+            .collect()
+    });
+    let mut whole = Vec::with_capacity(parsed.len());
+    for (piece, &start) in parsed.into_iter().zip(&starts) {
+        match piece {
+            Ok(diffs) => whole.push(diffs),
+            // The first piece with a bad line holds the first bad line of
+            // the text. It counted lines from its own start, which is the
+            // start of the text or just past the end of a line.
+            Err(IngestError::Record { index, msg }) => {
+                let lines_before = text[..start].split(|&b| b == b'\n').count() - 1;
+                return Err(IngestError::Record {
+                    index: index + lines_before,
+                    msg,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(whole)
 }
 
 /// Read a line in the exact layout Oxford writes (with or without a node's
@@ -326,6 +462,119 @@ mod tests {
         );
         assert_eq!(d[2].kind, DiffKind::Remove);
         assert_eq!(d[0].px, Px(902_700));
+    }
+
+    /// Lines of two coins, some blank, in every shape the parser reads.
+    fn lines(n: u64) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                let coin = if i % 3 == 0 { "ETH" } else { "BTC" };
+                let body = match i % 4 {
+                    0 => format!(r#"{{"new":{{"sz":"0.{:05}"}}}}"#, i % 9 + 1),
+                    1 => format!(r#"{{"new":{{"sz":"0.5","insertBefore":{}}}}}"#, i + 7),
+                    2 => r#"{"update":{"origSz":"0.5","newSz":"0.25"}}"#.to_string(),
+                    _ => r#""remove""#.to_string(),
+                };
+                let side = if i % 2 == 0 { "B" } else { "A" };
+                let line = format!(
+                    r#"{{"oid":{i},"coin":"{coin}","side":"{side}","px":"{}.0","raw_book_diff":{body}}}"#,
+                    90_000 + i
+                );
+                if i % 11 == 0 { format!("{line}\n") } else { line }
+            })
+            .collect()
+    }
+
+    /// However the text is cut, the pieces give the diffs of the whole, in
+    /// order: with and without a last newline, with blank lines, with more
+    /// pieces than lines, and with one line longer than a piece.
+    #[test]
+    fn pieces_parse_to_the_same_diffs_as_the_whole() {
+        let s = Scale::perp(5);
+        let mut texts = vec![Vec::new(), b"\n".to_vec(), b"\n\n\n".to_vec()];
+        for n in [1, 2, 7, 40, 400] {
+            let joined = lines(n).join("\n");
+            texts.push(joined.clone().into_bytes());
+            texts.push(format!("{joined}\n").into_bytes());
+            texts.push(format!("\n\n{joined}\n\n").into_bytes());
+        }
+        // One line far longer than its share: serde reads its padding.
+        let long = format!(
+            r#"{{"oid":5,"coin":"BTC","side":"B","px":"1.0","raw_book_diff":{}"remove"}}"#,
+            " ".repeat(5_000)
+        );
+        texts
+            .push(format!("{}\n{long}\n{}", lines(9).join("\n"), lines(9).join("\n")).into_bytes());
+        for text in &texts {
+            let want = parse_diffs(text, "BTC", s).unwrap();
+            for pieces in 0..=9 {
+                assert_eq!(
+                    parse_pieces_of(pieces, text, "BTC", s).map(concat).unwrap(),
+                    want,
+                    "{pieces} pieces of {} bytes",
+                    text.len()
+                );
+            }
+        }
+        // Short texts stay on the calling thread, whatever is asked for.
+        let text = lines(40).join("\n").into_bytes();
+        assert_eq!(
+            parse_diffs_threaded(&text, "BTC", s, 8).unwrap(),
+            parse_diffs(&text, "BTC", s).unwrap()
+        );
+    }
+
+    /// A bad line is reported as the whole text reports it, wherever the
+    /// cuts fall: the first bad line, counted from the start of the text.
+    #[test]
+    fn pieces_report_the_first_bad_line_under_its_index_in_the_text() {
+        let s = Scale::perp(5);
+        let good = lines(120);
+        for bad_at in [
+            vec![0],
+            vec![59],
+            vec![119],
+            vec![30, 31],
+            vec![5, 110],
+            vec![118, 119],
+        ] {
+            let mut l = good.clone();
+            for &i in &bad_at {
+                l[i] = r#"{"oid":1,"coin":"BTC","side":"X","px":"1.0","raw_book_diff":"remove"}"#
+                    .into();
+            }
+            let text = l.join("\n").into_bytes();
+            let want = parse_diffs(&text, "BTC", s).unwrap_err().to_string();
+            assert!(want.starts_with("record "), "{want}");
+            for pieces in 1..=9 {
+                assert_eq!(
+                    parse_pieces_of(pieces, &text, "BTC", s)
+                        .unwrap_err()
+                        .to_string(),
+                    want,
+                    "{pieces} pieces, bad lines {bad_at:?}"
+                );
+            }
+        }
+    }
+
+    /// The pieces of the committed fixture give its diffs.
+    #[test]
+    fn pieces_of_the_fixture_parse_to_its_diffs() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/oxford/btc_20251201_00_book_diffs.jsonl.gz"
+        );
+        let text = super::super::read_gz(std::path::Path::new(path)).unwrap();
+        let s = Scale::for_coin("BTC").unwrap();
+        let want = parse_diffs(&text, "BTC", s).unwrap();
+        assert!(want.len() > 100_000);
+        for threads in [2, 3, 4, 7] {
+            assert_eq!(
+                parse_diffs_threaded(&text, "BTC", s, threads).unwrap(),
+                want
+            );
+        }
     }
 
     #[test]
