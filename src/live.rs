@@ -18,7 +18,10 @@
 //! order not at that level is an error); equality with the exchange's own
 //! state, queue order included, is confirmed at each checkpoint, as in
 //! [`crate::node::verified_replay`]. [`Health::Serving::verified`] says at
-//! which block it was last confirmed.
+//! which block it was last confirmed. One background comparison at a time
+//! replays a frozen log through the next checkpoint. Its result takes
+//! effect on a subsequent poll. New blocks still count against the same
+//! unverified limit until an exact match is published.
 //!
 //! Anything else stops serving ([`Health::Resyncing`], and
 //! [`Live::book`] returns `None`), with the reason, until a checkpoint at
@@ -92,6 +95,7 @@
 
 pub mod demo;
 mod rates;
+mod verification;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -391,6 +395,9 @@ pub struct Stats {
     pub blocks: u64,
     /// Events applied.
     pub events: u64,
+    /// Worker time replaying and comparing a checkpoint, excluding file IO
+    /// and time waiting for the next poll to publish a completed result.
+    pub verification_hist: Histogram,
     /// Per block: from the node writing the block's last line
     /// (`local_time`) to the book holding it. Only blocks read while the
     /// node was writing them (not catch-up), the last 100,000, in no
@@ -1411,6 +1418,7 @@ pub struct Live {
     pending: BTreeMap<u64, PathBuf>,
     tried: FxHashSet<PathBuf>,
     loading: Option<Receiver<Loaded>>,
+    verifying: Option<verification::Verification>,
     watch: Option<Watch>,
     watch_error: Option<String>,
     /// Notes found outside a poll, handed out by the next one.
@@ -1528,6 +1536,7 @@ impl Live {
             pending: BTreeMap::new(),
             tried: FxHashSet::default(),
             loading: None,
+            verifying: None,
             last_scan: None,
             last_snapshot: None,
             snapshot_failed: false,
@@ -1663,13 +1672,24 @@ impl Live {
         };
         [
             ("books", books(&self.books)),
-            ("books_at_checkpoint", books(&self.base)),
+            (
+                "books_at_checkpoint",
+                books(&self.base)
+                    + self
+                        .verifying
+                        .as_ref()
+                        .map_or(0, verification::Verification::base_bytes),
+            ),
             (
                 "events_since_checkpoint",
                 self.log
                     .iter()
                     .map(|l| l.capacity() * size_of::<Event>())
-                    .sum(),
+                    .sum::<usize>()
+                    + self
+                        .verifying
+                        .as_ref()
+                        .map_or(0, verification::Verification::log_bytes),
             ),
             ("lines", self.tails.iter().map(lines).sum()),
             (
@@ -2172,7 +2192,12 @@ impl Live {
             return None;
         }
         let from = self.log_from?;
-        let log = &self.log[k];
+        let log = self
+            .verifying
+            .as_ref()
+            .map_or(self.log[k].as_slice(), |job| {
+                job.events(k, after, &self.log[k])
+            });
         let i = log.partition_point(|e| e.block.is_some_and(|b| b <= after));
         Some((from, &log[i..]))
     }
@@ -2244,6 +2269,7 @@ impl Live {
         notes.push(Note::Stopped {
             reason: reason.clone(),
         });
+        self.cancel_verification(need);
         self.health = Health::Resyncing { reason, need };
         self.snapshot_now = true;
     }
@@ -2429,7 +2455,12 @@ impl Live {
                     self.stop(format!("block {b}: {e}"), b, notes);
                 }
             }
-            self.log[k].append(&mut self.scratch);
+            if !self.scratch.is_empty() {
+                if let Some(job) = &mut self.verifying {
+                    job.invalidate_join(k);
+                }
+                self.log[k].append(&mut self.scratch);
+            }
         }
         // A book that cannot be checked is not served.
         if let (Health::Serving { verified }, Some(_)) = (&self.health, self.base_height) {
@@ -2902,7 +2933,7 @@ impl Live {
 
     /// Start reading the next usable checkpoint, if any.
     fn try_checkpoint(&mut self, notes: &mut Vec<Note>) {
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.verifying.is_some() {
             return;
         }
         let Some(head) = self.head else { return };
@@ -2955,6 +2986,7 @@ impl Live {
     }
 
     fn receive_checkpoint(&mut self, notes: &mut Vec<Note>) {
+        self.finish_verification(notes);
         let Some(rx) = &self.loading else { return };
         let (h, path, was, r) = match rx.try_recv() {
             Ok(x) => x,
@@ -2983,50 +3015,13 @@ impl Live {
             }
         };
         match self.health.clone() {
-            Health::Serving { .. } => self.verify(h, &cks, notes),
+            Health::Serving { .. } => self.start_verification(h, path, cks, notes),
             Health::Resyncing { need, .. } => {
                 if h >= need {
                     self.seed(h, &cks, notes);
                 }
             }
         }
-    }
-
-    /// Compare the book at checkpoint height `h` with it.
-    fn verify(&mut self, h: u64, cks: &[Checkpoint], notes: &mut Vec<Note>) {
-        let mut at_h = Vec::with_capacity(cks.len());
-        for (k, ck) in cks.iter().enumerate() {
-            let mut book = self.base[k].clone();
-            for e in self.log[k]
-                .iter()
-                .take_while(|e| e.block.is_some_and(|b| b <= h))
-            {
-                if let Err(err) = book.apply(e) {
-                    // Applied fine to the live book, so this can't happen.
-                    self.stop(format!("re-applying to block {h}: {err}"), h, notes);
-                    return;
-                }
-            }
-            if let Some(d) = book.snapshot().diff(&ck.snapshot()) {
-                let coin = &self.cfg.markets[k].0;
-                // Through `stop`, so that hypothetical orders queued on the
-                // refuted book are dropped as on any other stop.
-                let reason =
-                    format!("{coin}: book after block {h} differs from the checkpoint: {d}");
-                self.counts.mismatches += 1;
-                self.stop(reason, h, notes);
-                self.seed(h, cks, notes);
-                return;
-            }
-            at_h.push(book);
-        }
-        self.base = at_h;
-        self.base_height = Some(h);
-        self.trim_log(h);
-        self.health = Health::Serving { verified: h };
-        self.snapshot_fails = 0;
-        notes.push(Note::Verified { height: h });
-        self.prune_own_snapshots(h);
     }
 
     fn note_own_snapshot(&mut self, p: PathBuf) {
@@ -3107,6 +3102,7 @@ impl Live {
                 }
             }
         }
+        self.cancel_verification(h);
         self.trim_log(h);
         self.base = books.clone();
         self.base_height = Some(h);
