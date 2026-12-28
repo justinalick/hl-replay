@@ -23,7 +23,7 @@ They were written down before the ten days were run ([scripts/july_days.py](http
 | 2 | 205 ms | 109,644 | -602 | [-2,092, 888] | unclear |
 | 4 | 409 ms | 95,035 | -490 | [-1,844, 865] | unclear |
 | 8 | 818 ms | 75,185 | -490 | [-1,766, 786] | unclear |
-| 16 | 1,636 ms | 68,165 | -588 | [-1,713, 537] | unclear |
+| 16 | 1,636 ms | 68,165 | -588 | [-1,713, 536] | unclear |
 
 There is no break-even delay to report. Single days run from -$319 to +$340. The quoter doesn't limit its position: at 4 blocks it ended 25 July short 511 SOL.
 
