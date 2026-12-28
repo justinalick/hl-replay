@@ -29,7 +29,7 @@ use std::process::ExitCode;
 use hyperghost::fidelity::{self, HoldoutOpts};
 use hyperghost::oxford::StatusRecord;
 use hyperghost::replay::{Replay, ReplayConfig};
-use hyperghost::sim::{Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
+use hyperghost::sim::{Flow, Liquidity, OrderId, SimConfig, Simulator, Status, Tif};
 use hyperghost::source::{Market, OxfordFiles, Source, Window};
 use hyperghost::{Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
 use serde_json::json;
@@ -170,10 +170,13 @@ fn simulate(
             }
         }
     }
-    let mut sim = Simulator::unverified(
-        Replay::new(start.clone(), events, cfg),
-        SimConfig::default(),
-    );
+    // Each rejected order is its own question: two that rest at once must not
+    // compete for a trade.
+    let each_alone = SimConfig {
+        flow: Flow::PerOrder,
+        ..SimConfig::default()
+    };
+    let mut sim = Simulator::unverified(Replay::new(start.clone(), events, cfg), each_alone);
     if first_in_block {
         sim = sim.assume_first_in_block();
     }
