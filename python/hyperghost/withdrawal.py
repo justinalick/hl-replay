@@ -1,0 +1,115 @@
+"""Read-only audit of a single external quote-inhibit episode."""
+
+from dataclasses import dataclass
+
+from .account import Reconciliation, _integer
+
+
+@dataclass(frozen=True)
+class Withdrawal:
+    elapsed_ns: int
+    acknowledged_ns: int | None
+    submitted_ns: dict
+    dispositions: dict
+    unresolved: tuple
+    working_lots: int | None
+    post_inhibit_fills: tuple
+    position: int | None
+    cleared_ns: int | None
+    scheduled_cancel_due_ns: int | None
+    issues: tuple
+
+    @property
+    def flat(self):
+        return None if self.position is None else self.position == 0
+
+
+class InhibitAudit:
+    """Ordered monotonic timestamps, one writer, complete cumulative account cuts."""
+
+    def __init__(self, request_ns, baseline: Reconciliation):
+        if not baseline.ready or _integer(request_ns) < 0:
+            raise ValueError("need a verified baseline at inhibit")
+        self._start = self._last = request_ns
+        self._baseline = baseline.observed
+        self._previous = self._baseline
+        self._ack = None
+        self._submissions = {}
+        self._dispositions = {}
+        self._clear = None
+
+    def _advance(self, now):
+        if _integer(now) < self._last:
+            raise ValueError("clock reversal")
+        self._last = now
+        return now - self._start
+
+    def acknowledge(self, now):
+        elapsed = self._advance(now)
+        if self._ack is None:
+            self._ack = elapsed
+
+    def cancel(self, now, client):
+        self._submissions.setdefault(client, []).append(self._advance(now))
+        self._clear = None
+
+    def disposition(self, now, client, status):
+        if client not in self._submissions or not status:
+            raise ValueError("unmatched disposition")
+        self._dispositions.setdefault(client, []).append((self._advance(now), status))
+
+    def observe(self, now, report: Reconciliation, *, scheduled_cancel_ns=None):
+        """Return evidence at receipt. Only a fresh complete account cut can prove withdrawal."""
+        elapsed = self._advance(now)
+        due = (
+            None if scheduled_cancel_ns is None else _integer(scheduled_cancel_ns) - now
+        )
+        view = report.observed
+        prev = self._previous
+        if (prev.account, prev.market) != (view.account, view.market):
+            raise ValueError("wrong account or market")
+        issues = list(report.issues)
+        if view.cut <= prev.cut:
+            issues.append("stale cut")
+        orders = {o.client: o for o in view.orders}
+        missing = (
+            {o.client for o in prev.orders} | self._submissions.keys()
+        ) - orders.keys()
+        if missing:
+            issues.append("missing order history")
+        if not set(prev.fills).issubset(view.fills):
+            issues.append("missing execution history")
+        if view.position != prev.position + sum(
+            f.lots for f in set(view.fills) - set(prev.fills)
+        ):
+            issues.append("unexplained position change")
+        for o in prev.orders:
+            current = orders.get(o.client)
+            if current and (
+                (o.oid is not None and o.oid != current.oid)
+                or (not o.remaining and o != current)
+            ):
+                issues.append("order identity or terminal conflict")
+        unresolved = missing | {o.client for o in view.orders if o.remaining}
+        if issues:
+            unresolved.update(o.client for o in prev.orders if o.remaining)
+        else:
+            self._previous = view
+        if issues or unresolved:
+            self._clear = None
+        elif self._clear is None:
+            self._clear = elapsed
+        initial = set(self._baseline.fills)
+        return Withdrawal(
+            elapsed,
+            self._ack,
+            {k: tuple(v) for k, v in self._submissions.items()},
+            {k: tuple(v) for k, v in self._dispositions.items()},
+            tuple(sorted(unresolved)),
+            None if issues else sum(abs(o.remaining) for o in view.orders),
+            tuple(f for f in self._previous.fills if f not in initial),
+            None if issues else view.position,
+            self._clear,
+            due,
+            tuple(issues),
+        )
