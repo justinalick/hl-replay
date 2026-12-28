@@ -11,6 +11,14 @@
 
   **Still can't do:** share between orders that take. Two simulated takers can take the same resting size unless `impact=True`.
 
+- **New: `hyperghost.backtest` asks whether a backtest's profit is real** ([docs/backtest.md](docs/backtest.md)). Python only; no simulation result changes.
+  - `break_even` runs one strategy at a range of delays and gives the slowest at which it still makes money, and the slowest at which that profit can be told apart from luck.
+  - `interval` puts a 95% interval on a net PnL from its PnL per stretch of time, and says "unclear" or "too short" when the data cannot tell profit from luck. On the bundled 12 minutes of SOL no delay from 1 to 16 blocks can.
+  - `walk_forward` tunes on one stretch, tests on the next and repeats. It marks the training winner down by what the best of that many variants earns by luck (White's reality check, which allows for variants that trade alike).
+  - `funding` charges the hourly funding payments that `Simulation.pnl` leaves out, from the public `fundingHistory` rates. Without rates, the other three count the payments they left out.
+
+  **Still can't do (backtest):** vary the delay within a run, show funding to a strategy while it runs, use the oracle price for funding (it uses the mid), or say how days outside the data differ.
+
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
 
