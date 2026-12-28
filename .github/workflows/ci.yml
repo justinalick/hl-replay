@@ -215,6 +215,8 @@ jobs:
           "$RUNNER_TEMP/stranger/bin/pip" install "$RUNNER_TEMP"/wheels/*.whl
       - name: README, usage and PyPI examples run word for word
         run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"
+      - name: The README animation is still what the replay gives
+        run: '"$RUNNER_TEMP/stranger/bin/python" -I scripts/make_hero.py --check'
 
   wheel-cli:
     # ROADMAP, public good, feature 1: `pip install hyperghost` gives a working
