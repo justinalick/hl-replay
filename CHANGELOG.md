@@ -17,6 +17,7 @@
 
 - Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
 - `fill-test score` rejects fills before the placement block. Fills in that block remain valid (#200).
+- Rust: `reconcile::Report` has a new public field, `whole_book_checks`, so code that builds a `Report` by hand must set it. By default a load also reads the book's own bookkeeping across the whole book less often than 0.14.0 did; `HYPERGHOST_FULL_BOOK_CHECK=1` restores every block (see [Faster](#faster)).
 
 ### Changed results
 
