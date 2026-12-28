@@ -266,6 +266,39 @@ mod bench {
     }
 
     #[cfg(target_os = "linux")]
+    fn inline(frames: &[Frame]) {
+        let previous = placement().map(|(cpu, _)| {
+            let mask = rustix::thread::sched_getaffinity(None).unwrap();
+            hyperghost::native::linux::pin_current_thread(cpu).unwrap();
+            mask
+        });
+        let mut reader = hyperghost::native::InlineReader::default();
+        let mut times = Vec::with_capacity(frames.len());
+        let mut packet = Vec::new();
+        let mut bytes = 0;
+        let gap =
+            Duration::from_micros(std::env::var("HG_GAP_US").map_or(0, |s| s.parse().unwrap()));
+        let start = ticks();
+        for frame in frames {
+            if !gap.is_zero() {
+                thread::sleep(gap);
+            }
+            let now = Instant::now();
+            frame.encode(&mut packet).unwrap();
+            let got = reader.read(std::hint::black_box(&packet)).unwrap();
+            times.push(now.elapsed().as_nanos());
+            assert_eq!(got, frame);
+            bytes += packet.len();
+        }
+        let cpu = ticks().zip(start).map(|(a, b)| a - b);
+        if let Some(mask) = previous {
+            rustix::thread::sched_setaffinity(None, &mask).unwrap();
+        }
+        println!("inline max_ns={}", times.iter().max().unwrap());
+        report("inline-HGB1", times, bytes, cpu);
+    }
+
+    #[cfg(target_os = "linux")]
     fn handoff(frames: &[Frame]) {
         use hyperghost::native::linux::BurstInput;
         let modes = [
@@ -276,6 +309,9 @@ mod bench {
         ];
         // Rotate the first mode to spread changes in host load across variants.
         for round in 0..modes.len() {
+            if round % 2 == 0 {
+                inline(frames);
+            }
             for i in 0..modes.len() {
                 let (name, us) = modes[(round + i) % modes.len()];
                 let (server, socket) = UnixStream::pair().unwrap();
@@ -287,6 +323,9 @@ mod bench {
                 } else {
                     delivery(name, frames, &mut tx, Reader::new(TimedInput(socket)));
                 }
+            }
+            if round % 2 == 1 {
+                inline(frames);
             }
         }
     }

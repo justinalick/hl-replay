@@ -298,3 +298,63 @@ The CPU pair assigns writer then reader. The optional gap sleeps before
 timing each send. Actual sleep can exceed the requested interval. CPU
 ticks include both threads, validation and acknowledgement. Compare
 multiple runs and check the slowest samples as well as round percentiles.
+
+### Concurrent workloads
+
+On Linux, add `--native-cpus 1,2` to the native serve command when CPUs 1
+and 2 and at least one other CPU are allowed. The first CPU runs the
+publisher and the WebSocket loop. The second is for a **separate reader**.
+Pin that reader yourself with `pin_current_thread(2)` or `taskset -c 2`.
+The server starts the monitor and live helpers with both CPUs excluded
+from their inherited mask. Duplicate, unavailable or insufficient CPUs
+fail startup. Launch without this flag to retain the existing placement.
+
+This cannot reserve cores or move unrelated jobs. Check physical core and
+SMT topology, host steal time and container CPU quotas. Put analytics,
+replay, compression and other CPU-intensive jobs on the remaining cores.
+To reproduce contention on a test host with logical CPUs 1 through 4,
+run this Bash control with the release binary. It keeps both load
+processes alive during each measurement. Repeat in reverse order.
+
+```bash
+bench=target/release/examples/native_latency
+compare_load() (
+    set -e
+    taskset -c "$1" yes >/dev/null & first=$!
+    taskset -c "$2" yes >/dev/null & second=$!
+    trap 'kill "$first" "$second" 2>/dev/null || true' EXIT
+    HG_BENCH_CPUS=1,2 taskset -c 1-4 "$bench" --handoff
+)
+compare_load 1 2
+compare_load 3 4
+```
+
+### Embedded HGB1 consumers
+
+If the strategy already shares the publisher's thread and receives
+complete binary packets, keep one `InlineReader` per uninterrupted stream.
+It borrows the packet during decoding and reuses storage for the result.
+Pass exactly one length-prefixed packet. On any error, stop using the
+reader and reconcile missed fills before resuming with a fresh snapshot.
+Discard it on a stop or reseed even if the next height looks contiguous.
+
+```rust
+use hyperghost::native::InlineReader;
+
+fn consume(packets: &[Vec<u8>]) -> std::io::Result<()> {
+    let mut reader = InlineReader::default();
+    for packet in packets {
+        let frame = reader.read(packet)?;
+        // Apply the same instrument, freshness and risk checks as for UDS.
+        std::hint::black_box(frame);
+    }
+    Ok(())
+}
+```
+
+The Linux handoff benchmark also reports `inline-HGB1` for encode through
+validated decode on the writer CPU. It excludes socket delivery, reader
+wakeup, ingestion and strategy work. An embedded consumer can stall its
+producer, so keep blocking I/O off that thread. If you already have a
+typed Frame and need no binary boundary, borrow it directly. Separate
+processes should use the socket reader.

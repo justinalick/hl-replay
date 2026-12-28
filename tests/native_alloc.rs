@@ -26,11 +26,16 @@ fn warmed_codec_reuses_its_buffers() {
     }
     let mut r = Reader::new(stream.as_slice());
     r.read().unwrap();
+    let mut inline = hyperghost::native::InlineReader::default();
+    f.height = 1;
+    f.encode(&mut buf).unwrap();
+    inline.read(&buf).unwrap();
     let count = || dhat::HeapStats::get().total_blocks;
     let before = count();
     for h in 2..=101 {
         f.height = h;
         f.encode(std::hint::black_box(&mut buf)).unwrap();
+        assert_eq!(inline.read(&buf).unwrap(), &f);
         assert_eq!(r.read().unwrap(), &f);
     }
     assert_eq!(count(), before);

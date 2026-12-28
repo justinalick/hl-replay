@@ -220,6 +220,38 @@ impl Frame {
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+/// Decode one complete HGB1 packet on the producer thread, without a
+/// socket, extra body copy or scheduler handoff. Keep one per stream and
+/// discard it on stop, reseed or error, just like a socket reader.
+#[derive(Default)]
+pub struct InlineReader {
+    frame: Frame,
+    failed: bool,
+}
+
+impl InlineReader {
+    /// Accept exactly one length-prefixed block. Borrow it until the next call.
+    ///
+    /// # Errors
+    /// Malformed, truncated, concatenated or discontinuous input permanently
+    /// invalidates this reader.
+    pub fn read(&mut self, packet: &[u8]) -> io::Result<&Frame> {
+        if self.failed {
+            return Err(invalid());
+        }
+        self.failed = true;
+        let (prefix, body) = packet.split_first_chunk::<4>().ok_or_else(invalid)?;
+        if !(HEADER..=LIMIT).contains(&body.len())
+            || u32::from_le_bytes(*prefix) as usize != body.len()
+        {
+            return Err(invalid());
+        }
+        self.frame.decode(body)?;
+        self.failed = false;
+        Ok(&self.frame)
+    }
+}
+
 /// Blocking consumer. Use a fresh reader after any error or reconnect.
 pub struct Reader<R> {
     input: R,

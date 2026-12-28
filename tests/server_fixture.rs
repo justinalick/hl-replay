@@ -856,6 +856,101 @@ mod native {
     }
 
     #[test]
+    fn inline_reader_requires_one_complete_contiguous_packet() {
+        use hyperghost::native::InlineReader;
+        let mut reader = InlineReader::default();
+        for h in 1..=3 {
+            assert_eq!(reader.read(&wire(&sample(h))).unwrap(), &sample(h));
+        }
+        let next = wire(&sample(4));
+        let mut changed = sample(4);
+        changed.revision += 1;
+        let mut corrupt = next.clone();
+        corrupt[4] ^= 1;
+        for packet in [wire(&sample(5)), wire(&changed), corrupt, next.repeat(2)] {
+            let mut r = InlineReader::default();
+            r.read(&wire(&sample(3))).unwrap();
+            assert!(r.read(&packet).is_err());
+            assert!(r.read(&next).is_err());
+        }
+        for end in 0..next.len() {
+            let mut r = InlineReader::default();
+            assert!(r.read(&next[..end]).is_err());
+            assert!(r.read(&next).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serve_rejects_invalid_cpu_placement_before_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("feed");
+        for (pair, reason) in [("0", "needs writer,reader"), ("0,0", "distinct CPUs")] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                .arg("serve")
+                .arg(root.path())
+                .arg("--checkpoints")
+                .arg(root.path())
+                .args(["--market", "SOL=2", "--native-socket"])
+                .arg(&socket)
+                .args([
+                    "--native-revision",
+                    "1",
+                    "--native-cpus",
+                    pair,
+                    "--for",
+                    "1",
+                ])
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(reason), "{error}");
+            assert!(!socket.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_inherit_only_background_cpus_and_caller_recovers() {
+        use hyperghost::native::linux::with_background_cpus;
+        use rustix::thread::{CpuSet, sched_getaffinity};
+        let mask = || sched_getaffinity(None).unwrap();
+        let original = mask();
+        let cpus: Vec<_> = (0..CpuSet::MAX_CPU)
+            .filter(|&i| original.is_set(i))
+            .collect();
+        let writer = cpus[0];
+        assert!(with_background_cpus(writer, writer, || panic!()).is_err());
+        assert!(with_background_cpus(writer, CpuSet::MAX_CPU, || panic!()).is_err());
+        assert_eq!(mask(), original);
+        let Some(&reader) = cpus.get(1) else { return };
+        let mut pair = CpuSet::new();
+        pair.set(writer);
+        pair.set(reader);
+        std::thread::spawn(move || {
+            rustix::thread::sched_setaffinity(None, &pair).unwrap();
+            assert!(with_background_cpus(writer, reader, || panic!()).is_err());
+            assert_eq!(mask(), pair);
+        })
+        .join()
+        .unwrap();
+        if cpus.len() > 2 {
+            let worker = with_background_cpus(writer, reader, || std::thread::spawn(mask)).unwrap();
+            assert_eq!(mask(), original);
+            let mut expected = original;
+            expected.unset(writer);
+            expected.unset(reader);
+            assert_eq!(worker.join().unwrap(), expected);
+            let result = std::panic::catch_unwind(|| {
+                let _ = with_background_cpus(writer, reader, || panic!("init"));
+            });
+            assert!(result.is_err());
+            assert_eq!(mask(), original);
+        }
+    }
+
+    #[test]
     fn buffered_reader_reuses_prefetched_frames_and_fails_closed() {
         use std::cell::Cell;
         use std::io::{self, Read};

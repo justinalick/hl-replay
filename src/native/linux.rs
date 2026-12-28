@@ -69,3 +69,52 @@ impl Read for BurstInput {
         self.socket.read(buf)
     }
 }
+
+/// Start auxiliary workers outside the writer and reader CPUs. Linux threads
+/// inherit their creator's affinity mask. The caller regains its original
+/// mask before returning, including on initialization failure.
+///
+/// # Errors
+/// Rejects overlapping or unavailable CPUs, an empty background set, and
+/// affinity failures. The closure is only called after successful placement.
+pub fn with_background_cpus<T>(
+    writer: usize,
+    reader: usize,
+    init: impl FnOnce() -> T,
+) -> io::Result<T> {
+    struct Restore(Option<CpuSet>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(mask) = self.0 {
+                let _ = sched_setaffinity(None, &mask);
+            }
+        }
+    }
+    let original = sched_getaffinity(None)?;
+    if writer == reader
+        || [writer, reader]
+            .iter()
+            .any(|&cpu| cpu >= CpuSet::MAX_CPU || !original.is_set(cpu))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "writer and reader need distinct CPUs inside the affinity mask",
+        ));
+    }
+    let mut background = original;
+    background.unset(writer);
+    background.unset(reader);
+    if background.count() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "at least one additional CPU required for background workers",
+        ));
+    }
+
+    sched_setaffinity(None, &background)?;
+    let mut restore = Restore(Some(original));
+    let value = init();
+    sched_setaffinity(None, &original)?;
+    restore.0 = None;
+    Ok(value)
+}

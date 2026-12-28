@@ -159,6 +159,7 @@ Usage:
           [--max-unverified <blocks>] [--no-statuses]
           [--metrics <addr:port>] [--max-age <seconds>] [--max-buffer-mb <n>]
           [--native-socket <private-path> --native-revision <n>] (Unix, one coin)
+          [--native-cpus <writer,reader>] (Linux, keep helpers off both CPUs)
       Live mode behind a websocket server (default --listen 127.0.0.1:8000):
       l2Book and l4Book in the message format of Hyperliquid's
       order_book_server (no user addresses), plus status and orderQueue
@@ -1736,17 +1737,48 @@ impl NativeFeed {
     }
 }
 
+#[cfg(all(feature = "server", target_os = "linux"))]
+fn native_cpus(arg: Option<&String>) -> Result<(usize, usize), String> {
+    arg.and_then(|s| s.split_once(','))
+        .and_then(|(w, r)| Some((w.parse().ok()?, r.parse().ok()?)))
+        .ok_or_else(|| "serve: --native-cpus needs writer,reader".to_owned())
+}
+
+#[cfg(all(feature = "server", target_os = "linux"))]
+fn start_workers<T>(
+    cpus: Option<(usize, usize)>,
+    native: bool,
+    init: impl FnOnce() -> Result<T, LiveEnd>,
+) -> Result<T, LiveEnd> {
+    use hyperghost::native::linux::{pin_current_thread, with_background_cpus};
+    let Some((writer, reader)) = cpus else {
+        return init();
+    };
+    if !native {
+        return Err("serve: --native-cpus requires a native feed"
+            .to_owned()
+            .into());
+    }
+    let placement_error = |e| format!("serve: --native-cpus: {e}");
+    let workers = with_background_cpus(writer, reader, init).map_err(placement_error)??;
+    pin_current_thread(writer).map_err(placement_error)?;
+    Ok(workers)
+}
+
 #[cfg(feature = "server")]
 fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     use hyperghost::server::{Server, ServerConfig};
-    use std::time::{Duration, Instant};
     let mut scfg = ServerConfig::default();
     #[cfg(unix)]
     let (mut socket, mut revision) = (None, None);
+    #[cfg(target_os = "linux")]
+    let mut cpus = None;
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            #[cfg(target_os = "linux")]
+            "--native-cpus" => cpus = Some(native_cpus(it.next())?),
             #[cfg(unix)]
             "--native-socket" => {
                 socket = Some(
@@ -1793,22 +1825,47 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     }
     let (cfg, out) = parse_live(&rest).map_err(|e| e.replacen("live:", "serve:", 1))?;
     let idle = cfg.poll_every;
-    let monitor = start_monitor(&out)?;
-    let mut live = open_live(cfg)?;
+    #[cfg(target_os = "linux")]
+    let (monitor, live) = start_workers(cpus, socket.is_some() && revision.is_some(), || {
+        Ok((start_monitor(&out)?, open_live(cfg)?))
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    let (monitor, live) = (start_monitor(&out)?, open_live(cfg)?);
     #[cfg(unix)]
-    let mut native = NativeFeed::bind(
+    let native = NativeFeed::bind(
         socket.map(String::as_str),
         revision,
         &scfg,
         live.markets().len(),
     )?;
-    let mut server = Server::bind(scfg.clone())
+    let server = Server::bind(scfg.clone())
         .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
     eprintln!(
         "serving on ws://{}",
         server.local_addr().map_err(|e| e.to_string())?
     );
-    let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
+    serve_loop(
+        live,
+        server,
+        monitor.as_ref(),
+        out.secs,
+        idle,
+        #[cfg(unix)]
+        native,
+    )
+}
+
+#[cfg(feature = "server")]
+fn serve_loop(
+    mut live: hyperghost::live::Live,
+    mut server: hyperghost::server::Server,
+    monitor: Option<&hyperghost::monitor::Monitor>,
+    seconds: Option<u64>,
+    idle: std::time::Duration,
+    #[cfg(unix)] mut native: Option<NativeFeed>,
+) -> Result<(), LiveEnd> {
+    use std::time::{Duration, Instant};
+    let until = seconds.map(|s| Instant::now() + Duration::from_secs(s));
     while until.is_none_or(|u| Instant::now() < u) {
         #[cfg(unix)]
         let (p, native_busy) = if let Some(feed) = &mut native {
@@ -1822,7 +1879,7 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
             eprintln!("{n}");
         }
         let busy = server.service(&live, &p.notes) || native_busy;
-        if let Some(m) = &monitor {
+        if let Some(m) = monitor {
             m.update(&live, |out| server.metrics(out));
         }
         if p.blocks == 0 && p.notes.is_empty() && !busy {
