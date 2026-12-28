@@ -8,7 +8,7 @@ use hyperghost::Scale;
 use hyperghost::live::demo::Demo;
 use hyperghost::live::{Health, Live};
 
-fn follow(fixture: &str, market: (&str, Scale)) {
+fn follow(fixture: &str, market: (&str, Scale), statuses: bool) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
     let mut demo = Demo::start(&dir, 2_000.0).unwrap();
     let (first, last) = demo.blocks();
@@ -29,6 +29,11 @@ fn follow(fixture: &str, market: (&str, Scale)) {
         "{first}..{last}: {notes:?}"
     );
     assert!(live.book(market.0).is_some());
+    // What the statuses said of the orders in the book is part of the
+    // memory reported, where statuses are read.
+    assert_eq!(live.has_statuses(), statuses);
+    let held = live.memory().find(|p| p.0 == "order_statuses");
+    assert_eq!(held.is_some_and(|p| p.1 > 0), statuses, "{held:?}");
     demo.stop().unwrap();
     let root = demo.root().to_owned();
     drop(demo);
@@ -37,10 +42,14 @@ fn follow(fixture: &str, market: (&str, Scale)) {
 
 #[test]
 fn the_sol_fixture_plays_to_its_closing_checkpoint() {
-    follow("tests/fixtures/node", ("SOL", Scale::perp(2)));
+    follow("tests/fixtures/node", ("SOL", Scale::perp(2)), false);
 }
 
 #[test]
 fn the_hip3_fixture_plays_with_order_statuses() {
-    follow("tests/fixtures/node_hip3", ("xyz:GOLD", Scale::perp(4)));
+    follow(
+        "tests/fixtures/node_hip3",
+        ("xyz:GOLD", Scale::perp(4)),
+        true,
+    );
 }

@@ -39,6 +39,8 @@
 - **From a checkout:** `pip install ./terminal` left `build/` and `*.egg-info/` untracked, and `cargo package` stopped on them. Both are ignored now.
 - `serve --native-socket` ends with exit status 1 when its listener fails between two blocks, as it already did when the listener failed while a block was sent. Before, it ended with status 2 and the usage text, the status of a command line that can't work, which `deploy/hyperghost-serve.service` never restarts. A server out of file descriptors got there (#245).
 - `serve --native-cpus` keeps the threads that read a checkpoint, compare the book with it and ask the info server off the publisher's and the reader's CPUs, as [docs/native-feed.md](docs/native-feed.md#concurrent-workloads) says. They start while the server runs and inherited the publisher's one CPU, so each checkpoint was read and compared on the CPU set aside for the feed. In Rust, a `Live` opened inside `native::linux::with_background_cpus` keeps its later helper threads on those CPUs too (#237, #245).
+- **`live` and `serve` kept the statuses of every order that never came to rest**, when the node writes order statuses: an IOC or market order, a trigger order, a rejected reduce-only order. Each stayed for the life of the process (57 bytes for a reduce-only IOC order) and no memory figure counted it. They are forgotten at the end of their block. `hyperghost_memory_bytes{part="order_statuses"}` is new and counts what is kept for the orders in the books ([running-live](docs/running-live.md)).
+- `scripts/live_memory.py` took the kernel's kB for 1,000 bytes. The resident-memory figures in [running-live](docs/running-live.md) are 2.4% low for it.
 
 ### Faster
 

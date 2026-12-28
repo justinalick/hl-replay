@@ -1769,6 +1769,7 @@ impl Live {
                         + self.reached.capacity())
                         * size_of::<usize>(),
                 ),
+                ("order_statuses", self.decoder.status_bytes()),
             ]
             .into_iter()
             .filter(|&(_, bytes)| bytes != 0),

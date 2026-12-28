@@ -158,8 +158,9 @@ class Server:
         return m
 
     def rss(self):
+        """Resident memory in MB. The kernel's "kB" are 1,024 bytes."""
         with open(f"/proc/{self.p.pid}/status") as f:
-            return next(int(ln.split()[1]) for ln in f if ln.startswith("VmRSS")) / 1000
+            return next(int(ln.split()[1]) for ln in f if ln.startswith("VmRSS")) * 1024 / 1e6
 
     def visit(self):
         """A client that takes the book and a few blocks, and leaves."""
