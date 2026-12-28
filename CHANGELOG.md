@@ -32,6 +32,7 @@
 ### Fixed
 
 - Every command answers `--help` and `-h` with its usage and exit status 0, alone or after other arguments. `live` called the flag an unknown option, or read `-h` as the data directory. `fill-test make`, `run` and `score` and the research commands answered only when the flag was the one argument: `fill-test run --help` looked for `--help/market.jsonl`.
+- `hl-market status`, `export`, `scan`, `live` and `replay` end with one error line and exit status 2 on a tape that is missing or not a tape, as `liquidity` and `toxicity` did. Before, they printed a Python traceback.
 
 ### Faster
 
