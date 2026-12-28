@@ -3,6 +3,7 @@
 //! as columns for Polars, and simulate hypothetical orders.
 
 mod cost_series;
+mod depth;
 mod live;
 mod multi;
 mod outside;
@@ -529,6 +530,16 @@ impl Session {
         )
         .map_err(err)?;
         serde_json::to_string(&rep).map_err(err)
+    }
+
+    fn depth_samples(
+        &self,
+        py: Python<'_>,
+        blocks: usize,
+        levels: usize,
+        every: usize,
+    ) -> PyResult<depth::Samples> {
+        py.detach(|| depth::Samples::new(self, blocks, levels, every))
     }
 
     /// Reconciliation counts.
