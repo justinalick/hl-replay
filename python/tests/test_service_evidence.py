@@ -65,6 +65,19 @@ def test_service_failures(service, logs, field, value, reason):
     assert reason in service.evaluate(host, watch, True)["failures"]
 
 
+def test_a_failed_scrape_is_not_a_counter_reset(service, logs):
+    host, watch = logs
+    rows = [r for r in watch if r["kind"] == "metrics"]
+    rows[100].update(values={}, metrics_error="metrics request failed (0)")
+    report = service.evaluate(host, watch, True)
+    assert {"scrape_failed", "missing_telemetry"} <= set(report["failures"])
+    assert "counter_reset" not in report["failures"] and report["counter_resets"] == []
+    # A restart that the failed scrape hid still shows at the next sample.
+    rows[101]["values"]["hyperghost_blocks_total"] = 0
+    report = service.evaluate(host, watch, True)
+    assert [r["counter"] for r in report["counter_resets"]] == ["hyperghost_blocks_total"]
+
+
 def test_missing_peer_and_restart(service, logs):
     host, watch = logs
     host[10]["server"] = dict(host[10]["server"], start=3)

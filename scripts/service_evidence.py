@@ -195,6 +195,10 @@ def evaluate(host, watch, attested):
     for row in rows:
         v = row["values"]
         try:
+            if not isinstance(v, dict) or "metrics_error" in row or not v:
+                # A failed scrape (watch_report counts it) has no counters. It is
+                # no reset, and the next sample is compared with the last one read.
+                raise ValueError("failed scrape")
             current = {k: count(x) for k, x in v.items() if k.split("{")[0].endswith("_total")}
             for k, old in counters.items():
                 if k not in current or current[k] < old:
