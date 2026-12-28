@@ -565,7 +565,7 @@ Why: the matching cases of P2.12 are written by hand. Someone with their own sim
 - [x] A reference in plain Python that uses nothing from hyperghost, and a simulator that ignores the queue as the control that must fail
 - [x] hyperghost's own simulator is scored by the same rules, and the result is published whatever it is
 
-Built 2026-12-27 as [`hyperghost fill-test`](docs/fill-test.md). hyperghost's default finds 274 of 293 filled orders on SOL and 22 of 36 on xyz:GOLD. Not done: running a third party's simulator through it.
+Built 2026-12-27 as [`hyperghost fill-test`](docs/fill-test.md). hyperghost's default finds 274 of 293 filled orders on SOL and 22 of 36 on xyz:GOLD. hftbacktest 0.9.4 ran through it on 2026-12-28 ([results](docs/fill-test.md#hftbacktest-on-the-same-test)).
 
 Scope: one to one and a half weekends, public recordings and the user's own. It tests who gets a trade, not latency or how others react.
 

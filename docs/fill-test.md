@@ -122,7 +122,7 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 
 **Settings.** Its order-by-order (L3) feed with `L3FIFOQueueModel`, `NoPartialFillExchange` (the only exchange model it has for L3), zero latency, no fees, post-only (`GTX`) orders. It runs twice:
 
-- *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. Cancels arrive just before the block's first unscheduled trade. This is all that the test says, so it is the fairest score of its matching.
+- *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. Cancels arrive after the scheduled trades that open their block and before the rest of it. This is all that the test says, so it is the fairest score of its matching.
 - *Before the block*: each order and cancel arrives just before its block's first event. This is what you get from a feed that has block times only, such as the one `hyperghost export hftbacktest` writes. Compare it with hyperghost's "first in its block".
 
 **What its feed can't express**, so these are not errors in its code:
@@ -130,6 +130,33 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 - A trade needs the id of the order it hit. The test doesn't give one, so the example works out whom each trade would have hit had the listed orders never existed, as hyperghost's own run does. Size that finds nobody trades with a made-up order at the back.
 - A paid place in the queue. The feed adds every order at the back, so an order that paid to go ahead stays behind the simulated order.
 - A partial fill. The first trade that reaches an order fills all of it, so an order that really got part of its size can't have the exact size.
+
+**Results.** "Size it reports" is the size of its fills on the orders that really filled, next to what they really traded.
+
+| | Filled: found | exact size | right block | size it reports | Passed over: wrongly filled | Untouched: wrongly filled |
+|---|---:|---:|---:|---:|---:|---:|
+| **SOL** | of 293 | | | real: 6,616 | of 102 | of 500 |
+| hftbacktest, exact place | 293 | 176 | 293 | 13,232 | 15 | 0 |
+| hftbacktest, before the block | 290 | 176 | 289 | 13,022 | 26 | 2 |
+| hyperghost, first in its block | 282 | 281 | 281 | 6,521 | 4 | 1 |
+| **xyz:GOLD** | of 36 | | | real: 2.67 | of 13 | of 500 |
+| hftbacktest, exact place | 36 | 5 | 36 | 97.08 | 0 | 0 |
+| hftbacktest, before the block | 36 | 5 | 34 | 97.08 | 0 | 0 |
+| hyperghost, first in its block | 35 | 34 | 33 | 2.70 | 0 | 0 |
+
+- **Its queue is right.** Told where each order arrives, it finds every real fill, in the right block. With block times only, it still finds more of them than hyperghost does.
+- **Its sizes are not, on this data.** Many of these orders really got part of their size: 117 of the 293 on SOL and 31 of the 36 on GOLD. It fills all of an order at the first touch, so it reports twice the size really traded on SOL and 36 times on GOLD. Orders of the smallest size can't have this error.
+- **Paid places explain all 15 wrong fills at the exact place.** In each, the trade hit an order that came later and had paid to go ahead of the listed one, which the feed puts behind it. With block times only, 12 of the 26 are the same, and in the other 14 the trade hit an order that had joined earlier in the listed order's own block.
+- Before the block, it misses three SOL orders that a TWAP slice filled in the block of their cancel: the slice runs before the block's cancels, but here the cancel comes first. Ten more are rejected on arrival, because the last block's book still crosses them. None of the ten really filled.
+
+This says how one version does with these settings on two short windows. Your own feed or exchange model can do better: both limits come from the feed's fields and the one L3 exchange model, not from the queue code.
+
+One setting changed after the first run. Cancels first arrived at the end of a block that had no unscheduled trade, and one GOLD order filled wrongly against an order added in that block, after the real one was gone. That was the example's mistake, not hftbacktest's.
+
+```sh
+cargo run --release --example fill_test_hftbacktest -- sol-test > fills.jsonl   # or add --before-block
+hyperghost fill-test score sol-test fills.jsonl
+```
 
 ## What a good score doesn't show
 
