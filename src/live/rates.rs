@@ -29,7 +29,8 @@ struct BlockRates {
     ioc: FxHashMap<u64, u64>,
 }
 
-/// Reads the newest `replica_cmds` file on its own thread, from its end on.
+/// Reads the `replica_cmds` files on its own thread: the newest from its end
+/// on, then every later file in turn.
 pub(super) struct Rates {
     rx: Receiver<Result<BlockRates, String>>,
     /// The thread ends once this is gone.
@@ -40,8 +41,10 @@ pub(super) struct Rates {
     recent: VecDeque<BlockRates>,
     first: Option<u64>,
     last: Option<u64>,
+    /// The time of the block before the one being applied.
+    prev: Option<u64>,
     /// The feed was not there in time for a block: don't wait again until
-    /// it has caught up.
+    /// it has caught up ([`Self::caught_up`]).
     late: bool,
     error: Option<String>,
 }
@@ -63,6 +66,7 @@ impl Rates {
             recent: VecDeque::new(),
             first: None,
             last: None,
+            prev: None,
             late: false,
             error: None,
         })
@@ -85,9 +89,10 @@ impl Rates {
         while let Ok(r) = self.rx.try_recv() {
             self.take(r);
         }
-        if self.last >= Some(ts_ns) {
+        if self.caught_up(ts_ns) {
             self.late = false;
         }
+        self.prev = Some(ts_ns);
         let end = Instant::now() + self.wait;
         while needed && !self.late && self.error.is_none() && self.last < Some(ts_ns) {
             match self
@@ -109,6 +114,18 @@ impl Rates {
         {
             self.recent.pop_front();
         }
+    }
+
+    /// Whether a block of time `ts_ns` is worth waiting for again after the
+    /// feed was late: its newest block is no more than one wait older than
+    /// the block before this one. Being ahead of the view can't be the
+    /// test: a node that writes a block's `replica_cmds` line a moment after
+    /// its by-block lines is never ahead, and each of its lines still comes
+    /// well inside the wait.
+    fn caught_up(&self, ts_ns: u64) -> bool {
+        let wait = u64::try_from(self.wait.as_nanos()).unwrap_or(u64::MAX);
+        self.last
+            .is_some_and(|l| l.saturating_add(wait) >= self.prev.unwrap_or(ts_ns))
     }
 
     /// Whether the block of time `ts_ns` was read.
@@ -161,34 +178,81 @@ impl Rates {
     }
 }
 
-/// The newest entry of `dir` by `key`.
-fn newest<K: Ord>(dir: &Path, key: impl Fn(&str) -> Option<K>) -> io::Result<Option<PathBuf>> {
-    let mut best: Option<(K, PathBuf)> = None;
+/// The entries of `dir` that `key` takes, lowest key first.
+fn sorted<K: Ord>(dir: &Path, key: impl Fn(&str) -> Option<K>) -> io::Result<Vec<(K, PathBuf)>> {
+    let mut all = Vec::new();
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         if let Some(k) = e.file_name().to_str().and_then(&key) {
-            if best.as_ref().is_none_or(|(b, _)| k > *b) {
-                best = Some((k, e.path()));
-            }
+            all.push((k, e.path()));
         }
     }
-    Ok(best.map(|(_, p)| p))
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
+}
+
+/// The newest entry of `dir` by `key`.
+fn newest<K: Ord>(dir: &Path, key: impl Fn(&str) -> Option<K>) -> io::Result<Option<PathBuf>> {
+    Ok(sorted(dir, key)?.pop().map(|(_, p)| p))
+}
+
+/// The name of a start-time or date directory. Both sort as text.
+fn text(name: &str) -> Option<String> {
+    name.starts_with(|c: char| c.is_ascii_digit())
+        .then(|| name.to_owned())
+}
+
+/// The name of a file: the height of its first block.
+fn height(name: &str) -> Option<u64> {
+    name.parse().ok()
 }
 
 /// The newest `<start>/<date>/<height>` file under a `replica_cmds`
 /// directory. Start times and dates sort as text, heights as numbers.
 fn newest_file(root: &Path) -> io::Result<Option<PathBuf>> {
-    let text = |n: &str| {
-        n.starts_with(|c: char| c.is_ascii_digit())
-            .then(|| n.to_owned())
-    };
     let Some(start) = newest(root, text)? else {
         return Ok(None);
     };
     let Some(date) = newest(&start, text)? else {
         return Ok(None);
     };
-    newest(&date, |n| n.parse::<u64>().ok())
+    newest(&date, height)
+}
+
+/// The file the node wrote after `held` under a `replica_cmds` directory:
+/// the next height of its date, or else the first file of the next date or
+/// start time that has one. Not the newest: a reader that was held up
+/// while two files came must not pass over the first of them, whose blocks
+/// would then count as read with nobody paying.
+fn next_file(root: &Path, held: &Path) -> io::Result<Option<PathBuf>> {
+    let name = |p: Option<&Path>| p?.file_name()?.to_str().map(str::to_owned);
+    let date_dir = held.parent();
+    let at = (
+        name(date_dir.and_then(Path::parent)),
+        name(date_dir),
+        name(Some(held)).as_deref().and_then(height),
+    );
+    let (Some(start), Some(date), Some(at)) = at else {
+        return newest_file(root);
+    };
+    for (s, dir) in sorted(root, text)? {
+        if s < start {
+            continue;
+        }
+        for (d, dir) in sorted(&dir, text)? {
+            if s == start && d < date {
+                continue;
+            }
+            let later = s != start || d != date;
+            let next = sorted(&dir, height)?
+                .into_iter()
+                .find(|&(h, _)| later || h > at);
+            if let Some((_, p)) = next {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
 }
 
 struct ReplicaTail {
@@ -263,8 +327,12 @@ impl ReplicaTail {
         }
         if looked.elapsed() >= LOOK {
             *looked = Instant::now();
-            let new = newest_file(&self.root).map_err(|e| format!("replica_cmds: {e}"))?;
-            if let Some(p) = new.filter(|p| self.file.as_ref().is_none_or(|(q, _)| q != p)) {
+            let new = match &self.file {
+                Some((held, _)) => next_file(&self.root, held),
+                None => newest_file(&self.root),
+            }
+            .map_err(|e| format!("replica_cmds: {e}"))?;
+            if let Some(p) = new {
                 // The last lines may have come between the read and the
                 // look: read the old file to its end first.
                 if let Some((_, f)) = &mut self.file {
@@ -325,5 +393,135 @@ impl ReplicaTail {
         }
         self.part.extend_from_slice(b);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Block time between two blocks: 80 ms.
+    const STEP: u64 = 80_000_000;
+
+    fn rates(wait: Duration) -> (SyncSender<Result<BlockRates, String>>, Rates) {
+        let (tx, rx) = sync_channel(AHEAD);
+        let rates = Rates {
+            rx,
+            _alive: Arc::new(()),
+            wait,
+            recent: VecDeque::new(),
+            first: None,
+            last: None,
+            prev: None,
+            late: false,
+            error: None,
+        };
+        (tx, rates)
+    }
+
+    fn block(ts_ns: u64) -> BlockRates {
+        BlockRates {
+            ts_ns,
+            alo: Arc::default(),
+            ioc: FxHashMap::default(),
+        }
+    }
+
+    /// A node may write a block's `replica_cmds` line a moment after its
+    /// by-block lines, so the feed is never ahead of the view. After one
+    /// block whose line came too late, such a feed is waited for again.
+    #[test]
+    fn a_feed_that_trails_the_blocks_is_waited_for_again_after_a_late_block() {
+        // A wait shorter than a block: only the block before counts.
+        let (tx, mut r) = rates(Duration::from_millis(20));
+        tx.send(Ok(block(STEP))).unwrap();
+        r.advance(STEP, true);
+        assert!(r.covers(STEP) && !r.late);
+        // The line of block 2 does not come within the wait.
+        r.advance(2 * STEP, true);
+        assert!(r.late && !r.covers(2 * STEP));
+        // It comes after that. Block 3 is applied before its own line is
+        // there, as every block is with this node.
+        tx.send(Ok(block(2 * STEP))).unwrap();
+        r.advance(3 * STEP, false);
+        assert!(
+            !r.late,
+            "the feed has the block before this one, as it did before the late block"
+        );
+    }
+
+    /// A feed that is further behind than the wait is not waited for:
+    /// every block would wait in vain and the view would fall behind.
+    #[test]
+    fn a_feed_far_behind_is_not_waited_for() {
+        let (_tx, mut r) = rates(Duration::from_millis(200));
+        (r.last, r.prev) = (Some(STEP), Some(5 * STEP));
+        assert!(!r.caught_up(6 * STEP));
+        // Within one wait of the block before: 160 ms behind it.
+        r.last = Some(3 * STEP);
+        assert!(r.caught_up(6 * STEP));
+        // Nothing read yet.
+        r.last = None;
+        assert!(!r.caught_up(6 * STEP));
+    }
+
+    fn line(second: u32) -> String {
+        format!(
+            "{{\"abci_block\":{{\"time\":\"2026-12-16T19:00:{second:02}\",\
+             \"signed_action_bundles\":[]}},\"resps\":{{\"Full\":[]}}}}\n"
+        )
+    }
+
+    /// Read until `n` blocks came, and give the second of each block time.
+    fn read(
+        tail: &mut ReplicaTail,
+        tx: &SyncSender<Result<BlockRates, String>>,
+        rx: &Receiver<Result<BlockRates, String>>,
+        n: usize,
+    ) -> Vec<u64> {
+        let mut buf = vec![0; 1 << 16];
+        let mut looked = Instant::now();
+        let mut seconds = Vec::new();
+        let until = Instant::now() + Duration::from_secs(20);
+        while seconds.len() < n && Instant::now() < until {
+            assert_eq!(tail.step(&mut buf, &mut looked, &[5], tx), Ok(true));
+            while let Ok(b) = rx.try_recv() {
+                seconds.push(b.unwrap().ts_ns / 1_000_000_000 % 60);
+            }
+        }
+        seconds
+    }
+
+    /// The reader was held up at the end of a file while the node finished
+    /// it and wrote two more. It reads all three in turn. Going straight to
+    /// the newest would leave the middle file unread, and its blocks, which
+    /// lie between the first and the last block read, would count as read
+    /// with nobody paying.
+    #[test]
+    fn a_file_that_is_no_longer_the_newest_is_still_read() {
+        let root =
+            std::env::temp_dir().join(format!("hyperghost-rates-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let day = root.join("2026-12-12T08-03-58Z/20261216");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("1260150000"), line(1)).unwrap();
+        let mut tail = ReplicaTail::new(&root).unwrap();
+        let (tx, rx) = sync_channel(AHEAD);
+
+        std::fs::write(day.join("1260150000"), line(1) + &line(2)).unwrap();
+        std::fs::write(day.join("1260160000"), line(3)).unwrap();
+        std::fs::write(day.join("1260170000"), line(4)).unwrap();
+        assert_eq!(read(&mut tail, &tx, &rx, 3), [2, 3, 4]);
+
+        // The next day's first file, and one after the node started again,
+        // follow: a lower height in a later directory is still later.
+        let next_day = root.join("2026-12-12T08-03-58Z/20261217");
+        let restarted = root.join("2026-12-17T01-00-00Z/20261217");
+        std::fs::create_dir_all(&next_day).unwrap();
+        std::fs::create_dir_all(&restarted).unwrap();
+        std::fs::write(restarted.join("1260190000"), line(6)).unwrap();
+        std::fs::write(next_day.join("1260180000"), line(5)).unwrap();
+        assert_eq!(read(&mut tail, &tx, &rx, 2), [5, 6]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

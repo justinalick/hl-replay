@@ -195,8 +195,9 @@ pub struct PriorityFeed {
     /// `docs/multi-market.md` for HIP-3).
     pub assets: Vec<u32>,
     /// The longest a block waits for its rates. It waits only while a
-    /// hypothetical order's place depends on them, and not again until the
-    /// feed has caught up once it was late.
+    /// hypothetical order's place depends on them, and, once the feed was
+    /// late, not again until the feed's newest block is no more than this
+    /// older than the block before the one being read.
     pub wait: Duration,
 }
 
