@@ -21,6 +21,7 @@ share a draw across strategies. Separate cells are sampled independently.
 
 Use evaluate on later days. Inspect coverage, attempted counts, lost races,
 joint failures and observed-only p99. No imputation of censored tails.
+With fewer than 100 observed times, p99_ns is simply the longest one.
 None means insufficient observations. Compare these held-out results to
 the existing block-based Delays baseline after converting clocks explicitly.
 This scenario model does not change native simulator latency defaults.
