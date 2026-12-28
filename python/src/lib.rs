@@ -719,6 +719,49 @@ impl Session {
         self.sim_result(py, &sim, fees, risk.as_ref(), None)
     }
 
+    /// One observation per eligible add, measured immediately after priority
+    /// insertion. Keep the frame implementation's FIFO float accumulation so
+    /// equal sizes stay in the same rank bin.
+    fn queue_observations(&self, py: Python<'_>, horizon: u64) -> PyResult<(Vec<f64>, Vec<bool>)> {
+        py.detach(|| {
+            let mut first_fill = std::collections::HashMap::new();
+            let mut end = 0;
+            if self.events.is_empty() {
+                return Err(PyValueError::new_err("the replay has no events"));
+            }
+            for event in self.events.iter() {
+                end = end.max(event.ts_ns);
+                if matches!(event.kind, EventKind::Fill { .. }) {
+                    first_fill.entry(event.oid).or_insert(event.ts_ns);
+                }
+            }
+
+            let mut book = self.seed.clone();
+            let mut ahead = Vec::new();
+            let mut filled = Vec::new();
+            for e in self.events.iter() {
+                book.apply(e).map_err(err)?;
+                if !matches!(e.kind, EventKind::Add { .. }) || end - e.ts_ns < horizon {
+                    continue;
+                }
+                let mut size = 0.0;
+                for (oid, sz) in book.iter_level_orders(e.side, e.px) {
+                    if oid == e.oid {
+                        break;
+                    }
+                    size += sz.0 as f64 / self.sz_div;
+                }
+                ahead.push(size);
+                filled.push(
+                    first_fill
+                        .get(&e.oid)
+                        .is_some_and(|&t| t >= e.ts_ns && t - e.ts_ns <= horizon),
+                );
+            }
+            Ok((ahead, filled))
+        })
+    }
+
     /// Distribution of post-only priority rates over this replay, as JSON
     /// (`hyperghost::priority::distribution`).
     fn priority_fees(&self, rates: PyRef<'_, AloRates>) -> PyResult<String> {
