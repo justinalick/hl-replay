@@ -179,3 +179,97 @@ cached head's block timestamp. Synchronize the hosts. HTTP delay and metric
 caching contribute to age. Ten-second samples can miss brief outages. This
 cannot certify per-block delivery, detect every restart, measure memory
 growth or decide whether to quote.
+
+## Collect host evidence for an unattended day
+
+**Tested on made-up logs and a short demo only.** No mainnet day has been
+collected with it, and none is planned.
+
+Start from a newly started, synchronized service. Use the production
+allocator setting above. Record the server build and node revision in
+your run notes. On Linux, run the collector as the node's user with
+permission to read both processes' /proc entries. Choose the device
+that carries the node writes and a checkpoint directory whose files
+remain visible between samples. Do not use a directory full of unrelated
+writes. The collector starts its own watcher. It never restarts a service.
+
+Save the following as `plan.json` before starting. Set limits appropriate
+to the intended use. The example age limit is the default of `/healthz`: one
+sample past it fails the day. A node writes its own checkpoint every 10,000
+blocks, about 12 minutes, and it is matched some blocks later, so the
+checkpoint limits must leave room for that. The byte counts correspond to the published
+service unit. The collector checks the two client settings against the
+server command line.
+
+```json
+{
+  "coins": ["SOL", "xyz:GOLD"],
+  "max_age_ms": 120000,
+  "max_unverified": 12000,
+  "max_gap_seconds": 20,
+  "max_compare_seconds": 720,
+  "max_checkpoint_seconds": 900,
+  "memory_limit": 4294967296,
+  "max_growth": 33554432,
+  "clients": 32,
+  "buffer_bytes": 67108864
+}
+```
+
+```sh
+python3 scripts/service_evidence.py collect run-01 plan.json \
+  --node "$NODE_PID" --server "$SERVER_PID" --device "$DEVICE" \
+  --checkpoints "$CHECKPOINT_DIR"
+python3 scripts/service_evidence.py report run-01
+```
+
+A fresh directory contains the plan and five-second host samples in
+`host.jsonl` beside `watch.jsonl`. The watcher runs for 24 hours plus
+one minute to cover sampling at both ends. Preserve both files together.
+The report fails without explicit confirmation. Only after verifying
+mainnet provenance, the post-fix build, allocator and absence of manual
+recovery, run the report again with `--attest-mainnet-unattended`.
+That assertion is supplied by the operator. The logs alone cannot prove it.
+
+The report requires at least 24 hours of overlapping observations and
+applies the [watch checks](#audit-a-recorded-run). Process changes, gaps,
+zero observed peers, missing checkpoint writes, failed checkpoints and
+counter resets fail the report. It compares the median post-checkpoint
+RSS floor in the first and final sixths. Each floor is the lowest sample
+within 30 seconds of observing a new match. Its row includes book
+capacity, total reserved bytes, read-ahead backlog and RSS minus reserved
+bytes. The budget conservatively adds all configured client buffers to
+the higher of sampled RSS and process lifetime high-water RSS, even if
+some buffers were already resident. A restart invalidates the run.
+
+Peer counts cover established node TCP connections on ports 4001/4002.
+Disk latency is the change in cumulative read and write milliseconds
+divided by completed operations on the selected device. Checkpoint writes
+are file modification times and sizes, without contents. Sampling misses
+short-lived files. Neither measure establishes why a node stalled.
+A successful report still needs review of the raw evidence.
+
+The synthetic fault and large-book checks can be repeated without a node:
+
+```sh
+cargo build --release --locked --features server
+MALLOC_MMAP_THRESHOLD_=131072 python3 scripts/live_soak.py --blocks 1200000 --json soak.json
+python3 scripts/live_memory.py --checkpoints 12 --env MALLOC_MMAP_THRESHOLD_=131072 --json memory.json
+```
+
+### Synthetic retest on 2026-12-28
+
+A pinned Linux release binary with the server feature and the allocator
+setting above processed 1,200,521 blocks in 323 seconds, or 26.7 hours
+of synthetic chain time. Across 240 injected faults it stopped 96 times,
+with a median outage of 0.19 seconds and a maximum of 0.98 seconds.
+All 2,520 compared books and 137 matched checkpoints agreed. RSS peaked
+at 15 MB in both the middle and final thirds of this small-book run.
+
+The separate 100,000-order test processed 3.7 million events over 12
+checkpoint intervals with zero stops. Peak sampled RSS was 102 MB.
+Median post-checkpoint readings by sixth were 48, 56, 66, 75, 101 and
+69 MB. That short series does not establish flat memory on mainnet.
+Both tests used the same binary across restarts (SHA-256
+`81c175d6c8599bd2670b34c5ed31f57e45aa69e3c400f7dfb03950949b4619f0`).
+The 24-hour mainnet requirement remains open.
