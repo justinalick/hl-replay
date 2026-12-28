@@ -34,7 +34,7 @@ Read alone, the net column says to be slower. The intervals say this window cann
 - **`clear_to`** is the same, counting only delays whose whole interval is above zero. Rely on this one.
 - **`profitable_again`** lists slower delays that make money after a faster one did not. That is usually noise, and a caveat says so.
 
-A window is what [`kit.sweep`](kit.md#sweeps) takes: a fixture, `paths`, or an archive, which is streamed. Several windows are added up, and each starts flat with a fresh strategy. A delay counts blocks that touch the coin, so `delay_ms` is an average, longer when the coin is quiet ([limits](limits.md#latency_in_blocks)). To find your own delay, use [`order_latency`](order-latency.md).
+A window is what [`kit.sweep`](kit.md#sweeps) takes: a fixture, `paths`, an archive, which is streamed, or hours of the free [July 2026 dataset](data.md#many-hours-of-july-2026). `data.july_2026_days` lists one window per day, and [ten days of SOL](july-days.md) shows the result. Several windows are added up, and each starts flat with a fresh strategy. A delay counts blocks that touch the coin, so `delay_ms` is an average, longer when the coin is quiet ([limits](limits.md#latency_in_blocks)). To find your own delay, use [`order_latency`](order-latency.md).
 
 ## Is it luck?
 
@@ -49,11 +49,13 @@ The run is cut into minutes (`bucket_s`), and the PnL of each minute, marked at 
 | Verdict | Meaning |
 |---|---|
 | `profit`, `loss` | The interval is all above, or all below, zero |
-| `unclear` | It includes zero: the result cannot be told apart from luck |
+| `unclear` | An interval includes zero: the result cannot be told apart from luck |
 | `too_short` | Fewer than 10 stretches made or lost money, or they move together at every length the window allows |
 | `no_trades` | Nothing traded |
 
-**With a few days of data, expect `unclear`.** Even a clear verdict is about the hours replayed. Below five days the text says that the interval does not cover how other days differ.
+**With a few days of data, expect `unclear`.** Below five days, even a clear verdict is about the hours replayed, and the text says so.
+
+`by_day` lists the net PnL of each UTC day. From five days up, `day_low` and `day_high` are a second interval, Student's t with whole days as the observations, and the verdict is `profit` or `loss` only when both intervals exclude zero. Minutes of one day share its trend, so an interval over minutes alone can call a few good days an edge. A day with few hours counts as one day like any other.
 
 How often a 95% interval holds the true value, on made-up PnL with no edge (3,000 series per cell, `scripts/backtest_coverage.py`):
 

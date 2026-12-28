@@ -607,13 +607,13 @@ Who: anyone testing a quoting strategy without a node. Why: the July 2026 hours 
 
 Checked on 2026-12-28: two joined hours pass every check (SOL 80,898 blocks, BTC 86,963, each the sum of its two hours). Two hours of SOL still left a simple quoter's result unclear. One BTC hour peaks at 0.9 GB, so days must run hour by hour.
 
-- [ ] A range of July hours is fetched with one call that resumes after a failure and downloads the files shared by all coins once
-- [ ] Sweep, break-even and walk-forward accept July hours
-- [ ] Hours run one at a time with position, orders and queue places carried over. One full day run this way gives the same fills as that day run whole
-- [ ] A missing block stops the run or splits it into labeled segments, never silently
-- [ ] Results are reported per day with intervals, with days held out
-- [ ] Gzip files joined with `cat` are read to the end. Today `OxfordReplay` reads the first one only and reports success
-- [ ] A clean install reproduces a ten-day example on a laptop, with its peak memory, download size and time written down
+- [x] A range of July hours is fetched with one call that resumes after a failure and downloads the files shared by all coins once
+- [x] Sweep, break-even and walk-forward accept July hours
+- [x] Hours run one at a time with position, orders and queue places carried over. One full day run this way gives the same fills as that day run whole
+- [x] A missing block stops the run or splits it into labeled segments, never silently
+- [x] Results are reported per day with intervals, with days held out
+- [x] Gzip files joined with `cat` are read to the end. `OxfordReplay` in 0.14.0 reads the first one only and reports success
+- [ ] A clean install reproduces a ten-day example on a laptop, with its peak memory, download size and time written down. [Ten days of SOL](docs/july-days.md) has the numbers from a clean install, on a cloud machine with 4 cores; a laptop is still to be tried
 
 Dropped if books fail their checks where hours join and the cause can't be fixed: these files have no checkpoints, and an hour starts with only the orders it later touches.
 

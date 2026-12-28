@@ -27,10 +27,15 @@ one module. `Context`, the object a strategy receives, is described in
     options:
       members:
         - coverage
+        - fetch_july_2026
+        - fetch_july_2026_hours
+        - july_2026_days
+        - july_2026_stretches
         - fetch_oxford
         - fetch_node
         - node_segments
         - FetchError
+        - DatasetError
 
 ::: hyperghost.kit
 
