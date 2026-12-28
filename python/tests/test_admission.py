@@ -26,6 +26,8 @@ def test_continuous_margin_and_fill_recheck():
         == "margin"
     )
     assert check(h, rule, 10, 99, cut, 1, 100).reason == "unknown"
+    # The same rule read again after a restart must not block orders.
+    assert check(h, replace(rule, seen_ns=900), 10, 900, cut, 9, 100).allowed
     h.close()
 
 

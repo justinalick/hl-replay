@@ -307,7 +307,9 @@ and 2 and at least one other CPU are allowed. The first CPU runs the
 publisher and the WebSocket loop. The second is for a **separate reader**.
 Pin that reader yourself with `pin_current_thread(2)` or `taskset -c 2`.
 The server starts the monitor and live helpers with both CPUs excluded
-from their inherited mask. Duplicate, unavailable or insufficient CPUs
+from their inherited mask. Helpers it starts later, to read a checkpoint,
+compare the book with it or ask the info server, leave the publisher's CPU
+before they do any work. Duplicate, unavailable or insufficient CPUs
 fail startup. Launch without this flag to retain the existing placement.
 
 This cannot reserve cores or move unrelated jobs. Check physical core and

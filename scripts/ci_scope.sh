@@ -9,9 +9,10 @@
 #
 # The account runs few Mac jobs at once, so a pull request gets one only when
 # it touches something that differs on a Mac: file watching, the atomic file
-# writes, dependencies, or CI itself. A release changes Cargo.toml, so its
-# pull request always runs every system. So does every push to main, which
-# does not use this script.
+# writes, the local binary feed and the `serve` command that starts it (Unix
+# sockets, with parts only Linux has), dependencies, or CI itself. A release
+# changes Cargo.toml, so its pull request always runs every system. So does
+# every push to main, which does not use this script.
 set -euo pipefail
 
 code=false
@@ -24,6 +25,8 @@ while IFS= read -r path; do
     case "$path" in
     src/live.rs | src/live/* | src/server.rs | src/monitor.rs | \
         src/hftbacktest/staging.rs | tests/*live* | tests/monitor.rs | tests/server_fixture.rs | \
+        src/native.rs | src/native/* | tests/native_alloc.rs | examples/native_latency.rs | \
+        src/cli/mod.rs | \
         Cargo.toml | Cargo.lock | python/Cargo.toml | python/pyproject.toml | \
         .github/workflows/ci.yml | scripts/ci_scope.sh | scripts/check_wheel_cli.py)
         mac=true

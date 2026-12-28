@@ -154,7 +154,7 @@ def main():
     touched = set(events["oid"])
     idle = next(r for r in reversed(seed) if r["oid"] not in touched)
 
-    probe = HyperghostProbe({b[0]["ts_ns"] for b in blocks[10:-10:20]})
+    probe = HyperghostProbe({b[0]["ts_ns"] for b in blocks[19::20]})
     fills = replay.simulate(probe, latency=1).fills
     ours = set(fills["order_id"].to_list())
     print(f"{len(probe.plan)} IOC orders; hyperghost fills {len(ours)}")

@@ -141,9 +141,11 @@ impl Live {
             rx,
         });
         let wake = self.waker();
+        let cpus = self.helper_cpus;
         let worker = std::thread::Builder::new()
             .name("checkpoint-verify".into())
             .spawn(move || {
+                super::placement::keep_to(cpus);
                 let started = Instant::now();
                 let result = compare(h, books, &prefix, checkpoints, &markets);
                 drop(prefix);

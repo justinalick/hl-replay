@@ -35,6 +35,8 @@
 - `hl-market status`, `export`, `scan`, `live` and `replay` end with one error line and exit status 2 on a tape that is missing or not a tape, as `liquidity` and `toxicity` did. Before, they printed a Python traceback.
 - **From a checkout:** `cargo run --release` in `xval/`, the command in [docs/cross-validation.md](docs/cross-validation.md), works again. It stopped when the crate got a second program. `xval/Cargo.lock` named 0.13.0, so `cargo build --locked` failed there; `scripts/check_version.sh` now checks it and `CITATION.cff` before a release.
 - **From a checkout:** `pip install ./terminal` left `build/` and `*.egg-info/` untracked, and `cargo package` stopped on them. Both are ignored now.
+- `serve --native-socket` ends with exit status 1 when its listener fails between two blocks, as it already did when the listener failed while a block was sent. Before, it ended with status 2 and the usage text, the status of a command line that can't work, which `deploy/hyperghost-serve.service` never restarts. A server out of file descriptors got there (#245).
+- `serve --native-cpus` keeps the threads that read a checkpoint, compare the book with it and ask the info server off the publisher's and the reader's CPUs, as [docs/native-feed.md](docs/native-feed.md#concurrent-workloads) says. They start while the server runs and inherited the publisher's one CPU, so each checkpoint was read and compared on the CPU set aside for the feed. In Rust, a `Live` opened inside `native::linux::with_background_cpus` keeps its later helper threads on those CPUs too (#237, #245).
 
 ### Faster
 

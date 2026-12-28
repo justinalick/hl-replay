@@ -357,10 +357,6 @@ fn setups(paid: &[u64]) -> Vec<(&'static str, Setup)> {
 /// `insertBefore` adds) a run cut at EVERY block boundary, and one cut at a
 /// few boundaries with empty windows in between, equals the whole run.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "minutes in a debug build: run with --release"
-)]
 fn checked_sol_cut_at_every_block_boundary_equals_the_whole_run() {
     let (data, cks) = sol();
     let seed = seed_of(&data, &cks);
@@ -396,10 +392,6 @@ fn checked_sol_cut_at_every_block_boundary_equals_the_whole_run() {
 /// priority rates read from `replica_cmds` (the `young` deque, `behind`
 /// lists and priority windows cross every boundary).
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "minutes in a debug build: run with --release"
-)]
 fn checked_gold_with_priority_rates_cut_at_every_block_equals_the_whole_run() {
     let (data, cks) = gold();
     let seed = seed_of(&data, &cks);
