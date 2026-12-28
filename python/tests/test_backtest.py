@@ -534,8 +534,20 @@ def test_break_even_tells_a_clear_loss_from_an_unclear_result(monkeypatch):
     assert lost["clear_to"] is None and unclear["clear_to"] is None
     assert "the loss is larger than chance explains" in lost["caveats"][0]
     assert not any("cannot be told apart from luck" in c for c in lost["caveats"])
-    # Its net is exactly zero: neither a profit nor a loss.
-    assert "the result cannot be told apart from luck" in unclear["caveats"][0]
+    # The made-up noise sums to a loss of 4.4 there, so the caveat does not call it a profit.
+    assert unclear["rows"][0]["net"] == pytest.approx(-4.4, abs=0.01)
+    assert "the loss cannot be told apart from luck" in unclear["caveats"][0]
+
+
+def test_break_even_says_so_when_nothing_traded_at_the_fastest_delay(monkeypatch):
+    """A quoter that is never filled has no profit and no loss to tell from luck."""
+    monkeypatch.setattr(sys.modules[__name__], "noise", lambda n, seed=1: dict.fromkeys(range(n), 0.0))
+    _made_up(monkeypatch, lambda w, p, k: 0.0)
+    got = backtest.break_even({"strategy": "x", "latencies": [1, 2], "windows": [{"label": "a"}]})
+    assert [(r["verdict"], r["net"]) for r in got["rows"]] == [("no_trades", 0.0)] * 2
+    assert got["break_even"] is None and got["clear_to"] is None
+    said = [c for c in got["caveats"] if "fastest delay" in c]
+    assert len(said) == 1 and "nothing traded" in said[0] and "luck" not in said[0]
 
 
 @pytest.mark.parametrize("change, match", [

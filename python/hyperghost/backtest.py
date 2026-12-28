@@ -599,8 +599,9 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
                        "delay in this data.")
     elif clear is None:
         net = rows[0]["net"]
-        caveats.append(f"At the fastest delay the {'profit' if net > 0 else 'loss' if net < 0 else 'result'} "
-                       "cannot be told apart from luck, so the data does not support any break-even delay.")
+        what = ("nothing traded" if rows[0]["verdict"] == "no_trades" else
+                f"the {'profit' if net > 0 else 'loss' if net < 0 else 'result'} cannot be told apart from luck")
+        caveats.append(f"At the fastest delay {what}, so the data does not support any break-even delay.")
     return _finish(cfg, rates, [kit._resolved(w, "run") for w in windows], caveats, runs,
                    {"break_even": best, "reached_end": n == len(rows), "clear_to": clear,
                     "profitable_again": again, "rows": rows}, out)
