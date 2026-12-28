@@ -58,7 +58,7 @@ Each order drew its delay, so the result is one possible run and changes with `s
 
 **Trigger:** `cancel_timing="after_takers"`.
 
-Simulated cancels run after the block's takers: the counterfactual to Hyperliquid's cancels-first rule, for measuring what that rule is worth, not a model of the exchange.
+Simulated cancels run after the block's takers: the opposite extreme of Hyperliquid's cancels-first rule, for putting a ceiling on what that rule keeps from trading, not a model of the exchange.
 
 **Evidence:** [cancel-first.md](cancel-first.md).
 

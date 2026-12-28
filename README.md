@@ -22,7 +22,7 @@ The ghost is your order. The SP500 orders around it are real, from a private rec
 | **11,939 of 11,939** | orders match after a replay from one node checkpoint to the next, in exact queue order at all 9,255 price levels. Any mismatch stops the run. [How it is tested](https://justinalick.github.io/hyperghost/correctness/) |
 | **64% of a possible 68%** | of real fills found, by value. The test hides a real resting order and submits a copy. Hiding it also deletes the trades that hit it, hence the ceiling. Ten days of BTC, ETH and SOL, July 2026. [Results, intervals and seven other coins](https://justinalick.github.io/hyperghost/fidelity-july/) |
 | **78 ns** | per book update at the median, 327 ns at p99, on an hour of BTC (Oxford data, shared cloud VM). No heap allocation in the replay. [Benchmarks](https://justinalick.github.io/hyperghost/benchmarks/) |
-| **10.4%** | of maker volume would move to quotes their owners had canceled if Hyperliquid did not cancel before takers trade; at most 0.9% would be added. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
+| **At most 10.4%** | of maker volume would move to quotes their owners had canceled if takers ran before cancels in every block, the reverse of Hyperliquid's rule. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
 
 ## Try it
 
