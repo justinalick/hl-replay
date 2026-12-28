@@ -1,13 +1,13 @@
 <img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="72" align="right">
 
-# hyperghost · Hyperliquid L4 replay and backtesting
+# hyperghost
 
 [![CI](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/hyperghost?label=pypi)](https://pypi.org/project/hyperghost/)
 [![crates.io](https://img.shields.io/crates/v/hyperghost)](https://crates.io/crates/hyperghost)
 [![docs.rs](https://img.shields.io/docsrs/hyperghost)](https://docs.rs/hyperghost)
 
-**Would your order have filled?** Replay Hyperliquid’s order book in Rust or Python. Measure queue position, simulate fills and vary latency in blocks.
+**Would your order have filled?** Replay Hyperliquid’s L4 order book and backtest in Rust or Python. Measure queue position, simulate fills and vary latency in blocks.
 
 **[▶ Replay one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · [Run Python below](#try-it) · [Test latency sensitivity](https://justinalick.github.io/hyperghost/backtest/) · [Follow a node](https://justinalick.github.io/hyperghost/live/)
 
