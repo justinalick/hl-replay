@@ -39,3 +39,13 @@ def test_settle_once_relist_and_rollback():
     assert new.key != base.key and h.at(base.market, 12, 100) == new
     assert h.settlements(base.market, 12, 100) == {base.key: end}
     h.close()
+
+
+def test_seeing_a_definition_again_keeps_the_first_receipt():
+    h = History(":memory:")
+    assert h.record(base)
+    assert not h.record(replace(base, seen_ns=900))
+    assert h.at(base.market, 10, 100) == base
+    with pytest.raises(ValueError, match="conflicting"):
+        h.record(replace(base, seen_ns=900, tick=2))
+    h.close()

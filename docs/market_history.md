@@ -5,7 +5,9 @@ per dataset. Call record(Definition(...)) on each effective change with
 the height it took effect and the first local UTC observation in nanoseconds.
 Pass complete normalized definitions from the desk metadata recorder.
 Feed exactly one canonical definition per market per effective block.
-Identical records deduplicate. An inconsistent revision requires investigation.
+Seeing the same definition again, such as after a recorder restart, changes
+nothing and keeps the first observation time. An inconsistent revision
+requires investigation.
 
     from hyperghost.market_history import Definition, History
     h = History(":memory:")

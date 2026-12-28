@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 
 def _int(value, minimum=0):
@@ -90,7 +90,7 @@ class History:
         self.db.close()
 
     def record(self, rule: Definition):
-        """One effective change per height. Duplicate observations are idempotent."""
+        """One effective change per height. Seeing it again keeps the first receipt."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             found = self.db.execute(
@@ -99,7 +99,7 @@ class History:
             ).fetchone()
             if found:
                 old = Definition(**json.loads(found[0]))
-                if old != rule:
+                if old != replace(rule, seen_ns=old.seen_ns):
                     raise ValueError("conflicting definition")
                 return False
             self.db.execute(
