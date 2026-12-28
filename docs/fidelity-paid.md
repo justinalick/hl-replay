@@ -35,7 +35,7 @@ This stage settled one choice the plan had left open. The simulator took an orde
 | GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.8, 22.4] | 16.1% | 100.0% | 0 |
 | **All** | 5,323,418 | 370.8 M | **64.0% [59.5, 67.8]** | 65.3% | 97.9% [97.2, 98.5] | 22 |
 
-Intervals are 95% bootstrap over five-minute buckets. They show the spread within one evening, not between days.
+Intervals are 95% bootstrap over five-minute buckets. They show the spread within one evening, not between days. **They are probably too narrow.** The buckets are counted from each window's first block, and on the earlier test of the same evening that cut the busiest five minutes in two: its interval went from [54.6, 65.6] to [51.8, 68.3] once the buckets followed the UTC clock ([fidelity-node.md](fidelity-node.md#results)). The intervals on this page were not recomputed, because that takes the order-level outputs, which are kept off the repository.
 
 - **Where the simulator loses.** It places a new order after its block's recorded post-only orders and then lets it go ahead by rate. 69.4% of the twins that paid to go ahead stand exactly where the real order stood, 30.5% behind it and 0.1% (608) ahead. Orders that paid nothing are much the same: 69.0% and 31.0%.
 - **By coin.** BTC 68.3%, ETH 69.2%, SOL 54.5%. SOL is low because its exact place is low too (55.1%).
@@ -46,7 +46,7 @@ Intervals are 95% bootstrap over five-minute buckets. They show the spread withi
 
 ## What it does to the earlier number
 
-The earlier test gave 60.5% with every twin paying nothing, over orders with 63.9% of maker fill notional. On that same set of orders:
+The earlier test gave 60.5% with every twin paying nothing, on orders that took 62.4% of maker fill notional (63.9% could be held out; 20 GTC orders whose copy took liquidity on arrival are left out of both tests). On that same set of orders:
 
 | | Fill recall | Lost to placement |
 |---|---:|---:|
@@ -54,7 +54,7 @@ The earlier test gave 60.5% with every twin paying nothing, over orders with 63.
 | This run, orders that paid with nobody to go ahead of get twins that pay nothing | 60.3% | 3.3 points |
 | This run, each twin pays its own order's rate | 62.6% [56.9, 67.5] | 1.1 points |
 
-So about two thirds of what looked like placement error came from giving twins of paying orders no fee. The second row is not identical to the first, probably because real orders' rates are now known: a later order that paid goes ahead of a twin that didn't by its rate, not only where the data shows a jump. That was not isolated. With the orders that went ahead included, the test covers **84.9%** of maker fill notional and gives 64.0%.
+So about two thirds of what looked like placement error came from giving twins of paying orders no fee. The second row is not identical to the first, probably because real orders' rates are now known: a later order that paid goes ahead of a twin that didn't by its rate, not only where the data shows a jump. That was not isolated. With the orders that went ahead included, the test runs on orders that took **83.4%** of maker fill notional (84.9% could be held out) and gives 64.0%.
 
 ## What this does not show
 

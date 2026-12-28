@@ -147,6 +147,22 @@ def test_published_report_reproduces():
     assert text.strip() == published.strip()
 
 
+def test_published_single_day_report_reproduces(tmp_path, capsys):
+    # The first day's page drew its intervals from the older sums until
+    # 2026-12-28, after the two-day report had moved to UTC buckets.
+    target = tmp_path / "results.json"
+    node.report(str(ROOT / "study/fidelity-node/node_sums_utc.json.gz"), str(target))
+    text = capsys.readouterr().out
+    assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
+    assert "| **BTC+ETH+SOL** | 60.5% [51.8, 68.3] | 63.7% [55.6, 70.7] | 58.1% [48.9, 66.3] |" in text
+    published = json.loads((ROOT / "docs/fidelity-node-results.json").read_text())
+    assert json.loads(target.read_text()) == published
+    # Counted from each window's first block, the same orders give the
+    # interval published before (docs/corrections.md).
+    node.report(str(ROOT / "study/fidelity-node/node_sums.json.gz"))
+    assert "| **BTC+ETH+SOL** | 60.5% [54.6, 65.6] |" in capsys.readouterr().out
+
+
 def test_utc_sums_hold_the_same_orders_as_the_first_published_sums():
     old = [ROOT / "study/fidelity-node" / f for f in ("node_sums.json.gz", "node_sums_20261224.json.gz")]
     with pytest.raises(ValueError, match="cannot recover exact UTC"):

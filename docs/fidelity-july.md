@@ -1,8 +1,8 @@
 # Fidelity on public 2026 data: ten days, ten coins
 
-**Answer.** On 40 hours from ten days (2026-07-22 to 07-31), the simulator recovers **64.1% [60.1, 68.1]** of the real maker fill notional of held-out resting orders in BTC, ETH and SOL. The interval has days as clusters. Single days run from **55.3% to 70.7%**. On seven other perps it recovers less: **56.8% [53.3, 60.4]**. If every same-level add in the 400 ms post-only window goes ahead, BTC, ETH and SOL come to 59.8% [55.6, 64.0].
+**Answer.** On 39 hours from ten days (2026-07-22 to 07-31; four a day were drawn and one failed its checks for every coin), the simulator recovers **64.1% [60.1, 68.1]** of the real maker fill notional of held-out resting orders in BTC, ETH and SOL. The interval has days as clusters. Single days run from **55.3% to 70.7%**. On seven other perps it recovers less: **56.8% [53.3, 60.4]**. If every same-level add in the 400 ms post-only window goes ahead, BTC, ETH and SOL come to 59.8% [55.6, 64.0].
 
-**The simulator is not free of false fills.** 17 of 82,454,303 held-out orders that never traded got a predicted fill. The two smaller tests had found none. All 17 are GTC orders, and the cause is known ([below](#the-17-false-fills)).
+**The simulator is not free of false fills.** 17 of 82,454,303 held-out orders that never traded got a predicted fill. The Oxford test and the node test without fees had found none; the node test where each copy pays its order's fee found 22 in 5.3 million ([fidelity-paid.md](fidelity-paid.md)). All 17 are GTC orders, and the cause is known ([below](#the-17-false-fills)).
 
 This is the first 2026 result that shows how much a day matters, and the first that anyone can rebuild from the raw data. Like the other held-out numbers it is a floor for an order you add yourself, not an estimate of its error ([why](fidelity.md#why-the-held-out-test-is-a-floor)).
 
@@ -61,7 +61,7 @@ The data does not say in what order a block's takers and GTC orders arrive, so t
 
 ## What this does not show
 
-- **Orders that paid a priority fee.** They took 11.3% [9.9, 12.7] of maker fills in BTC, ETH and SOL, against 23.3% and 29.1% on the two December days. The test covers orders with 80.7% of maker fills. The dataset has no fee rates, so a copy cannot pay what its order paid. On two hours of node data where the rates are known, the simulator recovers 68.2% of those orders' fills ([fidelity-paid.md](fidelity-paid.md)).
+- **Orders that paid a priority fee.** They took 11.3% [9.9, 12.7] of maker fills in BTC, ETH and SOL, against 23.3% and 29.1% on the two December days. Orders the test can hold out took 80.7% of maker fills. The rates are measured on 78.5%: 2,203 GTC orders with $86 M of fills are left out, because their copy took liquidity on arrival (on the seven other perps 1,030 orders with $20 M, so 82.6% of 85.9%). The dataset has no fee rates, so a copy cannot pay what its order paid. On two hours of node data where the rates are known, the simulator recovers 68.2% of those orders' fills ([fidelity-paid.md](fidelity-paid.md)).
 - **HIP-3 markets.** The dataset has none. xyz:GOLD is known only from [our node](fidelity-node.md#a-second-day-2026-12-24), and too thinly.
 - **Other months.** These are ten days in a row.
 - **The book against the exchange's.** The dataset has no checkpoints. Each hour is checked against its own order statuses and trades.
