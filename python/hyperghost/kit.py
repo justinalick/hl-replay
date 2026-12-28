@@ -33,6 +33,8 @@ from pathlib import Path
 
 import hyperghost
 
+from . import _hours
+
 __all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decompose", "delay_range",
            "sweep"]
 
@@ -348,6 +350,8 @@ def _resolved(spec, role):
     market, lo, hi = _bounds(spec)
     out = {"label": spec.get("label"), "role": role, "market": market, "seed_block": lo, "to_block": hi,
            "files_sha256": None}
+    if "july_2026" in spec:
+        out["files_sha256"] = _hours.files_sha256(spec)
     if "archive" in spec:
         m, paths = _archive_paths(spec["archive"], spec.get("blocks"))
         used = {Path(x).name for k in ("diffs", "fills", "statuses", "checkpoints") for x in (paths[k] or [])}
@@ -358,9 +362,10 @@ def _resolved(spec, role):
 
 def _source(spec):
     # Bounds, provenance and simulation must all use the same recording.
-    keys = [key for key in ("fixture", "paths", "archive") if key in spec]
+    keys = [key for key in ("fixture", "paths", "archive", "july_2026") if key in spec]
     if len(keys) != 1:
-        raise ValueError(f"window {spec.get('label')!r}: give exactly one of 'fixture', 'paths' or 'archive'")
+        raise ValueError(f"window {spec.get('label')!r}: give exactly one of 'fixture', 'paths', 'archive' or "
+                         "'july_2026'")
     return keys[0]
 
 
@@ -375,6 +380,8 @@ def _load(spec):
 
 
 def _bounds(spec):
+    if _source(spec) == "july_2026":
+        return _hours.bounds(spec)
     if _source(spec) == "archive":
         m, _ = _archive_paths(spec["archive"], spec.get("blocks"))
         return m["market"], m["from_block"] - 1, m["to_block"]
@@ -385,6 +392,36 @@ def _bounds(spec):
 _CACHE: dict = {}
 # The numeric fields of a sweep row, any of which ``select`` can maximize.
 _SELECTABLE = frozenset({"net", "gross", "fees", "position", "spread", "markout", "inventory", "fills", "blocks"})
+
+
+def _stretch(windows, jobs):
+    """Every variant of ``jobs`` over one stretch of July 2026 hours."""
+    mids = []
+
+    def each():
+        for w in windows:
+            mids.extend(_mids(w, mids[-1] if mids else None))
+            yield w
+
+    sims = _simulate_together(each(), jobs)
+    return [_numbers(sim, decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids))
+            for sim, job in zip(sims, jobs)]
+
+
+def _simulate_together(windows, jobs):
+    """One simulation per job over one pass of ``windows``. The jobs differ
+    in strategy and in latency at most."""
+    opts = dict(jobs[0]["simulate"])
+    opts.pop("latency", None)
+    return hyperghost._segments(
+        windows, [(_strategy_class(j["strategy"])(**j["params"]), j["simulate"].get("latency", 1)) for j in jobs],
+        **opts)
+
+
+def _numbers(sim, parts):
+    return {"fills": sim.fills.height, "blocks": sim.blocks,
+            **{k: float(sim.pnl[k]) for k in ("net", "gross", "fees", "position")},
+            **{k: parts[k] for k in ("spread", "markout", "inventory", "horizon_truncated")}}
 
 
 def _run(job, *, cache=_CACHE):
@@ -410,11 +447,7 @@ def _run(job, *, cache=_CACHE):
     else:
         sim = r.simulate(strat, **opts)
         parts = decompose(r, sim, horizon_blocks=job["horizon_blocks"])
-    row = {"window": job["window"].get("label"), "params": job["params"],
-           "fills": sim.fills.height, "blocks": sim.blocks}
-    row.update({k: float(sim.pnl[k]) for k in ("net", "gross", "fees", "position")})
-    row.update({k: parts[k] for k in ("spread", "markout", "inventory", "horizon_truncated")})
-    return row
+    return {"window": job["window"].get("label"), "params": job["params"], **_numbers(sim, parts)}
 
 
 def _grid(grid):
@@ -448,8 +481,12 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
          "train": [{"label": "2026-12-16 BTC", "archive": "hl-data/btc-2026-12-16"}],
          "test":  [{"label": "2026-12-17 BTC", "archive": "hl-data/btc-2026-12-17"}]}
 
-    A window is ``{"fixture": "SOL"}``, ``{"paths": <NodeReplay arguments>}``
-    or ``{"archive": <a fetch_node directory>}`` (streamed interval by
+    A window is ``{"fixture": "SOL"}``, ``{"paths": <NodeReplay arguments>}``,
+    ``{"july_2026": "SOL", "start": "2026-07-19T00:00Z", "hours": 24,
+    "dir": "july"}`` (hours fetched with
+    :func:`hyperghost.data.fetch_july_2026_hours`, run as one where they can
+    be joined; the row's ``stretches`` and ``left_out`` and a caveat say where
+    not) or ``{"archive": <a fetch_node directory>}`` (streamed interval by
     interval; add ``"blocks": [from, to]`` to use only the intervals that
     overlap them, so one day can give a training and a test window; a
     ``blocks=`` fetch is used for the intervals it holds). Relative paths
@@ -521,6 +558,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
             f"The chosen variant is the best of {len(variants)} on the training windows; only the "
             "test rows are an estimate, and they too vary from day to day.",
             "Fills lean conservative and other traders do not react (docs/limits.md).",
+            *_hours.caveats(train + test),
             *_option_caveats(sim_opts),
         ],
     }
@@ -543,15 +581,38 @@ def _option_caveats(options, latencies=()) -> list[str]:
     return out
 
 
-def _map(jobs, workers, run=_run):
-    if workers == 1 or len(jobs) == 1:
+def _batch(jobs, run, stretch, *, cache=None):
+    """The rows of jobs that share a window, or of one job."""
+    if "july_2026" in jobs[0]["window"]:
+        return _hours.run(jobs, stretch)
+    return [run(j) if cache is None else run(j, cache=cache) for j in jobs]
+
+
+def _map(jobs, workers, run=_run, stretch=_stretch):
+    """A row per job, in order. Jobs on one july_2026 window run together,
+    since loading its hours takes far longer than simulating them."""
+    batches, of = [], {}
+    for i, j in enumerate(jobs):
+        key = json.dumps(j["window"], sort_keys=True) if "july_2026" in j["window"] else i
+        if key not in of:
+            of[key] = len(batches)
+            batches.append([])
+        batches[of[key]].append(i)
+    todo = [[jobs[i] for i in b] for b in batches]
+    if workers == 1 or len(todo) == 1:
         # A spawned worker exits after this batch. Give in-process runs
         # the same lifetime, even when a later call reuses the path.
         cache = {}
-        return [run(j, cache=cache) for j in jobs]
-    import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor
+        done = [_batch(b, run, stretch, cache=cache) for b in todo]
+    else:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
 
-    n = workers or min(len(jobs), os.cpu_count() or 1)
-    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
-        return list(ex.map(run, jobs))
+        n = workers or min(len(todo), os.cpu_count() or 1)
+        with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+            done = list(ex.map(_batch, todo, itertools.repeat(run), itertools.repeat(stretch)))
+    rows = [None] * len(jobs)
+    for b, some in zip(batches, done):
+        for i, row in zip(b, some):
+            rows[i] = row
+    return rows

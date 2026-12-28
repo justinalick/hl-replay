@@ -5,6 +5,7 @@ by hand, and the retest logic on runs with made-up PnL."""
 import json
 import math
 import random
+import statistics
 import shutil
 from pathlib import Path
 
@@ -152,7 +153,7 @@ def test_interval_says_when_funding_is_left_out(tmp_path):
 # --- the interval and its verdict -----------------------------------------
 
 def test_t_quantiles_match_the_tables():
-    for df, want in ((9, 2.2622), (11, 2.2010), (30, 2.0423), (100, 1.9840)):
+    for df, want in ((4, 2.7764), (9, 2.2622), (11, 2.2010), (30, 2.0423), (100, 1.9840)):
         assert backtest._t975(df) == pytest.approx(want, abs=1e-3)
 
 
@@ -199,6 +200,28 @@ def test_the_text_warns_about_few_days():
     week = {k * 1440 + m: x for k in range(5) for m, x in noise(30, seed=k).items()}
     got = backtest._judge(week, 60)
     assert got["days"] == 5 and "day" not in got["text"]
+
+
+def test_a_verdict_must_also_stand_out_from_day_to_day():
+    # Every minute of a day shares that day's drift, so the minutes agree with
+    # one another and the days do not.
+    def days(*drifts):
+        return {k * 1440 + m: x + d for k, d in enumerate(drifts) for m, x in noise(600, seed=k).items()}
+
+    got = backtest._judge(days(0.5, -0.2, 0.4, -0.2, 0.5, 0.3), 60)
+    if got["bucket_s"] == 60:
+        assert got["low"] > 0
+    assert got["day_low"] < 0 < got["day_high"] and got["verdict"] in ("unclear", "too_short")
+    assert [d["day"] for d in got["by_day"]][:2] == ["1970-01-01", "1970-01-02"]
+    assert sum(d["net"] for d in got["by_day"]) == pytest.approx(got["net"])
+
+    steady = backtest._judge(days(*[0.5] * 6), 60)
+    assert steady["verdict"] == "profit" and steady["day_low"] > 0 and "6 days" in steady["text"]
+    totals = [d["net"] for d in steady["by_day"]]
+    half = 2.5706 * statistics.stdev(totals) * math.sqrt(6)
+    assert steady["day_high"] - steady["net"] == pytest.approx(half, rel=1e-3)
+    few = backtest._judge(days(*[0.5] * 4), 60)
+    assert few["day_low"] is None and few["verdict"] == "profit" and "4 days" in few["text"]
 
 
 def test_interval_on_the_fixture_is_unclear(sol):
@@ -277,7 +300,7 @@ def _made_up(monkeypatch, pnl):
         i = labels.setdefault(w["label"], len(labels))
         return w.get("market", "SOL"), 100 * w.get("at", i), 100 * w.get("at", i) + 100
 
-    def run(jobs, workers, fn):
+    def run(jobs, workers, *fns):
         rows = []
         for j in jobs:
             w, k = j["window"], j["simulate"].get("latency")
