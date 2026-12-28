@@ -6,6 +6,7 @@
 //! cargo run --release --example holdout_paid -- \
 //!     <node dir> <checkpoints dir> <COIN> <LABEL> <asset id> <replica_cmds files...> \
 //!     [--from B] [--to B] [--sz-decimals D] [--placements-only] [--first-in-block]
+//!     [--relative-buckets]
 //! ```
 //!
 //! The window is verified against every checkpoint in it first. Then:
@@ -23,6 +24,12 @@
 //! order: the twin pays what the order paid and is placed first in its block
 //! ([`hyperghost::sim::Simulator::assume_first_in_block`]), the other bound of
 //! in-block placement (`docs/fidelity-node.md`).
+//!
+//! The sums are kept per five minutes of add time, the clusters the report's
+//! bootstrap redraws. A bucket is five minutes of the UTC clock, the same for
+//! every coin and every part of a recording. `--relative-buckets` counts them
+//! from the window's first event instead: the first published method, whose
+//! intervals are too narrow (`docs/corrections.md`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -39,6 +46,10 @@ use serde_json::json;
 
 /// Clusters of the bootstrap: five minutes of add time.
 const BUCKET_NS: u64 = 300_000_000_000;
+/// The names `scripts/fidelity_paid.py` and `scripts/fidelity_node.py` know
+/// the two ways of counting buckets by.
+const UTC_BUCKETS: &str = "utc_epoch_5min_v1";
+const RELATIVE_BUCKETS: &str = "window_relative_5min_v1";
 /// The control's rate: 100 bp, in 10^-8.
 const TOP_RATE: u64 = 1_000_000;
 
@@ -49,6 +60,7 @@ struct Args {
     sz_decimals: Option<u32>,
     placements_only: bool,
     first_in_block: bool,
+    relative_buckets: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -59,6 +71,7 @@ fn parse() -> Result<Args, String> {
         sz_decimals: None,
         placements_only: false,
         first_in_block: false,
+        relative_buckets: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -71,6 +84,7 @@ fn parse() -> Result<Args, String> {
             }
             "--placements-only" => a.placements_only = true,
             "--first-in-block" => a.first_in_block = true,
+            "--relative-buckets" => a.relative_buckets = true,
             _ => a.pos.push(x),
         }
     }
@@ -191,7 +205,7 @@ fn fate(f: Fate) -> &'static str {
 
 #[allow(clippy::cast_precision_loss)] // report figures
 fn cells(
-    start_ns: u64,
+    origin_ns: u64,
     scale: Scale,
     rates: &HashMap<u64, (Group, u64)>,
     own: &[HeldOut],
@@ -216,7 +230,7 @@ fn cells(
         let usd = |lots: u64| lots as f64 * h.px.0 as f64 * unit;
         let (group, rate) = rates[&h.oid];
         let key = (
-            (h.add_ts_ns - start_ns) / BUCKET_NS,
+            (h.add_ts_ns - origin_ns) / BUCKET_NS,
             group.label(),
             fate(h.fate),
             ahead_bucket(usd(h.ahead_at_add.0)),
@@ -471,17 +485,18 @@ fn run(a: &Args) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         )
     };
     let one_block: HashSet<u64> = cands.within_one_block.iter().copied().collect();
-    let (cells, excluded) = cells(
-        first.ts_ns,
-        market.scale,
-        &groups,
-        &own,
-        &zero,
-        &top,
-        &firsts,
-    );
+    // A bucket's number is its place on the UTC clock, so the same five
+    // minutes have one number in every coin and every part of a recording.
+    let origin_ns = if a.relative_buckets { first.ts_ns } else { 0 };
+    let (cells, excluded) = cells(origin_ns, market.scale, &groups, &own, &zero, &top, &firsts);
     let mut out = head;
     out["first_in_block"] = a.first_in_block.into();
+    out["bucket_basis"] = if a.relative_buckets {
+        RELATIVE_BUCKETS
+    } else {
+        UTC_BUCKETS
+    }
+    .into();
     out["coverage"] = coverage(&start, events, market.scale, &groups, &one_block, &rates)?;
     out["excluded_crossed"] = excluded.into();
     out["cell_columns"] = json!(
