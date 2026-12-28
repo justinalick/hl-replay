@@ -157,6 +157,9 @@ class Spy:
     def __init__(self, session):
         self.session, self.asked = session, []
 
+    def report(self):
+        return self.session.report()
+
     def events_raw(self, *args):
         self.asked.append("bytes")
         return self.session.events_raw(*args)
@@ -321,3 +324,24 @@ def test_a_numpy_that_fails_to_import_is_done_without(tmp_path):
     (tmp_path / "numpy" / "__init__.py").write_text("raise RuntimeError('a broken install')\n")
     out = run(TABLE.format(before="hyperghost._NUMPY_ROWS = 1000"), first_on_path=tmp_path)
     assert out == ["True", "False"]
+
+
+CHUNKS = (
+    "import sys, hyperghost\n"
+    "replay = hyperghost.OxfordReplay(*hyperghost.fixture_paths())\n"
+    "{before}\n"
+    "rows = sum(chunk.height for chunk in replay.event_chunks({size}))\n"
+    "print(rows == replay.report['events'], 'numpy' in sys.modules)\n"
+)
+
+
+def test_the_chunks_of_a_long_recording_import_numpy_together():
+    # No chunk of 16,384 rows is long enough to import NumPy for; the
+    # recording, with its 173,367 rows, is.
+    installed = importlib.util.find_spec("numpy") is not None
+    long = "hyperghost._NUMPY_ROWS = 100_000"
+    assert run(CHUNKS.format(before=long, size=16384)) == ["True", str(installed)]
+    # Chunks built from lists have no use for it,
+    assert run(CHUNKS.format(before=long, size=hyperghost._RAW_ROWS - 1)) == ["True", "False"]
+    # and the fixture's 173,367 rows are too few.
+    assert run(CHUNKS.format(before="pass", size=16384)) == ["True", "False"]

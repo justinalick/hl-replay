@@ -82,21 +82,22 @@ _FIXTURE = Path(__file__).parent / "fixture"
 # without NumPy and at about two and a half thousand with it. One limit
 # above both leaves every shorter table exactly as fast as it was.
 _RAW_ROWS = 8192
-# A table this long is worth importing NumPy for: NumPy takes about 0.04 s
-# to import, and without it a column costs about 0.07 s more per million rows.
+# This many rows are worth importing NumPy for, in one table or in the
+# chunks of one recording: NumPy takes about 0.06 s to import, and without
+# it a million rows cost about 0.15 s more.
 _NUMPY_ROWS = 500_000
 _numpy_failed = False
 
 
 def _numpy(rows: int):
-    """NumPy for a table of ``rows`` rows, or ``None`` for the plain route.
+    """NumPy for ``rows`` rows of tables, or ``None`` for the plain route.
 
     NumPy turns a column's raw bytes into a column without visiting each
     value. The plain route needs nothing but Polars and makes a Python
     number for every value, at about three times the cost. NumPy is used
-    when the program has already imported it, and imported here only for a
-    table long enough to repay the import: never by ``import hyperghost``,
-    and not for a table of a few thousand rows.
+    when the program has already imported it, and imported here only for
+    rows enough to repay the import: never by ``import hyperghost``, and
+    not for a table of a few thousand rows.
     """
     global _numpy_failed
     np = sys.modules.get("numpy")
@@ -944,6 +945,10 @@ class _Replay:
         """
         if size < 1:
             raise ValueError("size must be positive")
+        if size >= _RAW_ROWS:
+            # Batches this long are built from bytes, and those of a long
+            # recording repay an import of NumPy together, as one table does.
+            _numpy(self._session.report().get("events", 0))
         offset = 0
         while True:
             chunk = _events_table(self._session, offset, size, {
