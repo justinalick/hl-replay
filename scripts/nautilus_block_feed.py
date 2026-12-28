@@ -15,7 +15,7 @@ orders over 12 minutes of real SOL blocks (bundled with hyperghost) in three fee
     python scripts/nautilus_block_feed.py
 
 Every 20th block an order to buy 1 SOL at the best ask is sent, to land in the
-next block that touches SOL. Not a strategy, only a probe. Needs Python 3.12+.
+next block that touches SOL. Not a strategy, only a probe. Needs Python 3.13+.
 """
 
 from bisect import bisect_right
