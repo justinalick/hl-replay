@@ -452,7 +452,8 @@ fn rounds(market: &Market, orders: &[Ask]) -> Vec<Vec<bool>> {
 /// so has this: in the block's last batch behind the orders that batch
 /// adds, or with `first_in_block` in its first batch ahead of them
 /// ([`Simulator::assume_first_in_block`]). The texts have no batches, so
-/// they are told from the kinds of the rows ([`class_at`]).
+/// they are told from the kinds of the rows: a row that runs earlier in a
+/// batch than the row before it starts a new batch.
 ///
 /// # Errors
 ///
