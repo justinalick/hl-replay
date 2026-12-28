@@ -8,7 +8,7 @@ hyperghost manifest compare ours.jsonl theirs.jsonl
 hyperghost manifest show 1260150102 ~/hl/data --market SOL
 ```
 
-`write` covers the first checkpoint in the directory to the last, or `--from` and `--to`; files can be named one by one instead (`hyperghost manifest --help`). The command is in the Python wheel, and in a Rust build with `cargo install --locked hyperghost --features tools`. [scripts/block_manifest.py](../scripts/block_manifest.py) does the same in plain Python and uses nothing from hyperghost; read it if you write your own.
+`write` covers the first checkpoint in the directory to the last, or `--from` and `--to`; files can be named one by one instead (`hyperghost manifest --help`). Name the output `.jsonl`, or `.jsonl.gz` to compress it. `compare` picks its decoder by the name, so `write` refuses a name that ends in `.zst` or `.lz4`, or in `.gz` in another letter case. The command is in the Python wheel, and in a Rust build with `cargo install --locked hyperghost --features tools`. [scripts/block_manifest.py](../scripts/block_manifest.py) does the same in plain Python and uses nothing from hyperghost; read it if you write your own. It takes files one by one only. In both, a stream in several files takes its option once for each file.
 
 The format was asked for by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178), after replaying the public SOL fixture with a separate reader. It is version 1 and can still change until someone else's reader has reproduced a file from this page.
 
@@ -49,6 +49,8 @@ A stream has one of three states in a block:
 
 A block that is in a file twice, as after a node restart, counts once if both copies have the same `block_time` and `events`, the rule `hyperghost check` uses. Two different copies fail the run.
 
+The last line of a plain (uncompressed) file is skipped if it has no newline after it and does not parse: the node is still writing it. This is also the rule of `hyperghost check`. Any other line that does not parse fails the run.
+
 ## The bytes that are hashed
 
 A digest is the first 16 bytes of SHA-256, written as 32 lowercase hex digits. The input is plain ASCII text, so any language, or `printf` and `sha256sum`, can reproduce it.
@@ -77,7 +79,7 @@ hlbm1 level <coin> <side> <px>
 <oid> <sz>
 ```
 
-The book's digest is the sum of its level digests, each read as a big-endian 128-bit number, modulo 2^128. An empty book is zero. An order cut to size zero counts until its `remove`. Untriggered stop and take-profit orders in a checkpoint are not on the book.
+Prices and sizes are written as in the events. The book's digest is the sum of its level digests, each read as a big-endian 128-bit number, modulo 2^128. An empty book is zero. An order cut to size zero counts until its `remove`. Untriggered stop and take-profit orders in a checkpoint are not on the book.
 
 The sum is why every block can carry the whole book: a writer subtracts the old digest and adds the new one for the levels a block touched, instead of hashing 12,000 orders again. A reader that keeps no running sum can hash every level and gets the same number.
 

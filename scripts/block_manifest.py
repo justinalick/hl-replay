@@ -19,8 +19,9 @@ Usage:
     block_manifest.py show BLOCK <the same inputs as write>
 
 Inputs are `--batch-by-block` JSON lines and `compute-l4-snapshots`
-checkpoints, plain or .gz. `compare` exits 0 when nothing compared differs,
-1 at a difference, 2 when the files cannot be compared.
+checkpoints, plain or .gz. A stream in several files takes its option once
+for each file. `compare` exits 0 when nothing compared differs, 1 at a
+difference, 2 when the files cannot be compared.
 """
 
 import argparse
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import sys
+import zlib
 from decimal import Decimal
 
 FORMAT = "l4 block manifest"
@@ -38,6 +40,21 @@ VERSION = 1
 TAG = "hlbm1"
 STREAMS = ("diffs", "fills", "statuses")
 SUM_MOD = 1 << 128
+# More blocks than this in one file is a damaged block number or a slip in
+# `--to`, not a recording: over two weeks at 70 ms a block.
+MAX_BLOCKS = 20_000_000
+# What damaged input can raise where no check names the damage.
+DAMAGED = (
+    EOFError,
+    zlib.error,
+    LookupError,
+    TypeError,
+    ValueError,
+    AttributeError,
+    ArithmeticError,
+    RecursionError,
+    MemoryError,
+)
 
 
 class ManifestError(ValueError):
@@ -229,8 +246,11 @@ class Book:
 
 def read_checkpoint(path, coin):
     """A `compute-l4-snapshots` file: `[[coin, [bids, asks]], ...]`."""
-    with opened(path) as fh:
-        books = json.load(fh)
+    try:
+        with opened(path) as fh:
+            books = json.load(fh)
+    except DAMAGED as err:
+        raise ManifestError(f"{path}: not a readable checkpoint: {err!r}") from err
     found = [b for c, b in books if c == coin]
     need(len(found) == 1, f"{path}: {len(found)} books for {coin}")
     book = Book(coin)
@@ -261,17 +281,40 @@ def time_ns(text):
     return str(secs * 10**9 + int((m[7] or "").ljust(9, "0")))
 
 
-def read_stream(path, stream, coin):
-    """`{block: (time_ns, [canonical line, ...])}` for every line in the file."""
+def read_stream(paths, stream, coin):
+    """`{block: (time_ns, [canonical line, ...])}` for every line in the files.
+
+    `paths` is one file or a list of them: a node writes one file an hour.
+    """
     out, raw = {}, {}
+    for path in [paths] if isinstance(paths, (str, os.PathLike)) else paths:
+        try:
+            read_file(path, stream, coin, out, raw)
+        except (EOFError, zlib.error, gzip.BadGzipFile) as err:
+            raise ManifestError(f"{path}: damaged .gz: {err}") from err
+    return out
+
+
+def read_file(path, stream, coin, out, raw):
+    """One file of a stream, into `out`. `raw` holds a hash of every block."""
+    # The node may still be writing the last line of a plain file: with no
+    # newline yet, a line that does not parse is skipped, the rule of
+    # `hyperghost check`. A .gz or .zst file is finished before it is
+    # compressed, so there such a line is damage.
+    may_grow = not str(path).lower().endswith((".gz", ".zst"))
     with opened(path) as fh:
         for n, text in enumerate(fh, 1):
             if not text.strip():
                 continue
             try:
-                line = json.loads(text)
-                block = int(num(line["block_number"]))
-                same = (line["block_time"], line["events"])
+                try:
+                    line = json.loads(text)
+                    block = int(num(line["block_number"]))
+                    same = (line["block_time"], line["events"])
+                except (LookupError, TypeError, ValueError):
+                    if may_grow and not text.endswith(b"\n"):
+                        break
+                    raise
                 if block in raw:
                     # A restarted node writes blocks again. An equal copy is
                     # the same block; two different copies are no answer.
@@ -286,9 +329,8 @@ def read_stream(path, stream, coin):
                     time_ns(line["block_time"]),
                     [LINE[stream](e) for e in events],
                 )
-            except (KeyError, IndexError, TypeError, ValueError) as err:
+            except DAMAGED as err:
                 raise ManifestError(f"{path} line {n}: {err!r}") from err
-    return out
 
 
 # --- writing ----------------------------------------------------------------
@@ -297,9 +339,9 @@ def read_stream(path, stream, coin):
 def build(coin, files, checkpoints, first=None, last=None, on_block=None):
     """The manifest as (header, block records).
 
-    `files` maps a stream name to its path, `checkpoints` a height to its
-    path. A checkpoint seeds the book where there is none and must equal it
-    where there is one.
+    `files` maps a stream name to its path or list of paths, `checkpoints` a
+    height to its path. A checkpoint seeds the book where there is none and
+    must equal it where there is one.
     """
     word(coin)
     names = [s for s in STREAMS if files.get(s)]
@@ -312,6 +354,11 @@ def build(coin, files, checkpoints, first=None, last=None, on_block=None):
     if last is None:
         last = max(held)
     need(first <= last, f"no block from {first} to {last}")
+    need(
+        last - first < MAX_BLOCKS,
+        f"block {last + 1} is over {MAX_BLOCKS} blocks after the first, {first}: "
+        "a wrong range or a damaged block number",
+    )
     if not any(data[s][b][1] for s in names for b in data[s]):
         print(
             f"warning: no event for {coin} in any file: is the name right?",
@@ -389,8 +436,9 @@ def to_bytes(header, records):
 def write_file(path, data):
     """Write whole or not at all."""
     tmp = f"{path}.{os.getpid()}.tmp"
+    fh = open(tmp, "xb")  # fails if it is there: not ours, so it stays
     try:
-        with open(tmp, "xb") as fh:
+        with fh:
             fh.write(gzip.compress(data, 9, mtime=0) if path.endswith(".gz") else data)
         os.replace(tmp, path)
     finally:
@@ -411,16 +459,22 @@ def load(path):
             header["version"] == VERSION,
             f"{path}: version {header['version']}, not {VERSION}",
         )
-        blocks = [r["block"] for r in records]
+        for key in ("coin", "from", "to", "streams", "start"):
+            need(key in header, f"{path}: header: missing field `{key}`")
+        first, last = header["from"], header["to"]
+        # Counted, not listed: a damaged `to` can be any number.
         need(
-            blocks == list(range(header["from"], header["to"] + 1)),
-            f"{path}: its lines are not blocks {header['from']} to {header['to']}, one each",
+            type(first) is int
+            and type(last) is int
+            and len(records) == last - first + 1
+            and all(r["block"] == first + i for i, r in enumerate(records)),
+            f"{path}: its lines are not blocks {first} to {last}, one each",
         )
         want = {"block", "time_ns", "book", *header["streams"]}
         need(all(set(r) == want for r in records), f"{path}: a line has other fields")
     except ManifestError:
         raise
-    except (OSError, EOFError, KeyError, TypeError, ValueError) as err:
+    except (OSError, *DAMAGED) as err:
         raise ManifestError(f"{path}: not a readable manifest: {err!r}") from err
     return header, records
 
@@ -558,7 +612,10 @@ def show(block, coin, files, checkpoints, whole_book):
             )
             out.append(book.text(None if whole_book else touched))
 
-    build(coin, files, checkpoints, last=block, on_block=on_block)
+    # With no checkpoint before the block, the book is unknown before it, so
+    # the block alone is enough: what `write` has for it when it starts there.
+    first = None if any(h < block for h in checkpoints) else block
+    build(coin, files, checkpoints, first, block, on_block)
     need(out, f"block {block} is before the first block")
     return "".join(out)
 
@@ -574,7 +631,7 @@ def main(argv=None):
     for q in (w, s):
         q.add_argument("--coin", required=True)
         for stream in STREAMS:
-            q.add_argument(f"--{stream}")
+            q.add_argument(f"--{stream}", action="append", default=[])
         q.add_argument(
             "--checkpoint", action="append", default=[], metavar="HEIGHT=FILE"
         )
@@ -594,10 +651,19 @@ def main(argv=None):
         for item in args.checkpoint:
             height, _, path = item.partition("=")
             need(height.isdigit() and path, f"--checkpoint {item}: want HEIGHT=FILE")
+            need(int(height) not in cks, f"two checkpoints for block {int(height)}")
             cks[int(height)] = path
         if args.cmd == "show":
             sys.stdout.write(show(args.block, args.coin, files, cks, args.whole_book))
             return 0
+        # The names `hyperghost manifest write` refuses: its `compare` picks
+        # the decoder by the name and could not read such a file back.
+        need(
+            not args.out.endswith((".zst", ".lz4"))
+            and args.out.lower().endswith(".gz") == args.out.endswith(".gz"),
+            f"{args.out}: a manifest is plain text or gzip: "
+            "name it .jsonl or .jsonl.gz",
+        )
         header, records = build(args.coin, files, cks, args.first, args.last)
         write_file(args.out, to_bytes(header, records))
         known = sum(r["book"] is not None for r in records)
@@ -609,6 +675,10 @@ def main(argv=None):
         return 0
     except (ManifestError, OSError) as err:
         print(f"error: {err}", file=sys.stderr)
+        return 2
+    except DAMAGED as err:
+        # Exit code 1 means a difference, so damage must not end in a traceback.
+        print(f"error: damaged input: {err!r}", file=sys.stderr)
         return 2
 
 

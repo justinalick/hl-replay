@@ -41,6 +41,15 @@
 - `serve --native-cpus` keeps the threads that read a checkpoint, compare the book with it and ask the info server off the publisher's and the reader's CPUs, as [docs/native-feed.md](docs/native-feed.md#concurrent-workloads) says. They start while the server runs and inherited the publisher's one CPU, so each checkpoint was read and compared on the CPU set aside for the feed. In Rust, a `Live` opened inside `native::linux::with_background_cpus` keeps its later helper threads on those CPUs too (#237, #245).
 - **`live` and `serve` kept the statuses of every order that never came to rest**, when the node writes order statuses: an IOC or market order, a trigger order, a rejected reduce-only order. Each stayed for the life of the process (57 bytes for a reduce-only IOC order) and no memory figure counted it. They are forgotten at the end of their block. `hyperghost_memory_bytes{part="order_statuses"}` is new and counts what is kept for the orders in the books ([running-live](docs/running-live.md)).
 - `data.fetch_july_2026_rejected` returns the file it fetched before when called again with the same folder. It raised `FetchError` ("cannot stand in for this request"), because the check for an earlier fetch looked for the three files of a market window.
+- `hyperghost manifest`, each with a new test:
+  - `write` skips a last line the node is still writing (no newline, does not parse) in an uncompressed file, as `check` does. It failed the run.
+  - `write` refuses an output name that ends in `.zst` or `.lz4`, or in `.gz` in another letter case: `compare` picks its decoder by the name and could not read the file back.
+  - `write` with `--checkpoints <dir>` no longer takes a manifest saved in that directory for a checkpoint, and with stream files named one by one it says to name each checkpoint with `--checkpoint`.
+  - `show` prints a block at or before the first checkpoint, as `write --from` covers it.
+  - Block number 18446744073709551615 is refused as damaged, in a file, a checkpoint's name, `--to` or a manifest's header. The block after it cannot be counted.
+  - `compare` reports a `.gz` manifest that is cut short as a read error. It said the other manifest went on after it.
+  - A book row with more than 15 significant digits is rounded as an event line is. No published hash changes.
+  - `scripts/block_manifest.py` takes `--diffs`, `--fills` and `--statuses` once for each file of a stream, skips the same unfinished last line, refuses two checkpoints for one block and a range over 20,000,000 blocks, and ends with one `error:` line and exit status 2 on damaged input.
 - `scripts/live_memory.py` took the kernel's kB for 1,000 bytes. The resident-memory figures in [running-live](docs/running-live.md) are 2.4% low for it.
 
 ### Faster

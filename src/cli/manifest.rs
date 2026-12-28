@@ -97,6 +97,9 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Fail> {
                 .out
                 .clone()
                 .ok_or_else(|| wrong("manifest write needs --out"))?;
+            if let Some(why) = manifest::refused_name(&out) {
+                return Err(Fail::Usage(why));
+            }
             if o.whole_book {
                 return Err(wrong("--whole-book is an option of manifest show"));
             }
@@ -143,9 +146,17 @@ fn report(out: &Path, inp: &Inputs, s: &manifest::Summary) {
     }
     match s.book_from {
         None => eprintln!("warning: the book is never known: that takes a checkpoint and diffs"),
-        Some(b) if b > s.from => eprintln!(
-            "warning: the book is unknown before block {b}; it needs a checkpoint of the block before the first"
-        ),
+        Some(b) if b > s.from => {
+            // With the checkpoint before the first block, only missing diffs
+            // leave the book unknown there.
+            let before = s.from.checked_sub(1);
+            let needs = if before.is_some_and(|h| inp.checkpoints.contains_key(&h)) {
+                format!("the diffs of block {}", s.from)
+            } else {
+                "a checkpoint of the block before the first".to_owned()
+            };
+            eprintln!("warning: the book is unknown before block {b}; it needs {needs}");
+        }
         Some(_) => {}
     }
 }
@@ -188,6 +199,13 @@ fn inputs(o: &Args, plain: &[String], show: Option<u64>) -> Result<Inputs, Fail>
         .iter()
         .any(|v| !v.is_empty());
     match (plain, by_file) {
+        ([], true) if o.checkpoints.is_some() => {
+            return Err(Fail::Usage(
+                "--checkpoints goes with a node data directory: with --diffs, --fills and \
+                 --statuses files, name each checkpoint with --checkpoint"
+                    .into(),
+            ));
+        }
         ([], true) => {}
         ([dir], false) if o.checkpoint.is_empty() => from_dir(o, dir, show, &mut inp)?,
         _ => {
@@ -209,6 +227,12 @@ fn from_dir(o: &Args, dir: &str, show: Option<u64>, inp: &mut Inputs) -> Result<
         })
         .map_err(|e| Fail::Run(format!("{dir}: {e}")))?;
     for path in found.checkpoints {
+        // JSON Lines beside the checkpoints is a manifest saved there, whose
+        // name may hold its range: not a checkpoint.
+        let name = path.to_string_lossy();
+        if name.ends_with(".jsonl") || name.ends_with(".jsonl.gz") {
+            continue;
+        }
         let Some(height) = height_in_name(&path) else {
             continue;
         };
@@ -224,7 +248,7 @@ fn from_dir(o: &Args, dir: &str, show: Option<u64>, inp: &mut Inputs) -> Result<
         // Hours after the last checkpoint are not all read, so the
         // files' own end would be an accident.
         let (first, last) = (inp.checkpoints.keys().next(), inp.checkpoints.keys().last());
-        let from = inp.from.or(first.map(|h| h + 1));
+        let from = inp.from.or(first.and_then(|h| h.checked_add(1)));
         match last {
             Some(&l) if from.is_none_or(|f| f <= l) => inp.to = Some(l),
             _ => {

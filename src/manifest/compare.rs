@@ -97,6 +97,13 @@ impl Reader {
         if header.from > header.to {
             return Err(bad("it covers no block"));
         }
+        // The block after the last must have a number, to read up to it.
+        if header.to == u64::MAX {
+            return Err(bad(&format!(
+                "header: to {}: a damaged block number",
+                header.to
+            )));
+        }
         Ok(Self {
             path: path.to_owned(),
             next: header.from,
@@ -137,7 +144,9 @@ impl Reader {
         self.skip_to(self.header.to + 1)?;
         match self.lines.next() {
             None => Ok(()),
-            Some(_) => Err(self.bad(&format!("it goes on after block {}", self.header.to))),
+            // A damaged or cut-off end of a compressed file, not one more line.
+            Some(Err(e)) => Err(node::io_at(&self.path, e).into()),
+            Some(Ok(_)) => Err(self.bad(&format!("it goes on after block {}", self.header.to))),
         }
     }
 }
