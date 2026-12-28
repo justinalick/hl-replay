@@ -110,6 +110,9 @@ python scripts/decision_trace.py --coin SOL --blocks 64 --age-ms 500 --silence-m
 python scripts/decision_trace.py --coin xyz:GOLD --blocks 64 --age-ms 500 --silence-ms 200 --stress --out gold-stress.jsonl
 ```
 
+The script needs Python 3.11 or later. It plays recordings only: it needs no
+node, account or orders.
+
 The first block warms up the readers. One writer follows the original
 chain cadence. The scheduled clock continues through stalls. Stress pauses
 the writer for 300 ms, delays fills by 200 ms, rotates the hour file and
@@ -151,8 +154,9 @@ This is a policy choice. Verify the provenance of those inputs separately.
 
 Release build, shared Linux host, first 64 timed heights per run.
 All 768 reader observations paired, no clock reversals. Every accepted
-probe had an uncrossed touch. The original GOLD write lag exceeded 500 ms
-throughout this prefix. Both p99 and p99.9 are **provisional** and equal
+probe had an uncrossed touch. The node that recorded GOLD was about 14 minutes
+behind the chain, so no GOLD block meets a 500 ms age limit and its Eligible
+column says nothing about the readers. Both p99 and p99.9 are **provisional** and equal
 the maximum here. The JSON report flags any percentile with fewer than
 100 expected observations in its upper tail. Timings below are microseconds.
 
