@@ -115,3 +115,118 @@ def test_outputs_that_count_buckets_differently_are_not_added_up(tmp_path):
     assert "must all count their buckets the same way" in said
     assert "window_relative_5min_v1: SOL_a.json" in said and "utc_epoch_5min_v1: BTC_a.json, BTC_b.json, ETH_a.json" in said
     assert not (tmp_path / "sums.json.gz").exists()
+
+
+# The published test: BTC, ETH and SOL, 2026-12-16 (docs/fidelity-paid.md).
+PUBLISHED = ROOT / "study/fidelity-paid"
+COUNTS = ("orders", "traded", "twin_traded", "false_fills", "both_filled", "same_first_block", "placed",
+          "place_same", "place_ahead", "place_behind", "zero_placed", "top_false_fills", "first_false_fills")
+
+
+def same_orders(new, old):
+    """The two sums hold the same orders: every count equal, every USD
+    column equal up to the cents its rows were rounded to."""
+    assert new["bucket_basis"] == paid.UTC_BUCKETS and "bucket_basis" not in old
+    totals = [{}, {}]
+    for s, t in zip((new, old), totals):
+        for r in s["buckets"]:
+            row = t.setdefault((r["label"], r["group"]), {})
+            for k, v in r.items():
+                if k not in ("coin", "label", "group", "bucket"):
+                    row[k] = row.get(k, 0.0) + v
+    assert totals[0].keys() == totals[1].keys()
+    for key, row in totals[1].items():
+        for k, v in row.items():
+            assert totals[0][key][k] == (v if k in COUNTS else pytest.approx(v, abs=0.5)), (key, k)
+    # The tables by fate, queue ahead and rate never had buckets.
+    for t, rows in old["tables"].items():
+        got = {(r["group"], r[t]): r for r in new["tables"][t]}
+        assert got.keys() == {(r["group"], r[t]) for r in rows}, t
+        for r in rows:
+            for k, v in r.items():
+                if k not in ("group", t):
+                    assert got[r["group"], r[t]][k] == (v if k in COUNTS else pytest.approx(v, abs=0.5)), (t, r[t], k)
+    # Every row lies in five minutes of the clock that its window covers.
+    spans = {w["label"]: [t // 300_000_000_000 for t in w["window_ns"]] for w in new["windows"]}
+    assert all(spans[r["label"]][0] <= r["bucket"] <= spans[r["label"]][1] for r in new["buckets"])
+    # What a window says of itself has no buckets in it: the blocks read, the
+    # placements, the share of all maker fills. The first run did not write
+    # which pass it was.
+    assert len(new["windows"]) == len(old["windows"]) == 6
+    for mine, theirs in zip(new["windows"], old["windows"]):
+        assert {k: v for k, v in mine.items() if k in theirs} == theirs
+        assert mine.keys() - theirs.keys() <= {"first_in_block"}
+
+
+def test_the_utc_sums_hold_the_same_orders_as_the_first_published_sums():
+    # The six windows were run again on 2026-12-28 to count their buckets on
+    # the clock. Nothing else may differ from the run that was published.
+    same_orders(read_sums(PUBLISHED / "paid_sums_utc.json.gz"), read_sums(PUBLISHED / "paid_sums.json.gz"))
+    same_orders(read_sums(PUBLISHED / "bracket_sums_utc.json.gz"), read_sums(PUBLISHED / "bracket_sums.json.gz"))
+    with pytest.raises(AssertionError):  # one order more is seen
+        s = read_sums(PUBLISHED / "paid_sums_utc.json.gz")
+        s["buckets"][0]["orders"] += 1
+        same_orders(s, read_sums(PUBLISHED / "paid_sums.json.gz"))
+
+
+def perps(name, *groups):
+    return [c for c in read_sums(PUBLISHED / name)["buckets"]
+            if paid.is_perp(c["coin"]) and (not groups or c["group"] in groups)]
+
+
+def in_points(interval):
+    return [round(100 * x, 1) for x in interval]
+
+
+def test_where_the_buckets_start_moves_the_interval_and_how_they_are_drawn_hardly_does():
+    # docs/corrections.md, for all held-out orders: the first published
+    # interval, then the same way of drawing on UTC buckets, then each five
+    # minutes drawn once with every coin and part in it.
+    old, new = perps("paid_sums.json.gz"), perps("paid_sums_utc.json.gz")
+    assert in_points(paid.boot(old, "twin", "real")) == [59.5, 67.8]
+    assert in_points(paid.boot(new, "twin", "real")) == [57.4, 69.6]
+    assert in_points(paid.clock_boot(new, "twin", "real")) == [57.6, 70.0]
+    # The busiest five minutes, 20:40 to 20:45 UTC, lie between two of the
+    # worst. Counted from the second part's first block (20:03:25) they were
+    # cut at 20:43:25.
+    by = {}
+    for c in new:
+        real, twin = by.get(c["bucket"], (0.0, 0.0))
+        by[c["bucket"]] = (real + c["real"], twin + c["twin"])
+    busiest = max(by, key=lambda b: by[b][0])
+    assert busiest == (CLOCK * 300 + 100 * 60) // 300
+    assert round(100 * by[busiest][0] / sum(real for real, _ in by.values()), 1) == 13.4
+    assert [round(100 * by[b][1] / by[b][0], 1) for b in (busiest - 1, busiest, busiest + 1)] == [50.2, 83.0, 43.5]
+    cut = {}
+    for c in old:
+        if c["label"].endswith("_b"):
+            real, twin = cut.get(c["bucket"], (0.0, 0.0))
+            cut[c["bucket"]] = (real + c["real"], twin + c["twin"])
+    assert [round(100 * cut[b][1] / cut[b][0], 1) for b in (6, 7, 8)] == [54.8, 72.6, 75.3]
+    # Those five minutes hold 19.3% of the fills of orders that paid nothing
+    # and 6.1% of those that paid to go ahead, so the page's first row moves
+    # no further than another set of 2,000 draws moves it.
+    for group, share in (("unpaid", 19.3), ("jumped", 6.1)):
+        cells = perps("paid_sums_utc.json.gz", group)
+        there = sum(c["real"] for c in cells if c["bucket"] == busiest)
+        assert round(100 * there / sum(c["real"] for c in cells), 1) == share
+    ahead = perps("paid_sums_utc.json.gz", "jumped")
+    assert in_points(paid.boot(perps("paid_sums.json.gz", "jumped"), "twin", "real")) == [64.7, 71.2]
+    lows, highs = zip(*(paid.clock_boot(ahead, "twin", "real", seed=seed) for seed in range(1, 21)))
+    assert (round(100 * lows[0], 1), round(100 * highs[0], 1)) == (64.2, 71.5)  # the published draws
+    assert (round(100 * min(lows), 1), round(100 * max(lows), 1)) == (64.2, 64.8)
+    assert (round(100 * min(highs), 1), round(100 * max(highs), 1)) == (71.1, 71.6)
+
+
+def test_the_first_published_intervals_are_kept_under_their_own_name(capsys):
+    # Published until 2026-12-28 (docs/corrections.md).
+    paid.report(str(PUBLISHED / "paid_sums.json.gz"))
+    text = capsys.readouterr().out
+    assert "start at each window's first event" in text and "too narrow" in text
+    assert ("| Paid and went ahead (`insertBefore`) | 780,042 | 15,464 | 93,396,115 | 68.2% [64.7, 71.2] | "
+            "70.2% [66.8, 73.1] | 97.0% [96.2, 97.8] |") in text
+    assert "| **All held-out orders** | 5,323,418 | 47,893 | 370,840,248 | 64.0% [59.5, 67.8] |" in text
+    paid.bracket(str(PUBLISHED / "bracket_sums.json.gz"), str(PUBLISHED / "paid_sums.json.gz"))
+    text = capsys.readouterr().out
+    assert ("| Paid and went ahead (`insertBefore`) | 780,042 | 93,396,115 | 68.1% [64.6, 71.1] | "
+            "70.2% [66.8, 73.1] | 71.7% [68.3, 74.7] | 3.7% [2.9, 4.5] |") in text
