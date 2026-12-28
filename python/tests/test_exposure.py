@@ -1,7 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+
 import pytest
-from hyperghost.account import Order, Snapshot, Reconciliation
+from hyperghost.account import Order, Reconciliation, Snapshot
 from hyperghost.exposure import ShadowLimits
 
 
@@ -45,3 +46,13 @@ def test_competing_strategies_and_unknown():
         guard.exposure()
     with pytest.raises(ValueError):
         guard.refresh(report(1))
+
+
+def test_working_order_cannot_vanish_after_a_gap():
+    guard = ShadowLimits("desk", "SOL", 10, 30)
+    guard.refresh(report(1, Order("b", "v", "mm", 5)))
+    guard.invalidate()
+    with pytest.raises(ValueError, match="disappeared"):
+        guard.refresh(report(2))
+    with pytest.raises(RuntimeError):
+        guard.exposure()

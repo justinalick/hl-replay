@@ -5,6 +5,8 @@ the durable journal on restart. Compare complete cuts at the same gateway
 watermark, never two rolling snapshots taken on opposite sides of a fill.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 
 
@@ -109,6 +111,7 @@ class DropCopy:
         self.scope = (_key(account), _key(market))
         self.opening = _integer(opening_position)
         self._orders = {}
+        self._clients = {}
         self._fills = {}
         self._issues = set()
         self._last = -1
@@ -130,9 +133,9 @@ class DropCopy:
                 or old.remaining * event.remaining < 0
             ):
                 self._issues.add(f"order conflict {event.client}")
-            if event.oid and any(
-                o.oid == event.oid and o.client != event.client
-                for o in self._orders.values()
+            if (
+                event.oid is not None
+                and self._clients.setdefault(event.oid, event.client) != event.client
             ):
                 self._issues.add(f"venue id reused {event.oid}")
                 return
@@ -144,9 +147,9 @@ class DropCopy:
                     self._issues.add(f"fill conflict {key}")
                 return
             self._fills[key] = event
-            for client, order in self._orders.items():
-                if event.oid != order.oid:
-                    continue
+            client = self._clients.get(event.oid)
+            if client is not None:
+                order = self._orders[client]
                 leaves = order.remaining - event.lots
                 if order.remaining * event.lots <= 0 or leaves * order.remaining < 0:
                     self._issues.add(f"invalid fill {key}")
@@ -156,7 +159,6 @@ class DropCopy:
                         remaining=leaves,
                         state=order.state if leaves else "filled",
                     )
-                break
         else:
             raise TypeError("expected Order or Fill")
 

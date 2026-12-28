@@ -45,6 +45,7 @@ class ShadowLimits:
         self._gross = gross
         self._lock = Lock()
         self._pending = {}
+        self._working = {}
         self._cut = -1
         self._current = None
 
@@ -64,6 +65,15 @@ class ShadowLimits:
             if not report.ready:
                 return
             indexed = {o.client: o for o in view.orders}
+            for key, old in self._working.items():
+                new = indexed.get(key)
+                if (
+                    new is None
+                    or new.strategy != old.strategy
+                    or (old.oid is not None and old.oid != new.oid)
+                    or old.remaining * new.remaining < 0
+                ):
+                    raise ValueError("working order disappeared or changed identity")
             for key, intent in self._pending.items():
                 if key in indexed:
                     order = indexed[key]
@@ -73,6 +83,7 @@ class ShadowLimits:
                     ):
                         raise ValueError("reservation identity conflict")
             self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
+            self._working = {k: o for k, o in indexed.items() if o.remaining}
             self._current = view
 
     def _measure(self, extra=()):
