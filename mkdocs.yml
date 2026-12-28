@@ -46,6 +46,7 @@ nav:
       - Research kit: kit.md
       - "Backtests: break-even delay, luck, retests": backtest.md
       - Metrics: metrics.md
+      - Outside prices and hedging: outside-prices.md
       - Limits: limits.md
       - Adding a data source or strategy: extending.md
   - Your node:
@@ -57,6 +58,7 @@ nav:
       - "Leave it running: service, alerts, proxy": running-live.md
       - Replay your own orders: own-orders.md
       - Measure your order latency: order-latency.md
+      - Random order delays: random-delays.md
       - Priority fees: priority-fees.md
       - Several markets and HIP-3: multi-market.md
       - hftbacktest export: hftbacktest.md

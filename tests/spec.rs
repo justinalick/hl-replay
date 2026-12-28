@@ -30,8 +30,11 @@ mod reference;
 use std::num::NonZeroU64;
 
 use hyperghost::book::{Book, Snapshot};
+use hyperghost::delays::Delays;
 use hyperghost::replay::{Replay, ReplayConfig};
-use hyperghost::sim::{CancelTiming, Flow, Liquidity, OrderId, SimConfig, SimFill, Simulator, Tif};
+use hyperghost::sim::{
+    CancelTiming, Flow, Liquidity, OrderId, SimConfig, SimFill, Simulator, Status, Tif,
+};
 use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use proptest::prelude::*;
 use reference::Reference;
@@ -103,7 +106,10 @@ struct BlockSpec {
 
 #[derive(Clone, Debug)]
 struct Case {
-    latency: u64,
+    /// Of a cancel, a post-only order and a taker.
+    latency: [u64; 3],
+    /// Give the latency as `Delays`, else as the one constant.
+    delays: bool,
     after_takers: bool,
     flow: Flow,
     impact: bool,
@@ -150,7 +156,10 @@ fn block() -> impl Strategy<Value = BlockSpec> {
 
 fn case() -> impl Strategy<Value = Case> {
     (
-        1u64..4,
+        prop_oneof![
+            (1u64..4).prop_map(|k| ([k; 3], false)),
+            prop::array::uniform3(1u64..5).prop_map(|k| (k, true)),
+        ],
         any::<bool>(),
         prop_oneof![
             Just((Flow::Shared, false)),
@@ -161,8 +170,9 @@ fn case() -> impl Strategy<Value = Case> {
         prop::collection::vec(block(), 1..40),
     )
         .prop_map(
-            |(latency, after_takers, (flow, impact), before_first, blocks)| Case {
+            |((latency, delays), after_takers, (flow, impact), before_first, blocks)| Case {
                 latency,
+                delays,
                 after_takers,
                 flow,
                 impact,
@@ -348,6 +358,21 @@ fn sorted(fills: &[SimFill]) -> Vec<(u32, u64, u64, i64, u64, bool)> {
     v
 }
 
+/// The one latency of a case. Not used once `delayed` gives it `Delays`: then
+/// a value that no case draws.
+fn constant(case: &Case) -> NonZeroU64 {
+    NonZeroU64::new(if case.delays { 9 } else { case.latency[0] }).unwrap()
+}
+
+/// `sim` with the case's latency per kind of action, if it has one.
+fn delayed<'a>(sim: Simulator<'a>, case: &Case) -> Simulator<'a> {
+    if !case.delays {
+        return sim;
+    }
+    let [c, a, t] = case.latency.map(|k| NonZeroU64::new(k).unwrap());
+    sim.with_delays(Delays::fixed(c, a, t), 0)
+}
+
 fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
     // Build every block's events first: the replay borrows the slice.
     let mut b = Builder::default();
@@ -365,7 +390,7 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
         CancelTiming::BeforeTakers
     };
     let cfg = SimConfig {
-        latency: NonZeroU64::new(case.latency).unwrap(),
+        latency: constant(case),
         cancel_timing: timing,
         flow: case.flow,
         impact: case.impact,
@@ -374,6 +399,7 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
         Replay::new(Book::default(), &events, ReplayConfig::default()),
         cfg,
     );
+    sim = delayed(sim, case);
     let mut r = Reference::new(case.latency, timing, case.flow, case.impact);
     for op in &case.before_first {
         hyp(&mut sim, &mut r, op);
@@ -391,7 +417,14 @@ fn check(case: &Case) -> Result<reference::Coverage, TestCaseError> {
             at,
             got.diff(&want).unwrap()
         );
-        prop_assert_eq!(sim.orders(), &r.orders[..], "block {}: orders", at);
+        let mut want = r.orders.clone();
+        for o in want.iter_mut().filter(|_| case.delays) {
+            // The arrival block does not show before the order is there.
+            if o.status == Status::Pending {
+                o.live_block = u64::MAX;
+            }
+        }
+        prop_assert_eq!(sim.orders(), &want[..], "block {}: orders", at);
         prop_assert_eq!(sorted(sim.fills()), sorted(&r.fills), "block {}: fills", at);
         for i in 0..r.orders.len() {
             let id = OrderId(u32::try_from(i).unwrap());
@@ -449,7 +482,7 @@ fn overfilled(case: &Case) -> Option<(usize, Side, i64, u64, u64)> {
         .collect();
     let events = b.events;
     let cfg = SimConfig {
-        latency: NonZeroU64::new(case.latency).unwrap(),
+        latency: constant(case),
         cancel_timing: if case.after_takers {
             CancelTiming::AfterTakers
         } else {
@@ -462,6 +495,7 @@ fn overfilled(case: &Case) -> Option<(usize, Side, i64, u64, u64)> {
         Replay::new(Book::default(), &events, ReplayConfig::default()),
         cfg,
     );
+    sim = delayed(sim, case);
     // The submissions go to the reference too, which `hyp` keeps in step;
     // nothing is read from it.
     let mut r = Reference::new(case.latency, cfg.cancel_timing, case.flow, case.impact);
@@ -557,12 +591,15 @@ fn the_cases_reach_every_rule() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, TestRng, TestRunner};
 
+    // Enough that the rarest rule (about 1 case in 38) is not left to luck.
+    const CASES: u64 = 2048;
+
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::deterministic_rng(Config::default().rng_algorithm),
     );
     let mut total = reference::Coverage::default();
-    for _ in 0..512 {
+    for _ in 0..CASES {
         let case = case().new_tree(&mut runner).unwrap().current();
         let c = check(&case).unwrap();
         macro_rules! add { ($($f:ident),*) => { $(total.$f += c.$f;)* } }
@@ -612,6 +649,6 @@ fn the_cases_reach_every_rule() {
         ("flow shared between orders", c.shared_flow),
         ("flow shared without impact", c.shared_flow_no_impact),
     ] {
-        assert!(n >= 10, "{name}: only {n} in 512 cases");
+        assert!(n >= CASES / 50, "{name}: only {n} in {CASES} cases");
     }
 }

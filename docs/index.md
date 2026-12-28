@@ -29,7 +29,8 @@ page). CI executes each one and fails if any output changes.
 
 - **Write a strategy:** [the `Context` a strategy sees](extending.md#a-strategy),
   [baselines, a PnL split and held-out sweeps](kit.md),
-  [break-even delay, luck and rolling retests](backtest.md), [API reference](api.md).
+  [break-even delay, luck and rolling retests](backtest.md),
+  [outside prices and a hedge](outside-prices.md), [API reference](api.md).
 - **Get more data:** [what exists without a node](data.md). Ten coins in
   July 2026, with priority fees, and three in December 2025 download in one
   call. Other dates and HIP-3 markets need your own node

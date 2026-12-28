@@ -8,7 +8,7 @@
         Runs, with interpreter PYTHON from a temporary directory outside the
         checkout, the Python blocks of README.md, docs/usage.md, docs/data.md,
         docs/limits.md and python/README.md, and each Python block of
-        docs/execution-tools.md on its own unless an HTML comment starting
+        docs/execution-tools.md and docs/outside-prices.md on its own unless an HTML comment starting
         "<!-- not run:" precedes it. README.md's "Try it" block must print
         exactly the text block that follows it. PYTHON must have hyperghost
         installed from a wheel, not from this checkout.
@@ -31,7 +31,7 @@ FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.M | re.S)
 # A block that cannot run on its own says why, just above its fence.
 NOT_RUN = re.compile(r"<!-- not run: [^>]+-->\s*\Z")
 # Pages whose Python blocks are independent examples, each run separately.
-SEPARATE = ("docs/execution-tools.md",)
+SEPARATE = ("docs/execution-tools.md", "docs/outside-prices.md")
 # Names reached through the module, a replay, a simulation or a context.
 NAME = re.compile(r"\b(?:hyperghost|r|sim|ctx)\.([A-Za-z_]\w*)")
 

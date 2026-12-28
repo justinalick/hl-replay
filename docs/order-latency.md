@@ -1,6 +1,6 @@
 # Measure your order latency in blocks (`hyperghost order-latency`)
 
-**Question it answers:** what should I set the simulator's `latency` to? The simulator takes it as an assumption: an order sent after block `t` lands in block `t + k`. This command measures `k` from your own orders: for each one, the blocks between the last block your node had written when you sent it and the block it landed in.
+**Question it answers:** what should I set the simulator's `latency` to? The simulator takes it as an assumption: an order sent after block `t` lands in block `t + k`, or one drawn from the delays measured here ([random-delays.md](random-delays.md)). This command measures `k` from your own orders: for each one, the blocks between the last block your node had written when you sent it and the block it landed in.
 
 ROADMAP backlog B8. Code: `src/order_latency.rs`; CLI `hyperghost order-latency`; Python `hyperghost.order_latency`.
 
@@ -47,6 +47,7 @@ The log is CSV with a header. Times are ns since the Unix epoch on your clock.
 | `ack_ns` | no | When the answer arrived. Lets the report check your clock against the chain's |
 | `cancel_sent_ns` | no | When you sent its cancel. Measured only with the fills |
 | `cancel_ack_ns` | no | Read, not used yet |
+| `tif` | no | `Alo`, `Gtc` or `Ioc`. Splits the report by kind of action; Hyperliquid lets post-only orders and cancels run ahead of the others. Without it, an order with a taker fill counts as a taker and any other as post-only |
 
 A file with no header is read as `oid,sent_ns,cancel_sent_ns`, the file `own-orders --sent` takes. Times in seconds, milliseconds or microseconds are not converted: every order then falls before the data, and the report says which unit it thinks it saw.
 
@@ -65,7 +66,9 @@ r["warnings"], r["sensitivity"], r["clock"]
 
 `place.replay_blocks` is the distribution in the simulator's unit: blocks that touch the coin. A lag of `k` there is `latency = k`: a simulated order sent after the same block lands in the same block.
 
-The simulator takes one constant latency, not a distribution. Run your backtest at the median and again at the 90th percentile, and trust a result only if it holds at both. Rust: `report.sim_config(0.5)` and `report.sim_config(0.9)` give the two `SimConfig`s. Python: `simulate(..., latency=r["sim_latency"]["p50"])`.
+With one constant latency, run your backtest at the median and again at the 90th percentile, and trust a result only if it holds at both. Rust: `report.sim_config(0.5)` and `report.sim_config(0.9)` give the two `SimConfig`s. Python: `simulate(..., latency=r["sim_latency"]["p50"])`.
+
+To use the whole distribution, draw each order's delay from it: `Delays.from_report(r)` with a report made with `per_order=True`, then `kit.delay_range` for the range of PnL ([random-delays.md](random-delays.md)).
 
 `chain_blocks` is the same lag in chain blocks, the unit [live mode](live.md)'s `place(latency=...)` takes. It is also the one to set beside wall-clock time. On a quiet coin few blocks touch it, so the replay lag sits at 1 or 2 whatever your delay: an order that took five chain blocks to land has replay lag 1 if none of the four before it touched the coin. That is right for the simulator, which only steps on blocks that touch the coin, and says little about how fast you are.
 
@@ -115,7 +118,7 @@ simulator latency: 4 blocks (median), 15 (90th percentile). Run both.
 - **Orders that never reached the book or traded.** A rejected order (a post-only order that would have crossed, a bad price) and an IOC that did not trade leave no book diff and no fill. They are counted as `order not in the data`, not measured. If your slowest orders are the ones rejected, the distribution is too kind. Reading the order statuses would fix this; it is not done.
 - **Cancels that lost a race.** A cancel is measured only when the order was removed and did not trade in that block. Without order statuses, a removal by the exchange (margin, self-trade) is taken as your cancel. `cancel_ack_ns` is read but not used.
 - **Why an order was slow.** The lag mixes your network path, the API server, the proposer and your node's own delay in writing blocks. It is the right number for a backtest that reads the same node, and it does not split into parts.
-- **Latency you would have at another time, size or venue path.** The sample is the orders you sent. Latency is worst when the chain is busiest, which is when it matters most, and one constant `k` can't carry that. The simulator has no per-order latency draw.
+- **Latency you would have at another time, size or venue path.** The sample is the orders you sent. Latency is worst when the chain is busiest, which is when it matters most, and neither one constant `k` nor [random draws](random-delays.md) from the sample carry that.
 - **Modifies.** A modify lands as a new oid; log that oid with the modify's send time to measure it as a placement.
 - **Which copy of a block is right.** A node restart can write a block twice. A repeat is skipped; if its stamp or events differ from the first copy, the report counts it and warns, and still uses the first. `own-orders` refuses such files. Run `hyperghost check`.
 - **Gaps.** No lag is measured across a break in block heights; such orders are counted under `gap in the data`. Run [`hyperghost check`](check.md) first.
