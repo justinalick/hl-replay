@@ -79,6 +79,17 @@ fn refuse<T>(msg: impl Into<String>) -> Result<T> {
     Err(ManifestError::Refused(msg.into()))
 }
 
+/// The block after `block`. The largest number has none, so it is refused: a
+/// slip in a range or a damaged number, never a block.
+fn after(block: u64) -> Result<u64> {
+    match block.checked_add(1) {
+        Some(next) => Ok(next),
+        None => refuse(format!(
+            "block {block}: a wrong range or a damaged block number"
+        )),
+    }
+}
+
 /// What to read for [`write()`] and [`show`].
 #[derive(Clone, Debug)]
 pub struct Inputs {
@@ -479,14 +490,23 @@ impl<'a> Digested<'a> {
         if orders.is_empty() {
             return None;
         }
+        // Written as the events write them, so rounded to 15 digits too. A
+        // number under 10^15 units has no more digits than that.
+        let number = |units: i128, decimals| {
+            let exact = decimal(units, decimals);
+            if units < 10_i128.pow(15) {
+                return exact;
+            }
+            canonical(&exact).unwrap_or(exact)
+        };
         let mut t = format!(
             "{TAG} level {} {} {}\n",
             self.coin,
             side_letter(side),
-            decimal(i128::from(px), self.scale.px_decimals)
+            number(i128::from(px), self.scale.px_decimals)
         );
         for (oid, sz) in orders {
-            let sz = decimal(i128::from(sz.0), self.scale.sz_decimals);
+            let sz = number(i128::from(sz.0), self.scale.sz_decimals);
             let _ = writeln!(t, "{oid} {sz}");
         }
         Some(t)
@@ -525,6 +545,18 @@ impl<'a> Digested<'a> {
 
 // --- reading ----------------------------------------------------------------
 
+/// Whether a line that does not parse is one the node is still writing: the
+/// last line of a plain file, with no newline after it. Such a line is
+/// skipped, the rule of `hyperghost check` and the replay. A line with its
+/// newline was written whole, and a `.gz` or `.zst` file is finished before
+/// it is compressed, so there a line that does not parse is damage.
+fn cut_off(path: &Path, line: &[u8]) -> bool {
+    let packed = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz") || e.eq_ignore_ascii_case("zst"));
+    !packed && line.last() != Some(&b'\n')
+}
+
 /// Call `each` with every line of the files, in order, naming the file and
 /// line in its error.
 fn for_each_line(files: &[PathBuf], mut each: impl FnMut(&Line) -> Result<()>) -> Result<()> {
@@ -544,7 +576,11 @@ fn for_each_line(files: &[PathBuf], mut each: impl FnMut(&Line) -> Result<()>) -
             if buf.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let line: Line = serde_json::from_slice(&buf).map_err(|e| at(e.to_string()))?;
+            let line: Line = match serde_json::from_slice(&buf) {
+                Ok(line) => line,
+                Err(_) if cut_off(path, &buf) => break,
+                Err(e) => return Err(at(e.to_string())),
+            };
             each(&line).map_err(|e| match e {
                 ManifestError::Refused(m) => at(m),
                 e => e,
@@ -779,7 +815,7 @@ impl<'a> Builder<'a> {
         if let Some((_, whole)) = self.show.filter(|(b, _)| *b == block) {
             self.show_book(whole, touched.unwrap_or_default());
         }
-        self.next += 1;
+        self.next = after(block)?;
         Ok(())
     }
 
@@ -844,9 +880,10 @@ impl Inputs {
         if Stream::ALL.iter().all(|&s| self.files(s).is_empty()) {
             return refuse("no stream given");
         }
-        let given = self
-            .from
-            .or_else(|| self.checkpoints.keys().next().map(|h| h + 1));
+        let given = match (self.from, self.checkpoints.keys().next()) {
+            (None, Some(&h)) => Some(after(h)?),
+            (from, _) => from,
+        };
         let want = |b: u64| given.is_none_or(|f| b >= f) && self.to.is_none_or(|t| b <= t);
         let keep = show.map(|(b, _)| b);
         let (fills, shown_fills) = scan(&self.fills, Stream::Fills, &self.coin, want, keep)?;
@@ -891,7 +928,7 @@ impl Inputs {
         if last < first {
             return refuse(format!("no block from {first} to {last}"));
         }
-        b.skip_to(last + 1)?;
+        b.skip_to(after(last)?)?;
         b.summary.from = first;
         b.summary.to = last;
         if keep.is_some() {
@@ -921,19 +958,43 @@ fn first_block(files: &[PathBuf]) -> Result<Option<u64>> {
     struct Head {
         block_number: u64,
     }
+    let mut line = Vec::new();
     for path in files {
-        for line in node::open(path)?.lines() {
-            let line = line.map_err(|e| node::io_at(path, e))?;
-            if line.trim().is_empty() {
+        let mut r = node::open(path)?;
+        loop {
+            line.clear();
+            if r.read_until(b'\n', &mut line)
+                .map_err(|e| node::io_at(path, e))?
+                == 0
+            {
+                break;
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            return match serde_json::from_str::<Head>(&line) {
-                Ok(h) => Ok(Some(h.block_number)),
-                Err(e) => refuse(format!("{}: {e}", path.display())),
-            };
+            match serde_json::from_slice::<Head>(&line) {
+                Ok(h) => return Ok(Some(h.block_number)),
+                // It holds no block yet, as an empty file holds none.
+                Err(_) if cut_off(path, &line) => break,
+                Err(e) => return refuse(format!("{}: {e}", path.display())),
+            }
         }
     }
     Ok(None)
+}
+
+/// Why a manifest is not written under this name, if it is not. [`write()`]
+/// makes plain text, or gzip for `.gz` in any letter case, and a reader
+/// picks its decoder by the exact ending: [`compare`] could not read back a
+/// `.zst`, a `.lz4` or a `.GZ`.
+pub(crate) fn refused_name(out: &Path) -> Option<String> {
+    let name = out.to_string_lossy();
+    let packed = out
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"));
+    let other = name.ends_with(".zst") || name.ends_with(".lz4");
+    (other || packed != name.ends_with(".gz"))
+        .then(|| format!("{name}: a manifest is plain text or gzip: name it .jsonl or .jsonl.gz"))
 }
 
 /// Write the manifest of `inputs` to `out`: whole, or not at all. A name
@@ -944,7 +1005,12 @@ fn first_block(files: &[PathBuf]) -> Result<Option<u64>> {
 /// [`ManifestError`] when a file cannot be read or written, a line does not
 /// parse, a block has two different copies, the streams disagree on a block's
 /// time, a diff does not fit the book, or the book differs from a checkpoint.
+/// Also when `out` ends in `.zst` or `.lz4`, or in `.gz` in another letter
+/// case, since [`compare`] could not read that file back.
 pub fn write(inputs: &Inputs, out: &Path) -> Result<Summary> {
+    if let Some(why) = refused_name(out) {
+        return refuse(why);
+    }
     let built = inputs.build(None)?;
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -993,10 +1059,12 @@ pub fn write(inputs: &Inputs, out: &Path) -> Result<Summary> {
 ///
 /// As [`write()`], and if `block` is before the first block.
 pub fn show(inputs: &Inputs, block: u64, whole_book: bool) -> Result<String> {
-    // The last checkpoint before the block is enough to know the book.
+    // The last checkpoint before the block is enough to know the book. With
+    // none, the book is unknown before the block, so the block alone is
+    // enough: what `write` has for it when it starts there.
     let from = inputs.checkpoints.range(..block).next_back();
     let inputs = Inputs {
-        from: from.map(|(h, _)| h + 1).or(inputs.from),
+        from: from.map(|(h, _)| h + 1).or(inputs.from).or(Some(block)),
         to: Some(block),
         ..inputs.clone()
     };

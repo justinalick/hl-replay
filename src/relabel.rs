@@ -20,7 +20,7 @@
 //! What it cannot see: a wrong label in a block that already looks sorted.
 //! `docs/sorted-labels.md` has the check against the true labels.
 
-use crate::event::{Class, Event};
+use crate::event::{Class, Event, EventKind};
 use crate::replay::next_block;
 
 /// What [`one_run`] changed.
@@ -49,7 +49,18 @@ pub struct Relabeled {
 /// is, with the fewest changes. Only [`Event::class`] changes: order, book
 /// and fills stay as they are. A fill, or anything else labeled taker,
 /// keeps its label, and a post-only add never becomes a cancel.
+///
+/// A post-only add can become a taker. That says when it ran, not what it
+/// is: it still cannot take, and its label no longer says so. Code that
+/// lets taker orders take needs [`one_run_listing`].
 pub fn one_run(events: &mut [Event]) -> Relabeled {
+    one_run_listing(events, &mut Vec::new())
+}
+
+/// [`one_run`], which also lists the post-only adds it relabels to taker:
+/// the place of each in `events` is added to `ran_late`, in order.
+/// [`crate::study::priority_rules_relabeled`] reads the list.
+pub fn one_run_listing(events: &mut [Event], ran_late: &mut Vec<usize>) -> Relabeled {
     let mut out = Relabeled::default();
     let mut start = 0;
     while let Some(b) = next_block(events, start, out.blocks) {
@@ -71,7 +82,12 @@ pub fn one_run(events: &mut [Event]) -> Relabeled {
             };
             match (e.class, to) {
                 (Class::Cancel, Class::Maker) => out.cancel_to_maker += 1,
-                (Class::Maker, Class::Taker) => out.maker_to_taker += 1,
+                (Class::Maker, Class::Taker) => {
+                    out.maker_to_taker += 1;
+                    if matches!(e.kind, EventKind::Add { .. }) {
+                        ran_late.push(b.start + i);
+                    }
+                }
                 (Class::Cancel, Class::Taker) => out.cancel_to_taker += 1,
                 _ => continue,
             }
@@ -121,7 +137,7 @@ fn cuts(block: &[Event]) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{EventKind, Side};
+    use crate::event::{EventKind, RemoveReason, Side};
     use crate::num::{Px, Sz};
     use proptest::prelude::*;
 
@@ -185,6 +201,22 @@ mod tests {
         let (t, r) = run("mcctct");
         assert_eq!(t, "mccttt");
         assert_eq!((r.cancel_to_taker, r.still_split), (1, 0));
+    }
+
+    #[test]
+    fn the_post_only_adds_made_takers_are_listed_by_place() {
+        let mut ev = events(&["mct", "mmcccttmmt"]);
+        // The second of the two that run late is no add: the cancel half
+        // of a modify that places a post-only order.
+        ev[11].kind = EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        };
+        let mut plain = ev.clone();
+        let mut ran_late = Vec::new();
+        let r = one_run_listing(&mut ev, &mut ran_late);
+        assert_eq!(text(&ev), "mctmmcccttttt");
+        assert_eq!((r.maker_to_taker, ran_late), (2, vec![10]));
+        assert_eq!((one_run(&mut plain), plain), (r, ev));
     }
 
     #[test]

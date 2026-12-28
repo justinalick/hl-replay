@@ -57,10 +57,13 @@ On two hours recorded from a mainnet node (BTC, ETH and SOL, 90,000 blocks), fed
 
 Not shown: that this was all of the growth on the two real days. Their logs don't split memory by part; `hyperghost_memory_bytes` is new.
 
-Repeat the long run yourself (about 5 minutes for 27 hours of chain time):
+**Statuses of orders that never rested were kept.** Found in an audit on 2026-12-28 and fixed. When the node writes order statuses, hyperghost keeps what they say of an order (its time in force, its cancel reason, that it is reduce-only) until the order's `remove`. An order that never reaches the book gets none: an IOC or market order, a trigger order, a rejected reduce-only order. Each stayed for the life of the process, 57 bytes for a reduce-only IOC order, and `hyperghost_memory_bytes` did not count it. The simulated day above feeds no statuses, so it could not show this; the 12 minutes of the xyz:GOLD fixture leave 26 such orders behind. They are now forgotten at the end of their block, and `hyperghost_memory_bytes{part="order_statuses"}` counts what is kept for the orders in the books. How much of the growth on the two real days this was is not known.
+
+Repeat both yourself: the last two rows of the table above (`live_memory.py`, a day in minutes on the large book), and the long run with its faults (`live_soak.py`, about 5 minutes for 27 hours of chain time on a small book, so its memory says nothing about the table). The table's resident figures were read 2.4% low: the script took the kernel's kB, which are 1,024 bytes, for 1,000. The script is fixed; the table is as measured.
 
 ```
 cargo build --release --features server
+python3 scripts/live_memory.py --checkpoints 144
 python3 scripts/live_soak.py --blocks 1200000
 ```
 

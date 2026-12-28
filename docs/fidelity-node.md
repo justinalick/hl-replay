@@ -2,13 +2,13 @@
 
 > **Rerun on 2026-12-25** with hyperghost 0.11.0 plus the commits to 6c7e6a2 (now in 0.12.0), after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)). No rate or interval on this page moved. Eight orders that `scheduledCancel` removed are now held out as canceled orders (2 on BTC, 4 on ETH, 2 on SOL); before, their removal was unexplained and they were left out. Four of the seven windows gave byte-identical output.
 
-> **Corrected 2026-12-28.** The intervals of the first table were too narrow: BTC+ETH+SOL had [54.6, 65.6], now [52.1, 68.8]. Their five-minute buckets started at each window's first block, which split the busiest five minutes of the evening in two. They are now the five-minute UTC buckets of [the two-day report](#a-second-day-2026-12-24), drawn with every coin in them. Recall and counts did not change. See [corrections](corrections.md).
+> **Corrected 2026-12-28.** The first day's intervals were too narrow: BTC, ETH and SOL together had [54.6, 65.6], now [52.1, 68.8]. Their five-minute buckets were counted from each window's first block, which cut the busiest five minutes of the evening (20:40 to 20:45 UTC, 15.9% of the fill notional) in two. They now follow the UTC clock and are drawn with every coin in them, as in [the two-day report](#a-second-day-2026-12-24), so this table and that report give the day one interval. A note here had put the difference down to drawing each coin's buckets separately; that is worth about half a point. Earlier on 2026-12-28 this page said [51.8, 68.3], from the same clock buckets with each coin and each part of the recording drawn separately. No rate or count changed. See [corrections](corrections.md).
 
 **Answer.** On BTC, ETH and SOL from our own mainnet node (2026-12-16, 19:00 to 21:00 UTC, with order statuses), the simulator recovers **60.5% [52.1, 68.8]** of the real maker fill notional of held-out resting orders. The Oxford test (December 2025, before priority fees) gave 61.2% [55.3, 67.1] ([fidelity.md](fidelity.md)). Under the pessimistic reading of the 400 ms post-only window (every same-level add in the window goes ahead) it is **58.1%** [49.4, 66.7]. **0 of 4,510,947** held-out orders that never traded got a predicted fill, including the 379 twins placed ahead of the real order's place, the only ones that could have.
 
 **Since then:** a second day (2026-12-24) gave 59.7% [53.2, 65.3], and both days together 60.3% [54.0, 66.4] ([below](#a-second-day-2026-12-24)). A larger test on ten days of public data gave 64.1% [60.1, 68.1] and is now the main 2026 number ([fidelity-july.md](fidelity-july.md)).
 
-The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. The 60.5% covers orders that took 63.9% of maker fill notional. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, 84.9% of maker fill notional. It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
+The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. Orders the test can hold out took 63.9% of maker fill notional, and the 60.5% is measured on 62.4%: 20 GTC orders with $6.9 M of fills are left out, because their copy took liquidity on arrival. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, which took 83.4% of maker fill notional (84.9% with the same 20 orders). It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
 
 Full tables: [fidelity-node-results.md](fidelity-node-results.md). Sums every number is built from: `study/fidelity-node/node_sums_utc.json.gz` (no order ids, prices of single orders or addresses).
 
@@ -33,7 +33,9 @@ Code: `fidelity::holdout_with`, `fidelity::candidates_with`, `examples/holdout_n
 | **BTC+ETH+SOL** | **60.5% [52.1, 68.8]** | **63.7% [55.8, 71.2]** | **58.1% [49.4, 66.7]** | **71.3%** | **0 of 4,510,947** |
 | xyz:GOLD | 23.9% [5.4, 40.8] | 26.2% | 21.3% | 25.0% | 0 of 80,911 |
 
-Intervals are 95% percentile bootstrap over five-minute UTC buckets of add time. A bucket is drawn with every coin in it, since the coins share the same minutes. These are the first-day intervals of [the two-day report](#a-second-day-2026-12-24). The largest bucket holds 15.9% of the real fills, and the intervals first published here, from buckets that started at each window's first block, had it split in two: [54.6, 65.6] for BTC+ETH+SOL. Drawing the coins together is not what widened it: on the old buckets that gives [54.8, 65.2], as [the plan for the second day](fidelity-node-days-plan.md) said. All of these show the spread within one evening, not from day to day; the Oxford intervals, over 10 days, are the better guide to that.
+Intervals are 95% percentile bootstrap over five-minute buckets of add time on the UTC clock. A bucket is drawn with every coin in it, since the coins share the same minutes, and once where two parts of a recording meet inside it. These are the first-day intervals of [the two-day report](#a-second-day-2026-12-24). Where the buckets start is what matters: counted from each window's first block, the same orders give [54.6, 65.6], which is what this page said until 2026-12-28. How they are drawn matters little: each coin's and each part's buckets drawn separately give [51.8, 68.3] on the clock, and drawing the coins together gives [54.8, 65.2] on the old buckets, as [the plan for the second day](fidelity-node-days-plan.md) said. There are 23 buckets and one holds 15.9% of the fill notional, so read these intervals as rough. They show the spread within one evening, not from day to day; the Oxford intervals, over 10 days, are the better guide to that.
+
+The rates are measured on a little less than every eligible order: 20 GTC orders with $6.9 M of real fills are left out, because their copy took liquidity on arrival and the data shows only the part of an order that came to rest (`HeldOut::excluded`). The windows with no such order lose nothing.
 
 **Side by side with Oxford (pooled perps).**
 
@@ -52,7 +54,7 @@ Intervals are 95% percentile bootstrap over five-minute UTC buckets of add time.
 The miss has the same shape as on Oxford: most of it is flow at the exact place that the data does not show once the order is hidden, not placement. The next section takes it apart order by order.
 
 - **Partial fills before a cancel** ($31.2 M of the $277.4 M real fill notional) get 0%, as on Oxford: a partial fill means a taker stopped inside the order, which leaves nothing behind it. Orders still resting and partly filled at the end of a window ($0.9 M) get 0% for the same reason.
-- **The 400 ms window** is worth at most 2.4 points (60.5% default, 58.1% pessimistic): only proven payers jump the twin by default, every in-window add does in the bound.
+- **The 400 ms window** is worth at most 2.5 points (60.51% default, 58.06% pessimistic): only proven payers jump the twin by default, every in-window add does in the bound.
 - **GOLD** is thin: 224 traded orders and $257k of fills in 70 minutes, and the interval runs from 5% to 41%. It shows the test runs on a HIP-3 market; it does not show the simulator is as good there.
 
 ## Where the missing 39.5 points go
@@ -123,7 +125,7 @@ Definition, fixed before the run:
 - **Check.** The default pass must reproduce the fee test's published sums. If it does not, the run is rejected.
 - **Reading.** First minus default is the most that in-block arrival can be worth once fees are right. It is a bound, not an estimate: first in block can fill where the real order did not. The fee test left 1.1 points between the default and the exact place, so a gain well above that would mean the bound mostly invents fills, and would be reported as that.
 
-Result, at e844ae9, all six windows. The default pass reproduces the fee test's sums. Recall counts a twin's fill up to the real order's own, as in the table above; what it fills beyond that is in the last two columns.
+Result, at e844ae9, all six windows. The default pass reproduces the fee test's sums. Recall counts a twin's fill up to the real order's own, as in the table above; what it fills beyond that is in the last two columns. The intervals of this table still count their buckets from each window's first block: they come from the fee test's order-level outputs, which are private and were not rerun. They are probably too narrow, as the first table's were (on the same orders the exact place had [58.2, 68.3] and now has [55.8, 71.2]).
 
 | | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First minus default | First: filled beyond the real order | First: fills on orders that never traded |
 |---|---:|---:|---|---|---|---|---:|---:|
@@ -142,8 +144,6 @@ Result, at e844ae9, all six windows. The default pass reproduces the fee test's 
 - **On these two hours, with fees known, in-block arrival is worth about one point of fill recall.** That is one day and three coins, not a general figure: where fee rates are not in the data the gap between the default and the real place is wider (3.9 points on the July 2026 data, [fidelity-july.md](fidelity-july.md)), because it then holds the missing fee too. The default is the side that errs by missing fills, not by inventing them. The rest of the gap to 100% is the taker size the test deletes by hiding the order, which no placement rule returns.
 
 The first version of the report script divided all of a first-in-block twin's fills, invented ones included, by the real fills (72.3% pooled). That is not recall, and it was replaced with the definition of the table above before any of this was written. Sums: `study/fidelity-paid/bracket_sums.json.gz`, from `examples/holdout_paid --first-in-block` and `scripts/fidelity_paid.py sums` and `bracket`.
-
-The intervals of this table are the fee test's own. They still redraw buckets that start at each window's first block, the method [the first table](#results) had until 2026-12-28, so read them as too narrow: for the row with that table's orders, the exact place has [58.2, 68.3] here and [55.8, 71.2] there.
 
 ## By order size
 
@@ -178,6 +178,7 @@ Added 2026-12-27. The plan was public before the test ran on this day: [fidelity
 - **No false fills** in 2,844,565 BTC, ETH and SOL orders that never traded, nor in 82,875 of xyz:GOLD.
 - **xyz:GOLD is still not measured.** The plan asked for 1,000 traded orders and an interval of at most 20 points. The two days have 721 orders and 27 points, and one five-minute stretch holds 34% of the second day's fills. The 23.9% said more about 70 thin minutes than about the simulator.
 - **Orders that paid a priority fee took 29.1%** of maker fills in BTC, ETH and SOL, up from 23.3%.
+- **Orders left out.** On the second day 21 GTC orders with $10.6 M of real fills had a copy that took liquidity on arrival and are not in the rates (20 with $6.9 M on the first day). The orders that are took 52.4% of the second day's maker fill notional and 62.4% of the first day's.
 - **Changes from the plan.** The runs used a faster build of the same test (69f8183, not bdce74e). On two windows its output was byte-identical to bdce74e's.
 
 The intervals here draw five-minute UTC stretches shared by all coins, as [the first table](#results) does since 2026-12-28, so the first-day column repeats that table's. Full tables: [fidelity-node-days-results.md](fidelity-node-days-results.md).
@@ -201,6 +202,6 @@ Both days:
 python3 scripts/fidelity_node_days.py study/fidelity-node/node_sums_utc.json.gz study/fidelity-node/node_sums_20261224_utc.json.gz > docs/fidelity-node-days-results.md
 ```
 
-The intervals published before 2026-12-28 come from the same orders in the older sums, whose buckets start at each window's first block: `python3 scripts/fidelity_node_days.py --legacy-relative study/fidelity-node/node_sums.json.gz study/fidelity-node/node_sums_20261224.json.gz`. The first table as first published: `python3 scripts/fidelity_node.py report study/fidelity-node/node_sums.json.gz`.
+The intervals published before 2026-12-28 come from the same orders in the older sums, whose buckets start at each window's first block: `python3 scripts/fidelity_node.py report study/fidelity-node/node_sums.json.gz` for the first day and `python3 scripts/fidelity_node_days.py --legacy-relative study/fidelity-node/node_sums.json.gz study/fidelity-node/node_sums_20261224.json.gz` for both.
 
 From node data: `cargo run --release --example holdout_node -- <node dir> <checkpoints dir> <COIN> <LABEL> 10000000 --from <block> --to <block>` per window (BTC took 51 to 59 minutes and about 3 GB for 50,000 blocks), then `scripts/fidelity_node.py sums <out dir> <sums.json.gz>` (UTC bins by default; add `--relative-buckets` to reproduce the original single-day method).

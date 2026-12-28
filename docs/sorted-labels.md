@@ -67,8 +67,21 @@ Reproduce the pooled figures from the committed sums, in about ten seconds:
 scripts/m9_reproduce.sh sorted /tmp/sorted
 ```
 
+## A fix after the run
+
+Found in an audit on 2026-12-28. The sort rule labels a post-only order that ran with the takers a taker. The study then read it as a taker's order that came to rest, and let a canceled quote it crossed trade with it. Hyperliquid would have rejected that order: a post-only order never takes. `relabel::one_run_listing` now lists those orders and `study::priority_rules_relabeled` keeps them from taking; `study_sums --one-run` and `priority_sums --one-run` use both.
+
+**The figures on this page were computed before the fix and have not been rerun.** That takes the 681 hours of Oxford files, which the audit did not have. What is known without them:
+
+- **Only the cancel-first figures can move, and the share only down.** A canceled quote fills from three sources: trades that printed (10.36% of maker notional), unfilled IOC orders (0.84%) and orders that came to rest (0.10%). The wrong fills are of the third kind. So the 11.30% is too high by at most 0.10 points, and by that much only if every fill of that kind was a wrong one. Which way the markout gaps move is not known; fills of that kind are under 1% of the notional they are measured on.
+- **The third kind barely moved when the labels were corrected:** from 3,174 fills and $43.77 M with the old labels, where the error cannot happen, to 3,190 fills and $43.79 M, of $43.2 bn of maker notional. All of the change is in the 597 hours where a post-only order was relabeled. That is a net change, so it does not bound the error by itself.
+- **On the bundled three-minute BTC fixture the fix changes nothing:** two post-only orders are relabeled there and the sums are the same byte for byte.
+- **The post-only figures do not read these fills** and cannot change.
+
+One real hour was tried and not measured: the download of BTC, 2025-12-02 15:00 UTC, stopped at a server error after 1.5 GB.
+
 ## What still uses the old labels
 
-The replay, the simulator, the Python package and the other studies take the labels as the join gives them. For them a wrong label matters less: it can only change where, inside one block, a hypothetical order acts. `relabel::one_run` is public in the Rust crate for anyone who wants the corrected ones.
+The replay, the simulator, the Python package and the other studies take the labels as the join gives them. For them a wrong label matters less: it can only change where, inside one block, a hypothetical order acts. `relabel::one_run` is public in the Rust crate for anyone who wants the corrected ones. With the in-block studies, use `relabel::one_run_listing` and `study::priority_rules_relabeled` ([why](#a-fix-after-the-run)).
 
 Data: Albers, Cucuringu, Howison, Shestopaloff, Oxford L4 dataset, [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441), CC BY 4.0. The sums are derived from it.

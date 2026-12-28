@@ -18,6 +18,8 @@ result["break_even"], result["clear_to"], result["profitable_again"]
 # (None, None, [2, 4, 8])
 ```
 
+`break_even` and `walk_forward` start worker processes with `spawn`: in a script, call them under `if __name__ == "__main__":`, or pass `workers=1`.
+
 On the bundled 12 minutes of SOL:
 
 | Delay (blocks) | About | Net PnL (USDC) | 95% interval | Verdict |

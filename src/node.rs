@@ -126,8 +126,13 @@ fn rec(file: &'static str, line: usize, msg: impl fmt::Display) -> NodeError {
 /// silent end of data. A bad first frame header fails here, as
 /// [`NodeError::Io`]; later ones fail on read.
 ///
-/// A compressed file that unpacks to more than 64 MiB plus 200 times its
-/// size (real ones: under 30 times) fails on read, as `InvalidData`.
+/// A compressed file is held to a limit while it is read: when the part
+/// read so far has unpacked to more than 64 MiB plus 200 times its own
+/// compressed size (real files: under 30 times throughout), the read
+/// fails, as `InvalidData`, and so does every later one. The limit is on
+/// every leading part of the file, not on the file as a whole: one that
+/// starts with a long run of one byte can be refused though all of it
+/// unpacks to less. Decompress such a file first.
 ///
 /// # Errors
 ///
@@ -1454,8 +1459,8 @@ fn status_event(raw: &RawValue, line: usize) -> Result<StatusEv<'_>, NodeError> 
 }
 
 /// Keep what a status says about an order: its time in force when it
-/// opens, its cancel reason when it is canceled.
-fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
+/// opens, its cancel reason when it is canceled. Whether anything was kept.
+fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) -> bool {
     // Any status can say an order is reduce-only: one that rested from the
     // seeding checkpoint often shows up only in its `reduceOnlyCanceled`.
     if st.order.reduce_only {
@@ -1463,9 +1468,10 @@ fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
     }
     match st.status {
         "open" => {
-            if let Some(t) = st.order.tif.and_then(Tif::parse) {
-                cfg.tifs.insert(st.order.oid, t);
-            }
+            let Some(t) = st.order.tif.and_then(Tif::parse) else {
+                return st.order.reduce_only;
+            };
+            cfg.tifs.insert(st.order.oid, t);
         }
         "canceled" => {
             cfg.cancels.insert(st.order.oid, RemoveReason::Cancel);
@@ -1480,8 +1486,18 @@ fn note_status(cfg: &mut CoinCfg, st: &StatusEv<'_>) {
             cfg.cancels
                 .insert(st.order.oid, RemoveReason::SystemCancel(0));
         }
-        _ => {}
+        _ => return st.order.reduce_only,
     }
+    true
+}
+
+/// Bytes a hash table that holds `capacity` entries of `T` reserves
+/// (estimated, as [`crate::book::Book::heap_bytes`] does).
+fn table_bytes<T>(capacity: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    (capacity * 8 / 7).next_power_of_two() * (size_of::<T>() + 1)
 }
 
 /// Parse one block's fills line and split its maker fills by coin.
@@ -1539,9 +1555,13 @@ pub(crate) struct DecodedBlock {
 
 /// A [`NodeReader`] that takes one block at a time, for a live tail of a
 /// running node ([`crate::live`]). It reads the same lines the same way;
-/// it owns its statuses, adds them block by block, and forgets an order's
-/// status once the order leaves the book, so it runs for days in bounded
-/// memory.
+/// it owns its statuses, adds them block by block, and keeps an order's
+/// only while the order is in the book: it forgets them when the order
+/// leaves, and at the end of the block that brought them when no diff of
+/// that block names the order (an IOC or market order, a trigger order, a
+/// rejected one: none of them ever gets a `remove`). So it runs for days
+/// in memory bounded by the books. A status and the diff it explains are
+/// always in the same block.
 pub(crate) struct LiveDecoder {
     index: FxHashMap<String, usize>,
     states: Vec<State<'static>>,
@@ -1568,7 +1588,10 @@ impl LiveDecoder {
             let Some(&k) = self.index.get(st.order.coin) else {
                 continue;
             };
-            note_status(self.states[k].r.to_mut(), &st);
+            let state = &mut self.states[k];
+            if note_status(state.r.to_mut(), &st) {
+                state.noted.insert(st.order.oid);
+            }
         }
         Ok(())
     }
@@ -1576,6 +1599,30 @@ impl LiveDecoder {
     /// Decode one block from its diffs line and its fills line, which must
     /// be for the same block.
     pub(crate) fn block(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
+        let decoded = self.decode(diffs, fills);
+        for st in &mut self.states {
+            st.forget_off_book();
+        }
+        decoded
+    }
+
+    /// Bytes reserved for what the statuses said of the orders in the
+    /// books (estimated).
+    pub(crate) fn status_bytes(&self) -> usize {
+        self.states
+            .iter()
+            .map(|st| {
+                let c = &st.r;
+                table_bytes::<(u64, Tif)>(c.tifs.capacity())
+                    + table_bytes::<(u64, RemoveReason)>(c.cancels.capacity())
+                    + table_bytes::<u64>(c.scheduled.capacity())
+                    + table_bytes::<u64>(c.reduce_only.capacity())
+                    + table_bytes::<u64>(st.noted.capacity())
+            })
+            .sum()
+    }
+
+    fn decode(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
         let s = std::str::from_utf8(diffs).map_err(|e| rec("diffs", 0, e))?;
         let l: Line<DiffEv> = serde_json::from_str(s).map_err(|e| rec("diffs", 0, e))?;
         let b = l.block_number;
@@ -1655,6 +1702,9 @@ struct State<'r> {
     /// Orders emptied by a fill: their remove is a fill's.
     /// With the class, the order that emptied it.
     emptied: FxHashMap<u64, (Class, Option<u64>)>,
+    /// Orders the statuses of the current block told a [`LiveDecoder`]
+    /// something about, less those a diff of the block has named.
+    noted: FxHashSet<u64>,
 }
 
 impl<'r> State<'r> {
@@ -1674,6 +1724,21 @@ impl<'r> State<'r> {
             unmatched_oid: None,
             takers: FxHashSet::default(),
             emptied: FxHashMap::default(),
+            noted: FxHashSet::default(),
+        }
+    }
+
+    /// Forget what the statuses of the block just read said of the orders
+    /// none of its diffs named. Such an order is not in the book, so no
+    /// `remove` will ever come to forget it by.
+    fn forget_off_book(&mut self) {
+        if let Cow::Owned(c) = &mut self.r {
+            for oid in self.noted.drain() {
+                c.tifs.remove(&oid);
+                c.cancels.remove(&oid);
+                c.scheduled.remove(&oid);
+                c.reduce_only.remove(&oid);
+            }
         }
     }
 
@@ -1774,6 +1839,9 @@ impl<'r> State<'r> {
         let mut taker: Option<u64> = None;
         let mut last_seq: FxHashMap<u64, u64> = FxHashMap::default();
         for e in evs {
+            if !self.noted.is_empty() {
+                self.noted.remove(&e.oid);
+            }
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
             let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
@@ -2615,6 +2683,76 @@ mod tests {
             (both[0].report.blocks, both[1].report.blocks_with_events),
             (2, 1)
         );
+    }
+
+    /// The live decoder keeps what the statuses said of an order only while
+    /// the order is in the book. On the HIP-3 fixture, whose 42,658 statuses
+    /// include IOC, market, trigger and rejected orders, it still reads
+    /// every event as the batch reader does, which has all the statuses at
+    /// hand from the start.
+    #[test]
+    fn a_live_decoder_forgets_the_orders_that_never_reach_the_book() {
+        let lines = |kind: &str| -> Vec<String> {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node_hip3");
+            open(format!(
+                "{dir}/xyzGOLD_1260580001_1260590000_node_{kind}.jsonl.gz"
+            ))
+            .unwrap()
+            .lines()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let (diffs, fills) = (lines("raw_book_diffs"), lines("fills"));
+        let statuses = lines("order_statuses");
+        let reader = NodeReader::new("xyz:GOLD", Scale::perp(4));
+        let batch = reader
+            .clone()
+            .statuses(statuses.join("\n").as_bytes())
+            .unwrap()
+            .read(diffs.join("\n").as_bytes(), fills.join("\n").as_bytes())
+            .unwrap();
+
+        let mut live = LiveDecoder::new(&reader, true);
+        let (mut events, mut block, mut takers) = (Vec::new(), Vec::new(), Vec::new());
+        for ((d, f), s) in diffs.iter().zip(&fills).zip(&statuses) {
+            live.statuses(s.as_bytes()).unwrap();
+            live.block(d.as_bytes(), f.as_bytes()).unwrap();
+            live.take(0, &mut block, &mut takers);
+            events.append(&mut block);
+        }
+        assert_eq!(events, batch.events);
+        let (r, b) = (live.report(0), &batch.report);
+        assert_eq!(
+            (
+                r.adds_tif_guessed,
+                r.removes_unexplained,
+                r.resizes_reduce_only
+            ),
+            (
+                b.adds_tif_guessed,
+                b.removes_unexplained,
+                b.resizes_reduce_only
+            )
+        );
+
+        // What it still holds is of orders that are in the book.
+        let mut resting = FxHashSet::default();
+        for e in &events {
+            match e.kind {
+                EventKind::Add { .. } => resting.insert(e.oid),
+                EventKind::Remove { .. } => resting.remove(&e.oid),
+                _ => false,
+            };
+        }
+        let c = &live.states[0].r;
+        let held: FxHashSet<u64> = (c.tifs.keys().chain(c.cancels.keys()))
+            .chain(c.scheduled.iter().chain(&c.reduce_only))
+            .copied()
+            .collect();
+        let off_book = held.difference(&resting).count();
+        assert_eq!(off_book, 0, "of {} orders held", held.len());
+        assert!(live.states[0].noted.is_empty());
+        assert!(!held.is_empty() && live.status_bytes() > 0);
     }
 
     #[test]

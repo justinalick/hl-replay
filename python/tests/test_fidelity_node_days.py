@@ -139,12 +139,62 @@ def test_wrong_day_is_not_silently_accepted(aggregate, tmp_path):
         days.load([wrong])
 
 
+def assert_same_figures(got, published, at="$"):
+    # Everything equal, and floats equal to twelve digits: `sum` adds floats
+    # with less rounding from Python 3.12 on, so a sum of thousands of
+    # orders ends in other digits on 3.9 to 3.11 (under 3e-15 of the value,
+    # measured). One order more or less moves a figure by 1e-9 or more.
+    if isinstance(published, dict):
+        assert isinstance(got, dict) and got.keys() == published.keys(), at
+        for key in published:
+            assert_same_figures(got[key], published[key], f"{at}.{key}")
+    elif isinstance(published, list):
+        assert isinstance(got, list) and len(got) == len(published), at
+        for i, pair in enumerate(zip(got, published)):
+            assert_same_figures(*pair, f"{at}[{i}]")
+    elif isinstance(published, float) or isinstance(got, float):
+        assert got == pytest.approx(published, rel=1e-12, abs=1e-12), at
+    else:
+        assert got == published, at
+
+
+def test_figures_are_compared_to_twelve_digits_and_no_looser():
+    published = {"a": [{"usd": 20146081.68052, "orders": 3, "label": "x"}], "ok": True}
+    assert_same_figures({"a": [{"usd": 20146081.68052002, "orders": 3, "label": "x"}], "ok": True}, published)
+    for changed in (
+        {"a": [{"usd": 20146081.69, "orders": 3, "label": "x"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 4, "label": "x"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3, "label": "y"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3}], "ok": True},
+        {"a": [], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3, "label": "x"}], "ok": False},
+    ):
+        with pytest.raises(AssertionError):
+            assert_same_figures(changed, published)
+
+
 def test_published_report_reproduces():
     files = [ROOT / "study/fidelity-node" / f
              for f in ("node_sums_utc.json.gz", "node_sums_20261224_utc.json.gz")]
     _, text = days.report(files)
     published = (ROOT / "docs/fidelity-node-days-results.md").read_text()
     assert text.strip() == published.strip()
+
+
+def test_published_single_day_report_reproduces(tmp_path, capsys):
+    # The first day's page drew its intervals from the older sums until
+    # 2026-12-28, after the two-day report had moved to UTC buckets.
+    target = tmp_path / "results.json"
+    node.report(str(ROOT / "study/fidelity-node/node_sums_utc.json.gz"), str(target))
+    text = capsys.readouterr().out
+    assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
+    assert "| **BTC+ETH+SOL** | 60.5% [52.1, 68.8] | 63.7% [55.8, 71.2] | 58.1% [49.4, 66.7] |" in text
+    published = json.loads((ROOT / "docs/fidelity-node-results.json").read_text())
+    assert_same_figures(json.loads(target.read_text()), published)
+    # Counted from each window's first block, the same orders give the
+    # interval published before (docs/corrections.md).
+    node.report(str(ROOT / "study/fidelity-node/node_sums.json.gz"))
+    assert "| **BTC+ETH+SOL** | 60.5% [54.6, 65.6] |" in capsys.readouterr().out
 
 
 def test_utc_sums_hold_the_same_orders_as_the_first_published_sums():
@@ -182,36 +232,15 @@ def test_report_cli_identifies_basis_and_refuses_legacy_by_default(aggregate, tm
     assert "legacy method; not shared UTC clock buckets" in original.stdout
 
 
-def assert_same_figures(got, published, at="$"):
-    # Everything equal, and floats equal to twelve digits: `sum` adds floats
-    # with less rounding from Python 3.12 on, so a sum of thousands of
-    # orders ends in other digits on 3.9 to 3.11 (under 3e-15 of the value,
-    # measured). One order more or less moves a figure by 1e-9 or more.
-    if isinstance(published, dict):
-        assert isinstance(got, dict) and got.keys() == published.keys(), at
-        for key in published:
-            assert_same_figures(got[key], published[key], f"{at}.{key}")
-    elif isinstance(published, list):
-        assert isinstance(got, list) and len(got) == len(published), at
-        for i, pair in enumerate(zip(got, published)):
-            assert_same_figures(*pair, f"{at}[{i}]")
-    elif isinstance(published, float) or isinstance(got, float):
-        assert got == pytest.approx(published, rel=1e-12, abs=1e-12), at
-    else:
-        assert got == published, at
-
-
 def single_day(capsys, tmp_path, sums):
     out = tmp_path / "single.json"
     node.report(sums, out)
     return json.loads(out.read_text()), capsys.readouterr().out
 
 
-def test_the_single_day_report_reproduces_and_agrees_with_the_two_day_report(capsys, tmp_path):
+def test_the_single_day_report_agrees_with_the_two_day_report(capsys, tmp_path):
     study = ROOT / "study/fidelity-node"
     result, text = single_day(capsys, tmp_path, study / "node_sums_utc.json.gz")
-    assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
-    assert_same_figures(result, json.loads((ROOT / "docs/fidelity-node-results.json").read_text()))
     assert result["bucket_basis"] == node.UTC_BUCKETS
     # One day, one interval: the same orders and the same buckets, whichever script reports them.
     both, _ = days.report([study / "node_sums_utc.json.gz", study / "node_sums_20261224_utc.json.gz"])

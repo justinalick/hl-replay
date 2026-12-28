@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -14,6 +15,12 @@ const VECTOR: &str = "tests/fixtures/block_manifest";
 // python/tests/test_block_manifest.py.
 const SOL_SHA256: &str = "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574";
 const GOLD_SHA256: &str = "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd";
+
+/// The largest block number there is.
+const MAX: &str = "18446744073709551615";
+/// A line the node has not finished writing: no newline after it yet.
+const UNFINISHED: &str =
+    r#"{"block_time":"2026-01-01T00:00:00.8","block_number":108,"events":[{"oid":16,"coin":"TE"#;
 
 fn run<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_hyperghost"))
@@ -80,6 +87,26 @@ fn edited(dir: &Path, edit: impl FnOnce(&mut Vec<String>)) -> PathBuf {
     let path = dir.join("diffs.jsonl");
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
     path
+}
+
+/// The vector as a node's data directory and a directory of its checkpoints.
+fn node_dir(root: &Path) -> (String, String) {
+    let (data, ck) = (root.join("data"), root.join("ck"));
+    for (stream, file) in [
+        ("raw_book_diffs", "diffs"),
+        ("fills", "fills"),
+        ("order_statuses", "statuses"),
+    ] {
+        let day = data.join(format!("node_{stream}_by_block/hourly/20260101"));
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::copy(format!("{VECTOR}/{file}.jsonl"), day.join("0")).unwrap();
+    }
+    std::fs::create_dir(&ck).unwrap();
+    for h in [100, 106] {
+        let name = ck.join(format!("000{h}.json"));
+        std::fs::copy(format!("{VECTOR}/checkpoint_{h}.json"), name).unwrap();
+    }
+    (data.display().to_string(), ck.display().to_string())
 }
 
 #[test]
@@ -239,6 +266,116 @@ fn repeats_are_one_block_and_contradictions_are_refused() {
 }
 
 #[test]
+fn a_line_the_node_is_still_writing_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("m.jsonl");
+    let growing = std::fs::read_to_string(format!("{VECTOR}/diffs.jsonl")).unwrap() + UNFINISHED;
+    let diffs = tmp.path().join("diffs.jsonl");
+    std::fs::write(&diffs, &growing).unwrap();
+    let o = write_to(&out, vector(Some(&diffs)));
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        std::fs::read(format!("{VECTOR}/manifest.jsonl")).unwrap()
+    );
+    std::fs::remove_file(&out).unwrap();
+
+    // With its newline the line was written whole, and a compressed file is
+    // not one the node is writing: there the same line is damage.
+    std::fs::write(&diffs, growing.clone() + "\n").unwrap();
+    let gz = tmp.path().join("diffs.jsonl.gz");
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(growing.as_bytes()).unwrap();
+    std::fs::write(&gz, e.finish().unwrap()).unwrap();
+    for damaged in [&diffs, &gz] {
+        let o = write_to(&out, vector(Some(damaged)));
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        assert!(text(&o.stderr).contains("line 7: "), "{o:?}");
+        assert!(!out.exists());
+    }
+
+    // A file that holds nothing else holds no block yet.
+    std::fs::write(&diffs, UNFINISHED).unwrap();
+    let inputs = ["--market", "TEST=2", "--diffs"].map(String::from);
+    let fills = ["--fills".into(), format!("{VECTOR}/fills.jsonl")];
+    let o = write_to(
+        &out,
+        [&inputs[..], &[diffs.display().to_string()], &fills].concat(),
+    );
+    assert!(o.status.success(), "{o:?}");
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains(r#""from":101,"to":107,"streams":["diffs","fills"]"#));
+}
+
+#[test]
+fn the_largest_block_number_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |name: &str| tmp.path().join(name).display().to_string();
+    // A file that holds that block alone, and a checkpoint named by it.
+    let (only, last) = (at("only.jsonl"), at("last"));
+    let line = r#"{"block_time":"2026-01-01T00:00:00.9","block_number":MAX,"events":[]}"#;
+    std::fs::write(&only, line.replace("MAX", MAX) + "\n").unwrap();
+    let (data, _) = node_dir(tmp.path());
+    std::fs::create_dir(&last).unwrap();
+    let ck = format!("{VECTOR}/checkpoint_100.json");
+    std::fs::copy(&ck, format!("{last}/{MAX}.json")).unwrap();
+    let named = format!("{MAX}={ck}");
+
+    let (out, v) = (at("m.jsonl"), vector(None));
+    let v: Vec<&str> = v.iter().map(String::as_str).collect();
+    let by_file = ["write", "--out", &out, "--market", "TEST=2", "--diffs"];
+    for args in [
+        [&["write", "--out", &out, "--to", MAX], &v[..]].concat(),
+        [&["show", MAX], &v[..]].concat(),
+        [&by_file[..], &[only.as_str()]].concat(),
+        [&by_file[..], &[v[3], "--checkpoint", &named]].concat(),
+        [&by_file[..5], &[&data, "--checkpoints", &last]].concat(),
+    ] {
+        let o = run(&args);
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("a damaged block number"), "{args:?}: {err}");
+    }
+    assert!(!Path::new(&out).exists());
+}
+
+/// The reference script rounds every number to 15 digits, in the book too.
+#[test]
+fn book_rows_are_rounded_like_event_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ck, diffs) = (tmp.path().join("ck.json"), tmp.path().join("diffs.jsonl"));
+    let order = r#"{"coin":"TEST","side":"B","limitPx":"99.5","sz":"12345678901.12345","oid":10,"isTrigger":false}"#;
+    std::fs::write(&ck, format!(r#"[["TEST",[[{order}],[]]]]"#)).unwrap();
+    let event = r#"{"oid":11,"coin":"TEST","side":"A","px":"100.5","raw_book_diff":{"new":{"sz":"98765432109.54321"}}}"#;
+    let line = r#"{"block_time":"2026-01-01T00:00:00.1","block_number":101,"events":[EVENT]}"#;
+    std::fs::write(&diffs, line.replace("EVENT", event) + "\n").unwrap();
+    let inputs = [
+        "--market",
+        "TEST=5",
+        "--diffs",
+        &diffs.display().to_string(),
+        "--checkpoint",
+        &format!("100={}", ck.display()),
+    ]
+    .map(String::from);
+
+    let show = ["show", "101", "--whole-book"].map(String::from);
+    let o = run(&[&show[..], &inputs].concat());
+    assert_eq!(
+        text(&o.stdout),
+        "# diffs: 1 events\nhlbm1 diffs TEST 101\nnew 11 A 100.5 98765432109.5432 -\n\
+         # book: every level\nhlbm1 level TEST B 99.5\n10 12345678901.1235\n\
+         hlbm1 level TEST A 100.5\n11 98765432109.5432\n"
+    );
+    let out = tmp.path().join("m.jsonl");
+    assert!(write_to(&out, inputs.to_vec()).status.success());
+    let start = Sha256::digest(b"hlbm1 level TEST B 99.5\n10 12345678901.1235\n");
+    let start = u128::from_be_bytes(start[..16].try_into().unwrap());
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains(&format!("{start:032x}")), "{written}");
+}
+
+#[test]
 fn damaged_manifests_are_not_compared() {
     let good = Path::new(VECTOR).join("manifest.jsonl");
     let file = std::fs::read_to_string(&good).unwrap();
@@ -258,12 +395,29 @@ fn damaged_manifests_are_not_compared() {
         ),
         (file.replace("TEST", "OTHER"), "A is TEST, B is OTHER"),
         (file.replace(r#""events":2,"#, ""), "missing field `events`"),
+        (
+            file.replace(r#""to":107"#, &format!(r#""to":{MAX}"#)),
+            "a damaged block number",
+        ),
     ] {
         std::fs::write(&bad, content).unwrap();
         let (code, said) = compare(&good, &bad);
         assert_eq!(code, Some(2), "{why}: {said}");
         assert!(said.contains(why), "{why}: {said}");
     }
+}
+
+#[test]
+fn a_gz_manifest_cut_short_is_a_read_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gz = tmp.path().join("m.jsonl.gz");
+    assert!(write_to(&gz, vector(None)).status.success());
+    let whole = std::fs::read(&gz).unwrap();
+    std::fs::write(&gz, &whole[..whole.len() - 4]).unwrap();
+    let (code, said) = compare(&Path::new(VECTOR).join("manifest.jsonl"), &gz);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("m.jsonl.gz: "), "{said}");
+    assert!(!said.contains("goes on after"), "{said}");
 }
 
 #[test]
@@ -286,6 +440,13 @@ fn show_prints_the_hashed_text() {
     );
     assert!(show("104", &[]).starts_with("# diffs: missing\n# fills: 0 events\n"));
     assert!(show("104", &[]).ends_with("# book: unknown\n"));
+    // A block at or before the first checkpoint, as `write --from` has it.
+    assert_eq!(
+        show("100", &["--whole-book"]),
+        "# diffs: missing\n# fills: missing\n# statuses: missing\n# book: every level\n\
+         hlbm1 level TEST B 99.5\n10 2\n11 1.5\nhlbm1 level TEST A 100\n12 3\n"
+    );
+    assert!(show("99", &[]).ends_with("# statuses: missing\n# book: unknown\n"));
     // Best price first, bids first.
     let whole = show("101", &["--whole-book"]);
     let levels: Vec<&str> = whole
@@ -324,4 +485,71 @@ fn usage_errors_exit_2() {
     .collect();
     assert_eq!(codes, BTreeSet::from([Some(2)]));
     assert!(text(&run(&["--help"]).stdout).contains("hyperghost manifest compare"));
+}
+
+#[test]
+fn write_refuses_a_name_compare_could_not_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["m.jsonl.GZ", "m.jsonl.zst", "m.jsonl.lz4"] {
+        let out = tmp.path().join(name);
+        let o = write_to(&out, vector(None));
+        assert_eq!(o.status.code(), Some(2), "{name}: {o:?}");
+        assert!(
+            text(&o.stderr).contains("name it .jsonl or .jsonl.gz"),
+            "{name}: {o:?}"
+        );
+        assert!(!out.exists(), "{name}: a file was written");
+    }
+}
+
+#[test]
+fn a_directory_of_checkpoints_goes_with_a_data_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("m.jsonl");
+    // The vector's market and diffs, and a directory for its checkpoints.
+    let mut inputs = vector(None);
+    inputs.truncate(4);
+    inputs.extend(["--checkpoints", VECTOR].map(String::from));
+    let o = write_to(&out, inputs);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(text(&o.stderr).contains("name each checkpoint with --checkpoint"));
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_manifest_saved_beside_the_checkpoints_is_not_a_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (data, ck) = node_dir(tmp.path());
+    let inputs = [&data, "--checkpoints", &ck, "--market", "TEST=2"].map(String::from);
+    for name in ["to_000106.jsonl", "to_000106.jsonl.gz"] {
+        let out = Path::new(&ck).join(name);
+        // The second run finds the first one's file there.
+        for _ in 0..2 {
+            let o = write_to(&out, inputs.to_vec());
+            assert!(o.status.success(), "{name}: {o:?}");
+        }
+    }
+}
+
+#[test]
+fn the_warning_says_what_the_book_needs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("m.jsonl");
+    // The vector without its diffs: the checkpoint before the first block
+    // is there.
+    let mut inputs = vector(None).split_off(4);
+    inputs.extend(["--market", "TEST=2"].map(String::from));
+    let o = write_to(&out, inputs.clone());
+    let warned = text(&o.stderr);
+    assert!(
+        warned.contains("before block 106; it needs the diffs of block 101"),
+        "{warned}"
+    );
+    inputs.extend(["--from", "103"].map(String::from));
+    let o = write_to(&out, inputs);
+    let warned = text(&o.stderr);
+    assert!(
+        warned.contains("before block 106; it needs a checkpoint of the block before"),
+        "{warned}"
+    );
 }

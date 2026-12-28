@@ -587,6 +587,9 @@ struct State {
     window: u64,
     /// Orders placed by a post-only add in the current batch (or window).
     post_only: FxHashSet<u64>,
+    /// Places in the events of the post-only adds that are labeled taker
+    /// ([`priority_rules_relabeled`]).
+    ran_late: FxHashSet<usize>,
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -746,13 +749,25 @@ impl Observer for State {
 
     fn on_event(&mut self, book: &Book, e: &Event) {
         let b = self.batch.expect("on_phase runs first");
+        // A post-only order that ran with the takers is still post-only to
+        // a twin: one that crosses it would have been rejected, so it takes
+        // nothing ([`crate::sim`]). Only the twins read it that way.
+        let post_only = Event {
+            class: Class::Maker,
+            ..*e
+        };
+        let flow = if self.ran_late.contains(&self.pos) {
+            &post_only
+        } else {
+            e
+        };
         let sizes = event_sizes(book, e);
         let mut reached = Vec::new();
         self.by_price.reached(e, sizes.0, |i| reached.push(i));
         reached.sort_unstable();
         for &i in &reached {
             let t = &mut self.twins[i];
-            let lots = t.q.on_flow(e, sizes.0, sizes.1, None);
+            let lots = t.q.on_flow(flow, sizes.0, sizes.1, None);
             if lots > 0 {
                 let random = if self.pos < t.cutoff { RANDOM } else { 0 };
                 self.fills.push(Fill {
@@ -767,7 +782,7 @@ impl Observer for State {
                 });
             }
         }
-        self.allocate_jointly(e, sizes, &reached, b.block);
+        self.allocate_jointly(flow, sizes, &reached, b.block);
         for &i in &reached {
             let t = &self.twins[i];
             if [&t.q, &t.joint, &t.joint_ioc]
@@ -983,13 +998,55 @@ pub fn priority_rules_with_ioc_policy(
     window: u64,
     split_ioc: SplitIoc,
 ) -> Result<Report, ReplayError> {
-    let mut replay = Replay::new(book, events, ReplayConfig::default());
-    let mut st = State {
+    let st = State {
         split_ioc,
         iocs: iocs.to_vec(),
         window,
         ..State::default()
     };
+    run(st, book, events, scale, horizons_ns)
+}
+
+/// [`priority_rules`] for events relabeled by
+/// [`crate::relabel::one_run_listing`]. `ran_late` holds the places in
+/// `events` of the post-only adds that it labeled taker: each ran with the
+/// takers, so it counts as a taker event of its batch and not as a fresh
+/// post-only order, as its label says. It is still post-only, so it takes
+/// from no twin: Hyperliquid would have rejected it at a price that crosses
+/// a quote, as in [`crate::sim`]. Without the list, a twin would read such
+/// an add as a taker's order that rests and trade with it
+/// ([`Source::Residual`]). With an empty list this is [`priority_rules`].
+///
+/// # Errors
+///
+/// As [`priority_rules`].
+pub fn priority_rules_relabeled(
+    book: Book,
+    events: &[Event],
+    scale: Scale,
+    horizons_ns: &[u64],
+    iocs: &[UnfilledIoc],
+    window: u64,
+    ran_late: &[usize],
+) -> Result<Report, ReplayError> {
+    let st = State {
+        iocs: iocs.to_vec(),
+        window,
+        ran_late: ran_late.iter().copied().collect(),
+        ..State::default()
+    };
+    run(st, book, events, scale, horizons_ns)
+}
+
+/// Replay `events` through `st` and sum what it collects.
+fn run(
+    mut st: State,
+    book: Book,
+    events: &[Event],
+    scale: Scale,
+    horizons_ns: &[u64],
+) -> Result<Report, ReplayError> {
+    let mut replay = Replay::new(book, events, ReplayConfig::default());
     while let Some(b) = replay.step_observed(&mut st) {
         b?;
     }
@@ -1003,7 +1060,7 @@ pub fn priority_rules_with_ioc_policy(
         batches: st.batches,
         cancels: st.cancels,
         cancels_with_takers: st.cancels_with_takers,
-        unfilled_iocs: iocs.len() as u64,
+        unfilled_iocs: st.iocs.len() as u64,
         ambiguous_iocs: st.ambiguous_iocs,
         unfilled_iocs_with_twins: st.iocs_with_twins,
         anomalies: st.anomalies,
@@ -1420,6 +1477,49 @@ mod tests {
         );
         let r = run_iocs(&canceled_then(&[gtc]), &[]);
         assert_eq!(lots_by_source(&r), [0, 4, 0]);
+    }
+
+    /// A post-only ask of 4 lots at 99.5 in the cancels' block.
+    fn post_only_ask() -> Event {
+        add(0, 10, 9, Side::Ask, 995, 4)
+    }
+
+    /// The study with the labels of [`crate::relabel::one_run_listing`],
+    /// which must make the one post-only ask of `events` a taker.
+    fn run_relabeled(mut events: Vec<Event>) -> Report {
+        let plain = run_iocs(&events, &[]);
+        let scale = Scale::perp(5);
+        let same = priority_rules_relabeled(Book::default(), &events, scale, &[0], &[], 1, &[]);
+        assert_eq!(same.unwrap(), plain, "no list, no difference");
+        let mut ran_late = Vec::new();
+        let changed = crate::relabel::one_run_listing(&mut events, &mut ran_late);
+        assert_eq!((changed.maker_to_taker, ran_late.len()), (1, 1));
+        assert_eq!(events[ran_late[0]].class, Class::Taker);
+        let book = Book::default();
+        priority_rules_relabeled(book, &events, scale, &[0], &[], 1, &ran_late).unwrap()
+    }
+
+    #[test]
+    fn a_relabeled_post_only_add_does_not_fill_a_canceled_quote() {
+        // A sell prints 10 lots at 98.0, then the post-only ask rests at
+        // 99.5: the best bid is 98.0 by then. The sort rule makes it a
+        // taker. Had the bid at 100.0 stayed, it would have been rejected.
+        let r = run_relabeled(canceled_then(&[sell_print(10), post_only_ask()]));
+        assert_eq!((r.cancels, r.cancels_with_takers), (2, 2));
+        assert_eq!(lots_by_source(&r), [10, 0, 0]);
+        let alone = r.after_all.by_source[Source::Residual as usize];
+        assert_eq!(alone, SourceSums::default(), "one cancel moved at a time");
+    }
+
+    #[test]
+    fn a_block_with_no_taker_gets_no_taker_fill() {
+        // The cancels, then the post-only ask: the sort rule makes the ask
+        // the taker, so the cancels have a taker event behind them, and
+        // still nothing that could take.
+        let r = run_relabeled(canceled_then(&[post_only_ask()]));
+        assert_eq!((r.cancels, r.cancels_with_takers), (2, 2));
+        assert_eq!(lots_by_source(&r), [0, 0, 0]);
+        assert_eq!((r.after_all.fills, r.random.fills), (0, 0));
     }
 
     #[test]

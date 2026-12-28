@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,24 @@ VECTOR_CHECKPOINTS = {h: str(VECTOR / f"checkpoint_{h}.json") for h in (100, 106
 # and book. Change both together.
 SOL_SHA256 = "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574"
 GOLD_SHA256 = "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd"
+
+# A line the node has not finished writing: no newline after it yet.
+UNFINISHED = (
+    b'{"block_time":"2026-01-01T00:00:00.8","block_number":108,'
+    b'"events":[{"oid":16,"coin":"TE'
+)
+
+
+def vector_args(**other):
+    """The vector's inputs on the command line, with `other` files for a stream."""
+    files = {**{s: [p] for s, p in VECTOR_FILES.items()}, **other}
+    args = ["--coin", "TEST"]
+    for s in bm.STREAMS:
+        for path in files[s]:
+            args += [f"--{s}", str(path)]
+    for h, path in VECTOR_CHECKPOINTS.items():
+        args += ["--checkpoint", f"{h}={path}"]
+    return args
 
 
 def fixture(directory, name, first, last, streams):
@@ -276,6 +295,137 @@ def test_a_book_that_misses_its_checkpoint_writes_nothing(tmp_path):
         bm.ManifestError, match="after block 106 differs from its checkpoint"
     ):
         bm.build("TEST", {"diffs": diffs}, {**VECTOR_CHECKPOINTS, 106: str(wrong)})
+
+
+def test_a_stream_in_several_files_is_read_whole(tmp_path):
+    lines = (VECTOR / "diffs.jsonl").read_bytes().splitlines(keepends=True)
+    parts = [tmp_path / "a.jsonl", tmp_path / "b.jsonl"]
+    parts[0].write_bytes(b"".join(lines[:3]))
+    parts[1].write_bytes(b"".join(lines[3:]))
+    out = tmp_path / "m.jsonl"
+    assert bm.main(["write", *vector_args(diffs=parts), "--out", str(out)]) == 0
+    assert out.read_bytes() == (VECTOR / "manifest.jsonl").read_bytes()
+
+
+def test_a_line_the_node_is_still_writing_is_skipped(tmp_path):
+    growing = (VECTOR / "diffs.jsonl").read_bytes() + UNFINISHED
+
+    def build(name, content):
+        path = tmp_path / name
+        path.write_bytes(content)
+        files = {**VECTOR_FILES, "diffs": str(path)}
+        return bm.build("TEST", files, VECTOR_CHECKPOINTS)
+
+    built = build("d.jsonl", growing)
+    assert bm.to_bytes(*built) == (VECTOR / "manifest.jsonl").read_bytes()
+    # With its newline the line was written whole, and a compressed file is
+    # not one the node is writing: there the same line is damage.
+    for name, content in {
+        "whole.jsonl": growing + b"\n",
+        "d.jsonl.gz": gzip.compress(growing),
+    }.items():
+        with pytest.raises(bm.ManifestError, match="line 7: "):
+            build(name, content)
+
+
+def test_damaged_input_is_one_line_and_exit_2(tmp_path, capsys):
+    good = VECTOR / "manifest.jsonl"
+    flipped = bytearray(gzip.compress(good.read_bytes()))
+    flipped[24] ^= 0xFF
+    odd = (
+        b'{"block_time":"2026-01-01T00:00:00.1","block_number":101,"events":'
+        b'[{"oid":1,"coin":"TEST","side":"B","px":"1","raw_book_diff":{"new":"x"}}]}\n'
+    )
+    files = {
+        "flipped.jsonl.gz": bytes(flipped),
+        "no_start.jsonl": good.read_bytes().replace(b'"start":', b'"begin":', 1),
+        "to.jsonl": good.read_bytes().replace(
+            b'"to":107', b'"to":18446744073709551615', 1
+        ),
+        "cut.json": (VECTOR / "checkpoint_100.json").read_bytes()[:100],
+        "odd.jsonl": odd,
+    }
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    at = {name: str(tmp_path / name) for name in files}
+    write = ["write", "--coin", "TEST", "--out", str(tmp_path / "m.jsonl"), "--diffs"]
+    for args in [
+        ["compare", str(good), at["flipped.jsonl.gz"]],
+        ["compare", str(good), at["no_start.jsonl"]],
+        ["compare", str(good), at["to.jsonl"]],
+        [*write, VECTOR_FILES["diffs"], "--checkpoint", f"100={at['cut.json']}"],
+        [*write, at["odd.jsonl"]],
+    ]:
+        assert bm.main(args) == 2, args
+        err = capsys.readouterr().err
+        assert err.startswith("error: ") and err.count("\n") == 1, args
+    assert not (tmp_path / "m.jsonl").exists()
+
+
+def test_a_range_over_the_limit_is_refused(tmp_path, monkeypatch, capsys):
+    assert bm.MAX_BLOCKS == 20_000_000
+    # The same check with a small limit, so a miss cannot fill the memory.
+    monkeypatch.setattr(bm, "MAX_BLOCKS", 50)
+    out = tmp_path / "m.jsonl"
+    assert bm.main(["write", *vector_args(), "--to", "150", "--out", str(out)]) == 0
+    assert bm.main(["write", *vector_args(), "--to", "151", "--out", str(out)]) == 2
+    assert "block 152 is over 50 blocks after the first, 101" in capsys.readouterr().err
+
+
+def test_write_refuses_a_name_compare_could_not_read(tmp_path, capsys):
+    for name in ("m.jsonl.GZ", "m.jsonl.zst", "m.jsonl.lz4"):
+        out = tmp_path / name
+        assert bm.main(["write", *vector_args(), "--out", str(out)]) == 2, name
+        assert "name it .jsonl or .jsonl.gz" in capsys.readouterr().err
+        assert not out.exists(), name
+
+
+def test_show_prints_a_block_at_or_before_the_first_checkpoint(capsys):
+    assert bm.main(["show", "100", *vector_args(), "--whole-book"]) == 0
+    # The same text is in tests/manifest_cli.rs.
+    assert capsys.readouterr().out == (
+        "# diffs: missing\n# fills: missing\n# statuses: missing\n# book: every level\n"
+        "hlbm1 level TEST B 99.5\n10 2\n11 1.5\nhlbm1 level TEST A 100\n12 3\n"
+    )
+    assert bm.main(["show", "99", *vector_args()]) == 0
+    assert capsys.readouterr().out.endswith("# statuses: missing\n# book: unknown\n")
+
+
+def test_book_rows_are_rounded_like_event_lines(tmp_path):
+    # The same files and the same text are in tests/manifest_cli.rs.
+    ck, diffs = tmp_path / "ck.json", tmp_path / "diffs.jsonl"
+    ck.write_bytes(
+        b'[["TEST",[[{"coin":"TEST","side":"B","limitPx":"99.5",'
+        b'"sz":"12345678901.12345","oid":10,"isTrigger":false}],[]]]]'
+    )
+    diffs.write_bytes(
+        b'{"block_time":"2026-01-01T00:00:00.1","block_number":101,'
+        b'"events":[{"oid":11,"coin":"TEST","side":"A","px":"100.5",'
+        b'"raw_book_diff":{"new":{"sz":"98765432109.54321"}}}]}\n'
+    )
+    assert bm.show(101, "TEST", {"diffs": str(diffs)}, {100: str(ck)}, True) == (
+        "# diffs: 1 events\nhlbm1 diffs TEST 101\nnew 11 A 100.5 98765432109.5432 -\n"
+        "# book: every level\nhlbm1 level TEST B 99.5\n10 12345678901.1235\n"
+        "hlbm1 level TEST A 100.5\n11 98765432109.5432\n"
+    )
+
+
+def test_two_checkpoints_for_one_block_are_refused(tmp_path, capsys):
+    again = ["--checkpoint", f"100={VECTOR_CHECKPOINTS[100]}"]
+    out = tmp_path / "m.jsonl"
+    assert bm.main(["write", *vector_args(), *again, "--out", str(out)]) == 2
+    assert "two checkpoints for block 100" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_temporary_file_that_is_not_ours_is_left_alone(tmp_path):
+    out = tmp_path / "m.jsonl"
+    theirs = tmp_path / f"m.jsonl.{os.getpid()}.tmp"
+    theirs.write_bytes(b"theirs")
+    with pytest.raises(FileExistsError):
+        bm.write_file(str(out), b"ours")
+    assert theirs.read_bytes() == b"theirs"
+    assert not out.exists()
 
 
 def test_a_small_block_can_be_guessed():

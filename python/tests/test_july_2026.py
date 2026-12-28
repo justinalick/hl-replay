@@ -231,6 +231,17 @@ def test_rejected_orders_are_a_separate_file(server, tmp_path):
     assert {f[3] for f in RECORD.iter_unpack(raw)} == {POST_ONLY_REJECTED}
 
 
+def test_rejected_orders_already_fetched_are_not_fetched_again(server, tmp_path):
+    first = data.fetch_july_2026_rejected("BTC", START, dest=tmp_path, base_url=server.base)
+    again = data.fetch_july_2026_rejected("BTC", START, dest=tmp_path, base_url=server.base)
+    assert again == first and len(server.requests) == 1
+    # What is there is checked as this request's own file: one that changed is refused.
+    Path(first).write_bytes(gzip.compress(bytes(RECORD.size)))
+    with pytest.raises(data.FetchError, match="do not match the SHA-256"):
+        data.fetch_july_2026_rejected("BTC", START, dest=tmp_path, base_url=server.base)
+    assert len(server.requests) == 1
+
+
 def test_an_hour_the_files_do_not_cover_is_refused(server, tmp_path):
     # The synthetic hour stops after three minutes.
     for minutes in (60, 5):
