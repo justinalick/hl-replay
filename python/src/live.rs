@@ -145,6 +145,17 @@ impl NativeLive {
         Ok((p.blocks, p.notes.iter().map(ToString::to_string).collect()))
     }
 
+    /// Ages at a shared monotonic instant for the fixture trace recorder.
+    fn last_apply_ages(&self) -> Option<(u64, u128, u128)> {
+        let (height, received, applied) = self.inner.last_apply_span()?;
+        let now = std::time::Instant::now();
+        Some((
+            height,
+            (now - received).as_nanos(),
+            (now - applied).as_nanos(),
+        ))
+    }
+
     /// Deliver a single block, including its own depth, even during catch-up.
     #[allow(clippy::cast_precision_loss)]
     fn poll_block<'py>(&mut self, py: Python<'py>, depth: usize) -> PyResult<Bound<'py, PyDict>> {

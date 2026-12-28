@@ -97,6 +97,84 @@ One thread runs everything. After each poll of the node's files, the server acce
 
 Tests: `tests/server_fixture.rs` (run with `cargo test --features server`) feeds the public SOL node fixture to the server as if a node were writing it. A websocket client rebuilds the L4 book from one `Snapshot` and about 7,000 `Updates`. It ends equal, order by order and in queue order, to the batch replay that matched the closing checkpoint. A second test files a wrong checkpoint: the client gets the `STOPPED` error, no `Updates` on top of its old book, and a fresh `Snapshot` once the next checkpoint matches.
 
+## Decision trace on the bundled recordings
+
+Build the example and install the bindings from the same revision. Run
+from the repository root. Each run reconciles both complete fixtures
+before starting a single-market experiment.
+
+```sh
+cargo build --release --features server --example serve_latency
+python -m pip install ./python
+python scripts/decision_trace.py --coin SOL --blocks 64 --age-ms 500 --silence-ms 200 --out sol.jsonl
+python scripts/decision_trace.py --coin xyz:GOLD --blocks 64 --age-ms 500 --silence-ms 200 --stress --out gold-stress.jsonl
+```
+
+The script needs Python 3.11 or later. It plays recordings only: it needs no
+node, account or orders.
+
+The first block warms up the readers. One writer follows the original
+chain cadence. The scheduled clock continues through stalls. Stress pauses
+the writer for 300 ms, delays fills by 200 ms, rotates the hour file and
+pauses the subscriber for 250 ms. An independent Python reader polls
+depth one. The Rust reader drives a loopback L2 client. All three check
+whether the best bid is below the best ask. This probe measures decision
+overhead without submitting orders. It makes no claim about strategy PnL.
+
+Each JSONL row retains the scheduled opportunity even if no decision was
+received. Generation is one per fresh process. Key within a run by reader,
+market, generation, height and local sequence. Receipt means the joined
+lines entered decoding, including any time already spent waiting in
+the input buffers in write-to-reader delay. Write is sampled immediately
+before the final append. WebSocket shares Rust's apply span. All durations
+are ns. Raw recorded timestamps are Unix ns. Other timestamps use the
+driver monotonic clock. A bracketed UTC sample maps the Rust origin to
+the driver on this same host. The report includes the calibration width
+and the Python rows include the FFI sampling width. Do not combine hosts
+or infer absolute UTC accuracy from these widths. Negative intervals
+fail the run. Undrained backlog has no finite drain time.
+
+Age adds the original node write lag to schedule-to-decision time.
+Silence measures elapsed time between decisions including rejected ones.
+The explicit limits above are illustrative. To freeze a strategy budget,
+replace both limits with `--calibration plan.json`. Supply the following
+fields from an earlier, held-out window, without using the evaluation rows.
+
+- `strategy`, `coin`, `end_height` and the positive `clear_to` result from
+  [break-even analysis](backtest.md). An inconclusive curve is refused.
+- `horizon_ns` maps each tested active-block count (string key) to observed
+  elapsed times across that many active blocks. `outbound_ns` reserves time
+  for the outgoing action. `receipt_gaps_ns` contains observed feed gaps.
+
+The age limit uses the lower fifth percentile at clear_to less the reserve.
+Silence is capped at the smaller of that limit and the observed p99 gap.
+This is a policy choice. Verify the provenance of those inputs separately.
+
+### Short same-host check
+
+Release build, shared Linux host, first 64 timed heights per run.
+All 768 reader observations paired, no clock reversals. Every accepted
+probe had an uncrossed touch. The node that recorded GOLD was about 14 minutes
+behind the chain, so no GOLD block meets a 500 ms age limit and its Eligible
+column says nothing about the readers. Both p99 and p99.9 are **provisional** and equal
+the maximum here. The JSON report flags any percentile with fewer than
+100 expected observations in its upper tail. Timings below are microseconds.
+
+| Market | Stress | Reader | p50 | p99 / p99.9 / max | Longest blackout | Peak queued | Longest drain | Eligible / 64 |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| SOL | no | rust | 388 | 9528 | 142821 | 1 | 9528 | 64 |
+| SOL | no | python | 432 | 11342 | 141724 | 1 | 11342 | 64 |
+| SOL | no | websocket | 715 | 15581 | 142246 | 1 | 15581 | 64 |
+| SOL | yes | rust | 532 | 301878 | 356030 | 5 | 302289 | 61 |
+| SOL | yes | python | 583 | 300916 | 354594 | 5 | 301597 | 61 |
+| SOL | yes | websocket | 1191 | 302412 | 356414 | 5 | 302447 | 60 |
+| xyz:GOLD | no | rust | 457 | 12628 | 100330 | 1 | 12628 | 0 |
+| xyz:GOLD | no | python | 491 | 15312 | 101147 | 1 | 15312 | 0 |
+| xyz:GOLD | no | websocket | 795 | 13899 | 100569 | 1 | 13899 | 0 |
+| xyz:GOLD | yes | rust | 409 | 300332 | 353113 | 5 | 301078 | 0 |
+| xyz:GOLD | yes | python | 485 | 300366 | 353062 | 5 | 301059 | 0 |
+| xyz:GOLD | yes | websocket | 916 | 300570 | 353115 | 5 | 301142 | 0 |
+
 ## Latency
 
 `examples/serve_latency.rs` runs live mode, the server and one `l4Book` client on loopback. For each block it pairs two times: the node writing the block's line (its `local_time`) to the book holding it, and the book holding it to the client having parsed its `Updates` message.

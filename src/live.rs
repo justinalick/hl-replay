@@ -1384,6 +1384,7 @@ pub struct Live {
     asked_at_block: u64,
     counts: LiveCounts,
     last_block: Option<Instant>,
+    apply_span: Option<(u64, Instant, Instant)>,
     snapshot_job: Option<Receiver<Result<(PathBuf, bool), String>>>,
     stall_noted: Option<(Stream, u64)>,
     scratch: Vec<Event>,
@@ -1487,6 +1488,7 @@ impl Live {
             unreadable: FxHashMap::default(),
             counts: LiveCounts::default(),
             last_block: None,
+            apply_span: None,
             snapshot_job: None,
             stall_noted: None,
             scratch: Vec::new(),
@@ -2386,12 +2388,21 @@ impl Live {
         self.time_block(t0, got);
     }
 
+    /// Height, instant all streams entered decoding and instant apply finished.
+    /// Pair only with the same delivered height. Catch-up frames may be older.
+    #[must_use]
+    pub fn last_apply_span(&self) -> Option<(u64, Instant, Instant)> {
+        self.apply_span
+    }
+
     /// Record how long a block took, started at `t0`.
     fn time_block(&mut self, t0: Instant, got: &[Got]) {
         let done = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-        let cost = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let applied = Instant::now();
+        self.apply_span = Some((got[0].block, t0, applied));
+        let cost = u64::try_from(applied.duration_since(t0).as_nanos()).unwrap_or(u64::MAX);
         keep_last(
             &mut self.stats.cost_ns,
             self.stats.blocks,
