@@ -9,7 +9,9 @@ reservations. Enforce these freshness transitions in the supervisor.
 
 Call reserve("unique-client", "maker", 5, cut=42) before accepting a
 shadow intent. True reserves five buy lots atomically across threads.
-Negative lots sell. False means a limit would be breached. A reservation
+Negative lots sell. False means a limit would be breached. A buy is checked
+against the maximum and a sell against the minimum, so an account already
+past its limit can still reserve the order that reduces it. A reservation
 survives missing acknowledgments until a reconciled order including a
 terminal rejection takes its place. Persist accepted intents externally
 and restore all unresolved leaves before restart. Never reuse client IDs.
@@ -19,3 +21,4 @@ positions, gross outstanding lots and incremental low/high/gross by
 strategy. Pending cancels still count. At +4 with +10 pending cancel
 and -6 pending hedge, the interval is [-2, 14]. No cross-contract netting.
 This is a shadow check within one Python process, not a distributed gateway.
+It sends no orders. The tests use made-up orders.

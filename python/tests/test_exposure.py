@@ -56,3 +56,16 @@ def test_working_order_cannot_vanish_after_a_gap():
         guard.refresh(report(2))
     with pytest.raises(RuntimeError):
         guard.exposure()
+
+
+def test_an_account_past_its_limit_can_still_reduce():
+    for side in (1, -1):
+        guard = ShadowLimits("desk", "SOL", 10, 30)
+        view = report(1)
+        guard.refresh(
+            replace(view, observed=replace(view.observed, position=12 * side))
+        )
+        assert not guard.reserve("more", "mm", side, cut=1)
+        assert guard.reserve("less", "hedge", -5 * side, cut=1)
+        # The first reduction may never fill, so the far side still binds.
+        assert not guard.reserve("flip", "hedge", -18 * side, cut=1)

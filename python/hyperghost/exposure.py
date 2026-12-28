@@ -109,11 +109,14 @@ class ShadowLimits:
             ):
                 raise ValueError("duplicate client id")
             risk = self._measure((intent,))
-            if (
-                risk.minimum < -self._absolute
-                or risk.maximum > self._absolute
-                or risk.gross_working > self._gross
-            ):
+            # An order can only move its own side of the interval. Checking the
+            # other side would refuse the sale that brings a long back in limit.
+            breach = (
+                risk.maximum > self._absolute
+                if lots > 0
+                else risk.minimum < -self._absolute
+            )
+            if breach or risk.gross_working > self._gross:
                 return False
             self._pending[client] = intent
             return True
