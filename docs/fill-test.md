@@ -12,6 +12,8 @@ your-simulator sol-test > fills.jsonl
 hyperghost fill-test score sol-test fills.jsonl
 ```
 
+New since 0.13.0. Until the next release, install from the repository instead: `pip install "hyperghost @ git+https://github.com/justinalick/hyperghost#subdirectory=python"` (needs Rust).
+
 This uses the 12 minutes of SOL that come with the package. For a longer test, give `make` a directory of your own node's files, the market and its size decimals. The recording needs a checkpoint before its first block, because the test needs every order that was already resting: hours in the Oxford format don't have that and are refused.
 
 [`scripts/fill_test_reference.py`](../scripts/fill_test_reference.py) reads the files and answers a test in about 100 lines of plain Python. Start from it.
