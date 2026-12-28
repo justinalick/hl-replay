@@ -249,8 +249,14 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
     """
     if horizon_ms <= 0 or bins < 1:
         raise ValueError("horizon_ms must be positive and bins at least 1")
+    from . import NodeReplay, OxfordReplay
+
+    h = int(horizon_ms * 1e6)
+    if type(replay) in (NodeReplay, OxfordReplay) and h < 2**64:
+        ahead, filled = replay._session.queue_observations(h)
+        return _queue_bins(ahead, filled, bins)
     ev, seed = _frames(replay)
-    return _curve(ev, seed, int(horizon_ms * 1e6), bins)
+    return _curve(ev, seed, h, bins)
 
 
 def _curve(ev, seed, h, bins):
@@ -259,17 +265,23 @@ def _curve(ev, seed, h, bins):
     first_fill = {}
     for oid, ts in ev.filter(pl.col("kind") == "fill").select("oid", "ts_ns").iter_rows():
         first_fill.setdefault(oid, ts)
-    obs = []
+    ahead, filled = [], []
     for ts, kind, oid, side, px, after, ib in ev.select("ts_ns", "kind", "oid", "side", "px", "size_after",
                                                         _ib(ev)).iter_rows():
         book.apply(kind, oid, side, px, after, ib)
         if kind == "add" and ts + h <= end:
             f = first_fill.get(oid)
-            obs.append((book.ahead(oid), f is not None and ts <= f <= ts + h))
-    if not obs:
+            ahead.append(book.ahead(oid))
+            filled.append(f is not None and ts <= f <= ts + h)
+    return _queue_bins(ahead, filled, bins)
+
+
+def _queue_bins(ahead, filled, bins):
+    if not ahead:
         return pl.DataFrame(schema={"bin": pl.Int64, "ahead_min": pl.Float64, "ahead_max": pl.Float64,
                                     "orders": pl.Int64, "filled": pl.Int64, "fill_rate": pl.Float64})
-    d = pl.DataFrame(obs, schema={"ahead": pl.Float64, "filled": pl.Boolean}, orient="row").sort("ahead")
+    d = pl.DataFrame({"ahead": ahead, "filled": filled},
+                     schema={"ahead": pl.Float64, "filled": pl.Boolean}).sort("ahead")
     # Equal-count bins by rank, with tied orders given the rank of the first
     # of them: orders with the same size ahead are never cut across bins.
     first = pl.col("ahead").rank("min").cast(pl.Int64) - 1

@@ -511,11 +511,7 @@ impl Book {
     }
 
     /// Walk the linked queue without materializing a snapshot.
-    pub(crate) fn iter_level_orders(
-        &self,
-        side: Side,
-        px: Px,
-    ) -> impl Iterator<Item = SnapOrder> + '_ {
+    pub fn iter_level_orders(&self, side: Side, px: Px) -> impl Iterator<Item = SnapOrder> + '_ {
         let mut slot = self.levels_ref(side).get(px).map_or(NIL, |l| l.head);
         std::iter::from_fn(move || {
             if slot == NIL {
