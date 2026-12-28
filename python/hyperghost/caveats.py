@@ -164,6 +164,7 @@ def _outside(outside: dict | None) -> list[dict]:
         return []
     out = []
     blocks = outside.get("blocks_capped") or 0
+    ms = lambda v: f"{v:,.0f}" if v >= 100 else f"{v:.3g}"
     if outside.get("feeds"):
         worst = max((f.get("longest_silence_ms") or 0 for f in outside["feeds"].values()), default=0)
         text = (
@@ -175,9 +176,15 @@ def _outside(outside: dict | None) -> list[dict]:
             if f.get("moved_rows"):
                 text += (
                     f" In feed {name!r}, {f['moved_rows']} of {f['messages']} messages were received before "
-                    f"the venue stamped them, by up to {f['moved_max_ms']:.3g} ms, and were moved to the "
+                    f"the venue stamped them, by up to {ms(f['moved_max_ms'])} ms, and were moved to the "
                     "venue's time: the two clocks do not quite agree."
                 )
+        moved = outside.get("blocks_moved") or 0
+        if moved:
+            text += (
+                f" The node wrote {moved} blocks before their own stamp, so they count as seen at the "
+                "stamp: its clock runs behind the chain's."
+            )
         if blocks:
             text += (
                 f" In {blocks} blocks an order would have landed before the node had written the "

@@ -373,6 +373,45 @@ def test_a_hedge_on_another_hyperliquid_market_takes_the_worse_quote(sol, clock)
         assert px == max(top["ask_px_0"][before], top["ask_px_0"][after])
 
 
+@pytest.mark.parametrize("delay_ms", [0, 30])
+def test_a_hyperliquid_hedge_answer_waits_for_the_node_to_write_its_block(sol, clock, delay_ms):
+    """The answer carries the book after the block the hedge landed in, and
+    a block's stamp is not when you have the block."""
+    stamps, seen = clock
+    feed = outside.Feed.from_replay(sol)
+    assert feed._recv.to_list() == seen and feed.moved_rows == 0
+    told, early = [], []
+
+    def f(ctx):
+        for h in ctx.hedge_fills:
+            if h["px"] is not None:
+                land = bisect.bisect_right(stamps, h["arrive_ns"])
+                told.append(h["id"])
+                if seen[land] > ctx.seen_ns or h["known_ns"] < seen[land]:
+                    early.append(h["id"])
+        if ctx.block % 50 == 10:
+            ctx.hedge("x", "buy", 0.01)
+
+    outside.simulate(sol, Call(f), {"x": feed}, hedges={"x": outside.Hedge(delay_ms, 0)}, latency=4)
+    assert len(told) > 100
+    assert early == []
+
+
+def test_a_context_from_an_earlier_call_cannot_hedge(sol, clock):
+    """It would send the order at that call's time, at a price long gone."""
+    kept = []
+
+    def f(ctx):
+        if ctx.block == 100:
+            kept.append(ctx)
+        if ctx.block == 200:
+            ctx.hedge("x", "sell", 1)
+            kept[0].hedge("x", "buy", 1)
+
+    with pytest.raises(ValueError, match="earlier call"):
+        outside.simulate(sol, Call(f), {"x": _feed(clock[0])}, hedges={"x": outside.Hedge(0, 0)}, latency=4)
+
+
 # --- refusals -------------------------------------------------------------------
 
 T = 1_797_448_000_000_000_000
@@ -453,3 +492,68 @@ def test_results_say_how_many_quotes_were_moved(sol, clock):
     assert (row["moved_rows"], row["moved_max_ms"]) == (1, 2.0)
     text = next(c["text"] for c in sim.caveats if c["code"] == "outside_prices")
     assert f"1 of {n} messages" in text and "up to 2 ms" in text
+
+
+def _behind(monkeypatch, shift):
+    """The node clock of the recording, each block's write time moved by
+    ``shift(i)`` ns."""
+    real = outside._block_clock
+
+    def fake(session, diffs):
+        stamps, written = real(session, diffs)
+        return stamps, written if written is None else [w + shift(i) for i, w in enumerate(written)]
+    monkeypatch.setattr(outside, "_block_clock", fake)
+
+
+def test_a_node_clock_behind_the_chain_is_refused(sol, clock, monkeypatch):
+    """A block written before its own stamp was not seen then: as a feed
+    this recording is refused, and so it is as the replay's clock."""
+    _behind(monkeypatch, lambda i: -400 * MS)
+    with pytest.raises(ValueError, match="clocks disagree"):
+        outside.Feed.from_replay(sol)
+    with pytest.raises(ValueError, match="clocks disagree"):
+        outside.simulate(sol, Quote(), {"x": _feed(clock[0])}, latency=4)
+    outside.simulate(sol, Quote(), {"x": _feed(clock[0])}, latency=4, block_seen=245)
+
+
+def test_no_block_is_seen_before_its_stamp(sol, clock, monkeypatch):
+    stamps, seen = clock
+    _behind(monkeypatch, lambda i: stamps[i] - seen[i] - 3 * MS if i in (40, 41, 900) else 0)
+    calls = []
+    sim = outside.simulate(sol, Call(lambda ctx: calls.append((ctx.block, ctx.seen_ns))), {"x": _feed(stamps)},
+                           latency=4)
+    assert all(at >= stamps[b] for b, at in calls)
+    # Nor before the block ahead of it was.
+    assert [at for b, at in calls if b in (40, 41, 900)] == [seen[39], seen[39], max(seen[899], stamps[900])]
+    assert sim.assumptions["outside"]["blocks_moved"] == 3
+    text = next(c["text"] for c in sim.caveats if c["code"] == "outside_prices")
+    assert "wrote 3 blocks before their own stamp" in text
+    plain = outside.simulate(sol, Quote(), {"x": _feed(stamps)}, latency=4, block_seen=245)
+    assert plain.assumptions["outside"]["blocks_moved"] == 0
+
+
+def test_numpy_numbers_are_taken_as_the_same_python_numbers(sol, clock):
+    import json
+
+    import numpy as np
+
+    feed = {"x": _feed(clock[0])}
+    cuts = {}
+    for name, latency in (("int", 4), ("numpy", np.int64(4))):
+        cuts[name] = []
+        sim = outside.simulate(sol, Call(lambda ctx: cuts[name].append(ctx.prices_ns)), feed, latency=latency)
+        assert sim.assumptions["options"]["latency"] == 4
+    assert cuts["numpy"] == cuts["int"]
+    h = outside.Hedge(np.int64(5), np.float32(0.5), max_quote_age_ms=np.int64(100))
+    assert h == outside.Hedge(5, 0.5, max_quote_age_ms=100)
+    sim = outside.simulate(sol, Quote(hedge=True), feed, hedges={"x": h}, latency=4, block_seen=np.int64(245),
+                           order_ms=np.float32(1))
+    json.dumps(sim.assumptions, allow_nan=False)
+    assert sim.hedges.height and set(sim.hedges["arrive_ns"] - sim.hedges["sent_ns"]) == {5 * MS}
+
+
+def test_the_caveat_gives_a_long_move_in_plain_numbers():
+    feed = {"messages": 10, "moved_rows": 3, "moved_max_ms": 1234.5, "longest_silence_ms": 5.0}
+    text = next(c["text"] for c in hyperghost.caveats.caveats({"options": {}, "outside": {"feeds": {"x": feed}}})
+                if c["code"] == "outside_prices")
+    assert "up to 1,234 ms" in text

@@ -22,6 +22,8 @@ never one received after its order must already have been on its way. See
 from __future__ import annotations
 
 import math
+import numbers
+import operator
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
@@ -42,9 +44,9 @@ _BEHIND_NS = 2_000 * _MS
 
 
 def _ns(ms, what: str) -> int:
-    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+    if isinstance(ms, bool) or not isinstance(ms, numbers.Real) or not math.isfinite(ms) or ms < 0:
         raise ValueError(f"{what} must be a number of milliseconds, 0 or more")
-    return round(ms * _MS)
+    return round(float(ms) * _MS)
 
 
 def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
@@ -65,6 +67,10 @@ def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
         raise ValueError(
             f"the node wrote its median block {lag[len(lag) // 2] / 1e9:.0f} s after the block's stamp: it "
             f"was catching up, so its write times do not say when you would have seen a block; {hint}")
+    if lag and lag[len(lag) // 2] < 0:
+        raise ValueError(
+            f"the node wrote its median block {-lag[len(lag) // 2] / _MS:.1f} ms before the block's stamp: "
+            f"the two clocks disagree, so its write times do not say when you would have seen a block; {hint}")
     return stamps, written
 
 
@@ -188,6 +194,10 @@ class Hedge:
         _ns(self.max_quote_age_ms, "Hedge.max_quote_age_ms")
         if not math.isfinite(self.fee):
             raise ValueError("Hedge.fee must be finite")
+        for name in ("delay_ms", "fee", "max_quote_age_ms"):
+            # A NumPy number would not go into the result's JSON.
+            if type(getattr(self, name)) not in (int, float):
+                object.__setattr__(self, name, float(getattr(self, name)))
 
 
 class Tick:
@@ -252,6 +262,9 @@ class Context:
     def hedge(self, name: str, side: str, sz: float) -> int:
         if self.seen_ns is None:
             raise ValueError("hedge from on_block: before the first block there is no send time")
+        if self._run.live is not self:
+            # Sent now, it would leave at that call's time and price.
+            raise ValueError("this Context is from an earlier call: hedge with the one on_block was just given")
         h = self._run.send(name, side, sz, self.seen_ns)
         self.hedge_pending[h["id"]] = (name, side, h["sz"])
         return h["id"]
@@ -277,13 +290,18 @@ class _Run(hyperghost.Strategy):
         self.pending: list[dict] = []
         self.position = dict.fromkeys(hedges, 0.0)
         self.used: dict[tuple, float] = {}
+        self.live: Context | None = None
+        self.moved = 0
 
     def add_window(self, replay) -> None:
         stamps, seen = _clock(replay, self.block_seen)
         floor = self.seen[-1] if self.seen else 0
         prices = []
         for i, s in enumerate(seen):
-            seen[i] = floor = max(floor, s)
+            # A node whose clock is behind the chain's writes a block before
+            # its stamp. Nobody had the block then.
+            self.moved += s < stamps[i]
+            seen[i] = floor = max(floor, s, stamps[i])
             # An order sent now lands k blocks on. Past the end of the window
             # its block is not known yet, only that it is not earlier than
             # the last one here.
@@ -303,7 +321,8 @@ class _Run(hyperghost.Strategy):
 
     def on_block(self, ctx):
         if hasattr(self.inner, "on_block"):
-            self.inner.on_block(Context(ctx, self, ctx.block))
+            self.live = Context(ctx, self, ctx.block)
+            self.inner.on_block(self.live)
 
     def answers(self, now: int) -> list[dict]:
         out = [h for h in self.pending if h["known_ns"] <= now]
@@ -324,34 +343,39 @@ class _Run(hyperghost.Strategy):
         v = self.venues[name]
         delay = _ns(v.delay_ms, "Hedge.delay_ms")
         arrive = now + delay
-        px, filled, done = self._take(name, side, sz, arrive)
+        px, filled, done, written = self._take(name, side, sz, arrive)
         h = {"id": len(self.sent), "feed": name, "side": side, "sz": sz, "filled": filled, "px": px,
              "fee": 0.0 if px is None else px * filled * v.fee,
              "status": "no_quote" if px is None else "filled" if filled == sz else "partial" if filled else "missed",
-             "sent_ns": now, "arrive_ns": arrive, "known_ns": done + delay}
+             "sent_ns": now, "arrive_ns": arrive, "known_ns": max(done + delay, written)}
         self.sent.append(h)
         self.pending.append(h)
         return h
 
     def _take(self, name, side, sz, arrive):
-        """(price or None, size filled, time) of a taker order that reaches
-        the venue at ``arrive``: the touch, up to the size shown there that
-        this run has not taken already."""
+        """(price or None, size filled, time, written) of a taker order that
+        reaches the venue at ``arrive``: the touch, up to the size shown
+        there that this run has not taken already. The answer is not known
+        before ``written``."""
         feed = self.feeds[name]
         q, times = feed._venue, feed._venue["exch_ns"]
         at = int(times.search_sorted(arrive, side="right")) - 1
         if at < 0 or arrive - times[at] > _ns(self.venues[name].max_quote_age_ms, "max_quote_age_ms"):
-            return None, 0.0, arrive
+            return None, 0.0, arrive, 0
         rows, done = [at], arrive
         if feed._discrete and times[at] != arrive:
             if at + 1 == len(times):
-                return None, 0.0, arrive
+                return None, 0.0, arrive, 0
             rows.append(at + 1)
             done = times[at + 1]
+        # On Hyperliquid the answer carries the book after a block, and a
+        # block's stamp is not when anyone has the block: the node wrote it
+        # later.
+        written = q["recv_ns"][rows[-1]] if feed._discrete else 0
         col = "ask" if side == "buy" else "bid"
         pxs = [q[col][r] for r in rows]
         if None in pxs:
-            return None, 0.0, done
+            return None, 0.0, done, written
         px = max(pxs) if side == "buy" else min(pxs)
         if f"{col}_sz" in q.columns:
             shown = min(q[f"{col}_sz"][r] or 0.0 for r in rows)
@@ -359,7 +383,7 @@ class _Run(hyperghost.Strategy):
             took = self.used.get(key, 0.0)
             sz = min(sz, max(shown - took, 0.0))
             self.used[key] = took + sz
-        return px, sz, done
+        return px, sz, done, written
 
     def results(self):
         """(frame, PnL per venue), every hedge included."""
@@ -440,7 +464,11 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
     latency, delays = _split_latency(options.get("latency", 1))
     if delays is not None:
         latency = min(delays.quantile(a, 0) for a in ACTIONS)
-    if options.get("taker_rate_bps") or not isinstance(latency, int):
+    try:
+        latency = operator.index(latency)    # a NumPy integer is a block count too
+    except TypeError:
+        latency = 1                          # not a count: the simulator refuses it
+    if options.get("taker_rate_bps"):
         latency = 1
     run = _Run(strategy, feeds, hedges, block_seen, _ns(order_ms, "order_ms"), max(latency, 1))
     if hasattr(replay, "simulate"):
@@ -474,6 +502,7 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
         "block_seen_p50_ms": lag[n // 2] / _MS if n else None,
         "order_ms": float(order_ms),
         "blocks_capped": sum(p < s for p, s in zip(run.prices, run.seen)),
+        "blocks_moved": run.moved,
         "feeds": {name: {
             "messages": f._by_recv.height,
             "delay_p50_ms": f.delay_p50_ms,
