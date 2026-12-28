@@ -179,6 +179,91 @@ fn archive_replays_like_the_raw_files() {
     let _ = std::fs::remove_dir_all(&again);
 }
 
+/// A node's snapshot lists untriggered stop and take-profit orders with
+/// the book's. They do not rest: the replay leaves them out, `check` does
+/// not count them, and the archive's manifest must not either.
+#[test]
+fn the_manifest_counts_only_the_orders_that_rest() {
+    let dir = tmp("stop-in");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut books: serde_json::Value = serde_json::from_str(&text(&ck(END))).unwrap();
+    let bids = books[0][1][0].as_array_mut().unwrap();
+    let mut stop = bids[0].clone();
+    stop["oid"] = 1.into();
+    stop["isTrigger"] = true.into();
+    stop["tif"] = serde_json::Value::Null;
+    bids.push(stop);
+    let with_stop = dir.join(format!("sol_{END}_l4_checkpoint.json"));
+    std::fs::write(&with_stop, serde_json::to_vec(&books).unwrap()).unwrap();
+
+    let mut input = fixture_input(&[]);
+    input.checkpoints[1].1 = with_stop;
+    let out = tmp("stop-out");
+    let m = extract::extract(&input, &opts(&["SOL"]), &out).unwrap();
+    assert_eq!(m.checkpoints[1].orders["SOL"], 11_939);
+    // The archive keeps the snapshot as the node wrote it, and `check`
+    // counts the same orders in it.
+    let r = hyperghost::check::check(&out).unwrap();
+    assert_eq!(r.problems, 0, "{}", r.to_text());
+    assert_eq!(r.windows[0].closing.map(|c| c.orders), Some(11_939));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// A snapshot comes as `[[coin, book], ..]`, as `[height, books]` or as
+/// `{"height": .., "books": ..}`, and each book as `[bids, asks]` or under
+/// `book_orders`. The reader and `check` take them all, and so must
+/// `extract`.
+#[test]
+fn takes_every_checkpoint_layout_the_reader_takes() {
+    use serde_json::json;
+    let books: serde_json::Value = serde_json::from_str(&text(&ck(END))).unwrap();
+    let under: Vec<_> = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| json!([b[0], {"book_orders": b[1]}]))
+        .collect();
+    let layouts = [
+        ("height-first", json!([END, books])),
+        ("height-first-under", json!([END, under])),
+        ("object", json!({"height": END, "books": books})),
+        ("object-under", json!({"height": END, "books": under})),
+        ("bare-under", json!(under)),
+    ];
+    for (tag, layout) in layouts {
+        let dir = tmp(&format!("layout-in-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("sol_{END}_l4_checkpoint.json"));
+        std::fs::write(&p, serde_json::to_vec(&layout).unwrap()).unwrap();
+        let mut input = fixture_input(&[]);
+        input.checkpoints[1].1 = p;
+        let out = tmp(&format!("layout-out-{tag}"));
+        let m = extract::extract(&input, &opts(&["SOL"]), &out)
+            .unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert_eq!(m.checkpoints[1].orders["SOL"], 11_939, "{tag}");
+        // The archive's copy is read back and the book compared with it.
+        let v = Archive::open(&out).unwrap().verify(None).unwrap();
+        assert_eq!(v[0].checkpoints_matched, 1, "{tag}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    // A height in the file that is not the height it is given for is refused.
+    let dir = tmp("layout-in-wrong-height");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(format!("sol_{END}_l4_checkpoint.json"));
+    std::fs::write(&p, serde_json::to_vec(&json!([END - 1, books])).unwrap()).unwrap();
+    let mut input = fixture_input(&[]);
+    input.checkpoints[1].1 = p;
+    let out = tmp("layout-out-wrong-height");
+    let e = extract::extract(&input, &opts(&["SOL"]), &out)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(&format!("{}", END - 1)), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
 /// Each SOL event followed by a copy renamed to another coin, in every
 /// stream and checkpoint, written as plain files.
 fn two_coin_input(dir: &Path) -> Input {

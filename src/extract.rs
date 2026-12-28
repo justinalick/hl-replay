@@ -510,53 +510,45 @@ fn cut_stream(
     Ok(out)
 }
 
-/// Write the coins of one checkpoint in `compute-l4-snapshots` form.
+/// Write the coins of one checkpoint in the layout the file came in:
+/// any of the three [`node::read_checkpoint`] takes.
 fn cut_checkpoint(
     src: &Path,
     height: u64,
     coins: &[String],
     out_dir: &Path,
 ) -> Result<CheckpointEntry, ExtractError> {
-    #[derive(Deserialize)]
-    struct Info<'a> {
-        height: u64,
-        #[serde(borrow)]
-        books: Vec<(&'a str, &'a RawValue)>,
-    }
     let mut text = String::new();
     io::Read::read_to_string(&mut node::open(src)?, &mut text)?;
     let bad = |e: serde_json::Error| invalid(format!("{}: {e}", src.display()));
-    let info = text.trim_start().starts_with('{');
-    let books: Vec<(&str, &RawValue)> = if info {
-        let i: Info<'_> = serde_json::from_str(&text).map_err(bad)?;
-        if i.height != height {
-            return Err(invalid(format!(
-                "{}: named for height {height}, says {}",
-                src.display(),
-                i.height
-            )));
+    let (stated, books) = node::checkpoint_books(&text).map_err(bad)?;
+    if let Some(h) = stated.filter(|&h| h != height) {
+        return Err(invalid(format!(
+            "{}: named for height {height}, says {h}",
+            src.display()
+        )));
+    }
+    let (open, close) = match stated {
+        Some(_) if text.trim_start().starts_with('{') => {
+            (format!("{{\"height\":{height},\"books\":["), "]}")
         }
-        i.books
-    } else {
-        serde_json::from_str(&text).map_err(bad)?
+        Some(_) => (format!("[{height},["), "]]"),
+        None => ("[".to_owned(), "]"),
     };
     let rel = format!("checkpoints/{height}_l4_checkpoint.json.gz");
     let path = out_dir.join(&rel);
     let mut enc = gz(&path)?;
     let mut orders = BTreeMap::new();
-    if info {
-        write!(enc, "{{\"height\":{height},\"books\":[")?;
-    } else {
-        enc.write_all(b"[")?;
-    }
+    enc.write_all(open.as_bytes())?;
     for (i, coin) in coins.iter().enumerate() {
         let raw = books
             .iter()
             .find(|(c, _)| c == coin)
             .ok_or_else(|| invalid(format!("{}: no {coin} book", src.display())))?
             .1;
-        let n = count_orders(raw, info).map_err(bad)?;
-        orders.insert(coin.clone(), n);
+        // Counted as the replay and `check` count them: an untriggered stop
+        // is in the file and does not rest.
+        orders.insert(coin.clone(), node::resting_in(raw).map_err(bad)?);
         if i > 0 {
             enc.write_all(b",")?;
         }
@@ -566,7 +558,7 @@ fn cut_checkpoint(
         enc.write_all(raw.get().as_bytes())?;
         enc.write_all(b"]")?;
     }
-    enc.write_all(if info { b"]}" } else { b"]" })?;
+    enc.write_all(close.as_bytes())?;
     finish(enc)?;
     Ok(CheckpointEntry {
         height,
@@ -574,20 +566,6 @@ fn cut_checkpoint(
         orders,
         bytes: fs::metadata(&path)?.len(),
     })
-}
-
-fn count_orders(raw: &RawValue, info: bool) -> Result<u64, serde_json::Error> {
-    #[derive(Deserialize)]
-    struct InfoBook<'a> {
-        #[serde(borrow)]
-        book_orders: (Vec<&'a RawValue>, Vec<&'a RawValue>),
-    }
-    let (b, a) = if info {
-        serde_json::from_str::<InfoBook<'_>>(raw.get())?.book_orders
-    } else {
-        serde_json::from_str::<(Vec<&RawValue>, Vec<&RawValue>)>(raw.get())?
-    };
-    Ok((b.len() + a.len()) as u64)
 }
 
 /// Pick the seed and the checkpoint ends for the range asked.

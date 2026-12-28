@@ -677,7 +677,7 @@ fn ck_order(o: &CkOrder, scale: Scale) -> Result<Option<CheckpointOrder>, String
 
 /// The height a checkpoint file states, if it does, and its raw books by
 /// coin. The three formats are described at [`read_checkpoint`].
-fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
+pub(crate) fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
     let body = text.trim_start();
     // `includeHeightInOutput` makes the info server write `[height, books]`.
     let height_first = body
@@ -695,7 +695,7 @@ fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
     })
 }
 
-type RawBooks<'a> = (Option<u64>, Vec<(&'a str, &'a RawValue)>);
+pub(crate) type RawBooks<'a> = (Option<u64>, Vec<(&'a str, &'a RawValue)>);
 
 /// The bids and asks of one book: `[bids, asks]` (`compute-l4-snapshots`,
 /// and the info server as nodes write it) or `{"book_orders": [bids, asks],
@@ -710,8 +710,19 @@ fn book_sides(raw: &RawValue) -> serde_json::Result<BookSides<'_>> {
 
 type BookSides<'a> = (Vec<InfoOrder<'a>>, Vec<InfoOrder<'a>>);
 
-/// Orders resting in every book of a checkpoint file, by coin. Untriggered
+/// Orders resting in one raw book of [`checkpoint_books`]. Untriggered
 /// stop and take-profit orders do not rest and are not counted.
+pub(crate) fn resting_in(raw: &RawValue) -> serde_json::Result<u64> {
+    let (bids, asks) = book_sides(raw)?;
+    let resting = bids.iter().chain(&asks).filter(|o| {
+        let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
+        !o.is_trigger
+    });
+    Ok(resting.count() as u64)
+}
+
+/// Orders resting in every book of a checkpoint file, by coin, counted as
+/// [`resting_in`] counts them.
 ///
 /// # Errors
 ///
@@ -728,12 +739,8 @@ pub(crate) fn count_resting(path: &Path, height: u64) -> Result<Vec<(String, u64
     books
         .into_iter()
         .map(|(coin, raw)| {
-            let (bids, asks) = book_sides(raw).map_err(|e| rec(F, 0, format!("{coin}: {e}")))?;
-            let resting = bids.iter().chain(&asks).filter(|o| {
-                let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
-                !o.is_trigger
-            });
-            Ok((coin.to_owned(), resting.count() as u64))
+            let n = resting_in(raw).map_err(|e| rec(F, 0, format!("{coin}: {e}")))?;
+            Ok((coin.to_owned(), n))
         })
         .collect()
 }
