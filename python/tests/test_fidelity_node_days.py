@@ -139,16 +139,31 @@ def test_wrong_day_is_not_silently_accepted(aggregate, tmp_path):
         days.load([wrong])
 
 
-def test_published_legacy_report_still_reproduces():
-    files = [ROOT / "study/fidelity-node" / f for f in ("node_sums.json.gz", "node_sums_20261224.json.gz")]
+def test_published_report_reproduces():
+    files = [ROOT / "study/fidelity-node" / f
+             for f in ("node_sums_utc.json.gz", "node_sums_20261224_utc.json.gz")]
+    _, text = days.report(files)
+    published = (ROOT / "docs/fidelity-node-days-results.md").read_text()
+    assert text.strip() == published.strip()
+
+
+def test_utc_sums_hold_the_same_orders_as_the_first_published_sums():
+    old = [ROOT / "study/fidelity-node" / f for f in ("node_sums.json.gz", "node_sums_20261224.json.gz")]
     with pytest.raises(ValueError, match="cannot recover exact UTC"):
-        days.load(files)
-    result, text = days.report(files, legacy_relative=True)
-    assert result["bucket_basis"] == node.RELATIVE_BUCKETS
+        days.load(old)
+    result, text = days.report(old, legacy_relative=True)
     assert "not shared UTC clock buckets" in text
-    # The original tables, not the inaccurate method description, stay intact.
-    historical = (ROOT / "docs/fidelity-node-days-results.md").read_text()
-    assert text.split("## Recall\n", 1)[1].strip() == historical.split("## Recall\n", 1)[1].strip()
+    # The intervals published before 2026-12-28 (docs/corrections.md).
+    assert "| BTC+ETH+SOL | all | 60.3% [55.8, 64.0] |" in text
+    assert "| BTC+ETH+SOL | -0.8 [-8.7, +7.1] |" in text
+    new, _ = days.report([p.with_name(p.name.replace(".json.gz", "_utc.json.gz")) for p in old])
+    for name, group in result["groups"].items():
+        for day, r in group.items():
+            if day == "difference":
+                assert new["groups"][name][day]["points"] == pytest.approx(r["points"])
+                continue
+            for key in ("orders", "traded", "untraded", "false_fills", "real_usd", "recall", "exact", "pess"):
+                assert new["groups"][name][day][key] == pytest.approx(r[key]), (name, day, key)
 
 
 def test_report_cli_identifies_basis_and_refuses_legacy_by_default(aggregate, tmp_path):

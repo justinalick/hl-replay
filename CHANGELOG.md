@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Two-day node study interval correction.** Absolute UTC five-minute add-time buckets are now shared across markets and window parts. Historical window-relative sums require explicit legacy mode; published point estimates are unchanged, but corrected intervals and largest-bucket diagnostics await reaggregation from the original order rows ([corrections](docs/corrections.md)). The July study uses day clusters and is unaffected.
+- **Corrected: the two-day node fill test's intervals were too narrow.** BTC+ETH+SOL recall on both days is 60.3% [54.0, 66.4], published as [55.8, 64.0]. Its five-minute buckets now follow the UTC clock. Recall does not change ([corrections](docs/corrections.md)). `scripts/fidelity_node.py sums` writes UTC buckets by default; `--relative-buckets` gives the old ones.
 
 - **New: the chance that an order is filled or canceled first, and a score that ranks fills by how likely they are to turn bad** ([docs/order-outcomes.md](docs/order-outcomes.md)). `hyperghost odds DIR COIN SZ_DECIMALS` scores the bundled models on your node recording; in Rust, `predict::features` and `predict::Models` give them for your own order. Fitted on real orders of July 2026 for ten coins. The pass marks were public first, and each of ten test days was predicted from earlier days only.
   - Filled or canceled first beats a lookup table by 11.2%, 7.9% and 8.3% in log loss at 1, 10 and 60 s. Bad fills pass at 1 s (6.0%) and 10 s (1.8%).
