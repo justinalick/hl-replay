@@ -61,3 +61,25 @@ fn a_place_further_forward_never_fills_later() {
     }
     assert!(checked > 1000, "{checked}");
 }
+
+/// Pin the exhaustive dispatch results for overlapping samples, including
+/// expiration while the same price can still have younger twins.
+#[test]
+fn dense_schedule_matches_exhaustive_dispatch() {
+    let j = common::load().reconciled();
+    let mut cfg = Config::plan(j.events[0].ts_ns.div_ceil(HOUR) * HOUR);
+    cfg.every_ns = 1_000_000_000;
+    cfg.last_ns = 110_000_000_000;
+    let (twins, placements) =
+        queue_value::run_with_schedule(j.seeded_book().unwrap(), &j.events, &cfg).unwrap();
+    assert_eq!(placements.len(), 111);
+    assert_eq!(twins.len(), 3300);
+    let fills = twins.iter().filter_map(|t| t.fill_ns);
+    assert_eq!(fills.clone().count(), 2816);
+    assert_eq!(fills.sum::<u64>(), 190_303_542_225_227);
+    assert!(
+        twins
+            .iter()
+            .all(|t| t.anomalies == 0 && t.mids.iter().all(Option::is_some))
+    );
+}

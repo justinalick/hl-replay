@@ -13,8 +13,10 @@
 use crate::book::Book;
 use crate::event::{Event, Side};
 use crate::num::{Px, Sz};
+use crate::price_index::PriceIndex;
 use crate::replay::{Block, Observer, Replay, ReplayConfig, ReplayError};
-use crate::sim::Queue;
+use crate::sim::{Queue, event_sizes};
+use std::collections::VecDeque;
 
 /// Settings of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,11 +138,6 @@ fn mid(book: &Book) -> Option<f64> {
     ))
 }
 
-struct Live {
-    q: Queue,
-    out: usize,
-}
-
 struct Schedule<'a> {
     placements: &'a mut Vec<Placement>,
     /// For each horizon, the first placement still awaiting its mark.
@@ -166,7 +163,12 @@ struct State<'c> {
     cfg: &'c Config,
     schedule: Option<Schedule<'c>>,
     twins: Vec<Twin>,
-    live: Vec<Live>,
+    // Queue i corresponds to twins[open + i]. Expiration is FIFO.
+    live: VecDeque<Queue>,
+    by_price: PriceIndex<usize>,
+    next_mark: Vec<usize>,
+    filled: Vec<usize>,
+    owing: Vec<usize>,
     /// Index of the first twin whose last mid is not yet recorded.
     open: usize,
     next_instant: Option<u64>,
@@ -175,16 +177,32 @@ struct State<'c> {
 
 impl Observer for State<'_> {
     fn on_event(&mut self, book: &Book, e: &Event) {
-        for l in &mut self.live {
-            if l.q.on_event(book, e) > 0 && self.twins[l.out].fill_ns.is_none() {
-                self.twins[l.out].fill_ns = e.ts_ns.checked_sub(self.cfg.start_ns);
-            }
+        if self.live.is_empty() {
+            return;
         }
+        let (traded, left) = event_sizes(book, e);
+        self.by_price.reached(e, traded, |out| {
+            let q = &mut self.live[out - self.open];
+            let owed = q.owed();
+            if q.on_flow(e, traded, left, None) > 0 {
+                // Each twin is one lot. Keep its price marks running, but
+                // retire it from event dispatch when this block ends.
+                self.filled.push(out);
+                self.twins[out].fill_ns = e.ts_ns.checked_sub(self.cfg.start_ns);
+            } else if owed.0 == 0 && q.owed().0 > 0 {
+                self.owing.push(out);
+            }
+        });
     }
 
     fn on_block_end(&mut self, book: &Book, block: &Block) {
-        for l in &mut self.live {
-            l.q.end_block();
+        // Only an outstanding claim can change at block end.
+        for out in self.owing.drain(..) {
+            self.live[out - self.open].end_block();
+        }
+        for out in self.filled.drain(..) {
+            let t = &self.twins[out];
+            self.by_price.remove(t.side, t.px, out);
         }
         // Replay earlier blocks to build the starting book, but never
         // sample them as though they were at instant zero.
@@ -231,24 +249,29 @@ impl State<'_> {
     /// following twins whose last horizon has closed.
     fn mark(&mut self, mid: Option<f64>) {
         let hs = &self.cfg.horizons_ns;
-        for t in &mut self.twins[self.open..] {
-            for (h, &dt) in hs.iter().enumerate() {
-                if t.mids.len() == h && self.block_ts >= t.instant_ns + dt {
-                    t.mids.push(mid);
+        // Instants are sorted, so each horizon closes a prefix. Multiple
+        // horizons can close on the same block, including at placement.
+        for (&dt, cursor) in hs.iter().zip(&mut self.next_mark) {
+            while let Some(t) = self.twins.get_mut(*cursor) {
+                if self.block_ts < t.instant_ns + dt {
+                    break;
                 }
+                t.mids.push(mid);
+                *cursor += 1;
             }
         }
-        while self.open < self.twins.len() && self.twins[self.open].mids.len() == hs.len() {
+        while self.open < self.next_mark[hs.len() - 1] {
+            let t = &mut self.twins[self.open];
+            if t.fill_ns.is_none() {
+                self.by_price.remove(t.side, t.px, self.open);
+            }
+            t.anomalies = self
+                .live
+                .pop_front()
+                .expect("one queue per twin")
+                .anomalies();
             self.open += 1;
         }
-        let open = self.open;
-        for l in &self.live {
-            if l.out < open {
-                let t = &mut self.twins[l.out];
-                t.anomalies = l.q.anomalies();
-            }
-        }
-        self.live.retain(|l| l.out >= open);
     }
 
     fn place(&mut self, book: &Book, instant: u64) {
@@ -284,10 +307,8 @@ impl State<'_> {
         back: bool,
         q: Queue,
     ) {
-        self.live.push(Live {
-            q,
-            out: self.twins.len(),
-        });
+        self.by_price.insert(side, px, self.twins.len());
+        self.live.push_back(q);
         self.twins.push(Twin {
             instant_ns: instant,
             side,
@@ -363,7 +384,11 @@ fn run_inner(
             next: vec![0; cfg.horizons_ns.len()],
         }),
         twins: Vec::new(),
-        live: Vec::new(),
+        live: VecDeque::new(),
+        by_price: PriceIndex::default(),
+        filled: Vec::new(),
+        owing: Vec::new(),
+        next_mark: vec![0; cfg.horizons_ns.len()],
         open: 0,
         next_instant: Some(0),
         block_ts: 0,
@@ -371,8 +396,8 @@ fn run_inner(
     while let Some(b) = replay.step_observed(&mut st) {
         b?;
     }
-    for l in &st.live {
-        st.twins[l.out].anomalies = l.q.anomalies();
+    for (t, q) in st.twins[st.open..].iter_mut().zip(&st.live) {
+        t.anomalies = q.anomalies();
     }
     for t in &mut st.twins {
         t.mids.resize(cfg.horizons_ns.len(), None);
