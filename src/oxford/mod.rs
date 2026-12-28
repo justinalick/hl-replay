@@ -18,6 +18,8 @@ use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
+use crate::num::Scale;
+
 /// Errors from Oxford ingest.
 #[derive(Debug)]
 pub enum IngestError {
@@ -70,10 +72,201 @@ fn read_gz_within(path: &Path, limit: crate::unpack::Limit) -> Result<Vec<u8>, I
     Ok(out)
 }
 
+/// The parsed files of one window: what [`join()`] takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Parsed {
+    /// The coin's book diffs, in file order.
+    pub diffs: Vec<RawDiff>,
+    /// Order statuses, in file order.
+    pub statuses: Vec<StatusRecord>,
+    /// The coin's trades, in file order.
+    pub trades: Vec<Trade>,
+}
+
+/// Read and parse the three kinds of file of a window side by side: the
+/// order statuses and the trades each on a thread of their own, and the
+/// book diffs, the largest, on the calling thread, their text then parsed
+/// in pieces ([`diff::parse_diffs_threaded`]). A kind may come as several
+/// files, which are read end to end as one.
+///
+/// The result is what reading and parsing the files one after another
+/// gives. So is the error: of several bad files, the statuses' is returned
+/// before the diffs', and the diffs' before the trades'.
+///
+/// # Errors
+///
+/// Returns [`IngestError`] for a file that cannot be read or unpacked
+/// ([`read_gz`]) or holds a record that does not parse.
+///
+/// # Panics
+///
+/// If a reader thread panics, which no input should cause.
+pub fn read_window(
+    diffs: &[&Path],
+    statuses: &[&Path],
+    trades: &[&Path],
+    coin: &str,
+    scale: Scale,
+) -> Result<Parsed, IngestError> {
+    std::thread::scope(|s| {
+        let status_reader = s.spawn(|| parse_statuses(&read_gz_end_to_end(statuses)?));
+        let trade_reader = s.spawn(|| parse_trades(&read_gz_end_to_end(trades)?, coin, scale));
+        let text = read_gz_end_to_end(diffs);
+        // The results are looked at in the order the files were always read
+        // in, which decides whose error is returned. The diffs are parsed
+        // once the statuses are, so that the statuses' packed bytes are
+        // gone before the diffs' lists fill: memory then peaks no higher
+        // than it does reading one file after another.
+        let statuses = status_reader.join().expect("the status reader panicked")?;
+        let pieces = {
+            let text = text?;
+            diff::parse_pieces(&text, coin, scale, diff_threads())?
+        };
+        // The text is gone before the pieces are copied into one list.
+        let diffs = diff::concat(pieces);
+        let trades = trade_reader.join().expect("the trade reader panicked")?;
+        Ok(Parsed {
+            diffs,
+            statuses,
+            trades,
+        })
+    })
+}
+
+/// Threads to parse a window's book diffs on: one per core, and no more
+/// than four, the most this was measured with.
+fn diff_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(4)
+}
+
+/// The unpacked bytes of `paths`, one file after another.
+fn read_gz_end_to_end(paths: &[&Path]) -> Result<Vec<u8>, IngestError> {
+    let mut all = Vec::new();
+    for path in paths {
+        let part = read_gz(path)?;
+        if all.is_empty() {
+            all = part;
+        } else {
+            all.extend_from_slice(&part);
+        }
+    }
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::unpack::{LIMIT, tests as unpack};
+
+    /// The three fixture files, by the end of their names.
+    fn fixture(suffix: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/oxford")
+            .join(format!("btc_20251201_00_{suffix}"))
+    }
+
+    /// `bytes` as a gzip file under `dir`.
+    fn write_gz(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        use std::io::Write;
+        let path = dir.join(name);
+        let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        w.write_all(bytes).unwrap();
+        std::fs::write(&path, w.finish().unwrap()).unwrap();
+        path
+    }
+
+    /// Side by side or one after another, each kind as one file or as two
+    /// read end to end: the same records in the same order.
+    #[test]
+    fn read_window_gives_what_reading_the_files_in_turn_gives() {
+        let scale = Scale::for_coin("BTC").unwrap();
+        let (d, s, t) = (
+            fixture("book_diffs.jsonl.gz"),
+            fixture("order_statuses.bin.gz"),
+            fixture("trades.jsonl.gz"),
+        );
+        let in_turn = Parsed {
+            statuses: parse_statuses(&read_gz(&s).unwrap()).unwrap(),
+            diffs: diff::parse_diffs(&read_gz(&d).unwrap(), "BTC", scale).unwrap(),
+            trades: parse_trades(&read_gz(&t).unwrap(), "BTC", scale).unwrap(),
+        };
+        assert_eq!(in_turn.diffs.len(), 173_367);
+        assert_eq!(
+            read_window(&[&d], &[&s], &[&t], "BTC", scale).unwrap(),
+            in_turn
+        );
+
+        // Each file cut in two where a record ends, as an hour comes in
+        // parts.
+        let dir = tempfile::tempdir().unwrap();
+        let halves = |path: &Path, name: &str, cut: &dyn Fn(&[u8]) -> usize| {
+            let bytes = read_gz(path).unwrap();
+            let at = cut(&bytes);
+            assert!(0 < at && at < bytes.len(), "{name} cut at {at}");
+            [
+                write_gz(dir.path(), &format!("a_{name}"), &bytes[..at]),
+                write_gz(dir.path(), &format!("b_{name}"), &bytes[at..]),
+            ]
+        };
+        let after_a_line =
+            |b: &[u8]| b.len() / 2 + b[b.len() / 2..].iter().position(|&c| c == b'\n').unwrap() + 1;
+        let ds = halves(&d, "diffs.gz", &after_a_line);
+        let ss = halves(&s, "statuses.gz", &|b| {
+            b.len() / status::RECORD_LEN / 2 * status::RECORD_LEN
+        });
+        let ts = halves(&t, "trades.gz", &after_a_line);
+        assert_eq!(
+            read_window(
+                &[&ds[0], &ds[1]],
+                &[&ss[0], &ss[1]],
+                &[&ts[0], &ts[1]],
+                "BTC",
+                scale
+            )
+            .unwrap(),
+            in_turn
+        );
+    }
+
+    /// Of several bad files the error is that of the first in the order
+    /// they were always read in: statuses, diffs, trades.
+    #[test]
+    fn read_window_reports_the_error_of_the_first_bad_file() {
+        let scale = Scale::for_coin("BTC").unwrap();
+        let (d, s, t) = (
+            fixture("book_diffs.jsonl.gz"),
+            fixture("order_statuses.bin.gz"),
+            fixture("trades.jsonl.gz"),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let gone = |name: &str| dir.path().join(name);
+        let (no_d, no_s, no_t) = (
+            gone("no_diffs.gz"),
+            gone("no_statuses.gz"),
+            gone("no_trades.gz"),
+        );
+        let failed = |d: &Path, s: &Path, t: &Path| {
+            read_window(&[d], &[s], &[t], "BTC", scale)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(failed(&no_d, &no_s, &no_t).contains("no_statuses.gz"));
+        assert!(failed(&no_d, &s, &no_t).contains("no_diffs.gz"));
+        assert!(failed(&d, &s, &no_t).contains("no_trades.gz"));
+        // A record that does not parse, in the diffs: the same message as
+        // from the parser on one thread.
+        let mut text = read_gz(&d).unwrap();
+        let at = text.len() / 2;
+        text[at..at + 40].fill(b'x');
+        let want = diff::parse_diffs(&text, "BTC", scale)
+            .unwrap_err()
+            .to_string();
+        let bad = write_gz(dir.path(), "bad_diffs.gz", &text);
+        assert_eq!(failed(&bad, &s, &t), want);
+        assert_eq!(failed(&bad, &s, &no_t), want);
+    }
 
     /// Up to 0.14.0 the first member was read, the rest was dropped, and the
     /// replay still reconciled and reported success.
