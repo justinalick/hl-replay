@@ -44,6 +44,7 @@ nav:
       - Build and share an archive: build-an-archive.md
       - 2026 data and privacy: dataset.md
       - Research kit: kit.md
+      - "Backtests: break-even delay, luck, retests": backtest.md
       - Metrics: metrics.md
       - Outside prices and hedging: outside-prices.md
       - Limits: limits.md

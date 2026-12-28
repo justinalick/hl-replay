@@ -127,3 +127,4 @@ The result is an ordinary `Simulation` with three more fields. `sim.pnl` stays t
 - **One currency.** USDC and USDT are added as equal. Funding, margin and transfers are left out.
 - **One call per Hyperliquid block that touches the coin.** An outside move between two blocks is acted on at the next one.
 - `kit.sweep` can't pass feeds yet: loop over your variants, and keep test hours out of the choice ([kit.md](kit.md#sweeps)).
+- **[`hyperghost.backtest`](backtest.md) sees the Hyperliquid leg only.** Its intervals, break-even delay and funding read `sim.pnl` and `sim.fills`, not the hedges.
