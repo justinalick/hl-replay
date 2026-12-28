@@ -14,9 +14,14 @@ report an incomplete cut with issues and withhold clearance until recovery.
 Expire old evidence on feed silence in the external supervisor.
 
 The output separates elapsed time to acknowledgment, submissions and replies,
-signed fills added since the baseline, gross working lots, time to the first
+signed fills added since the baseline, orders missing from the baseline, gross working lots, time to the first
 verified clear cut of the current uninterrupted clear period, and flatness.
 Clear time includes observation delay. A flat account may have live orders.
 A clear account may have inventory. Unknown lots and positions are null.
 Use cumulative history from the same checkpoint throughout. Without an
 aligned baseline, late reports cannot be attributed to the stop reliably.
+
+Check post_inhibit_orders first. The baseline holds every pending submission,
+so any order listed there was sent after the stop request, even if it has
+since filled or been canceled and the account reads clear. The tests use
+made-up orders.

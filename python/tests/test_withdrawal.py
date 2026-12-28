@@ -61,3 +61,13 @@ def test_reconnect_cannot_use_an_older_clear_snapshot():
         start, cut=9, orders=(replace(bid, remaining=0, state="canceled"),)
     )
     assert audit.observe(3, Reconciliation(snapshot, ())).cleared_ns is None
+
+
+def test_an_order_sent_after_the_stop_is_reported_even_when_clear():
+    audit = InhibitAudit(10, Reconciliation(replace(start, orders=()), ()))
+    late = Order("late", "w", "maker", 0, "filled")
+    f = Fill("t", "w", 5)
+    cut = replace(start, cut=2, position=5, orders=(late,), fills=(f,))
+    result = audit.observe(12, Reconciliation(cut, ()))
+    assert result.cleared_ns == 2 and not result.issues
+    assert result.post_inhibit_orders == (late,)

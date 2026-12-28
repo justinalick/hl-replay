@@ -16,6 +16,7 @@ class Withdrawal:
     unresolved: tuple
     working_lots: int | None
     post_inhibit_fills: tuple
+    post_inhibit_orders: tuple
     position: int | None
     cleared_ns: int | None
     scheduled_cancel_due_ns: int | None
@@ -104,6 +105,7 @@ class InhibitAudit:
         elif self._clear is None:
             self._clear = elapsed
         initial = set(self._baseline.fills)
+        known = {o.client for o in self._baseline.orders}
         return Withdrawal(
             elapsed,
             self._ack,
@@ -112,6 +114,7 @@ class InhibitAudit:
             tuple(sorted(unresolved)),
             None if issues else sum(abs(o.remaining) for o in view.orders),
             tuple(f for f in self._previous.fills if f not in initial),
+            tuple(o for o in self._previous.orders if o.client not in known),
             None if issues else view.position,
             self._clear,
             due,
