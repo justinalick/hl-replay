@@ -14,6 +14,10 @@
 # model it. The patches in tests/spec/priority-mutants/ break those rules;
 # the targeted tests in src/sim.rs and tests/audit_0_5_4.rs must catch each.
 # A mutant that does not compile also fails it: it proves nothing.
+#
+# The spec draws random cases. At the default 512, a few rare bugs (13) escape
+# about one run in 2,000, so each mutant gets 4,096. A caught mutant stops at
+# the first bad case, so this costs time only when one escapes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +28,7 @@ if ! git diff --quiet -- "${keep[@]}"; then
     echo "src/sim.rs or the proptest regressions have local changes; commit or stash them first" >&2
     exit 2
 fi
+export PROPTEST_CASES=4096
 trap 'git checkout -- "${keep[@]}"' EXIT
 
 failed=0
