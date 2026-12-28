@@ -111,3 +111,36 @@ fn export_and_live_take_markets_dir() {
     assert_eq!(code, 2);
     assert!(stderr.contains("szDecimals not known"), "{stderr}");
 }
+
+/// `live DIR ... --info-server` with the address forgotten ran without an
+/// info server and said nothing, so it never asked for a checkpoint; with
+/// another option behind it, that option was taken for the address. The same
+/// went for `--markets`. `serve` reads these options with `live`.
+#[test]
+fn live_refuses_an_option_whose_value_is_missing() {
+    let dir = tmp("live_no_value");
+    let d = dir.to_str().unwrap();
+    let start = [
+        "live",
+        d,
+        "--checkpoints",
+        d,
+        "--market",
+        "SOL=2",
+        "--for",
+        "0",
+    ];
+    for (option, needs) in [
+        ("--info-server", "--info-server needs host:port"),
+        ("--markets", "--markets needs a directory"),
+        ("--checkpoints", "--checkpoints needs a directory"),
+        ("--metrics", "--metrics needs addr:port"),
+    ] {
+        for rest in [&[option][..], &[option, "--json"]] {
+            let (code, out, err) = run(&[&start[..], rest].concat());
+            assert_eq!(code, 2, "{rest:?}: {out}{err}");
+            assert!(err.contains(needs), "{rest:?}: {err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

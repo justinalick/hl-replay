@@ -32,6 +32,13 @@
 - Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
 - `fill-test score` rejects fills before the placement block. Fills in that block remain valid (#200).
 - Rust: `reconcile::Report` has a new public field, `whole_book_checks`, so code that builds a `Report` by hand must set it. By default a load also reads the book's own bookkeeping across the whole book less often than 0.14.0 did; `HYPERGHOST_FULL_BOOK_CHECK=1` restores every block (see [Faster](#faster)).
+- Rust: `live::Stats` has four new public fields, `verification_hist`, `poll_hist`, `delivery_hist` and `write_to_delivery_hist`. Code that builds one by hand must set them or end with `..Stats::default()`.
+- **Refused now, accepted before,** each described below:
+  - an Oxford-format gzip file with bytes after its last part, zero padding included;
+  - node data where a fill disagrees with the book on price or side, or where a `replica_cmds` line has a block time no clock can show;
+  - `submit`, `cancel` or `modify` on a strategy's `Context` after the call it belongs to has returned;
+  - a `kit.sweep` config that holds `inf` or NaN, when `out` is given;
+  - `manifest write` to a name ending in `.zst` or `.lz4`, `fill-test make` on a recording without its whole opening book, `odds` on under two minutes of data, and `live` or `serve` with an option whose value is missing.
 
 ### Changed results
 
@@ -64,6 +71,7 @@
 ### Fixed
 
 - Every command answers `--help` and `-h` with its usage and exit status 0, alone or after other arguments. `live` called the flag an unknown option, or read `-h` as the data directory. `fill-test make`, `run` and `score` and the research commands answered only when the flag was the one argument: `fill-test run --help` looked for `--help/market.jsonl`.
+- `live` and `serve` refuse `--info-server`, `--markets`, `--checkpoints` or `--metrics` with its value missing. With `--info-server` as the last argument they ran without an info server and said nothing, so they never asked for a checkpoint. With another option behind it, that option was taken for the address.
 - `hl-market status`, `export`, `scan`, `live` and `replay` end with one error line and exit status 2 on a tape that is missing or not a tape, as `liquidity` and `toxicity` did. Before, they printed a Python traceback.
 - **From a checkout:** `cargo run --release` in `xval/`, the command in [docs/cross-validation.md](docs/cross-validation.md), works again. It stopped when the crate got a second program. `xval/Cargo.lock` named 0.13.0, so `cargo build --locked` failed there; `scripts/check_version.sh` now checks it and `CITATION.cff` before a release.
 - **From a checkout:** `pip install ./terminal` left `build/` and `*.egg-info/` untracked, and `cargo package` stopped on them. Both are ignored now.

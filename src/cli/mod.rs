@@ -1370,25 +1370,29 @@ fn parse_live(args: &[String]) -> Result<(hyperghost::live::LiveConfig, LiveOut)
         v.and_then(|s| s.parse().ok())
             .ok_or_else(|| format!("{f} needs a whole number"))
     };
+    // Another option in its place means that the value was forgotten.
+    let value = |v: Option<&String>, f: &str, what: &str| -> Result<String, String> {
+        v.filter(|s| !s.starts_with("--"))
+            .cloned()
+            .ok_or_else(|| format!("{f} needs {what}"))
+    };
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--checkpoints" => checkpoints = it.next().cloned(),
+            "--checkpoints" => checkpoints = Some(value(it.next(), a, "a directory")?),
             "--market" => market_args.push(parse_market(
                 it.next().ok_or("--market needs COIN=szDecimals")?,
             )?),
-            "--markets" => markets_dir = it.next().cloned(),
+            "--markets" => markets_dir = Some(value(it.next(), a, "a directory")?),
             "--depth" => out.depth = usize::try_from(num(it.next(), "--depth")?).unwrap_or(5),
             "--every-ms" => out.every = Duration::from_millis(num(it.next(), "--every-ms")?),
             "--for" => out.secs = Some(num(it.next(), "--for")?),
             "--json" => out.json = true,
             "--no-statuses" => statuses = Some(false),
-            "--info-server" => info = it.next().cloned(),
+            "--info-server" => info = Some(value(it.next(), a, "host:port")?),
             "--snapshot-every" => snap_every = num(it.next(), "--snapshot-every")?,
             "--max-unverified" => max_unverified = Some(num(it.next(), "--max-unverified")?),
             "--keep-snapshots" => keep_snapshots = true,
-            "--metrics" => {
-                metrics = Some(it.next().cloned().ok_or("--metrics needs addr:port")?);
-            }
+            "--metrics" => metrics = Some(value(it.next(), a, "addr:port")?),
             "--max-age" => max_age = Some(num(it.next(), "--max-age")?),
             "--demo" => {
                 demo = Some(
