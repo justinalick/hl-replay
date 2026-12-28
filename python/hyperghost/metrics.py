@@ -199,6 +199,15 @@ def depth_survival(replay, *, blocks: int = 10, levels: int = 1, every: int = 1)
     """
     if blocks < 1 or levels < 1 or every < 1:
         raise ValueError("blocks, levels and every must be at least 1")
+    from . import NodeReplay, OxfordReplay
+
+    if type(replay) in (NodeReplay, OxfordReplay) and all(type(n) is int for n in (blocks, levels, every)):
+        from sys import maxsize
+
+        samples = replay._session.depth_samples(min(blocks, maxsize), min(levels, maxsize), min(every, maxsize))
+        rows = [(ts, i, side, sum(start), sum(end))
+                for batch in samples for ts, i, side, start, end in batch]
+        return _survival_frame(rows)
     ev, seed = _frames(replay)
     return _survival(ev, seed, blocks, levels, every)
 
@@ -220,7 +229,11 @@ def _survival(ev, seed, n, levels, every):
                 out.append({"ts_ns": ts, "block": i, "side": side, "depth": sum(snap.values()),
                             "surviving": None})
                 pending.setdefault(i + n, []).append((len(out) - 1, side, snap))
-    df = pl.DataFrame(out, schema={"ts_ns": pl.Int64, "block": pl.Int64, "side": pl.String,
+    return _survival_frame(out)
+
+
+def _survival_frame(out):
+    df = pl.DataFrame(out, orient="row", schema={"ts_ns": pl.Int64, "block": pl.Int64, "side": pl.String,
                                     "depth": pl.Float64, "surviving": pl.Float64})
     return df.with_columns(pl.when(pl.col("depth") > 0).then(pl.col("surviving") / pl.col("depth"))
                            .alias("share"))
