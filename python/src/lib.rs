@@ -642,6 +642,30 @@ impl Session {
         Ok(d)
     }
 
+    /// Project only actual maker fills, in event order. Convert each size
+    /// before subtracting, just like the two public floating-point columns.
+    #[allow(clippy::type_complexity)]
+    fn maker_fills(&self, py: Python<'_>) -> Vec<(u64, u64, &'static str, f64, f64)> {
+        py.detach(|| {
+            self.events
+                .iter()
+                .filter_map(|e| {
+                    let EventKind::Fill { before, after } = e.kind else {
+                        return None;
+                    };
+                    let size = before.0 as f64 / self.sz_div - after.0 as f64 / self.sz_div;
+                    Some((
+                        e.ts_ns,
+                        e.oid,
+                        side_name(e.side),
+                        e.px.0 as f64 / self.px_div,
+                        size,
+                    ))
+                })
+                .collect()
+        })
+    }
+
     /// Run a Python strategy over the replay with hypothetical orders.
     ///
     /// On Oxford data the seed book holds only the pre-window orders that
