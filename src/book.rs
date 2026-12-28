@@ -561,32 +561,9 @@ impl Book {
         let (mut seen, mut zero_sized) = (0usize, 0usize);
         for side in [Side::Bid, Side::Ask] {
             for (px, l) in self.levels_ref(side).iter_best_first() {
-                let (mut total, mut count, mut prev, mut s) = (0u64, 0u32, NIL, l.head);
-                while s != NIL {
-                    let n = &self.nodes[s as usize];
-                    if n.prev != prev
-                        || n.side != side
-                        || n.px != px
-                        || self.index.get(&n.oid) != Some(&s)
-                    {
-                        return Err(format!(
-                            "{side:?} px {}: broken link or index at oid {}",
-                            px.0, n.oid
-                        ));
-                    }
-                    total += n.sz.0;
-                    count += 1;
-                    zero_sized += usize::from(n.sz.0 == 0);
-                    prev = s;
-                    s = n.next;
-                }
-                if prev != l.tail || total != l.total || count != l.count || count == 0 {
-                    return Err(format!(
-                        "{side:?} px {}: level says total {} count {}, orders sum to {total} over {count}",
-                        px.0, l.total, l.count
-                    ));
-                }
+                let (count, zero) = self.check_level(side, px, l)?;
                 seen += count as usize;
+                zero_sized += zero;
             }
         }
         if seen != self.index.len() {
@@ -602,6 +579,56 @@ impl Book {
             ));
         }
         Ok(())
+    }
+
+    /// [`Self::check_structure`] for the levels at `touched` only: each
+    /// one's list links, its orders' side, price and index entries, and its
+    /// total and count. A price with no level left has nothing to check.
+    ///
+    /// Every operation on the book changes one level, so after a full check
+    /// the levels a run of operations did not touch still hold. What this
+    /// leaves to the next full check: that the levels together hold exactly
+    /// the indexed orders, and the count of zero-size orders.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of the first broken invariant.
+    pub fn check_levels(&self, touched: &[(Side, Px)]) -> Result<(), String> {
+        for &(side, px) in touched {
+            if let Some(l) = self.levels_ref(side).get(px) {
+                self.check_level(side, px, l)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One level's invariants; returns its order count and how many of its
+    /// orders have size zero.
+    fn check_level(&self, side: Side, px: Px, l: &Level) -> Result<(u32, usize), String> {
+        let (mut total, mut count, mut zero_sized, mut prev, mut s) =
+            (0u64, 0u32, 0usize, NIL, l.head);
+        while s != NIL {
+            let n = &self.nodes[s as usize];
+            if n.prev != prev || n.side != side || n.px != px || self.index.get(&n.oid) != Some(&s)
+            {
+                return Err(format!(
+                    "{side:?} px {}: broken link or index at oid {}",
+                    px.0, n.oid
+                ));
+            }
+            total += n.sz.0;
+            count += 1;
+            zero_sized += usize::from(n.sz.0 == 0);
+            prev = s;
+            s = n.next;
+        }
+        if prev != l.tail || total != l.total || count != l.count || count == 0 {
+            return Err(format!(
+                "{side:?} px {}: level says total {} count {}, orders sum to {total} over {count}",
+                px.0, l.total, l.count
+            ));
+        }
+        Ok((count, zero_sized))
     }
 }
 
@@ -623,6 +650,26 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The check of named levels finds a broken level when it is named, and
+    /// reads no other. A price with no level passes.
+    #[test]
+    fn check_levels_reads_the_named_levels_only() {
+        let mut b = Book::with_capacity(8, 4);
+        b.add(1, Side::Bid, Px(100), Sz(5), None).unwrap();
+        b.add(2, Side::Bid, Px(100), Sz(3), None).unwrap();
+        b.add(3, Side::Ask, Px(101), Sz(2), None).unwrap();
+        let all = [
+            (Side::Bid, Px(100)),
+            (Side::Ask, Px(101)),
+            (Side::Ask, Px(999)),
+        ];
+        b.check_levels(&all).unwrap();
+        b.bids.get_mut(Px(100)).unwrap().total += 1;
+        b.check_levels(&[(Side::Ask, Px(101))]).unwrap();
+        assert!(b.check_levels(&all).unwrap_err().contains("px 100"));
+        assert!(b.check_structure().is_err());
+    }
 
     /// Up to 0.1.1 `Clone` was derived, and a copy had room for the orders
     /// it held and nothing more: the benchmarks, which replay on a copy of

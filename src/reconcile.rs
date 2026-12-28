@@ -105,6 +105,11 @@ pub const CHECKS: [&str; 28] = [
     "no order outlives its terminal status",
 ];
 
+/// The book's whole structure is checked after the first block, after every
+/// this many blocks and after the last; in between, only the levels each
+/// block touched ([`Book::check_levels`]).
+const FULL_CHECK_EVERY: usize = 64;
+
 /// A failed check, with enough context to debug it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
@@ -398,9 +403,16 @@ pub fn replay_oxford(
     // Class of the previous event, and whether the class has dropped inside
     // the current block.
     let (mut prev_class, mut split) = (Class::ORDER[0], false);
+    // The levels the current block's events touch (see `check_group`).
+    let mut touched: Vec<(Side, Px)> = Vec::with_capacity(256);
     for e in &joined.events {
         if group_ts.is_some_and(|t| t != e.ts_ns) {
-            check_group(&book, e.seq)?;
+            check_group(
+                &book,
+                e.seq,
+                &mut touched,
+                report.blocks.is_multiple_of(FULL_CHECK_EVERY),
+            )?;
             report.blocks += 1;
             report.blocks_with_several_batches += usize::from(split);
             (prev_class, split) = (Class::ORDER[0], false);
@@ -410,6 +422,9 @@ pub fn replay_oxford(
         prev_class = e.class;
         cross_check(&book, e, &joined.trades, &t, &mut seen, &mut report)?;
         check_priority(&book, e, &t.skipped)?;
+        if touched.last() != Some(&(e.side, e.px)) {
+            touched.push((e.side, e.px));
+        }
         book.apply(e).map_err(|err| Violation {
             check: "book operation",
             seq: Some(e.seq),
@@ -428,7 +443,7 @@ pub fn replay_oxford(
         }
     }
     if group_ts.is_some() {
-        check_group(&book, u64::MAX)?;
+        check_group(&book, u64::MAX, &mut touched, true)?;
         report.blocks += 1;
         report.blocks_with_several_batches += usize::from(split);
     }
@@ -810,9 +825,23 @@ fn check_priority(book: &Book, e: &Event, skipped: &FxHashMap<u64, u64>) -> Resu
     Ok(())
 }
 
-fn check_group(book: &Book, next_seq: u64) -> Result<(), Violation> {
+/// The checks at the end of a block. The book's structure is checked in
+/// full when `full` is set, and otherwise at the levels the block's events
+/// touched, which are the only ones a block can have changed.
+fn check_group(
+    book: &Book,
+    next_seq: u64,
+    touched: &mut Vec<(Side, Px)>,
+    full: bool,
+) -> Result<(), Violation> {
     let seq = (next_seq != u64::MAX).then_some(next_seq);
-    book.check_structure().map_err(|detail| Violation {
+    let structure = if full {
+        book.check_structure()
+    } else {
+        book.check_levels(touched)
+    };
+    touched.clear();
+    structure.map_err(|detail| Violation {
         check: "book structure",
         seq,
         oid: None,
@@ -1387,7 +1416,11 @@ mod tests {
         tripped.push(replay_oxford(&j, &c.statuses, SCALE).unwrap_err().check);
         let mut book = Book::default();
         book.corrupt_for_test();
-        tripped.push(check_group(&book, 0).unwrap_err().check);
+        tripped.push(
+            check_group(&book, 0, &mut Vec::new(), true)
+                .unwrap_err()
+                .check,
+        );
 
         let mut want = CHECKS.to_vec();
         want.sort_unstable();
@@ -1616,8 +1649,9 @@ mod tests {
 
         let mut book = Book::default();
         book.corrupt_for_test();
-        assert_eq!(check_group(&book, 7).unwrap_err().seq, Some(7));
-        assert_eq!(check_group(&book, u64::MAX).unwrap_err().seq, None);
+        let full = |seq| check_group(&book, seq, &mut Vec::new(), true).unwrap_err();
+        assert_eq!(full(7).seq, Some(7));
+        assert_eq!(full(u64::MAX).seq, None);
     }
 
     /// The trade file and the statuses must agree on what each order took,
