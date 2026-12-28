@@ -5,21 +5,33 @@ name: Release
 # trusted publishing (no token stored in the repository). The Rust crate is
 # published separately with `cargo publish` (RELEASING.md).
 #
-# A pull request that touches the bindings, the manifests or this file runs
-# everything except the upload, so the release path is tested before a tag
-# exists.
+# Everything except the upload also runs on main whenever something that goes
+# into a wheel changes, and on a pull request that changes how a wheel is built
+# or the version, so the release path is tested before a tag exists. Other pull
+# requests build and check the wheel in ci.yml.
 
 on:
   push:
     # A version tag and nothing else: v0.1.2, not v0.1.2-rc1 or vtest.
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
-  pull_request:
-    # Everything that ends up in a wheel or decides how one is built.
+    branches: [main]
+    # Everything that ends up in a wheel or decides how one is built. GitHub
+    # ignores this filter for tags, so every version tag runs.
     paths:
       - ".github/workflows/release.yml"
       - "scripts/check_version.sh"
       - "python/**"
       - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE-*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/check_version.sh"
+      - "python/Cargo.toml"
+      - "python/pyproject.toml"
+      - "python/licenses/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "LICENSE-*"
@@ -43,13 +55,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: Every manifest states the same version
-        if: github.event_name != 'push'
+        if: github.ref_type != 'tag'
         run: scripts/check_version.sh
       - name: The tag is that version
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         run: scripts/check_version.sh "$GITHUB_REF_NAME"
       - name: The tagged commit is on main
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         run: git merge-base --is-ancestor HEAD origin/main
       - name: The license files in python/ are the repository's
         run: |
