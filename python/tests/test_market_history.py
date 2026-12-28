@@ -49,3 +49,15 @@ def test_seeing_a_definition_again_keeps_the_first_receipt():
     with pytest.raises(ValueError, match="conflicting"):
         h.record(replace(base, seen_ns=900, tick=2))
     h.close()
+
+
+def test_a_definition_seen_again_still_passes_the_fence():
+    # A recorder that restarts reads the same rule with a later receipt time.
+    h = History(":memory:")
+    h.record(base)
+    again = replace(base, seen_ns=900)
+    assert not h.record(again)
+    assert h.fence(again, 10, 900) is None
+    assert h.fence(replace(again, tick=2), 10, 900) == "definition_changed"
+    assert h.fence(replace(again, height=9), 10, 900) == "definition_changed"
+    h.close()

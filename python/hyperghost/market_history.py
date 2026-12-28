@@ -141,7 +141,8 @@ class History:
         current = self.at(expected.market, height, known_ns)
         if current is None:
             return "unknown"
-        if current != expected:
+        # record() keeps the first receipt, so a later receipt is the same rule.
+        if current != replace(expected, seen_ns=current.seen_ns):
             return "definition_changed"
         return None if current.state == "open" else current.state
 
