@@ -1719,7 +1719,7 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     );
     let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
     while until.is_none_or(|u| Instant::now() < u) {
-        let p = live.poll()?;
+        let p = server.poll(&mut live)?;
         for n in &p.notes {
             eprintln!("{n}");
         }

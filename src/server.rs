@@ -7,7 +7,7 @@
 //! and `l4Book` (`Snapshot`, then `Updates` with `book_diffs` per block)
 //! shapes. It sends no user addresses and no order statuses, and every
 //! book message says how far it is from the last matched checkpoint
-//! (`verified`, `blocksSinceVerified`). Two channels are added: `status`
+//! (`verified`, `blocksSinceVerified`). Additional channels include `blockEnd`, `status`
 //! (serving or not, and why) and `orderQueue` (size ahead of one order).
 //!
 //! One thread does everything: [`Server::service`] runs after each
@@ -151,6 +151,7 @@ enum Topic {
     L2 { coin: String, levels: usize },
     L4 { coin: String },
     Status,
+    BlockEnd,
     Queue { coin: String, oid: u64 },
 }
 
@@ -195,6 +196,7 @@ impl Topic {
             }
             "l4Book" => Ok(Self::L4 { coin: coin()? }),
             "status" => Ok(Self::Status),
+            "blockEnd" => Ok(Self::BlockEnd),
             "orderQueue" => Ok(Self::Queue {
                 coin: coin()?,
                 oid: r.oid.ok_or("no oid")?,
@@ -297,6 +299,8 @@ pub struct Server {
     last_head: Option<u64>,
     last_serving: Option<bool>,
     last_status: Instant,
+    generation: u64,
+    sequence: u64,
     /// When a failing accept was last reported.
     last_complaint: Option<Instant>,
     counts: ServerCounts,
@@ -523,9 +527,29 @@ impl Server {
             last_head: None,
             last_serving: None,
             last_status: Instant::now(),
+            generation: 0,
+            sequence: 0,
             last_complaint: None,
             counts: ServerCounts::default(),
         })
+    }
+
+    /// Poll one block at a time while any client requests block boundaries.
+    /// Call [`Self::service`] after each poll, including control-only polls.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Live::poll`] input errors.
+    pub fn poll(&self, live: &mut Live) -> Result<crate::live::Progress, crate::live::LiveError> {
+        if self
+            .clients
+            .iter()
+            .any(|c| c.subs.iter().any(|s| s.topic == Topic::BlockEnd))
+        {
+            live.poll_single()
+        } else {
+            live.poll()
+        }
     }
 
     /// The address listened on (useful with port 0).
@@ -606,6 +630,12 @@ impl Server {
         let head = live.head().map(|h| h.0);
         let serving = matches!(live.health(), Health::Serving { .. });
         let reseeded = notes.iter().any(|n| matches!(n, Note::Seeded { .. }));
+        if serving && (reseeded || self.last_serving != Some(true)) {
+            self.generation += 1;
+            self.sequence = 0;
+        } else if serving && head != self.last_head {
+            self.sequence += 1;
+        }
         let changed = Some(serving) != self.last_serving
             || notes.iter().any(|n| {
                 matches!(
@@ -652,6 +682,14 @@ impl Server {
             for s in &mut c.subs {
                 due(s, live, &mut cache, &tick, &mut out);
             }
+            // The marker is last even when subscribed before the books.
+            out.extend(block_end(
+                &mut c.subs,
+                live,
+                &tick,
+                self.generation,
+                self.sequence,
+            ));
             for m in out {
                 c.send(m);
             }
@@ -768,6 +806,34 @@ struct Tick {
     status: Option<Utf8Bytes>,
 }
 
+fn block_end(
+    subs: &mut [Sub],
+    live: &Live,
+    tick: &Tick,
+    generation: u64,
+    sequence: u64,
+) -> Option<Utf8Bytes> {
+    if !tick.serving {
+        return None;
+    }
+    let sub = subs.iter_mut().find(|s| s.topic == Topic::BlockEnd)?;
+    let (height, stamp) = live.head()?;
+    if sub.upto == Some(height) && !tick.reseeded {
+        return None;
+    }
+    let (_, distance) = verification(live, height);
+    let reset = sub.upto.replace(height).is_none() || tick.reseeded;
+    Some(
+        json!({"channel":"blockEnd","data":{
+            "generation":generation, "sequence":sequence,
+            "height":height, "timeNs":stamp.to_string(),
+            "blocksSinceVerified":distance, "reset":reset
+        }})
+        .to_string()
+        .into(),
+    )
+}
+
 /// Append to `out` what subscription `s` should be sent now.
 fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8Bytes>) {
     if let Topic::Status = s.topic {
@@ -782,7 +848,7 @@ fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8
         return;
     }
     match &s.topic {
-        Topic::Status => {}
+        Topic::Status | Topic::BlockEnd => {}
         Topic::L2 { coin, levels } => {
             if t.moved || s.last.is_none() {
                 s.last = Some(String::new());

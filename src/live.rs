@@ -1907,6 +1907,12 @@ impl Live {
         self.poll_inner(false)
     }
 
+    #[cfg(feature = "server")]
+    pub(crate) fn poll_single(&mut self) -> Result<Progress, LiveError> {
+        self.delivery = Delivery::default();
+        self.poll_inner(true)
+    }
+
     /// Per-input block integrity counters, including buffered lines.
     pub fn stream_counts(&self) -> impl Iterator<Item = (&'static str, StreamCounts)> + '_ {
         self.tails.iter().map(|t| (t.stream.name(), t.counts))
