@@ -2,6 +2,7 @@
 //! Hyperliquid node's own files, then read events and per-block book state
 //! as columns for Polars, and simulate hypothetical orders.
 
+mod columns;
 mod cost_series;
 mod depth;
 mod live;
@@ -28,10 +29,10 @@ use hyperghost::sim::{
 use hyperghost::snapshot::{self, At, Stamp};
 use hyperghost::source::{Market, NodeDir, Window};
 use hyperghost::strategy::{self, Ctx, Fees, Pnl, Runner, Strategy};
-use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Scale, Side, Sz};
+use hyperghost::{Book, Event, EventKind, Px, Scale, Side, Sz};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 fn err(e: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
@@ -39,6 +40,42 @@ fn err(e: impl std::fmt::Display) -> PyErr {
 
 fn divisor(decimals: u32) -> f64 {
     10f64.powi(i32::try_from(decimals).unwrap_or(0))
+}
+
+/// New Python `bytes` of the lengths `lens`, in that order, whose contents
+/// one call of `fill` writes: it gets every buffer at once, zeroed.
+///
+/// A column is written where Python will read it, with no copy in between.
+/// PyO3 lends the buffer of a new object only inside a closure, so each
+/// buffer is borrowed inside the one before it.
+fn bytes_filled<'py>(
+    py: Python<'py>,
+    lens: &[usize],
+    fill: &mut dyn FnMut(&mut [&mut [u8]]),
+) -> PyResult<Vec<Bound<'py, PyBytes>>> {
+    fn nest<'py>(
+        py: Python<'py>,
+        lens: &[usize],
+        held: &mut [&mut [u8]],
+        fill: &mut dyn FnMut(&mut [&mut [u8]]),
+        made: &mut Vec<Bound<'py, PyBytes>>,
+    ) -> PyResult<()> {
+        let Some((&len, rest)) = lens.split_first() else {
+            fill(held);
+            return Ok(());
+        };
+        let bytes = PyBytes::new_with(py, len, |buffer| {
+            let mut all: Vec<&mut [u8]> = held.iter_mut().map(|b| &mut **b).collect();
+            all.push(buffer);
+            nest(py, rest, &mut all, fill, made)
+        })?;
+        made.push(bytes);
+        Ok(())
+    }
+    let mut made = Vec::with_capacity(lens.len());
+    nest(py, lens, &mut [], fill, &mut made)?;
+    made.reverse(); // the innermost was finished first
+    Ok(made)
 }
 
 /// Reconciled data for one coin: events and the book they start from.
@@ -576,45 +613,24 @@ impl Session {
             height.push(e.block);
             seq.push(e.seq);
             oid.push(e.oid);
-            side.push(match e.side {
-                Side::Bid => "bid",
-                Side::Ask => "ask",
-            });
+            side.push(columns::side_name(e.side));
             px.push(e.px.0 as f64 / self.px_div);
             ahead_of.push(match e.kind {
                 EventKind::Add { insert_before, .. } => insert_before,
                 _ => None,
             });
-            let (k, b, a, r) = match e.kind {
-                EventKind::Add { sz: s, .. } => ("add", None, Some(sz(s)), None),
-                EventKind::Fill { before, after } => {
-                    ("fill", Some(sz(before)), Some(sz(after)), None)
+            let (b, a, r) = match e.kind {
+                EventKind::Add { sz: s, .. } => (None, Some(sz(s)), None),
+                EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
+                    (Some(sz(before)), Some(sz(after)), None)
                 }
-                EventKind::Resize { before, after } => {
-                    ("resize", Some(sz(before)), Some(sz(after)), None)
-                }
-                EventKind::Remove { reason } => (
-                    "remove",
-                    None,
-                    None,
-                    Some(match reason {
-                        RemoveReason::Fill => "fill",
-                        RemoveReason::Cancel => "cancel",
-                        RemoveReason::SystemCancel(_) => "system_cancel",
-                        RemoveReason::Unknown => "unknown",
-                    }),
-                ),
+                EventKind::Remove { reason } => (None, None, Some(columns::reason_name(reason))),
             };
-            kind.push(k);
+            kind.push(columns::kind_name(&e.kind));
             before.push(b);
             after.push(a);
             reason.push(r);
-            class.push(match e.class {
-                Class::Lead => "lead",
-                Class::Maker => "maker",
-                Class::Cancel => "cancel",
-                Class::Taker => "taker",
-            });
+            class.push(columns::class_name(e.class));
         }
         let d = PyDict::new(py);
         d.set_item("ts_ns", ts)?;
@@ -630,6 +646,43 @@ impl Session {
         d.set_item("class", class)?;
         d.set_item("insert_before", ahead_of)?;
         Ok(d)
+    }
+
+    /// The rows of [`Session::events`] as raw column bytes, for a table
+    /// built without a Python object per value: `(rows, columns)`, each
+    /// column `(name, kind, words, bytes)`, with no bytes for a column that
+    /// no row fills.
+    ///
+    /// `None` when the lists serve better: for fewer than `min_rows` rows,
+    /// which the lists build at a lower fixed cost, and for a value the
+    /// bytes cannot carry (see [`columns::pack`]).
+    #[pyo3(signature=(offset=0, limit=None, min_rows=0))]
+    fn events_raw<'py>(
+        &self,
+        py: Python<'py>,
+        offset: usize,
+        limit: Option<usize>,
+        min_rows: usize,
+    ) -> PyResult<Option<(usize, Bound<'py, PyList>)>> {
+        let tail = self.events.get(offset..).unwrap_or_default();
+        let ev = &tail[..limit.unwrap_or(tail.len()).min(tail.len())];
+        if ev.len() < min_rows {
+            return Ok(None);
+        }
+        let lens = columns::COLUMNS.map(|(_, kind)| kind.width() * ev.len());
+        let mut filled = None;
+        let bytes = bytes_filled(py, &lens, &mut |buffers| {
+            filled = py.detach(|| columns::pack(ev, self.px_div, self.sz_div, buffers));
+        })?;
+        let Some(filled) = filled else {
+            return Ok(None);
+        };
+        let out = PyList::empty(py);
+        for (((name, kind), bytes), filled) in columns::COLUMNS.into_iter().zip(bytes).zip(filled) {
+            let words = PyTuple::new(py, kind.words())?;
+            out.append((name, kind.word(), words, filled.then_some(bytes)))?;
+        }
+        Ok(Some((ev.len(), out)))
     }
 
     /// Project only actual maker fills, in event order. Convert each size
@@ -842,8 +895,6 @@ impl Session {
     /// Consume one journal observation at a time. Pull the next row only
     /// after comparing this one, so later bad rows cannot mask a mismatch.
     fn _first_book_mismatch(&self, observations: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
-        use pyo3::types::PyList;
-
         let (mut prev, end) = self
             .node_bounds
             .ok_or_else(|| PyValueError::new_err("node tape required"))?;
