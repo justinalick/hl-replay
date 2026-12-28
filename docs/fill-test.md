@@ -45,6 +45,7 @@ Events come in the order the exchange ran them:
 | `["add",oid,"bid","141.2","5"]` | A new order rests at the back of its price |
 | `["add",oid,"bid","141.2","5",other]` | It rests directly in front of order `other` (a paid queue place) |
 | `["cancel",oid]` | The order leaves with whatever it has left |
+| `["cancel",oid,"skipped"]` | The same, by the exchange: the trade in the next `take` went past the order (its owner's own order came against it, say) and the exchange canceled it |
 | `["resize",oid,"3"]` | Its size becomes 3, same queue place |
 | `["take","bid","141.2","12"]` | Takers traded 12 against resting bids at 141.2 |
 | `["take","bid","141.2","12","scheduled"]` | The same, by a TWAP slice, which runs before the block's cancels |
@@ -57,7 +58,12 @@ Events come in the order the exchange ran them:
 
 `place` is the block and how many of that block's events run before the order arrives. `cancel` is the block its cancel arrives in, with no position: when it takes effect inside the block is part of the test. `null` means that no cancel was seen. That is a hint (many of those orders filled), so a simulator must not read anything into it.
 
-These orders are not in `market.jsonl`. Put all of them in one run: nothing trades at a price while two of them rest there, so they never compete for a trade.
+These orders are not in `market.jsonl`. They are unrelated real orders, not one trader's, and each one's answer comes from a market in which the others rested like anybody's. Nothing trades at a price while two of them rest there, so they never compete for a trade.
+
+How to run them depends on your simulator:
+
+- **It keeps one book and rests your orders in it like any others**, as the reference script does. Put all of them in one run: that is the real market again. Don't let two of them trade with each other or reject each other: a listed ask can arrive in the block where a listed bid at or above its price is canceled.
+- **It simulates your orders beside a recorded market**, as hyperghost and hftbacktest do. Then each order has to be asked in a market that has the other listed orders in it. Ask in groups, and put the listed orders outside a group back into the market, where the list says they arrived and left. `fill-test run` and the hftbacktest example do that.
 
 ## What you write
 
@@ -70,7 +76,7 @@ One line of JSON per order, for every order, fills as block and size:
 
 ## Which orders are asked
 
-Post-only orders from the recording that were added once, outlived the block they arrived in, were never resized or removed by the exchange, were not placed in front of another order, and had no order placed directly in front of them. Orders canceled after a trade at their price in the same block are left out, because the block number alone can't say which came first; `answers.json` has their count. They come in three groups:
+Post-only orders from the recording that were added once, outlived the block they arrived in, were never resized or removed by the exchange, were not placed in front of another order, and had no order placed directly in front of them. Orders canceled after a trade at their price in the same block are left out, because the block number alone can't say which came first, and so are orders that a trade went past (the exchange skipped them); `answers.json` has their count. They come in three groups:
 
 1. **Filled**: it traded.
 2. **Passed over**: others traded at its side and price while it rested, and it got nothing. This is where the queue matters.
@@ -92,29 +98,35 @@ Before it writes anything, `make` replays the recording and checks it against th
 
 Two rules for picking orders changed after the first run. Orders canceled after a trade in the same block are now left out, because the first SOL test could not be solved with them in. Orders may now share a price while nothing trades there; before, they could not share it at all.
 
+On 2026-12-28 `make` learned about orders the exchange skips while matching. Its recording has such an order's cancel after the trade that went past it, and the test now has it before, marked `"skipped"`. Before, any recording with one was refused with "is not on the book": about one trade in a hundred goes past an order in the Oxford BTC sample. Neither public recording has one, so both tests are the same files as before.
+
 ## Results on the two public recordings
 
 | SOL, 10,000 blocks | Filled: found, of 293 | exact size | right block | traded size matched | Passed over: wrongly filled, of 102 | Untouched: wrongly filled, of 500 |
 |---|---:|---:|---:|---:|---:|---:|
 | Price-time priority (`queue` in the reference script) | 293 | 293 | 293 | 100% | 0 | 0 |
 | Fill on any trade at the price (`touch`) | 290 | 272 | 281 | 99.9% | 100 | 0 |
-| hyperghost, last in its block (the default) | 274 | 270 | 273 | 96.0% | 1 | 1 |
-| hyperghost, first in its block | 282 | 281 | 281 | 98.6% | 4 | 1 |
+| hyperghost, last in its block (the default) | 273 | 269 | 272 | 95.8% | 0 | 0 |
+| hyperghost, first in its block | 282 | 281 | 281 | 98.6% | 4 | 0 |
 
 | xyz:GOLD, 10,000 blocks | Filled: found, of 36 | exact size | right block | traded size matched | Passed over: wrongly filled, of 13 | Untouched: wrongly filled, of 500 |
 |---|---:|---:|---:|---:|---:|---:|
 | Price-time priority | 36 | 36 | 36 | 100% | 0 | 0 |
 | Fill on any trade at the price | 36 | 34 | 32 | 100% | 13 | 0 |
-| hyperghost, last in its block (the default) | 22 | 21 | 21 | 33.7% | 0 | 0 |
-| hyperghost, first in its block | 35 | 34 | 33 | 98.6% | 0 | 0 |
+| hyperghost, last in its block (the default) | 21 | 21 | 21 | 33.4% | 0 | 0 |
+| hyperghost, first in its block | 34 | 34 | 33 | 98.3% | 0 | 0 |
 
 **Ignoring the queue is easy to miss.** The `touch` rule finds nearly every real fill, so it looks right if you only check orders that filled. It also fills 100 of the 102 SOL orders that got nothing.
 
-**What hyperghost gets wrong is the place in the queue, not the matching.** It is not told an order's place inside its block, because nobody knows that for an order that was never sent. It assumes last, or first if asked. Every filled order it missed had another order join its price behind it, either later in the same block or by paying to go in front. hyperghost puts those ahead of an order that paid nothing. The default gives up a lot on GOLD: 14 of the 36 filled orders, against 1 with the other assumption.
+**What hyperghost gets wrong is the place in the queue, not the matching.** It is not told an order's place inside its block, because nobody knows that for an order that was never sent. It assumes last, or first if asked. Every filled order it missed but one had another order join its price behind it, either later in the same block or by paying to go in front. hyperghost puts those ahead of an order that paid nothing. The one other, on SOL, traded in the block it arrived in: that block ran more than one batch of orders, cancels and trades, the trade was in an early one, and the default puts the order in the last. The default gives up a lot on GOLD: 15 of the 36 filled orders, against 2 with the other assumption.
 
 These are two windows of 12 minutes, eight hours apart, and 36 filled orders is few. Read the scores as a check of mechanics, not as how often a simulator is right in general.
 
-Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--first-in-block`. Each listed order is simulated on its own (`flow="per_order"`), because the list is a set of unrelated orders and not one trader's. The simulator reads books and fills rather than trades, so `run` first works out whom each trade would have hit had the listed orders never existed.
+Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--first-in-block`. Each listed order is simulated on its own (`flow="per_order"`), because the list is a set of unrelated orders and not one trader's. The simulator reads books and fills rather than trades, so `run` first works out whom each trade would have hit without the orders it is asking about. It asks in rounds, and puts the listed orders outside a round back into the market as the ordinary orders they were, so that no answer depends on what else is in the list.
+
+The simulator places an order by the batches of its block, which the files don't have, so `run` tells them from the kind of each event. One case it gets wrong: an order that arrived alone after its block's last trade is run ahead of that trade. No listed order of either recording is in that case.
+
+The rows for hyperghost changed on 2026-12-28 ([corrections](corrections.md)). The mistakes were in how `run` set up the market for the simulator, not in the simulator.
 
 ## hftbacktest on the same test
 
@@ -122,12 +134,13 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 
 **Settings.** Its order-by-order (L3) feed with `L3FIFOQueueModel`, `NoPartialFillExchange`, zero latency, no fees, post-only (`GTX`) orders. It runs twice:
 
-- *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. Cancels arrive after the scheduled trades that open their block and before the rest of it. This is all that the test says, so it is the fairest score of its matching.
+- *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. A cancel arrives at the start of its block, or right after the last scheduled trade that can reach its order, if one runs before the block's first other trade. This is all that the test says, so it is the fairest score of its matching.
 - *Before the block*: each order and cancel arrives just before its block's first event. This is what you get from a feed that has block times only, such as the one `hyperghost export hftbacktest` writes. Compare it with hyperghost's "first in its block".
 
 **What its order-by-order feed and exchange model can't express**, so these are not errors in its code:
 
-- A trade needs the id of the order it hit. The test doesn't give one, so the example works out whom each trade would have hit had the listed orders never existed, as hyperghost's own run does. Size that finds nobody trades with a made-up order at the back.
+- A trade needs the id of the order it hit. The test doesn't give one, so the example works out whom each trade would have hit without the orders it is asking about, as hyperghost's own run does. Size that finds nobody trades with a made-up order at the back.
+- Its own orders fill beside the feed's and take no size from them, and a post-only order of its own is rejected by the feed's prices alone. So the example asks in rounds, like hyperghost's run, with the listed orders outside a round put back into the feed.
 - A paid place in the queue. The feed adds every order at the back, so an order that paid to go ahead stays behind the simulated order.
 - A partial fill. hftbacktest has an exchange model with partial fills, but only for feeds of price levels (L2). For order-by-order feeds its Rust builder [stops at `unimplemented!()`](https://github.com/nkaz001/hftbacktest/blob/a244a14250b42d97fc305569c93c4117cd5e1dff/hftbacktest/src/backtest/mod.rs#L545-L547) and its Python one says ["L3PartialFillExchange is unsupported"](https://github.com/nkaz001/hftbacktest/blob/a244a14250b42d97fc305569c93c4117cd5e1dff/py-hftbacktest/src/lib.rs#L520-L526) (the same on its main branch on 2026-12-28). So here the first trade that reaches an order fills all of it, and an order that really got part of its size can't have the exact size.
 
@@ -137,21 +150,23 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 |---|---:|---:|---:|---:|---:|---:|
 | **SOL** | of 293 | | | real: 6,616 | of 102 | of 500 |
 | hftbacktest, exact place | 293 | 176 | 293 | 13,232 | 15 | 0 |
-| hftbacktest, before the block | 290 | 176 | 289 | 13,022 | 26 | 2 |
-| hyperghost, first in its block | 282 | 281 | 281 | 6,521 | 4 | 1 |
+| hftbacktest, before the block | 290 | 176 | 289 | 13,022 | 26 | 0 |
+| hyperghost, first in its block | 282 | 281 | 281 | 6,521 | 4 | 0 |
 | **xyz:GOLD** | of 36 | | | real: 2.67 | of 13 | of 500 |
 | hftbacktest, exact place | 36 | 5 | 36 | 97.08 | 0 | 0 |
-| hftbacktest, before the block | 36 | 5 | 34 | 97.08 | 0 | 0 |
-| hyperghost, first in its block | 35 | 34 | 33 | 2.70 | 0 | 0 |
+| hftbacktest, before the block | 35 | 5 | 34 | 97.00 | 0 | 0 |
+| hyperghost, first in its block | 34 | 34 | 33 | 2.62 | 0 | 0 |
 
 - **Its queue is right.** Told where each order arrives, it finds every real fill, in the right block. With block times only, it still finds more of them than hyperghost does.
 - **Its sizes are not, on this data.** Many of these orders really got part of their size: 117 of the 293 on SOL and 31 of the 36 on GOLD. With order-by-order data it fills all of an order at the first touch, so it reports twice the size really traded on SOL and 36 times on GOLD. Orders of the smallest size can't have this error.
 - **Paid places explain all 15 wrong fills at the exact place.** In each, the trade hit an order that came later and had paid to go ahead of the listed one, which the feed puts behind it. With block times only, 12 of the 26 are the same, and in the other 14 the trade hit an order that had joined earlier in the listed order's own block.
-- Before the block, it misses three SOL orders that a TWAP slice filled in the block of their cancel: the slice runs before the block's cancels, but here the cancel comes first. Ten more are rejected on arrival, because the last block's book still crosses them. None of the ten really filled.
+- Before the block, it misses three SOL orders that a TWAP slice filled in the block of their cancel: the slice runs before the block's cancels, but here the cancel comes first. Thirteen orders are rejected on arrival, because the last block's book still crosses them: twelve on SOL, none of which really filled, and one on GOLD that did.
 
 This says how one version does with these settings on two short windows. It was not run on price levels (L2), where partial fills work but the queue is an estimate. Your own feed or exchange model can do better: both limits come from the feed's fields and the one L3 exchange model, not from the queue code.
 
 One setting changed after the first run. Cancels first arrived at the end of a block that had no unscheduled trade, and one GOLD order filled wrongly against an order added in that block, after the real one was gone. That was the example's mistake, not hftbacktest's.
+
+Three more of the example's mistakes were fixed on 2026-12-28, none of them hftbacktest's. It ran the whole list in one backtest on a feed without any listed order, so an order could rest where another listed order really stood in its way: before the block, two untouched SOL orders filled and one GOLD order was found, and all three are in fact rejected on arrival. It gave a taker's sweep one time even when a listed order arrived in the middle of it, and it sent a cancel ahead of a TWAP slice that the file lists later in the cancel's block. The last two changed no number here.
 
 ```sh
 cargo run --release --example fill_test_hftbacktest -- sol-test > fills.jsonl   # or add --before-block
