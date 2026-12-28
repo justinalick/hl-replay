@@ -1285,6 +1285,146 @@ mod native {
         assert!(said.contains("Too many open files"), "{said}");
     }
 
+    /// One look at the threads of a `serve` process other than its first,
+    /// `main`: whether the checkpoint comparison is among them, allowed the
+    /// `background` CPUs only. Panics when a thread has worked while allowed
+    /// any other CPU.
+    #[cfg(target_os = "linux")]
+    fn comparison_in_background(main: i32, background: &rustix::thread::CpuSet) -> bool {
+        use rustix::thread::{CpuSet, Pid, sched_getaffinity};
+        let mut seen = false;
+        for task in fs::read_dir(format!("/proc/{main}/task"))
+            .unwrap()
+            .flatten()
+        {
+            let id: i32 = task.file_name().to_str().unwrap().parse().unwrap();
+            if id == main {
+                continue;
+            }
+            // Nanoseconds the thread has run, where the kernel keeps
+            // count. Read them first: see below. A thread may end between
+            // these reads.
+            let ns = fs::read_to_string(task.path().join("schedstat"))
+                .ok()
+                .and_then(|s| s.split(' ').next()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            let (Ok(name), Some(Ok(allowed))) = (
+                fs::read_to_string(task.path().join("comm")),
+                Pid::from_raw(id).map(|t| sched_getaffinity(Some(t))),
+            ) else {
+                continue;
+            };
+            if allowed == *background {
+                seen |= name.starts_with("checkpoint-veri");
+                continue;
+            }
+            // A new thread has its creator's CPUs until it first runs. A
+            // millisecond of work is far more than it needs to move.
+            let on: Vec<_> = (0..CpuSet::MAX_CPU)
+                .filter(|&c| allowed.is_set(c))
+                .collect();
+            assert!(
+                ns < 1_000_000,
+                "{} worked {} us allowed on CPUs {on:?}",
+                name.trim(),
+                ns / 1000
+            );
+        }
+        seen
+    }
+
+    /// `serve --native-cpus` keeps its helper threads off the publisher's
+    /// and the reader's CPUs for the whole run, not only at the start. The
+    /// threads that read a checkpoint and compare the book with it start
+    /// later, from the thread already pinned to the publisher's CPU, and
+    /// used to inherit that one CPU.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_started_later_stay_off_the_feed_cpus() {
+        use rustix::thread::{CpuSet, Pid, sched_getaffinity};
+        use std::process::Command;
+        let original = sched_getaffinity(None).unwrap();
+        let cpus: Vec<_> = (0..CpuSet::MAX_CPU)
+            .filter(|&i| original.is_set(i))
+            .collect();
+        let [publisher, reader, _, ..] = cpus[..] else {
+            eprintln!("fewer than three CPUs allowed");
+            return;
+        };
+        let mut background = original;
+        background.unset(publisher);
+        background.unset(reader);
+        let mut pinned = CpuSet::new();
+        pinned.set(publisher);
+        let dir = tempfile::tempdir().unwrap();
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        // The comparison lasts some 20 ms. Should no look catch it, run
+        // again.
+        for attempt in 0..3 {
+            let path = dir.path().join(format!("feed{attempt}"));
+            let log = dir.path().join(format!("log{attempt}"));
+            let writer = Writer::new("native-helpers");
+            writer.checkpoint(SEED);
+            let mut process = ServerProcess(
+                Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                    .arg("serve")
+                    .arg(&writer.root)
+                    .arg("--checkpoints")
+                    .arg(&writer.ck)
+                    .args([
+                        "--market",
+                        "SOL=2",
+                        "--listen",
+                        "127.0.0.1:0",
+                        "--native-socket",
+                    ])
+                    .arg(&path)
+                    .args(["--native-revision", "1", "--native-cpus"])
+                    .arg(format!("{publisher},{reader}"))
+                    .args(["--for", "120"])
+                    .stderr(fs::File::create(&log).unwrap())
+                    .spawn()
+                    .unwrap(),
+            );
+            let main = i32::try_from(process.0.id()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut fed = false;
+            loop {
+                assert!(
+                    process.0.try_wait().unwrap().is_none(),
+                    "serve exited early"
+                );
+                assert!(Instant::now() < deadline, "no checkpoint comparison");
+                // The socket exists once the caller is pinned. Then the
+                // whole recording and its closing checkpoint: one long
+                // comparison.
+                if !fed && path.exists() {
+                    assert_eq!(sched_getaffinity(Pid::from_raw(main)).unwrap(), pinned);
+                    writer.write(SEED + 1, END);
+                    writer.checkpoint(END);
+                    fed = true;
+                }
+                if comparison_in_background(main, &background) {
+                    return;
+                }
+                if fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("book matches checkpoint")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        panic!("never caught the comparison off the feed CPUs");
+    }
+
     #[test]
     fn stalled_peer_isolated_and_restart_requires_new_reader() {
         let dir = tempfile::tempdir().unwrap();

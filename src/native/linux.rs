@@ -2,6 +2,7 @@
 
 use rustix::net::{RecvFlags, recv};
 use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+use std::cell::Cell;
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -70,9 +71,24 @@ impl Read for BurstInput {
     }
 }
 
+thread_local! {
+    /// The CPUs [`with_background_cpus`] is placing workers on, while its
+    /// closure runs on this thread.
+    static BACKGROUND: Cell<Option<CpuSet>> = const { Cell::new(None) };
+}
+
+/// The background CPUs, inside the closure of [`with_background_cpus`].
+pub(crate) fn background() -> Option<CpuSet> {
+    BACKGROUND.get()
+}
+
 /// Start auxiliary workers outside the writer and reader CPUs. Linux threads
 /// inherit their creator's affinity mask. The caller regains its original
 /// mask before returning, including on initialization failure.
+///
+/// A [`Live`](crate::live::Live) opened in the closure also keeps the
+/// helper threads it starts later on those CPUs. They are started by the
+/// thread that polls it, which may be pinned to the writer's CPU by then.
 ///
 /// # Errors
 /// Rejects overlapping or unavailable CPUs, an empty background set, and
@@ -82,10 +98,14 @@ pub fn with_background_cpus<T>(
     reader: usize,
     init: impl FnOnce() -> T,
 ) -> io::Result<T> {
-    struct Restore(Option<CpuSet>);
+    struct Restore {
+        mask: Option<CpuSet>,
+        outer: Option<CpuSet>,
+    }
     impl Drop for Restore {
         fn drop(&mut self) {
-            if let Some(mask) = self.0 {
+            BACKGROUND.set(self.outer);
+            if let Some(mask) = self.mask {
                 let _ = sched_setaffinity(None, &mask);
             }
         }
@@ -112,9 +132,41 @@ pub fn with_background_cpus<T>(
     }
 
     sched_setaffinity(None, &background)?;
-    let mut restore = Restore(Some(original));
+    let mut restore = Restore {
+        mask: Some(original),
+        outer: BACKGROUND.replace(Some(background)),
+    };
     let value = init();
     sched_setaffinity(None, &original)?;
-    restore.0 = None;
+    restore.mask = None;
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_cpus_are_known_only_inside_the_closure() {
+        let original = sched_getaffinity(None).unwrap();
+        let cpus: Vec<_> = (0..CpuSet::MAX_CPU)
+            .filter(|&i| original.is_set(i))
+            .collect();
+        let [writer, reader, _, ..] = cpus[..] else {
+            return;
+        };
+        let mut expected = original;
+        expected.unset(writer);
+        expected.unset(reader);
+        assert_eq!(background(), None);
+        let inside = with_background_cpus(writer, reader, background).unwrap();
+        assert_eq!(inside, Some(expected));
+        assert_eq!(background(), None);
+        let failed = std::panic::catch_unwind(|| {
+            let _ = with_background_cpus(writer, reader, || panic!("init"));
+        });
+        assert!(failed.is_err());
+        assert_eq!(background(), None);
+        assert_eq!(sched_getaffinity(None).unwrap(), original);
+    }
 }

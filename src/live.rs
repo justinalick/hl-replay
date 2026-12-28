@@ -96,6 +96,7 @@
 #[cfg(test)]
 mod active_tests;
 pub mod demo;
+mod placement;
 mod rates;
 mod verification;
 
@@ -1498,11 +1499,17 @@ pub struct Live {
     young: Vec<VecDeque<(u64, u64)>>,
     /// The last block times.
     times: VecDeque<u64>,
+    /// Where helper threads started later must run, if it was asked.
+    helper_cpus: placement::Cpus,
 }
 
 impl Live {
     /// Open a node's data directory and start from the newest checkpoint
     /// whose next block the files hold (or wait for one).
+    ///
+    /// Opened inside `native::linux::with_background_cpus`, the session
+    /// keeps the helper threads it starts later on those CPUs, even if the
+    /// caller pins itself afterwards.
     ///
     /// # Errors
     ///
@@ -1601,6 +1608,7 @@ impl Live {
             rates,
             young: vec![VecDeque::new(); n],
             times: VecDeque::new(),
+            helper_cpus: placement::asked(),
             watch: None,
             watch_error: None,
             queued: Vec::new(),
@@ -3102,7 +3110,9 @@ impl Live {
         let markets = self.cfg.markets.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker();
+        let cpus = self.helper_cpus;
         std::thread::spawn(move || {
+            placement::keep_to(cpus);
             let was = stamp(&path);
             let r: Result<Vec<Checkpoint>, String> = markets
                 .iter()
@@ -3343,7 +3353,9 @@ impl Live {
         let dir = self.cfg.checkpoints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.waker();
+        let cpus = self.helper_cpus;
         std::thread::spawn(move || {
+            placement::keep_to(cpus);
             let _ = tx.send(take_info_snapshot(&addr, &dir));
             if let Some(w) = wake {
                 let _ = w.send(());
