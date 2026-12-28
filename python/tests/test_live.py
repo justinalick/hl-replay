@@ -114,7 +114,7 @@ def test_live_demo_plays_the_bundled_fixture():
     assert not Path(root).exists()
 
 
-def test_stream_captures_depth_and_executions_per_block(tmp_path):
+def test_stream_captures_depth_and_executions_per_block(tmp_path, monkeypatch):
     """One writer burst, two markets, one delayed stream, no duplicate fills."""
     ck = tmp_path / "ck"
     ck.mkdir()
@@ -141,6 +141,18 @@ def test_stream_captures_depth_and_executions_per_block(tmp_path):
         if u["block"] == SEED + 200:
             break
     assert [u["block"] for u in frames] == list(range(SEED + 1, SEED + 201))
+    # Replay the actual poll schema on a clock following each recorded frame.
+    from types import SimpleNamespace
+    from hyperghost import freshness
+
+    guard = freshness.FrameGuard(max_age_ns=10, max_silence_ns=10, max_unverified=200)
+    clock = SimpleNamespace(monotonic_ns=lambda: 0)
+    monkeypatch.setattr(freshness, "time", clock)
+    for u in frames:
+        clock.time_ns = lambda u=u: u["block_time_ns"] + 1
+        guard.observe(u)
+        assert guard.reason() is None
+
     assert all(u["markets"]["ETH"]["executions"] == [] for u in frames)
     sol = [u["markets"]["SOL"] for u in frames]
     assert sum(len(m["executions"]) for m in sol) == 5
