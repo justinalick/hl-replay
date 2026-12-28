@@ -430,3 +430,11 @@ def test_results_say_what_they_rest_on(sol, clock):
     assert [c["code"] for c in sim.caveats][-2:] == ["outside_prices", "hedge_at_the_touch"]
     assert "latency is too short" in sim.caveats[-2]["text"]
     assert sim.hedges.schema["px"] == pl.Float64
+
+
+def test_one_future_quote_cannot_hide_behind_a_positive_median():
+    stamps = [T, T + 10 * MS, T + 20 * MS]
+    received = [T + MS, T + 9 * MS, T + 21 * MS]
+    with pytest.raises(ValueError, match="clocks disagree"):
+        outside.Feed(pl.DataFrame({"exch_ns": stamps, "recv_ns": received,
+                                   "bid": [100, 110, 110], "ask": [101, 111, 111]}))

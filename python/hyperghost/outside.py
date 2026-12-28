@@ -122,11 +122,12 @@ class Feed:
                 raise ValueError(f"{crossed} rows have a bid above the ask: drop or fix them")
         self.delay_p50_ms: float | None = None
         if "exch_ns" in cols:
-            self.delay_p50_ms = (data["recv_ns"] - data["exch_ns"]).median() / _MS
-            if self.delay_p50_ms < 0:
+            lag = data["recv_ns"] - data["exch_ns"]
+            if lag.min() < 0:
                 raise ValueError(
-                    f"the median message was received {-self.delay_p50_ms:.1f} ms before the venue stamped "
-                    "it: the two clocks disagree, or the columns are swapped")
+                    f"a message was received {-lag.min()} ns before the venue stamped it: "
+                    "the two clocks disagree, or the columns are swapped")
+            self.delay_p50_ms = lag.median() / _MS
         self._by_recv = data.sort("recv_ns", maintain_order=True)
         self._recv = self._by_recv["recv_ns"]
         self._venue = None
