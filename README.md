@@ -9,9 +9,9 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-<a href="#try-it"><img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/queue.svg" alt="Animation: a simulated bid for 10 SOL joins a recorded queue behind 548.39 SOL. Three orders ahead cancel, the last one trades, and the bid fills after 24.7 seconds." width="100%"></a>
+<a href="#try-it"><img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/queue-sp500.svg" alt="Animation: a simulated offer of 1 SP500 joins a recorded queue behind 24.16. All ten orders ahead cancel; it fills after 24.3 seconds." width="100%"></a>
 
-The ghost is your order. Everything around it was recorded. hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and simulates your fills in it, with exact queue position and latency in blocks. Free, with data included.
+The ghost is your order. The SP500 orders around it are real, from a private recording; the SOL run below is yours to repeat. hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and simulates your fills with exact queue position and latency in blocks.
 
 **[▶ Step through one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · **[Run the example](#try-it)** · **[Docs](https://justinalick.github.io/hyperghost/)** · [Rust API](https://docs.rs/hyperghost)
 
@@ -30,7 +30,7 @@ The ghost is your order. Everything around it was recorded. hyperghost rebuilds 
 pip install hyperghost
 ```
 
-Python 3.9+ on Linux, macOS or Windows. This is the run in the animation:
+Python 3.9+ on Linux, macOS or Windows. The same on SOL ([animated](https://justinalick.github.io/hyperghost/)):
 
 ```python
 import hyperghost
