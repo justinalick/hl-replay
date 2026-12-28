@@ -2,6 +2,8 @@
 
 This file is the plan of record. Contributors, human or agent, work from it.
 
+See the [HFT roadmap](docs/hft-roadmap.md) for proposed live-data and shadow execution work, its dependencies and release checks. M35 remains open.
+
 ## Rules for picking work
 
 1. Work only on the current milestone. The current milestone is the lowest-numbered one whose acceptance criteria are not all met.
