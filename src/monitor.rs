@@ -320,6 +320,12 @@ fn render(live: &Live, out: &mut String) {
     );
     histogram(
         out,
+        "hyperghost_checkpoint_verification_seconds",
+        "Worker time replaying and comparing one checkpoint across all markets.",
+        &stats.verification_hist,
+    );
+    histogram(
+        out,
         "hyperghost_write_to_book_seconds",
         "From the node writing a block to the books holding it, blocks read at the tip.",
         &stats.latency_hist,
