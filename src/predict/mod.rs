@@ -164,9 +164,9 @@ pub fn features(
         })
         .map(|(p, l)| usd(l.total, p))
         .sum();
-    let behind = book
-        .level(side, px)
-        .map_or(0, |l| l.total.saturating_sub(ahead.0 + own_lots.0));
+    let behind = book.level(side, px).map_or(0, |l| {
+        l.total.saturating_sub(ahead.0.saturating_add(own_lots.0))
+    });
     let imbalance = |n: usize| {
         let sum = |v: &[(Px, f64)]| v.iter().take(n).map(|x| x.1).sum::<f64>();
         let (a, b) = (sum(&own), sum(&opp));
@@ -633,6 +633,27 @@ mod tests {
             assert_eq!(a.x, b.x);
         }
         assert_ne!(full.placed[1].first, cut.placed[1].first);
+    }
+
+    /// `ahead` is the caller's number. One near the largest a u64 holds
+    /// wrapped around to nothing when the order's own size was added, which
+    /// put the whole level behind the order.
+    #[test]
+    fn a_queue_ahead_too_large_to_add_to_leaves_nothing_behind() {
+        let mut book = Book::with_capacity(8, 8);
+        for e in [add(0, 1, Side::Bid, 100, 10), add(0, 2, Side::Ask, 102, 30)] {
+            book.apply(&e).unwrap();
+        }
+        let mut tape = Tape::default();
+        tape.push(0, Some(101.0), [0.0; 2]);
+        tape.push(70 * S, Some(101.0), [0.0; 2]);
+        let order = (Side::Bid, Px(100), Sz(1), Sz(u64::MAX));
+        let x = features(&book, &tape, SCALE, order).unwrap();
+        assert_eq!(at(&x, "behind"), 0.0);
+        // An order really at the front has the other nine lots behind it.
+        let front = (Side::Bid, Px(100), Sz(1), Sz(0));
+        let x = features(&book, &tape, SCALE, front).unwrap();
+        assert_eq!(at(&x, "behind"), ln1p(900.0));
     }
 
     #[test]

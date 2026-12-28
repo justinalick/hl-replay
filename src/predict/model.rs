@@ -85,11 +85,13 @@ impl Fit {
         for flag in [best, front, alone] {
             out.extend(MIXED.iter().map(|n| flag * value(n)));
         }
+        // `alone` is 0 or 1 and goes first: a product too large for an f32
+        // times 0 would not be a number.
         out.extend([
             best * alone,
             front * alone,
             best * front,
-            best * front * alone,
+            alone * best * front,
         ]);
         out.extend(PAIRS.iter().map(|(a, b)| value(a) * value(b)));
         out
@@ -102,7 +104,10 @@ impl Fit {
             .iter()
             .zip(&self.mean)
             .zip(&self.scale)
-            .map(|((v, m), s)| f64::from(((v - m) * s).clamp(-CLIP, CLIP)))
+            // A constant column says nothing, also where a product of two
+            // inputs was too large for an f32.
+            .map(|((v, m), s)| if *s == 0.0 { 0.0 } else { (v - m) * s })
+            .map(|z| f64::from(z.clamp(-CLIP, CLIP)))
             .collect();
         let score = |b: &Vec<f64>| b[0] + b[1..].iter().zip(&z).map(|(b, z)| b * z).sum::<f64>();
         let scores: Vec<f64> = std::iter::once(0.0).chain(beta.iter().map(score)).collect();
@@ -258,6 +263,41 @@ mod tests {
                 assert!((a - b).abs() < 1e-5, "{} {}: {a} {b}", v.coin, v.model);
             }
         }
+    }
+
+    /// Inputs come from the caller. Large ones made a product too big for
+    /// an f32, and that times a zero (a constant column's scale, or the
+    /// "nothing behind" flag) is not a number: every chance came back NaN.
+    #[test]
+    fn every_finite_input_gives_chances() {
+        let fits: Fits = serde_json::from_str(include_str!("july_2026.json")).unwrap();
+        let mut seen = 0;
+        for v in [0.0, 1.0, -1.0, 50.0, 1e6, 1e19, 1e20, f32::MAX, f32::MIN] {
+            // All inputs alike, and the two flags as flags with the rest at `v`.
+            let mut flagged = [v; FEATURES.len()];
+            for name in ["front", "at_best"] {
+                flagged[FEATURES.iter().position(|f| *f == name).unwrap()] = 1.0;
+            }
+            for x in [[v; FEATURES.len()], flagged] {
+                for (fit, last) in fits
+                    .bad_fill
+                    .values()
+                    .map(|f| (f, "age"))
+                    .chain(fits.first.values().map(|f| (f, "gtc")))
+                {
+                    for &h in fit.beta.keys() {
+                        let p = fit.odds(&x, (last, 1.0), h).unwrap();
+                        let sum: f64 = p.iter().sum();
+                        assert!(
+                            p.iter().all(|c| (0.0..=1.0).contains(c)) && (sum - 1.0).abs() < 1e-9,
+                            "{last} {h} s, inputs {v:e}: {p:?}"
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen > 0);
     }
 
     #[test]

@@ -82,7 +82,7 @@ The bottom three groups lost on ten days of ten. Weighted by USD the pattern is 
 
 ## Use it
 
-Score the bundled models on your own node's recording. It needs checkpoints, book diffs and fills. Order statuses are needed to tell GTC orders from post-only ones; without them an order of unknown type counts as post-only, and `order_types_guessed` in the output says how many did:
+Score the bundled models on your own node's recording. It needs checkpoints, book diffs and fills. Order statuses are needed to tell GTC orders from post-only ones; without them an order of unknown type counts as post-only, and `order_types_guessed` in the output says how many did. That count is over the whole recording, while `orders` leaves out the first and last minute, so it can be the larger of the two. The recording has to cover more than two minutes: a shorter one is refused.
 
 ```sh
 hyperghost odds tests/fixtures/node SOL 2
@@ -125,4 +125,4 @@ Logistic regression on queue place, book shape, recent trades and recent moves, 
 python3 scripts/order_outcomes.py report study/order-outcomes/scores.json.gz --out docs/order-outcomes-results.json > docs/order-outcomes-results.md
 ```
 
-From the raw data, about two hours and several GB of downloads: `rows` for `dev` and `test`, then `score`, `report` and `export`, all in the same script. It needs `cargo build --release --example predict_rows`, numpy and scipy.
+From the raw data, about two hours and several GB of downloads: `rows` for `dev` and `test`, then `score`, `report` and `export`, all in the same script. It needs `cargo build --release --example predict_rows` and numpy.

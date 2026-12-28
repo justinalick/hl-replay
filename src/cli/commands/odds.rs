@@ -1,7 +1,8 @@
 //! Score the bundled order outcome models on a node recording
 //! (`docs/order-outcomes.md`).
+use hyperghost::Event;
 use hyperghost::node::verified_replay;
-use hyperghost::predict::{self, First, LOOKBACKS_NS, Models};
+use hyperghost::predict::{self, First, LONGEST_NS, LOOKBACKS_NS, Models};
 use hyperghost::replay::ReplayConfig;
 use hyperghost::source::{Loaded, Market, Source, Window};
 use serde_json::{Value, json};
@@ -61,6 +62,23 @@ impl Score {
     }
 }
 
+/// [`predict::rows`] scores an order only with a minute of trades before it
+/// and a minute after. A shorter recording has no such order, and a report
+/// of zero orders and no scores would not say why.
+fn long_enough(events: &[Event]) -> Result<(), String> {
+    let span = match (events.first(), events.last()) {
+        (Some(first), Some(last)) => last.ts_ns.saturating_sub(first.ts_ns),
+        _ => 0,
+    };
+    if span >= 2 * LONGEST_NS {
+        return Ok(());
+    }
+    Err(format!(
+        "the checked part of the recording covers {} s. An order is scored only with a minute of trades before it and a minute after, so odds needs more than two minutes",
+        span / 1_000_000_000
+    ))
+}
+
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let (args, detail) = match args {
@@ -88,6 +106,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let (verified, info) = verified_replay(&data, &checkpoints, ReplayConfig::default())
         .map_err(|_| "node recording failed checkpoint verification")?;
     let replay = verified.into_replay();
+    long_enough(replay.events())?;
     let rows = predict::rows(replay.book(), replay.events(), market.scale, 1)
         .map_err(|e| e.to_string())?;
 
@@ -145,4 +164,39 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     }
     println!("{report}");
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyperghost::{Class, EventKind, Px, Side, Sz};
+
+    fn add_at(secs: u64) -> Event {
+        Event {
+            ts_ns: secs * 1_000_000_000,
+            block: None,
+            seq: 0,
+            oid: secs,
+            side: Side::Bid,
+            px: Px(100),
+            kind: EventKind::Add {
+                sz: Sz(1),
+                insert_before: None,
+            },
+            class: Class::Maker,
+        }
+    }
+
+    /// The first 1,500 blocks of the SOL fixture cover 108 s. `odds` printed
+    /// `"orders":0` with every score null and exit code 0.
+    #[test]
+    fn a_recording_too_short_to_score_an_order_is_refused() {
+        let says = long_enough(&[add_at(0), add_at(50), add_at(108)]).unwrap_err();
+        assert!(says.contains("covers 108 s") && says.contains("two minutes"));
+        assert!(long_enough(&[]).unwrap_err().contains("covers 0 s"));
+        assert!(long_enough(&[add_at(7)]).is_err());
+        // Two minutes leave one instant with a minute on both sides.
+        assert_eq!(long_enough(&[add_at(10), add_at(130)]), Ok(()));
+        assert!(long_enough(&[add_at(10), add_at(129)]).is_err());
+    }
 }
