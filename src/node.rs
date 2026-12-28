@@ -903,6 +903,16 @@ pub fn off_book(dir: Option<&RawValue>) -> bool {
     dir.is_some_and(|d| !is_book_dir(d.get().trim_matches('"')))
 }
 
+/// Whether `dir` is a transfer known never to touch the book. A label that
+/// is neither this nor a book trade's is judged by the diffs: if one shows
+/// the order trading, it traded.
+fn known_transfer(dir: Option<&RawValue>) -> bool {
+    dir.is_some_and(|d| {
+        let d = d.get().trim_matches('"');
+        d.starts_with("Liquidated ") || matches!(d, "Auto-Deleveraging" | "Net Child Vaults")
+    })
+}
+
 /// Whether `dir` is one an order book trade has (see [`off_book`]).
 pub(crate) fn is_book_dir(dir: &str) -> bool {
     matches!(
@@ -998,8 +1008,8 @@ pub struct NodeReport {
     /// Maker fills with no `update` diff in their block.
     pub fills_unmatched: usize,
     /// Fills that never touched the book, left out of
-    /// [`Self::fills_unmatched`]: a `dir` no book trade
-    /// has (a backstop liquidation, a netting between vaults).
+    /// [`Self::fills_unmatched`]: a known transfer (a backstop liquidation, a
+    /// netting between vaults), or a `dir` no book trade has and no `update` diff.
     pub fills_off_book: usize,
     /// Adds whose time in force no data gave, taken as post-only (ALO):
     /// most resting orders are, and a post-only add never trades with a
@@ -1611,6 +1621,8 @@ struct MakerFill {
     class: Class,
     /// The order that took it.
     taker: Option<u64>,
+    /// Either side's `dir` says it was no book trade ([`off_book`]).
+    off_book: bool,
 }
 
 struct State<'r> {
@@ -1663,7 +1675,7 @@ impl<'r> State<'r> {
     fn block_fills(&mut self, fills: &[&FillEv], line: usize) -> Result<Vec<MakerFill>, NodeError> {
         self.takers.clear();
         self.paying.clear();
-        let mut taker_class: FxHashMap<u64, (Class, bool, u64)> = FxHashMap::default();
+        let mut taker_class: FxHashMap<u64, (Class, Option<&RawValue>, u64)> = FxHashMap::default();
         for f in fills {
             if f.crossed {
                 if let Some(gas) = gas_paid(f.priority_gas) {
@@ -1687,7 +1699,7 @@ impl<'r> State<'r> {
                 } else {
                     Class::Taker
                 };
-                taker_class.insert(f.tid, (c, off_book(f.dir), f.oid));
+                taker_class.insert(f.tid, (c, f.dir, f.oid));
             }
         }
         let mut out = Vec::new();
@@ -1700,12 +1712,12 @@ impl<'r> State<'r> {
                 .scale
                 .parse_sz(f.sz)
                 .map_err(|e| rec("fills", line, format!("oid {}: {e}", f.oid)))?;
-            let (class, taker_off, taker) = taker_class
+            let (class, taker_dir, taker) = taker_class
                 .get(&f.tid)
-                .map_or((Class::Taker, false, None), |&(c, o, t)| (c, o, Some(t)));
+                .map_or((Class::Taker, None, None), |&(c, d, t)| (c, d, Some(t)));
             // A transfer away from the book must never turn a coincident
             // resize into an execution, even if its oid and quantity match.
-            if taker_off || off_book(f.dir) {
+            if known_transfer(taker_dir) || known_transfer(f.dir) {
                 self.report.fills_off_book += 1;
                 continue;
             }
@@ -1728,6 +1740,7 @@ impl<'r> State<'r> {
                 sz,
                 class,
                 taker,
+                off_book: off_book(taker_dir) || off_book(f.dir),
             });
         }
         Ok(out)
@@ -1821,8 +1834,12 @@ impl<'r> State<'r> {
             });
         }
         for m in maker {
-            self.report.fills_unmatched += 1;
-            self.unmatched_oid.get_or_insert(m.oid);
+            if m.off_book {
+                self.report.fills_off_book += 1;
+            } else {
+                self.report.fills_unmatched += 1;
+                self.unmatched_oid.get_or_insert(m.oid);
+            }
         }
         let from = self.paid_takers.len();
         for (oid, gas, notional) in self.paying.drain(..) {
@@ -2383,10 +2400,20 @@ mod tests {
             assert_eq!(d.report.fills, 0);
             assert!(check_fills(&d.report).is_err());
         }
-        let d = decode(r#","dir":"Net Child Vaults""#);
-        assert!(matches!(d.events[0].kind, EventKind::Resize { .. }));
-        assert_eq!(d.report.fills_off_book, 1);
-        assert_eq!(d.report.fills_unmatched, 0);
+        for dir in [
+            "Net Child Vaults",
+            "Auto-Deleveraging",
+            "Liquidated Cross Long",
+        ] {
+            let d = decode(&format!(r#","dir":"{dir}""#));
+            assert!(matches!(d.events[0].kind, EventKind::Resize { .. }));
+            assert_eq!(d.report.fills_off_book, 1);
+            assert_eq!(d.report.fills_unmatched, 0);
+        }
+        // A label never seen before must not hide a trade the book shows.
+        let d = decode(r#","dir":"Some New Label""#);
+        assert!(matches!(d.events[0].kind, EventKind::Fill { .. }));
+        assert_eq!((d.report.fills, d.report.fills_off_book), (1, 0));
         for fields in ["", r#","px":"11.00","side":"A""#] {
             assert_eq!(decode(fields).report.fills, 1);
         }

@@ -100,8 +100,9 @@ diff order, including repeated maker IDs and final fills. Resizes and removals
 are not executions. Both the live and batch node readers match maker side
 and price when supplied in addition to order ID and quantity. An unmatched
 book fill stops live delivery and fails verified replay. Older inputs missing
-those fields rely on the diff. Transfers classified off-book are excluded
-before matching. Divide price and lots by ten raised to their respective
+those fields rely on the diff. Known transfers (backstop liquidations,
+auto-deleveraging, nettings between vaults) are excluded before matching.
+A label not seen before counts as a trade only if the book shows one. Divide price and lots by ten raised to their respective
 decimal counts. Body length must equal `52 + S + 20*(B+A) + 25*F`.
 The last byte completes the block. There is no partial update mode.
 
