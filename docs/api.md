@@ -34,6 +34,8 @@ one module. `Context`, the object a strategy receives, is described in
 
 ::: hyperghost.kit
 
+::: hyperghost.backtest
+
 ::: hyperghost.metrics
 
 ::: hyperghost.policies

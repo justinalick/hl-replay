@@ -1,0 +1,432 @@
+"""hyperghost.backtest: the PnL path is checked against the simulator, the
+interval and the luck correction against data whose answer is known, funding
+by hand, and the retest logic on runs with made-up PnL."""
+
+import json
+import math
+import random
+import shutil
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+import hyperghost
+from hyperghost import backtest, kit
+
+HOUR = 3_600 * 10**9
+REPLICA = Path(__file__).parents[2] / "tests/fixtures/node_hip3/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz"
+
+
+@pytest.fixture(scope="module")
+def sol():
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
+
+
+@pytest.fixture(scope="module")
+def gold():
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
+
+
+class Taker(hyperghost.Strategy):
+    """Buy with an IOC every 500 blocks, so that taker fees are paid."""
+
+    def on_block(self, ctx):
+        if ctx.block % 500 == 1 and ctx.best_ask:
+            ctx.submit("bid", ctx.best_ask, 0.01, "ioc")
+
+
+# --- the path adds up to what the simulator says --------------------------
+
+@pytest.mark.parametrize("bucket_s", [1, 60, 3600])
+def test_bucket_pnl_adds_up_to_net(sol, bucket_s):
+    sim = sol.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015, taker_fee=0.00045)
+    ts, mids = backtest._marks(sol)
+    b = backtest._buckets(ts, mids, sim, [], bucket_s * 10**9)
+    assert sum(b.values()) == pytest.approx(sim.pnl["net"], abs=1e-9)
+    assert sorted(b) == list(range(ts[0] // (bucket_s * 10**9), ts[-1] // (bucket_s * 10**9) + 1))
+
+
+def test_bucket_pnl_includes_both_priority_fees(gold):
+    rates = hyperghost.read_replica(str(REPLICA), 110003)
+    ts, mids = backtest._marks(gold)
+    for strategy, opts, fee in ((kit.JoinTouch(size=0.01), {"alo_rate_bps": 1.0}, "alo_priority_fees"),
+                                (Taker(), {"taker_rate_bps": 1.0}, "taker_priority_fees")):
+        sim = gold.simulate(strategy, latency=2, taker_fee=0.00045, alo_rates=rates, **opts)
+        assert sim.pnl[fee] > 0
+        b = backtest._buckets(ts, mids, sim, [], 60 * 10**9)
+        assert sum(b.values()) == pytest.approx(sim.pnl["net"], abs=1e-9)
+
+
+def test_priority_fees_fall_on_the_orders_that_can_have_paid():
+    class S:
+        fills = pl.DataFrame({"order_id": [2, 3], "block": [7, 8], "px": [10.0, 10.0], "sz": [1.0, 1.0],
+                              "liquidity": ["taker", "taker"]})
+        orders = pl.DataFrame({"order_id": [0, 1, 2, 3], "live_block": [1, 2, 7, 8], "px": [10.0] * 4,
+                               "sz": [3.0, 1.0, 1.0, 1.0], "tif": ["alo", "alo", "ioc", "gtc"],
+                               "status": ["resting", "rejected", "filled", "filled"]})
+        pnl = {"alo_priority_fees": 0.4, "taker_priority_fees": 0.2}
+        assumptions = {"options": {"maker_fee": 0.0, "taker_fee": 0.0}}
+
+    fees = {b: f for b, f in backtest._fees_by_block(S()).items() if f}
+    assert fees == {1: pytest.approx(0.4), 7: pytest.approx(0.2)}
+
+
+# --- a fake run, small enough to do by hand -------------------------------
+
+class Book:
+    """Four blocks, 30 minutes apart, from 10 minutes past an hour."""
+
+    _coin = "SOL"
+
+    def __init__(self):
+        self.ts = [1000 * HOUR + m * 60 * 10**9 for m in (10, 40, 70, 100)]
+
+    def top_of_book(self):
+        return pl.DataFrame({"ts_ns": self.ts, "bid_px_0": [99.0, 101.0, 103.0, 97.0],
+                             "ask_px_0": [101.0, 103.0, 105.0, 99.0]})
+
+
+class Sim:
+    """Buys 2 at 99 in block 1 and sells 1 at 104 in block 2; mids are
+    100, 102, 104 and 98."""
+
+    fills = pl.DataFrame({"order_id": [0, 1], "block": [1, 2], "side": ["bid", "ask"], "px": [99.0, 104.0],
+                          "sz": [2.0, 1.0], "liquidity": ["maker", "taker"]})
+    orders = pl.DataFrame({"order_id": [0, 1], "tif": ["alo", "ioc"]})
+    pnl = {"net": -198 + 104 + 98 - 0.198 - 0.208, "alo_priority_fees": 0.0, "taker_priority_fees": 0.0}
+    assumptions = {"options": {"maker_fee": 0.001, "taker_fee": 0.002}}
+
+
+def rate(hour, r, ms=76, **kw):
+    return {"coin": "SOL", "time": hour * 3_600_000 + ms, "fundingRate": str(r), "premium": "0", **kw}
+
+
+def test_bucket_pnl_by_hand():
+    book, sim = Book(), Sim()
+    ts, mids = backtest._marks(book)
+    b = backtest._buckets(ts, mids, sim, [], HOUR)
+    # Hour 1000: long 2 from 99, mid 102, less the maker fee. Hour 1001: the rest.
+    assert b[1000] == pytest.approx(2 * 3 - 0.198)
+    assert b[1001] == pytest.approx(2 * 2 - 6 - 0.208)
+
+
+def test_funding_by_hand():
+    # One payment falls inside the window, at 1001:00, on 2 SOL at the mid before it, 102.
+    f = backtest.funding(Book(), Sim(), [rate(1000, 0.5e-2), rate(1001, 1e-4), rate(1002, 1e-2)])
+    assert len(f["payments"]) == 1
+    assert f["pnl"] == pytest.approx(-2 * 102 * 1e-4)  # long pays when the rate is positive
+    assert f["net"] == pytest.approx(Sim.pnl["net"] - 2 * 102 * 1e-4)
+    assert backtest.funding(Book(), Sim(), [rate(1001, -1e-4)])["pnl"] == pytest.approx(2 * 102 * 1e-4)
+
+
+def test_funding_counts_only_what_was_held_before_the_payment():
+    # Moved to one hour later, the payment at 1002:00 is after the window's end,
+    # and the hour the run started in was never held into.
+    book = Book()
+    book.ts = [t - 60 * 60 * 10**9 for t in book.ts]
+    assert [p["ts_ns"] // HOUR for p in backtest.funding(book, Sim(), [rate(1000, 1e-4)])["payments"]] == [1000]
+
+
+@pytest.mark.parametrize("rates, match", [
+    ([rate(1000, 1e-4)], "no funding rate"),
+    ([rate(1001, 1.25)], "fraction"),
+    ([rate(1001, "nan")], "fraction"),
+    ([rate(1001, 1e-4, coin="BTC")], "BTC"),
+    ([rate(1001, 1e-4), rate(1001, 2e-4)], "two funding rates"),
+])
+def test_funding_refuses_rates_it_cannot_use(rates, match):
+    with pytest.raises(ValueError, match=match):
+        backtest.funding(Book(), Sim(), rates)
+
+
+def test_interval_says_when_funding_is_left_out(tmp_path):
+    assert backtest.interval(Book(), Sim())["unpaid_funding_hours"] == 1
+    path = tmp_path / "f.json"
+    path.write_text(json.dumps([rate(1001, 1e-4)]))
+    got = backtest.interval(Book(), Sim(), rates=path)
+    assert got["unpaid_funding_hours"] == 0 and got["funding"] == pytest.approx(-0.0204)
+    assert got["net"] == pytest.approx(Sim.pnl["net"] - 0.0204)
+
+
+# --- the interval and its verdict -----------------------------------------
+
+def test_t_quantiles_match_the_tables():
+    for df, want in ((9, 2.2622), (11, 2.2010), (30, 2.0423), (100, 1.9840)):
+        assert backtest._t975(df) == pytest.approx(want, abs=1e-3)
+
+
+def noise(n, mu=0.0, rho=0.0, seed=1):
+    r, v, out = random.Random(seed), 0.0, {}
+    for k in range(n):
+        v = rho * v + math.sqrt(1 - rho * rho) * r.gauss(0, 1)
+        out[k] = mu + v
+    return out
+
+
+def test_the_interval_is_students_t_on_the_buckets():
+    j = backtest._judge(dict(enumerate([1.0, -1.0] * 5)), 60)
+    half = 2.2622 * math.sqrt(10) * math.sqrt(10 / 9)
+    assert (j["net"], j["high"]) == (0, pytest.approx(half, abs=1e-2)) and j["low"] == -j["high"]
+
+
+def test_verdicts():
+    say = lambda b: backtest._judge(b, 60)["verdict"]
+    assert say(noise(60, mu=1.5)) == "profit"
+    assert say(noise(60, mu=-1.5)) == "loss"
+    assert say(noise(60)) == "unclear"
+    assert say(noise(8, mu=5)) == "too_short"
+    assert say({k: 0.0 for k in range(50)}) == "no_trades"
+    # Ten stretches, but only one of them traded: nothing to estimate from.
+    assert say({**{k: 0.0 for k in range(50)}, 7: 3.0}) == "too_short"
+
+
+def test_the_interval_covers_zero_about_95_times_in_100():
+    hits = sum(backtest._judge(noise(20, seed=s), 60)["verdict"] == "unclear" for s in range(1000))
+    assert 925 <= hits <= 970
+
+
+def test_buckets_that_move_together_are_joined():
+    b = noise(400, rho=0.8)
+    j = backtest._judge(b, 60)
+    assert j["bucket_s"] > 60 and j["net"] == pytest.approx(sum(b.values()))
+    # A steady drift from loss to profit moves together at every length.
+    assert backtest._judge({k: k - 9.5 for k in range(20)}, 60)["verdict"] == "too_short"
+
+
+def test_the_text_warns_about_few_days():
+    assert "1 day," in backtest._judge(noise(60), 60)["text"]
+    week = {k * 1440 + m: x for k in range(5) for m, x in noise(30, seed=k).items()}
+    got = backtest._judge(week, 60)
+    assert got["days"] == 5 and "day" not in got["text"]
+
+
+def test_interval_on_the_fixture_is_unclear(sol):
+    sim = sol.simulate(kit.JoinTouch(size=0.3), latency=2, maker_fee=0.00015)
+    got = backtest.interval(sol, sim)
+    assert got["net"] == pytest.approx(sim.pnl["net"]) and got["low"] < 0 < got["high"]
+    assert got["verdict"] == "unclear"
+    for bad in (0, 7, 1.5, True):
+        with pytest.raises(ValueError, match="bucket_s"):
+            backtest.interval(sol, sim, bucket_s=bad)
+
+
+# --- luck of the best variant ---------------------------------------------
+
+def test_best_by_luck_is_right_when_nothing_has_an_edge():
+    n, tries = 30, 8
+    left, small = [], 0
+    for s in range(200):
+        series = [noise(n, seed=1000 * s + v) for v in range(tries)]
+        luck, p = backtest._best_of_many(series, seed=s, draws=200)
+        left.append(max(sum(x.values()) for x in series) - luck)
+        small += p <= 0.1
+    # The best of 8 earns about 1.42 standard deviations of a total; marked down, about none.
+    assert abs(sum(left) / 200) < 0.25 * math.sqrt(n)
+    assert 8 <= small <= 34  # about 20 of 200
+
+
+def test_copies_of_a_variant_are_not_more_tries():
+    a, b = noise(30, seed=1), noise(30, seed=2)
+    assert backtest._best_of_many([a, b]) == backtest._best_of_many([a, b, a, dict(b), a])
+    many = [noise(30, seed=s) for s in range(30)]
+    assert backtest._best_of_many(many)[0] > 1.5 * backtest._best_of_many(many[:3])[0]
+
+
+def test_a_real_edge_survives_the_mark_down():
+    series = [noise(60, seed=s) for s in range(9)] + [noise(60, mu=1.0, seed=99)]
+    luck, p = backtest._best_of_many(series)
+    assert sum(series[-1].values()) > luck > 0 and p < 0.01
+
+
+def test_best_by_luck_by_hand():
+    # Two stretches, one variant earning (1, -1) and one (-1, 1). Half the
+    # draws take one stretch twice, and the best total is then 2; the others
+    # give 0. Two observations widen the draws by sqrt(2 / 1).
+    luck, p = backtest._best_of_many([{0: 1.0, 1: -1.0}, {0: -1.0, 1: 1.0}], draws=4000)
+    assert luck == pytest.approx(math.sqrt(2), rel=0.05) and p == 1.0
+
+
+# --- break-even latency ---------------------------------------------------
+
+BREAK = {"strategy": "join_touch", "params": {"size": 0.3}, "latencies": [1, 2, 16],
+         "simulate": {"maker_fee": 0.00015}, "windows": [{"label": "SOL", "fixture": "SOL"}]}
+
+
+def test_break_even_runs_each_delay(sol, tmp_path):
+    out = tmp_path / "b.json"
+    got = backtest.break_even(BREAK, workers=1, out=out)
+    for row in got["rows"]:
+        sim = sol.simulate(kit.JoinTouch(size=0.3), latency=row["latency"], maker_fee=0.00015)
+        assert row["net"] == pytest.approx(sim.pnl["net"]) and row["fills"] == sim.fills.height
+        assert row["delay_ms"] == pytest.approx(85.8 * row["latency"], rel=0.01)
+    # On these 12 minutes the fastest delay loses and a slower one makes money: noise.
+    assert got["break_even"] is None and got["clear_to"] is None and got["profitable_again"] == [2]
+    assert any("mostly noise" in c for c in got["caveats"])
+    again = backtest.break_even(json.loads(out.read_text())["config"], workers=2)
+    assert again == got == json.loads(out.read_text())
+
+
+def _made_up(monkeypatch, pnl):
+    """Replace the runs with made-up PnL: ``pnl(window label, params,
+    latency)`` per bucket of 40. Returns the list of runs asked for."""
+    asked = []
+    labels = {}
+
+    def bounds(w):
+        i = labels.setdefault(w["label"], len(labels))
+        return w.get("market", "SOL"), 100 * w.get("at", i), 100 * w.get("at", i) + 100
+
+    def run(jobs, workers, fn):
+        rows = []
+        for j in jobs:
+            w, k = j["window"], j["simulate"].get("latency")
+            asked.append((w["label"], json.dumps(j["params"], sort_keys=True)))
+            at = bounds(w)[1] // 100 * 40
+            b = {at + i: x + pnl(w["label"], j["params"], k) for i, x in noise(40, seed=at).items()}
+            rows.append({"window": w["label"], "market": bounds(w)[0], "params": j["params"], "fills": 1,
+                         "blocks": 10, "seconds": 1.0, "unpaid_funding_hours": 0, "_buckets": b})
+        return rows
+
+    monkeypatch.setattr(kit, "_bounds", bounds)
+    monkeypatch.setattr(kit, "_map", run)
+    monkeypatch.setattr(kit, "_resolved", lambda w, role: {"label": w["label"], "role": role})
+    return asked
+
+
+def test_break_even_is_the_last_delay_before_the_first_loss(monkeypatch):
+    _made_up(monkeypatch, lambda w, p, k: {1: 2, 2: 1.5, 3: 0.3, 4: -2, 5: 2}[k])
+    cfg = {"strategy": "x", "latencies": [1, 2, 3, 4, 5], "windows": [{"label": "a"}]}
+    got = backtest.break_even(cfg)
+    assert (got["break_even"], got["clear_to"], got["profitable_again"]) == (3, 2, [5])
+    assert not got["reached_end"]
+    got = backtest.break_even({**cfg, "latencies": [1, 2]})
+    assert got["break_even"] == 2 and got["reached_end"] and not got["profitable_again"]
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"latencies": []}, "at least one latency"),
+    ({"latencies": [2, 1]}, "fastest first"),
+    ({"simulate": {"latency": 2}}, "not in 'simulate'"),
+    ({"windows": []}, "at least one window"),
+    ({"windows": BREAK["windows"] * 2}, "count twice"),
+    ({"latency": [1]}, "unknown config keys"),
+    ({"funding": {"SOL": [rate(1, 9)]}}, "fraction"),
+])
+def test_break_even_refuses(change, match):
+    with pytest.raises(ValueError, match=match):
+        backtest.break_even({**BREAK, **change})
+
+
+# --- rolling retests ------------------------------------------------------
+
+STEPS = [{"label": x} for x in "abcd"]
+WALK = {"strategy": "x", "grid": {"v": [0, 1, 2]}, "steps": STEPS}
+
+
+def test_each_fold_tunes_only_on_steps_before_its_test(monkeypatch):
+    # Variant 1 is best in a, 2 in b, 0 in c; in d variant 1 would win by far.
+    best = {"a": 1, "b": 2, "c": 0, "d": 1}
+    asked = _made_up(monkeypatch, lambda w, p, k: 3.0 * (p["v"] == best[w]))
+    got = backtest.walk_forward(WALK)
+    assert [(f["train_steps"], f["test_step"], f["chosen"]["v"]) for f in got["folds"]] == \
+        [([0], 1, 1), ([1], 2, 2), ([2], 3, 0)]
+    # The last step is only a test, so only the chosen variant ran there.
+    assert [p for w, p in asked if w == "d"] == ['{"v": 0}']
+    # Every test step missed its own best variant: no edge out of sample.
+    assert all(f["train"]["verdict"] == "profit" for f in got["folds"])
+    assert got["test"]["net"] == pytest.approx(sum(f["test"]["net"] for f in got["folds"]))
+    assert got["test"]["verdict"] == "unclear"
+
+
+def test_anchored_folds_keep_every_earlier_step(monkeypatch):
+    _made_up(monkeypatch, lambda w, p, k: {"a": 9, "b": 1, "c": 1, "d": 0}[w] * (p["v"] == (w == "a")))
+    roll = backtest.walk_forward({**WALK, "train_steps": 2})
+    anch = backtest.walk_forward({**WALK, "train_steps": 2, "anchored": True})
+    assert [f["train_steps"] for f in roll["folds"]] == [[0, 1], [1, 2]]
+    assert [f["train_steps"] for f in anch["folds"]] == [[0, 1], [0, 1, 2]]
+    assert [f["chosen"]["v"] for f in roll["folds"]] == [1, 0]
+    assert [f["chosen"]["v"] for f in anch["folds"]] == [1, 1]
+
+
+def test_the_luck_correction_uses_the_stretches_of_the_interval(monkeypatch):
+    # PnL that carries over from minute to minute: both must use longer stretches.
+    steady = noise
+    monkeypatch.setitem(globals(), "noise", lambda n, seed: steady(n, rho=0.8, seed=seed))
+    _made_up(monkeypatch, lambda w, p, k: 0.1 * p["v"])
+    seen = []
+    monkeypatch.setattr(backtest, "_best_of_many", lambda s: seen.append([len(x) for x in s]) or (0.0, 1.0))
+    fold = backtest.walk_forward({**WALK, "train_steps": 3})["folds"][0]
+    assert fold["train"]["bucket_s"] > 60 and seen == [[fold["train"]["buckets"]] * 3]
+
+
+def test_markets_in_one_step_share_their_time(monkeypatch):
+    _made_up(monkeypatch, lambda w, p, k: 0.0)
+    two = [[{"label": f"{m}{i}", "market": m, "at": i} for m in ("SOL", "BTC")] for i in range(3)]
+    got = backtest.walk_forward({**WALK, "steps": two})
+    # The same noise in both markets: one stretch of time each, not two.
+    assert got["test"]["buckets"] == 80
+    with pytest.raises(ValueError, match="after its training"):
+        backtest.walk_forward({**WALK, "steps": [w for s in two for w in s]})
+
+
+def test_walk_forward_agrees_with_a_sweep(gold):
+    sweep = {"strategy": "inventory_skew", "grid": {"size": [0.3, 0.6], "skew": [0, 0.002]},
+             "simulate": {"latency": 2, "maker_fee": 0.00015}}
+    sol, xyz = {"label": "SOL", "fixture": "SOL"}, {"label": "GOLD", "fixture": "xyz:GOLD"}
+    a = kit.sweep({**sweep, "train": [sol], "test": [xyz]}, workers=1)
+    b = backtest.walk_forward({**sweep, "steps": [sol, xyz]}, workers=1)
+    fold = b["folds"][0]
+    assert fold["chosen"] == a["chosen"] and b["variants_tried"] == a["variants_tried"] == 4
+    assert b["test"]["net"] == pytest.approx(a["test"][0]["net"])
+    assert fold["train"]["net"] == pytest.approx(max(r["net"] for r in a["train"]))
+    assert fold["train_net_marked_down"] == pytest.approx(fold["train"]["net"] - fold["best_by_luck"])
+    assert len(b["runs"]) == 5 and not any("_buckets" in r for r in b["runs"])
+    json.dumps(b, allow_nan=False)
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"steps": STEPS[:1]}, "more than 1 steps"),
+    ({"train_steps": 4}, "more than 4 steps"),
+    ({"train_steps": 0}, "train_steps"),
+    ({"steps": [{"label": "b", "at": 1}, {"label": "a", "at": 0}]}, "after its training"),
+    ({"steps": [[{"label": "a"}, {"label": "b"}], {"label": "c"}]}, "two windows of one market"),
+    ({"grid": {"v": []}}, "grid is empty"),
+    ({"select": "net"}, "unknown config keys"),
+])
+def test_walk_forward_refuses(monkeypatch, change, match):
+    _made_up(monkeypatch, lambda w, p, k: 0.0)
+    with pytest.raises(ValueError, match=match):
+        backtest.walk_forward({**WALK, **change})
+
+
+# --- archives -------------------------------------------------------------
+
+def test_an_archive_window_gives_the_same_run(tmp_path, sol):
+    p, files = hyperghost.node_fixture_paths(), []
+    for stream, src in (("diffs", p["diffs"]), ("fills", p["fills"])):
+        files.append({"stream": stream, "path": f"{stream}.jsonl.gz", "from": 1260150001, "to": 1260160000})
+        shutil.copy(src, tmp_path / f"{stream}.jsonl.gz")
+    for h, src in zip((1260150000, 1260160000), p["checkpoints"]):
+        files.append({"stream": "checkpoint", "path": f"{h}.json.gz", "height": h})
+        shutil.copy(src, tmp_path / f"{h}.json.gz")
+    (tmp_path / "manifest.json").write_text(json.dumps(
+        {"market": "SOL", "sz_decimals": 2, "from_block": 1260150001, "to_block": 1260160000, "files": files}))
+    got = backtest.break_even({**BREAK, "windows": [{"label": "SOL", "archive": str(tmp_path)}]}, workers=1)
+    assert got["rows"] == backtest.break_even(BREAK, workers=1)["rows"]
+
+
+def test_split_archive_covers_every_interval_once(tmp_path):
+    files = [{"stream": s, "path": f"{s}_{i}.gz", "from": 100 * i + 1, "to": 100 * i + 100}
+             for i in range(5) for s in ("diffs", "fills")]
+    for f in files:
+        (tmp_path / f["path"]).write_bytes(b"")
+    files += [{"stream": "checkpoint", "path": f"ck_{i}.gz", "height": 100 * i} for i in range(6)]
+    (tmp_path / "manifest.json").write_text(json.dumps(
+        {"market": "SOL", "sz_decimals": 2, "from_block": 1, "to_block": 500, "files": files}))
+    steps = backtest.split_archive(tmp_path, 3)
+    assert [s["blocks"] for s in steps] == [[1, 100], [101, 300], [301, 500]]
+    bounds = [kit._bounds(s) for s in steps]
+    assert all(a[2] == b[1] for a, b in zip(bounds, bounds[1:]))
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        backtest.split_archive(tmp_path, 6)

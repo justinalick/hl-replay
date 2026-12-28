@@ -510,12 +510,12 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     return result
 
 
-def _map(jobs, workers):
+def _map(jobs, workers, run=_run):
     if workers == 1 or len(jobs) == 1:
-        return [_run(j) for j in jobs]
+        return [run(j) for j in jobs]
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
     n = workers or min(len(jobs), os.cpu_count() or 1)
     with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
-        return list(ex.map(_run, jobs))
+        return list(ex.map(run, jobs))
