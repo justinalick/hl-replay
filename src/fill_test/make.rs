@@ -12,7 +12,7 @@ use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::fidelity;
 use crate::num::{Px, Scale, Sz};
 use crate::reconcile::Reconciled;
-use crate::replay::{Block, next_block};
+use crate::replay::{Block, Replay, next_block};
 
 /// How [`make()`] picks orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,11 @@ struct Truth {
     /// same block: the block ran takers more than once, and `orders.jsonl`
     /// could not say which cancel came first.
     late_cancel: bool,
+    /// A trade went past it ([`passed_over`]): the matching skipped it (its
+    /// owner's own order came against it, say) and canceled it on the
+    /// spot. `orders.jsonl` has no way to say so, and a scheduled trade
+    /// does it ahead of the block's cancels, where the order still rests.
+    skipped: bool,
     fills: Fills,
 }
 
@@ -108,6 +113,11 @@ fn truths(
                 if e.class != Class::Lead {
                     taken.insert((e.side, e.px));
                 }
+                for oid in passed_over(&book, e) {
+                    if let Some(t) = truths.get_mut(&oid) {
+                        t.skipped = true;
+                    }
+                }
             }
             if wanted.contains(&e.oid) {
                 if let EventKind::Add { sz, .. } = e.kind {
@@ -121,6 +131,7 @@ fn truths(
                             blocks: (b, None),
                             canceled: false,
                             late_cancel: false,
+                            skipped: false,
                             fills: Fills::default(),
                         },
                     );
@@ -225,6 +236,22 @@ fn line(out: &mut String, value: &impl serde::Serialize) {
     writeln!(out, "{text}").expect("writing to a string");
 }
 
+/// The resting orders a trade on `e` goes past: those at a better price, and
+/// those ahead of it at its own. An order a fill has emptied, whose removal
+/// is still to come, is not one of them.
+fn passed_over(book: &Book, e: &Event) -> Vec<u64> {
+    let mut out = Vec::new();
+    for (px, _) in book.levels_best_first(e.side) {
+        let level = book.level_orders(e.side, px);
+        let ahead = level.iter().take_while(|o| px != e.px || o.0 != e.oid);
+        out.extend(ahead.filter(|o| o.1.0 > 0).map(|o| o.0));
+        if px == e.px {
+            break;
+        }
+    }
+    out
+}
+
 /// Each picked order's block, and how many of that block's rows come first.
 type Places = FxHashMap<u64, (usize, usize)>;
 
@@ -245,10 +272,31 @@ fn market(
         // A trade joins the one before it unless a picked order arrived in
         // between: only the later part can reach that order.
         let mut join = false;
+        // The orders the exchange cancels in this block. One that a trade
+        // goes past first was skipped by the matching (its owner's own
+        // order came against it, say) and canceled on the spot: the
+        // recording has the cancel after the trade, and it is written
+        // before, where it ran.
+        let canceled: FxHashSet<u64> = events[block.start..block.end]
+            .iter()
+            .filter(
+                |e| matches!(e.kind, EventKind::Remove { reason } if reason != RemoveReason::Fill),
+            )
+            .map(|e| e.oid)
+            .collect();
+        let mut skipped: FxHashSet<u64> = FxHashSet::default();
         for e in &events[block.start..block.end] {
             let lots = traded(&book, e);
             let ours = picked.contains(&e.oid);
             if lots.0 > 0 {
+                if !canceled.is_empty() {
+                    for oid in passed_over(&book, e) {
+                        if canceled.contains(&oid) && !picked.contains(&oid) && skipped.insert(oid)
+                        {
+                            rows.push(Row::Skip(oid));
+                        }
+                    }
+                }
                 let scheduled = e.class == Class::Lead;
                 match rows.last_mut() {
                     Some(Row::Take {
@@ -279,7 +327,9 @@ fn market(
                         before: insert_before,
                     }),
                     EventKind::Resize { after, .. } => rows.push(Row::Resize(e.oid, after)),
-                    EventKind::Remove { reason } if reason != RemoveReason::Fill && !ours => {
+                    EventKind::Remove { reason }
+                        if reason != RemoveReason::Fill && !ours && !skipped.contains(&e.oid) =>
+                    {
                         rows.push(Row::Cancel(e.oid));
                     }
                     _ => {}
@@ -310,10 +360,23 @@ fn market(
 ///
 /// # Errors
 ///
-/// If no order qualifies, or if plain price-time priority over the public
-/// texts ([`super::solve`]) does not reach every real answer.
+/// If the recording does not start from the whole book (an hour in the
+/// Oxford format), if no order qualifies, or if plain price-time priority
+/// over the public texts ([`super::solve`]) does not reach every real
+/// answer.
 pub fn make(recording: Reconciled<'_>, scale: Scale, opts: Options) -> Result<FillTest> {
-    let replay = recording.into_replay();
+    if !recording.starts_from_whole_book() {
+        return Err(FillTestError::new(
+            "the recording does not start from the whole book: it holds only the older \
+             orders that its own events touch, and a test needs every order that was \
+             resting. Use a node's recording that starts at a checkpoint",
+        ));
+    }
+    build(&recording.into_replay(), scale, opts)
+}
+
+/// [`make()`] from a replay not yet started.
+fn build(replay: &Replay<'_>, scale: Scale, opts: Options) -> Result<FillTest> {
     let (start, events) = (replay.book(), replay.events());
     let blocks = blocks_of(events);
     let anchors: FxHashSet<u64> = events
@@ -335,7 +398,7 @@ pub fn make(recording: Reconciled<'_>, scale: Scale, opts: Options) -> Result<Fi
         .collect();
     let (mut truths, trades) = truths(start, events, &blocks, &wanted)?;
     let candidates = truths.len();
-    truths.retain(|_, t| !t.late_cancel);
+    truths.retain(|_, t| !t.late_cancel && !t.skipped);
     let late_cancels = candidates - truths.len();
     let picked = pick(&truths, &trades, opts);
     if picked.orders.is_empty() {
@@ -391,4 +454,36 @@ pub fn make(recording: Reconciled<'_>, scale: Scale, opts: Options) -> Result<Fi
         )));
     }
     Ok(test)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replay::ReplayConfig;
+    use crate::source::{Market, OxfordFiles, Source, Window};
+
+    /// Real skipped orders. [`make()`] refuses this sample for its partial
+    /// opening book, so this goes around that check: in these 180 s the
+    /// matching went past 14 resting orders and canceled them, and once
+    /// each cancel is written where it ran, price-time priority over the
+    /// texts reaches every real answer.
+    #[test]
+    fn the_orders_the_matching_skipped_in_the_oxford_sample_are_written_before_their_trades() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oxford");
+        let part = |name| format!("{dir}/btc_20251201_00_{name}").into();
+        let market = Market::perp("BTC", 5);
+        let hour = OxfordFiles {
+            diffs: part("book_diffs.jsonl.gz"),
+            statuses: part("order_statuses.bin.gz"),
+            trades: part("trades.jsonl.gz"),
+        };
+        if !hour.diffs.exists() {
+            // The fixture is not in the published crate.
+            return;
+        }
+        let loaded = hour.load(&market, Window::default()).unwrap();
+        let verified = loaded.verify(ReplayConfig::default()).unwrap();
+        let test = build(&verified.into_replay(), market.scale, Options::default()).unwrap();
+        assert_eq!(test.market.matches(r#","skipped"]"#).count(), 14);
+    }
 }

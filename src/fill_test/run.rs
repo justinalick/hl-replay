@@ -135,7 +135,7 @@ pub fn solve(market: &str, orders: &str) -> Result<String> {
                     sz,
                     before,
                 }) => book.add(oid, side, px, sz, before).map_err(|e| wrong(&e))?,
-                Some(&Row::Cancel(oid)) => {
+                Some(&(Row::Cancel(oid) | Row::Skip(oid))) => {
                     book.remove(oid).map_err(|e| wrong(&e))?;
                 }
                 Some(&Row::Resize(oid, sz)) => {
@@ -166,8 +166,9 @@ pub fn solve(market: &str, orders: &str) -> Result<String> {
 /// scheduled trade opens the batch, an order placed runs with the post-only
 /// orders, a cancel with the cancels, and any other trade with the takers.
 /// The texts don't say which orders were post-only, so every one counts as
-/// post-only. A resize is the matching's own doing and has no place of its
-/// own: it runs with the row before it, as in a node's recording.
+/// post-only. What the matching does on its way has no place of its own: an
+/// order it skips and cancels runs with the trade that follows, and one it
+/// resizes with the row before, as in a node's recording.
 ///
 /// A row that runs earlier in a batch than the row before it starts a new
 /// batch, as it does in a recording ([`crate::replay::next_batch`]): the
@@ -185,6 +186,7 @@ fn class_at(rows: &[Row], k: usize) -> Class {
         Row::Take { .. } => trade(&rows[k]).unwrap_or(Class::Taker),
         Row::Cancel(_) => Class::Cancel,
         Row::Add { .. } => Class::Maker,
+        Row::Skip(_) => rows[k..].iter().find_map(trade).unwrap_or(Class::Taker),
         Row::Resize(..) => {
             let before = rows[..k]
                 .iter()
@@ -305,7 +307,7 @@ fn without_orders(
                     };
                     events.push(event(oid, side, px, kind, class));
                 }
-                Row::Cancel(oid) => {
+                Row::Cancel(oid) | Row::Skip(oid) => {
                     if let Some((side, px, _)) = book.order(oid) {
                         book.remove(oid).map_err(|e| wrong(&e))?;
                         let reason = RemoveReason::Cancel;

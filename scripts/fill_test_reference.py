@@ -94,7 +94,7 @@ def queue(opening, blocks, orders):
             if kind == "add":
                 book.add(*args)
             elif kind == "cancel":
-                book.remove(*args)
+                book.remove(args[0])
             elif kind == "resize":
                 book.order[args[0]][1] = Decimal(args[1])
             elif kind == "take":

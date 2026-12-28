@@ -282,12 +282,28 @@ struct Seen {
 pub struct Reconciled<'a> {
     replay: Replay<'a>,
     report: Report,
+    /// Whether the replay starts from every order that was resting (a
+    /// node's checkpoint), not only from the older orders its own events
+    /// touch (an Oxford window's seed).
+    whole_book: bool,
 }
 
 impl<'a> Reconciled<'a> {
-    /// Wrap a replay whose window passed reconciliation (crate only).
+    /// Wrap a replay whose window passed reconciliation and that starts
+    /// from a whole book (crate only).
     pub(crate) fn new(replay: Replay<'a>, report: Report) -> Self {
-        Self { replay, report }
+        Self {
+            replay,
+            report,
+            whole_book: true,
+        }
+    }
+
+    /// Whether the replay starts from every order that was resting. An
+    /// Oxford window does not: its seed holds only the older orders that
+    /// its own events touch ([`crate::oxford::join`]).
+    pub(crate) fn starts_from_whole_book(&self) -> bool {
+        self.whole_book
     }
 
     /// The reconciliation counts of the window.
@@ -326,6 +342,7 @@ pub fn verified_replay<'a>(
     Ok(Reconciled {
         replay: Replay::new(book, &joined.events, cfg),
         report,
+        whole_book: false,
     })
 }
 

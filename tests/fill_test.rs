@@ -3,9 +3,12 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use hyperghost::event::{Class, Event, EventKind, RemoveReason, Side};
 use hyperghost::fill_test::{FillTest, Options, make, score, simulate, solve};
+use hyperghost::node::{Checkpoint, CheckpointOrder, NodeData, NodeReport};
+use hyperghost::num::{Px, Scale, Sz};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::source::{Market, NodeDir, OxfordFiles, Source, Window};
+use hyperghost::source::{Loaded, Market, NodeDir, OxfordFiles, Source, Window};
 use serde_json::Value;
 
 #[test]
@@ -20,7 +23,10 @@ fn a_recording_without_the_full_opening_book_is_refused() {
     let loaded = hour.load(&market, Window::default()).unwrap();
     let verified = loaded.verify(ReplayConfig::default()).unwrap();
     let e = make(verified, market.scale, Options::default()).unwrap_err();
-    assert!(e.to_string().contains("not on the book"), "{e}");
+    assert!(
+        e.to_string().contains("does not start from the whole book"),
+        "{e}"
+    );
 }
 
 fn recorded(dir: &str, coin: &str, decimals: u32, opts: Options) -> FillTest {
@@ -618,4 +624,218 @@ fn what_an_order_gets_does_not_depend_on_the_other_listed_orders() {
             assert_eq!(alone, line(1, "[]"));
         }
     }
+}
+
+const TOY: Scale = Scale {
+    px_decimals: 1,
+    sz_decimals: 2,
+};
+
+fn resting(oid: u64, side: Side, px: i64, sz: u64) -> CheckpointOrder {
+    CheckpointOrder {
+        oid,
+        side,
+        px: Px(px),
+        sz: Sz(sz),
+        tif: None,
+        ts_ms: None,
+    }
+}
+
+/// A made-up node recording of blocks 100 to 102: the book before block
+/// 100, the events as (block, order, side, price, what, class), and the
+/// book after block 102, each book as (bids, asks).
+fn toy(
+    start: [Vec<CheckpointOrder>; 2],
+    events: &[(u64, u64, Side, i64, EventKind, Class)],
+    end: [Vec<CheckpointOrder>; 2],
+) -> Loaded {
+    let events = (0_u64..)
+        .zip(events)
+        .map(|(seq, &(height, oid, side, px, kind, class))| Event {
+            ts_ns: 1_700_000_000_000_000_000 + (height - 100) * 500_000_000,
+            block: Some(height),
+            seq,
+            oid,
+            side,
+            px: Px(px),
+            kind,
+            class,
+        })
+        .collect();
+    let book = |height, [bids, asks]: [Vec<CheckpointOrder>; 2]| Checkpoint { height, bids, asks };
+    Loaded::Node {
+        data: NodeData {
+            coin: "TOY".into(),
+            scale: TOY,
+            blocks: Some((100, 102)),
+            events,
+            paid_taker_blocks: Vec::new(),
+            paid_takers: Vec::new(),
+            report: NodeReport::default(),
+        },
+        checkpoints: vec![book(99, start), book(102, end)],
+    }
+}
+
+fn add(sz: u64) -> EventKind {
+    EventKind::Add {
+        sz: Sz(sz),
+        insert_before: None,
+    }
+}
+
+fn fill(before: u64, after: u64) -> EventKind {
+    EventKind::Fill {
+        before: Sz(before),
+        after: Sz(after),
+    }
+}
+
+fn block_events(t: &FillTest, block: usize) -> String {
+    let line: Value = serde_json::from_str(t.market.lines().nth(block + 1).unwrap()).unwrap();
+    line["events"].to_string()
+}
+
+/// Orders 1 and 2 rest at 99.9, order 1 in front. A taker sells 0.05. The
+/// matching skips order 1 (it is the taker's own, say) and cancels it, and
+/// order 2 trades. The node writes the cancel after the trade. The orders
+/// that can be asked rest far away.
+#[test]
+fn a_trade_past_an_order_the_matching_skipped_makes_a_test() {
+    use Side::{Ask, Bid};
+    let skipped = EventKind::Remove {
+        reason: RemoveReason::SystemCancel(12),
+    };
+    let filled = EventKind::Remove {
+        reason: RemoveReason::Fill,
+    };
+    let loaded = toy(
+        [
+            vec![resting(1, Bid, 999, 5), resting(2, Bid, 999, 5)],
+            vec![resting(3, Ask, 1001, 5)],
+        ],
+        &[
+            (100, 10, Bid, 990, add(3), Class::Maker),
+            (101, 2, Bid, 999, fill(5, 0), Class::Taker),
+            (101, 2, Bid, 999, filled, Class::Taker),
+            (101, 1, Bid, 999, skipped, Class::Taker),
+            (102, 11, Ask, 1010, add(1), Class::Maker),
+        ],
+        [
+            vec![resting(10, Bid, 990, 3)],
+            vec![resting(3, Ask, 1001, 5), resting(11, Ask, 1010, 1)],
+        ],
+    );
+    let verified = loaded.verify(ReplayConfig::default()).unwrap();
+    let t = make(verified, TOY, Options::default()).unwrap();
+    // The cancel is written where it ran: before the trade.
+    assert_eq!(
+        block_events(&t, 1),
+        r#"[["cancel",1,"skipped"],["take","bid","99.9","0.05"]]"#
+    );
+    for first in [false, true] {
+        let reply = simulate(&t.market, &t.orders, first).unwrap();
+        assert!(!reply.contains("[["), "{reply}");
+    }
+}
+
+/// The listed order rests behind order 1 at 99.9. A taker sells 0.03, the
+/// matching skips order 1 and cancels it, and the listed order trades.
+#[test]
+fn a_listed_order_behind_a_skipped_one_gets_the_trade() {
+    use Side::{Ask, Bid};
+    let skipped = EventKind::Remove {
+        reason: RemoveReason::SystemCancel(12),
+    };
+    let loaded = toy(
+        [
+            vec![resting(1, Bid, 999, 5)],
+            vec![resting(3, Ask, 1001, 5)],
+        ],
+        &[
+            (100, 20, Bid, 999, add(5), Class::Maker),
+            (101, 20, Bid, 999, fill(5, 2), Class::Taker),
+            (101, 1, Bid, 999, skipped, Class::Taker),
+            (102, 11, Ask, 1010, add(1), Class::Maker),
+        ],
+        [
+            vec![resting(20, Bid, 999, 2)],
+            vec![resting(3, Ask, 1001, 5), resting(11, Ask, 1010, 1)],
+        ],
+    );
+    let verified = loaded.verify(ReplayConfig::default()).unwrap();
+    let t = make(verified, TOY, Options::default()).unwrap();
+    assert_eq!(
+        block_events(&t, 1),
+        r#"[["cancel",1,"skipped"],["take","bid","99.9","0.03"]]"#
+    );
+    let answers: Value = serde_json::from_str(&t.answers).unwrap();
+    assert_eq!(
+        answers["answers"][0]["fills"].to_string(),
+        r#"[[1,"0.03"]]"#
+    );
+    let fills = r#"{"fills":[[1,"0.03"]],"id":1}"#;
+    assert_eq!(
+        solve(&t.market, &t.orders).unwrap().lines().next(),
+        Some(fills)
+    );
+    for first in [false, true] {
+        let reply = simulate(&t.market, &t.orders, first).unwrap();
+        assert_eq!(reply.lines().next(), Some(fills), "first in block: {first}");
+    }
+    let python = python_queue(&t.market, &t.orders);
+    assert!(python.status.success(), "{python:?}");
+    assert_eq!(
+        replies(&python.stdout)[0]["fills"].to_string(),
+        r#"[[1,"0.03"]]"#
+    );
+}
+
+/// A recording without order statuses. Post-only order 20 rests in front of
+/// order 21 at 99.9. A scheduled trade (a TWAP slice) fills order 21: the
+/// matching skipped order 20 and canceled it. Asked about, order 20 would
+/// still rest when the slice runs, ahead of every cancel of its block, and
+/// nothing in the texts could say it was skipped. It is left out.
+#[test]
+fn an_order_the_matching_skipped_is_not_asked_about() {
+    use Side::{Ask, Bid};
+    let unknown = EventKind::Remove {
+        reason: RemoveReason::Unknown,
+    };
+    let loaded = toy(
+        [
+            vec![resting(5, Bid, 980, 1)],
+            vec![resting(3, Ask, 1001, 5)],
+        ],
+        &[
+            (100, 20, Bid, 999, add(5), Class::Maker),
+            (100, 30, Bid, 990, add(3), Class::Maker),
+            (100, 21, Bid, 999, add(5), Class::Taker),
+            (101, 21, Bid, 999, fill(5, 2), Class::Lead),
+            (101, 20, Bid, 999, unknown, Class::Cancel),
+            (102, 11, Ask, 1010, add(1), Class::Maker),
+        ],
+        [
+            vec![
+                resting(21, Bid, 999, 2),
+                resting(30, Bid, 990, 3),
+                resting(5, Bid, 980, 1),
+            ],
+            vec![resting(3, Ask, 1001, 5), resting(11, Ask, 1010, 1)],
+        ],
+    );
+    let opts = Options {
+        unknown_is_cancel: true,
+        ..Options::default()
+    };
+    let verified = loaded.verify(ReplayConfig::default()).unwrap();
+    let t = make(verified, TOY, opts).unwrap();
+    let answers: Value = serde_json::from_str(&t.answers).unwrap();
+    assert_eq!(answers["left_out_canceled_after_trade"], 1);
+    assert_eq!(answers["answers"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        block_events(&t, 1),
+        r#"[["cancel",20,"skipped"],["take","bid","99.9","0.03","scheduled"]]"#
+    );
 }

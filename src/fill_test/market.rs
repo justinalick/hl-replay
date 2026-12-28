@@ -26,6 +26,9 @@ pub(super) enum Row {
         before: Option<u64>,
     },
     Cancel(u64),
+    /// The matching passed over the order and canceled it, just before the
+    /// trade in the next row.
+    Skip(u64),
     Resize(u64, Sz),
     /// Size traded against resting orders of `side`.
     Take {
@@ -126,6 +129,7 @@ impl Row {
                 Value::Array(row)
             }
             Self::Cancel(oid) => json!(["cancel", oid]),
+            Self::Skip(oid) => json!(["cancel", oid, "skipped"]),
             Self::Resize(oid, sz) => json!(["resize", oid, sz_text(sz, scale)]),
             Self::Take {
                 side,
@@ -159,6 +163,7 @@ impl Row {
                 before: if row.len() == 6 { Some(oid(5)?) } else { None },
             },
             ("cancel", 2) => Self::Cancel(oid(1)?),
+            ("cancel", 3) if text(2)? == "skipped" => Self::Skip(oid(1)?),
             ("resize", 3) => Self::Resize(oid(1)?, sz(2)?),
             ("take", 4 | 5) => Self::Take {
                 side: side(text(1)?)?,
