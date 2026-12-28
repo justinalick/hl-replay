@@ -1,0 +1,23 @@
+# Repair derived history after a checkpoint failure
+
+Create hyperghost.repair.RepairLog(path) per market and append each
+Derived(kind, key, first, last, value) with its immutable source generation
+string. Record the full transitive dependency interval, including lookbacks
+and future markouts. Store confirmed fills separately with execution(id, body).
+
+    log.invalidate("run-1", 100, 104, 104, 110)
+    log.replay("run-1", 110, seed, verified_blocks, step, derive)
+
+The first call commits a durable invalidation before running user code.
+Use the entire suspect range after the last verified checkpoint if the
+precise corruption is unknown. Pass seed(checkpoint), contiguous verified
+(height, payload) pairs through the last affected horizon, step(state,
+height, payload) returning updated state and derive(state, kind, key,
+first, last) returning JSON. Seed must include any required earlier history.
+Do not submit orders or mutate external state inside callbacks.
+
+view(generation) returns the original row, invalidated flag, pending flag
+and publishable value. Suppress pending rows. Corrected decisions are
+counterfactuals. A failed replay rolls back every replacement. Retry the
+same incident after restart. Use a fresh generation for new source data.
+The caller supplies verified blocks and invokes invalidation on mismatch.
