@@ -474,7 +474,10 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     - ``rows``: per delay, ``net`` with its interval and verdict (see
       :func:`interval`), ``delay_ms`` (the delay times the average time
       between blocks that touch the coin; None if the delay is not a whole
-      number of blocks) and one row per window.
+      number of blocks) and one row per window. Delays given as a dict
+      (:meth:`hyperghost.Delays.to_dict`) are named here, and in the three
+      fields below, by :meth:`hyperghost.Delays.describe`: their samples
+      stay in ``config`` alone.
     - ``break_even``: the slowest delay at which net PnL is above zero there
       and at every faster delay tried; None if the fastest already loses.
       ``reached_end`` is True when no delay tried lost money, so the real
@@ -511,7 +514,7 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     for i, k in enumerate(lat):
         mine = runs[i::len(lat)]
         blocks = sum(r["blocks"] for r in mine)
-        rows.append({"latency": k,
+        rows.append({"latency": hyperghost.Delays.from_dict(k).describe() if isinstance(k, dict) else k,
                      "delay_ms": k * 1000 * sum(r["seconds"] for r in mine) / blocks if whole and blocks else None,
                      **_judge(_together(mine), size), "fills": sum(r["fills"] for r in mine),
                      "windows": [_row(r) for r in mine]})
@@ -525,11 +528,17 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     again = [r["latency"] for r in rows[n:] if r["net"] > 0]
     caveats = []
     if again:
-        caveats.append(f"It makes money again at slower delays {again}: the differences between delays are "
-                       "mostly noise, so read no break-even from this data.")
-    if clear is None:
-        caveats.append("At the fastest delay the profit cannot be told apart from luck, so the data does not "
-                       "support any break-even delay.")
+        names = [repr(hyperghost.Delays.from_dict(k)) if isinstance(k, dict) else str(k)
+                 for k, r in zip(lat[n:], rows[n:]) if r["net"] > 0]
+        caveats.append(f"It makes money again at {'slower delays' if whole else 'delays listed later'} "
+                       f"[{', '.join(names)}]: the differences between delays are mostly noise, so read no "
+                       "break-even from this data.")
+    if clear is None and rows[0]["verdict"] == "loss":
+        caveats.append("The fastest delay loses money by more than luck explains, so there is no break-even "
+                       "delay to look for.")
+    elif clear is None:
+        caveats.append(f"At the fastest delay the {'profit' if rows[0]['net'] > 0 else 'loss'} cannot be told "
+                       "apart from luck, so the data does not support any break-even delay.")
     return _finish(cfg, rates, [kit._resolved(w, "run") for w in windows], caveats, runs,
                    {"break_even": best, "reached_end": n == len(rows), "clear_to": clear,
                     "profitable_again": again, "rows": rows}, out)

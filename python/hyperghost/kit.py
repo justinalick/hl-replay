@@ -609,7 +609,8 @@ def _option_caveats(options, latencies=()) -> list[str]:
     """What the options of ``simulate`` add to the caveats of a config's
     result: ``Simulation.caveats`` belongs to one run and is not kept."""
     out = []
-    if any(isinstance(k, dict) and k.get("samples") for k in (options.get("latency"), *latencies)):
+    if any(isinstance(k, dict) and hyperghost.Delays.from_dict(k).is_random
+           for k in (options.get("latency"), *latencies)):
         out.append("Order delays were drawn once, with one seed for every run: comparisons are fair, but each "
                    "number is one draw. Change \"seed\", or use kit.delay_range, to see how far delay luck moves "
                    "it (docs/random-delays.md).")

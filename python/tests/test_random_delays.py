@@ -170,8 +170,10 @@ def test_a_sweep_config_can_hold_delays():
     json.dumps(cfg)
     out = kit.sweep(cfg, workers=1)
     assert any("one draw" in c for c in out["caveats"])
-    cfg["simulate"] = {"latency": 2}
-    assert not any("one draw" in c for c in kit.sweep(cfg, workers=1)["caveats"])
+    # Nothing is drawn where every kind has a constant, whatever log comes with it.
+    for latency in (2, Delays(log(), cancel=1, alo=2, taker=6).to_dict()):
+        cfg["simulate"] = {"latency": latency}
+        assert not any("one draw" in c for c in kit.sweep(cfg, workers=1)["caveats"])
     cfg["simulate"] = {"latency": Delays(log(), taker=6).to_dict(), "seed": 2}
     row = kit._run({"window": {"fixture": "SOL"}, "strategy": cfg["strategy"], "params": {"size": 0.5},
                     "simulate": cfg["simulate"], "horizon_blocks": 10})

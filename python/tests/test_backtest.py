@@ -327,6 +327,43 @@ def test_break_even_is_the_last_delay_before_the_first_loss(monkeypatch):
     assert got["break_even"] == 2 and got["reached_end"] and not got["profitable_again"]
 
 
+def test_break_even_names_drawn_delays_without_their_samples(sol):
+    """A log of delays is thousands of samples: once in the config is enough."""
+    from hyperghost import Delays
+
+    drawn = Delays([(i * 10**9, kind, 1 + i % 7) for i in range(600) for kind in ("alo", "cancel", "taker")])
+    got = backtest.break_even({**BREAK, "latencies": [1, drawn.to_dict(), 2],
+                               "simulate": {"maker_fee": 0.00015, "seed": 3}}, workers=1)
+    assert got["config"]["latencies"][1] == drawn.to_dict()
+    assert [r["latency"] for r in got["rows"]] == [1, drawn.describe(), 2]
+    assert got["rows"][1]["delay_ms"] is None
+    assert got["profitable_again"] == [drawn.describe(), 2]
+    assert max(map(len, got["caveats"])) < 1_000
+    # Nothing says which of these is slower than which.
+    assert any("again at delays listed later" in c and "600 samples" in c for c in got["caveats"])
+    assert any("drawn once" in c for c in got["caveats"])
+    sim = sol.simulate(kit.JoinTouch(size=0.3), latency=drawn, seed=3, maker_fee=0.00015)
+    assert got["rows"][1]["net"] == pytest.approx(sim.pnl["net"])
+
+
+@pytest.mark.parametrize("pnl, verdict", [
+    ({1: 2, 2: -2}, "profit"), ({1: 0.2, 2: -2}, "unclear"), ({1: -0.2, 2: -2}, "unclear"), ({1: -2, 2: -3}, "loss"),
+])
+def test_break_even_says_what_the_fastest_delay_did(monkeypatch, pnl, verdict):
+    _made_up(monkeypatch, lambda w, p, k: pnl[k])
+    got = backtest.break_even({"strategy": "x", "latencies": [1, 2], "windows": [{"label": "a"}]})
+    first = got["rows"][0]
+    assert first["verdict"] == verdict and (first["net"] > 0) == (pnl[1] > 0)
+    said = [c for c in got["caveats"] if "fastest delay" in c]
+    if verdict == "profit":
+        assert got["clear_to"] == 1 and said == []
+    elif verdict == "loss":
+        assert len(said) == 1 and "loses money by more than luck" in said[0]
+    else:
+        word = "profit" if pnl[1] > 0 else "loss"
+        assert len(said) == 1 and f"the {word} cannot be told apart from luck" in said[0]
+
+
 @pytest.mark.parametrize("change, match", [
     ({"latencies": []}, "at least one latency"),
     ({"latencies": [2, 1]}, "fastest first"),
