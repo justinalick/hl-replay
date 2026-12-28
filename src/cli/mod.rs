@@ -1274,6 +1274,10 @@ fn extract(args: &[String]) -> ExitCode {
 }
 
 fn live(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", help_for(Some("live")));
+        return ExitCode::SUCCESS;
+    }
     live_exit(live_run(args))
 }
 

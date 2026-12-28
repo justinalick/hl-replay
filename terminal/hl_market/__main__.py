@@ -1,5 +1,6 @@
 import argparse
 import json
+import sqlite3
 from contextlib import closing
 
 from . import feed, store
@@ -56,7 +57,7 @@ def main():
                 print(store.export(db, args.out))
     except KeyboardInterrupt:
         return
-    except (RuntimeError, ValueError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
         p.error(str(exc))
 
 

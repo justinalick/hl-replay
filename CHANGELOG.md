@@ -27,6 +27,14 @@
 - Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
 - Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).
 - Walk-forward reports leave the three luck estimates null when training buckets remain correlated at the longest usable duration (#199).
+- **Fixed: a maker rebate on a HIP-3 market in growth mode was ten times too large.** `Market::fees`, `Pnl::of_fills_on` and Python's `Markets.fees` cut a fee by 90% under growth mode and left a rebate whole. Hyperliquid's [fee formula](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) cuts both. Fees, markets without growth mode and the main dex don't change.
+
+### Fixed
+
+- Every command answers `--help` and `-h` with its usage and exit status 0, alone or after other arguments. `live` called the flag an unknown option, or read `-h` as the data directory. `fill-test make`, `run` and `score` and the research commands answered only when the flag was the one argument: `fill-test run --help` looked for `--help/market.jsonl`.
+- `hl-market status`, `export`, `scan`, `live` and `replay` end with one error line and exit status 2 on a tape that is missing or not a tape, as `liquidity` and `toxicity` did. Before, they printed a Python traceback.
+- **From a checkout:** `cargo run --release` in `xval/`, the command in [docs/cross-validation.md](docs/cross-validation.md), works again. It stopped when the crate got a second program. `xval/Cargo.lock` named 0.13.0, so `cargo build --locked` failed there; `scripts/check_version.sh` now checks it and `CITATION.cff` before a release.
+- **From a checkout:** `pip install ./terminal` left `build/` and `*.egg-info/` untracked, and `cargo package` stopped on them. Both are ignored now.
 
 ### Faster
 
