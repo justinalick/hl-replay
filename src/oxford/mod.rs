@@ -59,7 +59,9 @@ impl From<std::io::Error> for IngestError {
 /// Returns [`IngestError`] if the file cannot be read, is not valid gzip,
 /// or is over its size limit: some leading part of it unpacks to more than
 /// 64 MiB plus 200 times that part's compressed size. If such a file is
-/// genuine, decompress it first and pass its bytes to the parsers.
+/// genuine, decompress it first and pass its bytes to the parsers. Bytes
+/// after the last member that are no member are not valid gzip here, zero
+/// padding included.
 pub fn read_gz(path: &Path) -> Result<Vec<u8>, IngestError> {
     read_gz_within(path, crate::unpack::LIMIT)
 }
@@ -289,6 +291,26 @@ mod tests {
         // A second file that was cut short is an error, not a short read.
         std::fs::write(&p, &both[..both.len() - 5]).unwrap();
         assert!(read_gz(&p).is_err());
+    }
+
+    /// Bytes after the last part that are no gzip part are refused too:
+    /// zero padding, say, which `gzip -d` passes over. Until files joined
+    /// with `cat` were read to the end, nothing after the first part was
+    /// looked at.
+    #[test]
+    fn read_gz_refuses_bytes_after_the_last_part() {
+        use std::io::Write;
+        let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        w.write_all(b"one\n").unwrap();
+        let mut padded = w.finish().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("trades.gz");
+        std::fs::write(&p, &padded).unwrap();
+        assert_eq!(read_gz(&p).unwrap(), b"one\n");
+        padded.extend([0; 512]);
+        std::fs::write(&p, &padded).unwrap();
+        let e = read_gz(&p).unwrap_err().to_string();
+        assert!(e.contains("trades.gz"), "{e}");
     }
 
     #[test]

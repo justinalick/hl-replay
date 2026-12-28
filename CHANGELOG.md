@@ -35,7 +35,7 @@
 
 ### Changed results
 
-- **Fixed: `OxfordReplay` read only the first part of gzip files joined with `cat`, and reported success.** It now reads them to the end. Files written by the fetchers have one part and were not affected.
+- **Fixed: `OxfordReplay` read only the first part of gzip files joined with `cat`, and reported success.** It now reads them to the end. Files written by the fetchers have one part and were not affected. A file with bytes after its last part that are no gzip part is now refused (`invalid gzip header`), zero padding included, which `gzip -d` passes over without a word. 0.14.0 never read that far. `gzip -dc old.gz | gzip > new.gz` writes such a file again without the padding.
 - A backtest over five days or more is called `profit` or `loss` only if the interval over days excludes zero too. Before, the interval over minutes decided alone. Net PnL and that interval don't change.
 - Node replay and live mode match a fill to the book by price and side too, not only by order and size. A fill that disagrees with the book is refused. Liquidations taken over by the backstop, auto-deleveraging and nettings between vaults never count as trades. No bundled recording changes (#245).
 - Outside feeds move a message received before its exchange timestamp to that timestamp. Earlier versions let a strategy see it early. `Feed.moved_rows` and `Feed.moved_max_ms` say how many moved and by how much at most, and the result's assumptions and `outside_prices` caveat repeat both. A feed whose median message is early is still refused (#201).
