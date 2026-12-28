@@ -819,8 +819,9 @@ def _check_existing(final, names, expect, writer="hyperghost.data.fetch_oxford")
             why = "its manifest records another window"
         elif m.get("source", {}).get("urls") != expect["urls"]:
             why = f"fetched from {m.get('source', {}).get('urls')!r}, not from this base_url"
-        elif not all(_sha256(final / names[k]) == m[k]["sha256"]
-                     for k in ("book_diffs", "order_statuses", "trades")):
+        # The files this request names: three of a market hour, one of
+        # an hour of rejected orders.
+        elif not all(_sha256(final / names[k]) == m[k]["sha256"] for k in names if k != "manifest"):
             why = "its files do not match the SHA-256 in its manifest"
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         why = f"its manifest or files cannot be read ({type(e).__name__}: {e})"
