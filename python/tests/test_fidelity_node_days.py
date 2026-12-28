@@ -139,6 +139,40 @@ def test_wrong_day_is_not_silently_accepted(aggregate, tmp_path):
         days.load([wrong])
 
 
+def assert_same_figures(got, published, at="$"):
+    # Everything equal, and floats equal to twelve digits: `sum` adds floats
+    # with less rounding from Python 3.12 on, so a sum of thousands of
+    # orders ends in other digits on 3.9 to 3.11 (2e-15 of the value at
+    # most, measured). One order more or less moves a figure by 1e-9 or more.
+    if isinstance(published, dict):
+        assert isinstance(got, dict) and got.keys() == published.keys(), at
+        for key in published:
+            assert_same_figures(got[key], published[key], f"{at}.{key}")
+    elif isinstance(published, list):
+        assert isinstance(got, list) and len(got) == len(published), at
+        for i, pair in enumerate(zip(got, published)):
+            assert_same_figures(*pair, f"{at}[{i}]")
+    elif isinstance(published, float) or isinstance(got, float):
+        assert got == pytest.approx(published, rel=1e-12, abs=1e-12), at
+    else:
+        assert got == published, at
+
+
+def test_figures_are_compared_to_twelve_digits_and_no_looser():
+    published = {"a": [{"usd": 20146081.68052, "orders": 3, "label": "x"}], "ok": True}
+    assert_same_figures({"a": [{"usd": 20146081.68052002, "orders": 3, "label": "x"}], "ok": True}, published)
+    for changed in (
+        {"a": [{"usd": 20146081.69, "orders": 3, "label": "x"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 4, "label": "x"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3, "label": "y"}], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3}], "ok": True},
+        {"a": [], "ok": True},
+        {"a": [{"usd": 20146081.68052, "orders": 3, "label": "x"}], "ok": False},
+    ):
+        with pytest.raises(AssertionError):
+            assert_same_figures(changed, published)
+
+
 def test_published_report_reproduces():
     files = [ROOT / "study/fidelity-node" / f
              for f in ("node_sums_utc.json.gz", "node_sums_20261224_utc.json.gz")]
@@ -156,7 +190,7 @@ def test_published_single_day_report_reproduces(tmp_path, capsys):
     assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
     assert "| **BTC+ETH+SOL** | 60.5% [51.8, 68.3] | 63.7% [55.6, 70.7] | 58.1% [48.9, 66.3] |" in text
     published = json.loads((ROOT / "docs/fidelity-node-results.json").read_text())
-    assert json.loads(target.read_text()) == published
+    assert_same_figures(json.loads(target.read_text()), published)
     # Counted from each window's first block, the same orders give the
     # interval published before (docs/corrections.md).
     node.report(str(ROOT / "study/fidelity-node/node_sums.json.gz"))
