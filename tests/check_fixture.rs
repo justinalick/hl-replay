@@ -197,6 +197,82 @@ fn a_window_counts_the_orders_of_its_closing_checkpoint() {
     }
 }
 
+/// With a file per coin, several L4 files are at the closing height. One is
+/// counted, the first by path, and a note names the rest: no coin is counted
+/// twice, and none is left out without a word.
+#[test]
+fn a_second_checkpoint_at_the_closing_height_is_named_as_not_counted() {
+    let dir = Dir::new("per-coin");
+    dir.hour("raw_book_diffs", 9, &lines("raw_book_diffs"));
+    dir.hour("fills", 9, &lines("fills"));
+    let btc = format!("btc_{END}_l4_checkpoint.json");
+    let order = r#"{"coin":"BTC","side":"B","limitPx":"1.0","sz":"1.0","oid":1,"isTrigger":false}"#;
+    std::fs::write(dir.0.join(&btc), format!(r#"[["BTC",[[{order}],[]]]]"#)).unwrap();
+    let r = dir.check();
+    assert_eq!((r.problems, r.windows.len()), (0, 1), "{}", r.to_text());
+    let want = ClosingBooks {
+        books: 1,
+        orders: 1,
+    };
+    assert_eq!(r.windows[0].closing, Some(want));
+    // One order: "rests", not "rest".
+    let text = r.to_text();
+    let line = format!("verify at {END}; 1 order rests at {END}\n");
+    assert!(text.contains(&line), "{text}");
+    let note = format!(
+        "note: {btc}: the only checkpoint read for the orders resting at {END}; \
+         not counted: sol_{END}_l4_checkpoint.json.gz\n"
+    );
+    assert!(text.contains(&note), "{text}");
+
+    // A file listed twice, under the data and in `--checkpoints`, is one
+    // file: read by one path, it is not named as left out by the other.
+    let more = dir.0.join("more");
+    std::fs::create_dir(&more).unwrap();
+    std::fs::rename(dir.0.join(&btc), more.join(&btc)).unwrap();
+    let r = check_with(&dir.0, Some(&more)).unwrap();
+    assert_eq!(r.windows[0].closing, Some(want));
+    let twice = r.checkpoints.iter().filter(|c| c.path.ends_with(&btc));
+    assert_eq!(twice.count(), 2, "{}", r.to_text());
+    let left_out = format!("not counted: sol_{END}_l4_checkpoint.json.gz");
+    let notes: Vec<_> = r.notes.iter().filter(|n| n.contains("counted")).collect();
+    assert!(
+        notes.len() == 1 && notes[0].ends_with(&left_out),
+        "{notes:?}"
+    );
+}
+
+/// `check data --checkpoints ck`, both relative to the working directory,
+/// lists `ck/1260160000.json.gz` and must count that file, not the other
+/// book that `data/ck/1260160000.json.gz` happens to be.
+#[test]
+fn the_count_is_of_the_checkpoint_that_is_listed() {
+    let top = Dir::new("listed");
+    let (data, ck) = (top.0.join("data"), top.0.join("ck"));
+    std::fs::create_dir_all(data.join("ck")).unwrap();
+    std::fs::create_dir(&ck).unwrap();
+    for kind in ["raw_book_diffs", "fills"] {
+        let f = format!("sol_{}_{END}_node_{kind}.jsonl.gz", SEED + 1);
+        std::fs::copy(format!("{DIR}/{f}"), data.join(f)).unwrap();
+    }
+    for h in [SEED, END] {
+        let book = top.0.join(format!("sol_{h}_l4_checkpoint.json.gz"));
+        std::fs::rename(book, ck.join(format!("{h}.json.gz"))).unwrap();
+    }
+    // Under the data, the seed's book by the closing one's name: `check`
+    // does not take a name like this for a checkpoint there.
+    let other = data.join(format!("ck/{END}.json.gz"));
+    std::fs::copy(ck.join(format!("{SEED}.json.gz")), other).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+        .current_dir(&top.0)
+        .args(["check", "data", "--checkpoints", "ck"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = format!("verify at {END}; 11939 orders rest at {END}\n");
+    assert!(text.contains(&line), "{text}");
+}
+
 #[test]
 fn hours_are_read_in_numeric_order_and_replay_across_files() {
     let (d, f) = (lines("raw_book_diffs"), lines("fills"));

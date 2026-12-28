@@ -270,8 +270,10 @@ pub struct Window {
     /// Checkpoints after the seed, up to and including `to`: the replay is
     /// checked against each. Never empty.
     pub verify_at: Vec<u64>,
-    /// The books in the checkpoint at `to`. `None` if that checkpoint is
-    /// not a JSON L4 book or could not be read (a note then says why).
+    /// The books in the checkpoint at `to`: of several L4 files at that
+    /// height, the first by path alone (a note names the others). `None` if
+    /// that checkpoint is not a JSON L4 book or could not be read (a note
+    /// then says why).
     pub closing: Option<ClosingBooks>,
 }
 
@@ -1104,15 +1106,18 @@ fn scan(
             .into_owned()
     };
 
-    let mut checkpoints = Vec::new();
+    // Each checkpoint with the file it is: the path shown does not always
+    // open it.
+    let mut checkpoints: Vec<(CheckpointFile, PathBuf)> = Vec::new();
     let mut by_stream: [Vec<(u32, u32, String, PathBuf)>; 3] = Default::default();
     for p in paths {
         if let Some(kind) = checkpoint_kind(&p) {
-            checkpoints.push(CheckpointFile {
+            let file = CheckpointFile {
                 path: shown(&p),
                 height: height_in_name(&p),
                 kind,
-            });
+            };
+            checkpoints.push((file, p));
         } else if let Some(s) = stream_under(root, &p) {
             let (d, h, _) = hour_of(&p).unwrap_or((u32::MAX, 0, String::new()));
             by_stream[s as usize].push((d, h, shown(&p), p));
@@ -1121,16 +1126,18 @@ fn scan(
     for p in extra {
         if !checkpoints
             .iter()
-            .any(|c: &CheckpointFile| c.path == p.to_string_lossy())
+            .any(|(c, _)| c.path == p.to_string_lossy())
         {
-            checkpoints.push(CheckpointFile {
+            let file = CheckpointFile {
                 path: p.to_string_lossy().into_owned(),
                 height: height_in_name(&p),
                 kind: "l4",
-            });
+            };
+            checkpoints.push((file, p));
         }
     }
-    checkpoints.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.path.cmp(&b.path)));
+    checkpoints.sort_by(|(a, _), (b, _)| a.height.cmp(&b.height).then_with(|| a.path.cmp(&b.path)));
+    let (checkpoints, files): (Vec<_>, Vec<_>) = checkpoints.into_iter().unzip();
 
     let mut times = Times::default();
     let mut reports = Vec::new();
@@ -1155,29 +1162,26 @@ fn scan(
         streams.push(rep);
     }
     let mut report = assemble(root, streams, &bad_all, checkpoints, &times);
-    count_closing_books(root, &mut report);
+    count_closing_books(&files, &mut report);
     Ok((report, reports))
 }
 
 /// Count the orders resting in the checkpoint that ends each window.
-fn count_closing_books(root: &Path, report: &mut CheckReport) {
+/// `files` are the files of `report.checkpoints`, in its order. Of several
+/// L4 files at one height (one per coin, say), only the first is read, so
+/// no coin is counted twice; a note names the rest.
+fn count_closing_books(files: &[PathBuf], report: &mut CheckReport) {
     for w in &mut report.windows {
-        let files = report.checkpoints.iter();
-        let Some(c) = files
-            .filter(|c| c.height == Some(w.to) && c.kind == "l4")
-            .find(|c| !c.path.to_lowercase().ends_with(".parquet"))
-        else {
+        let mut at = report
+            .checkpoints
+            .iter()
+            .zip(files)
+            .filter(|(c, _)| c.height == Some(w.to) && c.kind == "l4")
+            .filter(|(c, _)| !c.path.to_lowercase().ends_with(".parquet"));
+        let Some((c, file)) = at.next() else {
             continue;
         };
-        // Shown relative to `root`; one from `--checkpoints` is not, and
-        // `root` may itself be the file.
-        let under = root.join(&c.path);
-        let path = if under.exists() {
-            under
-        } else {
-            PathBuf::from(&c.path)
-        };
-        match crate::node::count_resting(&path, w.to) {
+        match crate::node::count_resting(file, w.to) {
             Ok(books) => {
                 w.closing = Some(ClosingBooks {
                     books: books.len(),
@@ -1188,6 +1192,22 @@ fn count_closing_books(root: &Path, report: &mut CheckReport) {
                 "{}: the orders resting at {} were not counted: {e}",
                 c.path, w.to
             )),
+        }
+        // A file under the data and in `--checkpoints` can be listed twice,
+        // by two paths: it is one file, and it was read.
+        let whole = |f: &Path| f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+        let read = whole(file);
+        let rest: Vec<&str> = at
+            .filter(|(_, f)| whole(f) != read)
+            .map(|(c, _)| c.path.as_str())
+            .collect();
+        if !rest.is_empty() {
+            report.notes.push(format!(
+                "{}: the only checkpoint read for the orders resting at {}; not counted: {}",
+                c.path,
+                w.to,
+                rest.join(", ")
+            ));
         }
     }
 }
@@ -1552,7 +1572,12 @@ impl CheckReport {
                     } else {
                         format!(" in {} books", c.books)
                     };
-                    format!("; {} orders rest at {}{books}", c.orders, w.to)
+                    let orders = if c.orders == 1 {
+                        "order rests"
+                    } else {
+                        "orders rest"
+                    };
+                    format!("; {} {orders} at {}{books}", c.orders, w.to)
                 })
             );
         }

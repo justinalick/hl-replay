@@ -50,6 +50,7 @@
   - `compare` reports a `.gz` manifest that is cut short as a read error. It said the other manifest went on after it.
   - A book row with more than 15 significant digits is rounded as an event line is. No published hash changes.
   - `scripts/block_manifest.py` takes `--diffs`, `--fills` and `--statuses` once for each file of a stream, skips the same unfinished last line, refuses two checkpoints for one block and a range over 20,000,000 blocks, and ends with one `error:` line and exit status 2 on damaged input.
+- `hyperghost check` counts the resting orders of the checkpoint it lists. With `--checkpoints` relative to the working directory it could open another file, one with the same relative path under the data directory. With several L4 files at the closing height (one per coin) it counts the first and names the others in a note. It writes "1 order rests".
 - `scripts/live_memory.py` took the kernel's kB for 1,000 bytes. The resident-memory figures in [running-live](docs/running-live.md) are 2.4% low for it.
 
 ### Faster
