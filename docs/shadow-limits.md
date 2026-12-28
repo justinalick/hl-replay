@@ -1,0 +1,24 @@
+# Worst-case in-flight exposure
+
+Use one hyperghost.exposure.ShadowLimits per account and instrument.
+Initialize with account, market, absolute position limit and gross
+working limit in lots. Feed refresh(report) a new DropCopy reconciliation
+on every complete cut. Call invalidate() immediately on an update,
+disconnect, stale cut or uncertainty. Unknown exposure raises and blocks
+reservations. Enforce these freshness transitions in the supervisor.
+
+Call reserve("unique-client", "maker", 5, cut=42) before accepting a
+shadow intent. True reserves five buy lots atomically across threads.
+Negative lots sell. False means a limit would be breached. A buy is checked
+against the maximum and a sell against the minimum, so an account already
+past its limit can still reserve the order that reduces it. A reservation
+survives missing acknowledgments until a reconciled order including a
+terminal rejection takes its place. Persist accepted intents externally
+and restore all unresolved leaves before restart. Never reuse client IDs.
+
+exposure() returns confirmed lots, minimum and maximum independent-fill
+positions, gross outstanding lots and incremental low/high/gross by
+strategy. Pending cancels still count. At +4 with +10 pending cancel
+and -6 pending hedge, the interval is [-2, 14]. No cross-contract netting.
+This is a shadow check within one Python process, not a distributed gateway.
+It sends no orders. The tests use made-up orders.

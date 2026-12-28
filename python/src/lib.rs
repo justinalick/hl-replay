@@ -2116,6 +2116,7 @@ fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
 #[pymodule]
 fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tools::register(m)?;
+    m.add_function(wrap_pyfunction!(risk::lot_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(outside::block_clock, m)?)?;
     m.add_class::<NativeDelays>()?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;

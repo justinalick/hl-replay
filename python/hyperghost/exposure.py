@@ -1,0 +1,122 @@
+"""Shadow position reservations per account and market. No order transmission."""
+
+from dataclasses import dataclass
+from threading import Lock
+
+from ._hyperghost import lot_bounds
+from .account import Order, Reconciliation, _integer
+
+
+@dataclass(frozen=True)
+class Exposure:
+    confirmed: int
+    minimum: int
+    maximum: int
+    gross_working: int
+    by_strategy: dict
+
+
+def bounds(position, orders):
+    """Include every live leaf, even if its cancellation has been submitted."""
+    leaves = {}
+    for order in orders:
+        if order.remaining:
+            leaves.setdefault(order.strategy, []).append(order.remaining)
+    low, high, gross = lot_bounds(
+        position, [x for group in leaves.values() for x in group]
+    )
+    return Exposure(
+        position,
+        low,
+        high,
+        gross,
+        {s: lot_bounds(0, sizes) for s, sizes in leaves.items()},
+    )
+
+
+class ShadowLimits:
+    """Use a single shared instance for all strategies in this scope."""
+
+    def __init__(self, account, market, absolute, gross):
+        if min(_integer(absolute), _integer(gross)) <= 0:
+            raise ValueError("limits must be positive")
+        self._scope = account, market
+        self._absolute = absolute
+        self._gross = gross
+        self._lock = Lock()
+        self._pending = {}
+        self._working = {}
+        self._cut = -1
+        self._current = None
+
+    def invalidate(self):
+        """Block new reservations on a feed gap, expiry or unprocessed event."""
+        with self._lock:
+            self._current = None
+
+    def refresh(self, report: Reconciliation):
+        """Consume strictly advancing snapshots. Never release by absence."""
+        with self._lock:
+            self._current = None
+            view = report.observed
+            if (view.account, view.market) != self._scope or view.cut <= self._cut:
+                raise ValueError("wrong scope or stale watermark")
+            self._cut = view.cut
+            if not report.ready:
+                return
+            indexed = {o.client: o for o in view.orders}
+            for key, old in self._working.items():
+                new = indexed.get(key)
+                if (
+                    new is None
+                    or new.strategy != old.strategy
+                    or (old.oid is not None and old.oid != new.oid)
+                    or old.remaining * new.remaining < 0
+                ):
+                    raise ValueError("working order disappeared or changed identity")
+            for key, intent in self._pending.items():
+                if key in indexed:
+                    order = indexed[key]
+                    if (
+                        order.strategy != intent.strategy
+                        or order.remaining * intent.remaining < 0
+                    ):
+                        raise ValueError("reservation identity conflict")
+            self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
+            self._working = {k: o for k, o in indexed.items() if o.remaining}
+            self._current = view
+
+    def _measure(self, extra=()):
+        if self._current is None:
+            raise RuntimeError("unknown exposure")
+        return bounds(
+            self._current.position,
+            (*self._current.orders, *self._pending.values(), *extra),
+        )
+
+    def exposure(self):
+        with self._lock:
+            return self._measure()
+
+    def reserve(self, client, strategy, lots, *, cut):
+        """Atomically check and reserve. Caller must retire stale cuts."""
+        intent = Order(client, None, strategy, lots, "pending")
+        with self._lock:
+            if self._current is None or cut != self._cut:
+                raise RuntimeError("unknown exposure")
+            if client in self._pending or any(
+                o.client == client for o in self._current.orders
+            ):
+                raise ValueError("duplicate client id")
+            risk = self._measure((intent,))
+            # An order can only move its own side of the interval. Checking the
+            # other side would refuse the sale that brings a long back in limit.
+            breach = (
+                risk.maximum > self._absolute
+                if lots > 0
+                else risk.minimum < -self._absolute
+            )
+            if breach or risk.gross_working > self._gross:
+                return False
+            self._pending[client] = intent
+            return True
