@@ -1,12 +1,10 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1dfa32b..607eea5 100644
+index ee937d4..c67e96f 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -528,6 +528,7 @@ impl State {
-                 i += 1;
-             }
+@@ -1606,4 +1606,5 @@ impl State {
          }
+         self.pending.truncate(keep);
 +        self.pending.retain(|(_, p)| !taken.contains(p));
          taken
      }
- 
