@@ -36,6 +36,8 @@ rustc-ice-*.txt
 !study/m17/m17_sums.tar.gz
 !study/fidelity-node/node_sums.json.gz
 !study/fidelity-node/node_sums_20261224.json.gz
+!study/fidelity-node/node_sums_utc.json.gz
+!study/fidelity-node/node_sums_20261224_utc.json.gz
 !study/fidelity-july/july_sums.json.gz
 !study/fidelity-paid/paid_sums.json.gz
 !study/order-outcomes/scores.json.gz
