@@ -8,6 +8,8 @@ that is broken inside docs/.
 
 import posixpath
 import re
+import shutil
+from pathlib import Path
 
 REPO = "https://github.com/justinalick/hyperghost/blob/main/"
 _LINK = re.compile(r"\]\((\.\./[^)\s#]+)(#[^)\s]*)?\)")
@@ -23,3 +25,12 @@ def on_page_markdown(markdown, page, **kwargs):
         return f"]({REPO}{target}{m.group(2) or ''})"
 
     return _LINK.sub(fix, markdown)
+
+
+def on_post_build(config, **kwargs):
+    """Publish the same tested replay as the repository, including attribution."""
+    source = Path(__file__).resolve().parents[1] / "viewer"
+    dest = Path(config["site_dir"]) / "viewer"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("index.html", "viewer.css", "viewer.js", "clip.json", "SOURCE.txt"):
+        shutil.copyfile(source / name, dest / name)

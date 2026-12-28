@@ -11,7 +11,7 @@
 
 hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and fills hypothetical orders against the real flow, with exact queue position and latency in blocks. It is free, and you need no node, vendor or account to start.
 
-**[Docs and tutorials](https://justinalick.github.io/hyperghost/)** for researchers, bot builders and node operators. Rust API: [docs.rs/hyperghost](https://docs.rs/hyperghost).
+**[▶ Replay one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · **[Docs and tutorials](https://justinalick.github.io/hyperghost/)** · [Rust API](https://docs.rs/hyperghost)
 
 ## Evidence
 
