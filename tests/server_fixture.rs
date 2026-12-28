@@ -754,7 +754,9 @@ fn block_end_follows_all_updates_even_for_quiet_blocks() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let step = |server: &mut Server, live: &mut Live| {
         assert!(Instant::now() < deadline);
+        let polls = live.stats().poll_hist.count();
         let p = server.poll(live).unwrap();
+        assert_eq!(live.stats().poll_hist.count(), polls + 1);
         server.service(live, &p.notes);
         std::thread::sleep(Duration::from_millis(1));
     };

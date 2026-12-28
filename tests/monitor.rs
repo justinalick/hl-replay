@@ -140,6 +140,12 @@ fn healthy_only_while_serving_a_recent_book() {
         ),
         ("hyperghost_apply_seconds_bucket{le=\"+Inf\"}", 200.0),
         ("hyperghost_apply_seconds_count", 200.0),
+        ("hyperghost_delivery_seconds_count", 0.0),
+        ("hyperghost_write_to_delivery_seconds_count", 0.0),
+        (
+            "hyperghost_poll_seconds_count",
+            f64::from(u32::try_from(live.stats().poll_hist.count()).unwrap()),
+        ),
         ("mine", 7.0),
     ] {
         assert!((value(&t, name) - v).abs() < 1e-9, "{name}: {t}");
