@@ -55,7 +55,7 @@ So at its exact place a twin of a hidden order gets what an order directly behin
 
 What still makes a simulated order fill less than a real one would have:
 
-- **Placement in its block.** A simulated order goes after its block's recorded post-only adds. That is the 3.2 points (node) and 6.4 points (Oxford) above. `Simulator::assume_first_in_block` gives the other bound: on node data it lifts recall from 60.5% to 62.4% and fills 0.074% of orders that never traded, where the default fills none ([the bracket](fidelity-node.md#the-placement-bracket)).
+- **Placement in its block.** A simulated order goes after its block's recorded post-only adds. That is the 3.2 points (node) and 6.4 points (Oxford) above. `Simulator::assume_first_in_block` gives the other bound: on node data it lifts recall from 60.5% to 62.4% and fills 0.074% of orders that never traded, where the default fills none ([the bracket](fidelity-node.md#the-placement-bracket)). On the two hours where fee rates are known and every twin pays its own order's fee, the default is 1.3 points under the real place and first in block 1.0 point over it ([with real fee rates](fidelity-node.md#the-bracket-with-real-fee-rates)). That gap is not general: on the July 2026 data, which has no fee rates, the default is 3.9 points under the real place ([fidelity-july.md](fidelity-july.md)).
 - **Takers cut off at their limit.** An IOC that ran out of book at its limit shows only what it traded. With your order there it would have traded more. How much that is on real data is not measured here.
 - **Behavior is held fixed**, as everywhere in a replay.
 
@@ -65,7 +65,7 @@ This is not a new headline number. Real data has no record of what an order that
 
 - The simulator showed no fill-ordering bug on 2.4 M held-out Oxford orders. That is not evidence that it cannot invent fills ahead of the real queue, which this test barely exercised.
 - The 61.2% and 60.5% are floors for the order you simulate, not estimates of its error. Most of the miss is taker size the test deletes by hiding the real order ([next section](#why-the-held-out-test-is-a-floor)). Your order is not in the recording, so nothing is deleted for it. What does carry over is the in-block placement rule (3.2 points on node data, 6.4 on Oxford) and takers the recording cut off at their limit price.
-- One simulated order leans low for those two reasons. Several open at once on one side can lean **high**: in the default mode each is filled on its own, so they can fill on the same traded size. The held-out test compares orders one by one and does not show this. `impact=True` shares each lot between them ([limits](limits.md#no_reaction)). Until 2026-12-27 this line said "never high".
+- One simulated order leans low for those two reasons. Several open at once share what traded, so together they never fill more than that ([limits](limits.md#no_reaction)). The held-out test compares orders one by one (`Flow::PerOrder`) and says nothing about how well a ladder's share is split. Up to 0.13.0 the default filled each order on its own, so a ladder could lean **high**; until 2026-12-27 this line said "never high".
 - Behavior is held fixed. How others would react to your order is not tested here.
 
 ## Deviations from the plan

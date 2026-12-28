@@ -498,10 +498,10 @@ Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the acc
 
 Why: in the default mode each simulated order is filled on its own, so a ladder fills on the same trades several times. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Anyone who quotes more than one level gets a flattering backtest. 0.12.0 only documents it ([limits](docs/limits.md#no_reaction)).
 
-- [ ] By default, orders of one strategy share each traded lot, in price-time order; filling each order on its own stays available by name, because the held-out tests need it
-- [ ] A property test: on any block sequence, what all simulated resting orders fill at a price or better is never more than what traded there or could have
-- [ ] A strategy with at most one order open per side gives byte-identical fills on the SOL, GOLD and Oxford fixtures, and so do the held-out tests
-- [ ] The latency bench is within 5% of 0.12.0
+- [x] By default, orders of one strategy share each traded lot, in price-time order; filling each order on its own stays available by name, because the held-out tests need it (`SimConfig::flow`, `flow=` in Python and live mode)
+- [x] A property test: on any block sequence, what all simulated resting orders fill at a price or better is never more than what traded there or could have: `resting_orders_never_fill_more_than_traded` in `tests/spec.rs`, and the reference matcher shares too
+- [x] A strategy with at most one order open per side gives byte-identical fills on the SOL, GOLD and Oxford fixtures, and so do the held-out tests: `tests/shared_flow.rs`, and `holdout_node`, `study_sums` and `latency_sums` before and after compared byte for byte
+- [x] The latency bench is within 5% of 0.12.0: medians of five alternating runs are p50 62 ns against 63, and p99 153 ns against 154
 
 ### M38. 2026 data for someone without a node (underway)
 
@@ -553,6 +553,18 @@ Why: [MadVincent6666](https://github.com/MadVincent6666) replayed the public SOL
 Built 2026-12-27 as [`hyperghost manifest`](docs/manifest.md) (`write`, `compare`, `show`), in its own module that no replay code calls. The format stays open to change until someone else's reader has reproduced a file from that page.
 
 Scope: one weekend, recorded files only. No signing, no hosted service, no live mode.
+
+### M43. Outside prices and a hedge on a second market
+
+Why: the maintainer approved it on 2026-12-27 ("Let's add them", to a ranked list where this was fourth). Someone who quotes here from Binance prices had to join the feeds by hand, and the obvious way, by block stamp, gets the timing wrong: a node has a block a median 245 ms after its stamp.
+
+- [x] A strategy gets the last message its machine had received when it had the block, and never one received after its order must have been sent. A test checks this for every order on the SOL fixture at latency 1, 4 and 15
+- [x] Taker hedges on the outside venue or on another Hyperliquid market, with delay, fee and the size shown; profit per leg and together
+- [x] A strategy that ignores both gets the same fills, orders and profit as plain `simulate`; two windows give the run of one
+- [x] Fixtures are made up in the tests; no vendor data
+- [ ] Hedge fills compared with real ones. Needs someone's own hedge log
+
+Scope: one weekend. No resting orders on two markets, no second order book beyond the best quote. Guide: [docs/outside-prices.md](docs/outside-prices.md).
 
 **If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
 

@@ -2,10 +2,38 @@
 
 ## Unreleased
 
+- **New: outside prices and a hedge on a second market** ([docs/outside-prices.md](docs/outside-prices.md)). `hyperghost.outside.simulate` gives a strategy prices from Binance, another Hyperliquid market or your own signal, each from when your machine received it, and lets it hedge there with taker orders. A strategy has a block when your node had written it, not at the block's stamp (245 ms earlier at the median in the bundled SOL recording), and never sees a price received after its order must have been sent. `sim.hedges`, `sim.hedge_pnl` and `sim.total` report the second leg and both together. Works across hours, with `simulate_segments` windows. The Hyperliquid leg is simulated as before.
+
+  **Still can't do (outside prices):** rest orders on two markets at once, walk past the best quote on the hedge venue, draw random hedge delays, count funding or a USDC/USDT gap, or run inside `kit.sweep`. No outside recording is included, and hedge fills are not checked against real ones.
+- **New: random order delays** ([docs/random-delays.md](docs/random-delays.md)). `simulate(latency=Delays.from_report(report), seed=7)` draws each simulated order's delay from the ones `hyperghost order-latency` measured, separately for cancels, post-only orders and takers, and `kit.delay_range` runs many seeds to give a range of PnL. Draws replay stretches of the log, so slow spells stay together. On the bundled SOL window, with made-up delays, the one run at the median delay beat about 95% of the runs with drawn delays. Rust: `Delays`, `Simulator::with_delays`. A constant `latency` gives the same results as before.
+  - `order-latency` reports lags by kind of action, and reads an optional `tif` column in the order log.
+  - `kit.PassiveThenCross` sends its cancel again while the order still rests, since a cancel can now land before its order and be lost.
+  - **Breaking (Rust):** `order_latency::LogRow`, `OrderLag` and `LatencyReport` have new public fields.
+
+  **Still can't do (random delays):** turn the range into a confidence interval for profit (every run sees the same market), make delays longer when the replayed window is busy, or measure orders that were rejected. No real order log has been through it.
+- **Changed default: your simulated orders share the market.** Each traded lot now fills at most one resting order of a run, in price then time priority. Before, each order was filled on its own, so a ladder filled on the same trades several times: on the bundled SOL window, 50 SOL bids on neighboring ticks filled 1.45 times (3 bids), 1.82 times (5) and 2.75 times (10) what they fill now. (0.12.0 said 1.44, 1.90 and 2.84; the script behind those was not kept, and the new figures come from `tests/shared_flow.rs`.) If you rest more than one order per side, your backtest's fills will drop; with one per side, nothing changes ([limits](docs/limits.md#no_reaction)).
+  - `flow="per_order"` in `simulate`, `simulate_segments` and `Live` (Rust `Flow::PerOrder`) is the old way, for many unrelated what-ifs in one run. The held-out tests, `own-orders` and `hyperghost matching` with `"impact": false` use it, so no published number moves. With `impact=True` it is refused in Python and has no effect in Rust.
+  - A post-only order that pays for priority goes ahead of a cheaper one of yours at the same price while that one is under 400 ms old. This also applies with `impact=True`, which used time alone.
+  - `assumptions["options"]["flow"]` records the choice, and the `no_reaction` caveat follows it. A result saved by an earlier version keeps the old caveat.
+  - Live mode shares each market's trades between its hypothetical orders the same way.
+  - **Breaking (Rust):** `SimConfig` and `live::LiveConfig` have a new public field, `flow`.
+
+  **Still can't do:** share between orders that take. Two simulated takers can take the same resting size unless `impact=True`.
+
+- **New: `hyperghost.backtest` asks whether a backtest's profit is real** ([docs/backtest.md](docs/backtest.md)). Python only; no simulation result changes.
+  - `break_even` runs one strategy at a range of delays and gives the slowest at which it still makes money, and the slowest at which that profit can be told apart from luck.
+  - `interval` puts a 95% interval on a net PnL from its PnL per stretch of time, and says "unclear" or "too short" when the data cannot tell profit from luck. On the bundled 12 minutes of SOL no delay from 1 to 16 blocks can.
+  - `walk_forward` tunes on one stretch, tests on the next and repeats. It marks the training winner down by what the best of that many variants earns by luck (White's reality check, which allows for variants that trade alike).
+  - `funding` charges the hourly funding payments that `Simulation.pnl` leaves out, from the public `fundingHistory` rates. Without rates, the other three count the payments they left out.
+
+  **Still can't do (backtest):** vary the delay within a run, show funding to a strategy while it runs, use the oracle price for funding (it uses the mid), or say how days outside the data differ.
+
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
 
   **Still can't do (manifest):** keep private data private (a digest of a small block can be guessed), show which of two readers is right, or cover live or Oxford data. The format can still change.
+
+- **The placement bracket with real fee rates.** With each twin paying its own order's priority fee (`examples/holdout_paid --first-in-block`, `scripts/fidelity_paid.py bracket`), the two settings sit on either side of the real place: 64.0% last in block, 65.3% at the exact place, 66.3% first in block, on 5.3 M held-out orders. First in block also fills orders that never traded, for 5.3% of real fill notional, so it stays a bound and the default stays the default ([docs](docs/fidelity-node.md#the-bracket-with-real-fee-rates)).
 
 ## 0.13.0 (2026-12-27)
 

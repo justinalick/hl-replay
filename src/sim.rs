@@ -13,11 +13,24 @@
 //! would have rejected it. Cancels of orders ahead move the hypothetical
 //! order up but never fill it.
 //!
+//! **Several orders at once** ([`Flow`]). The hypothetical orders of one
+//! simulator share the market: each lot of historical flow (a trade, or
+//! the resting size of a crossing taker) fills at most one resting
+//! hypothetical order, in price then time priority, a paid post-only place
+//! counted as in the real queue. A single order per side fills as if it
+//! were alone. [`Flow::PerOrder`] fills each order on its own instead, for
+//! many unrelated what-ifs in one run, as the held-out tests need. Orders
+//! that take liquidity share nothing by default: each sees the whole
+//! recorded book, so two takers can take the same resting size unless
+//! impact mode is on.
+//!
 //! Latency is counted in blocks, the replay's time unit (DESIGN.md D3): an
 //! action submitted after block `t` with latency `k` takes effect in block
 //! `t + k`, so it never acts inside the block it reacted to. The data only
 //! has the blocks that touch the coin, so `k` of them is at least `k` blocks
-//! of the chain.
+//! of the chain. The delay is one constant unless
+//! [`Simulator::with_delays`] gives each kind of action its own, or draws
+//! it from measured ones.
 //!
 //! Inside its block the action is placed by Hyperliquid's sort (DESIGN.md
 //! S2): ALO orders after the batch's historical ALO adds, then cancels, then
@@ -47,9 +60,8 @@
 //! hypothetical takers, post-only cross checks, queue places, and
 //! historical fills, which trade only what is left of their order (what
 //! they cannot take is lost, not passed deeper: the taker's limit is not in
-//! the data). Each lot of historical flow fills at most one hypothetical
-//! order, taken in price then time priority, so two hypothetical orders
-//! never fill on the same lot. First order only: no trader reacts, the
+//! the data). Resting hypothetical orders share that flow as above. First
+//! order only: no trader reacts, the
 //! size an order behind ours is spared is not carried forward, and the
 //! historical book the strategy reads is unchanged.
 
@@ -60,6 +72,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::{Book, BookError};
+use crate::delays::{self, Delays};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
 use crate::price_index::PriceIndex;
@@ -436,7 +449,7 @@ impl Queue {
     /// event trades against its historical order, `left` the size that
     /// order leaves its level with. With a `pool`, every fill and every
     /// owed size is taken from it and capped by it, so that orders reading
-    /// the same flow in turn never share one lot (impact mode).
+    /// the same flow in turn never share one lot ([`Flow::Shared`]).
     pub(crate) fn on_flow(
         &mut self,
         e: &Event,
@@ -587,6 +600,22 @@ impl Queue {
         }
     }
 
+    /// Whether this order, resting since `ts_ns` and paying `own`, went
+    /// ahead of `older`, another hypothetical order that rests at its price
+    /// and pays `rate`. The rule is the one for historical orders
+    /// ([`outbid_tail`]): `older` is in its priority window, paid less, is
+    /// not locked in, and no historical order that kept its place stands
+    /// between the two.
+    pub(crate) fn outbids(&self, own: u64, older: &Self, rate: u64, ts_ns: u64) -> bool {
+        own > rate
+            && older.window_open(ts_ns)
+            && !older.locked_in(ts_ns)
+            && self
+                .ahead_oids
+                .iter()
+                .all(|o| older.ahead_oids.contains(o) || older.hidden == Some(*o))
+    }
+
     /// Free the lists only a resting order's queue needs. The counters stay.
     fn retire(&mut self) {
         self.ahead_oids = FxHashSet::default();
@@ -651,6 +680,25 @@ pub(crate) fn event_sizes(book: &Book, e: &Event) -> (u64, u64) {
     }
 }
 
+/// The lots an event offers to hypothetical orders that share the flow
+/// ([`Flow::Shared`]), when it trades `traded`: what it trades, or the size
+/// an arriving order rests with.
+pub(crate) fn lots_offered(e: &Event, traded: u64) -> u64 {
+    match e.kind {
+        EventKind::Add { sz, .. } => sz.0,
+        _ => traded,
+    }
+}
+
+/// Sort key of price then time priority among hypothetical orders:
+/// `arrival` is the order's place in time at its price.
+pub(crate) fn priority_key(side: Side, px: Px, arrival: u64) -> (bool, i64, u64) {
+    match side {
+        Side::Bid => (false, -px.0, arrival),
+        Side::Ask => (true, px.0, arrival),
+    }
+}
+
 /// Time in force of a hypothetical order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tif {
@@ -673,21 +721,38 @@ pub enum CancelTiming {
     AfterTakers,
 }
 
+/// How several resting hypothetical orders read the same historical flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Flow {
+    /// They share it, as orders of one trader would: each lot fills at most
+    /// one of them, in price then time priority (a post-only order that
+    /// paid to go ahead of a younger, cheaper one of yours is ahead of it).
+    #[default]
+    Shared,
+    /// Each reads all of it, as if it were the only hypothetical order.
+    /// Several open at once on one side can then fill on the same lots, so
+    /// their fills must not be added up. For many unrelated what-ifs in one
+    /// run, such as the held-out fill tests. This was the default up to
+    /// 0.13.0.
+    PerOrder,
+}
+
 /// Simulator settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimConfig {
     /// Blocks between submitting an action and its taking effect. At least
     /// 1: an action cannot land in the block it was submitted after.
+    /// Not used after [`Simulator::with_delays`].
     pub latency: NonZeroU64,
     /// Where cancels run inside their block.
     pub cancel_timing: CancelTiming,
+    /// Whether resting hypothetical orders share the historical flow. They
+    /// do by default, and always with [`Self::impact`].
+    pub flow: Flow,
     /// Market-impact mode (opt-in, DESIGN.md section 7): hypothetical
     /// takers take size from the historical orders they hit, for every
-    /// later event, and hypothetical resting orders take historical flow
-    /// in price-time priority, each lot once. Off by default, where the
-    /// historical book is never changed and each hypothetical order is
-    /// filled on its own: several open at once on one side can fill on the
-    /// same traded size, so turn this on for ladders.
+    /// later event. Off by default, where the historical book is never
+    /// changed and two hypothetical takers can take the same resting size.
     pub impact: bool,
 }
 
@@ -696,6 +761,7 @@ impl Default for SimConfig {
         Self {
             latency: NonZeroU64::MIN,
             cancel_timing: CancelTiming::default(),
+            flow: Flow::default(),
             impact: false,
         }
     }
@@ -739,7 +805,10 @@ pub struct SimOrder {
     pub sz: Sz,
     /// Time in force.
     pub tif: Tif,
-    /// Block in which the order reaches the book ([`Block::index`]).
+    /// Block in which the order reaches the book ([`Block::index`]). With
+    /// [`Simulator::with_delays`] it is `u64::MAX` until the order gets
+    /// there, since whoever sent it could not know, and stays so for an
+    /// order refused on submission.
     pub live_block: u64,
     /// Status.
     pub status: Status,
@@ -813,14 +882,16 @@ struct State {
     /// Orders whose queue became owed size in this block.
     owing: Vec<OrderId>,
     /// Reused ordering buffer, independent of swap removals during matching.
-    impact_order: Vec<OrderId>,
+    share_order: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
     fills: Vec<SimFill>,
     block: u64,
     /// Impact mode: size of each historical order taken by hypothetical
     /// takers and still shown by history.
     taken: FxHashMap<u64, u64>,
-    /// Impact mode: when each order came to rest, for time priority.
+    /// When each order came to rest, for time priority. An order that paid
+    /// to go ahead of others of ours takes the earliest of their places
+    /// ([`State::take_place`]).
     rested_at: Vec<u64>,
     /// For each order, the historical order it stands in for, if any
     /// ([`Simulator::submit_replacing`]).
@@ -857,6 +928,8 @@ struct State {
     taker_rates: Vec<u64>,
     /// Cumulative raw taker priority fees, as `placement_fees`.
     taker_fees: Option<u128>,
+    /// [`Simulator::with_delays`]: the delays and the seed.
+    delays: Option<(Arc<Delays>, u64)>,
     /// The last block times, for [`ioc_lead_blocks`].
     times: VecDeque<u64>,
     /// The block's paying IOC orders waiting for the takers that outrank
@@ -1247,6 +1320,55 @@ impl<'a> Simulator<'a> {
             .ok_or("raw ALO placement fees exceed u128::MAX")
     }
 
+    /// Give every action its delay from `delays` instead of
+    /// [`SimConfig::latency`]: a constant per kind of action, or a draw from
+    /// measured delays ([`crate::delays`]). `seed` numbers the run: one seed
+    /// always gives the same run, and does not matter if nothing is drawn.
+    ///
+    /// With delays that differ, actions can overtake each other. A cancel
+    /// that arrives before the order it cancels finds nothing, sets
+    /// [`SimOrder::cancel_missed`] and is gone, and the order then rests
+    /// until canceled again. That is what the exchange would do; a strategy
+    /// that cancels orders still on their way has to check.
+    ///
+    /// Do not combine delays measured on IOC orders that paid for priority
+    /// with [`Self::with_taker_priority`]: the time gained would count twice.
+    #[must_use]
+    pub fn with_delays(mut self, delays: impl Into<Arc<Delays>>, seed: u64) -> Self {
+        self.st.delays = Some((delays.into(), seed));
+        self
+    }
+
+    /// The delays and the seed given to [`Self::with_delays`].
+    #[must_use]
+    pub fn delays(&self) -> Option<(&Delays, u64)> {
+        self.st.delays.as_ref().map(|(d, seed)| (&**d, *seed))
+    }
+
+    /// Block in which an `action` submitted now takes effect.
+    fn due(&self, action: delays::Action) -> u64 {
+        let k = match &self.st.delays {
+            None => self.st.cfg.latency,
+            Some((d, seed)) => {
+                // Before the first block, the time it will have.
+                let now = self.st.times.back().copied();
+                let now = now.or_else(|| self.replay.events().first().map(|e| e.ts_ns));
+                d.draw(*seed, now.unwrap_or(0), action)
+            }
+        };
+        self.replay.blocks_done().saturating_add(k.get() - 1)
+    }
+
+    /// What [`SimOrder::live_block`] shows of an order due in block `due`
+    /// before it gets there.
+    fn shown(&self, due: u64) -> u64 {
+        if self.st.delays.is_some() {
+            u64::MAX
+        } else {
+            due
+        }
+    }
+
     /// The underlying replay.
     pub fn replay(&self) -> &Replay<'a> {
         &self.replay
@@ -1259,11 +1381,15 @@ impl<'a> Simulator<'a> {
 
     /// Block in which an action submitted now takes effect. An arrival
     /// beyond the representable replay range stays pending at `u64::MAX`.
+    /// With [`Self::with_delays`] it is the earliest block any action could
+    /// reach: the delay itself is not known when the action is sent.
     pub fn effective_block(&self) -> u64 {
         // Submitted after block t = done - 1, effective at t + k.
-        self.replay
-            .blocks_done()
-            .saturating_add(self.st.cfg.latency.get() - 1)
+        let k = match &self.st.delays {
+            None => self.st.cfg.latency,
+            Some((d, _)) => d.min(),
+        };
+        self.replay.blocks_done().saturating_add(k.get() - 1)
     }
 
     /// Submit an order. It reaches the book in [`Self::effective_block`].
@@ -1308,8 +1434,13 @@ impl<'a> Simulator<'a> {
         } else {
             0
         };
+        let action = if tif == Tif::Alo {
+            delays::Action::PostOnly
+        } else {
+            delays::Action::Taker
+        };
         let due = self
-            .effective_block()
+            .due(action)
             .saturating_sub(ioc_lead_blocks(taker_rate, &self.st.times))
             .max(self.replay.blocks_done());
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
@@ -1318,7 +1449,7 @@ impl<'a> Simulator<'a> {
             px,
             sz,
             tif,
-            live_block: due,
+            live_block: self.shown(due),
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -1374,14 +1505,14 @@ impl<'a> Simulator<'a> {
     /// order.
     pub fn modify(&mut self, id: OrderId, px: Px, sz: Sz) -> OrderId {
         let old = self.st.orders[id.0 as usize];
-        let due = self.effective_block();
+        let due = self.due(delays::Action::PostOnly);
         let new = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side: old.side,
             px,
             sz,
             tif: Tif::Alo,
-            live_block: due,
+            live_block: self.shown(due),
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -1405,7 +1536,7 @@ impl<'a> Simulator<'a> {
     /// Request a cancel. It takes effect in [`Self::effective_block`], at
     /// the point set by [`SimConfig::cancel_timing`].
     pub fn cancel(&mut self, id: OrderId) {
-        let due = self.effective_block();
+        let due = self.due(delays::Action::Cancel);
         self.st.pending.push((due, Action::Cancel(id)));
     }
 
@@ -1502,6 +1633,7 @@ impl State {
                 if self.orders[old.0 as usize].status != Status::Resting {
                     self.orders[old.0 as usize].cancel_missed = true;
                     self.orders[new.0 as usize].status = Status::NotModified;
+                    self.orders[new.0 as usize].live_block = b.block;
                     return;
                 }
                 self.apply_cancel(old);
@@ -1563,11 +1695,43 @@ impl State {
             q
         };
         self.queues[id.0 as usize] = Some(q);
-        self.rested_at[id.0 as usize] = self.next_rest;
-        self.next_rest += 1;
+        self.take_place(id, ts_ns);
         self.slots[id.0 as usize] = self.resting.len();
         self.resting.push(id);
         self.by_price.insert(o.side, o.px, id);
+    }
+
+    /// Give the newly rested `id` its place in time among the hypothetical
+    /// orders: last, or ahead of those at its price that it outbid
+    /// ([`Queue::outbids`]), which then each move back one place.
+    fn take_place(&mut self, id: OrderId, ts_ns: u64) {
+        let new = id.0 as usize;
+        self.rested_at[new] = self.next_rest;
+        self.next_rest += 1;
+        let rate = |s: &Self, i: usize| {
+            let q = s.queues[i].as_ref()?;
+            Some(q.prio.as_ref()?.0)
+        };
+        let Some(own) = rate(self, new).filter(|&r| r > 0) else {
+            return;
+        };
+        let o = self.orders[new];
+        let mut level: Vec<usize> = self
+            .resting
+            .iter()
+            .map(|r| r.0 as usize)
+            .filter(|&r| (self.orders[r].side, self.orders[r].px) == (o.side, o.px))
+            .collect();
+        level.sort_unstable_by_key(|&r| std::cmp::Reverse(self.rested_at[r]));
+        for r in level {
+            let (Some(q), Some(older)) = (&self.queues[new], &self.queues[r]) else {
+                return;
+            };
+            if !q.outbids(own, older, rate(self, r).unwrap_or(0), ts_ns) {
+                return;
+            }
+            self.rested_at.swap(new, r);
+        }
     }
 
     /// The historical orders at the back of `q`'s level that a new order
@@ -1655,6 +1819,7 @@ impl State {
     }
 
     fn place_alo(&mut self, book: &Book, b: &Batch, id: OrderId) {
+        self.orders[id.0 as usize].live_block = b.block;
         let o = self.orders[id.0 as usize];
         if self.alo_crosses(book, id) {
             self.orders[id.0 as usize].status = Status::Rejected;
@@ -1664,6 +1829,7 @@ impl State {
     }
 
     fn place_taker(&mut self, book: &Book, b: &Batch, id: OrderId) {
+        self.orders[id.0 as usize].live_block = b.block;
         let o = self.orders[id.0 as usize];
         let opp = match o.side {
             Side::Bid => Side::Ask,
@@ -1827,33 +1993,27 @@ impl State {
         filled
     }
 
-    /// Impact mode: the event's flow goes to the resting orders in price
-    /// then time priority, each lot to one order.
-    fn on_event_impact(&mut self, book: &Book, e: &Event) {
-        let (traded, left) = self.effective_sizes(book, e);
-        let mut pool = match e.kind {
-            EventKind::Add { sz, .. } => sz.0,
-            _ => traded,
-        };
-        let mut order = std::mem::take(&mut self.impact_order);
+    /// The event's flow goes to the resting orders it reaches in price then
+    /// time priority, each lot to one order.
+    fn on_event_shared(&mut self, e: &Event, sizes: (u64, u64)) {
+        let mut pool = lots_offered(e, sizes.0);
+        let mut order = std::mem::take(&mut self.share_order);
         order.clear();
-        self.by_price.reached(e, traded, |id| order.push(id));
-        // Each resting order has a unique arrival index, so ties are impossible.
-        order.sort_unstable_by_key(|id| {
-            let o = &self.orders[id.0 as usize];
-            let px = match o.side {
-                Side::Bid => -o.px.0,
-                Side::Ask => o.px.0,
-            };
-            (o.side == Side::Ask, px, self.rested_at[id.0 as usize])
-        });
+        self.by_price.reached(e, sizes.0, |id| order.push(id));
+        if order.len() > 1 {
+            // Each resting order has its own place in time, so no ties.
+            order.sort_unstable_by_key(|id| {
+                let o = &self.orders[id.0 as usize];
+                priority_key(o.side, o.px, self.rested_at[id.0 as usize])
+            });
+        }
         for &id in &order {
-            let filled = self.offer(id, e, (traded, left), Some(&mut pool));
+            let filled = self.offer(id, e, sizes, Some(&mut pool));
             if filled > 0 {
                 self.record_fill(self.slots[id.0 as usize], filled, e);
             }
         }
-        self.impact_order = order;
+        self.share_order = order;
     }
 
     fn apply_cancel(&mut self, id: OrderId) {
@@ -1952,13 +2112,19 @@ impl Observer for State {
             }
         }
         if self.cfg.impact {
-            self.on_event_impact(book, e);
+            // Also with nothing resting: it keeps what takers took current.
+            let sizes = self.effective_sizes(book, e);
+            self.on_event_shared(e, sizes);
             return;
         }
         if self.resting.is_empty() {
             return;
         }
         let sizes = event_sizes(book, e);
+        if self.cfg.flow == Flow::Shared {
+            self.on_event_shared(e, sizes);
+            return;
+        }
         // Fills are recorded in the order of `resting`, so visit the
         // orders the event can reach in that order.
         let mut reached = std::mem::take(&mut self.reached);
@@ -3459,10 +3625,11 @@ mod tests {
 
     #[test]
     #[allow(clippy::many_single_char_names)]
-    fn in_impact_mode_one_lot_fills_one_order() {
+    fn one_lot_fills_one_order() {
         // Two of our bids at 100, the earlier one first; a historical sell
-        // of 3 through 100 fills both in default mode, in turn with impact.
-        let run = |impact: bool| {
+        // of 3 through 100 fills them in turn, with impact or without, and
+        // both when each order reads the flow on its own.
+        let run = |flow: Flow, impact: bool| {
             let mut e = Ev(Vec::new());
             e.add(10, 1, BID, 99, 5);
             e.add(10, 2, ASK, 110, 1);
@@ -3472,6 +3639,7 @@ mod tests {
             let mut s = Simulator::unverified(
                 r,
                 SimConfig {
+                    flow,
                     impact,
                     ..SimConfig::default()
                 },
@@ -3483,8 +3651,10 @@ mod tests {
             step(&mut s);
             (s.order(a).filled.0, s.order(b).filled.0)
         };
-        assert_eq!(run(false), (2, 2));
-        assert_eq!(run(true), (2, 1));
+        assert_eq!(run(Flow::PerOrder, false), (2, 2));
+        assert_eq!(run(Flow::Shared, false), (2, 1));
+        assert_eq!(run(Flow::Shared, true), (2, 1));
+        assert_eq!(run(Flow::PerOrder, true), (2, 1), "impact always shares");
     }
 
     #[test]
@@ -3610,6 +3780,65 @@ mod tests {
         assert!(s.fills().is_empty(), "a modify never takes liquidity");
     }
 
+    /// Two of our bids at one price. The second pays for priority, so it
+    /// goes ahead of the first while that is young and paid less, and takes
+    /// the flow first; otherwise time decides.
+    #[test]
+    fn a_paying_order_goes_ahead_of_our_own_cheaper_one() {
+        const T: u64 = PRIORITY_FEES_LIVE_NS;
+        // Rates of our two orders, the ms between them, and whether a real
+        // order that paid more than either rests between them.
+        let run = |rates: [u64; 2], gap_ms: u64, blocker: bool, impact: bool| {
+            let mut e = Ev(Vec::new());
+            e.add(T, 1, BID, 99, 9);
+            e.add(T, 2, ASK, 110, 1);
+            let t1 = T + 1_000_000_000;
+            e.add(t1, 3, ASK, 110, 1); // our first order rests
+            if blocker {
+                e.add(t1 + 1_000_000, 4, BID, 100, 5);
+            } else {
+                e.add(t1 + 1_000_000, 4, ASK, 111, 5);
+            }
+            let t2 = t1 + gap_ms * 1_000_000;
+            e.add(t2, 5, ASK, 110, 1); // our second one rests
+            if blocker {
+                e.gone(t2 + 1, 4, BID, 100, RemoveReason::Cancel);
+            }
+            e.fill(t2 + 2, 1, BID, 99, 9, 6); // 3 lots print through us
+            let cfg = SimConfig {
+                impact,
+                ..SimConfig::default()
+            };
+            let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+            let mut s = Simulator::unverified(r, cfg)
+                .with_alo_priority(0, FxHashMap::from_iter([(4, 900)]));
+            step(&mut s);
+            s.set_alo_rate(rates[0]);
+            let first = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            step(&mut s);
+            step(&mut s);
+            s.set_alo_rate(rates[1]);
+            let second = s.submit(BID, Px(100), Sz(2), Tif::Alo);
+            while let Some(x) = s.step() {
+                x.unwrap();
+            }
+            (s.order(first).filled.0, s.order(second).filled.0)
+        };
+        for impact in [false, true] {
+            assert_eq!(run([0, 0], 100, false, impact), (2, 1), "time");
+            assert_eq!(run([0, 5], 100, false, impact), (1, 2), "paid more");
+            assert_eq!(run([5, 5], 100, false, impact), (2, 1), "paid the same");
+            assert_eq!(run([5, 9], 100, false, impact), (1, 2), "outbid a payer");
+            assert_eq!(run([0, 5], 500, false, impact), (2, 1), "window over");
+        }
+        // Order 4 paid 900: it goes ahead of our first one, so it is not
+        // between the two. Had it paid nothing it would be outbid as well.
+        assert_eq!(run([0, 5], 100, true, false), (1, 2));
+        // Our first one paid 1000, order 4 is behind it, and so are we.
+        assert_eq!(run([1_000, 1_001], 100, true, false), (1, 2));
+        assert_eq!(run([1_000, 901], 100, true, false), (2, 1));
+    }
+
     /// A splitmix64 stream for the seeded tests below.
     struct Rng(u64);
 
@@ -3697,12 +3926,13 @@ mod tests {
         }
         fn on_event(&mut self, book: &Book, e: &Event) {
             let st = &mut self.0;
-            if st.cfg.impact {
-                let (traded, left) = st.effective_sizes(book, e);
-                let mut pool = match e.kind {
-                    EventKind::Add { sz, .. } => sz.0,
-                    _ => traded,
+            if st.cfg.impact || st.cfg.flow == Flow::Shared {
+                let (traded, left) = if st.cfg.impact {
+                    st.effective_sizes(book, e)
+                } else {
+                    event_sizes(book, e)
                 };
+                let mut pool = lots_offered(e, traded);
                 let mut order = st.resting.clone();
                 order.sort_unstable_by_key(|id| {
                     let o = &st.orders[id.0 as usize];
@@ -3751,7 +3981,12 @@ mod tests {
             } else {
                 CancelTiming::AfterTakers
             },
-            impact: seed % 2 == 1,
+            flow: if seed.is_multiple_of(3) {
+                Flow::PerOrder
+            } else {
+                Flow::Shared
+            },
+            impact: seed % 3 == 1,
         };
         let replay = Replay::new(Book::default(), &ev, ReplayConfig::default());
         let mut s = Simulator::unverified(replay, cfg);
@@ -3796,16 +4031,16 @@ mod tests {
 
     #[test]
     fn price_index_changes_no_result() {
-        let (mut fills, mut anomalies) = ([0; 2], [0; 2]);
-        for seed in 0..200 {
+        let (mut fills, mut anomalies) = ([0; 3], [0; 3]);
+        for seed in 0..300 {
             let got = trade_at_random(seed, false);
             assert!(got == trade_at_random(seed, true), "seed {seed}");
-            let mode = usize::try_from(seed % 2).unwrap();
+            let mode = usize::try_from(seed % 3).unwrap();
             fills[mode] += got.1;
             anomalies[mode] += got.2;
         }
         // The comparison is worth something only if much happened, in
-        // both the plain and the impact mode.
+        // every mode.
         assert!(fills.iter().all(|&n| n > 2_000), "{fills:?}");
         assert!(anomalies.iter().all(|&n| n > 25), "{anomalies:?}");
     }

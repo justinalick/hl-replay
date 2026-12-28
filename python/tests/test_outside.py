@@ -1,0 +1,364 @@
+"""Outside prices and hedges (docs/outside-prices.md)."""
+
+import bisect
+
+import polars as pl
+import pytest
+
+import hyperghost
+from hyperghost import outside
+
+MS = 1_000_000
+
+
+@pytest.fixture(scope="module")
+def sol():
+    return hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
+
+
+@pytest.fixture(scope="module")
+def clock(sol):
+    return outside._clock(sol, "node")
+
+
+def _feed(times, bid=100.0, ask=101.0, sz=5.0, **kw):
+    n = len(times)
+    each = lambda v: v if isinstance(v, list) else [v] * n
+    return outside.Feed(pl.DataFrame({"exch_ns": times, "bid": each(bid), "ask": each(ask),
+                                      "bid_sz": each(sz), "ask_sz": each(sz)}), delay_ms=kw.pop("delay_ms", 0))
+
+
+class Call(hyperghost.Strategy):
+    def __init__(self, f):
+        self.f = f
+
+    def on_block(self, ctx):
+        self.f(ctx)
+
+
+class Quote(hyperghost.Strategy):
+    """One bid and one ask at the touch; hedges every fill on "x" if told to."""
+
+    def __init__(self, hedge=False):
+        self.hedge, self.side = hedge, {}
+
+    def on_block(self, ctx):
+        for oid, _px, sz, _liq in ctx.fills:
+            if self.hedge:
+                ctx.hedge("x", "sell" if self.side[oid] == "bid" else "buy", sz)
+        if not ctx.open and ctx.best_bid and ctx.best_ask:
+            self.side[ctx.submit("bid", ctx.best_bid, 1)] = "bid"
+            self.side[ctx.submit("ask", ctx.best_ask, 1)] = "ask"
+
+
+# --- time -------------------------------------------------------------------
+
+
+def test_the_node_clock_is_the_recorded_write_time(sol, clock):
+    import gzip
+    import json
+
+    stamps, seen = clock
+    written = {}
+    for path in sol._diffs:
+        with gzip.open(path, "rt") as f:
+            for line in f:
+                d = json.loads(line)
+                written[d["block_number"]] = pl.Series([d["local_time"]]).str.to_datetime(
+                    "%Y-%m-%dT%H:%M:%S%.f", time_unit="ns").dt.epoch("ns")[0]
+    heights = sol.events()["height"].unique(maintain_order=True).to_list()
+    assert len(heights) == len(stamps) == len(seen)
+    top = 0
+    want = [top := max(top, written[h]) for h in heights]
+    assert seen == want
+    lag = sorted(s - t for s, t in zip(seen, stamps))
+    assert 240 * MS < lag[len(lag) // 2] < 250 * MS
+
+
+@pytest.mark.parametrize("latency", [1, 4, 15])
+def test_no_price_from_after_the_block_was_seen_or_the_order_was_sent(sol, clock, latency):
+    """The feed says at each ms when it was received. Every order must rest
+    on a message received before the order landed, and by the time its block
+    was seen; and that message must be the newest such one."""
+    stamps, seen = clock
+    recv = list(range(stamps[0] - 5_000 * MS, seen[-1] + 5_000 * MS, 7 * MS))
+    feed = outside.Feed(pl.DataFrame({"recv_ns": recv, "stamp": recv}))
+    got, sent = [], {}
+
+    def on_block(ctx):
+        t = ctx.feeds["x"].stamp
+        got.append(t)
+        assert ctx.seen_ns == seen[ctx.block]
+        for oid in list(ctx.open):
+            ctx.cancel(oid)
+        sent[ctx.submit("bid", ctx.best_bid, 1)] = t
+
+    sim = outside.simulate(sol, Call(on_block), {"x": feed}, latency=latency, order_ms=3)
+    assert len(got) == len(stamps)
+    for i, t in enumerate(got):
+        lands = stamps[min(i + latency, len(stamps) - 1)] - 3 * MS
+        assert t == recv[bisect.bisect_right(recv, min(seen[i], lands)) - 1]
+    for oid, live in sim.orders.select("order_id", "live_block").iter_rows():
+        if live < len(stamps):
+            assert sent[oid] <= stamps[live] - 3 * MS
+    capped = sim.assumptions["outside"]["blocks_capped"]
+    assert capped == sum(stamps[min(i + latency, len(stamps) - 1)] - 3 * MS < s for i, s in enumerate(seen))
+    assert capped > (0.9 if latency == 1 else 0) * len(stamps)
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_random_delays_are_cut_at_the_shortest_that_can_be_drawn(sol, clock, as_dict):
+    """No order may land before the price it was sent on had arrived,
+    whatever delay it draws."""
+    stamps, seen = clock
+    span = stamps[-1] - stamps[0]
+    delays = hyperghost.Delays([(i * span // 40, "alo", 3 + i % 9) for i in range(40)], run_ms=5_000,
+                               cancel=4, taker=12)
+    got, sent = [], {}
+
+    def on_block(ctx):
+        got.append(ctx.prices_ns)
+        for oid in list(ctx.open):
+            ctx.cancel(oid)
+        sent[ctx.submit("bid", ctx.best_bid, 1)] = ctx.prices_ns
+
+    sim = outside.simulate(sol, Call(on_block), {"x": outside.Feed(pl.DataFrame({"recv_ns": stamps}))},
+                           latency=delays.to_dict() if as_dict else delays, seed=7)
+    assert got == [min(s, stamps[min(i + 3, len(stamps) - 1)]) for i, s in enumerate(seen)]
+    landed = sim.orders.drop_nulls("live_block").select("order_id", "live_block").rows()
+    assert len(landed) > 0.9 * len(stamps)
+    assert all(sent[oid] <= stamps[live] for oid, live in landed if live < len(stamps))
+    assert {"delays_drawn", "outside_prices"} <= {c["code"] for c in sim.caveats}
+
+
+@pytest.mark.parametrize("flow", ["shared", "per_order"])
+def test_the_flow_option_reaches_the_simulator(sol, flow):
+    feed = outside.Feed(pl.DataFrame({"recv_ns": [10**18]}))
+    plain = sol.simulate(Quote(), latency=4, flow=flow)
+    sim = outside.simulate(sol, Quote(), {"x": feed}, latency=4, flow=flow)
+    assert sim.assumptions["options"]["flow"] == flow
+    assert sim.fills.equals(plain.fills) and sim.pnl == plain.pnl
+
+
+def test_a_paid_taker_rate_assumes_the_soonest_landing(sol, clock):
+    stamps, seen = clock
+    got = []
+    feed = outside.Feed(pl.DataFrame({"recv_ns": stamps}))
+    outside.simulate(sol, Call(lambda c: got.append(c.prices_ns)), {"x": feed},
+                     latency=15, taker_rate_bps=8)
+    assert got[:-1] == [min(s, t) for s, t in zip(seen, stamps[1:])]
+
+
+def test_a_fixed_block_delay_and_data_without_a_clock(sol):
+    r = hyperghost.OxfordReplay(*hyperghost.fixture_paths())
+    stamps, _ = outside._clock(r, 0)
+    feed = outside.Feed(pl.DataFrame({"recv_ns": stamps}))
+    with pytest.raises(ValueError, match="block_seen=245"):
+        outside.simulate(r, Quote(), {"x": feed})
+    seen = []
+    outside.simulate(r, Call(lambda c: seen.append(c.seen_ns)), {"x": feed}, block_seen=245)
+    assert seen == [t + 245 * MS for t in stamps]
+    # Written minutes late by a node that was catching up: no clock.
+    gold = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
+    with pytest.raises(ValueError, match="catching up"):
+        outside.Feed.from_replay(gold)
+    assert outside.Feed.from_replay(gold, block_seen=100).delay_p50_ms == 100
+
+
+# --- the simulation is unchanged ----------------------------------------------
+
+
+def test_a_strategy_that_ignores_the_feeds_gets_the_plain_result(sol, clock):
+    opts = dict(latency=4, maker_fee=0.00015, taker_fee=0.00045)
+    plain = sol.simulate(Quote(), **opts)
+    sim = outside.simulate(sol, Quote(), {"x": _feed(clock[0])}, **opts)
+    assert plain.fills.height > 0
+    assert sim.fills.equals(plain.fills) and sim.orders.equals(plain.orders)
+    assert sim.pnl == plain.pnl
+    assert sim.total == {k: plain.pnl[k] for k in ("position", "gross", "fees", "net")}
+    assert sim.assumptions["strategy"] == "Quote"
+    a = dict(sim.assumptions)
+    assert a.pop("outside")
+    assert a == plain.assumptions
+
+
+def test_windows_carry_hedges_and_never_show_a_later_price(sol, clock, tmp_path):
+    """One window cut in two gives the same run, except that the last blocks
+    of a window may show older prices."""
+    fx = hyperghost.node_fixture_paths()
+    mid = tmp_path / "sol_1260155000_l4_checkpoint.json.gz"
+    sol.save_l4(str(mid), "SOL", block=1_260_155_000)
+    c0, c1 = fx["checkpoints"]
+
+    def two_windows():
+        yield hyperghost.NodeReplay(fx["diffs"], fx["fills"], [c0, str(mid)], "SOL", 2, to_block=1_260_155_000)
+        yield hyperghost.NodeReplay(fx["diffs"], fx["fills"], [str(mid), c1], "SOL", 2)
+
+    feed = {"x": _feed(clock[0])}
+    opts = dict(hedges={"x": outside.Hedge(5, 0.0004)}, latency=4)
+    cuts = {}
+
+    class Rec(Quote):
+        def on_block(self, ctx):
+            cuts.setdefault(id(self), []).append(ctx.prices_ns)
+            super().on_block(ctx)
+
+    a, b = Rec(True), Rec(True)
+    whole = outside.simulate(sol, a, feed, **opts)
+    parts = outside.simulate(two_windows(), b, feed, **opts)
+    assert whole.hedges.height > 0
+    assert parts.fills.equals(whole.fills) and parts.hedges.equals(whole.hedges)
+    assert parts.total == whole.total
+    x, y = cuts[id(a)], cuts[id(b)]
+    assert len(x) == len(y) and all(q <= p for p, q in zip(x, y))
+    assert sum(p != q for p, q in zip(x, y)) <= 4
+
+
+# --- hedges -------------------------------------------------------------------
+
+
+def _at(block, act, out):
+    """Act at one block, and collect each answer with the block it came in."""
+    def f(ctx):
+        out.extend((ctx.block, h) for h in ctx.hedge_fills)
+        if ctx.block == block:
+            act(ctx)
+    return Call(f)
+
+
+def test_a_hedge_fills_at_the_quote_in_force_when_it_arrives(sol, clock):
+    _, seen = clock
+    t = seen[100]  # sent then, there 20 ms later
+    feed = _feed([t, t + 20 * MS, t + 20 * MS + 1], bid=[100.0, 102.0, 104.0], ask=[101.0, 103.0, 105.0])
+    out = []
+    state = []
+
+    def act(ctx):
+        a, b = ctx.hedge("x", "buy", 2), ctx.hedge("x", "sell", 1)
+        state.append((a, b, dict(ctx.hedge_pending), dict(ctx.hedge_position)))
+
+    sim = outside.simulate(sol, _at(100, act, out), {"x": feed},
+                           hedges={"x": outside.Hedge(20, 0.001, max_quote_age_ms=10**7)}, latency=4)
+    assert state == [(0, 1, {0: ("x", "buy", 2.0), 1: ("x", "sell", 1.0)}, {"x": 0.0})]
+    assert sim.hedges["px"].to_list() == [103.0, 102.0]
+    assert sim.hedges["status"].to_list() == ["filled", "filled"]
+    assert sim.hedges["sent_ns"].to_list() == [t, t]
+    assert sim.hedges["arrive_ns"].to_list() == [t + 20 * MS] * 2
+    # Known one more trip later, at the first block seen by then.
+    first = bisect.bisect_left(seen, t + 40 * MS)
+    assert [(b, h["id"]) for b, h in out] == [(first, 0), (first, 1)]
+    p = sim.hedge_pnl["x"]
+    assert p["position"] == 1.0 and p["mark"] == 104.5
+    assert p["cash"] == pytest.approx(-2 * 103 + 102)
+    assert p["fees"] == pytest.approx(0.001 * (206 + 102))
+    assert p["net"] == pytest.approx(-104 + 104.5 - 0.308)
+    assert sim.total["net"] == pytest.approx(sim.pnl["net"] + p["net"])
+
+
+def test_hedges_share_the_size_shown(sol, clock):
+    t = clock[1][100]
+    feed = _feed([t, t + 500 * MS], sz=3.0)
+
+    def f(ctx):
+        if ctx.block == 100:
+            for sz in (2, 2, 2):
+                ctx.hedge("x", "buy", sz)
+            ctx.hedge("x", "sell", 1)
+        elif ctx.seen_ns > t + 600 * MS and not f.done:
+            f.done = True
+            ctx.hedge("x", "buy", 1)
+    f.done = False
+    sim = outside.simulate(sol, Call(f), {"x": feed}, hedges={"x": outside.Hedge(0, 0)}, latency=4)
+    assert sim.hedges["filled"].to_list() == [2.0, 1.0, 0.0, 1.0, 1.0]
+    assert sim.hedges["status"].to_list() == ["filled", "partial", "missed", "filled", "filled"]
+    assert sim.hedge_pnl["x"]["unfilled"] == 2
+
+
+def test_a_hole_in_the_recording_or_an_empty_side_is_not_a_price(sol, clock):
+    t = clock[1][100]
+    hedge = lambda ctx: (ctx.hedge("x", "buy", 1), ctx.hedge("x", "sell", 1))
+    old = _feed([t - 5_001 * MS])
+    sim = outside.simulate(sol, _at(100, hedge, []), {"x": old}, hedges={"x": outside.Hedge(0, 0)}, latency=4)
+    assert sim.hedges["status"].to_list() == ["no_quote"] * 2
+    assert sim.hedge_pnl["x"]["position"] == 0 and sim.total["net"] == 0
+    one = _feed([t], ask=[None], sz=[1.0])
+    sim = outside.simulate(sol, _at(100, hedge, []), {"x": one}, hedges={"x": outside.Hedge(0, 0)}, latency=4)
+    assert sim.hedges["status"].to_list() == ["no_quote", "filled"]
+    # Open at the end with no mark left: no made-up net.
+    assert sim.hedge_pnl["x"]["net"] is None and sim.total["net"] is None
+
+
+def test_a_hedge_on_another_hyperliquid_market_takes_the_worse_quote(sol, clock):
+    stamps, seen = clock
+    feed = outside.Feed.from_replay(sol)
+    top = sol.top_of_book()
+    ids = []
+
+    def f(ctx):
+        if ctx.block % 500 == 100:
+            ids.append(ctx.hedge("x", "buy", 0.01))
+    sim = outside.simulate(sol, Call(f), {"x": feed}, hedges={"x": outside.Hedge(30, 0)}, latency=4)
+    assert len(ids) > 10
+    for sent, px in sim.hedges.filter(pl.col("px").is_not_null()).select("sent_ns", "px").iter_rows():
+        after = bisect.bisect_left(stamps, sent + 30 * MS)
+        before = after if stamps[after] == sent + 30 * MS else after - 1
+        assert px == max(top["ask_px_0"][before], top["ask_px_0"][after])
+
+
+# --- refusals -------------------------------------------------------------------
+
+T = 1_797_448_000_000_000_000
+
+
+@pytest.mark.parametrize("cols, kw, match", [
+    ({"bid": [1.0]}, {}, "needs recv_ns"),
+    ({"exch_ns": [T]}, {}, "needs recv_ns"),
+    ({"recv_ns": [T]}, {"delay_ms": 1}, "leave delay_ms out"),
+    ({"exch_ns": [T]}, {"delay_ms": -1}, "0 or more"),
+    ({"recv_ns": [T // 1_000]}, {}, "not in ns"),
+    ({"recv_ns": [T, None]}, {}, "no nulls"),
+    ({"recv_ns": [float(T)]}, {}, "integers"),
+    ({"recv_ns": pl.Series([], dtype=pl.Int64)}, {}, "empty"),
+    ({"recv_ns": [T], "bid": [2.0], "ask": [1.0]}, {}, "above the ask"),
+    ({"recv_ns": [T], "bid": [0.0], "ask": [1.0]}, {}, "positive"),
+    ({"recv_ns": [T], "exch_ns": [T + 5 * MS]}, {}, "clocks disagree"),
+])
+def test_bad_feeds_are_refused(cols, kw, match):
+    with pytest.raises(ValueError, match=match):
+        outside.Feed(pl.DataFrame(cols), **kw)
+
+
+def test_bad_runs_are_refused(sol, clock):
+    good = _feed(clock[0])
+    h = outside.Hedge(1, 0)
+    with pytest.raises(ValueError, match="has no feed"):
+        outside.simulate(sol, Quote(), {"x": good}, hedges={"y": h})
+    with pytest.raises(ValueError, match="needs exch_ns, bid and ask"):
+        outside.simulate(sol, Quote(), {"x": outside.Feed(pl.DataFrame({"recv_ns": [T]}))}, hedges={"x": h})
+    with pytest.raises(ValueError, match="cover the same time"):
+        outside.simulate(sol, Quote(), {"x": _feed([clock[1][-1] + 1])}, latency=4)
+    with pytest.raises(ValueError, match="no hedge venue"):
+        outside.simulate(sol, _at(5, lambda c: c.hedge("x", "buy", 1), []), {"x": good})
+    for side, sz in (("bid", 1), ("buy", 0), ("buy", float("nan"))):
+        with pytest.raises(ValueError):
+            outside.simulate(sol, _at(5, lambda c: c.hedge("x", side, sz), []), {"x": good}, hedges={"x": h})
+    with pytest.raises(ValueError):
+        outside.Hedge(-1, 0)
+
+    class Early(hyperghost.Strategy):
+        def on_start(self, ctx):
+            assert ctx.feeds == {"x": None}
+            ctx.hedge("x", "buy", 1)
+
+    with pytest.raises(ValueError, match="before the first block"):
+        outside.simulate(sol, Early(), {"x": good}, hedges={"x": h})
+
+
+def test_results_say_what_they_rest_on(sol, clock):
+    import json
+
+    sim = outside.simulate(sol, Quote(), {"x": _feed(clock[0])}, hedges={"x": outside.Hedge(5, 0.0004)}, latency=1)
+    json.dumps(sim.assumptions, allow_nan=False)
+    assert [c["code"] for c in sim.caveats][-2:] == ["outside_prices", "hedge_at_the_touch"]
+    assert "latency is too short" in sim.caveats[-2]["text"]
+    assert sim.hedges.schema["px"] == pl.Float64
