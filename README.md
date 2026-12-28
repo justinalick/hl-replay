@@ -1,26 +1,17 @@
 <img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/logo.svg" alt="" width="72" align="right">
 
-# hyperghost
+# hyperghost · Hyperliquid L4 replay and backtesting
 
 [![CI](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml/badge.svg)](https://github.com/justinalick/hyperghost/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/hyperghost?label=pypi)](https://pypi.org/project/hyperghost/)
 [![crates.io](https://img.shields.io/crates/v/hyperghost)](https://crates.io/crates/hyperghost)
 [![docs.rs](https://img.shields.io/docsrs/hyperghost)](https://docs.rs/hyperghost)
 
-**Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
+**Would your order have filled?** Replay Hyperliquid’s order book in Rust or Python. Measure queue position, simulate fills and vary latency in blocks.
 
-hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and fills hypothetical orders against the real flow, with exact queue position and latency in blocks. It is free, and you need no node, vendor or account to start.
+**[▶ Replay one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · [Run Python below](#try-it) · [Test latency sensitivity](https://justinalick.github.io/hyperghost/backtest/) · [Follow a node](https://justinalick.github.io/hyperghost/live/)
 
-**[Docs and tutorials](https://justinalick.github.io/hyperghost/)** for researchers, bot builders and node operators. Rust API: [docs.rs/hyperghost](https://docs.rs/hyperghost).
-
-## Evidence
-
-| | |
-|---|---|
-| **The book is right** | Replayed from one node checkpoint to the next, all **11,939 orders** match, in exact queue order at all 9,255 price levels. Any mismatch stops the run. [How it is tested](https://justinalick.github.io/hyperghost/correctness/) |
-| **The fills are close to real ones** | Hide a real resting order, submit a copy, compare fills. The copy got **64%** of the real fills by value, where **68%** was the most it could find: hiding an order also deletes the trades that hit it. Ten days of BTC, ETH and SOL, July 2026. [Results, intervals and seven other coins](https://justinalick.github.io/hyperghost/fidelity-july/) |
-| **It is fast** | **78 ns** per book update at the median, 327 ns at p99, on an hour of BTC (Oxford data, shared cloud VM). No heap allocation in the replay. [Benchmarks](https://justinalick.github.io/hyperghost/benchmarks/) |
-| **It answers real questions** | Hyperliquid cancels quotes before takers trade. Without that rule, **10.4%** of maker volume would move to quotes their owners had canceled, and at most 0.9% would be added. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
+In the browser, step through a block. Watch quotes disappear before takers trade. The clip uses recorded Oxford data. No install or account required.
 
 ## Try it
 
@@ -28,7 +19,7 @@ hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and fills
 pip install hyperghost
 ```
 
-Python 3.9+ on Linux, macOS or Windows. No Rust needed.
+Python 3.9+ on Linux, macOS or Windows. The wheel includes the recording.
 
 ```python
 import hyperghost
@@ -62,6 +53,15 @@ filled 10.00 SOL at 53.862 in block 1260150340
 
 The install also gives a `hyperghost` command that checks data, extracts markets, follows a live node and exports to hftbacktest: `hyperghost --help`.
 
+## Evidence
+
+| | |
+|---|---|
+| **The book is right** | Replayed from one node checkpoint to the next, all **11,939 orders** match, in exact queue order at all 9,255 price levels. Any mismatch stops the run. [How it is tested](https://justinalick.github.io/hyperghost/correctness/) |
+| **The fills are close to real ones** | Hide a real resting order, submit a copy, compare fills. The copy got **64%** of the real fills by value, where **68%** was the most it could find: hiding an order also deletes the trades that hit it. Ten days of BTC, ETH and SOL, July 2026. [Results, intervals and seven other coins](https://justinalick.github.io/hyperghost/fidelity-july/) |
+| **Replay only** | **78 ns** per book update at the median, 327 ns at p99, on an hour of BTC (Oxford data, shared cloud VM). Excludes live feed delay. [Benchmarks](https://justinalick.github.io/hyperghost/benchmarks/) |
+| **It answers real questions** | Hyperliquid cancels quotes before takers trade. Without that rule, **10.4%** of maker volume would move to quotes their owners had canceled, and at most 0.9% would be added. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
+
 ## Data
 
 - **Bundled:** 12 minutes each of SOL and the HIP-3 market xyz:GOLD from our node (December 2026, addresses pseudonymized), and 3 minutes of BTC from the Oxford dataset.
@@ -79,16 +79,11 @@ The install also gives a `hyperghost` command that checks data, extracts markets
 
 [Every limit](https://justinalick.github.io/hyperghost/limits/) and [every number we had to correct](https://justinalick.github.io/hyperghost/corrections/).
 
-## How it works
+## Documentation
 
-A Rust core with Python bindings.
+[Guides and notebooks](https://justinalick.github.io/hyperghost/) · [Rust API](https://docs.rs/hyperghost) · [Design](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md) · [Studies](https://justinalick.github.io/hyperghost/results/)
 
-1. **Read** the node's files and checkpoints ([`node.rs`](https://github.com/justinalick/hyperghost/blob/main/src/node.rs)).
-2. **Replay** each block in Hyperliquid's order: post-only orders, then cancels, then takers ([`replay.rs`](https://github.com/justinalick/hyperghost/blob/main/src/replay.rs), [`book.rs`](https://github.com/justinalick/hyperghost/blob/main/src/book.rs)).
-3. **Check** the book against the next checkpoint, and stop if they differ.
-4. **Simulate** your order: it fills when trades use up the queue ahead of it or cross its price ([`sim.rs`](https://github.com/justinalick/hyperghost/blob/main/src/sim.rs)).
-
-More in the [design notes](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md), the [usage guide](https://justinalick.github.io/hyperghost/usage/), and the [other studies and tools](https://justinalick.github.io/hyperghost/results/). In Rust: `cargo install --locked hyperghost` (1.87+).
+Rust 1.87+ · `cargo install --locked hyperghost`
 
 ## Cite and license
 

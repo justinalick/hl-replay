@@ -82,6 +82,8 @@ def run(python: str) -> int:
         raise SystemExit(f"hyperghost imports from the checkout ({probe}); install the wheel")
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    if len(readme.split()) >= 800:
+        raise SystemExit("Keep README.md below 800 words")
     m = re.search(r"^## Try it\n.*?^```python\n(.*?)^```\n\s*^```text\n(.*?)^```", readme, re.M | re.S)
     if not m:
         raise SystemExit("README.md: no python block followed by a text block under 'Try it'")
