@@ -75,6 +75,7 @@ use super::trade::Trade;
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
+use crate::oidmap::{OidBuildHasher, OidSet};
 use crate::sim::ALO_PRIORITY_WINDOW_NS;
 
 /// An order resting before the first event.
@@ -278,7 +279,7 @@ pub fn join_with(
         trades,
         scale,
         next_trade: 0,
-        touched: FxHashSet::with_capacity_and_hasher(diffs.len() / 2, FxBuildHasher),
+        touched: OidSet::with_capacity_and_hasher(diffs.len() / 2, OidBuildHasher::default()),
         prev_ts: None,
         own: Vec::with_capacity(diffs.len()),
         user: Vec::with_capacity(diffs.len()),
@@ -311,7 +312,7 @@ struct Joiner<'a> {
     /// Index of the first trade no fill has claimed yet.
     next_trade: usize,
     /// Orders some diff has touched.
-    touched: FxHashSet<u64>,
+    touched: OidSet,
     prev_ts: Option<u64>,
     /// Per event, its own class, or `None` for a side effect (see
     /// [`Self::classify`]).

@@ -65,6 +65,7 @@ use std::fmt;
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale};
+use crate::oidmap::{OidBuildHasher, OidSet};
 use crate::oxford::index::StatusIndex;
 use crate::oxford::join::{JoinIssue, Joined};
 use crate::oxford::status::{StatusRecord, order_type_id, status_id, tif_id};
@@ -258,7 +259,7 @@ impl<'a> Tables<'a> {
 #[derive(Default)]
 struct Seen {
     /// Orders with an add.
-    added: FxHashSet<u64>,
+    added: OidSet,
     /// Orders whose last event is a trade that left them empty.
     emptied: FxHashSet<u64>,
     /// Seeds of unknown size (only a fill removes them) not yet removed.
@@ -352,7 +353,11 @@ pub fn replay_oxford(
         trades_off_book: joined.trades_off_book,
         ..Report::default()
     };
-    let mut seen = Seen::default();
+    let mut seen = Seen {
+        // Sized for the window's adds, so the set never grows mid-run.
+        added: OidSet::with_capacity_and_hasher(joined.events.len() / 2, OidBuildHasher::default()),
+        ..Seen::default()
+    };
     let first_ts = statuses.iter().map(|r| r.ts).min();
     for s in &joined.seeds {
         let fail = |check, detail| Violation {
@@ -863,7 +868,7 @@ fn check_coverage(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &FxHashSet<u64>,
+    added: &OidSet,
     report: &mut Report,
 ) -> Result<(), Violation> {
     let adds = joined
@@ -917,7 +922,7 @@ fn check_takers(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &FxHashSet<u64>,
+    added: &OidSet,
     report: &mut Report,
 ) -> Result<(), Violation> {
     const CHECK: &str = "a taker's trades add up to the size its statuses report";
@@ -1009,7 +1014,7 @@ fn check_ended_orders(
     joined: &Joined,
     statuses: &[StatusRecord],
     t: &Tables,
-    added: &FxHashSet<u64>,
+    added: &OidSet,
 ) -> Result<(), Violation> {
     let seeded: FxHashSet<u64> = joined.seeds.iter().map(|s| s.oid).collect();
     for r in statuses {

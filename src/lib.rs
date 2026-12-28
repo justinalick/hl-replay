@@ -99,6 +99,7 @@ pub mod order_latency;
 pub mod native;
 pub mod node;
 pub mod num;
+mod oidmap;
 pub mod own;
 pub mod oxford;
 pub mod predict;
