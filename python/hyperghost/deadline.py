@@ -105,10 +105,13 @@ class DecisionGate:
                         self.snapshots[coin] = _uint(snap["height"])
                     else:
                         u = data["Updates"]
-                        coin = u["coin"]
-                        if coin not in self.snapshots or coin in self.pending:
+                        coin, height = u["coin"], _uint(u["height"])
+                        if coin not in self.snapshots:
                             raise ValueError
-                        self.pending[coin] = _uint(u["height"])
+                        if coin in self.pending and (
+                                self.last or height <= self.pending[coin]):
+                            raise ValueError
+                        self.pending[coin] = height
                 elif channel == "blockEnd":
                     self._marker(data)
             except (TypeError, ValueError, KeyError, AttributeError):
@@ -120,14 +123,19 @@ class DecisionGate:
         if not isinstance(stamp, str) or not stamp.isascii() or not stamp.isdecimal():
             raise ValueError
         distance = _uint(data["blocksSinceVerified"])
-        if self.snapshots.keys() != self.markets or any(v != h for v in self.pending.values()):
+        # Blocks can pass between the book subscriptions and the first marker.
+        # The server sends every update after a snapshot, so earlier heights
+        # are complete there. After any later reset they must be current.
+        first = self.last is None
+        if self.snapshots.keys() != self.markets or any(
+                v > h or (v != h and not first) for v in self.pending.values()):
             raise ValueError
         if data["reset"] is not self.rebuilding:
             raise ValueError
         if self.rebuilding:
             if self.last and g <= self.last[0]:
                 raise ValueError
-            if any(v not in (h, h - 1) for v in self.snapshots.values()):
+            if any(v > h or (v < h - 1 and not first) for v in self.snapshots.values()):
                 raise ValueError
         elif data["reset"] is not False or not self.last or self.last[:3] != (g, seq-1, h-1):
             raise ValueError

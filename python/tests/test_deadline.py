@@ -70,6 +70,31 @@ def test_quiet_block_partial_and_reset():
     assert gate.eligible() == (2, 0, 5)
 
 
+def test_blocks_pass_while_subscribing():
+    def update(height):
+        return dict(channel="l4Book", data={"Updates": dict(coin="SOL", height=height)})
+
+    def fresh():
+        return DecisionGate(["SOL"], lambda event: True, [].append, clock=Clock(), max_age_ns=10,
+                            max_silence_ns=5, max_unverified=3, interval_ns=1)
+
+    gate = fresh()
+    for message in (snapshot(1), update(3), update(4), end(6, 1, 9)):
+        gate.observe(message)
+    assert gate.eligible() == (1, 9, 6)
+    # From the first marker on, two updates of one market need a marker between.
+    gate.observe(update(7))
+    gate.observe(update(8))
+    assert gate.eligible() is None
+
+    for messages in ((snapshot(1), update(4), update(4), end(6)),
+                     (snapshot(1), update(7), end(6)), (snapshot(7), end(6))):
+        gate = fresh()
+        for message in messages:
+            gate.observe(message)
+        assert gate.eligible() is None
+
+
 def test_wall_step():
     gate, _ = make()
     gate.clock.now = 80

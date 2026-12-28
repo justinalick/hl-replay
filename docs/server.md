@@ -128,7 +128,8 @@ On a dedicated connection subscribe to each required `l4Book` first, then
 send `{"method":"subscribe","subscription":{"type":"blockEnd"}}`. Keep
 subscriptions fixed for that connection. The CLI polls one block at a time
 while any such client is connected. This increases work for the entire
-server during bursts. Embedded servers should use `server.poll(&mut live)`
+server during bursts. On the SOL recording, one such client raised the time to
+catch up on 8,980 blocks from 0.23 to 0.47 s. Embedded servers should use `server.poll(&mut live)`
 followed by `server.service(&live, &progress.notes)` on every turn.
 The older batch loop can skip heights and must not drive decisions.
 
