@@ -116,6 +116,21 @@ These are two windows of 12 minutes, eight hours apart, and 36 filled orders is 
 
 Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--first-in-block`. The simulator reads books and fills rather than trades, so `run` first works out whom each trade would have hit had the listed orders never existed.
 
+## hftbacktest on the same test
+
+[hftbacktest](https://github.com/nkaz001/hftbacktest) 0.9.4, the Rust crate, through [`examples/fill_test_hftbacktest.rs`](../examples/fill_test_hftbacktest.rs). The example reads the two public files and nothing else. These settings and limits were written down before the first score.
+
+**Settings.** Its order-by-order (L3) feed with `L3FIFOQueueModel`, `NoPartialFillExchange` (the only exchange model it has for L3), zero latency, no fees, post-only (`GTX`) orders. It runs twice:
+
+- *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. Cancels arrive just before the block's first unscheduled trade. This is all that the test says, so it is the fairest score of its matching.
+- *Before the block*: each order and cancel arrives just before its block's first event. This is what you get from a feed that has block times only, such as the one `hyperghost export hftbacktest` writes. Compare it with hyperghost's "first in its block".
+
+**What its feed can't express**, so these are not errors in its code:
+
+- A trade needs the id of the order it hit. The test doesn't give one, so the example works out whom each trade would have hit had the listed orders never existed, as hyperghost's own run does. Size that finds nobody trades with a made-up order at the back.
+- A paid place in the queue. The feed adds every order at the back, so an order that paid to go ahead stays behind the simulated order.
+- A partial fill. The first trade that reaches an order fills all of it, so an order that really got part of its size can't have the exact size.
+
 ## What a good score doesn't show
 
 - **That your fills are right for an order you never sent.** The recorded trades include size that traded at a price only because the real order was there. Without it, that taker might have paid the next price. The [held-out tests](fidelity-node.md) look at the problem from the other side.
