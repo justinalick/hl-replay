@@ -80,7 +80,7 @@ All of group 1 is taken first, then group 2, then group 3, each in a fixed rando
 
 ## How it is scored
 
-These rules were committed before any simulator was scored:
+These rules were committed before any simulator was scored, except one added on 2026-12-28: a fill before the placement block is an error.
 
 - Each group is reported on its own. There is no single grade: thousands of easy orders would hide the ones that matter.
 - **Filled:** how many your simulator filled at all, how many with the exact size, how many starting in the right block, and how much of the traded size it matched (for each order the smaller of yours and the real one).
