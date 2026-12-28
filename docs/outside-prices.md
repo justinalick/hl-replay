@@ -97,7 +97,7 @@ Bad input raises: times not in ns, a bid above its ask, messages received before
 A block's stamp is not when you have the block. In the bundled SOL recording the node wrote a block a median 245 ms after its stamp ([order-latency.md](order-latency.md#the-clock-trap)), and in 245 ms an outside price can move. So each block has two times:
 
 - **`ctx.seen_ns`, when the strategy has the block.** By default the node's own write time, read from the diffs (`block_seen="node"`). Data without one, such as the Zenodo datasets, needs `block_seen=<ms after the stamp>`. Hedges leave at this time.
-- **`ctx.prices_ns`, the latest an outside price can have been received.** Usually the same. It is earlier when `latency` is too short: an order that lands before the node had written the block it reacts to can't have used a price from in between. The cut is the stamp of the block the order lands in, less `order_ms`, the least time an order needs to get there (0 by default).
+- **`ctx.prices_ns`, the latest an outside price or a hedge's answer can have been received.** Usually the same. It is earlier when `latency` is too short: an order that lands before the node had written the block it reacts to can't have used a price from in between. The cut is the stamp of the block the order lands in, less `order_ms`, the least time an order needs to get there (0 by default).
 
 `sim.assumptions["outside"]["blocks_capped"]` counts the blocks where the cut applied. On the SOL recording that is nearly all of them at `latency=1` and a third at 4. If it is large, `latency` is wrong for your node; the cut keeps later outside prices out but does not make the Hyperliquid book any older.
 
@@ -109,7 +109,7 @@ With [random delays](random-delays.md) (`latency=Delays(...)`) no order knows it
 
 - It arrives `delay_ms` after `ctx.seen_ns` and fills at the best quote in force then, by `exch_ns`.
 - It gets at most the size shown, less what your earlier hedges took from the same message. The rest is not filled; send another.
-- The strategy learns the result `delay_ms` later, in `ctx.hedge_fills`. Until then the order is in `ctx.hedge_pending` and not yet in `ctx.hedge_position`, so count both before you hedge again.
+- The answer comes back `delay_ms` later. The strategy gets it in `ctx.hedge_fills` at the first block whose `ctx.prices_ns` is not before that, because a fill price is an outside price too. Until then the order is in `ctx.hedge_pending` and not yet in `ctx.hedge_position`, so count both before you hedge again.
 - If the last quote is older than `max_quote_age_ms` (5 s by default), the recording has a hole: the hedge does not fill, with status `no_quote`.
 - On a Hyperliquid market (`Feed.from_replay`) it fills at the worse of the quotes before and after the block it lands in, since the data does not say where in the block it would run.
 

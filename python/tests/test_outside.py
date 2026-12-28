@@ -106,6 +106,27 @@ def test_no_price_from_after_the_block_was_seen_or_the_order_was_sent(sol, clock
     assert capped > (0.9 if latency == 1 else 0) * len(stamps)
 
 
+@pytest.mark.parametrize("latency", [1, 4])
+def test_no_hedge_answer_from_after_the_order_was_sent(sol, clock, latency):
+    """A hedge's fill price is an outside price too: a strategy must not see
+    one that came back after its order had to be on its way."""
+    stamps, seen = clock
+    feed = _feed(list(range(stamps[0] - 5_000 * MS, seen[-1] + 5_000 * MS, 7 * MS)))
+    known, told, late = {}, [], []
+
+    def on_block(ctx):
+        told.extend((h["id"], ctx.prices_ns) for h in ctx.hedge_fills)
+        late.extend(h["id"] for h in ctx.hedge_fills if h["known_ns"] > ctx.prices_ns)
+        out = [i for i, k in known.items() if k > ctx.prices_ns]
+        assert sorted(ctx.hedge_pending) == out
+        assert ctx.hedge_position["x"] == len(known) - len(out)
+        known[ctx.hedge("x", "buy", 1)] = ctx.seen_ns + 2 * 20 * MS
+
+    outside.simulate(sol, Call(on_block), {"x": feed}, hedges={"x": outside.Hedge(20, 0)}, latency=latency)
+    assert len(told) > 0.9 * len(stamps)
+    assert late == []
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 def test_random_delays_are_cut_at_the_shortest_that_can_be_drawn(sol, clock, as_dict):
     """No order may land before the price it was sent on had arrived,
@@ -227,7 +248,7 @@ def _at(block, act, out):
 
 
 def test_a_hedge_fills_at_the_quote_in_force_when_it_arrives(sol, clock):
-    _, seen = clock
+    stamps, seen = clock
     t = seen[100]  # sent then, there 20 ms later
     feed = _feed([t, t + 20 * MS, t + 20 * MS + 1], bid=[100.0, 102.0, 104.0], ask=[101.0, 103.0, 105.0])
     out = []
@@ -244,8 +265,9 @@ def test_a_hedge_fills_at_the_quote_in_force_when_it_arrives(sol, clock):
     assert sim.hedges["status"].to_list() == ["filled", "filled"]
     assert sim.hedges["sent_ns"].to_list() == [t, t]
     assert sim.hedges["arrive_ns"].to_list() == [t + 20 * MS] * 2
-    # Known one more trip later, at the first block seen by then.
-    first = bisect.bisect_left(seen, t + 40 * MS)
+    # Known one more trip later, at the first block whose order can still
+    # rest on it.
+    first = next(i for i, w in enumerate(seen) if min(w, stamps[i + 4]) >= t + 40 * MS)
     assert [(b, h["id"]) for b, h in out] == [(first, 0), (first, 1)]
     p = sim.hedge_pnl["x"]
     assert p["position"] == 1.0 and p["mark"] == 104.5
