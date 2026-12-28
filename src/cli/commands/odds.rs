@@ -19,7 +19,7 @@ fn ranking(scored: &mut [(f64, bool)]) -> Option<f64> {
         good += g;
         bad += b;
     }
-    (good > 0.0 && bad > 0.0).then(|| wins / (good * bad))
+    (good > 0.0 && bad > 0.0).then_some(wins / (good * bad))
 }
 
 /// Chances and outcomes of one model at one horizon.
