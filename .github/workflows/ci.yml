@@ -100,7 +100,8 @@ jobs:
       # The websocket server (feature "server") is off by default.
       - run: cargo clippy --features server --all-targets -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo test --features server --test server_fixture
+      # --lib and native_alloc: the local binary feed's tests exist only with this feature.
+      - run: cargo test --features server --lib --test native_alloc --test server_fixture
         if: ${{ !cancelled() }}
       # Fill review, benchmark verification and block manifests (feature "tools") are off by default.
       - run: cargo clippy --features tools --all-targets -- -D warnings
