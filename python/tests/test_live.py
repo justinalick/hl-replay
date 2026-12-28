@@ -198,3 +198,40 @@ def test_a_paying_order_live():
 def test_replica_cmds_needs_asset_ids(tmp_path):
     with pytest.raises(ValueError, match="xyz:GOLD"):
         hyperghost.Live(tmp_path, tmp_path, {"xyz:GOLD": 4}, replica_cmds=tmp_path)
+
+
+def test_optional_l4_preserves_catchup_and_executions(tmp_path):
+    ck = tmp_path / "ck"
+    ck.mkdir()
+    shutil.copy(FIX / f"sol_{SEED}_l4_checkpoint.json.gz", ck)
+    for kind in ("raw_book_diffs", "fills"):
+        folder = tmp_path / f"node_{kind}_by_block" / "hourly" / "20260206"
+        folder.mkdir(parents=True)
+        (folder / "16").write_text("\n".join(lines(kind)[:200]) + "\n")
+
+    def capture(**kwargs):
+        live = hyperghost.Live(tmp_path, ck, {"SOL": 2}, watch=False)
+        with pytest.raises(ValueError):
+            live.poll_block(0, **kwargs)
+        rows = []
+        for update in live.block_updates(depth=2, seconds=15, **kwargs):
+            if update["block"] is None:
+                continue
+            assert update["health"]["serving"]
+            frame = update["markets"]["SOL"]
+            if kwargs:
+                assert "l4" not in frame
+            else:
+                assert frame.pop("l4")
+            rows.append((update["block"], update["block_time_ns"], frame))
+            if len(rows) == 200:
+                break
+        # Projection affects only delivery. Full queue state is still available.
+        assert live.l4("SOL")
+        assert live.poll_block(2, **kwargs)["block"] is None
+        return rows
+
+    expected = capture()
+    assert [h for h, _, _ in expected] == list(range(SEED + 1, SEED + 201))
+    assert sum(len(f["executions"]) for _, _, f in expected) == 5
+    assert capture(include_l4=False) == expected
