@@ -55,6 +55,10 @@ class OwnBook:
     """Copy Live.l4 tuples in book priority order. Unmapped orders are unknown."""
 
     def __init__(self, rows, owners, desk_accounts):
+        if isinstance(desk_accounts, str):
+            # frozenset("desk") is the letters d, e, s and k: the desk's own
+            # orders would count as outside size.
+            raise ValueError("desk accounts must be a collection of names")
         self.desk = frozenset(desk_accounts)
         if not self.desk or not all(
             isinstance(a, str) and a.strip() for a in self.desk
