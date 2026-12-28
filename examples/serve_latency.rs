@@ -29,6 +29,7 @@ use hyperghost::server::{Server, ServerConfig};
 use tungstenite::Message;
 
 struct Args {
+    trace: bool,
     root: Option<PathBuf>,
     checkpoints: Option<PathBuf>,
     market: (String, Scale),
@@ -38,6 +39,7 @@ struct Args {
 
 fn args() -> Args {
     let mut opts = Args {
+        trace: false,
         root: None,
         checkpoints: None,
         market: ("SOL".into(), Scale::perp(2)),
@@ -55,6 +57,7 @@ fn args() -> Args {
                 let (c, n) = m.split_once('=').expect("--market COIN=szDecimals");
                 opts.market = (c.into(), Scale::perp(n.parse().expect("szDecimals")));
             }
+            "--trace" => opts.trace = true,
             "--blocks" => opts.blocks = next().parse().expect("--blocks"),
             "--for" => opts.secs = next().parse().expect("--for"),
             s => opts.root = Some(s.into()),
@@ -123,6 +126,12 @@ fn main() {
     })
     .expect("bind");
     let addr = server.local_addr().expect("addr");
+
+    if a.trace {
+        assert!(demo.is_none(), "trace expects a driven node directory");
+        trace(&mut live, &mut server, &coin, a.secs);
+        return;
+    }
 
     // The client: the height of each Updates message and when it was parsed.
     let (tx, rx) = mpsc::channel::<(u64, Instant)>();
@@ -196,5 +205,42 @@ fn main() {
     println!("{}", line("node write to client", &samples.total));
     if let Some(mut d) = demo {
         let _ = d.stop();
+    }
+}
+
+/// Single-host benchmark driver for `scripts/decision_trace.py`. Map one
+/// monotonic origin to UTC, preserving the width of the calibration bracket.
+fn trace(live: &mut Live, server: &mut Server, coin: &str, seconds: u64) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let origin = Instant::now();
+    let utc = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let uncertainty = origin.elapsed().as_nanos();
+    println!(
+        "{} {utc} {uncertainty}",
+        server.local_addr().unwrap().port()
+    );
+    while origin.elapsed() < Duration::from_secs(seconds) {
+        let (p, block) = live.poll_block().expect("trace poll");
+        let delivered = block.map(|b| b.height);
+        if let Some(h) = delivered {
+            let (height, receipt, applied) = live.last_apply_span().unwrap();
+            assert_eq!(height, h, "trace cannot attribute a buffered reset");
+            let book = live.book(coin).expect("serving");
+            let decoded = origin.elapsed().as_nanos();
+            let valid = matches!((book.best_bid(),book.best_ask()), (Some(b),Some(a)) if b < a);
+            let decision = origin.elapsed().as_nanos();
+            println!(
+                "{h} {} {} {decoded} {decision} {valid}",
+                (receipt - origin).as_nanos(),
+                (applied - origin).as_nanos()
+            );
+        }
+        let busy = server.service(live, &p.notes);
+        if !busy && p.blocks == 0 && p.notes.is_empty() {
+            live.wait(Duration::from_millis(1));
+        }
     }
 }
