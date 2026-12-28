@@ -33,6 +33,10 @@ For each fill of size q at price p (s = +1 for a buy, -1 for a sell), m0 the mid
 
 spread + markout + inventory − fees is `sim.pnl["net"]` exactly (`check` is the difference). Blocks are those that touch the coin, as in `sim.fills["block"]`. A fill fewer than `horizon_blocks` blocks before the end is marked at the last block instead, a shorter horizon; `horizon_truncated` counts those fills (0 in this example). On the fixture, `JoinTouch` earns almost nothing from the spread (it joins the queue at the touch), loses on markout and ends up long: its net is mostly inventory, which is luck, not edge. That is what the split is for.
 
+## The range from random delays
+
+`kit.delay_range(r, lambda: kit.JoinTouch(size=0.5), delays, runs=200)` simulates a strategy many times, each order's delay drawn from ones you measured, and returns the net PnL's mean and range, the share of losing runs, and what single runs at the median and 90th percentile delay would have said. The range is delay luck on one window, not a confidence interval: [random-delays.md](random-delays.md).
+
 ## Sweeps
 
 ```python
@@ -63,5 +67,6 @@ result["variants_tried"], result["chosen"], result["test"]
 
 ## Limits
 
-- Fills lean conservative: in the held-out test on BTC, ETH and SOL the simulator recovers 64.1% of real fill notional, 94% of what is left to find once the real order is hidden, and makes almost no false fills ([fidelity-july.md](fidelity-july.md)). It is not the share of your own fills it finds ([why](fidelity.md#why-the-held-out-test-is-a-floor), [limits.md](limits.md)). Several orders open at once on one side can fill on the same traded size unless `impact=True` ([limits.md](limits.md#no_reaction)); the kit's own strategies rest at most one per side. Priority-fee orders are tested on two hours of one evening ([fidelity-paid.md](fidelity-paid.md)). Other traders do not react to yours.
-- Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row.
+- Fills lean conservative: in the held-out test on BTC, ETH and SOL the simulator recovers 64.1% of real fill notional, 94% of what is left to find once the real order is hidden, and makes almost no false fills ([fidelity-july.md](fidelity-july.md)). It is not the share of your own fills it finds ([why](fidelity.md#why-the-held-out-test-is-a-floor), [limits.md](limits.md)). Several orders open at once share what traded, each traded lot filling at most one of them ([limits.md](limits.md#no_reaction)); the kit's own strategies rest at most one per side. Priority-fee orders are tested on two hours of one evening ([fidelity-paid.md](fidelity-paid.md)). Other traders do not react to yours.
+- Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row. [backtest.md](backtest.md) puts an interval on a result, repeats the split over several steps, and corrects the winner for the number of variants tried.
+- PnL leaves out funding payments. `backtest.funding` adds them ([backtest.md](backtest.md#funding)).

@@ -78,6 +78,7 @@ pub mod check;
 #[cfg(feature = "cli")]
 pub mod cli;
 pub mod clip;
+pub mod delays;
 pub mod event;
 pub mod execution_cost;
 pub mod extract;

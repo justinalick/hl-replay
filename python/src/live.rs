@@ -101,7 +101,7 @@ impl NativeLive {
     #[new]
     #[pyo3(signature = (root, checkpoints, markets, statuses=None, info_server=None,
                         snapshot_every_s=600.0, max_unverified=30_000, stall_s=5.0, watch=true, keep_snapshots=false,
-                        replica_cmds=None, asset_ids=vec![], hype_px=None))]
+                        replica_cmds=None, asset_ids=vec![], hype_px=None, flow="shared"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         root: PathBuf,
@@ -117,6 +117,7 @@ impl NativeLive {
         replica_cmds: Option<PathBuf>,
         asset_ids: Vec<u32>,
         hype_px: Option<f64>,
+        flow: &str,
     ) -> PyResult<Self> {
         let ms: Vec<(&str, Scale)> = markets
             .iter()
@@ -132,6 +133,7 @@ impl NativeLive {
         cfg.prune_snapshots = !keep_snapshots;
         cfg.priority = replica_cmds.map(|dir| PriorityFeed::new(dir, &asset_ids));
         cfg.hype_px = hype_px;
+        cfg.flow = crate::parse_flow(flow)?;
         Ok(Self {
             inner: RsLive::open(cfg).map_err(err)?,
         })

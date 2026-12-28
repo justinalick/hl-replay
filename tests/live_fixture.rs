@@ -12,7 +12,7 @@ use hyperghost::check::Stream;
 use hyperghost::live::{Health, Live, LiveConfig, Note, VirtualState};
 use hyperghost::node::{NodeReader, open, ranked_takers, read_checkpoint_file, verified_replay};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::sim::{Liquidity, SimConfig, Simulator, Status, Tif};
+use hyperghost::sim::{Flow, Liquidity, SimConfig, Simulator, Status, Tif};
 use hyperghost::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
@@ -570,6 +570,76 @@ fn hypothetical_orders_live_match_the_simulator() {
     assert_eq!(kinds[4], Status::Expired);
     assert_eq!(kinds[6], Status::Resting);
     assert_ne!(live.virtual_order(ids[3]).unwrap().taker_fills.len(), 0);
+}
+
+/// Several bids open at once: live shares each traded lot between them as
+/// the simulator does, and fills each on its own when told to.
+#[test]
+fn a_ladder_fills_live_as_in_the_simulator() {
+    let d = fixture_data();
+    let heights: std::collections::BTreeSet<u64> =
+        d.events.iter().filter_map(|e| e.block).collect();
+    let at = (SEED + 502..SEED + 3_000)
+        .find(|&h| heights.contains(&(h - 1)) && heights.contains(&h))
+        .unwrap();
+    let (head, end) = (at - 1, at + 2_000);
+
+    let mut totals = Vec::new();
+    for (flow, name) in [
+        (Flow::Shared, "ladder-shared"),
+        (Flow::PerOrder, "ladder-alone"),
+    ] {
+        let w = Writer::new(name);
+        w.checkpoint(SEED);
+        let mut live = Live::open(LiveConfig { flow, ..w.cfg() }).unwrap();
+        let mut notes = Vec::new();
+        feed(&w, &mut live, SEED + 1, head, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, |l, _| {
+            l.book("SOL").is_some() && l.head().is_some_and(|h| h.0 == head)
+        });
+        // Two bids at each of the three best prices, the deepest sent first.
+        let bids: Vec<Px> = live
+            .book("SOL")
+            .unwrap()
+            .levels_best_first(Side::Bid)
+            .take(3)
+            .map(|(px, _)| px)
+            .collect();
+        let orders: Vec<(Side, Px, Sz, Tif)> = bids
+            .iter()
+            .rev()
+            .flat_map(|&px| [(Side::Bid, px, Sz(50_000), Tif::Alo); 2])
+            .collect();
+        let ids: Vec<usize> = orders
+            .iter()
+            .map(|&(side, px, sz, tif)| live.place_order("SOL", side, px, sz, tif, 1).unwrap())
+            .collect();
+        feed(&w, &mut live, head + 1, end, 65_536, &mut notes);
+        poll_until_state(&mut live, &mut notes, head_is(end));
+        assert!(live.book("SOL").is_some(), "{notes:?}");
+
+        let cks = [fixture_checkpoint(SEED), fixture_checkpoint(END)];
+        let (r, _) = verified_replay(&d, &cks, ReplayConfig::default()).unwrap();
+        let cfg = SimConfig {
+            flow,
+            ..SimConfig::default()
+        };
+        let mut sim = Simulator::verified(r, cfg)
+            .with_order_rules(scale())
+            .with_paid_takers(d.paid_taker_blocks.iter().copied());
+        let sids = simulate(&mut sim, &orders, head, end);
+
+        let mut total = 0;
+        for (&id, &sid) in ids.iter().zip(&sids) {
+            let v = live.virtual_order(id).unwrap();
+            let filled = sim.order(sid).filled.0;
+            assert_eq!(v.sz.0 - v.remaining().0, filled, "{flow:?} order {id}");
+            total += filled;
+        }
+        totals.push(total);
+    }
+    println!("{totals:?}");
+    assert!(0 < totals[0] && totals[0] < totals[1], "{totals:?}");
 }
 
 /// IOC orders that pay for priority, sent into real blocks whose takers

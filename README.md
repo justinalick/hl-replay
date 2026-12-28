@@ -71,7 +71,7 @@ The install also gives a `hyperghost` command that checks data, extracts markets
 ## Limits
 
 - **One order's fills lean low.** The simulator places your order behind the post-only orders recorded in its block. The reverse is rare: 17 of 82 million real orders that never traded got a fill in the test ([why](https://justinalick.github.io/hyperghost/fidelity-july/#the-17-false-fills)).
-- **A ladder's fills can be too high.** Several orders open at once on one side can fill on the same traded size, unless you pass `impact=True`.
+- **Takers can overfill.** Several resting orders share what traded, but two that take can take the same size, unless you pass `impact=True`.
 - **Nobody reacts to your orders.** The recorded flow stays as it was.
 - **Priority fees are tested on one evening only** ([results](https://justinalick.github.io/hyperghost/fidelity-paid/)).
 - **Two 24-hour live runs** matched all 284 checkpoints, but neither was a clean pass ([what went wrong](https://justinalick.github.io/hyperghost/running-live/#the-two-days-on-mainnet)).

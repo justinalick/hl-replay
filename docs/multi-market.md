@@ -81,8 +81,10 @@ market's per-block digest equals its digest alone.
 
 ## Still can't do
 
-- Simulate hypothetical orders on several markets in one `Simulator`: run one
-  per market.
+- Rest hypothetical orders on several markets in one simulation. A strategy can
+  quote one market and hedge with taker orders on another
+  ([outside-prices.md](outside-prices.md)); quoting on both needs one run per
+  market.
 - Model cross-market effects: margin shared across coins, liquidations, open
   interest caps.
 

@@ -1,0 +1,13 @@
+diff --git a/src/sim.rs b/src/sim.rs
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -1934,7 +1934,8 @@
+             // Each resting order has its own place in time, so no ties.
+             order.sort_unstable_by_key(|id| {
+                 let o = &self.orders[id.0 as usize];
+-                priority_key(o.side, o.px, self.rested_at[id.0 as usize])
++                let (side, px, at) = priority_key(o.side, o.px, self.rested_at[id.0 as usize]);
++                (side, at, px)
+             });
+         }
+         for &id in &order {

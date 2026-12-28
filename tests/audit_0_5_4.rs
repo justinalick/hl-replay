@@ -105,7 +105,7 @@ fn an_equal_rate_does_not_jump_a_young_order() {
 
     use hyperghost::book::Book;
     use hyperghost::replay::{Replay, ReplayConfig};
-    use hyperghost::sim::{CancelTiming, SimConfig, Simulator};
+    use hyperghost::sim::{CancelTiming, Flow, SimConfig, Simulator};
     use hyperghost::{Class, Event, EventKind};
     use rustc_hash::FxHashMap;
 
@@ -134,6 +134,7 @@ fn an_equal_rate_does_not_jump_a_young_order() {
         let cfg = SimConfig {
             latency: NonZeroU64::MIN,
             cancel_timing: CancelTiming::BeforeTakers,
+            flow: Flow::Shared,
             impact: false,
         };
         let mut s = Simulator::unverified(r, cfg).with_alo_priority(own, rates.clone());

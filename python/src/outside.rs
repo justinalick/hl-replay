@@ -1,0 +1,56 @@
+//! Block times for `hyperghost.outside`: when each replayed block was
+//! stamped, and when the node that recorded it had written it.
+use std::path::PathBuf;
+
+use hyperghost::node;
+use hyperghost::order_latency::{Basis, scan};
+use hyperghost::replay::Replay;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+use super::{Session, err};
+
+/// Stamps of the replayed blocks (those that touch the coin), in order,
+/// and, when `diffs` names the node files they came from, the node's write
+/// time of each. Write times never go back: a block is seen no earlier
+/// than the one before it. `None` when the lines carry no write time.
+#[pyfunction]
+#[pyo3(signature = (session, diffs = None))]
+pub(super) fn block_clock(
+    py: Python<'_>,
+    session: PyRef<'_, Session>,
+    diffs: Option<Vec<PathBuf>>,
+) -> PyResult<(Vec<u64>, Option<Vec<u64>>)> {
+    let s: &Session = &session;
+    py.detach(|| {
+        let mut replay = Replay::new(s.seed.clone(), s.events.as_slice(), s.cfg);
+        let (mut heights, mut stamps) = (Vec::new(), Vec::new());
+        while let Some(b) = replay.step() {
+            let b = b.map_err(err)?;
+            heights.push(b.height);
+            stamps.push(b.ts_ns);
+        }
+        let Some(diffs) = diffs else {
+            return Ok((stamps, None));
+        };
+        let none = std::collections::HashSet::<u64>::new();
+        let clock = scan(node::open_many(&diffs).map_err(err)?, None, "", &none)
+            .map_err(err)?
+            .chain_clock(Some(Basis::NodeWrite));
+        if clock.basis() != Basis::NodeWrite {
+            return Ok((stamps, None));
+        }
+        let mut last = 0;
+        let written = heights
+            .iter()
+            .map(|h| {
+                let at = h
+                    .and_then(|h| clock.seen_ns(h))
+                    .ok_or_else(|| PyValueError::new_err("a replayed block is not in the diffs"))?;
+                last = last.max(at);
+                Ok(last)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok((stamps, Some(written)))
+    })
+}
