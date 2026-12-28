@@ -17,7 +17,9 @@
 //! action submitted after block `t` with latency `k` takes effect in block
 //! `t + k`, so it never acts inside the block it reacted to. The data only
 //! has the blocks that touch the coin, so `k` of them is at least `k` blocks
-//! of the chain.
+//! of the chain. The delay is one constant unless
+//! [`Simulator::with_delays`] gives each kind of action its own, or draws
+//! it from measured ones.
 //!
 //! Inside its block the action is placed by Hyperliquid's sort (DESIGN.md
 //! S2): ALO orders after the batch's historical ALO adds, then cancels, then
@@ -60,6 +62,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::{Book, BookError};
+use crate::delays::{self, Delays};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
 use crate::num::{Px, Scale, Sz};
 use crate::price_index::PriceIndex;
@@ -678,6 +681,7 @@ pub enum CancelTiming {
 pub struct SimConfig {
     /// Blocks between submitting an action and its taking effect. At least
     /// 1: an action cannot land in the block it was submitted after.
+    /// Not used after [`Simulator::with_delays`].
     pub latency: NonZeroU64,
     /// Where cancels run inside their block.
     pub cancel_timing: CancelTiming,
@@ -739,7 +743,10 @@ pub struct SimOrder {
     pub sz: Sz,
     /// Time in force.
     pub tif: Tif,
-    /// Block in which the order reaches the book ([`Block::index`]).
+    /// Block in which the order reaches the book ([`Block::index`]). With
+    /// [`Simulator::with_delays`] it is `u64::MAX` until the order gets
+    /// there, since whoever sent it could not know, and stays so for an
+    /// order refused on submission.
     pub live_block: u64,
     /// Status.
     pub status: Status,
@@ -857,6 +864,8 @@ struct State {
     taker_rates: Vec<u64>,
     /// Cumulative raw taker priority fees, as `placement_fees`.
     taker_fees: Option<u128>,
+    /// [`Simulator::with_delays`]: the delays and the seed.
+    delays: Option<(Arc<Delays>, u64)>,
     /// The last block times, for [`ioc_lead_blocks`].
     times: VecDeque<u64>,
     /// The block's paying IOC orders waiting for the takers that outrank
@@ -1247,6 +1256,55 @@ impl<'a> Simulator<'a> {
             .ok_or("raw ALO placement fees exceed u128::MAX")
     }
 
+    /// Give every action its delay from `delays` instead of
+    /// [`SimConfig::latency`]: a constant per kind of action, or a draw from
+    /// measured delays ([`crate::delays`]). `seed` numbers the run: one seed
+    /// always gives the same run, and does not matter if nothing is drawn.
+    ///
+    /// With delays that differ, actions can overtake each other. A cancel
+    /// that arrives before the order it cancels finds nothing, sets
+    /// [`SimOrder::cancel_missed`] and is gone, and the order then rests
+    /// until canceled again. That is what the exchange would do; a strategy
+    /// that cancels orders still on their way has to check.
+    ///
+    /// Do not combine delays measured on IOC orders that paid for priority
+    /// with [`Self::with_taker_priority`]: the time gained would count twice.
+    #[must_use]
+    pub fn with_delays(mut self, delays: impl Into<Arc<Delays>>, seed: u64) -> Self {
+        self.st.delays = Some((delays.into(), seed));
+        self
+    }
+
+    /// The delays and the seed given to [`Self::with_delays`].
+    #[must_use]
+    pub fn delays(&self) -> Option<(&Delays, u64)> {
+        self.st.delays.as_ref().map(|(d, seed)| (&**d, *seed))
+    }
+
+    /// Block in which an `action` submitted now takes effect.
+    fn due(&self, action: delays::Action) -> u64 {
+        let k = match &self.st.delays {
+            None => self.st.cfg.latency,
+            Some((d, seed)) => {
+                // Before the first block, the time it will have.
+                let now = self.st.times.back().copied();
+                let now = now.or_else(|| self.replay.events().first().map(|e| e.ts_ns));
+                d.draw(*seed, now.unwrap_or(0), action)
+            }
+        };
+        self.replay.blocks_done().saturating_add(k.get() - 1)
+    }
+
+    /// What [`SimOrder::live_block`] shows of an order due in block `due`
+    /// before it gets there.
+    fn shown(&self, due: u64) -> u64 {
+        if self.st.delays.is_some() {
+            u64::MAX
+        } else {
+            due
+        }
+    }
+
     /// The underlying replay.
     pub fn replay(&self) -> &Replay<'a> {
         &self.replay
@@ -1259,11 +1317,15 @@ impl<'a> Simulator<'a> {
 
     /// Block in which an action submitted now takes effect. An arrival
     /// beyond the representable replay range stays pending at `u64::MAX`.
+    /// With [`Self::with_delays`] it is the earliest block any action could
+    /// reach: the delay itself is not known when the action is sent.
     pub fn effective_block(&self) -> u64 {
         // Submitted after block t = done - 1, effective at t + k.
-        self.replay
-            .blocks_done()
-            .saturating_add(self.st.cfg.latency.get() - 1)
+        let k = match &self.st.delays {
+            None => self.st.cfg.latency,
+            Some((d, _)) => d.min(),
+        };
+        self.replay.blocks_done().saturating_add(k.get() - 1)
     }
 
     /// Submit an order. It reaches the book in [`Self::effective_block`].
@@ -1308,8 +1370,13 @@ impl<'a> Simulator<'a> {
         } else {
             0
         };
+        let action = if tif == Tif::Alo {
+            delays::Action::PostOnly
+        } else {
+            delays::Action::Taker
+        };
         let due = self
-            .effective_block()
+            .due(action)
             .saturating_sub(ioc_lead_blocks(taker_rate, &self.st.times))
             .max(self.replay.blocks_done());
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
@@ -1318,7 +1385,7 @@ impl<'a> Simulator<'a> {
             px,
             sz,
             tif,
-            live_block: due,
+            live_block: self.shown(due),
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -1374,14 +1441,14 @@ impl<'a> Simulator<'a> {
     /// order.
     pub fn modify(&mut self, id: OrderId, px: Px, sz: Sz) -> OrderId {
         let old = self.st.orders[id.0 as usize];
-        let due = self.effective_block();
+        let due = self.due(delays::Action::PostOnly);
         let new = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side: old.side,
             px,
             sz,
             tif: Tif::Alo,
-            live_block: due,
+            live_block: self.shown(due),
             status: Status::Pending,
             filled: Sz(0),
             cancel_missed: false,
@@ -1405,7 +1472,7 @@ impl<'a> Simulator<'a> {
     /// Request a cancel. It takes effect in [`Self::effective_block`], at
     /// the point set by [`SimConfig::cancel_timing`].
     pub fn cancel(&mut self, id: OrderId) {
-        let due = self.effective_block();
+        let due = self.due(delays::Action::Cancel);
         self.st.pending.push((due, Action::Cancel(id)));
     }
 
@@ -1502,6 +1569,7 @@ impl State {
                 if self.orders[old.0 as usize].status != Status::Resting {
                     self.orders[old.0 as usize].cancel_missed = true;
                     self.orders[new.0 as usize].status = Status::NotModified;
+                    self.orders[new.0 as usize].live_block = b.block;
                     return;
                 }
                 self.apply_cancel(old);
@@ -1655,6 +1723,7 @@ impl State {
     }
 
     fn place_alo(&mut self, book: &Book, b: &Batch, id: OrderId) {
+        self.orders[id.0 as usize].live_block = b.block;
         let o = self.orders[id.0 as usize];
         if self.alo_crosses(book, id) {
             self.orders[id.0 as usize].status = Status::Rejected;
@@ -1664,6 +1733,7 @@ impl State {
     }
 
     fn place_taker(&mut self, book: &Book, b: &Batch, id: OrderId) {
+        self.orders[id.0 as usize].live_block = b.block;
         let o = self.orders[id.0 as usize];
         let opp = match o.side {
             Side::Bid => Side::Ask,

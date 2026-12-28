@@ -9,6 +9,7 @@ parameter sweeps that report on held-out windows.
     r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
     sim = r.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015)
     kit.decompose(r, sim)         # spread + markout + inventory - fees = net
+    kit.delay_range(r, lambda: kit.JoinTouch(size=0.5), delays)   # net PnL over many random delays
 
     result = kit.sweep("sweep.json")   # the config is saved with the result
 
@@ -32,7 +33,8 @@ from pathlib import Path
 
 import hyperghost
 
-__all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decompose", "sweep"]
+__all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decompose", "delay_range",
+           "sweep"]
 
 
 class _Quoter(hyperghost.Strategy):
@@ -160,6 +162,12 @@ class PassiveThenCross(hyperghost.Strategy):
                 for oid in list(ctx.open):
                     ctx.cancel(oid)
                 self.cancelled = True
+        elif ctx.resting and ctx.open.keys() == ctx.resting.keys():
+            # Still resting: the cancel is on its way, or, with delays that
+            # differ, it overtook the order and was lost. A second cancel of
+            # an order that is gone does nothing.
+            for oid in list(ctx.resting):
+                ctx.cancel(oid)
         elif not ctx.open:  # the cancel has landed: nothing of ours rests or is on its way
             ctx.submit(book_side, self.limit, round(self.left, 10), "ioc")
             self.crossed = True
@@ -227,6 +235,70 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     out["check"] = out["net"] - float(pnl["net"])
     out["position"] = float(pnl["position"])
     return out
+
+
+def delay_range(data, make_strategy, delays, *, runs: int = 100, seed: int = 0, **options) -> dict:
+    """How far the luck of order delays alone moves a strategy's result:
+    simulate it ``runs`` times, with delays drawn anew each time.
+
+    ``data`` is a replay, or a function that returns fresh windows for
+    :func:`hyperghost.simulate_segments` at every call. ``make_strategy`` is
+    a function that returns a fresh strategy, since a strategy keeps state.
+    ``delays`` is a :class:`hyperghost.Delays` with drawn delays;
+    ``options`` go to ``simulate``. Runs use the seeds ``seed``,
+    ``seed + 1`` and so on, and two strategies run with the same seeds face
+    the same moments, so compare them seed by seed.
+
+    Returns ``runs``, a frame with one row per seed (``seed``, ``net``,
+    ``gross``, ``fees``, ``position``, ``fills``); ``net``, its ``mean``,
+    ``min``, ``p5``, ``p50``, ``p95`` and ``max`` (nearest rank);
+    ``losing``, the share of runs with a net loss; and ``constant``, the net
+    with every kind of action at its median delay (``p50``) and at its 90th
+    percentile (``p90``), as a single number would have been reported.
+
+    The range is not a confidence interval for the strategy's profit. Every
+    run sees the same market window: another day would move the result by
+    more than delay luck does, or in another direction, and nothing here
+    says by how much.
+    """
+    import polars as pl
+
+    if isinstance(delays, dict):
+        delays = hyperghost.Delays.from_dict(delays)
+    if not isinstance(delays, hyperghost.Delays):
+        raise TypeError("delays must be a hyperghost.Delays")
+    if not delays.is_random:
+        raise ValueError("every delay is constant, so every run would be the same: give measured samples")
+    if int(runs) < 2:
+        raise ValueError("runs must be at least 2")
+    taken = {"latency", "seed"} & options.keys()
+    if taken:
+        raise TypeError(f"delay_range sets {', '.join(sorted(taken))} itself")
+
+    def one(latency, s=0):
+        strategy = make_strategy()
+        if callable(data):
+            sim = hyperghost.simulate_segments(data(), strategy, latency=latency, seed=s, **options)
+        else:
+            sim = data.simulate(strategy, latency=latency, seed=s, **options)
+        if sim.pnl["net"] is None:
+            raise ValueError("a position is open at the end and the book has no mid to value it at")
+        return sim
+
+    rows = []
+    for s in range(int(seed), int(seed) + int(runs)):
+        p = one(delays, s).pnl
+        rows.append({"seed": s, **{k: float(p[k]) for k in ("net", "gross", "fees", "position")},
+                     "fills": int(p["fills"])})
+    net = sorted(r["net"] for r in rows)
+    n = len(net)
+    rank = lambda pct: net[max(1, -(-pct * n // 100)) - 1]
+    return {"runs": pl.DataFrame(rows),
+            "net": {"mean": sum(net) / n, "min": net[0], "p5": rank(5), "p50": rank(50),
+                    "p95": rank(95), "max": net[-1]},
+            "losing": sum(x < 0 for x in net) / n,
+            "constant": {k: float(one(delays.at_quantile(q)).pnl["net"])
+                         for k, q in (("p50", 0.5), ("p90", 0.9))}}
 
 
 # --- sweeps ---------------------------------------------------------------

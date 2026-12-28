@@ -152,7 +152,7 @@ print(own.summary.select("k", "recall", "false_fills", "size_error"))     # best
 
 CLI: `hyperghost own-orders <data dir> [--checkpoints <dir>] --market SOL --users-file me.txt [--sent sent.csv]`. Rust: `hyperghost::own::own_orders` on a verified window.
 
-To set the simulator's `latency` from your own orders instead of assuming it, `hyperghost order-latency <data dir> --market SOL --sent orders.csv` (Python `hyperghost.order_latency`) reports how many blocks passed between the last block your node had written when you sent each order and the block it landed in. It needs the raw book diffs and your send times, no checkpoint. Read its limits first, above all that it trusts your clock: [order-latency.md](order-latency.md).
+To set the simulator's `latency` from your own orders instead of assuming it, `hyperghost order-latency <data dir> --market SOL --sent orders.csv` (Python `hyperghost.order_latency`) reports how many blocks passed between the last block your node had written when you sent each order and the block it landed in. It needs the raw book diffs and your send times, no checkpoint. Read its limits first, above all that it trusts your clock: [order-latency.md](order-latency.md). To draw each order's delay from those measured and get a range of PnL instead of one number, see [random-delays.md](random-delays.md).
 
 ## From the Oxford dataset
 

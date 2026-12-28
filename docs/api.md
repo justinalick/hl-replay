@@ -15,6 +15,7 @@ one module. `Context`, the object a strategy receives, is described in
         - Strategy
         - Simulation
         - simulate_segments
+        - Delays
         - check
         - extract
         - export_hftbacktest

@@ -44,6 +44,14 @@ With `impact=True` they take size from the historical orders they hit and each l
 
 **Evidence:** [latency.md](latency.md#limits), [README](../README.md#hyperghost).
 
+## `delays_drawn`
+
+**Trigger:** `latency` is a `Delays` with measured samples. (A `Delays` of constants only gets `latency_in_blocks`.)
+
+Each order drew its delay, so the result is one possible run and changes with `seed`. Run many seeds with `kit.delay_range`. Their range shows delay luck on this one window: it is not a confidence interval for profit. The draws do not know when the window was busy, which is when real delays are worst, so for a strategy hurt in busy moments the range is too kind.
+
+**Evidence:** [random-delays.md](random-delays.md#what-it-cant-tell-you).
+
 ## `cancel_timing_counterfactual`
 
 **Trigger:** `cancel_timing="after_takers"`.

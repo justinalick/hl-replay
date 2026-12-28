@@ -33,6 +33,10 @@ For each fill of size q at price p (s = +1 for a buy, -1 for a sell), m0 the mid
 
 spread + markout + inventory − fees is `sim.pnl["net"]` exactly (`check` is the difference). Blocks are those that touch the coin, as in `sim.fills["block"]`. A fill fewer than `horizon_blocks` blocks before the end is marked at the last block instead, a shorter horizon; `horizon_truncated` counts those fills (0 in this example). On the fixture, `JoinTouch` earns almost nothing from the spread (it joins the queue at the touch), loses on markout and ends up long: its net is mostly inventory, which is luck, not edge. That is what the split is for.
 
+## The range from random delays
+
+`kit.delay_range(r, lambda: kit.JoinTouch(size=0.5), delays, runs=200)` simulates a strategy many times, each order's delay drawn from ones you measured, and returns the net PnL's mean and range, the share of losing runs, and what single runs at the median and 90th percentile delay would have said. The range is delay luck on one window, not a confidence interval: [random-delays.md](random-delays.md).
+
 ## Sweeps
 
 ```python

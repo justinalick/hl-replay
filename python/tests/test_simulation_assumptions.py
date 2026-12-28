@@ -132,7 +132,7 @@ def test_assumption_keys_are_stable(defaults):
     assert set(a["verification"]) == {"kind", "checked", "seed_height", "verified_to",
                                       "checkpoints_compared", "full_seed_book", "order_statuses",
                                       "input_counts_scope", "input_counts"}
-    assert set(a["options"]) == {"latency", "latency_unit", "cancel_timing", "impact", "risk",
+    assert set(a["options"]) == {"latency", "delays", "latency_unit", "cancel_timing", "impact", "risk",
                                  "maker_fee", "taker_fee", "order_rules_checked"}
     assert set(a["priority"]) == {"cutover_ns", "cutover_utc", "window_vs_cutover", "paid_takers",
                                   "alo_rates_supplied", "own_rate_bps", "own_rate_units",
@@ -156,7 +156,7 @@ def test_node_assumptions_describe_the_verified_window(sol, defaults):
     # The loader's counters are labeled input-level, and kept as given.
     assert v["input_counts_scope"] == "input"
     assert v["input_counts"] == sol.report
-    assert a["options"] == {"latency": 1, "latency_unit": "blocks",
+    assert a["options"] == {"latency": 1, "delays": None, "latency_unit": "blocks",
                             "cancel_timing": "before_takers", "impact": False, "risk": False,
                             "maker_fee": 0.0, "taker_fee": 0.0, "order_rules_checked": True}
     p = a["priority"]
@@ -181,7 +181,7 @@ def test_options_are_recorded_as_used(gold, rates):
                         maker_fee=0.00015, taker_fee=0.00045, alo_rate_bps=1.0,
                         alo_rates=rates, risk=True)
     o, p = sim.assumptions["options"], sim.assumptions["priority"]
-    assert o == {"latency": 3, "latency_unit": "blocks", "cancel_timing": "after_takers",
+    assert o == {"latency": 3, "delays": None, "latency_unit": "blocks", "cancel_timing": "after_takers",
                  "impact": True, "risk": True, "maker_fee": 0.00015, "taker_fee": 0.00045,
                  "order_rules_checked": True}
     assert (p["own_rate_bps"], p["own_rate_units"], p["alo_rates_supplied"]) == (1.0, 10_000, True)
@@ -342,6 +342,9 @@ def _every_code(base):
     variants.append(_with(_with(_with(base, ["options", "latency"], 5),
                                 ["options", "cancel_timing"], "after_takers"),
                           ["verification", "full_seed_book"], False))
+    drawn = hyperghost.Delays([(0, "alo", 2)], cancel=2, taker=5)
+    variants.append(_with(_with(base, ["options", "latency"], None), ["options", "delays"],
+                          {**drawn.describe(), "seed": 0}))
     rates = {"covers_window": False}
     supplied = _with(base, ["priority", "alo_rates_supplied"], True)
     variants.append(_with(supplied, ["priority", "alo_rates"], rates))

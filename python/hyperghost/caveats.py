@@ -40,6 +40,7 @@ CODES = (
     "fills_err_low",
     "no_reaction",
     "latency_in_blocks",
+    "delays_drawn",
     "cancel_timing_counterfactual",
     "queue_ahead_incomplete",
     "order_types_guessed",
@@ -108,6 +109,22 @@ def caveats(assumptions: dict) -> list[dict]:
             f"at least {latency} chain blocks, and longer in wall-clock time when the "
             "coin is quiet.",
         ))
+    delays = opts.get("delays")
+    if delays:
+        if delays.get("run_ms") is not None:
+            out.append(_c(
+                "delays_drawn",
+                f"Order delays are drawn from measured ones, seed {delays.get('seed')}: this is "
+                "one possible run, not the expected result. Run many seeds. Their range shows "
+                "delay luck on this window only, not market risk, and the draws do not know "
+                "when this window was busy.",
+            ))
+        else:
+            out.append(_c(
+                "latency_in_blocks",
+                "The delays count blocks that touch the coin, not milliseconds: at least as many "
+                "chain blocks, and longer in wall-clock time when the coin is quiet.",
+            ))
     if opts.get("cancel_timing") == "after_takers":
         out.append(_c(
             "cancel_timing_counterfactual",
