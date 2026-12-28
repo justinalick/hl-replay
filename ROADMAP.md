@@ -491,7 +491,7 @@ Why: 60.5% [52.1, 68.8] is what a hidden real order gets back. It is not the acc
 
 - [ ] In-block placement is reported as a bracket: today's rule and a first-in-block bound, both run on the same node hours, with the over-fill of the second stated
 - [ ] A written design for testing an order that was never sent, with the ideas rejected and why. It needs real orders at random; it runs only if the maintainer says so, outside this repository, since order submission stays a non-goal here
-- [x] Orders that paid a priority fee are held out, each copy paying the rate its order paid; the method is committed before any private data is run and the result is published whatever it is: 68.2% [64.7, 71.2] of the fill notional of those that paid to go ahead ([fidelity-paid](docs/fidelity-paid.md))
+- [x] Orders that paid a priority fee are held out, each copy paying the rate its order paid; the method is committed before any private data is run and the result is published whatever it is: 68.2% [64.2, 71.5] of the fill notional of those that paid to go ahead ([fidelity-paid](docs/fidelity-paid.md))
 - [ ] The held-out test runs on every recorded 2026 hour that passes its checkpoints, with intervals over days, or the page says how many days are missing and what they would cost
 
 ### M37. Several of your orders share the market
