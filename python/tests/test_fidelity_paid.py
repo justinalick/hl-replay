@@ -260,3 +260,39 @@ def test_the_first_published_intervals_are_kept_under_their_own_name(capsys):
     text = capsys.readouterr().out
     assert ("| Paid and went ahead (`insertBefore`) | 780,042 | 93,396,115 | 68.1% [64.6, 71.1] | "
             "70.2% [66.8, 73.1] | 71.7% [68.3, 74.7] | 3.7% [2.9, 4.5] |") in text
+
+
+def test_the_bracket_table_of_the_node_page_is_the_scripts(capsys):
+    # The default pass of the first-in-block run must be the fee test's own
+    # run, or `bracket` stops: against today's sums and against the first.
+    for published in ("paid_sums_utc.json.gz", "paid_sums.json.gz"):
+        paid.bracket(str(PUBLISHED / "bracket_sums_utc.json.gz"), str(PUBLISHED / published))
+        text = capsys.readouterr().out
+    page = (DOCS / "fidelity-node.md").read_text(encoding="utf-8")
+    section = page[page.index("### The bracket with real fee rates"):page.index("## By order size")]
+    on_page = {"All but those that went ahead (the orders of fidelity-node.md)":
+               "The orders of the table above (all but the first row)"}
+    rows = [[c.strip() for c in line.split("|")[1:-1]] for line in text.splitlines()[2:]]
+    assert len(rows) == 9
+    for name, orders, real, last, exact, first, gain, beyond, _ in rows:
+        row = next(line for line in section.splitlines() if line.startswith(f"| {on_page.get(name, name)} |"))
+        cells = [c.strip() for c in row.split("|")[1:-1]]
+        assert cells[1] == orders and cells[2] == f"{float(real.replace(',', '')) / 1e6:.1f} M", name
+        if name == "GTC that came to rest":  # nothing to place: one figure, given once
+            assert last == exact == first and gain == "0.0% [0.0, 0.0]"
+            assert cells[3:7] == [last, last.split(" [")[0], last.split(" [")[0], "0.0"], name
+        else:
+            assert cells[3:7] == [last, exact, first, gain.replace("% [", " [")], name
+        assert cells[7] == beyond, name
+    # The row for the node test's orders: at the exact place a twin stands
+    # where the order stood whatever it pays, so that column is the node
+    # test's own figure (docs/fidelity-node-results.md). The intervals agree
+    # to the digit the pages show and no further: the two files are
+    # different sums of the same orders.
+    node = json.loads((DOCS / "fidelity-node-results.json").read_text(encoding="utf-8"))["pooled"]["perps"]
+    low, high = node["exact_ci"]
+    assert rows[5][4] == f"{100 * node['exact']:.1f}% [{100 * low:.1f}, {100 * high:.1f}]" == "63.7% [55.8, 71.2]"
+    assert int(rows[5][1].replace(",", "")) == node["orders"]
+    # And its default column is the page's row on the earlier number.
+    fee_page = (DOCS / "fidelity-paid.md").read_text(encoding="utf-8")
+    assert f"| This run, each twin pays its own order's rate | {rows[5][3]} |" in fee_page

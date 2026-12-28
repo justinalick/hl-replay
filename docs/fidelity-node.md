@@ -8,7 +8,7 @@
 
 **Since then:** a second day (2026-12-24) gave 59.7% [53.2, 65.3], and both days together 60.3% [54.0, 66.4] ([below](#a-second-day-2026-12-24)). A larger test on ten days of public data gave 64.1% [60.1, 68.1] and is now the main 2026 number ([fidelity-july.md](fidelity-july.md)).
 
-The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. Orders the test can hold out took 63.9% of maker fill notional, and the 60.5% is measured on 62.4%: 20 GTC orders with $6.9 M of fills are left out, because their copy took liquidity on arrival. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [59.5, 67.8] for all orders together, which took 83.4% of maker fill notional (84.9% with the same 20 orders). It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
+The big caveat: **23.3% of all maker fill notional went to post-only orders that paid a priority fee** (`insertBefore`), and this test cannot hold those out. Orders the test can hold out took 63.9% of maker fill notional, and the 60.5% is measured on 62.4%: 20 GTC orders with $6.9 M of fills are left out, because their copy took liquidity on arrival. Whether the simulator is right about orders that pay to jump the queue is not tested here. **Since 2026-12-27 it is, in [fidelity-paid.md](fidelity-paid.md):** 68.2% for those orders and 64.0% [57.6, 70.0] for all orders together, which took 83.4% of maker fill notional (84.9% with the same 20 orders). It also shows that about 2 of the 3.2 points of placement cost below come from twins that paid nothing for orders that did.
 
 Full tables: [fidelity-node-results.md](fidelity-node-results.md). Sums every number is built from: `study/fidelity-node/node_sums_utc.json.gz` (no order ids, prices of single orders or addresses).
 
@@ -125,25 +125,25 @@ Definition, fixed before the run:
 - **Check.** The default pass must reproduce the fee test's published sums. If it does not, the run is rejected.
 - **Reading.** First minus default is the most that in-block arrival can be worth once fees are right. It is a bound, not an estimate: first in block can fill where the real order did not. The fee test left 1.1 points between the default and the exact place, so a gain well above that would mean the bound mostly invents fills, and would be reported as that.
 
-Result, at e844ae9, all six windows. The default pass reproduces the fee test's sums. Recall counts a twin's fill up to the real order's own, as in the table above; what it fills beyond that is in the last two columns. The intervals of this table still count their buckets from each window's first block: they come from the fee test's order-level outputs, which are private and were not rerun. They are probably too narrow, as the first table's were (on the same orders the exact place had [58.2, 68.3] and now has [55.8, 71.2]).
+Result, at e844ae9, all six windows. The default pass reproduces the fee test's sums. Recall counts a twin's fill up to the real order's own, as in the table above; what it fills beyond that is in the last two columns. **Intervals corrected 2026-12-28.** They counted their buckets from each window's first block and were too narrow, as the first table's were: all held-out orders had [59.4, 67.8] for the default and now have [57.6, 70.0]. Both passes were run again with buckets on the UTC clock, at f5e144f plus that change, and hold the same orders as the first run ([corrections](corrections.md)). On the orders of the table above the exact place now has that table's own interval, [55.8, 71.2].
 
 | | Orders | Real fills (USD) | Last in block (default) | Exact place | First in block | First minus default | First: filled beyond the real order | First: fills on orders that never traded |
 |---|---:|---:|---|---|---|---|---:|---:|
-| Paid and went ahead (`insertBefore`) | 780,042 | 93.4 M | 68.1% [64.6, 71.1] | 70.2% [66.8, 73.1] | 71.7% [68.3, 74.7] | 3.7 [2.9, 4.5] | 1.0% | 1,706, $7.4 M (7.9% of real) |
-| Paid, nothing to go ahead of | 332,830 | 42.3 M | 60.1% [55.0, 64.5] | 63.2% [58.1, 67.3] | 64.6% [59.4, 68.7] | 4.4 [2.5, 7.3] | 0.9% | 970, $6.4 M (15.0%) |
-| Post-only, paid nothing | 4,194,015 | 191.6 M | 73.7% [67.1, 79.9] | 74.6% [68.3, 80.6] | 75.5% [69.5, 81.2] | 1.8 [1.2, 2.7] | 0.5% | 889, $6.1 M (3.2%) |
-| GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.8, 22.4] | 16.1% | 16.1% | 0.0 | 0.0% | 0 |
-| **All held-out orders** | 5,323,418 | 370.8 M | 64.0% [59.4, 67.8] | 65.3% [60.9, 68.9] | 66.3% [62.1, 69.8] | 2.4 [1.8, 3.0] | 0.6% | 3,565, $19.8 M (5.3%) |
-| The orders of the table above (all but the first row) | 4,543,376 | 277.4 M | 62.6% [56.9, 67.5] | 63.7% [58.2, 68.3] | 64.5% [59.2, 68.9] | 1.9 [1.3, 2.7] | 0.5% | 1,859, $12.4 M (4.5%) |
-| BTC | 2,983,145 | 318.2 M | 63.7% [58.3, 67.9] | 64.9% [59.9, 69.0] | 65.9% [61.0, 69.8] | 2.3 [1.7, 3.0] | 0.6% | 2,630, $17.8 M (5.6%) |
-| ETH | 1,296,027 | 38.7 M | 61.9% [56.2, 66.6] | 64.2% [58.4, 69.0] | 65.8% [60.1, 70.7] | 3.9 [2.6, 5.8] | 0.7% | 621, $1.7 M (4.5%) |
-| SOL | 1,044,246 | 14.0 M | 76.7% [58.8, 83.5] | 77.1% [59.5, 83.7] | 77.4% [60.2, 83.9] | 0.7 [0.3, 1.6] | 0.1% | 314, $0.3 M (1.8%) |
+| Paid and went ahead (`insertBefore`) | 780,042 | 93.4 M | 68.1% [64.2, 71.4] | 70.2% [66.5, 73.4] | 71.7% [68.1, 74.8] | 3.7 [2.9, 4.5] | 1.0% | 1,706, $7.4 M (7.9% of real) |
+| Paid, nothing to go ahead of | 332,830 | 42.3 M | 60.1% [54.7, 64.8] | 63.2% [57.9, 67.9] | 64.6% [59.1, 69.6] | 4.4 [2.4, 7.5] | 0.9% | 970, $6.4 M (15.0%) |
+| Post-only, paid nothing | 4,194,015 | 191.6 M | 73.7% [66.2, 81.5] | 74.6% [67.4, 82.1] | 75.5% [68.5, 82.7] | 1.8 [1.2, 2.7] | 0.5% | 889, $6.1 M (3.2%) |
+| GTC that came to rest | 16,531 | 43.6 M | 16.1% [10.3, 22.9] | 16.1% | 16.1% | 0.0 | 0.0% | 0 |
+| **All held-out orders** | 5,323,418 | 370.8 M | 64.0% [57.6, 70.0] | 65.3% [59.2, 71.2] | 66.3% [60.3, 72.0] | 2.4 [1.8, 3.1] | 0.6% | 3,565, $19.8 M (5.3%) |
+| The orders of the table above (all but the first row) | 4,543,376 | 277.4 M | 62.6% [54.4, 70.3] | 63.7% [55.8, 71.2] | 64.5% [56.7, 71.9] | 1.9 [1.3, 2.8] | 0.5% | 1,859, $12.4 M (4.5%) |
+| BTC | 2,983,145 | 318.2 M | 63.7% [55.4, 70.5] | 64.9% [57.1, 71.7] | 65.9% [58.3, 72.5] | 2.3 [1.6, 3.1] | 0.6% | 2,630, $17.8 M (5.6%) |
+| ETH | 1,296,027 | 38.7 M | 61.9% [55.3, 67.4] | 64.2% [57.5, 69.8] | 65.8% [59.1, 71.5] | 3.9 [2.6, 5.8] | 0.7% | 621, $1.7 M (4.5%) |
+| SOL | 1,044,246 | 14.0 M | 76.7% [57.8, 82.6] | 77.1% [58.5, 82.9] | 77.4% [59.4, 83.0] | 0.7 [0.3, 1.8] | 0.1% | 314, $0.3 M (1.8%) |
 
 - **With fees right, the two settings sit on either side of the real place.** Last in block is 1.3 points under the exact place and first in block is 1.0 point over it (64.0%, 65.3%, 66.3%). Without fees first in block stayed under the exact place, because the missing fee held every paying twin back.
 - **First in block is a bound, not a better default.** Its gain of 2.4 points is nearly twice the 1.3 points that placement costs, and it fills orders that never traded for another 5.3% of real fill notional. The default's fills on such orders are 22 orders and $0.04 M. Orders that paid are where the bound is loosest: a paying order placed first in its block goes ahead of everything in the 400 ms tail that paid less.
 - **On these two hours, with fees known, in-block arrival is worth about one point of fill recall.** That is one day and three coins, not a general figure: where fee rates are not in the data the gap between the default and the real place is wider (3.9 points on the July 2026 data, [fidelity-july.md](fidelity-july.md)), because it then holds the missing fee too. The default is the side that errs by missing fills, not by inventing them. The rest of the gap to 100% is the taker size the test deletes by hiding the order, which no placement rule returns.
 
-The first version of the report script divided all of a first-in-block twin's fills, invented ones included, by the real fills (72.3% pooled). That is not recall, and it was replaced with the definition of the table above before any of this was written. Sums: `study/fidelity-paid/bracket_sums.json.gz`, from `examples/holdout_paid --first-in-block` and `scripts/fidelity_paid.py sums` and `bracket`.
+The first version of the report script divided all of a first-in-block twin's fills, invented ones included, by the real fills (72.3% pooled). That is not recall, and it was replaced with the definition of the table above before any of this was written. Sums: `study/fidelity-paid/bracket_sums_utc.json.gz`, from `examples/holdout_paid --first-in-block` and `scripts/fidelity_paid.py sums` and `bracket`. The first run's, with buckets from each window's first block, are kept as `bracket_sums.json.gz`.
 
 ## By order size
 
