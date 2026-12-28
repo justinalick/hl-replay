@@ -264,6 +264,28 @@ fn the_commands_and_the_plain_python_reference() {
     ] {
         assert_eq!(&std::fs::read_to_string(dir.join(name)).unwrap(), text);
     }
+    // An archive from `extract` keeps its checkpoints in a directory of
+    // their own.
+    let archive = temp.path().join("archive");
+    std::fs::create_dir_all(archive.join("checkpoints")).unwrap();
+    for f in std::fs::read_dir("tests/fixtures/node").unwrap() {
+        let f = f.unwrap();
+        let name = f.file_name().into_string().unwrap();
+        let to = if name.contains("checkpoint") {
+            archive.join("checkpoints").join(name)
+        } else {
+            archive.join(name)
+        };
+        std::fs::copy(f.path(), to).unwrap();
+    }
+    let from_archive = temp.path().join("from_archive");
+    let (a, to) = (archive.to_str().unwrap(), from_archive.to_str().unwrap());
+    let out = cli(&["make", a, "SOL", "2", to]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(from_archive.join("answers.json")).unwrap(),
+        t.answers
+    );
     // It does not write over a test.
     let again = cli(&make);
     assert_eq!(again.status.code(), Some(2));

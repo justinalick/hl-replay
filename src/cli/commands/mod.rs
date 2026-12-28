@@ -6,11 +6,20 @@ mod matching;
 mod odds;
 
 use hyperghost::execution_cost::{self, Request};
+use hyperghost::source::NodeDir;
 #[cfg(feature = "tools")]
 use hyperghost::{benchmark, review};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, process::ExitCode};
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
+
+/// The recording in `dir`. Archives from `extract` keep their checkpoints in
+/// `dir/checkpoints`.
+fn node_dir(dir: &str) -> NodeDir {
+    let nested = std::path::Path::new(dir).join("checkpoints");
+    NodeDir::new(dir, if nested.is_dir() { nested } else { dir.into() })
+}
+
 fn take_file(flags: &mut Flags, key: &str) -> Result<Option<String>, String> {
     flags
         .remove(key)

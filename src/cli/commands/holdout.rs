@@ -22,7 +22,7 @@ use hyperghost::fidelity::{self, Fate, HeldOut, HoldoutOpts};
 use hyperghost::node::verified_replay;
 use hyperghost::replay::ReplayConfig;
 use hyperghost::sim::Tif;
-use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::source::{Loaded, Market, Source, Window};
 use serde_json::{Value, json};
 
 fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
@@ -104,7 +104,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .ok_or("szDecimals must be 0 through 6")?;
     let market = Market::perp(coin, decimals);
     let w = Window::default();
-    let files = NodeDir::new(dir, dir).files(w).map_err(|e| e.to_string())?;
+    let files = super::node_dir(dir).files(w).map_err(|e| e.to_string())?;
     if files.statuses.is_empty() {
         return Err("holdout needs recorded order statuses".into());
     }

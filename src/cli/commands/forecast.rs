@@ -8,7 +8,7 @@ mod validation;
 
 use hyperghost::node::verified_replay;
 use hyperghost::replay::ReplayConfig;
-use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::source::{Loaded, Market, Source, Window};
 use serde_json::{Value, json};
 
 const HORIZON_BLOCKS: usize = 20;
@@ -154,10 +154,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .ok()
         .filter(|&d| d <= 6)
         .ok_or("szDecimals must be 0 through 6")?;
-    // Archives from `extract` store checkpoints in a separate directory.
-    let nested = std::path::Path::new(dir).join("checkpoints");
-    let checkpoint_dir = if nested.is_dir() { nested } else { dir.into() };
-    let loaded = NodeDir::new(dir, checkpoint_dir)
+    let loaded = super::node_dir(dir)
         .load(&Market::perp(coin, decimals), Window::default())
         .map_err(|e| e.to_string())?;
     crate::cli::warn_beyond_data(&loaded);

@@ -3,7 +3,7 @@
 use hyperghost::node::verified_replay;
 use hyperghost::predict::{self, First, LOOKBACKS_NS, Models};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
+use hyperghost::source::{Loaded, Market, Source, Window};
 use serde_json::{Value, json};
 
 /// The chance that a bad fill scores above one that was not, ties counted
@@ -77,10 +77,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .ok_or("szDecimals must be 0 through 6")?;
     let models = Models::july_2026(coin)
         .ok_or_else(|| format!("no released model for {coin} (docs/order-outcomes.md)"))?;
-    let nested = std::path::Path::new(dir).join("checkpoints");
-    let checkpoint_dir = if nested.is_dir() { nested } else { dir.into() };
     let market = Market::perp(coin, decimals);
-    let loaded = NodeDir::new(dir, checkpoint_dir)
+    let loaded = super::node_dir(dir)
         .load(&market, Window::default())
         .map_err(|e| e.to_string())?;
     crate::cli::warn_beyond_data(&loaded);
@@ -99,6 +97,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         "coin": coin,
         "verified_to": info.verified_to,
         "orders": rows.placed.len(),
+        "order_types_guessed": info.adds_tif_guessed,
         "fills": rows.hits.len(),
         "fills_of_orders_added_in_that_block": rows.filled_in_block,
         "bad_fill_score": {}, "filled_first": {}, "removed_first": {},
