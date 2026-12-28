@@ -98,7 +98,7 @@ impl Strategy for Busy {
     fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
         self.calls += 1;
         let c = self.calls;
-        let pick = self.ids[(c * 5 % self.ids.len() as u64) as usize];
+        let pick = self.ids[usize::try_from(c * 5).unwrap() % self.ids.len()];
         match c % 4 {
             0 => self
                 .ids

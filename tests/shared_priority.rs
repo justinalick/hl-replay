@@ -60,7 +60,7 @@ impl Ev {
     /// A block that touches neither price of interest, for our orders to
     /// rest in.
     fn tick(&mut self, ts: u64, oid: u64) {
-        self.add(ts, oid, ASK, 110 + oid as i64, 1, None);
+        self.add(ts, oid, ASK, 110 + i64::try_from(oid).unwrap(), 1, None);
     }
 }
 

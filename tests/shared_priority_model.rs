@@ -7,6 +7,9 @@
 //! among themselves), so this checks that the two agree, inside one window
 //! and across several.
 
+// The made-up sizes, prices and counts are small.
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+
 use hyperghost::replay::{Replay, ReplayConfig};
 use hyperghost::sim::{Flow, OrderId, PRIORITY_FEES_LIVE_NS, SimConfig, Simulator, Tif};
 use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Side, Sz};
@@ -62,7 +65,7 @@ fn case(seed: u64, flow: Flow) -> (Vec<Step>, Vec<(u64, u64)>, Vec<(u64, u64)>) 
 }
 
 /// [`case`] with `step_ms` between arrivals and under `max` of them.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_lines)] // one market, built step by step
 fn case_spaced(
     seed: u64,
     flow: Flow,
@@ -196,11 +199,11 @@ fn case_spaced(
 
     // The model: size ahead once everything has arrived, then the fills.
     let mut ahead_model = vec![0; owns];
-    let mut seen = 9;
+    let mut queued = 9;
     for w in &world {
         match w.own {
-            Some(i) => ahead_model[i] = seen,
-            None => seen += w.sz,
+            Some(i) => ahead_model[i] = queued,
+            None => queued += w.sz,
         }
     }
     let mut left: Vec<u64> = vec![0; owns];

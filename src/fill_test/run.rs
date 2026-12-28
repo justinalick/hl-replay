@@ -221,6 +221,7 @@ fn before_takers(events: &mut Vec<Event>, first: usize, event: Event) {
 ///
 /// `class` says where row `k` of block `i` runs inside its batch
 /// ([`class_at`]).
+#[allow(clippy::too_many_lines)] // one walk over the rows, an arm per kind
 fn without_orders(
     market: &Market,
     listed: &Listed,

@@ -46,19 +46,20 @@ struct Truth {
     /// Block of each.
     blocks: (usize, Option<usize>),
     canceled: bool,
-    /// Canceled after an unscheduled trade at its side and price in the
-    /// same block: the block ran takers more than once, and `orders.jsonl`
-    /// could not say which cancel came first.
-    late_cancel: bool,
-    /// Canceled before a scheduled trade that reaches its price in the same
-    /// block (a scheduled cancel ahead of a TWAP slice): the texts have
-    /// every scheduled trade run ahead of the cancels of its block.
-    early_cancel: bool,
-    /// A trade went past it ([`passed_over`]): the matching skipped it (its
-    /// owner's own order came against it, say) and canceled it on the
-    /// spot. `orders.jsonl` has no way to say so, and a scheduled trade
-    /// does it ahead of the block's cancels, where the order still rests.
-    skipped: bool,
+    /// Not asked about, because the texts cannot say what happened to it:
+    ///
+    /// - It was canceled after an unscheduled trade at its side and price in
+    ///   the same block. The block ran takers more than once, and
+    ///   `orders.jsonl` could not say which cancel came first.
+    /// - It was canceled before a scheduled trade that reaches its price in
+    ///   the same block (a scheduled cancel ahead of a TWAP slice). The
+    ///   texts have every scheduled trade run ahead of its block's cancels.
+    /// - A trade went past it ([`passed_over`]): the matching skipped it
+    ///   (its owner's own order came against it, say) and canceled it on
+    ///   the spot. `orders.jsonl` has no way to say so, and a scheduled
+    ///   trade does it ahead of the block's cancels, where the order still
+    ///   rests.
+    left_out: bool,
     fills: Fills,
 }
 
@@ -123,7 +124,7 @@ fn truths(
                             Side::Ask => e.px >= px,
                         };
                         if side == e.side && reached {
-                            truths.get_mut(&oid).expect("a wanted order").early_cancel = true;
+                            truths.get_mut(&oid).expect("a wanted order").left_out = true;
                         }
                     }
                 } else {
@@ -131,7 +132,7 @@ fn truths(
                 }
                 for oid in passed_over(&book, e) {
                     if let Some(t) = truths.get_mut(&oid) {
-                        t.skipped = true;
+                        t.left_out = true;
                     }
                 }
             }
@@ -146,9 +147,7 @@ fn truths(
                             events: (n, None),
                             blocks: (b, None),
                             canceled: false,
-                            late_cancel: false,
-                            early_cancel: false,
-                            skipped: false,
+                            left_out: false,
                             fills: Fills::default(),
                         },
                     );
@@ -160,7 +159,7 @@ fn truths(
                         t.events.1 = Some(n);
                         t.blocks.1 = Some(b);
                         t.canceled = reason != RemoveReason::Fill;
-                        t.late_cancel = t.canceled && taken.contains(&(e.side, e.px));
+                        t.left_out |= t.canceled && taken.contains(&(e.side, e.px));
                         if t.canceled {
                             gone.push((e.oid, e.side, e.px));
                         }
@@ -418,7 +417,7 @@ fn build(replay: &Replay<'_>, scale: Scale, opts: Options) -> Result<FillTest> {
         .collect();
     let (mut truths, trades) = truths(start, events, &blocks, &wanted)?;
     let candidates = truths.len();
-    truths.retain(|_, t| !t.late_cancel && !t.early_cancel && !t.skipped);
+    truths.retain(|_, t| !t.left_out);
     let late_cancels = candidates - truths.len();
     let picked = pick(&truths, &trades, opts);
     if picked.orders.is_empty() {
