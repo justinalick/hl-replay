@@ -17,6 +17,9 @@ plugins:
   - mkdocs-jupyter:
       execute: false
       include_source: true
+      # By default it tries every .md page as a notebook too, and hands api.md
+      # to pandoc, whose time doubles with each ::: line.
+      ignore: ["*.md"]
   - mkdocstrings:
       handlers:
         python:
