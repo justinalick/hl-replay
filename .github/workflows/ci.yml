@@ -18,6 +18,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  scope:
+    # Every push to main runs every job on every system. A pull request skips
+    # the Rust jobs when it only changes documentation, and the Mac jobs unless
+    # it touches something that differs on a Mac (scripts/ci_scope.sh).
+    name: which jobs this change needs
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+      os: ${{ steps.scope.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request is checked out as its merge into main, so the first
+          # parent is main and the difference is the whole pull request.
+          fetch-depth: 2
+      - id: scope
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            scripts/ci_scope.sh < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          else
+            { echo code=true; echo 'os=["ubuntu-latest","macos-latest","windows-latest"]'; } | tee -a "$GITHUB_OUTPUT"
+          fi
+
   secrets:
     name: gitleaks (full history)
     runs-on: ubuntu-latest
@@ -37,11 +61,13 @@ jobs:
 
   check:
     name: clippy and test (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.scope.outputs.os) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -92,6 +118,8 @@ jobs:
     # Each in tests/spec/priority-mutants breaks a post-only priority-fee
     # rule, which the spec does not model; the targeted tests must fail.
     name: spec catches seeded bugs
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +134,8 @@ jobs:
     # Without `--locked`, `cargo install` picks dependency versions that need
     # a newer Rust (issue 77).
     name: MSRV (Rust 1.87, libraries and command)
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -188,12 +218,14 @@ jobs:
     # Rust for that, the user does not), install it into a clean environment
     # outside the checkout and run check, extract and export there.
     name: hyperghost command from the wheel (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.scope.outputs.os) }}
     defaults:
       run:
         shell: bash
@@ -242,6 +274,8 @@ jobs:
 
   terminal:
     name: Terminal (${{ matrix.deps }}, Python ${{ matrix.python }})
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
