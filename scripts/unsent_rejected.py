@@ -216,6 +216,29 @@ def report(src, dest):
     for r in REASONS:
         line(r, every, [r], res["reasons"])
 
+    timings = {"pair_added_before": "Pair added before the rejection",
+               "pair_added_in_the_block": "Pair added in the same block",
+               "pair_added_after": "Pair added after the rejection"}
+    if all(k in ws[0] for k in timings):
+        res["by_pair_timing"] = {}
+        out += ["", "## Check made after the first result: by when the pair was added", "",
+                "A wallet can be rejected for margin because an order of its own just filled. A pair added "
+                "after the rejection cannot have caused it.", "",
+                "| | Paired | Simulated fill rate | Real fill rate of the pairs | Ratio | First in block | Held-out recall of the pairs | Size, rejected / paired |",
+                "|---|---:|---:|---:|---|---|---:|---:|"]
+        for label, coins, reasons in (("all ten coins", every, REASONS), ("BTC+ETH+SOL", fj.PERPS, REASONS),
+                                      ("seven other perps", fj.OTHERS, REASONS),
+                                      ("too many open orders, all ten coins", every, REASONS[2:])):
+            for key, name in timings.items():
+                b = block(key, coins, reasons)
+                f = block(key, coins, reasons, "sim_fill_first")
+                res["by_pair_timing"][f"{name}, {label}"] = b
+                if "ratio" not in b:
+                    continue
+                held = pct(b["held_twin"] / b["held_real"]) if b.get("held_real") else "-"
+                out.append(f"| {name}, {label} | {b['matched']:,.0f} | {pct(b['sim_rate'])} | {pct(b['acc_rate'])} | "
+                           f"{ratio(b)} | {ratio(f)} | {held} | {1 + b['size_gap']:.3f} |")
+
     a = res["groups"]["All ten coins"]
     if a.get("matched"):
         n = a["matched"]
