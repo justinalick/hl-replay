@@ -14,7 +14,9 @@ One JSON object a line: `metrics`, `compare`, `stop`, `snapshot`, `reconnect`.
 """
 
 import argparse
+import http.client
 import json
+import math
 import threading
 import time
 import urllib.error
@@ -174,9 +176,42 @@ def get(url):
         with urllib.request.urlopen(url, timeout=5) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:
+            try:
+                return e.code, e.read().decode()
+            except (http.client.HTTPException, OSError, UnicodeError):
+                return e.code, str(e)
+    except (http.client.HTTPException, UnicodeError) as e:
+        return 0, str(e)
     except OSError as e:
         return 0, str(e)
+
+
+def sample(base, write):
+    """Keep the watch running across failed scrapes, with an explicit gap."""
+    code, why = get(base + "/healthz")
+    status, text = get(base + "/metrics")
+    values = {}
+    error = None
+    if status != 200:
+        error = f"metrics request failed ({status})"
+    else:
+        try:
+            for line in text.splitlines():
+                if not line.strip() or line.startswith("#"):
+                    continue
+                key, value = line.rsplit(None, 1)
+                number = float(value)
+                if not math.isfinite(number) or key in values:
+                    raise ValueError
+                values[key] = number
+            if "hyperghost_serving" not in values:
+                raise ValueError
+        except ValueError:
+            values.clear()
+            error = "invalid or incomplete metrics"
+    write("metrics", health=code, why=why.strip() if code != 200 else None,
+          values=values, **({"metrics_error": error} if error else {}))
 
 
 def main():
@@ -197,10 +232,7 @@ def main():
     for f in (follow, compare_often):
         threading.Thread(target=f, args=(a, write, target, reached), daemon=True).start()
     while (now := time.monotonic()) < start + a.seconds:
-        code, why = get(a.metrics + "/healthz")
-        _, text = get(a.metrics + "/metrics")
-        values = {k: float(v) for k, _, v in (x.rpartition(" ") for x in text.splitlines()) if k and k[0] != "#"}
-        write("metrics", health=code, why=why.strip() if code != 200 else None, values=values)
+        sample(a.metrics, write)
         time.sleep(max(0, 10 - (time.monotonic() - now)))
 
 
