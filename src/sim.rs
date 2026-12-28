@@ -931,6 +931,10 @@ struct State {
     /// Reused ordering buffer, independent of swap removals during matching.
     share_order: Vec<OrderId>,
     pending: Vec<(u64, Action)>,
+    /// Pending actions whose delay was drawn with no block time to go by:
+    /// nothing replayed yet, in a window without events. Their places in
+    /// `pending` and their kinds, for [`Simulator::resume`] to draw again.
+    blind: Vec<(usize, delays::Action)>,
     fills: Vec<SimFill>,
     block: u64,
     /// Impact mode: size of each historical order taken by hypothetical
@@ -1151,9 +1155,25 @@ impl<'a> Simulator<'a> {
     /// ([`Replay::resume`]): a cut inside a block is reported as a gap.
     #[must_use]
     pub fn resume(carry: SimCarry, events: &'a [Event]) -> Self {
-        Self {
+        let mut sim = Self {
             replay: Replay::resume(carry.replay, events),
             st: carry.st,
+        };
+        sim.draw_blind();
+        sim
+    }
+
+    /// Draw again the delays of actions sent when no block time was known
+    /// ([`Self::due`]), now that this window says when the first block is.
+    fn draw_blind(&mut self) {
+        let (Some((d, seed)), Some(first)) = (self.st.delays.clone(), self.replay.events().first())
+        else {
+            return;
+        };
+        let done = self.replay.blocks_done();
+        for (i, action) in std::mem::take(&mut self.st.blind) {
+            let k = d.draw(seed, first.ts_ns, action);
+            self.st.pending[i].0 = done.saturating_add(k.get() - 1);
         }
     }
 
@@ -1397,12 +1417,21 @@ impl<'a> Simulator<'a> {
         self.st.delays.as_ref().map(|(d, seed)| (&**d, *seed))
     }
 
+    /// Queue `action`, of kind `kind`, for block `due` ([`Self::due`]).
+    fn queue(&mut self, due: u64, action: Action, kind: delays::Action) {
+        if self.st.delays.is_some() && self.st.times.is_empty() && self.replay.events().is_empty() {
+            self.st.blind.push((self.st.pending.len(), kind));
+        }
+        self.st.pending.push((due, action));
+    }
+
     /// Block in which an `action` submitted now takes effect.
     fn due(&self, action: delays::Action) -> u64 {
         let k = match &self.st.delays {
             None => self.st.cfg.latency,
             Some((d, seed)) => {
-                // Before the first block, the time it will have.
+                // Before the first block, the time it will have. A window
+                // without events does not say: [`Self::resume`] draws again.
                 let now = self.st.times.back().copied();
                 let now = now.or_else(|| self.replay.events().first().map(|e| e.ts_ns));
                 d.draw(*seed, now.unwrap_or(0), action)
@@ -1516,7 +1545,7 @@ impl<'a> Simulator<'a> {
         if self.breaks_rules(px, sz) {
             self.st.orders[id.0 as usize].status = Status::Rejected;
         } else {
-            self.st.pending.push((due, Action::Place(id)));
+            self.queue(due, Action::Place(id), action);
         }
         id
     }
@@ -1580,7 +1609,11 @@ impl<'a> Simulator<'a> {
         if self.breaks_rules(px, sz) {
             self.st.orders[new.0 as usize].status = Status::Rejected;
         } else {
-            self.st.pending.push((due, Action::Modify { old: id, new }));
+            self.queue(
+                due,
+                Action::Modify { old: id, new },
+                delays::Action::PostOnly,
+            );
         }
         new
     }
@@ -1589,7 +1622,7 @@ impl<'a> Simulator<'a> {
     /// the point set by [`SimConfig::cancel_timing`].
     pub fn cancel(&mut self, id: OrderId) {
         let due = self.due(delays::Action::Cancel);
-        self.st.pending.push((due, Action::Cancel(id)));
+        self.queue(due, Action::Cancel(id), delays::Action::Cancel);
     }
 
     /// An order's state.
