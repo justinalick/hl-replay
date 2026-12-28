@@ -1,0 +1,82 @@
+from types import SimpleNamespace
+
+import pytest
+
+from hyperghost import freshness
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = SimpleNamespace(now=100, mono=10)
+    monkeypatch.setattr(freshness, "time", SimpleNamespace(
+        time_ns=lambda: c.now, monotonic_ns=lambda: c.mono))
+    return c
+
+
+@pytest.fixture
+def guard(clock):
+    return freshness.FrameGuard(max_age_ns=10, max_silence_ns=5, max_unverified=2)
+
+
+def frame(h=1, stamp=95, distance=2, reset=False, serving=True):
+    return dict(block=h, block_time_ns=stamp, reset=reset,
+                health=dict(serving=serving, blocks_since_verified=distance))
+
+
+def test_silence(clock, guard):
+    assert guard.reason() == "no_frame"
+    guard.observe(frame())
+    clock.mono += 5
+    guard.observe(frame(None))
+    assert guard.reason() is None
+    clock.mono += 1
+    assert guard.reason() == "silent"
+    guard.observe(frame(2))
+    assert guard.reason() is None
+
+
+def test_rollback_does_not_extend_lifetime(clock, guard):
+    guard.observe(frame(stamp=90))
+    clock.now -= 2
+    clock.mono += 1
+    assert guard.reason() == "stale"
+    guard.observe(frame(None))
+    assert guard.reason() == "stale"
+
+
+@pytest.mark.parametrize("bad,reason", [
+    (frame(stamp=89), "stale"), (frame(stamp=101), "future"),
+    (frame(distance=3), "unverified"), (frame(distance=None), "invalid_poll"),
+    (frame(serving=False), "not_serving"), ({}, "invalid_poll"),
+])
+def test_refuse(guard, bad, reason):
+    guard.observe(bad)
+    assert guard.reason() == reason
+
+
+@pytest.mark.parametrize("height", [0, 1, 3])
+def test_gap_latches(guard, height):
+    guard.observe(frame())
+    guard.observe(frame(height))
+    assert guard.reason() == "sequence"
+    guard.observe(frame(2))
+    assert guard.reason() == "needs_reset"
+    guard.observe(frame(None, reset=True))
+    assert guard.reason() == "no_frame"
+    guard.observe(frame(20))
+    assert guard.reason() is None
+
+
+def test_resync(guard):
+    guard.observe(frame())
+    guard.observe(frame(None, serving=False, reset=True))
+    guard.observe(frame(2))
+    assert guard.reason() == "needs_reset"
+    guard.observe(frame(50, reset=True))
+    assert guard.reason() is None
+
+
+@pytest.mark.parametrize("bad", [-1, True, float("nan"), 1.2])
+def test_limits(bad):
+    with pytest.raises(ValueError):
+        freshness.FrameGuard(max_age_ns=bad, max_silence_ns=1, max_unverified=1)
