@@ -144,16 +144,24 @@ The endpoint has no password. Keep it on localhost or a private network.
 
 ## Audit a recorded run
 
-From a checkout, start with a fresh log and a newly started server. The counters
-include the server's entire lifetime. Use the same markets on both commands.
-These example limits illustrate the test. Choose them before collecting data.
+From a checkout, start with a fresh log and a newly started server, and wait
+until `/healthz` answers 200: a sample taken while it still loads its first
+checkpoint fails the run. The counters include the server's entire lifetime.
+Use the same markets on both commands. Choose the limits before collecting data.
 
 ```sh
 python3 scripts/live_watch.py --coin SOL --coin BTC --seconds 86500 --out watch.jsonl
 python3 scripts/watch_report.py watch.jsonl --coin SOL --coin BTC \
-  --min-seconds 86400 --max-age-ms 2000 --max-unverified 10000 \
+  --min-seconds 86400 --max-age-ms 120000 --max-unverified 12000 \
   --max-gap-seconds 20 --max-compare-seconds 720
 ```
+
+The age limit here is the one `/healthz` uses by default. Both days above
+would fail it: the book was 4.6 and 39 minutes old at worst. A limit near the
+median age (0.84 s) fails almost any day, since one late sample is enough.
+A node writes its own checkpoint every 10,000 blocks and it is matched some
+blocks later, so `--max-unverified` must be above 10,000 unless
+`--info-server` asks for snapshots more often.
 
 The report measures from the first metrics sample to the last. It includes
 nearest-rank median, p99 and worst head age, the longest scrape gap, and the
