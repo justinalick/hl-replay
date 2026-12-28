@@ -4,7 +4,7 @@ Treat every upload as permanent. PyPI never accepts the same file name twice. cr
 
 ## What guards a release
 
-`.github/workflows/release.yml` runs on a version tag and, without the upload, on every pull request that changes what goes into a wheel.
+`.github/workflows/release.yml` runs on a version tag. Without the upload, it also runs on `main` when anything that goes into a wheel changes, and on a pull request that changes the version or how a wheel is built.
 
 - The tag must be `vX.Y.Z` and nothing else. `v0.1.2-rc1` or `vtest` does not start it.
 - `scripts/check_version.sh` must find the same version in `Cargo.toml`, `python/Cargo.toml` (the package and its `hyperghost` dependency), `python/pyproject.toml`, `python/hyperghost/__init__.py` and `Cargo.lock`, and the tag must name that version.
@@ -23,8 +23,8 @@ Wheels come from this workflow only. Never upload one built on a personal machin
 ## Each release
 
 1. Set the new version in the places `scripts/check_version.sh` reads (run `cargo check` to update `Cargo.lock`), and add its section to `CHANGELOG.md`. Say there if the release breaks the API.
-2. Open a pull request. CI and the release workflow must both be green on it.
-3. Bring the commit to `main`.
+2. Open a pull request. CI and the release workflow must both be green on it. Changing `Cargo.toml` makes both run on every system, Mac included, which an ordinary pull request does not.
+3. Bring the commit to `main`, and wait for CI and the release workflow to be green there.
 4. Tag it: `git tag -a vX.Y.Z -m "hyperghost vX.Y.Z" && git push origin vX.Y.Z`. Wait for the release workflow to finish. It publishes the wheels and the sdist to PyPI.
 5. `cargo publish --dry-run`, then `cargo publish`, from the tagged commit.
 6. Write the GitHub release from the changelog section.
