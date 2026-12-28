@@ -13,6 +13,10 @@
 //! This reads the test's two public files and uses nothing of hyperghost, so
 //! it is also an example of putting someone else's simulator to the test. The
 //! settings, and what hftbacktest's feed can't express, are in the document.
+//!
+//! hftbacktest fills its own orders beside the market's and does not take
+//! their size out of it, so each listed order is asked in a market that has
+//! the others in it: the list is run in rounds ([`rounds`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
@@ -75,7 +79,7 @@ fn rows(v: &Value) -> Result<&Vec<Value>> {
         .ok_or_else(|| format!("{v} is not a list").into())
 }
 
-/// The market without the listed orders, as hftbacktest's feed.
+/// The market without a round's listed orders, as hftbacktest's feed.
 #[derive(Default)]
 struct Feed {
     lot: f64,
@@ -177,11 +181,137 @@ impl Feed {
     }
 }
 
-/// When a block's cancels of listed orders arrive: after the scheduled trades
-/// that open it, before everything else.
-fn cancels_at(block: usize, events: &[Value]) -> i64 {
-    let open = events.iter().take_while(|e| e[4] == "scheduled").count();
-    time(block, open) - 1
+/// A listed order, as the test gives it.
+struct Listed<'a> {
+    side: &'a str,
+    px: &'a str,
+    sz: &'a Value,
+    /// Its price in ticks.
+    ticks: i64,
+    /// The block it arrives in, and how many of the block's events run first.
+    place: (usize, usize),
+    /// The block of its cancel, and how many of that block's events run first.
+    cancel: Option<(usize, usize)>,
+    /// A trade reached its price in a block it rested in.
+    touched: bool,
+}
+
+/// Whether the trade `e` is at the price of an order of `side`, or past it.
+fn reaches(e: &Value, side: &str, ticks: i64, tick: f64) -> bool {
+    let at = e[2].as_str().and_then(|px| in_ticks(px, tick).ok());
+    e[0] == "take"
+        && e[1] == side
+        && at.is_some_and(|at| {
+            if side == "bid" {
+                at <= ticks
+            } else {
+                at >= ticks
+            }
+        })
+}
+
+#[allow(clippy::cast_possible_truncation)] // rounded, and far below 2^53
+fn in_ticks(px: &str, tick: f64) -> Result<i64> {
+    Ok((px.parse::<f64>()? / tick).round() as i64)
+}
+
+/// How many of a block's events run before the cancel of an order at `ticks`:
+/// the scheduled trades that reach it, up to the block's first trade that is
+/// not scheduled. A cancel runs before the block's trades, except those.
+fn cancel_at(events: &[Value], side: &str, ticks: i64, tick: f64) -> usize {
+    let trade = |e: &Value| e[0] == "take" && e[4] != "scheduled";
+    let first = events.iter().position(trade).unwrap_or(events.len());
+    let last = |e: &Value| reaches(e, side, ticks, tick);
+    events[..first].iter().rposition(last).map_or(0, |k| k + 1)
+}
+
+fn listed<'a>(blocks: &[&[Value]], orders: &'a [Value], tick: f64) -> Result<Vec<Listed<'a>>> {
+    // The lowest price takers sold at in each block, and the highest they
+    // bought at.
+    let mut reach = Vec::with_capacity(blocks.len());
+    for events in blocks {
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for e in events.iter().filter(|e| e[0] == "take") {
+            let at = in_ticks(text(&e[2])?, tick)?;
+            if e[1] == "bid" {
+                low = low.min(at);
+            } else {
+                high = high.max(at);
+            }
+        }
+        reach.push((low, high));
+    }
+    let mut out = Vec::with_capacity(orders.len());
+    for o in orders {
+        let (side, px) = (text(&o["side"])?, text(&o["px"])?);
+        let ticks = in_ticks(px, tick)?;
+        let place = (index(&o["place"][0])?, index(&o["place"][1])?);
+        let events = blocks.get(place.0).ok_or("an order outside the test")?;
+        if place.1 > events.len() {
+            return Err(format!("order {} arrives after its block's last event", o["id"]).into());
+        }
+        let cancel = match &o["cancel"] {
+            Value::Null => None,
+            block => {
+                let block = index(block)?;
+                let events = blocks.get(block).ok_or("a cancel outside the test")?;
+                Some((block, cancel_at(events, side, ticks, tick)))
+            }
+        };
+        let until = cancel.map_or(blocks.len() - 1, |(block, _)| block);
+        let touched = reach.get(place.0..=until).is_some_and(|life| {
+            let hit = |&(low, high): &(i64, i64)| {
+                if side == "bid" {
+                    low <= ticks
+                } else {
+                    high >= ticks
+                }
+            };
+            life.iter().any(hit)
+        });
+        out.push(Listed {
+            side,
+            px,
+            sz: &o["sz"],
+            ticks,
+            place,
+            cancel,
+            touched,
+        });
+    }
+    Ok(out)
+}
+
+/// The orders to run together, as rounds of the list. A listed order that is
+/// not in a round is in that round's market, as the order it was. Two orders
+/// don't share a round if they rest at one side and price and a trade
+/// reaches both while they rest (without the first, the trades that hit it
+/// reach further down the queue that the second joins), or if one would
+/// cross the other and rests when the other arrives (a post-only order that
+/// crosses is rejected, and here an order arriving before its block can
+/// cross one that was gone when it really arrived).
+fn rounds(listed: &[Listed], blocks: usize) -> Vec<Vec<bool>> {
+    let life = |o: &Listed| o.place.0..=o.cancel.map_or(blocks - 1, |(block, _)| block);
+    let apart = |a: &Listed, b: &Listed| {
+        if a.side == b.side {
+            return a.ticks == b.ticks && a.touched && b.touched;
+        }
+        let (bid, ask) = if a.side == "bid" { (a, b) } else { (b, a) };
+        bid.ticks >= ask.ticks && (life(a).contains(&b.place.0) || life(b).contains(&a.place.0))
+    };
+    let mut rounds: Vec<Vec<bool>> = Vec::new();
+    for (n, o) in listed.iter().enumerate() {
+        let alone = |round: &&mut Vec<bool>| {
+            let shares = |(m, other)| round[m] && apart(other, o);
+            !listed[..n].iter().enumerate().any(shares)
+        };
+        if let Some(round) = rounds.iter_mut().find(alone) {
+            round[n] = true;
+        } else {
+            rounds.push((0..listed.len()).map(|m| m == n).collect());
+        }
+    }
+    rounds
 }
 
 /// What the strategy does, in time order: place or cancel order `n`.
@@ -189,6 +319,23 @@ fn cancels_at(block: usize, events: &[Value]) -> i64 {
 enum Act {
     Place(usize),
     Cancel(usize),
+}
+
+/// A listed order that is not in the round rests in its market under this
+/// id plus its place in the list.
+const BACK: u64 = 1 << 62;
+
+/// One round: the listed orders in it are for hftbacktest to fill, and the
+/// others are part of the market.
+struct Round<'a> {
+    listed: &'a [Listed<'a>],
+    mine: &'a [bool],
+    before_block: bool,
+    /// The listed orders that arrive in each block, by their place in it.
+    arrive: &'a HashMap<usize, Vec<usize>>,
+    /// Those whose cancel does.
+    leave: &'a HashMap<usize, Vec<usize>>,
+    acts: Vec<(i64, Act)>,
 }
 
 /// hftbacktest's answers to the test in `market` and `orders`, one line per
@@ -201,73 +348,131 @@ pub(crate) fn answer(market: &str, orders: &str, before_block: bool) -> Result<(
     };
     let (market, orders) = (lines(market)?, lines(orders)?);
     let (opening, blocks) = market.split_first().ok_or("the market is empty")?;
+    let blocks: Vec<&[Value]> = blocks
+        .iter()
+        .map(|b| rows(&b["events"]).map(Vec::as_slice))
+        .collect::<Result<_>>()?;
 
     // hftbacktest wants the market's price and size steps.
     let resting = || {
         let sides = ["bids", "asks"].into_iter();
         sides.flat_map(|s| opening[s].as_array().into_iter().flatten())
     };
-    let tick = unit(resting().filter_map(|o| o[1].as_str()));
-    let events_of = |b: &'_ Value| b["events"].as_array().cloned().unwrap_or_default();
-    let mut sizes: Vec<String> = resting()
-        .filter_map(|o| o[2].as_str().map(str::to_owned))
-        .collect();
-    let mut prices: Vec<String> = Vec::new();
-    for e in blocks.iter().flat_map(events_of) {
+    let mut prices: Vec<&str> = resting().filter_map(|o| o[1].as_str()).collect();
+    let mut sizes: Vec<&str> = resting().filter_map(|o| o[2].as_str()).collect();
+    for e in blocks.iter().copied().flatten() {
         let (px, sz) = match e[0].as_str() {
             Some("add") => (e[3].as_str(), e[4].as_str()),
             Some("take") => (e[2].as_str(), e[3].as_str()),
             Some("resize") => (None, e[2].as_str()),
             _ => (None, None),
         };
-        prices.extend(px.map(str::to_owned));
-        sizes.extend(sz.map(str::to_owned));
+        prices.extend(px);
+        sizes.extend(sz);
     }
-    let tick = tick.min(unit(prices.iter().map(String::as_str)));
-    let lot = unit(sizes.iter().map(String::as_str));
+    prices.extend(orders.iter().filter_map(|o| o["px"].as_str()));
+    sizes.extend(orders.iter().filter_map(|o| o["sz"].as_str()));
+    let (tick, lot) = (unit(prices.into_iter()), unit(sizes.into_iter()));
 
-    let mut feed = Feed {
-        lot,
-        ..Feed::default()
-    };
-    for (name, side) in [("bids", "bid"), ("asks", "ask")] {
-        for o in rows(&opening[name])? {
-            let order = (id(&o[0])?, side, text(&o[1])?, feed.lots(&o[2])?);
-            feed.add(1, order, None)?;
+    let listed = listed(&blocks, &orders, tick)?;
+    let (mut arrive, mut leave) = (HashMap::<_, Vec<_>>::new(), HashMap::<_, Vec<_>>::new());
+    for (n, o) in listed.iter().enumerate() {
+        arrive.entry(o.place.0).or_default().push(n);
+        if let Some((block, _)) = o.cancel {
+            leave.entry(block).or_default().push(n);
         }
     }
-    let mut cancel_time = Vec::with_capacity(blocks.len());
-    for (i, block) in blocks.iter().enumerate() {
-        write_block(&mut feed, i, rows(&block["events"])?)?;
-        cancel_time.push(cancels_at(i, rows(&block["events"])?));
+    // By place in the block, whatever the order of the list.
+    for orders in arrive.values_mut() {
+        orders.sort_by_key(|&n| listed[n].place.1);
+    }
+    for orders in leave.values_mut() {
+        orders.sort_by_key(|&n| listed[n].cancel.map(|(_, events)| events));
     }
 
-    let mut acts: Vec<(i64, Act)> = Vec::new();
-    for (n, o) in orders.iter().enumerate() {
-        let (block, row) = (index(&o["place"][0])?, index(&o["place"][1])?);
-        let row = if before_block { 0 } else { row };
-        acts.push((time(block, row) - 1, Act::Place(n)));
-        if !o["cancel"].is_null() {
-            let block = index(&o["cancel"])?;
-            let at = if before_block {
-                time(block, 0) - 1
-            } else {
-                *cancel_time.get(block).ok_or("a cancel outside the test")?
-            };
-            acts.push((at, Act::Cancel(n)));
+    let mut fills = vec![json!([]); orders.len()];
+    let mut rejected = 0;
+    for mine in rounds(&listed, blocks.len()) {
+        let mut feed = Feed {
+            lot,
+            ..Feed::default()
+        };
+        for (name, side) in [("bids", "bid"), ("asks", "ask")] {
+            for o in rows(&opening[name])? {
+                let order = (id(&o[0])?, side, text(&o[1])?, feed.lots(&o[2])?);
+                feed.add(1, order, None)?;
+            }
         }
+        let mut round = Round {
+            listed: &listed,
+            mine: &mine,
+            before_block,
+            arrive: &arrive,
+            leave: &leave,
+            acts: Vec::new(),
+        };
+        for (i, events) in blocks.iter().enumerate() {
+            write_block(&mut feed, i, events, &mut round)?;
+        }
+        round.acts.sort_unstable();
+        rejected += run(&feed.events, &orders, &round.acts, (tick, lot), &mut fills)?;
     }
-    acts.sort_unstable();
-    run(&feed.events, &orders, &acts, tick, lot)
+    let mut out = String::new();
+    for (o, fills) in orders.iter().zip(fills) {
+        writeln!(out, "{}", json!({"id": o["id"], "fills": fills}))?;
+    }
+    Ok((out, rejected))
 }
 
-fn write_block(feed: &mut Feed, i: usize, events: &[Value]) -> Result<()> {
+/// Write block `i` of a round's market, and note when the round's own
+/// orders and cancels arrive.
+fn write_block(feed: &mut Feed, i: usize, events: &[Value], round: &mut Round) -> Result<()> {
+    let none = Vec::new();
+    let mut arrive = round.arrive.get(&i).unwrap_or(&none).iter().peekable();
+    let mut leave = round.leave.get(&i).unwrap_or(&none).iter().peekable();
     // One taker can sweep several prices: trades in a row on one side are one
     // sweep, at one time. A scheduled trade is another taker's.
     let mut sweep: Option<(&Value, &Value, i64)> = None;
     let mut after = Vec::new();
-    for (k, e) in events.iter().enumerate() {
-        let mut at = time(i, k);
+    // The events of the round's market so far: more than `k` where listed
+    // orders were put back.
+    let mut row = 0;
+    for k in 0..=events.len() {
+        // Listed orders that arrive after `k` events, then cancels.
+        while let Some(&n) = arrive.next_if(|&&n| round.listed[n].place.1 == k) {
+            let o = &round.listed[n];
+            if round.mine[n] && round.before_block {
+                round.acts.push((time(i, 0) - 1, Act::Place(n)));
+                continue;
+            }
+            // A sweep ends where an order arrives: what comes after it can
+            // reach that order.
+            feed.events.append(&mut after);
+            sweep = None;
+            if round.mine[n] {
+                round.acts.push((time(i, row) - 1, Act::Place(n)));
+            } else {
+                let lots = feed.lots(o.sz)?;
+                feed.add(time(i, row), (BACK + n as u64, o.side, o.px, lots), None)?;
+                row += 1;
+            }
+        }
+        let cancels = |&&n: &&usize| round.listed[n].cancel == Some((i, k));
+        while let Some(&n) = leave.next_if(cancels) {
+            if round.mine[n] {
+                let at = if round.before_block { 0 } else { row };
+                round.acts.push((time(i, at) - 1, Act::Cancel(n)));
+            } else if feed.orders.contains_key(&(BACK + n as u64)) {
+                feed.events.append(&mut after);
+                sweep = None;
+                let change = feed.change(time(i, row), BACK + n as u64, 0)?;
+                feed.events.push(change);
+                row += 1;
+            }
+        }
+        let Some(e) = events.get(k) else { break };
+        let mut at = time(i, row);
+        row += 1;
         let kind = text(&e[0])?;
         let same = matches!(sweep, Some((side, plan, _)) if kind == "take" && e[1] == *side && e[4] == *plan);
         if !same {
@@ -279,8 +484,8 @@ fn write_block(feed: &mut Feed, i: usize, events: &[Value]) -> Result<()> {
                 let order = (id(&e[1])?, text(&e[2])?, text(&e[3])?, feed.lots(&e[4])?);
                 feed.add(at, order, e[5].as_u64())?;
             }
-            // Without the listed orders, trades reach further down the queue.
-            // So an order may be gone, or smaller, before this comes.
+            // Without the round's orders, trades reach further down the
+            // queue. So an order may be gone, or smaller, before this comes.
             "cancel" | "resize" => {
                 let oid = id(&e[1])?;
                 let lots = match kind {
@@ -304,13 +509,15 @@ fn write_block(feed: &mut Feed, i: usize, events: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// Run one round's orders against its market. Writes each one's fills to
+/// `fills` and returns how many hftbacktest rejected.
 fn run(
     feed: &[Event],
     orders: &[Value],
     acts: &[(i64, Act)],
-    tick: f64,
-    lot: f64,
-) -> Result<(String, usize)> {
+    (tick, lot): (f64, f64),
+    fills: &mut [Value],
+) -> Result<usize> {
     let asset = L3AssetBuilder::new()
         .data(vec![DataSource::Data(Data::from_data(feed))])
         .latency_model(ConstantLatency::new(0, 0))
@@ -352,19 +559,18 @@ fn run(
         other => return Err(failed("end", &other).into()),
     }
 
-    let (mut out, mut rejected) = (String::new(), 0);
-    for (n, o) in orders.iter().enumerate() {
+    let mut rejected = 0;
+    for &(_, act) in acts {
+        let Act::Place(n) = act else { continue };
         let theirs = &hbt.orders(0)[&(n as u64)];
         // This exchange model fills all of an order or nothing, and it is the
         // only one that hftbacktest has for order-by-order data.
-        let fills = match theirs.status {
-            Status::Filled => json!([[block_at(theirs.exch_timestamp), o["sz"]]]),
-            _ => json!([]),
-        };
+        if theirs.status == Status::Filled {
+            fills[n] = json!([[block_at(theirs.exch_timestamp), orders[n]["sz"]]]);
+        }
         rejected += usize::from(theirs.status == Status::Expired);
-        writeln!(out, "{}", json!({"id": o["id"], "fills": fills}))?;
     }
-    Ok((out, rejected))
+    Ok(rejected)
 }
 
 fn main() -> ExitCode {
