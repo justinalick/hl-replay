@@ -184,6 +184,17 @@ fn scores_by_the_written_rules() {
 }
 
 #[test]
+fn no_credit_for_fills_before_placement() {
+    // Move order 1 from block zero to block two, its first real fill.
+    let orders = ORDERS.replace("[0,1]", "[2,0]");
+    let early = "{\"id\":1,\"fills\":[[1,\"1\"],[2,\"3\"]]}\n{\"id\":2,\"fills\":[]}";
+    let err = score(ANSWERS, &orders, early).unwrap_err();
+    assert!(err.to_string().contains("before placement"));
+    let on_time = early.replace("[1,", "[2,");
+    assert!(score(ANSWERS, &orders, &on_time).unwrap().perfect());
+}
+
+#[test]
 fn incomplete_or_impossible_answers_are_errors() {
     let rest = "{\"id\":2,\"fills\":[]}\n";
     for (line, why) in [

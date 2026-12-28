@@ -129,7 +129,7 @@ fn total(fills: &[(usize, u64)]) -> Option<u64> {
 ///
 /// If a text can't be read, or `reply` leaves an order out, repeats one,
 /// names one that was not asked, fills more than an order's size, or names
-/// a block that is not in the test.
+/// a block before placement or outside the test.
 pub fn score(answers: &str, orders: &str, reply: &str) -> Result<Score> {
     let key: Answers = serde_json::from_str(answers)
         .map_err(|_| FillTestError::new("answers.json can't be read"))?;
@@ -160,6 +160,11 @@ pub fn score(answers: &str, orders: &str, reply: &str) -> Result<Score> {
         let fills = parse(&r.fills, key.blocks).ok_or_else(|| {
             bad("fills must be in block order, in blocks of the test, with positive sizes")
         })?;
+        // parse checks chronological order. An order may fill in its
+        // placement block, but never in a preceding block.
+        if fills.first().is_some_and(|f| f.0 < orders[at].place.0) {
+            return Err(bad("fill before placement"));
+        }
         if total(&fills).is_none_or(|sz| sz > orders[at].sz.0) {
             return Err(bad("filled more than the order's size"));
         }
