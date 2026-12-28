@@ -27,6 +27,7 @@
 - Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
 - Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).
 - Walk-forward reports leave the three luck estimates null when training buckets remain correlated at the longest usable duration (#199).
+- **Fixed: a maker rebate on a HIP-3 market in growth mode was ten times too large.** `Market::fees`, `Pnl::of_fills_on` and Python's `Markets.fees` cut a fee by 90% under growth mode and left a rebate whole. Hyperliquid's [fee formula](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) cuts both. Fees, markets without growth mode and the main dex don't change.
 
 ### Faster
 
