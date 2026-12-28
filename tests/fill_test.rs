@@ -61,11 +61,56 @@ fn asked(t: &FillTest) -> Vec<(Value, Value)> {
         .collect()
 }
 
+/// The orders `reply` fills in a block where no trade reaches them: an ask
+/// fills only when takers buy at its price or higher, a bid only when they
+/// sell at its price or lower.
+fn filled_without_a_trade(t: &FillTest, reply: &str) -> Vec<Value> {
+    let blocks: Vec<Value> = t
+        .market
+        .lines()
+        .skip(1)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let num = |v: &Value| v.as_str().unwrap().parse::<f64>().unwrap();
+    let mut out = Vec::new();
+    for (line, (order, _)) in reply.lines().zip(asked(t)) {
+        let fills: Value = serde_json::from_str(line).unwrap();
+        for fill in fills["fills"].as_array().unwrap() {
+            let block = usize::try_from(fill[0].as_u64().unwrap()).unwrap();
+            let reached = blocks[block]["events"].as_array().unwrap().iter().any(|e| {
+                if e[0] != "take" || e[1] != order["side"] {
+                    return false;
+                }
+                if order["side"] == "ask" {
+                    num(&e[2]) >= num(&order["px"])
+                } else {
+                    num(&e[2]) <= num(&order["px"])
+                }
+            });
+            if !reached {
+                out.push(order.clone());
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn price_time_priority_gets_every_answer_and_hyperghost_most() {
-    for (t, asked, found) in [
-        (sol(), [293, 102, 500], [274, 282]),
-        (gold(), [36, 13, 500], [22, 35]),
+    // Found, exact size, right block, wrongly filled among the passed over
+    // and among the untouched, and the traded size matched: the rows of
+    // docs/fill-test.md, last in the block and first.
+    let sol_rows = [
+        ([273, 269, 272, 0, 0], 6_339_060_000),
+        ([282, 281, 281, 4, 0], 6_520_730_000),
+    ];
+    let gold_rows = [
+        ([21, 21, 21, 0, 0], 891_900),
+        ([34, 34, 33, 0, 0], 2_622_700),
+    ];
+    for (t, asked, rows) in [
+        (sol(), [293, 102, 500], sol_rows),
+        (gold(), [36, 13, 500], gold_rows),
     ] {
         let judge = |reply: &str| score(&t.answers, &t.orders, reply).unwrap();
         let exact = judge(&solve(&t.market, &t.orders).unwrap());
@@ -77,10 +122,19 @@ fn price_time_priority_gets_every_answer_and_hyperghost_most() {
         ];
         assert_eq!(n, asked);
         // Pinned, so that a change to the simulator shows here.
-        for (first_in_block, found) in [(false, found[0]), (true, found[1])] {
-            let ours = judge(&simulate(&t.market, &t.orders, first_in_block).unwrap());
-            assert_eq!(ours.filled.found, found);
+        for (first_in_block, (row, matched)) in [false, true].into_iter().zip(rows) {
+            let reply = simulate(&t.market, &t.orders, first_in_block).unwrap();
+            let ours = judge(&reply);
+            let got = [
+                ours.filled.found,
+                ours.filled.exact_size,
+                ours.filled.right_block,
+                ours.passed_over.wrongly_filled,
+                ours.untouched.wrongly_filled,
+            ];
+            assert_eq!((got, ours.filled.matched), (row, matched));
             assert!(!ours.perfect());
+            assert_eq!(filled_without_a_trade(&t, &reply), Vec::<Value>::new());
         }
     }
 }
@@ -260,6 +314,23 @@ fn python(rule: &str, dir: &Path) -> Vec<u8> {
     out.stdout
 }
 
+/// The plain Python reference's answer to a test given as two texts.
+fn python_queue(market: &str, orders: &str) -> Output {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("market.jsonl"), market).unwrap();
+    std::fs::write(temp.path().join("orders.jsonl"), orders).unwrap();
+    Command::new("python3")
+        .args(["-I", "scripts/fill_test_reference.py", "queue"])
+        .arg(temp.path())
+        .output()
+        .expect("python3 is installed")
+}
+
+fn replies(text: &[u8]) -> Vec<Value> {
+    let lines = text.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+    lines.map(|l| serde_json::from_slice(l).unwrap()).collect()
+}
+
 #[test]
 fn the_commands_and_the_plain_python_reference() {
     let temp = tempfile::tempdir().unwrap();
@@ -310,7 +381,7 @@ fn the_commands_and_the_plain_python_reference() {
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let ours = judge(&cli(&["run", at]).stdout);
-    assert_eq!(ours["filled"]["found"], 274);
+    assert_eq!(ours["filled"]["found"], 273);
     let first = judge(&cli(&["run", at, "--first-in-block"]).stdout);
     assert_eq!(first["filled"]["found"], 282);
     // Written without this crate, and it reaches every answer too.
@@ -342,4 +413,209 @@ fn fills_follow_input_ids_even_when_placement_order_is_reversed() {
 {"fills":[[2,"1"],[3,"3"]],"id":2}
 "#;
     assert_eq!(simulate(MARKET, orders, true).unwrap(), expected);
+}
+
+/// A buyer lifts order 1, an ask at 10, in block 1. Order 2, a bid at 11,
+/// arrives in that block after the trade. Nobody ever sells.
+const BUY: &str = r#"{"bids":[[1,"9","5"]],"asks":[[2,"12","5"]]}
+{"i":0,"height":null,"time_ns":1,"events":[]}
+{"i":1,"height":null,"time_ns":2,"events":[["take","ask","10","1"]]}
+{"i":2,"height":null,"time_ns":3,"events":[]}
+"#;
+const BUY_ORDERS: &str = r#"{"id":1,"side":"ask","px":"10","sz":"1","place":[0,0],"cancel":null}
+{"id":2,"side":"bid","px":"11","sz":"1","place":[1,1],"cancel":2}
+"#;
+
+/// With order 1 out of the market the buy finds nobody at 10. The order
+/// made up for it there is a resting ask, not a seller: it fills no bid.
+#[test]
+fn a_buy_fills_no_bid() {
+    let real = "{\"fills\":[[1,\"1\"]],\"id\":1}\n{\"fills\":[],\"id\":2}\n";
+    assert_eq!(solve(BUY, BUY_ORDERS).unwrap(), real);
+    for first_in_block in [false, true] {
+        assert_eq!(simulate(BUY, BUY_ORDERS, first_in_block).unwrap(), real);
+    }
+}
+
+/// Block 0: a buy lifts the ask at 12, order 3 joins the bids at 10, and the
+/// listed bid arrives behind it. Block 1: a sell of 2 at 10 goes to order 3.
+const LATE: &str = r#"{"bids":[[1,"9","5"]],"asks":[[2,"12","5"]]}
+{"i":0,"height":null,"time_ns":1,"events":[["take","ask","12","1"],["add",3,"bid","10","5"]]}
+{"i":1,"height":null,"time_ns":2,"events":[["take","bid","10","2"]]}
+"#;
+const LATE_ORDER: &str = r#"{"id":1,"side":"bid","px":"10","sz":"4","place":[0,2],"cancel":null}
+"#;
+
+/// An order added after a trade starts a new batch, and the default joins
+/// the block's last batch behind what that batch adds.
+#[test]
+fn the_default_is_behind_an_order_added_after_its_blocks_trade() {
+    let real = "{\"fills\":[],\"id\":1}\n";
+    assert_eq!(solve(LATE, LATE_ORDER).unwrap(), real);
+    assert_eq!(simulate(LATE, LATE_ORDER, false).unwrap(), real);
+    let first = "{\"fills\":[[1,\"2\"]],\"id\":1}\n";
+    assert_eq!(simulate(LATE, LATE_ORDER, true).unwrap(), first);
+}
+
+/// Block 0: a sell takes out the only bid at 10, then the listed ask at 10
+/// arrives. Block 1: a buy lifts it.
+const ALONE: &str = r#"{"bids":[[1,"10","1"],[3,"9","5"]],"asks":[[2,"12","5"]]}
+{"i":0,"height":null,"time_ns":1,"events":[["take","bid","10","1"]]}
+{"i":1,"height":null,"time_ns":2,"events":[["take","ask","10","1"]]}
+"#;
+const ALONE_ORDER: &str = r#"{"id":1,"side":"ask","px":"10","sz":"1","place":[0,1],"cancel":null}
+"#;
+
+/// A limit, written down in docs/fill-test.md: the order was its batch's
+/// only event, so the market without it has no batch after the trade. The
+/// simulator runs it with the batch that is there, ahead of the sell, where
+/// it crosses the bid and is rejected.
+#[test]
+fn an_order_alone_in_a_batch_after_a_trade_is_run_ahead_of_the_trade() {
+    assert_eq!(
+        solve(ALONE, ALONE_ORDER).unwrap(),
+        "{\"fills\":[[1,\"1\"]],\"id\":1}\n"
+    );
+    for first_in_block in [false, true] {
+        let ours = simulate(ALONE, ALONE_ORDER, first_in_block).unwrap();
+        assert_eq!(ours, "{\"fills\":[],\"id\":1}\n");
+    }
+}
+
+/// A node writes a block for a coin only when something happens in it: on
+/// a quiet market they are far apart.
+#[test]
+fn blocks_can_be_far_apart() {
+    let quiet = MARKET.replace("\"time_ns\":4,", "\"time_ns\":11000000004,");
+    let quiet = quiet
+        .replace("\"time_ns\":5,", "\"time_ns\":11000000005,")
+        .replace("\"time_ns\":6,", "\"time_ns\":11000000006,");
+    assert_ne!(quiet, MARKET);
+    for first_in_block in [false, true] {
+        assert_eq!(
+            simulate(&quiet, ORDERS, first_in_block).unwrap(),
+            simulate(MARKET, ORDERS, first_in_block).unwrap()
+        );
+    }
+}
+
+/// Block 1: a sell takes the resting bid 7, order 10 joins at 10, and a
+/// second sell hits whoever is first at 10 then.
+const TWO: &str = r#"{"bids":[[7,"10","1"]],"asks":[[8,"12","1"]]}
+{"i":0,"height":null,"time_ns":1,"events":[["add",9,"bid","9","1"]]}
+{"i":1,"height":null,"time_ns":2,"events":[["take","bid","10","1"],["add",10,"bid","10","1"],["take","bid","10","1"]]}
+{"i":2,"height":null,"time_ns":3,"events":[]}
+"#;
+/// The bid arrives after the first trade and before order 10: the second
+/// trade is its. The ask arrives after everything.
+const TWO_BID: &str = r#""side":"bid","px":"10","sz":"2","place":[1,1],"cancel":null}"#;
+const TWO_ASK: &str = r#""side":"ask","px":"12","sz":"1","place":[1,3],"cancel":null}"#;
+
+#[test]
+fn the_reference_goes_by_each_orders_place_not_by_the_order_of_the_list() {
+    let in_order = format!("{{\"id\":1,{TWO_BID}\n{{\"id\":2,{TWO_ASK}\n");
+    let reversed = format!("{{\"id\":1,{TWO_ASK}\n{{\"id\":2,{TWO_BID}\n");
+    assert_eq!(
+        solve(TWO, &in_order).unwrap(),
+        "{\"fills\":[[1,\"1\"]],\"id\":1}\n{\"fills\":[],\"id\":2}\n"
+    );
+    assert_eq!(
+        solve(TWO, &reversed).unwrap(),
+        "{\"fills\":[],\"id\":1}\n{\"fills\":[[1,\"1\"]],\"id\":2}\n"
+    );
+    // (Windows may have no python3 by that name.)
+    if cfg!(windows) {
+        return;
+    }
+    for orders in [&in_order, &reversed] {
+        let out = python_queue(TWO, orders);
+        assert!(out.status.success(), "{out:?}");
+        let rust = solve(TWO, orders).unwrap();
+        assert_eq!(replies(&out.stdout), replies(rust.as_bytes()));
+    }
+}
+
+#[test]
+fn a_place_past_the_end_of_its_block_is_refused() {
+    // Block 1 has three events: nothing arrives after a fourth.
+    let past = format!("{{\"id\":1,{}\n", TWO_ASK.replace("[1,3]", "[1,4]"));
+    for reply in [solve(TWO, &past), simulate(TWO, &past, false)] {
+        let e = reply.unwrap_err().to_string();
+        assert!(
+            e.contains("order 1 arrives after 4 events of block 1"),
+            "{e}"
+        );
+    }
+    if cfg!(windows) {
+        return;
+    }
+    let out = python_queue(TWO, &past);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(
+        said.contains("order 1: the market has no place [1, 4]"),
+        "{said}"
+    );
+}
+
+/// Listed order 1 (bid 10) arrives alone; order 9 joins behind it. Takers
+/// sell 5, all of order 1. Listed order 2 then arrives behind order 9, and
+/// the next 5 sold are order 9's: order 2 is passed over.
+const SHARED: &str = r#"{"bids":[[7,"9","5"]],"asks":[[8,"12","5"]]}
+{"i":0,"height":null,"time_ns":1,"events":[]}
+{"i":1,"height":null,"time_ns":2,"events":[["add",9,"bid","10","5"]]}
+{"i":2,"height":null,"time_ns":3,"events":[["take","bid","10","5"]]}
+{"i":3,"height":null,"time_ns":4,"events":[]}
+{"i":4,"height":null,"time_ns":5,"events":[["take","bid","10","5"]]}
+{"i":5,"height":null,"time_ns":6,"events":[]}
+"#;
+const SHARED_ORDERS: &str = r#"{"id":1,"side":"bid","px":"10","sz":"5","place":[0,0],"cancel":null}
+{"id":2,"side":"bid","px":"10","sz":"5","place":[3,0],"cancel":5}
+"#;
+
+/// Listed order 1 (bid 10) is sold into in block 1, and listed order 2 (ask
+/// 10) arrives after that trade: at the start of the block it would cross
+/// order 1.
+const CROSSED: &str = r#"{"bids":[[1,"9","5"]],"asks":[[2,"12","5"]]}
+{"i":0,"height":null,"time_ns":1,"events":[]}
+{"i":1,"height":null,"time_ns":2,"events":[["take","bid","10","1"]]}
+{"i":2,"height":null,"time_ns":3,"events":[["take","ask","10","1"]]}
+"#;
+const CROSSED_ORDERS: &str = r#"{"id":1,"side":"bid","px":"10","sz":"1","place":[0,0],"cancel":null}
+{"id":2,"side":"ask","px":"10","sz":"1","place":[1,1],"cancel":null}
+"#;
+
+/// Each listed order is simulated in the market with the others in it, as
+/// the orders they were: taking order 1 out too would leave order 2 an
+/// empty queue in one market, and no bid to cross in the other. (There the
+/// simulator runs order 2 ahead of the sell, the limit pinned above, and it
+/// is rejected for crossing order 1.)
+#[test]
+fn what_an_order_gets_does_not_depend_on_the_other_listed_orders() {
+    for (market, orders, real) in [
+        (SHARED, SHARED_ORDERS, [r#"[[2,"5"]]"#, "[]"]),
+        (CROSSED, CROSSED_ORDERS, [r#"[[1,"1"]]"#, r#"[[2,"1"]]"#]),
+    ] {
+        let line = |n: usize, fills: &str| format!("{{\"fills\":{fills},\"id\":{n}}}\n");
+        assert_eq!(
+            solve(market, orders).unwrap(),
+            line(1, real[0]) + &line(2, real[1])
+        );
+        // Order 1 as an order of the recording, and order 2 alone.
+        let first = orders.lines().next().unwrap();
+        let alone = orders
+            .lines()
+            .nth(1)
+            .unwrap()
+            .replace("\"id\":2", "\"id\":1");
+        let o: Value = serde_json::from_str(first).unwrap();
+        let add = format!(r#"["add",6,{},{},{}]"#, o["side"], o["px"], o["sz"]);
+        let with_first = market.replacen("\"events\":[]", &format!("\"events\":[{add}]"), 1);
+        for first_in_block in [false, true] {
+            let together = simulate(market, orders, first_in_block).unwrap();
+            let alone = simulate(&with_first, &format!("{alone}\n"), first_in_block).unwrap();
+            assert_eq!(together.lines().nth(1).unwrap(), line(2, "[]").trim());
+            assert_eq!(alone, line(1, "[]"));
+        }
+    }
 }

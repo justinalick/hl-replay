@@ -60,18 +60,24 @@ class Book:
             yield oid, got
 
 
-def by_block(orders):
+def by_block(blocks, orders):
     arriving, leaving = defaultdict(list), defaultdict(list)
     for o in orders:
-        arriving[o["place"][0]].append(o)
+        block, events_before = o["place"]
+        if block >= len(blocks) or events_before > len(blocks[block]):
+            sys.exit(f"order {o['id']}: the market has no place {o['place']}")
+        arriving[block].append(o)
         if o["cancel"] is not None:
             leaving[o["cancel"]].append(o["id"])
+    for new in arriving.values():
+        # By place in the block, whatever the order of the list.
+        new.sort(key=lambda o: o["place"][1])
     return arriving, leaving
 
 
 def queue(opening, blocks, orders):
     book = Book(opening)
-    arriving, leaving = by_block(orders)
+    arriving, leaving = by_block(blocks, orders)
     for i, events in enumerate(blocks):
         new, canceled = arriving[i], leaving[i]
         for k, event in enumerate([*events, ["end"]]):
@@ -98,7 +104,7 @@ def queue(opening, blocks, orders):
 
 
 def touch(_opening, blocks, orders):
-    arriving, leaving = by_block(orders)
+    arriving, leaving = by_block(blocks, orders)
     resting = {}
     for i, events in enumerate(blocks):
         for n in leaving[i]:
