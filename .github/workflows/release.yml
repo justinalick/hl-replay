@@ -68,11 +68,14 @@ jobs:
           # That one is cross-compiled on Apple silicon and tested with an
           # Intel Python under Rosetta, so no job needs an Intel runner. That
           # Python also holds an arm64 build, which macOS would start, so
-          # `arch` has to ask for the Intel one.
+          # `arch` has to ask for the Intel one. The setting before it keeps a
+          # macOS bug from corrupting Polars tables under Rosetta
+          # (pola-rs/polars#31797). Polars after 2.2.0 sets it itself, so
+          # remove it once such a release is out.
           - { os: ubuntu-latest, target: x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
-          - { os: macos-latest, target: x86_64, python: x64, run: arch -x86_64 }
+          - { os: macos-latest, target: x86_64, python: x64, run: "_RJEM_MALLOC_CONF=muzzy_decay_ms:0 arch -x86_64" }
           - { os: windows-latest, target: x64 }
     steps:
       - uses: actions/checkout@v4
