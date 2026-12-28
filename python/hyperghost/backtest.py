@@ -27,13 +27,14 @@ import math
 import os
 import random
 from bisect import bisect_left
+from datetime import datetime, timezone
 from operator import mul
 from pathlib import Path
 from statistics import NormalDist, mean, stdev
 
 import hyperghost
 
-from . import kit
+from . import _hours, _july2026, kit
 
 __all__ = ["interval", "funding", "break_even", "walk_forward", "split_archive"]
 
@@ -216,7 +217,7 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
 
 def _t975(df):
     """The 97.5% quantile of Student's t, by its expansion around the normal
-    (Abramowitz and Stegun 26.7.5): within 0.001 from 9 degrees up."""
+    (Abramowitz and Stegun 26.7.5): within 0.001 from 4 degrees up."""
     z = NormalDist().inv_cdf(0.975)
     return (z + (z**3 + z) / (4 * df) + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
             + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
@@ -248,13 +249,19 @@ def _judge(buckets, bucket_s):
             break
         b, size = wider, 2 * size
     active = sum(x != 0 for x in b.values())
-    days = len({k * size // 86_400 for k in b})
+    by_day = _merge(buckets, 86_400 // bucket_s)
+    days = len(by_day)
     net = sum(b.values())
-    out = {"net": net, "low": None, "high": None, "bucket_s": size, "buckets": len(b),
-           "active_buckets": active, "days": days}
+    out = {"net": net, "low": None, "high": None, "bucket_s": size, "buckets": len(b), "active_buckets": active,
+           "days": days, "day_low": None, "day_high": None,
+           "by_day": [{"day": f"{datetime.fromtimestamp(d * 86_400, timezone.utc):%Y-%m-%d}", "net": x}
+                      for d, x in sorted(by_day.items())]}
     if not active:
         out["verdict"], out["text"] = "no_trades", "Nothing traded, so there is nothing to judge."
         return out
+    if days >= _MIN_DAYS:
+        half = _t975(days - 1) * stdev(by_day.values()) * math.sqrt(days)
+        out["day_low"], out["day_high"] = net - half, net + half
     if active < _MIN_BUCKETS:
         out["verdict"] = "too_short"
         out["text"] = (f"Only {active} stretches of {size:g} s made or lost money: too few to tell profit "
@@ -268,7 +275,10 @@ def _judge(buckets, bucket_s):
         out["text"] = ("Neighboring stretches of time still move together at the longest length this window "
                        "allows, so the interval is too narrow to use: run a longer window.")
         return out
-    out["verdict"] = "profit" if out["low"] > 0 else "loss" if out["high"] < 0 else "unclear"
+    # With days to compare, a result must also stand out from how they differ.
+    low = out["low"] if out["day_low"] is None else min(out["low"], out["day_low"])
+    high = out["high"] if out["day_high"] is None else max(out["high"], out["day_high"])
+    out["verdict"] = "profit" if low > 0 else "loss" if high < 0 else "unclear"
     out["text"] = {
         "profit": "The profit is larger than chance explains within these hours.",
         "loss": "The loss is larger than chance explains within these hours.",
@@ -277,6 +287,11 @@ def _judge(buckets, bucket_s):
     if days < _MIN_DAYS:
         out["text"] += (f" The data covers {days} day{'s' if days > 1 else ''}, so the interval says nothing "
                         "about how other days differ.")
+    elif out["verdict"] != "unclear":
+        out["text"] += f" It is also larger than the differences between the {days} days explain."
+    elif out["low"] > 0 or out["high"] < 0:
+        out["text"] = (f"This result cannot be told apart from luck: it stands out from minute to minute, but the "
+                       f"{days} days differ so much that their interval includes zero.")
     return out
 
 
@@ -298,13 +313,18 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
     used. Pass funding ``rates`` (see :func:`funding`) to include funding;
     without them ``unpaid_funding_hours`` counts the payments left out.
 
-    ``verdict`` is ``"profit"``, ``"loss"``, ``"unclear"`` (the interval
+    ``by_day`` is the net PnL of each UTC day. From five days up,
+    ``day_low`` and ``day_high`` are a second interval, with the days as
+    observations, and the verdict is ``"profit"`` or ``"loss"`` only when
+    neither interval includes zero.
+
+    ``verdict`` is ``"profit"``, ``"loss"``, ``"unclear"`` (an interval
     includes zero), ``"too_short"`` (fewer than 10 stretches made or lost
     money, or they move together at every length the window allows) or
     ``"no_trades"``; ``text`` says it in words.
 
-    It measures luck within the hours replayed. It does not cover how other
-    days differ, errors in the simulated fills, or a strategy chosen because
+    Below five days it measures luck within the hours replayed, not how
+    other days differ. It never covers errors in the simulated fills, or a strategy chosen because
     it did well on these same hours: for that use :func:`walk_forward`.
     """
     bucket_s = _bucket_s(bucket_s)
@@ -347,16 +367,38 @@ def _run(job, *, cache=_CACHE):
     else:
         (ts, mids), market = marks, r._coin
         sim = r.simulate(strategy, **job["simulate"])
+    return {"window": job["window"].get("label"), "market": market, "params": job["params"],
+            **_numbers(ts, mids, sim, job, market)}
+
+
+def _numbers(ts, mids, sim, job, market):
     rates = job["funding"].get(market)
     paid, hours = _funding(ts, mids, sim, rates, market)
     fund = sum(p["pnl"] for p in paid)
-    return {"window": job["window"].get("label"), "market": market, "params": job["params"],
-            "net": float(sim.pnl["net"]) + fund, "fees": float(sim.pnl["fees"]),
+    return {"net": float(sim.pnl["net"]) + fund, "fees": float(sim.pnl["fees"]),
             "funding": fund if rates is not None else None,
             "unpaid_funding_hours": 0 if rates is not None else len(hours),
             "fills": sim.fills.height, "position": float(sim.pnl["position"]), "blocks": len(ts),
             "seconds": (ts[-1] - ts[0]) / 1e9 if ts else 0.0,
             "_buckets": _buckets(ts, mids, sim, paid, job["bucket_s"] * 10**9)}
+
+
+def _stretch(windows, jobs):
+    """Every job over one stretch of July 2026 hours, loaded once."""
+    ts, mids = [], []
+    start = _hours.start_ns(windows)
+
+    def each():
+        for w in windows:
+            t, m = _marks(w, mids[-1] if mids else None)
+            # The first block of an hour can carry a time just before it. At
+            # midnight that would count as one more day.
+            ts.extend(start if start - _july2026.EDGE_NS < x < start else x for x in t)
+            mids.extend(m)
+            yield w
+
+    sims = kit._simulate_together(each(), jobs)
+    return [_numbers(ts, mids, sim, job, windows.market) for sim, job in zip(sims, jobs)]
 
 
 def _row(r):
@@ -392,6 +434,7 @@ def _config(config, need, optional):
 
 
 def _finish(cfg, rates, windows, caveats, rows, body, out):
+    caveats += _hours.caveats(rows)
     caveats += kit._option_caveats(cfg.get("simulate", {}), cfg.get("latencies", ()))
     unpaid = sum(r["unpaid_funding_hours"] for r in rows)
     if unpaid:
@@ -462,7 +505,7 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     size = cfg.get("bucket_s", 60)
     runs = kit._map([{"window": w, "strategy": cfg["strategy"], "params": cfg.get("params", {}),
                       "simulate": {**cfg.get("simulate", {}), "latency": k}, "funding": rates, "bucket_s": size}
-                     for w in windows for k in lat], workers, _run)
+                     for w in windows for k in lat], workers, _run, _stretch)
     rows = []
     for i, k in enumerate(lat):
         mine = runs[i::len(lat)]
@@ -589,7 +632,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
     # ever a test, so only the variant chosen for it is run there.
     where = [(i, v, w) for i, step in enumerate(steps[:-1]) for w in step for v in range(len(variants))]
     runs = {}
-    for (i, v, _), r in zip(where, kit._map([job(w, variants[v]) for _, v, w in where], workers, _run)):
+    for (i, v, _), r in zip(where, kit._map([job(w, variants[v]) for _, v, w in where], workers, _run, _stretch)):
         runs.setdefault((i, v), []).append(r)
     folds, tested = [], []
     for t in range(width, len(steps)):
@@ -598,7 +641,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
         net = [sum(s.values()) for s in series]
         best = max(range(len(variants)), key=lambda v: (net[v], -v))
         if (t, best) not in runs:
-            runs[t, best] = kit._map([job(w, variants[best]) for w in steps[t]], workers, _run)
+            runs[t, best] = kit._map([job(w, variants[best]) for w in steps[t]], workers, _run, _stretch)
         judged = _judge(series[best], size)
         luck = p = None
         if judged["verdict"] not in ("too_short", "no_trades"):

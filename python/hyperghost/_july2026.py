@@ -54,10 +54,10 @@ _KEPT_BYTES = 54
 _BLOCK_NUMBER = re.compile(rb'"block_number":(\d+)')
 # The ten coins together have a book diff in nearly every block (0.07 s each).
 # More blocks than this without one were lost when the node restarted.
-_MAX_BLOCKS_APART = 100
+MAX_BLOCKS_APART = 100
 _BLOCK_TIME = re.compile(rb'"(?:block_time|time)":"([^"]+)"')
 # A window edge this close to the edge of a file is moved to it (see `pick`).
-_EDGE_NS = 10 * 10**9
+EDGE_NS = 10 * 10**9
 
 
 @lru_cache(maxsize=1)
@@ -109,11 +109,11 @@ def pick(t: datetime, seconds: int) -> tuple[list[datetime], int | None, int | N
         if first is None:
             continue
         first = int(u.timestamp()) * 10**9 + round(first * 1000) * 10**6
-        if first >= b - _EDGE_NS:
-            end = None if first <= b + _EDGE_NS else b
+        if first >= b - EDGE_NS:
+            end = None if first <= b + EDGE_NS else b
             break
-        if first <= a + _EDGE_NS:
-            used, begin = [], None if first >= a - _EDGE_NS else a
+        if first <= a + EDGE_NS:
+            used, begin = [], None if first >= a - EDGE_NS else a
         elif not used:
             break
         used.append(u)
@@ -282,31 +282,37 @@ def _statuses(chunks, begin, cutoff, out, error):
     return st
 
 
-def _diffs(blocks, coin, out, error):
-    want = b'"coin":"%s"' % coin.encode()
-    line = re.compile(rb'\{"block_number":\d+,"block_time":"[^"\n]+","user":"0x[0-9a-fA-F]+",("oid":\d+,' + want
-                      + rb",[^\n]*\n)")
-    n, last = 0, None
+def _diffs(blocks, outs, error):
+    """Write each coin's diffs to its file in ``outs``. Returns the lines
+    kept per coin, and the first and last block number read, of any coin."""
+    want = {c: b'"coin":"%s"' % c.encode() for c in outs}
+    line = {c: re.compile(rb'\{"block_number":\d+,"block_time":"[^"\n]+","user":"0x[0-9a-fA-F]+",("oid":\d+,' + w
+                          + rb",[^\n]*\n)") for c, w in want.items()}
+    n, first, last = dict.fromkeys(outs, 0), None, None
     for text in blocks:
         for number in map(int, dict.fromkeys(_BLOCK_NUMBER.findall(text))):
-            if last is not None and number - last > _MAX_BLOCKS_APART:
+            if last is not None and number - last > MAX_BLOCKS_APART:
                 raise error(f"the dataset has no blocks from {last + 1} to {number - 1}, in the window: its node "
                             "was restarted. Pick another hour, or fewer minutes")
+            first = number if first is None else first
             last = number
-        kept = [b"{" + ln[1] for ln in map(line.match, text.splitlines(keepends=True)) if ln]
-        if len(kept) != text.count(want):
-            raise error(f"a {coin} book diff is not in the dataset's layout")
-        n += len(kept)
-        out.write(b"".join(kept))
-    return n
+        rows = text.splitlines(keepends=True)
+        for coin, out in outs.items():
+            kept = [b"{" + ln[1] for ln in map(line[coin].match, rows) if ln]
+            if len(kept) != text.count(want[coin]):
+                raise error(f"a {coin} book diff is not in the dataset's layout")
+            n[coin] += len(kept)
+            out.write(b"".join(kept))
+    return n, first, last
 
 
-def _trades(blocks, coin, out, error):
-    want = b'"coin":"%s"' % coin.encode()
-    n = 0
+def _trades(blocks, outs, error):
+    want = {c: b'"coin":"%s"' % c.encode() for c in outs}
+    n = dict.fromkeys(outs, 0)
     for text in blocks:
         for raw in text.splitlines():
-            if want not in raw:
+            coin = next((c for c, w in want.items() if w in raw), None)
+            if coin is None:
                 continue
             r = json.loads(raw)
             if len(r["side_info"]) != 2:
@@ -314,42 +320,69 @@ def _trades(blocks, coin, out, error):
             kept = {k: r[k] for k in ("coin", "side", "time", "px", "sz")}
             # `dir` tells a book trade from a transfer between vaults.
             kept["side_info"] = [{"oid": s["oid"], "twap_id": s["twap_id"], "dir": s["dir"]} for s in r["side_info"]]
-            out.write(json.dumps(kept, separators=(",", ":")).encode() + b"\n")
-            n += 1
+            outs[coin].write(json.dumps(kept, separators=(",", ":")).encode() + b"\n")
+            n[coin] += 1
     return n
+
+
+_KINDS = ("book_diffs", "order_statuses", "trades")
+
+
+def _names(coin, t, seconds, kinds=_KINDS):
+    """The directory of a fetched window, and its file names."""
+    stem = f"{coin.lower()}_{t:%Y%m%d}_{t.hour:02d}"
+    names = {"book_diffs": f"{stem}_book_diffs.jsonl.gz", "order_statuses": f"{stem}_order_statuses.bin.gz",
+             "trades": f"{stem}_trades.jsonl.gz", "rejected_statuses": f"{stem}_rejected_statuses.bin.gz"}
+    return (f"{stem}_{seconds}s{'_rejected' if kinds != _KINDS else ''}",
+            {k: names[k] for k in kinds} | {"manifest": f"{stem}_manifest.json"})
 
 
 def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_bytes, rejected=False):
     from . import data as d
 
     coin, t = validate(coin, start, minutes, d._parse_start)
+    if t < PAID_PLACES_FROM and not rejected:
+        warnings.warn(EARLY, UserWarning, stacklevel=3)
+    return fetch_window([coin], t, minutes, dest, base_url, timeout, compresslevel, max_bytes, rejected)[coin]
+
+
+EARLY = (f"before {PAID_PLACES_FROM:%Y-%m-%dT%H:%MZ} the dataset does not say which orders paid for "
+         "their queue place. Many of these hours fail OxfordReplay's checks, and in one that passes "
+         "some queue places can still be wrong (docs/data.md)")
+
+
+def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_bytes, rejected=False,
+                 faults=None):
+    """One window of several coins, checked by :func:`validate`: the book
+    diffs and trades, which hold all ten coins, are downloaded once. Coins
+    already in ``dest`` are not fetched again. Returns coin -> paths. With a
+    dict ``faults``, a coin whose own status file is faulty is left out and
+    named there, instead of failing the others."""
+    from . import data as d
+
     if max_bytes is not None and (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0):
         raise ValueError(f"max_bytes must be a positive integer or None, not {max_bytes!r}")
     dest = Path(dest)
     date, seconds = f"{t:%Y%m%d}", minutes * 60
     base = base_url if base_url.endswith("/") else base_url + "/"
     files, begin, end = pick(t, seconds)
-    where = members(coin, t, rejected)
-    urls = {k: f"{base}{a}/content" for k, (a, _) in where.items()}
-    stem = f"{coin.lower()}_{date}_{t.hour:02d}"
-    names = {"book_diffs": f"{stem}_book_diffs.jsonl.gz", "order_statuses": f"{stem}_order_statuses.bin.gz",
-             "trades": f"{stem}_trades.jsonl.gz", "rejected_statuses": f"{stem}_rejected_statuses.bin.gz"}
-    kinds = ("rejected_statuses",) if rejected else ("book_diffs", "order_statuses", "trades")
-    names = {k: names[k] for k in kinds} | {"manifest": f"{stem}_manifest.json"}
-    final = dest / f"{stem}_{seconds}s{'_rejected' if rejected else ''}"
-    source_urls = [urls[k] for k in kinds]
-    expect = {"coin": coin, "date": date, "hour": t.hour, "window_seconds": seconds, "urls": source_urls}
+    kinds = ("rejected_statuses",) if rejected else _KINDS
+    first_file = "rejected_statuses" if rejected else "order_statuses"
+    url = {c: {k: f"{base}{a}/content" for k, (a, _) in members(c, t, rejected).items()} for c in coins}
+    where = {c: _names(c, t, seconds, kinds) for c in coins}
+    final = {c: dest / where[c][0] for c in coins}
+    expect = {c: {"coin": c, "date": date, "hour": t.hour, "window_seconds": seconds,
+                  "urls": [url[c][k] for k in kinds]} for c in coins}
+    result = {c: tuple(str(final[c] / where[c][1][k]) for k in kinds) for c in coins}
 
-    def result(p):
-        return tuple(str(p / names[k]) for k in kinds)
-
-    if t < PAID_PLACES_FROM and not rejected:
-        warnings.warn(f"before {PAID_PLACES_FROM:%Y-%m-%dT%H:%MZ} the dataset does not say which orders paid for "
-                      "their queue place. Many of these hours fail OxfordReplay's checks, and in one that passes "
-                      "some queue places can still be wrong (docs/data.md)", UserWarning, stacklevel=3)
-    if final.exists():
-        d._check_existing(final, names, expect, WRITER)
-        return result(final)
+    todo = []
+    for c in coins:
+        if final[c].exists():
+            d._check_existing(final[c], where[c][1], expect[c], WRITER)
+        else:
+            todo.append(c)
+    if not todo:
+        return result
     try:
         import lzma
     except ImportError as e:
@@ -359,82 +392,263 @@ def fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_byte
 
     dest.mkdir(parents=True, exist_ok=True)
     http = d._Http(timeout, max_bytes)
-    staged = Path(tempfile.mkdtemp(prefix=f".{final.name}.", suffix=".tmp", dir=dest))
-    paths = {k: staged / n for k, n in names.items()}
+    staged, paths = {}, {}
 
-    def stream(kind, read):
+    def stream(kind, who, read):
+        """Read one file of the dataset into the files of the coins ``who``."""
         def sources():
             for u in files:
-                archive, member = members(coin, u, rejected)[kind]
-                src = _Xz(http, urls[kind], member, *locate(archive, u), d.FetchError, d._tar_header)
+                archive, member = members(who[0], u, rejected)[kind]
+                src = _Xz(http, url[who[0]][kind], member, *locate(archive, u), d.FetchError, d._tar_header)
                 try:
                     yield src
                 finally:
                     src.close()
 
-        src, out = sources(), d._GzipOut(paths[kind], compresslevel)
+        src, outs = sources(), {}
         try:
-            return read(src, out)
+            for c in who:
+                outs[c] = d._GzipOut(paths[c][kind], compresslevel)
+            return read(src, outs)
         finally:
             src.close()
-            out.close()
+            for out in outs.values():
+                out.close()
 
     try:
+        for c in todo:
+            staged[c] = Path(tempfile.mkdtemp(prefix=f".{final[c].name}.", suffix=".tmp", dir=dest))
+            paths[c] = {k: staged[c] / n for k, n in where[c][1].items()}
         hour_ns = int(t.timestamp()) * 10**9
         lo, hi = begin or 0, end or 1 << 62
-        first_file = "rejected_statuses" if rejected else "order_statuses"
-        st = stream(first_file, lambda src, out: _statuses(
-            (c for s in src for c in s), lo, hi, out, d.FetchError))
-        counts, ends = {first_file: st["records"]}, {first_file: st}
+        need = hour_ns + seconds * 10**9 - EDGE_NS
+
+        def covers(kind, e):
+            if not e or e["first"] > hour_ns + EDGE_NS or e["last"] < need:
+                raise d.DatasetError(f"the hour's {kind.replace('_', ' ')} do not cover the window: the dataset's "
+                                     "node was down or behind for part of it. Try fewer minutes or another hour")
+
+        counts, status, seen, blocks = {c: {} for c in todo}, {}, {}, None
 
         def cut(src, kind):
-            return _until((b for s in src for b in _lines(s)), lo, hi, d._time_ns, d.FetchError, ends.setdefault(kind, {}))
+            return _until((b for s in src for b in _lines(s)), lo, hi, d._time_ns, d.DatasetError,
+                          seen.setdefault(kind, {}))
 
+        for c in list(todo):
+            try:
+                status[c] = stream(first_file, [c], lambda src, outs, c=c: _statuses(
+                    (x for s in src for x in s), lo, hi, outs[c], d.DatasetError))
+                if not rejected:
+                    covers(first_file, status[c])
+            except d.DatasetError as e:
+                if faults is None:
+                    raise
+                faults[c] = str(e)
+                todo.remove(c)
+                del result[c]
+                shutil.rmtree(staged.pop(c), ignore_errors=True)
+                continue
+            counts[c][first_file] = status[c]["records"]
+        if not todo:
+            return result
         if not rejected:
-            for kind, keep in (("trades", _trades), ("book_diffs", _diffs)):
-                counts[kind] = stream(kind, lambda src, out, kind=kind, keep=keep: keep(
-                    cut(src, kind), coin, out, d.FetchError))
-            need = hour_ns + seconds * 10**9 - _EDGE_NS
-            for kind in ("order_statuses", "book_diffs"):
-                e = ends[kind]
-                if not e or e["first"] > hour_ns + _EDGE_NS or e["last"] < need:
-                    raise d.FetchError(f"the hour's {kind.replace('_', ' ')} do not cover the window: the dataset's "
-                                       "node was down or behind for part of it. Try fewer minutes or another hour")
-            if not counts["book_diffs"]:
-                raise d.FetchError(f"no {coin} book diff in the window")
-        manifest = {
-            "schema": d.SCHEMA,
-            "source": {"name": "Hyperliquid Level-4 order flow, July 2026 (Zhai)", "doi": DOI, "record": RECORD,
-                       "license": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/",
-                       "attribution": ATTRIBUTION, "urls": source_urls},
-            "transformations": TRANSFORMATIONS,
-            "written_by": WRITER,
-            "coin": coin, "date": date, "hour": t.hour, "window_seconds": seconds,
-            "status_ts_first_ns": st["kept_from"],
-            "status_ts_cutoff_ns": end,
-            "bytes_downloaded": http.bytes, "requests": http.requests,
-        }
-        for kind in kinds:
-            source = []
-            for u in files:
-                archive, member = members(coin, u, rejected)[kind]
-                off, size = locate(archive, u)
-                source.append({"member": member, "tar_offset": off, "bytes": size})
-            manifest[kind] = {"file": names[kind], "sha256": d._sha256(paths[kind]), "records": counts[kind],
-                              "source_url": urls[kind], "source_members": source}
-        paths["manifest"].write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        try:
-            d._set_default_modes(staged)
-            os.rename(staged, final)
-        except OSError:
-            if not final.is_dir():
-                raise
-            d._check_existing(final, names, expect, WRITER)  # a concurrent fetch won; use its set
-            shutil.rmtree(staged, ignore_errors=True)
+            n = stream("trades", todo, lambda src, outs: _trades(cut(src, "trades"), outs, d.DatasetError))
+            for c in todo:
+                counts[c]["trades"] = n[c]
+            n, *blocks = stream("book_diffs", todo, lambda src, outs: _diffs(cut(src, "book_diffs"), outs, d.DatasetError))
+            covers("book_diffs", seen["book_diffs"])
+            for c in todo:
+                counts[c]["book_diffs"] = n[c]
+                if not n[c]:
+                    raise d.DatasetError(f"no {c} book diff in the window")
+        for c in todo:
+            manifest = {
+                "schema": d.SCHEMA,
+                "source": {"name": "Hyperliquid Level-4 order flow, July 2026 (Zhai)", "doi": DOI, "record": RECORD,
+                           "license": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                           "attribution": ATTRIBUTION, "urls": expect[c]["urls"]},
+                "transformations": TRANSFORMATIONS,
+                "written_by": WRITER,
+                "coin": c, "date": date, "hour": t.hour, "window_seconds": seconds,
+                "status_ts_first_ns": status[c]["kept_from"],
+                "status_ts_cutoff_ns": end,
+                "bytes_downloaded": http.bytes, "requests": http.requests,
+            }
+            if blocks:
+                # Of the ten coins together: what shows that two hours meet.
+                manifest["first_block"], manifest["last_block"] = blocks
+            if len(todo) > 1:
+                manifest["downloaded_with"] = todo  # bytes and requests are for all of them
+            for kind in kinds:
+                source = []
+                for u in files:
+                    archive, member = members(c, u, rejected)[kind]
+                    off, size = locate(archive, u)
+                    source.append({"member": member, "tar_offset": off, "bytes": size})
+                manifest[kind] = {"file": where[c][1][kind], "sha256": d._sha256(paths[c][kind]),
+                                  "records": counts[c][kind], "source_url": url[c][kind], "source_members": source}
+            paths[c]["manifest"].write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for c in todo:
+            try:
+                d._set_default_modes(staged[c])
+                os.rename(staged[c], final[c])
+            except OSError:
+                if not final[c].is_dir():
+                    raise
+                d._check_existing(final[c], where[c][1], expect[c], WRITER)  # a concurrent fetch won; use its set
+                shutil.rmtree(staged[c], ignore_errors=True)
     except BaseException as e:
-        shutil.rmtree(staged, ignore_errors=True)
+        for p in staged.values():
+            shutil.rmtree(p, ignore_errors=True)
         wrap = (OSError, HTTPException, lzma.LZMAError, ValueError, KeyError, TypeError, IndexError)
         if isinstance(e, wrap) and not isinstance(e, d.FetchError):
             raise d.FetchError(f"fetch failed, nothing written: {type(e).__name__}: {e}") from e
         raise
-    return result(final)
+    return result
+
+
+# --- many hours -----------------------------------------------------------
+
+_WAITS = (5, 20, 60)
+
+
+def parse_hours(start, hours):
+    """The UTC hours of a range, inside the dataset."""
+    from . import data as d
+
+    if isinstance(hours, bool) or not isinstance(hours, int) or hours < 1:
+        raise ValueError(f"hours must be a whole number, at least 1, not {hours!r}")
+    t = d._parse_start(start)
+    if (t.minute, t.second, t.microsecond) != (0, 0, 0):
+        raise ValueError(f"start {t:%Y-%m-%dT%H:%M:%SZ} must be the start of a UTC hour")
+    end = t + timedelta(hours=hours - 1)
+    if t < FIRST_HOUR or end > LAST_HOUR:
+        raise ValueError(f"{t:%Y-%m-%dT%H:%MZ} to {end + timedelta(hours=1):%Y-%m-%dT%H:%MZ} is not all inside the "
+                         f"data: its hours are {FIRST_HOUR:%Y-%m-%dT%H:%MZ} to {LAST_HOUR:%Y-%m-%dT%H:%MZ} (UTC)")
+    return [t + timedelta(hours=k) for k in range(hours)]
+
+
+def check_coin(coin):
+    if not isinstance(coin, str) or coin.upper() not in COINS:
+        raise ValueError(f"no July 2026 data for coin {coin!r}: the dataset has {', '.join(COINS)}")
+    return coin.upper()
+
+
+def _note(dest, coin, t):
+    """The file that says why an hour could not be had from the dataset."""
+    return Path(dest) / f"{_names(coin, t, 3600)[0]}_missing.json"
+
+
+def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout, compresslevel):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from . import data as d
+
+    coins = list(dict.fromkeys(check_coin(c) for c in ([coins] if isinstance(coins, str) else coins)))
+    if not coins:
+        raise ValueError("give at least one coin")
+    if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= 8:
+        raise ValueError("parallel must be 1 to 8: Zenodo is a free service")
+    when = parse_hours(start, hours)
+    if when[0] < PAID_PLACES_FROM:
+        warnings.warn(EARLY, UserWarning, stacklevel=3)
+    dest = Path(dest)
+    say = progress or (lambda text: None)
+
+    def one(t):
+        why = _refusal(t, 3600)
+        if why:
+            return "left out", {c: why for c in coins}
+        want = [c for c in coins if not _note(dest, c, t).exists()]
+        faults = {c: json.loads(_note(dest, c, t).read_text(encoding="utf-8"))["reason"]
+                  for c in coins if c not in want}
+        had = all((dest / _names(c, t, 3600)[0]).exists() for c in want)
+        for wait in (*_WAITS, None):
+            found = {}
+            try:
+                if want:
+                    fetch_window(want, t, 60, dest, base_url, timeout, compresslevel, None, faults=found)
+                break
+            except d.DatasetError as e:
+                found.update({c: str(e) for c in want if c not in found
+                              and not (dest / _names(c, t, 3600)[0]).exists()})
+                break
+            except d.FetchError as e:
+                # A set on disk that is not what it says will not mend itself.
+                if wait is None or "cannot stand in for this request" in str(e):
+                    raise
+                stop.wait(wait)
+                if stop.is_set():
+                    raise
+        for c, reason in found.items():
+            dest.mkdir(parents=True, exist_ok=True)
+            tmp = _note(dest, c, t).with_suffix(".tmp")
+            tmp.write_text(json.dumps({"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
+                                       "hour": f"{t:%Y-%m-%dT%H:%MZ}", "reason": reason}, indent=2) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, _note(dest, c, t))
+        faults.update(found)
+        return "had" if had and not found else "fetched", faults
+
+    import threading
+
+    stop = threading.Event()
+    left_out, failed, done, fetched = [], [], 0, 0
+    with ThreadPoolExecutor(max_workers=parallel) as ex:
+        jobs = {ex.submit(one, t): t for t in when}
+        try:
+            for job in as_completed(jobs):
+                t, done = jobs[job], done + 1
+                try:
+                    how, faults = job.result()
+                except d.FetchError as e:
+                    failed.append((t, e))
+                    say(f"{t:%Y-%m-%dT%H:%MZ} failed ({done}/{len(when)}): {e}")
+                    continue
+                fetched += how == "fetched"
+                left_out += [{"hour": f"{t:%Y-%m-%dT%H:%MZ}", "coin": c, "reason": r} for c, r in faults.items()]
+                say(f"{t:%Y-%m-%dT%H:%MZ} {how} ({done}/{len(when)})")
+        except BaseException:
+            stop.set()
+            for job in jobs:
+                job.cancel()
+            raise
+    if failed:
+        t, e = min(failed, key=lambda x: x[0])
+        raise d.FetchError(f"{len(failed)} of {len(when)} hours could not be downloaded. The others are in {dest}: "
+                           f"run this again to fetch the rest. First, {t:%Y-%m-%dT%H:%MZ}: {e}") from e
+    return {"coins": coins, "hours": len(when), "fetched": fetched,
+            "left_out": sorted(left_out, key=lambda x: (x["hour"], x["coin"]))}
+
+
+def local_hours(coin, start, hours, dest):
+    """What ``dest`` holds of a range of hours: per hour its start, the three
+    files and the manifest, or the reason the dataset does not have it.
+    An hour that was never fetched raises."""
+    from . import data as d
+
+    coin = check_coin(coin)
+    out, absent = [], []
+    for t in parse_hours(start, hours):
+        folder, names = _names(coin, t, 3600)
+        at = Path(dest) / folder
+        x = {"hour": t, "paths": None, "manifest": None, "reason": None}
+        out.append(x)
+        if at.is_dir():
+            m = json.loads((at / names["manifest"]).read_text(encoding="utf-8"))
+            if "first_block" not in m:
+                raise d.FetchError(f"{at} was fetched by an older hyperghost, which did not record the block numbers "
+                                   "that show two hours meet: remove it and fetch it again")
+            x["manifest"], x["paths"] = m, tuple(str(at / names[k]) for k in _KINDS)
+        elif _refusal(t, 3600):
+            x["reason"] = f"the dataset does not have this hour: {_refusal(t, 3600)}"
+        elif _note(dest, coin, t).is_file():
+            x["reason"] = json.loads(_note(dest, coin, t).read_text(encoding="utf-8"))["reason"]
+        else:
+            absent.append(t)
+    if absent:
+        raise FileNotFoundError(
+            f"{len(absent)} of these {hours} hours of {coin} are not in {str(dest)!r}, the first is "
+            f"{absent[0]:%Y-%m-%dT%H:%MZ}: fetch them with hyperghost.data.fetch_july_2026_hours({coin!r}, "
+            f"\"{out[0]['hour']:%Y-%m-%dT%H:%MZ}\", {hours}, dest={str(dest)!r})")
+    return out

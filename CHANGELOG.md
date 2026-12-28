@@ -4,6 +4,15 @@
 
 - **Corrected: the two-day node fill test's intervals were too narrow.** BTC+ETH+SOL recall on both days is 60.3% [54.0, 66.4], published as [55.8, 64.0]. Its five-minute buckets now follow the UTC clock. Recall does not change ([corrections](docs/corrections.md)). `scripts/fidelity_node.py sums` writes UTC buckets by default; `--relative-buckets` gives the old ones.
 
+- **New: backtests over many days of free data** ([docs/data.md](docs/data.md#many-hours-of-july-2026)). `kit.sweep`, `backtest.break_even`, `backtest.walk_forward` and `simulate_segments` now take hours of the July 2026 dataset. Before, they took node recordings only, so without a node there were two windows of 12 minutes.
+  - `data.fetch_july_2026_hours` fetches a range for one or several coins, downloads the files the coins share once, and carries on after a failure. `data.july_2026_days` lists a window per day, `data.july_2026_stretches` gives the hours to a run of your own.
+  - Position, open orders and queue places carry from one hour to the next with one hour in memory. Hours are joined only where block numbers, orders, sizes and queues agree. Anything else ends the run, and the result says where and why. A full day of SOL gives the same fills, orders and PnL as that day loaded at once.
+  - `backtest` results list the net PnL per UTC day and, from five days up, an interval over days.
+  - [Ten days of SOL](docs/july-days.md) is a worked example, with days held out.
+  - Rust: `oxford::hours`, `oxford::join_with`.
+
+  **Still can't do (July days):** check a book against a snapshot (the dataset has none), see an order that nothing touches in a whole run, join hours across lost blocks, charge funding without rates you supply, or do the same for the December 2025 data.
+
 ### Breaking
 
 - Sweep and backtest windows require exactly one of `fixture`, `paths` and `archive`. Earlier versions could check the bounds of one recording and run another (#202).
@@ -11,6 +20,8 @@
 
 ### Changed results
 
+- **Fixed: `OxfordReplay` read only the first part of gzip files joined with `cat`, and reported success.** It now reads them to the end. Files written by the fetchers have one part and were not affected.
+- A backtest over five days or more is called `profit` or `loss` only if the interval over days excludes zero too. Before, the interval over minutes decided alone. Net PnL and that interval don't change.
 - Outside feeds move a message received before its exchange timestamp to that timestamp. Earlier versions let a strategy see it early. `Feed.moved_rows` and `Feed.moved_max_ms` say how many moved and by how much at most, and the result's assumptions and `outside_prices` caveat repeat both. A feed whose median message is early is still refused (#201).
 - Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
 - Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).

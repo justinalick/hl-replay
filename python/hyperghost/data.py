@@ -44,15 +44,21 @@ import tempfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # lzma, urllib.request and http.client are imported where they are used:
 # some source-built Pythons lack _lzma, and `import hyperghost` must not need it.
 
-__all__ = ["FetchError", "coverage", "fetch_july_2026", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node",
-           "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS", "JULY_2026_DOI"]
+__all__ = ["FetchError", "DatasetError", "coverage", "fetch_july_2026", "fetch_july_2026_hours", "july_2026_stretches",
+           "july_2026_days", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node", "node_segments",
+           "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS",
+           "JULY_2026_DOI"]
 
 from . import _july2026
 from ._july2026 import COINS as JULY_2026_COINS, DOI as JULY_2026_DOI
+
+if TYPE_CHECKING:
+    from ._hours import Stretches
 
 # Version of the shape of the fetch manifest and of coverage() entries.
 SCHEMA = 1
@@ -132,6 +138,11 @@ _STATUS_ARCHIVE_BYTES = {"BTC": 19_268_354_932, "ETH": 12_100_000_000, "SOL": 6_
 class FetchError(RuntimeError):
     """The server, the network or the data did not give a complete window.
     No output file is left behind when this is raised."""
+
+
+class DatasetError(FetchError):
+    """The dataset itself does not have the window: blocks were lost, or a
+    file is out of order. Trying again gives the same."""
 
 
 def coverage() -> list[dict]:
@@ -506,6 +517,88 @@ def fetch_july_2026(
     share from it, and say it was modified.
     """
     return _july2026.fetch(coin, start, minutes, dest, base_url, timeout, compresslevel, max_bytes)
+
+
+def fetch_july_2026_hours(
+    coins: str | list[str],
+    start: datetime | str,
+    hours: int = 24,
+    *,
+    dest: str | os.PathLike[str],
+    parallel: int = 4,
+    progress=None,
+    base_url: str = _july2026.BASE,
+    timeout: float = 60.0,
+    compresslevel: int = 6,
+) -> dict:
+    """Fetch many whole hours of the July 2026 dataset, for one coin or
+    several, and carry on where an earlier call stopped.
+
+    ``hours`` counts UTC hours from ``start``. Each becomes the directory
+    :func:`fetch_july_2026` writes. The book diffs and trades, most of the
+    download, hold all ten coins: ask for every coin you want in one call,
+    and they are read once. Up to ``parallel`` hours download at a time.
+
+    Hours already in ``dest`` are checked and kept. A connection that fails
+    is tried again three times; if hours are still missing at the end this
+    raises :class:`FetchError`, and calling it again fetches only those. An
+    hour that the dataset does not have, or has with lost blocks, does not
+    fail the rest: it is listed in the result, and a small note in ``dest``
+    keeps the reason.
+
+    ``progress`` is called with one line of text per hour, for instance
+    ``print``. Returns ``{"coins", "hours", "fetched", "left_out"}``, where
+    ``left_out`` lists ``{"hour", "coin", "reason"}``. Replay the hours with
+    :func:`july_2026_stretches`, or give them to ``kit.sweep`` and
+    ``hyperghost.backtest`` as windows (:func:`july_2026_days`).
+    """
+    return _july2026.fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout, compresslevel)
+
+
+def july_2026_stretches(coin: str, start: datetime | str, hours: int = 24, *,
+                        dest: str | os.PathLike[str]) -> Stretches:
+    """Fetched hours of the July 2026 dataset, joined where they can be.
+
+    Iterating gives one :class:`Stretch` after another, each a series of
+    verified one-hour windows that a run can cross::
+
+        for stretch in data.july_2026_stretches("SOL", "2026-07-19", 24, dest="july"):
+            sim = hyperghost.simulate_segments(stretch, MyQuoter(), latency=2)
+
+    The dataset has no snapshots of the book, so an hour alone starts with
+    only the orders it later touches. Two hours are joined only when
+
+    - no block between them is missing,
+    - every older order the second one touches is on the book the first one
+      ended with, at the same price and with the same size, and
+    - the second one passes all of :class:`hyperghost.OxfordReplay`'s checks
+      on that book, so every fill in it takes the first order in the queue.
+
+    Orders that rest through the first hours and are first touched later are
+    in the book from the start: a stretch replays as its hours loaded in one
+    piece would, with one hour in memory. Where hours cannot be joined a new
+    stretch begins, and an hour that fails its checks alone is left out.
+    ``runs`` and ``left_out`` of the returned object say what happened, once
+    it has been iterated over.
+
+    Still not seen: an order that no hour of the stretch touches. The queue
+    ahead stays a lower bound (``docs/limits.md``).
+    """
+    from ._hours import Stretches
+
+    return Stretches(coin, start, hours, dest)
+
+
+def july_2026_days(coin: str, first: str, last: str, *, dest: str | os.PathLike[str]) -> list[dict]:
+    """One window per UTC day from ``first`` to ``last`` (both included, as
+    ``"2026-07-19"``), for the ``windows``, ``train`` and ``test`` of the
+    backtest configs or the ``steps`` of ``backtest.walk_forward``."""
+    a, b = _parse_start(first), _parse_start(last)
+    if (a.hour, a.minute, b.hour, b.minute) != (0, 0, 0, 0) or b < a:
+        raise ValueError("first and last must be UTC days, in order")
+    return [{"label": f"{a + timedelta(days=k):%Y-%m-%d}", "july_2026": _july2026.check_coin(coin),
+             "start": f"{a + timedelta(days=k):%Y-%m-%dT%H:%MZ}", "hours": 24, "dir": os.fspath(dest)}
+            for k in range((b - a).days + 1)]
 
 
 def fetch_july_2026_rejected(

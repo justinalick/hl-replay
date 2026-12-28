@@ -1,0 +1,5726 @@
+{
+ "dataset": "10.5281/zenodo.24563234",
+ "hyperghost_version": "0.14.0",
+ "days": [
+  "2026-07-19",
+  "2026-07-20",
+  "2026-07-21",
+  "2026-07-22",
+  "2026-07-23",
+  "2026-07-24",
+  "2026-07-25",
+  "2026-07-26",
+  "2026-07-27",
+  "2026-07-30"
+ ],
+ "left_out": [
+  {
+   "hour": "2026-07-20T17:00Z",
+   "coin": "SOL",
+   "reason": "book diffs end early"
+  },
+  {
+   "hour": "2026-07-20T20:00Z",
+   "coin": "SOL",
+   "reason": "book diffs end early"
+  },
+  {
+   "hour": "2026-07-20T22:00Z",
+   "coin": "SOL",
+   "reason": "book diffs end early"
+  },
+  {
+   "hour": "2026-07-21T01:00Z",
+   "coin": "SOL",
+   "reason": "order statuses end early"
+  },
+  {
+   "hour": "2026-07-21T03:00Z",
+   "coin": "SOL",
+   "reason": "order statuses end early"
+  },
+  {
+   "hour": "2026-07-21T06:00Z",
+   "coin": "SOL",
+   "reason": "order statuses end early"
+  },
+  {
+   "hour": "2026-07-21T10:00Z",
+   "coin": "SOL",
+   "reason": "order statuses end early"
+  },
+  {
+   "hour": "2026-07-21T20:00Z",
+   "coin": "SOL",
+   "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+  },
+  {
+   "hour": "2026-07-21T21:00Z",
+   "coin": "SOL",
+   "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+  },
+  {
+   "hour": "2026-07-27T14:00Z",
+   "coin": "SOL",
+   "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+  },
+  {
+   "hour": "2026-07-27T15:00Z",
+   "coin": "SOL",
+   "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+  },
+  {
+   "hour": "2026-07-27T17:00Z",
+   "coin": "SOL",
+   "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+  },
+  {
+   "hour": "2026-07-30T14:00Z",
+   "coin": "SOL",
+   "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+  }
+ ],
+ "cost": {
+  "hours": 227,
+  "download_gb": 11.670384776,
+  "disk_gb": 2.07719723,
+  "fetch_seconds": 1,
+  "break_even_seconds": 144,
+  "walk_forward_seconds": 219,
+  "workers": 4,
+  "machine": "x86_64",
+  "python": "3.13.18",
+  "peak_gb_per_worker": 0.751024
+ },
+ "break_even": {
+  "schema": 1,
+  "hyperghost_version": "0.14.0",
+  "config": {
+   "strategy": "join_touch",
+   "params": {
+    "size": 1
+   },
+   "latencies": [
+    1,
+    2,
+    4,
+    8,
+    16
+   ],
+   "simulate": {
+    "maker_fee": 0.00015
+   },
+   "windows": [
+    {
+     "label": "2026-07-19",
+     "july_2026": "SOL",
+     "start": "2026-07-19T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-20",
+     "july_2026": "SOL",
+     "start": "2026-07-20T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-21",
+     "july_2026": "SOL",
+     "start": "2026-07-21T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-22",
+     "july_2026": "SOL",
+     "start": "2026-07-22T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-23",
+     "july_2026": "SOL",
+     "start": "2026-07-23T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-24",
+     "july_2026": "SOL",
+     "start": "2026-07-24T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-25",
+     "july_2026": "SOL",
+     "start": "2026-07-25T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-26",
+     "july_2026": "SOL",
+     "start": "2026-07-26T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-27",
+     "july_2026": "SOL",
+     "start": "2026-07-27T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-30",
+     "july_2026": "SOL",
+     "start": "2026-07-30T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    }
+   ]
+  },
+  "config_sha256": "c177f20f45c34ead30597941e5db880bbf4b67305b60a84603bba0c01ed744ff",
+  "funding_sha256": {},
+  "windows": [
+   {
+    "label": "2026-07-19",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1077736048,
+    "to_block": 1078950159,
+    "files_sha256": "4564742cf9a1acf1cb5a0af31a968da5c2ab57973332cd821ed021f00d54834b"
+   },
+   {
+    "label": "2026-07-20",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1078950160,
+    "to_block": 1080163714,
+    "files_sha256": "4c81e9eecde433dbbd5cd5ca0212628eda861b43524455fa972e8a50b0fe9343"
+   },
+   {
+    "label": "2026-07-21",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1080163715,
+    "to_block": 1081375484,
+    "files_sha256": "21b7f8f8b1e396756a06765cf696e2ca3414c08fe4b6be8608c3ef1cc080be79"
+   },
+   {
+    "label": "2026-07-22",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1081375485,
+    "to_block": 1082584011,
+    "files_sha256": "46e00f94d4450dce2812faf39dcbd88917e94f062a6a29e13850b95107f5f232"
+   },
+   {
+    "label": "2026-07-23",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1082584012,
+    "to_block": 1083792371,
+    "files_sha256": "0d01a7315024765dd3d270158bfec87903bc3781e837bbca4b49a23020e6d1e4"
+   },
+   {
+    "label": "2026-07-24",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1083792372,
+    "to_block": 1085001689,
+    "files_sha256": "4669043dcf793ecf31840a2ff5dd2d508b669210ff80937a5c670968af22ed5f"
+   },
+   {
+    "label": "2026-07-25",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1085001691,
+    "to_block": 1086209012,
+    "files_sha256": "b16139ee4c250f0b2d3f330e742a9e1babd0618dc233d08ca743c5061afdeeb5"
+   },
+   {
+    "label": "2026-07-26",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1086209013,
+    "to_block": 1087418536,
+    "files_sha256": "2d21b65f5b7fe1e59afe22b85cb7290fee58d2278c2c32f263d102cedc75ba9c"
+   },
+   {
+    "label": "2026-07-27",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1087418538,
+    "to_block": 1088632739,
+    "files_sha256": "66e2644250a46439200eaed5fcc7e217e849e2914ffd891bf966711e9d9e647d"
+   },
+   {
+    "label": "2026-07-30",
+    "role": "run",
+    "market": "SOL",
+    "seed_block": 1091044774,
+    "to_block": 1092248604,
+    "files_sha256": "786c077493a10a8f5e09252134b97ee68a960c60c208d0d51ea539ac81c544a3"
+   }
+  ],
+  "break_even": null,
+  "reached_end": false,
+  "clear_to": null,
+  "profitable_again": [],
+  "rows": [
+   {
+    "latency": 1,
+    "delay_ms": 102.26622353901365,
+    "net": -641.1470706625765,
+    "low": -2158.8359487633547,
+    "high": 876.5418074382018,
+    "bucket_s": 60,
+    "buckets": 13620,
+    "active_buckets": 13497,
+    "days": 10,
+    "day_low": -2158.5084458070683,
+    "day_high": 876.2143044819153,
+    "by_day": [
+     {
+      "day": "2026-07-19",
+      "net": -86.82740657046452
+     },
+     {
+      "day": "2026-07-20",
+      "net": -289.2691386878396
+     },
+     {
+      "day": "2026-07-21",
+      "net": -54.75176146448884
+     },
+     {
+      "day": "2026-07-22",
+      "net": -82.20789183075249
+     },
+     {
+      "day": "2026-07-23",
+      "net": -20.500714516971584
+     },
+     {
+      "day": "2026-07-24",
+      "net": -92.61611969200385
+     },
+     {
+      "day": "2026-07-25",
+      "net": -261.366454785777
+     },
+     {
+      "day": "2026-07-26",
+      "net": 225.1380355989627
+     },
+     {
+      "day": "2026-07-27",
+      "net": -318.64642533944493
+     },
+     {
+      "day": "2026-07-30",
+      "net": 339.90080662620375
+     }
+    ],
+    "verdict": "unclear",
+    "text": "This result cannot be told apart from luck: the interval includes zero.",
+    "fills": 113001,
+    "windows": [
+     {
+      "window": "2026-07-19",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -86.82740657048554,
+      "fees": 66.30894157049998,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 9193,
+      "position": -38.61,
+      "blocks": 810405,
+      "seconds": 86399.700048415,
+      "stretches": [
+       {
+        "from": "2026-07-19T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -86.82740657048554,
+        "fills": 9193,
+        "position": -38.61
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-20",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -289.26913868800176,
+      "fees": 93.0552086879996,
+      "funding": null,
+      "unpaid_funding_hours": 17,
+      "fills": 12910,
+      "position": -423.65999999999997,
+      "blocks": 828000,
+      "seconds": 75593.789478933,
+      "stretches": [
+       {
+        "from": "2026-07-20T00:00Z",
+        "hours": 17,
+        "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -287.83422269100697,
+        "fills": 10845,
+        "position": -346.63
+       },
+       {
+        "from": "2026-07-20T18:00Z",
+        "hours": 2,
+        "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -4.154467454994187,
+        "fills": 1108,
+        "position": 24.9
+       },
+       {
+        "from": "2026-07-20T21:00Z",
+        "hours": 1,
+        "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": 9.135090399002685,
+        "fills": 527,
+        "position": -64.08
+       },
+       {
+        "from": "2026-07-20T23:00Z",
+        "hours": 1,
+        "ended": null,
+        "net": -6.415538941003308,
+        "fills": 430,
+        "position": -37.85
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-20T17:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T20:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T22:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-21",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -54.751761464517294,
+      "fees": 58.809326464500025,
+      "funding": null,
+      "unpaid_funding_hours": 12,
+      "fills": 8632,
+      "position": -177.03,
+      "blocks": 664562,
+      "seconds": 64797.834708594,
+      "stretches": [
+       {
+        "from": "2026-07-21T00:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -14.209280209002646,
+        "fills": 666,
+        "position": -48.29
+       },
+       {
+        "from": "2026-07-21T02:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -0.7308676055006535,
+        "fills": 487,
+        "position": -5.0
+       },
+       {
+        "from": "2026-07-21T04:00Z",
+        "hours": 2,
+        "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -10.787062888998728,
+        "fills": 1031,
+        "position": -44.27
+       },
+       {
+        "from": "2026-07-21T07:00Z",
+        "hours": 3,
+        "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -11.405832365004327,
+        "fills": 1497,
+        "position": 59.25
+       },
+       {
+        "from": "2026-07-21T11:00Z",
+        "hours": 9,
+        "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -18.540870420009405,
+        "fills": 4309,
+        "position": -121.74
+       },
+       {
+        "from": "2026-07-21T22:00Z",
+        "hours": 2,
+        "ended": null,
+        "net": 0.9221520239984642,
+        "fills": 642,
+        "position": -16.98
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-21T01:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T03:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T06:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T10:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T20:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-21T21:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-22",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -82.207891830926,
+      "fees": 92.55248183099937,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 12526,
+      "position": -486.42,
+      "blocks": 901824,
+      "seconds": 86399.645270622,
+      "stretches": [
+       {
+        "from": "2026-07-22T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -82.207891830926,
+        "fills": 12526,
+        "position": -486.42
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-23",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -20.500714516979897,
+      "fees": 75.83380451699999,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 10275,
+      "position": -41.86,
+      "blocks": 859039,
+      "seconds": 86399.644701582,
+      "stretches": [
+       {
+        "from": "2026-07-23T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -20.500714516979897,
+        "fills": 10275,
+        "position": -41.86
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-24",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -92.6161196919838,
+      "fees": 80.42952469200004,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 11510,
+      "position": 41.47,
+      "blocks": 846354,
+      "seconds": 86399.592689645,
+      "stretches": [
+       {
+        "from": "2026-07-24T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -92.6161196919838,
+        "fills": 11510,
+        "position": 41.47
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-25",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -261.36645478604294,
+      "fees": 50.16221478600015,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8748,
+      "position": -617.88,
+      "blocks": 704932,
+      "seconds": 86399.647681625,
+      "stretches": [
+       {
+        "from": "2026-07-25T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -261.36645478604294,
+        "fills": 8748,
+        "position": -617.88
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-26",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 225.13803559908072,
+      "fees": 65.59249940099991,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 10920,
+      "position": 30.81,
+      "blocks": 758433,
+      "seconds": 86399.470095149,
+      "stretches": [
+       {
+        "from": "2026-07-26T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 225.13803559908072,
+        "fills": 10920,
+        "position": 30.81
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-27",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -318.64642533950877,
+      "fees": 91.40162533949997,
+      "funding": null,
+      "unpaid_funding_hours": 18,
+      "fills": 15130,
+      "position": -93.78000000000003,
+      "blocks": 775940,
+      "seconds": 75599.339349285,
+      "stretches": [
+       {
+        "from": "2026-07-27T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -152.618282301496,
+        "fills": 9122,
+        "position": -277.22
+       },
+       {
+        "from": "2026-07-27T16:00Z",
+        "hours": 1,
+        "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": -14.412119640499757,
+        "fills": 1003,
+        "position": -14.34
+       },
+       {
+        "from": "2026-07-27T18:00Z",
+        "hours": 6,
+        "ended": null,
+        "net": -151.616023397513,
+        "fills": 5005,
+        "position": 197.78
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-27T14:00Z",
+        "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-27T15:00Z",
+        "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       },
+       {
+        "hour": "2026-07-27T17:00Z",
+        "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-30",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 339.900806625863,
+      "fees": 80.32796837399992,
+      "funding": null,
+      "unpaid_funding_hours": 20,
+      "fills": 13157,
+      "position": 504.21999999999997,
+      "blocks": 841277,
+      "seconds": 82796.7979801,
+      "stretches": [
+       {
+        "from": "2026-07-30T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": 382.8866486483762,
+        "fills": 8149,
+        "position": 396.46
+       },
+       {
+        "from": "2026-07-30T15:00Z",
+        "hours": 5,
+        "ended": "blocks are missing before 2026-07-30T20:00Z",
+        "net": -15.761352294506956,
+        "fills": 3103,
+        "position": 17.99
+       },
+       {
+        "from": "2026-07-30T20:00Z",
+        "hours": 4,
+        "ended": null,
+        "net": -27.224489728006226,
+        "fills": 1905,
+        "position": 89.77
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-30T14:00Z",
+        "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     }
+    ]
+   },
+   {
+    "latency": 2,
+    "delay_ms": 204.5324470780273,
+    "net": -602.0753376991352,
+    "low": -2010.7612892492486,
+    "high": 806.6106138509783,
+    "bucket_s": 60,
+    "buckets": 13620,
+    "active_buckets": 13493,
+    "days": 10,
+    "day_low": -2092.3052613613836,
+    "day_high": 888.154585963113,
+    "by_day": [
+     {
+      "day": "2026-07-19",
+      "net": -99.3515456819814
+     },
+     {
+      "day": "2026-07-20",
+      "net": -288.73290222238836
+     },
+     {
+      "day": "2026-07-21",
+      "net": -47.24066127550967
+     },
+     {
+      "day": "2026-07-22",
+      "net": -103.54457733078743
+     },
+     {
+      "day": "2026-07-23",
+      "net": 33.424910713491045
+     },
+     {
+      "day": "2026-07-24",
+      "net": -106.40420095648665
+     },
+     {
+      "day": "2026-07-25",
+      "net": -246.03178036618192
+     },
+     {
+      "day": "2026-07-26",
+      "net": 224.6747621995039
+     },
+     {
+      "day": "2026-07-27",
+      "net": -298.04568342443804
+     },
+     {
+      "day": "2026-07-30",
+      "net": 329.17634064564356
+     }
+    ],
+    "verdict": "unclear",
+    "text": "This result cannot be told apart from luck: the interval includes zero.",
+    "fills": 109644,
+    "windows": [
+     {
+      "window": "2026-07-19",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -99.35154568198875,
+      "fees": 63.391385682000035,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8844,
+      "position": -44.6,
+      "blocks": 810405,
+      "seconds": 86399.700048415,
+      "stretches": [
+       {
+        "from": "2026-07-19T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -99.35154568198875,
+        "fills": 8844,
+        "position": -44.6
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-20",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -288.73290222253024,
+      "fees": 89.6590422224998,
+      "funding": null,
+      "unpaid_funding_hours": 17,
+      "fills": 12541,
+      "position": -398.86,
+      "blocks": 828000,
+      "seconds": 75593.789478933,
+      "stretches": [
+       {
+        "from": "2026-07-20T00:00Z",
+        "hours": 17,
+        "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -286.2902307080334,
+        "fills": 10551,
+        "position": -318.85
+       },
+       {
+        "from": "2026-07-20T18:00Z",
+        "hours": 2,
+        "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -4.4794333524961125,
+        "fills": 1074,
+        "position": 26.42
+       },
+       {
+        "from": "2026-07-20T21:00Z",
+        "hours": 1,
+        "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": 9.343170657001778,
+        "fills": 486,
+        "position": -63.83
+       },
+       {
+        "from": "2026-07-20T23:00Z",
+        "hours": 1,
+        "ended": null,
+        "net": -7.306408819002536,
+        "fills": 430,
+        "position": -42.6
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-20T17:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T20:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T22:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-21",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -47.24066127552571,
+      "fees": 56.9482162755,
+      "funding": null,
+      "unpaid_funding_hours": 12,
+      "fills": 8367,
+      "position": -181.71,
+      "blocks": 664562,
+      "seconds": 64797.834708594,
+      "stretches": [
+       {
+        "from": "2026-07-21T00:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -13.846019489504833,
+        "fills": 663,
+        "position": -47.5
+       },
+       {
+        "from": "2026-07-21T02:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": 0.1352736804994774,
+        "fills": 472,
+        "position": -3.03
+       },
+       {
+        "from": "2026-07-21T04:00Z",
+        "hours": 2,
+        "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -11.901207355495583,
+        "fills": 982,
+        "position": -47.54
+       },
+       {
+        "from": "2026-07-21T07:00Z",
+        "hours": 3,
+        "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -10.12484674650297,
+        "fills": 1445,
+        "position": 64.2
+       },
+       {
+        "from": "2026-07-21T11:00Z",
+        "hours": 9,
+        "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -11.45961459252127,
+        "fills": 4177,
+        "position": -127.33
+       },
+       {
+        "from": "2026-07-21T22:00Z",
+        "hours": 2,
+        "ended": null,
+        "net": -0.044246772000532175,
+        "fills": 628,
+        "position": -20.51
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-21T01:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T03:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T06:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T10:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T20:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-21T21:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-22",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -103.54457733093011,
+      "fees": 90.38997233099951,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 12252,
+      "position": -444.63,
+      "blocks": 901824,
+      "seconds": 86399.645270622,
+      "stretches": [
+       {
+        "from": "2026-07-22T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -103.54457733093011,
+        "fills": 12252,
+        "position": -444.63
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-23",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 33.424910713534715,
+      "fees": 72.91068928650019,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 9897,
+      "position": -72.7,
+      "blocks": 859039,
+      "seconds": 86399.644701582,
+      "stretches": [
+       {
+        "from": "2026-07-23T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 33.424910713534715,
+        "fills": 9897,
+        "position": -72.7
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-24",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -106.40420095648876,
+      "fees": 77.60618095649984,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 11196,
+      "position": 7.1,
+      "blocks": 846354,
+      "seconds": 86399.592689645,
+      "stretches": [
+       {
+        "from": "2026-07-24T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -106.40420095648876,
+        "fills": 11196,
+        "position": 7.1
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-25",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -246.03178036656232,
+      "fees": 48.21166036650014,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8508,
+      "position": -582.06,
+      "blocks": 704932,
+      "seconds": 86399.647681625,
+      "stretches": [
+       {
+        "from": "2026-07-25T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -246.03178036656232,
+        "fills": 8508,
+        "position": -582.06
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-26",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 224.6747621995658,
+      "fees": 62.89764280049981,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 10580,
+      "position": 23.05,
+      "blocks": 758433,
+      "seconds": 86399.470095149,
+      "stretches": [
+       {
+        "from": "2026-07-26T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 224.6747621995658,
+        "fills": 10580,
+        "position": 23.05
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-27",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -298.04568342454996,
+      "fees": 88.06530342449997,
+      "funding": null,
+      "unpaid_funding_hours": 18,
+      "fills": 14717,
+      "position": -77.85999999999999,
+      "blocks": 775940,
+      "seconds": 75599.339349285,
+      "stretches": [
+       {
+        "from": "2026-07-27T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -135.58646954104438,
+        "fills": 8877,
+        "position": -246.34
+       },
+       {
+        "from": "2026-07-27T16:00Z",
+        "hours": 1,
+        "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": -16.796675364500455,
+        "fills": 992,
+        "position": -13.57
+       },
+       {
+        "from": "2026-07-27T18:00Z",
+        "hours": 6,
+        "ended": null,
+        "net": -145.66253851900512,
+        "fills": 4848,
+        "position": 182.05
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-27T14:00Z",
+        "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-27T15:00Z",
+        "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       },
+       {
+        "hour": "2026-07-27T17:00Z",
+        "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-30",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 329.17634064553096,
+      "fees": 76.87224435449984,
+      "funding": null,
+      "unpaid_funding_hours": 20,
+      "fills": 12742,
+      "position": 491.59,
+      "blocks": 841277,
+      "seconds": 82796.7979801,
+      "stretches": [
+       {
+        "from": "2026-07-30T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": 371.22873793554515,
+        "fills": 7873,
+        "position": 401.45
+       },
+       {
+        "from": "2026-07-30T15:00Z",
+        "hours": 5,
+        "ended": "blocks are missing before 2026-07-30T20:00Z",
+        "net": -16.87710188450681,
+        "fills": 3046,
+        "position": 11.1
+       },
+       {
+        "from": "2026-07-30T20:00Z",
+        "hours": 4,
+        "ended": null,
+        "net": -25.1752954055074,
+        "fills": 1823,
+        "position": 79.04
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-30T14:00Z",
+        "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     }
+    ]
+   },
+   {
+    "latency": 4,
+    "delay_ms": 409.0648941560546,
+    "net": -489.5709482101406,
+    "low": -1622.800433162797,
+    "high": 643.6585367425157,
+    "bucket_s": 60,
+    "buckets": 13620,
+    "active_buckets": 13476,
+    "days": 10,
+    "day_low": -1844.353784236236,
+    "day_high": 865.2118878159547,
+    "by_day": [
+     {
+      "day": "2026-07-19",
+      "net": -90.94891764799229
+     },
+     {
+      "day": "2026-07-20",
+      "net": -207.9552590614822
+     },
+     {
+      "day": "2026-07-21",
+      "net": -55.7819175190059
+     },
+     {
+      "day": "2026-07-22",
+      "net": -122.07057665485627
+     },
+     {
+      "day": "2026-07-23",
+      "net": 92.17304328349746
+     },
+     {
+      "day": "2026-07-24",
+      "net": -55.613252354508404
+     },
+     {
+      "day": "2026-07-25",
+      "net": -217.94959489328903
+     },
+     {
+      "day": "2026-07-26",
+      "net": 225.34014272599006
+     },
+     {
+      "day": "2026-07-27",
+      "net": -316.2746243305677
+     },
+     {
+      "day": "2026-07-30",
+      "net": 259.5100082420736
+     }
+    ],
+    "verdict": "unclear",
+    "text": "This result cannot be told apart from luck: the interval includes zero.",
+    "fills": 95035,
+    "windows": [
+     {
+      "window": "2026-07-19",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -90.94891764802293,
+      "fees": 55.02185764799999,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 7677,
+      "position": -13.96,
+      "blocks": 810405,
+      "seconds": 86399.700048415,
+      "stretches": [
+       {
+        "from": "2026-07-19T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -90.94891764802293,
+        "fills": 7677,
+        "position": -13.96
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-20",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -207.95525906158807,
+      "fees": 78.35727906149985,
+      "funding": null,
+      "unpaid_funding_hours": 17,
+      "fills": 10921,
+      "position": -217.98,
+      "blocks": 828000,
+      "seconds": 75593.789478933,
+      "stretches": [
+       {
+        "from": "2026-07-20T00:00Z",
+        "hours": 17,
+        "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -200.95607579009513,
+        "fills": 9231,
+        "position": -187.82
+       },
+       {
+        "from": "2026-07-20T18:00Z",
+        "hours": 2,
+        "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -7.5562813419948585,
+        "fills": 942,
+        "position": 38.61
+       },
+       {
+        "from": "2026-07-20T21:00Z",
+        "hours": 1,
+        "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": 5.16932127500305,
+        "fills": 391,
+        "position": -39.32
+       },
+       {
+        "from": "2026-07-20T23:00Z",
+        "hours": 1,
+        "ended": null,
+        "net": -4.6122232045011415,
+        "fills": 357,
+        "position": -29.45
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-20T17:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T20:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T22:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-21",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -55.781917519000785,
+      "fees": 50.19254751899996,
+      "funding": null,
+      "unpaid_funding_hours": 12,
+      "fills": 7180,
+      "position": -119.49999999999999,
+      "blocks": 664562,
+      "seconds": 64797.834708594,
+      "stretches": [
+       {
+        "from": "2026-07-21T00:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -11.795303559000525,
+        "fills": 578,
+        "position": -36.0
+       },
+       {
+        "from": "2026-07-21T02:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": 0.9721380359998113,
+        "fills": 413,
+        "position": 8.43
+       },
+       {
+        "from": "2026-07-21T04:00Z",
+        "hours": 2,
+        "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -8.646425637496336,
+        "fills": 815,
+        "position": -36.17
+       },
+       {
+        "from": "2026-07-21T07:00Z",
+        "hours": 3,
+        "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -9.755235005501287,
+        "fills": 1253,
+        "position": 69.54
+       },
+       {
+        "from": "2026-07-21T11:00Z",
+        "hours": 9,
+        "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -24.35788855550376,
+        "fills": 3594,
+        "position": -97.82
+       },
+       {
+        "from": "2026-07-21T22:00Z",
+        "hours": 2,
+        "ended": null,
+        "net": -2.1992027974986863,
+        "fills": 527,
+        "position": -27.48
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-21T01:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T03:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T06:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T10:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T20:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-21T21:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-22",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -122.07057665491634,
+      "fees": 80.79691165499939,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 10775,
+      "position": -312.15,
+      "blocks": 901824,
+      "seconds": 86399.645270622,
+      "stretches": [
+       {
+        "from": "2026-07-22T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -122.07057665491634,
+        "fills": 10775,
+        "position": -312.15
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-23",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 92.17304328351344,
+      "fees": 63.836141716500094,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8634,
+      "position": -121.11,
+      "blocks": 859039,
+      "seconds": 86399.644701582,
+      "stretches": [
+       {
+        "from": "2026-07-23T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 92.17304328351344,
+        "fills": 8634,
+        "position": -121.11
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-24",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -55.61325235452692,
+      "fees": 69.01557735449965,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 9834,
+      "position": -33.75,
+      "blocks": 846354,
+      "seconds": 86399.592689645,
+      "stretches": [
+       {
+        "from": "2026-07-24T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -55.61325235452692,
+        "fills": 9834,
+        "position": -33.75
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-25",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -217.9495948934713,
+      "fees": 42.786659893500115,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 7398,
+      "position": -510.85,
+      "blocks": 704932,
+      "seconds": 86399.647681625,
+      "stretches": [
+       {
+        "from": "2026-07-25T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -217.9495948934713,
+        "fills": 7398,
+        "position": -510.85
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-26",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 225.34014272598534,
+      "fees": 53.918612273999926,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8896,
+      "position": 53.61,
+      "blocks": 758433,
+      "seconds": 86399.470095149,
+      "stretches": [
+       {
+        "from": "2026-07-26T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 225.34014272598534,
+        "fills": 8896,
+        "position": 53.61
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-27",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -316.2746243305274,
+      "fees": 77.57706433050005,
+      "funding": null,
+      "unpaid_funding_hours": 18,
+      "fills": 12717,
+      "position": -29.18,
+      "blocks": 775940,
+      "seconds": 75599.339349285,
+      "stretches": [
+       {
+        "from": "2026-07-27T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -111.98716697700632,
+        "fills": 7772,
+        "position": -200.17
+       },
+       {
+        "from": "2026-07-27T16:00Z",
+        "hours": 1,
+        "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": -13.083025724999608,
+        "fills": 866,
+        "position": -9.43
+       },
+       {
+        "from": "2026-07-27T18:00Z",
+        "hours": 6,
+        "ended": null,
+        "net": -191.20443162852146,
+        "fills": 4079,
+        "position": 180.42
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-27T14:00Z",
+        "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-27T15:00Z",
+        "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       },
+       {
+        "hour": "2026-07-27T17:00Z",
+        "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-30",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 259.51000824197206,
+      "fees": 67.82629675800003,
+      "funding": null,
+      "unpaid_funding_hours": 20,
+      "fills": 11003,
+      "position": 420.52,
+      "blocks": 841277,
+      "seconds": 82796.7979801,
+      "stretches": [
+       {
+        "from": "2026-07-30T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": 289.76295460899166,
+        "fills": 6818,
+        "position": 319.78
+       },
+       {
+        "from": "2026-07-30T15:00Z",
+        "hours": 5,
+        "ended": "blocks are missing before 2026-07-30T20:00Z",
+        "net": -10.533178770017736,
+        "fills": 2645,
+        "position": 47.91
+       },
+       {
+        "from": "2026-07-30T20:00Z",
+        "hours": 4,
+        "ended": null,
+        "net": -19.71976759700189,
+        "fills": 1540,
+        "position": 52.83
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-30T14:00Z",
+        "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     }
+    ]
+   },
+   {
+    "latency": 8,
+    "delay_ms": 818.1297883121092,
+    "net": -489.861079497579,
+    "low": -1466.480831686256,
+    "high": 486.7586726910979,
+    "bucket_s": 60,
+    "buckets": 13620,
+    "active_buckets": 13434,
+    "days": 10,
+    "day_low": -1765.6359614336902,
+    "day_high": 785.9138024385321,
+    "by_day": [
+     {
+      "day": "2026-07-19",
+      "net": -92.88597807402266
+     },
+     {
+      "day": "2026-07-20",
+      "net": -177.71946016294365
+     },
+     {
+      "day": "2026-07-21",
+      "net": -62.79432595151523
+     },
+     {
+      "day": "2026-07-22",
+      "net": -140.18108623886656
+     },
+     {
+      "day": "2026-07-23",
+      "net": 47.45225175801352
+     },
+     {
+      "day": "2026-07-24",
+      "net": -48.3698777224954
+     },
+     {
+      "day": "2026-07-25",
+      "net": -203.3824525633754
+     },
+     {
+      "day": "2026-07-26",
+      "net": 229.4908802784803
+     },
+     {
+      "day": "2026-07-27",
+      "net": -291.8092049299537
+     },
+     {
+      "day": "2026-07-30",
+      "net": 250.33817410909978
+     }
+    ],
+    "verdict": "unclear",
+    "text": "This result cannot be told apart from luck: the interval includes zero.",
+    "fills": 75185,
+    "windows": [
+     {
+      "window": "2026-07-19",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -92.8859780740084,
+      "fees": 45.493363074000015,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 6464,
+      "position": -33.57,
+      "blocks": 810405,
+      "seconds": 86399.700048415,
+      "stretches": [
+       {
+        "from": "2026-07-19T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -92.8859780740084,
+        "fills": 6464,
+        "position": -33.57
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-20",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -177.71946016306282,
+      "fees": 62.80277016300007,
+      "funding": null,
+      "unpaid_funding_hours": 17,
+      "fills": 8763,
+      "position": -173.82000000000002,
+      "blocks": 828000,
+      "seconds": 75593.789478933,
+      "stretches": [
+       {
+        "from": "2026-07-20T00:00Z",
+        "hours": 17,
+        "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -170.13674736806234,
+        "fills": 7422,
+        "position": -145.49
+       },
+       {
+        "from": "2026-07-20T18:00Z",
+        "hours": 2,
+        "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -11.747738756501725,
+        "fills": 740,
+        "position": 23.57
+       },
+       {
+        "from": "2026-07-20T21:00Z",
+        "hours": 1,
+        "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": 5.863234283001412,
+        "fills": 315,
+        "position": -38.84
+       },
+       {
+        "from": "2026-07-20T23:00Z",
+        "hours": 1,
+        "ended": null,
+        "net": -1.698208321500173,
+        "fills": 286,
+        "position": -13.06
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-20T17:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T20:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T22:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-21",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -62.794325951498045,
+      "fees": 40.70450595149995,
+      "funding": null,
+      "unpaid_funding_hours": 12,
+      "fills": 5834,
+      "position": -54.44,
+      "blocks": 664562,
+      "seconds": 64797.834708594,
+      "stretches": [
+       {
+        "from": "2026-07-21T00:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -9.022650883998734,
+        "fills": 482,
+        "position": -33.58
+       },
+       {
+        "from": "2026-07-21T02:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": 1.501830417999928,
+        "fills": 327,
+        "position": 15.34
+       },
+       {
+        "from": "2026-07-21T04:00Z",
+        "hours": 2,
+        "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -7.4266030685002615,
+        "fills": 666,
+        "position": -19.75
+       },
+       {
+        "from": "2026-07-21T07:00Z",
+        "hours": 3,
+        "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -12.48523214200599,
+        "fills": 1042,
+        "position": 83.53
+       },
+       {
+        "from": "2026-07-21T11:00Z",
+        "hours": 9,
+        "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -32.785109492492865,
+        "fills": 2883,
+        "position": -71.31
+       },
+       {
+        "from": "2026-07-21T22:00Z",
+        "hours": 2,
+        "ended": null,
+        "net": -2.57656078250012,
+        "fills": 434,
+        "position": -28.67
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-21T01:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T03:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T06:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T10:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T20:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-21T21:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-22",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -140.1810862390289,
+      "fees": 65.84209623899962,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 8764,
+      "position": -265.74,
+      "blocks": 901824,
+      "seconds": 86399.645270622,
+      "stretches": [
+       {
+        "from": "2026-07-22T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -140.1810862390289,
+        "fills": 8764,
+        "position": -265.74
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-23",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 47.452251758011414,
+      "fees": 53.679703242000244,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 7269,
+      "position": -159.27,
+      "blocks": 859039,
+      "seconds": 86399.644701582,
+      "stretches": [
+       {
+        "from": "2026-07-23T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 47.452251758011414,
+        "fills": 7269,
+        "position": -159.27
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-24",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -48.36987772248795,
+      "fees": 56.837897722500024,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 7682,
+      "position": -94.18,
+      "blocks": 846354,
+      "seconds": 86399.592689645,
+      "stretches": [
+       {
+        "from": "2026-07-24T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -48.36987772248795,
+        "fills": 7682,
+        "position": -94.18
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-25",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -203.38245256341995,
+      "fees": 36.97332256349998,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 5996,
+      "position": -460.68,
+      "blocks": 704932,
+      "seconds": 86399.647681625,
+      "stretches": [
+       {
+        "from": "2026-07-25T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -203.38245256341995,
+        "fills": 5996,
+        "position": -460.68
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-26",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 229.49088027843976,
+      "fees": 44.16956472149974,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 6807,
+      "position": 104.61,
+      "blocks": 758433,
+      "seconds": 86399.470095149,
+      "stretches": [
+       {
+        "from": "2026-07-26T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 229.49088027843976,
+        "fills": 6807,
+        "position": 104.61
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-27",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -291.8092049300571,
+      "fees": 62.535039929999954,
+      "funding": null,
+      "unpaid_funding_hours": 18,
+      "fills": 9512,
+      "position": -10.890000000000004,
+      "blocks": 775940,
+      "seconds": 75599.339349285,
+      "stretches": [
+       {
+        "from": "2026-07-27T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -88.71991110653887,
+        "fills": 6009,
+        "position": -111.53
+       },
+       {
+        "from": "2026-07-27T16:00Z",
+        "hours": 1,
+        "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": -18.085999646499403,
+        "fills": 625,
+        "position": -19.8
+       },
+       {
+        "from": "2026-07-27T18:00Z",
+        "hours": 6,
+        "ended": null,
+        "net": -185.0032941770188,
+        "fills": 2878,
+        "position": 120.44
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-27T14:00Z",
+        "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-27T15:00Z",
+        "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       },
+       {
+        "hour": "2026-07-27T17:00Z",
+        "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-30",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 250.33817410893585,
+      "fees": 54.96451589100001,
+      "funding": null,
+      "unpaid_funding_hours": 20,
+      "fills": 8094,
+      "position": 458.33000000000004,
+      "blocks": 841277,
+      "seconds": 82796.7979801,
+      "stretches": [
+       {
+        "from": "2026-07-30T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": 271.42584426745333,
+        "fills": 5028,
+        "position": 337.72
+       },
+       {
+        "from": "2026-07-30T15:00Z",
+        "hours": 5,
+        "ended": "blocks are missing before 2026-07-30T20:00Z",
+        "net": -4.354299552014719,
+        "fills": 1926,
+        "position": 72.11
+       },
+       {
+        "from": "2026-07-30T20:00Z",
+        "hours": 4,
+        "ended": null,
+        "net": -16.73337060650275,
+        "fills": 1140,
+        "position": 48.5
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-30T14:00Z",
+        "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     }
+    ]
+   },
+   {
+    "latency": 16,
+    "delay_ms": 1636.2595766242184,
+    "net": -588.4026560176156,
+    "low": -1556.2205636805907,
+    "high": 379.41525164535926,
+    "bucket_s": 60,
+    "buckets": 13620,
+    "active_buckets": 13415,
+    "days": 10,
+    "day_low": -1713.3022653721823,
+    "day_high": 536.4969533369509,
+    "by_day": [
+     {
+      "day": "2026-07-19",
+      "net": -89.25220788250931
+     },
+     {
+      "day": "2026-07-20",
+      "net": -252.2434995774816
+     },
+     {
+      "day": "2026-07-21",
+      "net": -61.158589451517514
+     },
+     {
+      "day": "2026-07-22",
+      "net": -164.05178185588738
+     },
+     {
+      "day": "2026-07-23",
+      "net": 64.73503448948031
+     },
+     {
+      "day": "2026-07-24",
+      "net": -2.6027234730063356
+     },
+     {
+      "day": "2026-07-25",
+      "net": -200.99153260879393
+     },
+     {
+      "day": "2026-07-26",
+      "net": 134.96883979599625
+     },
+     {
+      "day": "2026-07-27",
+      "net": -223.3286531844633
+     },
+     {
+      "day": "2026-07-30",
+      "net": 205.5224577305671
+     }
+    ],
+    "verdict": "unclear",
+    "text": "This result cannot be told apart from luck: the interval includes zero.",
+    "fills": 68165,
+    "windows": [
+     {
+      "window": "2026-07-19",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -89.2522078825076,
+      "fees": 40.4644728825,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 5856,
+      "position": -27.47,
+      "blocks": 810405,
+      "seconds": 86399.700048415,
+      "stretches": [
+       {
+        "from": "2026-07-19T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -89.2522078825076,
+        "fills": 5856,
+        "position": -27.47
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-20",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -252.2434995775336,
+      "fees": 52.295424577499936,
+      "funding": null,
+      "unpaid_funding_hours": 17,
+      "fills": 7455,
+      "position": -193.75,
+      "blocks": 828000,
+      "seconds": 75593.789478933,
+      "stretches": [
+       {
+        "from": "2026-07-20T00:00Z",
+        "hours": 17,
+        "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -247.5342054425352,
+        "fills": 6246,
+        "position": -173.55
+       },
+       {
+        "from": "2026-07-20T18:00Z",
+        "hours": 2,
+        "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": -5.325617420499752,
+        "fills": 643,
+        "position": 22.25
+       },
+       {
+        "from": "2026-07-20T21:00Z",
+        "hours": 1,
+        "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+        "net": 3.5182047085015156,
+        "fills": 301,
+        "position": -25.41
+       },
+       {
+        "from": "2026-07-20T23:00Z",
+        "hours": 1,
+        "ended": null,
+        "net": -2.9018814230001517,
+        "fills": 265,
+        "position": -17.04
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-20T17:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T20:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       },
+       {
+        "hour": "2026-07-20T22:00Z",
+        "reason": "the dataset does not have this hour: book diffs end early"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-21",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -61.15858945150107,
+      "fees": 35.907714451499984,
+      "funding": null,
+      "unpaid_funding_hours": 12,
+      "fills": 5345,
+      "position": -105.97,
+      "blocks": 664562,
+      "seconds": 64797.834708594,
+      "stretches": [
+       {
+        "from": "2026-07-21T00:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -10.034937624498228,
+        "fills": 452,
+        "position": -41.51
+       },
+       {
+        "from": "2026-07-21T02:00Z",
+        "hours": 1,
+        "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -0.5815859124996912,
+        "fills": 307,
+        "position": 6.15
+       },
+       {
+        "from": "2026-07-21T04:00Z",
+        "hours": 2,
+        "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -8.077145557499996,
+        "fills": 657,
+        "position": -15.22
+       },
+       {
+        "from": "2026-07-21T07:00Z",
+        "hours": 3,
+        "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+        "net": -12.394944094502714,
+        "fills": 935,
+        "position": 78.07
+       },
+       {
+        "from": "2026-07-21T11:00Z",
+        "hours": 9,
+        "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -24.30759612050206,
+        "fills": 2597,
+        "position": -87.33
+       },
+       {
+        "from": "2026-07-21T22:00Z",
+        "hours": 2,
+        "ended": null,
+        "net": -5.762380141998381,
+        "fills": 397,
+        "position": -46.13
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-21T01:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T03:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T06:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T10:00Z",
+        "reason": "the dataset does not have this hour: order statuses end early"
+       },
+       {
+        "hour": "2026-07-21T20:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-21T21:00Z",
+        "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-22",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -164.0517818559654,
+      "fees": 57.219041856000125,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 7804,
+      "position": -271.12,
+      "blocks": 901824,
+      "seconds": 86399.645270622,
+      "stretches": [
+       {
+        "from": "2026-07-22T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -164.0517818559654,
+        "fills": 7804,
+        "position": -271.12
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-23",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 64.73503448950629,
+      "fees": 46.864945510500036,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 6513,
+      "position": -190.74,
+      "blocks": 859039,
+      "seconds": 86399.644701582,
+      "stretches": [
+       {
+        "from": "2026-07-23T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 64.73503448950629,
+        "fills": 6513,
+        "position": -190.74
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-24",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -2.602723472984117,
+      "fees": 49.63903347299999,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 6931,
+      "position": -162.74,
+      "blocks": 846354,
+      "seconds": 86399.592689645,
+      "stretches": [
+       {
+        "from": "2026-07-24T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -2.602723472984117,
+        "fills": 6931,
+        "position": -162.74
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-25",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -200.99153260895955,
+      "fees": 34.58656260899998,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 5732,
+      "position": -458.62,
+      "blocks": 704932,
+      "seconds": 86399.647681625,
+      "stretches": [
+       {
+        "from": "2026-07-25T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": -200.99153260895955,
+        "fills": 5732,
+        "position": -458.62
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-26",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 134.96883979597703,
+      "fees": 39.83214020399976,
+      "funding": null,
+      "unpaid_funding_hours": 23,
+      "fills": 6290,
+      "position": 55.12,
+      "blocks": 758433,
+      "seconds": 86399.470095149,
+      "stretches": [
+       {
+        "from": "2026-07-26T00:00Z",
+        "hours": 24,
+        "ended": null,
+        "net": 134.96883979597703,
+        "fills": 6290,
+        "position": 55.12
+       }
+      ],
+      "left_out": [],
+      "early": false
+     },
+     {
+      "window": "2026-07-27",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": -223.32865318455288,
+      "fees": 54.12177318449993,
+      "funding": null,
+      "unpaid_funding_hours": 18,
+      "fills": 8529,
+      "position": -91.46,
+      "blocks": 775940,
+      "seconds": 75599.339349285,
+      "stretches": [
+       {
+        "from": "2026-07-27T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+        "net": -89.42778540155733,
+        "fills": 5487,
+        "position": -115.97
+       },
+       {
+        "from": "2026-07-27T16:00Z",
+        "hours": 1,
+        "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": -21.569284680000322,
+        "fills": 541,
+        "position": -28.95
+       },
+       {
+        "from": "2026-07-27T18:00Z",
+        "hours": 6,
+        "ended": null,
+        "net": -112.33158310299521,
+        "fills": 2501,
+        "position": 53.46
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-27T14:00Z",
+        "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+       },
+       {
+        "hour": "2026-07-27T15:00Z",
+        "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       },
+       {
+        "hour": "2026-07-27T17:00Z",
+        "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     },
+     {
+      "window": "2026-07-30",
+      "market": "SOL",
+      "params": {
+       "size": 1
+      },
+      "net": 205.5224577304127,
+      "fees": 50.34840226949998,
+      "funding": null,
+      "unpaid_funding_hours": 20,
+      "fills": 7710,
+      "position": 393.34,
+      "blocks": 841277,
+      "seconds": 82796.7979801,
+      "stretches": [
+       {
+        "from": "2026-07-30T00:00Z",
+        "hours": 14,
+        "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+        "net": 225.4969882359247,
+        "fills": 4723,
+        "position": 297.15
+       },
+       {
+        "from": "2026-07-30T15:00Z",
+        "hours": 5,
+        "ended": "blocks are missing before 2026-07-30T20:00Z",
+        "net": -5.848554646011566,
+        "fills": 1879,
+        "position": 60.78
+       },
+       {
+        "from": "2026-07-30T20:00Z",
+        "hours": 4,
+        "ended": null,
+        "net": -14.125975859500445,
+        "fills": 1108,
+        "position": 35.41
+       }
+      ],
+      "left_out": [
+       {
+        "hour": "2026-07-30T14:00Z",
+        "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+       }
+      ],
+      "early": false
+     }
+    ]
+   }
+  ],
+  "caveats": [
+   "At the fastest delay the profit cannot be told apart from luck, so the data does not support any break-even delay.",
+   "The July 2026 data has no snapshots of the book. Hours were run as one only where the orders and queues on both sides of the seam agreed. An order that nothing touches in a stretch is not seen, so the size ahead of a simulated order is a lower bound.",
+   "Window '2026-07-20' ran as 4 separate stretches (2026-07-20T00:00Z, 17 h; 2026-07-20T18:00Z, 2 h; 2026-07-20T21:00Z, 1 h; 2026-07-20T23:00Z, 1 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early; 2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early; 2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early.",
+   "Window '2026-07-20' lacks 3 of its hours, which are in no result: 2026-07-20T17:00Z, 2026-07-20T20:00Z, 2026-07-20T22:00Z.",
+   "Window '2026-07-21' ran as 6 separate stretches (2026-07-21T00:00Z, 1 h; 2026-07-21T02:00Z, 1 h; 2026-07-21T04:00Z, 2 h; 2026-07-21T07:00Z, 3 h; 2026-07-21T11:00Z, 9 h; 2026-07-21T22:00Z, 2 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour.",
+   "Window '2026-07-21' lacks 6 of its hours, which are in no result: 2026-07-21T01:00Z, 2026-07-21T03:00Z, 2026-07-21T06:00Z, 2026-07-21T10:00Z, 2026-07-21T20:00Z, 2026-07-21T21:00Z.",
+   "Window '2026-07-27' ran as 3 separate stretches (2026-07-27T00:00Z, 14 h; 2026-07-27T16:00Z, 1 h; 2026-07-27T18:00Z, 6 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour; 2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes.",
+   "Window '2026-07-27' lacks 3 of its hours, which are in no result: 2026-07-27T14:00Z, 2026-07-27T15:00Z, 2026-07-27T17:00Z.",
+   "Window '2026-07-30' ran as 3 separate stretches (2026-07-30T00:00Z, 14 h; 2026-07-30T15:00Z, 5 h; 2026-07-30T20:00Z, 4 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes; blocks are missing before 2026-07-30T20:00Z.",
+   "Window '2026-07-30' lacks 1 of its hours, which are in no result: 2026-07-30T14:00Z.",
+   "Funding is left out: these runs held a position into 1025 hourly payments. Give 'funding' rates to include them.",
+   "Fills lean conservative and other traders do not react (docs/limits.md). The intervals do not cover either."
+  ]
+ },
+ "walk_forward": {
+  "schema": 1,
+  "hyperghost_version": "0.14.0",
+  "config": {
+   "strategy": "inventory_skew",
+   "grid": {
+    "size": [
+     1,
+     10
+    ],
+    "skew": [
+     0,
+     0.002,
+     0.01
+    ]
+   },
+   "simulate": {
+    "latency": 4,
+    "maker_fee": 0.00015
+   },
+   "steps": [
+    {
+     "label": "2026-07-19",
+     "july_2026": "SOL",
+     "start": "2026-07-19T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-20",
+     "july_2026": "SOL",
+     "start": "2026-07-20T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-21",
+     "july_2026": "SOL",
+     "start": "2026-07-21T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-22",
+     "july_2026": "SOL",
+     "start": "2026-07-22T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-23",
+     "july_2026": "SOL",
+     "start": "2026-07-23T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-24",
+     "july_2026": "SOL",
+     "start": "2026-07-24T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-25",
+     "july_2026": "SOL",
+     "start": "2026-07-25T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-26",
+     "july_2026": "SOL",
+     "start": "2026-07-26T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-27",
+     "july_2026": "SOL",
+     "start": "2026-07-27T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    },
+    {
+     "label": "2026-07-30",
+     "july_2026": "SOL",
+     "start": "2026-07-30T00:00Z",
+     "hours": 24,
+     "dir": "july"
+    }
+   ],
+   "train_steps": 3
+  },
+  "config_sha256": "1195003ddf10cc22ac0a761a0d16bdf6014f533c30127c6aaffe02641b2edccd",
+  "funding_sha256": {},
+  "windows": [
+   {
+    "label": "2026-07-19",
+    "role": "train",
+    "market": "SOL",
+    "seed_block": 1077736048,
+    "to_block": 1078950159,
+    "files_sha256": "4564742cf9a1acf1cb5a0af31a968da5c2ab57973332cd821ed021f00d54834b",
+    "step": 0
+   },
+   {
+    "label": "2026-07-20",
+    "role": "train",
+    "market": "SOL",
+    "seed_block": 1078950160,
+    "to_block": 1080163714,
+    "files_sha256": "4c81e9eecde433dbbd5cd5ca0212628eda861b43524455fa972e8a50b0fe9343",
+    "step": 1
+   },
+   {
+    "label": "2026-07-21",
+    "role": "train",
+    "market": "SOL",
+    "seed_block": 1080163715,
+    "to_block": 1081375484,
+    "files_sha256": "21b7f8f8b1e396756a06765cf696e2ca3414c08fe4b6be8608c3ef1cc080be79",
+    "step": 2
+   },
+   {
+    "label": "2026-07-22",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1081375485,
+    "to_block": 1082584011,
+    "files_sha256": "46e00f94d4450dce2812faf39dcbd88917e94f062a6a29e13850b95107f5f232",
+    "step": 3
+   },
+   {
+    "label": "2026-07-23",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1082584012,
+    "to_block": 1083792371,
+    "files_sha256": "0d01a7315024765dd3d270158bfec87903bc3781e837bbca4b49a23020e6d1e4",
+    "step": 4
+   },
+   {
+    "label": "2026-07-24",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1083792372,
+    "to_block": 1085001689,
+    "files_sha256": "4669043dcf793ecf31840a2ff5dd2d508b669210ff80937a5c670968af22ed5f",
+    "step": 5
+   },
+   {
+    "label": "2026-07-25",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1085001691,
+    "to_block": 1086209012,
+    "files_sha256": "b16139ee4c250f0b2d3f330e742a9e1babd0618dc233d08ca743c5061afdeeb5",
+    "step": 6
+   },
+   {
+    "label": "2026-07-26",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1086209013,
+    "to_block": 1087418536,
+    "files_sha256": "2d21b65f5b7fe1e59afe22b85cb7290fee58d2278c2c32f263d102cedc75ba9c",
+    "step": 7
+   },
+   {
+    "label": "2026-07-27",
+    "role": "test, then train",
+    "market": "SOL",
+    "seed_block": 1087418538,
+    "to_block": 1088632739,
+    "files_sha256": "66e2644250a46439200eaed5fcc7e217e849e2914ffd891bf966711e9d9e647d",
+    "step": 8
+   },
+   {
+    "label": "2026-07-30",
+    "role": "test",
+    "market": "SOL",
+    "seed_block": 1091044774,
+    "to_block": 1092248604,
+    "files_sha256": "786c077493a10a8f5e09252134b97ee68a960c60c208d0d51ea539ac81c544a3",
+    "step": 9
+   }
+  ],
+  "variants_tried": 6,
+  "test": {
+   "net": -834.409119452865,
+   "low": -1422.471355797924,
+   "high": -246.3468831078061,
+   "bucket_s": 60,
+   "buckets": 9840,
+   "active_buckets": 9640,
+   "days": 7,
+   "day_low": -1516.2460144769798,
+   "day_high": -152.57222442875013,
+   "by_day": [
+    {
+     "day": "2026-07-22",
+     "net": -77.19875974299995
+    },
+    {
+     "day": "2026-07-23",
+     "net": -62.12913767100002
+    },
+    {
+     "day": "2026-07-24",
+     "net": -55.613252354508404
+    },
+    {
+     "day": "2026-07-25",
+     "net": -217.94959489328903
+    },
+    {
+     "day": "2026-07-26",
+     "net": -48.10962279950006
+    },
+    {
+     "day": "2026-07-27",
+     "net": -316.2746243305677
+    },
+    {
+     "day": "2026-07-30",
+     "net": -57.13412766099985
+    }
+   ],
+   "verdict": "loss",
+   "text": "The loss is larger than chance explains within these hours. It is also larger than the differences between the 7 days explain."
+  },
+  "folds": [
+   {
+    "train_steps": [
+     0,
+     1,
+     2
+    ],
+    "test_step": 3,
+    "chosen": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "train": {
+     "net": -183.76033507299937,
+     "low": -229.48781757495257,
+     "high": -138.03285257104616,
+     "bucket_s": 15360,
+     "buckets": 17,
+     "active_buckets": 17,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-19",
+       "net": -52.60201455250023
+      },
+      {
+       "day": "2026-07-20",
+       "net": -85.30349732199925
+      },
+      {
+       "day": "2026-07-21",
+       "net": -45.85482319849983
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 364.101090003889,
+    "train_net_marked_down": -547.8614250768884,
+    "luck_p": 1.0,
+    "test": {
+     "net": -77.19875974299995,
+     "low": -100.94518843631485,
+     "high": -53.45233104968506,
+     "bucket_s": 7680,
+     "buckets": 12,
+     "active_buckets": 12,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-22",
+       "net": -77.19875974299995
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     1,
+     2,
+     3
+    ],
+    "test_step": 4,
+    "chosen": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "train": {
+     "net": -208.35708026349909,
+     "low": -254.88020824818923,
+     "high": -161.83395227880894,
+     "bucket_s": 15360,
+     "buckets": 18,
+     "active_buckets": 18,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-20",
+       "net": -85.30349732199925
+      },
+      {
+       "day": "2026-07-21",
+       "net": -45.85482319849983
+      },
+      {
+       "day": "2026-07-22",
+       "net": -77.19875974299995
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 790.6843247022298,
+    "train_net_marked_down": -999.0414049657288,
+    "luck_p": 1.0,
+    "test": {
+     "net": -62.12913767100002,
+     "low": -87.4027229347171,
+     "high": -36.85555240728293,
+     "bucket_s": 7680,
+     "buckets": 12,
+     "active_buckets": 12,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-23",
+       "net": -62.12913767100002
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     2,
+     3,
+     4
+    ],
+    "test_step": 5,
+    "chosen": {
+     "size": 1,
+     "skew": 0
+    },
+    "train": {
+     "net": -85.6794508903647,
+     "low": -754.3689227990917,
+     "high": 583.0100210183623,
+     "bucket_s": 60,
+     "buckets": 3960,
+     "active_buckets": 3950,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-21",
+       "net": -55.7819175190059
+      },
+      {
+       "day": "2026-07-22",
+       "net": -122.07057665485627
+      },
+      {
+       "day": "2026-07-23",
+       "net": 92.17304328349746
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 704.7984780730048,
+    "train_net_marked_down": -790.4779289633695,
+    "luck_p": 1.0,
+    "test": {
+     "net": -55.613252354508404,
+     "low": -135.07815792841268,
+     "high": 23.85165321939587,
+     "bucket_s": 60,
+     "buckets": 1440,
+     "active_buckets": 1431,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-24",
+       "net": -55.613252354508404
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     3,
+     4,
+     5
+    ],
+    "test_step": 6,
+    "chosen": {
+     "size": 1,
+     "skew": 0
+    },
+    "train": {
+     "net": -85.51078572586721,
+     "low": -751.2306554637722,
+     "high": 580.2090840120378,
+     "bucket_s": 60,
+     "buckets": 4320,
+     "active_buckets": 4301,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-22",
+       "net": -122.07057665485627
+      },
+      {
+       "day": "2026-07-23",
+       "net": 92.17304328349746
+      },
+      {
+       "day": "2026-07-24",
+       "net": -55.613252354508404
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 823.2810988310547,
+    "train_net_marked_down": -908.7918845569219,
+    "luck_p": 1.0,
+    "test": {
+     "net": -217.94959489328903,
+     "low": -640.2610876195347,
+     "high": 204.36189783295669,
+     "bucket_s": 60,
+     "buckets": 1440,
+     "active_buckets": 1382,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-25",
+       "net": -217.94959489328903
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     4,
+     5,
+     6
+    ],
+    "test_step": 7,
+    "chosen": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "train": {
+     "net": -162.15769942900053,
+     "low": -209.68073528093504,
+     "high": -114.63466357706602,
+     "bucket_s": 15360,
+     "buckets": 18,
+     "active_buckets": 18,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-23",
+       "net": -62.12913767100002
+      },
+      {
+       "day": "2026-07-24",
+       "net": -66.1114472995001
+      },
+      {
+       "day": "2026-07-25",
+       "net": -33.91711445850042
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 818.7428006354445,
+    "train_net_marked_down": -980.900500064445,
+    "luck_p": 1.0,
+    "test": {
+     "net": -48.10962279950006,
+     "low": -64.28320868470786,
+     "high": -31.936036914292256,
+     "bucket_s": 3840,
+     "buckets": 23,
+     "active_buckets": 23,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-26",
+       "net": -48.10962279950006
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     5,
+     6,
+     7
+    ],
+    "test_step": 8,
+    "chosen": {
+     "size": 1,
+     "skew": 0
+    },
+    "train": {
+     "net": -48.22270452180737,
+     "low": -581.1409260796895,
+     "high": 484.69551703607476,
+     "bucket_s": 60,
+     "buckets": 4320,
+     "active_buckets": 4216,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-24",
+       "net": -55.613252354508404
+      },
+      {
+       "day": "2026-07-25",
+       "net": -217.94959489328903
+      },
+      {
+       "day": "2026-07-26",
+       "net": 225.34014272599006
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 1042.0756609305981,
+    "train_net_marked_down": -1090.2983654524055,
+    "luck_p": 1.0,
+    "test": {
+     "net": -316.2746243305677,
+     "low": -718.2829145265632,
+     "high": 85.73366586542778,
+     "bucket_s": 60,
+     "buckets": 1260,
+     "active_buckets": 1254,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-27",
+       "net": -316.2746243305677
+      }
+     ],
+     "verdict": "unclear",
+     "text": "This result cannot be told apart from luck: the interval includes zero. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   },
+   {
+    "train_steps": [
+     6,
+     7,
+     8
+    ],
+    "test_step": 9,
+    "chosen": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "train": {
+     "net": -158.144224273501,
+     "low": -192.72295154343237,
+     "high": -123.56549700356965,
+     "bucket_s": 7680,
+     "buckets": 35,
+     "active_buckets": 35,
+     "days": 3,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-25",
+       "net": -33.91711445850042
+      },
+      {
+       "day": "2026-07-26",
+       "net": -48.10962279950006
+      },
+      {
+       "day": "2026-07-27",
+       "net": -76.11748701550053
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 3 days, so the interval says nothing about how other days differ."
+    },
+    "best_by_luck": 1382.956320971519,
+    "train_net_marked_down": -1541.1005452450202,
+    "luck_p": 1.0,
+    "test": {
+     "net": -57.13412766099983,
+     "low": -64.94017443291087,
+     "high": -49.328080889088795,
+     "bucket_s": 1920,
+     "buckets": 44,
+     "active_buckets": 44,
+     "days": 1,
+     "day_low": null,
+     "day_high": null,
+     "by_day": [
+      {
+       "day": "2026-07-30",
+       "net": -57.13412766099985
+      }
+     ],
+     "verdict": "loss",
+     "text": "The loss is larger than chance explains within these hours. The data covers 1 day, so the interval says nothing about how other days differ."
+    }
+   }
+  ],
+  "runs": [
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -90.94891764802293,
+    "fees": 55.02185764799999,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 7677,
+    "position": -13.96,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -90.94891764802293,
+      "fills": 7677,
+      "position": -13.96
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -66.37662189100038,
+    "fees": 32.09364689099998,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4343,
+    "position": -0.41,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -66.37662189100038,
+      "fills": 4343,
+      "position": -0.41
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -52.60201455249976,
+    "fees": 26.846989552499945,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3559,
+    "position": -0.21,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -52.60201455249976,
+      "fills": 3559,
+      "position": -0.21
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -508.7489672681417,
+    "fees": 396.20659226850006,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 10173,
+    "position": 77.13,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -508.7489672681417,
+      "fills": 10173,
+      "position": 77.13
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -353.3277548549995,
+    "fees": 176.00018485500064,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4412,
+    "position": -5.9,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -353.3277548549995,
+      "fills": 4412,
+      "position": -5.9
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-19",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -303.5284046590021,
+    "fees": 154.0534246590003,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3790,
+    "position": -2.48,
+    "blocks": 810405,
+    "seconds": 86399.700048415,
+    "stretches": [
+     {
+      "from": "2026-07-19T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -303.5284046590021,
+      "fills": 3790,
+      "position": -2.48
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -207.95525906158807,
+    "fees": 78.35727906149985,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 10921,
+    "position": -217.98,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -200.95607579009513,
+      "fills": 9231,
+      "position": -187.82
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -7.5562813419948585,
+      "fills": 942,
+      "position": 38.61
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": 5.16932127500305,
+      "fills": 391,
+      "position": -39.32
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -4.6122232045011415,
+      "fills": 357,
+      "position": -29.45
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -99.0966279105009,
+    "fees": 51.2591529105001,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 6948,
+    "position": -4.63,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -86.5649961470006,
+      "fills": 5927,
+      "position": -3.68
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -8.663284918500242,
+      "fills": 617,
+      "position": -1.75
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -2.2758799110000636,
+      "fills": 236,
+      "position": 0.1
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -1.5924669339999955,
+      "fills": 168,
+      "position": 0.7
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -85.30349732199974,
+    "fees": 44.26495732200003,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 5938,
+    "position": -0.36,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -73.47676114800004,
+      "fills": 5072,
+      "position": -1.18
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -8.18361545999981,
+      "fills": 535,
+      "position": 0.71
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -2.007345399999861,
+      "fills": 181,
+      "position": 0.25
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -1.6357753140000377,
+      "fills": 150,
+      "position": -0.14
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -794.7650623872346,
+    "fees": 523.988982387003,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 14167,
+    "position": -1098.28,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -803.1795631622804,
+      "fills": 11873,
+      "position": -1052.12
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -19.872969026493685,
+      "fills": 1251,
+      "position": 427.68
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": 48.392440308530865,
+      "fills": 569,
+      "position": -369.62
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -20.10497050699142,
+      "fills": 474,
+      "position": -104.22
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -540.9749172689881,
+    "fees": 277.0844172689993,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 7226,
+    "position": 0.8400000000000007,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -457.9780225594892,
+      "fills": 6116,
+      "position": -10.35
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -55.17207446849942,
+      "fills": 631,
+      "position": 6.57
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -18.314151234999443,
+      "fills": 268,
+      "position": 8.74
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -9.510669006000025,
+      "fills": 211,
+      "position": -4.12
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-20",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -444.57371087449525,
+    "fees": 234.63678087449932,
+    "funding": null,
+    "unpaid_funding_hours": 17,
+    "fills": 6123,
+    "position": 9.76,
+    "blocks": 828000,
+    "seconds": 75593.789478933,
+    "stretches": [
+     {
+      "from": "2026-07-20T00:00Z",
+      "hours": 17,
+      "ended": "2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -375.1865262024974,
+      "fills": 5177,
+      "position": -9.72
+     },
+     {
+      "from": "2026-07-20T18:00Z",
+      "hours": 2,
+      "ended": "2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -44.679936594999134,
+      "fills": 531,
+      "position": 8.34
+     },
+     {
+      "from": "2026-07-20T21:00Z",
+      "hours": 1,
+      "ended": "2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early",
+      "net": -16.03892247599904,
+      "fills": 219,
+      "position": 9.71
+     },
+     {
+      "from": "2026-07-20T23:00Z",
+      "hours": 1,
+      "ended": null,
+      "net": -8.668325600999673,
+      "fills": 196,
+      "position": 1.43
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-20T17:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T20:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     },
+     {
+      "hour": "2026-07-20T22:00Z",
+      "reason": "the dataset does not have this hour: book diffs end early"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -55.781917519000785,
+    "fees": 50.19254751899996,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 7180,
+    "position": -119.49999999999999,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -11.795303559000525,
+      "fills": 578,
+      "position": -36.0
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": 0.9721380359998113,
+      "fills": 413,
+      "position": 8.43
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -8.646425637496336,
+      "fills": 815,
+      "position": -36.17
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -9.755235005501287,
+      "fills": 1253,
+      "position": 69.54
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -24.35788855550376,
+      "fills": 3594,
+      "position": -97.82
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -2.1992027974986863,
+      "fills": 527,
+      "position": -27.48
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -53.73138886699932,
+    "fees": 30.547173866999966,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 4213,
+    "position": 1.3299999999999998,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -4.1462201839997785,
+      "fills": 368,
+      "position": 2.23
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -2.320057436999808,
+      "fills": 248,
+      "position": -0.54
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -5.081444820499776,
+      "fills": 474,
+      "position": -0.1
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -7.573042095000208,
+      "fills": 772,
+      "position": 3.32
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -30.47450849099964,
+      "fills": 2052,
+      "position": -0.33
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -4.136115839500109,
+      "fills": 299,
+      "position": -3.25
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -45.85482319849946,
+    "fees": 25.74269819849998,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 3602,
+    "position": 0.8699999999999999,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -3.7675320464998925,
+      "fills": 326,
+      "position": 1.2
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -2.106006706499964,
+      "fills": 220,
+      "position": -0.53
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -4.773121160500025,
+      "fills": 423,
+      "position": 0.16
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -6.971836980499562,
+      "fills": 693,
+      "position": -0.18
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -24.880320821500135,
+      "fills": 1691,
+      "position": 1.22
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -3.356005482999879,
+      "fills": 249,
+      "position": -1.0
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -334.31360053360225,
+    "fees": 329.4393655334996,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 9829,
+    "position": 441.55,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -41.13836663648706,
+      "fills": 708,
+      "position": 45.92
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": 28.108026971531732,
+      "fills": 495,
+      "position": 186.51
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -35.682820919489295,
+      "fills": 1024,
+      "position": -142.94
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -50.48002565109982,
+      "fills": 1788,
+      "position": 567.84
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -218.88806928005496,
+      "fills": 5098,
+      "position": -0.19
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -16.23234501800283,
+      "fills": 716,
+      "position": -215.59
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -277.3096006155002,
+    "fees": 158.1103306155001,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 4701,
+    "position": 23.759999999999998,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -20.453641551500358,
+      "fills": 370,
+      "position": 13.27
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -12.938885044001198,
+      "fills": 268,
+      "position": -2.9
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -26.50591484749938,
+      "fills": 549,
+      "position": 1.43
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -38.08995325449892,
+      "fills": 875,
+      "position": -0.45
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -158.00894826900068,
+      "fills": 2314,
+      "position": 13.34
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -21.312257648999633,
+      "fills": 325,
+      "position": -0.93
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-21",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -246.03357749299943,
+    "fees": 138.89463249300005,
+    "funding": null,
+    "unpaid_funding_hours": 12,
+    "fills": 4289,
+    "position": -2.1500000000000004,
+    "blocks": 664562,
+    "seconds": 64797.834708594,
+    "stretches": [
+     {
+      "from": "2026-07-21T00:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -18.667318394000368,
+      "fills": 337,
+      "position": 6.37
+     },
+     {
+      "from": "2026-07-21T02:00Z",
+      "hours": 1,
+      "ended": "2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -13.187754261499649,
+      "fills": 228,
+      "position": -5.25
+     },
+     {
+      "from": "2026-07-21T04:00Z",
+      "hours": 2,
+      "ended": "2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -23.464866411498825,
+      "fills": 493,
+      "position": 3.71
+     },
+     {
+      "from": "2026-07-21T07:00Z",
+      "hours": 3,
+      "ended": "2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early",
+      "net": -34.384950184999425,
+      "fills": 848,
+      "position": -3.67
+     },
+     {
+      "from": "2026-07-21T11:00Z",
+      "hours": 9,
+      "ended": "2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -138.70982210250148,
+      "fills": 2094,
+      "position": 6.58
+     },
+     {
+      "from": "2026-07-21T22:00Z",
+      "hours": 2,
+      "ended": null,
+      "net": -17.618866138499698,
+      "fills": 289,
+      "position": -9.89
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-21T01:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T03:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T06:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T10:00Z",
+      "reason": "the dataset does not have this hour: order statuses end early"
+     },
+     {
+      "hour": "2026-07-21T20:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-21T21:00Z",
+      "reason": "lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -122.07057665491634,
+    "fees": 80.79691165499939,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 10775,
+    "position": -312.15,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -122.07057665491634,
+      "fills": 10775,
+      "position": -312.15
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -97.45055658450028,
+    "fees": 50.4672565845,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 6398,
+    "position": -0.18,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -97.45055658450028,
+      "fills": 6398,
+      "position": -0.18
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -77.19875974299975,
+    "fees": 42.242599743,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5371,
+    "position": -0.2,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -77.19875974299975,
+      "fills": 5371,
+      "position": -0.2
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -705.3000747823098,
+    "fees": 546.9107397824991,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 14591,
+    "position": -1252.71,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -705.3000747823098,
+      "fills": 14591,
+      "position": -1252.71
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -498.5854149154952,
+    "fees": 275.6282749154996,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 6995,
+    "position": -5.78,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -498.5854149154952,
+      "fills": 6995,
+      "position": -5.78
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-22",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -428.0746857574983,
+    "fees": 238.54594575750016,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 6189,
+    "position": -7.18,
+    "blocks": 901824,
+    "seconds": 86399.645270622,
+    "stretches": [
+     {
+      "from": "2026-07-22T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -428.0746857574983,
+      "fills": 6189,
+      "position": -7.18
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": 92.17304328351344,
+    "fees": 63.836141716500094,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 8634,
+    "position": -121.11,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": 92.17304328351344,
+      "fills": 8634,
+      "position": -121.11
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -73.88514235150069,
+    "fees": 40.94682735150007,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5306,
+    "position": 0.17,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -73.88514235150069,
+      "fills": 5306,
+      "position": 0.17
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -62.12913767100051,
+    "fees": 35.67857267100004,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4590,
+    "position": 0.01,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -62.12913767100051,
+      "fills": 4590,
+      "position": 0.01
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": 724.6257936106751,
+    "fees": 430.84381138949794,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 11240,
+    "position": -462.11,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": 724.6257936106751,
+      "fills": 11240,
+      "position": -462.11
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -378.0252895244978,
+    "fees": 222.87716952450046,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5671,
+    "position": 0.1,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -378.0252895244978,
+      "fills": 5671,
+      "position": 0.1
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-23",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -331.86543024449975,
+    "fees": 196.2214952445008,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5075,
+    "position": 0.05,
+    "blocks": 859039,
+    "seconds": 86399.644701582,
+    "stretches": [
+     {
+      "from": "2026-07-23T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -331.86543024449975,
+      "fills": 5075,
+      "position": 0.05
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -55.61325235452692,
+    "fees": 69.01557735449965,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 9834,
+    "position": -33.75,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -55.61325235452692,
+      "fills": 9834,
+      "position": -33.75
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -78.30157658849984,
+    "fees": 42.619261588500045,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5692,
+    "position": -1.43,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -78.30157658849984,
+      "fills": 5692,
+      "position": -1.43
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -66.11144729950026,
+    "fees": 35.700107299500075,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4637,
+    "position": -1.18,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -66.11144729950026,
+      "fills": 4637,
+      "position": -1.18
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -1592.720303200015,
+    "fees": 476.1400981995,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 13004,
+    "position": 1115.95,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -1592.720303200015,
+      "fills": 13004,
+      "position": 1115.95
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -431.03609178999943,
+    "fees": 237.06625178999968,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5985,
+    "position": -10.32,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -431.03609178999943,
+      "fills": 5985,
+      "position": -10.32
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-24",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -371.7040744479968,
+    "fees": 205.85887444799982,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 5183,
+    "position": -0.92,
+    "blocks": 846354,
+    "seconds": 86399.592689645,
+    "stretches": [
+     {
+      "from": "2026-07-24T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -371.7040744479968,
+      "fills": 5183,
+      "position": -0.92
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -217.9495948934713,
+    "fees": 42.786659893500115,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 7398,
+    "position": -510.85,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -217.9495948934713,
+      "fills": 7398,
+      "position": -510.85
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -41.90735062549964,
+    "fees": 24.56962562550006,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3860,
+    "position": -3.95,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -41.90735062549964,
+      "fills": 3860,
+      "position": -3.95
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -33.91711445850062,
+    "fees": 19.985489458500002,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3077,
+    "position": -1.55,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -33.91711445850062,
+      "fills": 3077,
+      "position": -1.55
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -1619.7277663611967,
+    "fees": 290.9245863614998,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 10334,
+    "position": -4346.54,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -1619.7277663611967,
+      "fills": 10334,
+      "position": -4346.54
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -225.21052631800023,
+    "fees": 126.93737131799993,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4119,
+    "position": -12.03,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -225.21052631800023,
+      "fills": 4119,
+      "position": -12.03
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-25",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -195.0161079525001,
+    "fees": 112.11800795249997,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3605,
+    "position": -3.02,
+    "blocks": 704932,
+    "seconds": 86399.647681625,
+    "stretches": [
+     {
+      "from": "2026-07-25T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -195.0161079525001,
+      "fills": 3605,
+      "position": -3.02
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": 225.34014272598534,
+    "fees": 53.918612273999926,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 8896,
+    "position": 53.61,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": 225.34014272598534,
+      "fills": 8896,
+      "position": 53.61
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -61.09188524000082,
+    "fees": 31.540470239999976,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4658,
+    "position": -2.89,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -61.09188524000082,
+      "fills": 4658,
+      "position": -2.89
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -48.10962279949979,
+    "fees": 25.67036779949996,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 3764,
+    "position": -1.27,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -48.10962279949979,
+      "fills": 3764,
+      "position": -1.27
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": 3000.5823585043604,
+    "fees": 365.5634864969995,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 12343,
+    "position": 1124.59,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": 3000.5823585043604,
+      "fills": 12343,
+      "position": 1124.59
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -324.4169305359991,
+    "fees": 171.4077105359996,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4954,
+    "position": -12.16,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -324.4169305359991,
+      "fills": 4954,
+      "position": -12.16
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-26",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -272.7245586990008,
+    "fees": 148.4168286990002,
+    "funding": null,
+    "unpaid_funding_hours": 23,
+    "fills": 4325,
+    "position": -1.86,
+    "blocks": 758433,
+    "seconds": 86399.470095149,
+    "stretches": [
+     {
+      "from": "2026-07-26T00:00Z",
+      "hours": 24,
+      "ended": null,
+      "net": -272.7245586990008,
+      "fills": 4325,
+      "position": -1.86
+     }
+    ],
+    "left_out": [],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0
+    },
+    "net": -316.2746243305274,
+    "fees": 77.57706433050005,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 12717,
+    "position": -29.18,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -111.98716697700632,
+      "fills": 7772,
+      "position": -200.17
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -13.083025724999608,
+      "fills": 866,
+      "position": -9.43
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -191.20443162852146,
+      "fills": 4079,
+      "position": 180.42
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.002
+    },
+    "net": -98.77120245100052,
+    "fees": 47.13664745100009,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 6814,
+    "position": -0.5499999999999998,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -54.76732540700024,
+      "fills": 4243,
+      "position": -2.44
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -7.341841691500287,
+      "fills": 457,
+      "position": -0.42
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -36.662035352499984,
+      "fills": 2114,
+      "position": 2.31
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -76.11748701550016,
+    "fees": 39.09603701549993,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 5619,
+    "position": -1.56,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -42.78740360799988,
+      "fills": 3461,
+      "position": -0.97
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -5.7910265435000525,
+      "fills": 360,
+      "position": -0.66
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -27.539056864000226,
+      "fills": 1798,
+      "position": 0.07
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0
+    },
+    "net": -3241.3594236834474,
+    "fees": 510.82562868300147,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 16437,
+    "position": 314.2900000000001,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -847.3792737688184,
+      "fills": 10209,
+      "position": -1919.1
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -106.0784270779871,
+      "fills": 1076,
+      "position": -91.36
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -2287.901722836642,
+      "fills": 5152,
+      "position": 2324.75
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.002
+    },
+    "net": -475.7249072794996,
+    "fees": 248.36651227949977,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 6953,
+    "position": 1.3500000000000005,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -262.35461890500164,
+      "fills": 4337,
+      "position": -7.31
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -37.24173036699895,
+      "fills": 421,
+      "position": -4.01
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -176.128558007499,
+      "fills": 2195,
+      "position": 12.67
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-27",
+    "market": "SOL",
+    "params": {
+     "size": 10,
+     "skew": 0.01
+    },
+    "net": -389.86005815950335,
+    "fees": 214.60276315949983,
+    "funding": null,
+    "unpaid_funding_hours": 18,
+    "fills": 6203,
+    "position": 1.1099999999999997,
+    "blocks": 775940,
+    "seconds": 75599.339349285,
+    "stretches": [
+     {
+      "from": "2026-07-27T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour",
+      "net": -221.4542728060007,
+      "fills": 3874,
+      "position": -1.05
+     },
+     {
+      "from": "2026-07-27T16:00Z",
+      "hours": 1,
+      "ended": "2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -32.335052497499554,
+      "fills": 379,
+      "position": -2.98
+     },
+     {
+      "from": "2026-07-27T18:00Z",
+      "hours": 6,
+      "ended": null,
+      "net": -136.07073285600313,
+      "fills": 1950,
+      "position": 5.14
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-27T14:00Z",
+      "reason": "order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour"
+     },
+     {
+      "hour": "2026-07-27T15:00Z",
+      "reason": "the dataset has no blocks from 1088181676 to 1088210000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     },
+     {
+      "hour": "2026-07-27T17:00Z",
+      "reason": "the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   },
+   {
+    "window": "2026-07-30",
+    "market": "SOL",
+    "params": {
+     "size": 1,
+     "skew": 0.01
+    },
+    "net": -57.1341276610009,
+    "fees": 32.98479266100006,
+    "funding": null,
+    "unpaid_funding_hours": 20,
+    "fills": 4770,
+    "position": 0.3600000000000001,
+    "blocks": 841277,
+    "seconds": 82796.7979801,
+    "stretches": [
+     {
+      "from": "2026-07-30T00:00Z",
+      "hours": 14,
+      "ended": "2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes",
+      "net": -36.75798748200063,
+      "fills": 2969,
+      "position": -1.18
+     },
+     {
+      "from": "2026-07-30T15:00Z",
+      "hours": 5,
+      "ended": "blocks are missing before 2026-07-30T20:00Z",
+      "net": -12.332832251000038,
+      "fills": 1130,
+      "position": 0.47
+     },
+     {
+      "from": "2026-07-30T20:00Z",
+      "hours": 4,
+      "ended": null,
+      "net": -8.043307928000232,
+      "fills": 671,
+      "position": 1.07
+     }
+    ],
+    "left_out": [
+     {
+      "hour": "2026-07-30T14:00Z",
+      "reason": "the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes"
+     }
+    ],
+    "early": false
+   }
+  ],
+  "caveats": [
+   "Each training result is the best of 6 variants and overstates what follows; only the test results are an estimate.",
+   "The July 2026 data has no snapshots of the book. Hours were run as one only where the orders and queues on both sides of the seam agreed. An order that nothing touches in a stretch is not seen, so the size ahead of a simulated order is a lower bound.",
+   "Window '2026-07-20' ran as 4 separate stretches (2026-07-20T00:00Z, 17 h; 2026-07-20T18:00Z, 2 h; 2026-07-20T21:00Z, 1 h; 2026-07-20T23:00Z, 1 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-20T17:00Z is missing: the dataset does not have this hour: book diffs end early; 2026-07-20T20:00Z is missing: the dataset does not have this hour: book diffs end early; 2026-07-20T22:00Z is missing: the dataset does not have this hour: book diffs end early.",
+   "Window '2026-07-20' lacks 3 of its hours, which are in no result: 2026-07-20T17:00Z, 2026-07-20T20:00Z, 2026-07-20T22:00Z.",
+   "Window '2026-07-21' ran as 6 separate stretches (2026-07-21T00:00Z, 1 h; 2026-07-21T02:00Z, 1 h; 2026-07-21T04:00Z, 2 h; 2026-07-21T07:00Z, 3 h; 2026-07-21T11:00Z, 9 h; 2026-07-21T22:00Z, 2 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-21T01:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T03:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T06:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T10:00Z is missing: the dataset does not have this hour: order statuses end early; 2026-07-21T20:00Z is missing: lines go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour.",
+   "Window '2026-07-21' lacks 6 of its hours, which are in no result: 2026-07-21T01:00Z, 2026-07-21T03:00Z, 2026-07-21T06:00Z, 2026-07-21T10:00Z, 2026-07-21T20:00Z, 2026-07-21T21:00Z.",
+   "Window '2026-07-27' ran as 3 separate stretches (2026-07-27T00:00Z, 14 h; 2026-07-27T16:00Z, 1 h; 2026-07-27T18:00Z, 6 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-27T14:00Z is missing: order statuses go back in time: the dataset's node restarted in this hour and wrote some blocks twice. Pick another hour; 2026-07-27T17:00Z is missing: the dataset has no blocks from 1088283514 to 1088310000, in the window: its node was restarted. Pick another hour, or fewer minutes.",
+   "Window '2026-07-27' lacks 3 of its hours, which are in no result: 2026-07-27T14:00Z, 2026-07-27T15:00Z, 2026-07-27T17:00Z.",
+   "Window '2026-07-30' ran as 3 separate stretches (2026-07-30T00:00Z, 14 h; 2026-07-30T15:00Z, 5 h; 2026-07-30T20:00Z, 4 h). Each started flat with a fresh strategy, and what it held at its end was valued at the mid. Why: 2026-07-30T14:00Z is missing: the dataset has no blocks from 1091763602 to 1091770000, in the window: its node was restarted. Pick another hour, or fewer minutes; blocks are missing before 2026-07-30T20:00Z.",
+   "Window '2026-07-30' lacks 1 of its hours, which are in no result: 2026-07-30T14:00Z.",
+   "Funding is left out: these runs held a position into 1130 hourly payments. Give 'funding' rates to include them.",
+   "Fills lean conservative and other traders do not react (docs/limits.md). The intervals do not cover either."
+  ]
+ }
+}

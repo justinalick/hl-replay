@@ -17,6 +17,7 @@ use hyperghost::check::WindowReader;
 use hyperghost::delays::{Action, Delays, Sample};
 use hyperghost::hftbacktest;
 use hyperghost::node::{self, NodeReader, PaidTaker, ranked_takers};
+use hyperghost::oxford::hours::{Carried, Edges, older_orders};
 use hyperghost::oxford::{self, diff::parse_diffs};
 use hyperghost::reconcile::replay_oxford;
 use hyperghost::replay::{Replay, ReplayConfig, next_block};
@@ -42,6 +43,11 @@ fn divisor(decimals: u32) -> f64 {
 /// Reconciled data for one coin: events and the book they start from.
 #[pyclass(frozen)]
 struct Session {
+    /// Windows of a recording without checkpoints that were joined
+    /// (`OxfordHours`): this one runs from seam `.0` to seam `.1`.
+    seams: Option<(u64, u64)>,
+    /// The book after the last event, to carry over the next seam.
+    end: Option<Arc<Carried>>,
     /// Exact inclusive checkpoint range. Coin events can start later or end earlier.
     node_bounds: Option<(u64, u64)>,
     events: Arc<Vec<Event>>,
@@ -58,6 +64,47 @@ struct Session {
     report: Vec<(&'static str, usize)>,
 }
 
+/// The parsed files of one window of an Oxford-layout dataset.
+struct OxfordFiles {
+    diffs: Vec<oxford::RawDiff>,
+    statuses: Vec<oxford::StatusRecord>,
+    trades: Vec<oxford::Trade>,
+}
+
+type OxfordPaths = (PathBuf, PathBuf, PathBuf);
+
+/// Read the files of one window. Several sets of files are read as one, end
+/// to end.
+fn read_oxford(files: &[OxfordPaths], coin: &str, scale: Scale) -> Result<OxfordFiles, String> {
+    fn text(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+    let read = |path: fn(&OxfordPaths) -> &PathBuf| {
+        let mut all = Vec::new();
+        for f in files {
+            let part = oxford::read_gz(path(f)).map_err(text)?;
+            if all.is_empty() {
+                all = part;
+            } else {
+                all.extend_from_slice(&part);
+            }
+        }
+        Ok::<_, String>(all)
+    };
+    let statuses = oxford::parse_statuses(&read(|f| &f.1)?).map_err(text)?;
+    let diffs = parse_diffs(&read(|f| &f.0)?, coin, scale).map_err(text)?;
+    let trades = oxford::parse_trades(&read(|f| &f.2)?, coin, scale).map_err(text)?;
+    Ok(OxfordFiles {
+        diffs,
+        statuses,
+        trades,
+    })
+}
+
+fn coin_scale(coin: &str) -> PyResult<Scale> {
+    Scale::for_coin(coin).ok_or_else(|| PyValueError::new_err(format!("unknown coin {coin}")))
+}
+
 /// Load an Oxford L4 window and reconcile it. Raises on any inconsistency.
 #[pyfunction]
 fn load_oxford(
@@ -66,23 +113,31 @@ fn load_oxford(
     trades: PathBuf,
     coin: &str,
 ) -> PyResult<Session> {
-    let scale = Scale::for_coin(coin)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown coin {coin}")))?;
-    let statuses =
-        oxford::parse_statuses(&oxford::read_gz(&statuses).map_err(err)?).map_err(err)?;
-    let diffs = parse_diffs(&oxford::read_gz(&diffs).map_err(err)?, coin, scale).map_err(err)?;
-    let trades =
-        oxford::parse_trades(&oxford::read_gz(&trades).map_err(err)?, coin, scale).map_err(err)?;
-    if diffs.is_empty() && trades.is_empty() {
+    let scale = coin_scale(coin)?;
+    let f = read_oxford(&[(diffs, statuses, trades)], coin, scale).map_err(err)?;
+    if f.diffs.is_empty() && f.trades.is_empty() {
         return Err(PyValueError::new_err(format!(
             "no {coin} rows in the book diffs or trades: the files hold another coin, or are \
              empty. Pass coin= the coin they were fetched for (it defaults to BTC)"
         )));
     }
-    let joined = oxford::join(&diffs, &statuses, &trades, scale);
-    let (_, r) = replay_oxford(&joined, &statuses, scale).map_err(err)?;
-    let seed = joined.seeded_book().map_err(err)?;
-    Ok(Session {
+    let joined = oxford::join(&f.diffs, &f.statuses, &f.trades, scale);
+    Ok(oxford_session(joined, &f.statuses, scale).map_err(err)?.0)
+}
+
+/// Reconcile a joined window from the seed it holds. Also returns the book
+/// it ends with.
+fn oxford_session(
+    joined: oxford::Joined,
+    statuses: &[oxford::StatusRecord],
+    scale: Scale,
+) -> Result<(Session, Carried), String> {
+    let (book, r) = replay_oxford(&joined, statuses, scale).map_err(|e| e.to_string())?;
+    let seed = joined.seeded_book().map_err(|e| e.to_string())?;
+    let end = Carried::new(book, &joined);
+    let session = Session {
+        seams: None,
+        end: None,
         node_bounds: None,
         events: Arc::new(joined.events),
         paid: None,
@@ -108,7 +163,114 @@ fn load_oxford(
             ("removes_cancel", r.removes.1),
             ("resting_at_end", r.resting_at_end),
         ],
-    })
+    };
+    Ok((session, end))
+}
+
+/// Consecutive windows of an Oxford-layout dataset, loaded one at a time so
+/// that a run can carry from each to the next (`hyperghost::oxford::hours`).
+/// The caller vouches that the windows meet: no block between two of them is
+/// missing.
+#[pyclass(frozen)]
+struct OxfordHours {
+    /// Per window, one or more sets of files, read end to end.
+    files: Vec<Vec<OxfordPaths>>,
+    coin: String,
+    scale: Scale,
+    /// Per window, its edges, or why it cannot be read.
+    edges: Vec<Result<Edges, String>>,
+}
+
+#[pymethods]
+impl OxfordHours {
+    /// Reads every window once, one in memory at a time, for the orders at
+    /// its edges.
+    #[new]
+    fn new(py: Python<'_>, files: Vec<Vec<OxfordPaths>>, coin: String) -> PyResult<Self> {
+        let scale = coin_scale(&coin)?;
+        let mut edges = Vec::with_capacity(files.len());
+        for f in &files {
+            py.check_signals()?;
+            edges.push(py.detach(|| {
+                let f = read_oxford(f, &coin, scale)?;
+                let joined = oxford::join(&f.diffs, &f.statuses, &f.trades, scale);
+                Ok(Edges::new(&joined, &f.statuses))
+            }));
+        }
+        Ok(Self {
+            files,
+            coin,
+            scale,
+            edges,
+        })
+    }
+
+    /// How many windows from `i` on can be one run as far as the orders at
+    /// their edges tell. Loading them can still find that fewer can.
+    fn reach(&self, i: usize) -> usize {
+        older_orders(&self.readable(i)).1
+    }
+
+    /// Load and reconcile window `i`. Without `before` it starts a run, with
+    /// the older orders that the `count` windows from it on touch in its
+    /// book. With `before`, window `i - 1` as loaded here, it starts from
+    /// the book that one ended with. Raises `RuntimeError` when anything
+    /// disagrees.
+    #[pyo3(signature = (i, count = 1, before = None))]
+    fn load(
+        &self,
+        py: Python<'_>,
+        i: usize,
+        count: usize,
+        before: Option<PyRef<'_, Session>>,
+    ) -> PyResult<Session> {
+        let path = self
+            .files
+            .get(i)
+            .ok_or_else(|| PyValueError::new_err("no such window"))?;
+        let carried = before
+            .map(|b| match (b.seams, &b.end) {
+                (Some((_, seam)), Some(end)) if seam == i as u64 => Ok(Arc::clone(end)),
+                _ => Err(PyValueError::new_err(
+                    "`before` must be the window before this one",
+                )),
+            })
+            .transpose()?;
+        py.detach(|| {
+            let f = read_oxford(path, &self.coin, self.scale)?;
+            let mut windows = self.readable(i);
+            windows.truncate(count);
+            let later = match carried {
+                None => older_orders(&windows).0,
+                Some(_) => oxford::Later::default(),
+            };
+            let mut joined =
+                oxford::join_with(&f.diffs, &f.statuses, &f.trades, self.scale, &later);
+            if let Some(c) = &carried {
+                joined.continue_from(c).map_err(|e| e.to_string())?;
+            }
+            let (mut s, end) = oxford_session(joined, &f.statuses, self.scale)?;
+            // Block numbers were checked when the files were fetched, so a
+            // long time between two blocks is the chain's own pause.
+            s.cfg.check_heights = false;
+            s.end = Some(Arc::new(end));
+            s.seams = Some((i as u64, i as u64 + 1));
+            Ok(s)
+        })
+        .map_err(|e: String| PyRuntimeError::new_err(e))
+    }
+}
+
+impl OxfordHours {
+    /// The edges of the windows from `i` to the first that cannot be read.
+    fn readable(&self, i: usize) -> Vec<&Edges> {
+        self.edges
+            .get(i..)
+            .unwrap_or_default()
+            .iter()
+            .map_while(|e| e.as_ref().ok())
+            .collect()
+    }
 }
 
 /// The block a checkpoint file is the book after, from its name: the last
@@ -187,6 +349,8 @@ fn load_node(
     let mut events = data.events;
     events.truncate(events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to)));
     Ok(Session {
+        seams: None,
+        end: None,
         node_bounds: Some((cks[0].height, r.verified_to)),
         paid: Some(Arc::new(data.paid_taker_blocks)),
         paid_takers: Arc::new(data.paid_takers),
@@ -256,6 +420,30 @@ impl Session {
     ) -> PyResult<String> {
         let (book, stamp) = self.rebuilt(block, time_ns)?;
         Ok(cost_value(&book, self.scale, &tools::parse(options)?, stamp)?.to_string())
+    }
+
+    #[getter]
+    fn seams(&self) -> Option<(u64, u64)> {
+        self.seams
+    }
+
+    /// This window without its events: what is left to know of it once it
+    /// has been replayed, the book to carry over the next seam included.
+    fn without_events(&self) -> Self {
+        Self {
+            seams: self.seams,
+            end: self.end.clone(),
+            node_bounds: self.node_bounds,
+            events: Arc::default(),
+            paid: self.paid.as_ref().map(|_| Arc::default()),
+            paid_takers: Arc::default(),
+            seed: Book::with_capacity(0, 0),
+            cfg: self.cfg,
+            scale: self.scale,
+            px_div: self.px_div,
+            sz_div: self.sz_div,
+            report: self.report.clone(),
+        }
     }
 
     #[getter]
@@ -1733,20 +1921,30 @@ pub(crate) fn parse_flow(flow: &str) -> PyResult<Flow> {
     }
 }
 
-/// Run one strategy over consecutive verified windows (each a Python
-/// `NodeReplay`), carrying the book, the strategy and every hypothetical
-/// order from one window to the next, so only one window's events are in
-/// memory at a time. The result equals one `simulate` over all windows'
-/// events. Raises, naming the windows, when one does not start where the
-/// one before ended, or when its seed differs from the book the run
-/// carried.
+/// One strategy with its own delay, among several run over the same windows.
+struct SegmentRun<'py> {
+    strategy: Bound<'py, PyAny>,
+    latency: u64,
+    delays: Option<Py<NativeDelays>>,
+    carry: Option<strategy::RunnerCarry<PyStrategy<'py>>>,
+    risk: Option<risk::Risk>,
+    heights: Vec<Option<u64>>,
+}
+
+/// Run strategies over consecutive verified windows (each a Python replay),
+/// carrying the book, each strategy and every hypothetical order from one
+/// window to the next, so only one window's events are in memory at a time,
+/// and it is loaded once for all of them. `runs` holds `(strategy, latency,
+/// delays)`; the strategies do not see each other. Each result equals one
+/// `simulate` over all windows' events. Raises, naming the windows, when one
+/// does not start where the one before ended, or when its seed differs from
+/// the book the runs carried.
 #[pyfunction]
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn simulate_segments<'py>(
     py: Python<'py>,
     segments: Bound<'py, PyAny>,
-    strategy: Bound<'py, PyAny>,
-    latency: u64,
+    runs: Vec<(Bound<'py, PyAny>, u64, Option<Py<NativeDelays>>)>,
     cancel_timing: &str,
     maker_fee: f64,
     taker_fee: f64,
@@ -1757,117 +1955,147 @@ fn simulate_segments<'py>(
     taker_rate: u64,
     hype_px: Option<f64>,
     flow: &str,
-    delays: Option<PyRef<'py, NativeDelays>>,
     seed: u64,
-) -> PyResult<Bound<'py, PyDict>> {
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let fees = Fees {
         maker: maker_fee,
         taker: taker_fee,
     };
-    let mut risk = risk.then(risk::Risk::default);
-    let mut carry: Option<strategy::RunnerCarry<PyStrategy<'py>>> = None;
-    let mut last: Option<(Bound<'py, Session>, (u64, u64))> = None;
-    let mut heights: Vec<Option<u64>> = Vec::new();
+    let mut runs: Vec<SegmentRun<'py>> = runs
+        .into_iter()
+        .map(|(strategy, latency, delays)| SegmentRun {
+            strategy,
+            latency,
+            delays,
+            carry: None,
+            risk: risk.then(risk::Risk::default),
+            heights: Vec::new(),
+        })
+        .collect();
+    let mut last: Option<(Session, (u64, u64))> = None;
     for (windows, item) in segments.try_iter()?.enumerate() {
-        let item = item?;
-        let sess: Bound<'py, Session> = item.getattr("_session")?.cast_into()?;
+        let sess: Bound<'py, Session> = item?.getattr("_session")?.cast_into()?;
         let s = sess.get();
-        let bounds = s.node_bounds.ok_or_else(|| {
+        let bounds = s.node_bounds.or(s.seams).ok_or_else(|| {
             PyValueError::new_err(
-                "simulate_segments takes node windows (NodeReplay), not Oxford ones",
+                "simulate_segments takes node windows (NodeReplay) or joined hours \
+                 (hyperghost.data.july_2026_stretches), not single Oxford windows",
             )
         })?;
-        let mut runner = match carry.take() {
-            None => Runner::new(
-                s.new_sim(
-                    latency,
-                    cancel_timing,
-                    maker_fee,
-                    taker_fee,
-                    impact,
-                    alo_rate,
-                    alo_rates.as_deref(),
-                    taker_rate,
-                    hype_px,
-                    flow,
-                    delays.as_deref().map(|d| (d, seed)),
-                )?,
-                PyStrategy {
-                    obj: strategy.clone(),
-                    px_div: s.px_div,
-                    sz_div: s.sz_div,
-                    err: None,
-                },
-            ),
-            Some(mut c) => {
-                let (_, prev) = last.as_ref().expect("a carry follows a window");
-                if bounds.0 != prev.1 {
-                    return Err(PyValueError::new_err(format!(
+        if let Some((prev, end)) = &last {
+            if prev.node_bounds.is_some() != s.node_bounds.is_some() {
+                return Err(PyValueError::new_err(
+                    "node windows and joined hours cannot be one run",
+                ));
+            }
+            if bounds.0 != end.1 {
+                return Err(PyValueError::new_err(if s.node_bounds.is_some() {
+                    format!(
                         "window {} starts at checkpoint {} but window {} ended at {}: blocks \
                          {}..={} are missing. Load the missing hours, or run each side of the gap \
                          as its own simulation",
                         windows + 1,
                         bounds.0,
                         windows,
-                        prev.1,
-                        prev.1 + 1,
+                        end.1,
+                        end.1 + 1,
                         bounds.0
-                    )));
-                }
-                let (a, b) = (c.sim().replay().book().snapshot(), s.seed.snapshot());
-                if let Some(d) = a.diff(&b) {
-                    return Err(PyValueError::new_err(format!(
-                        "window {} starts from a checkpoint at {} that differs from the book \
-                         window {} ended with: {d}",
-                        windows + 1,
-                        bounds.0,
-                        windows
-                    )));
-                }
-                if let Some(p) = &s.paid {
-                    c.sim_mut().add_paid_takers(p.iter().copied());
-                }
-                if taker_rate > 0 {
-                    c.sim_mut()
-                        .add_ranked_takers(s.ranked_takers(alo_rates.as_deref(), hype_px));
-                }
-                Runner::resume(c, s.events.as_slice())
+                    )
+                } else {
+                    format!(
+                        "window {} does not continue window {windows}: run each stretch of hours \
+                         as its own simulation",
+                        windows + 1
+                    )
+                }));
             }
-        };
-        let first = runner.sim().replay().blocks_done();
-        while let Some(b) = runner.step() {
-            b.map_err(err)?;
-            if runner.strategy().err.is_some() {
-                break;
-            }
-            if let Some(summary) = &mut risk {
-                summary
-                    .observe(s, runner.sim(), fees)
-                    .map_err(PyValueError::new_err)?;
+            let before = runs[0].carry.as_ref().expect("a carry follows a window");
+            let (a, b) = (before.sim().replay().book().snapshot(), s.seed.snapshot());
+            if let Some(d) = a.diff(&b) {
+                return Err(PyValueError::new_err(format!(
+                    "window {} starts from a book at {} that differs from the one window {} \
+                     ended with: {d}",
+                    windows + 1,
+                    bounds.0,
+                    windows
+                )));
             }
         }
-        let fills = &runner.sim().fills()[heights.len()..];
-        heights.extend(fill_heights_in(s.events.as_slice(), first, fills));
-        let c = match runner.suspend() {
-            Ok(c) => c,
-            Err(r) => {
-                let (_, adapter) = (*r).into_parts();
-                return Err(adapter
-                    .err
-                    .unwrap_or_else(|| PyRuntimeError::new_err("a window ended early")));
+        for run in &mut runs {
+            let mut runner = match run.carry.take() {
+                None => Runner::new(
+                    s.new_sim(
+                        run.latency,
+                        cancel_timing,
+                        maker_fee,
+                        taker_fee,
+                        impact,
+                        alo_rate,
+                        alo_rates.as_deref(),
+                        taker_rate,
+                        hype_px,
+                        flow,
+                        run.delays.as_ref().map(|d| (d.get(), seed)),
+                    )?,
+                    PyStrategy {
+                        obj: run.strategy.clone(),
+                        px_div: s.px_div,
+                        sz_div: s.sz_div,
+                        err: None,
+                    },
+                ),
+                Some(mut c) => {
+                    if let Some(p) = &s.paid {
+                        c.sim_mut().add_paid_takers(p.iter().copied());
+                    }
+                    if taker_rate > 0 {
+                        c.sim_mut()
+                            .add_ranked_takers(s.ranked_takers(alo_rates.as_deref(), hype_px));
+                    }
+                    Runner::resume(c, s.events.as_slice())
+                }
+            };
+            let first = runner.sim().replay().blocks_done();
+            while let Some(b) = runner.step() {
+                b.map_err(err)?;
+                if runner.strategy().err.is_some() {
+                    break;
+                }
+                if let Some(summary) = &mut run.risk {
+                    summary
+                        .observe(s, runner.sim(), fees)
+                        .map_err(PyValueError::new_err)?;
+                }
             }
-        };
-        carry = Some(c);
-        last = Some((sess, bounds));
+            let fills = &runner.sim().fills()[run.heights.len()..];
+            run.heights
+                .extend(fill_heights_in(s.events.as_slice(), first, fills));
+            run.carry = Some(match runner.suspend() {
+                Ok(c) => c,
+                Err(r) => {
+                    let (_, adapter) = (*r).into_parts();
+                    return Err(adapter
+                        .err
+                        .unwrap_or_else(|| PyRuntimeError::new_err("a window ended early")));
+                }
+            });
+        }
+        // The next window is loaded before this function sees it: let go of
+        // this one's events first.
+        last = Some((s.without_events(), bounds));
     }
-    let (Some(c), Some((sess, _))) = (carry, last) else {
+    let Some((sess, _)) = last else {
         return Err(PyValueError::new_err(
             "simulate_segments needs at least one window",
         ));
     };
-    let sim = Simulator::resume(c.into_sim(), &[]);
-    sess.get()
-        .sim_result(py, &sim, fees, risk.as_ref(), Some(&heights))
+    runs.into_iter()
+        .map(|run| {
+            let c = run.carry.expect("every window was run");
+            let sim = Simulator::resume(c.into_sim(), &[]);
+            sess.sim_result(py, &sim, fees, run.risk.as_ref(), Some(&run.heights))
+        })
+        .collect()
 }
 
 #[pyfunction]
@@ -1892,6 +2120,7 @@ fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeDelays>()?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;
+    m.add_class::<OxfordHours>()?;
     m.add_function(wrap_pyfunction!(load_oxford, m)?)?;
     m.add_function(wrap_pyfunction!(load_node, m)?)?;
     m.add_function(wrap_pyfunction!(node_dir_files, m)?)?;

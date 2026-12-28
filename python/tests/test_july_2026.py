@@ -92,6 +92,12 @@ def zenodo(tmp_path_factory):
         sizes = [None] * 24
         sizes[10], sizes[0] = len(decoy), len(body)
         index["archives"][archive] = {"order": [10, 0, *range(1, 10), *range(11, 24)], "sizes": {DAY: sizes}}
+        if kind == "order_statuses":  # the same records again, as another coin's
+            archive, name = _july2026.members("ETH", HOUR)[kind]
+            p = root / "files" / archive / "content"
+            p.parent.mkdir(parents=True)
+            p.write_bytes(tar_bytes([(f"./{DAY}/decoy", decoy), (name, body)]))
+            index["archives"][archive] = index["archives"][where[kind][0]]
     return root, index
 
 
@@ -201,9 +207,9 @@ def test_blocks_lost_in_a_restart_are_refused():
         return (f'{{"block_number":{block},"block_time":"2026-07-27T15:00:00","user":"0x00","oid":1,'
                 f'"coin":"{coin}","side":"A","px":"1","raw_book_diff":"remove"}}\n').encode()
     out = io.BytesIO()
-    assert _july2026._diffs([line(1) + line(90, "ETH"), line(190)], "BTC", out, data.FetchError) == 2
+    assert _july2026._diffs([line(1) + line(90, "ETH"), line(190)], {"BTC": out}, data.FetchError) == ({"BTC": 2}, 1, 190)
     with pytest.raises(data.FetchError, match="no blocks from 191 to 290"):
-        _july2026._diffs([line(190), line(291)], "BTC", out, data.FetchError)
+        _july2026._diffs([line(190), line(291)], {"BTC": out}, data.FetchError)
 
 
 @pytest.mark.parametrize("start, warned", [("2026-07-18T07:00Z", 1), ("2026-07-18T08:00Z", 0)])

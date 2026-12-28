@@ -6,7 +6,7 @@ hyperghost needs order-by-order (L4) data. This page lists what you can get with
 
 | Source | Coins | Time (UTC, inclusive) | Matching rules | How to get it |
 |---|---|---|---|---|
-| July 2026 dataset (Zhai) | BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR, PUMP | 2026-07-01 00:00 to 2026-07-31 06:59:59, 706 hours | July 2026: priority fees, paid queue places | `hyperghost.data.fetch_july_2026`, one hour or less from the start of an hour |
+| July 2026 dataset (Zhai) | BTC, ETH, SOL, HYPE, ZEC, LIT, WLD, XRP, NEAR, PUMP | 2026-07-01 00:00 to 2026-07-31 06:59:59, 706 hours | July 2026: priority fees, paid queue places | `hyperghost.data.fetch_july_2026`, one hour or less from the start of an hour; `fetch_july_2026_hours`, any number of hours |
 | Oxford L4 dataset | BTC, ETH, SOL | 2025-12-01 00:00 to 2025-12-31 23:59:59 | December 2025: no priority fees, no ALO priority | `hyperghost.data.fetch_oxford`, one window of up to 3,590 s from the start of an hour |
 | Bundled Oxford fixture | BTC | 2025-11-30 23:59:59.867476878 to 2025-12-01 00:02:59.857930023 (first and last order status) | December 2025 | `hyperghost.fixture_paths()` |
 | Bundled node fixture | SOL | 2026-12-16 19:16:30.97 to 19:28:19.42 (blocks 1260150001 to 1260160000) | Current, priority placements included | `hyperghost.node_fixture_paths()` |
@@ -70,10 +70,40 @@ No account, key or node. The dataset stores each hour as its own compressed file
 - **Who paid as a taker** is not in the trades, so simulated takers go after the real ones in every block ([limits.md](limits.md#priority_fees_unpaid)).
 - **Hours refused before a download** (`unavailable_hours` in `coverage()`): 22 with no files (July 28 07:00 to July 29 04:59; the data ends July 31 at about 06:20) and 27 whose source file ends early.
 - **Files are named by when the author's node wrote them**, not by block time. On busy days the node was behind, by 81 minutes at worst: the file named 22:00 on July 29 starts at 20:38. The fetcher picks and cuts files by block time.
-- **Lost blocks.** Where the node was restarted, blocks are missing: 33 minutes on July 27 from 15:05. The fetch then fails and names them. They were not searched for over the whole month.
+- **Lost blocks.** Where the node was restarted, blocks are missing: 33 minutes on July 27 from 15:05, and more at 17:00 that day. A restart can also write blocks twice, out of order. The fetch then fails and says why. They were not searched for over the whole month.
+- **A pause of the chain is not lost data.** On July 25 at 07:34:43 no block came for 62 seconds, and the block numbers run on. Loaded alone, that hour raises a time gap in `simulate`; in a run over many hours (below), where the numbers were checked, it does not.
 - **Trades that are not on the book.** Transfers between vaults are in the trade files with order ids that no order has (LIT, July 22 20:00). They are left out and counted in `report["trades_off_book"]`.
 - **PUMP sizes.** The status files store a size above 536,870,911 as `0xFFFFFFFF`, so a PUMP hour with an order that large fails.
 - **Rejected orders** are separate files in the dataset. `data.fetch_july_2026_rejected(coin, start, dest=...)` fetches an hour of them (post-only orders that would have crossed, IOC orders with nothing to match, margin and limit rejections). No replay reads them.
+
+## Many hours of July 2026
+
+```py
+from hyperghost import backtest, data
+import hyperghost
+
+data.fetch_july_2026_hours("SOL", "2026-07-22", 48, dest="july", progress=print)
+
+for stretch in data.july_2026_stretches("SOL", "2026-07-22", 48, dest="july"):
+    sim = hyperghost.simulate_segments(stretch, MyQuoter(), latency=4, maker_fee=0.00015)
+
+days = data.july_2026_days("SOL", "2026-07-22", "2026-07-23", dest="july")   # one window per UTC day
+backtest.break_even({"strategy": "join_touch", "params": {"size": 1}, "latencies": [1, 4, 16], "windows": days})
+```
+
+**The fetch** can be stopped and called again: hours on disk are kept, a connection that fails is tried again, and an hour the dataset does not have, or has with lost blocks, is reported in `left_out` instead of failing the rest. The book diffs and trades hold all ten coins and are most of the download, so name every coin you want in one call. How long a day takes depends on Zenodo: 5 to 25 minutes here.
+
+**The run** keeps position, open orders and queue places from hour to hour with one hour in memory. The dataset has no snapshots to check that against, so two hours are joined only if
+
+1. no block between them is missing,
+2. every older order the second hour touches is on the book the first one ended with, at the same price and size, and
+3. the second hour passes every check of `OxfordReplay` on that book, so each fill takes the first order in the queue.
+
+Orders that rest from before the first hour and are first touched in a later one are in the book from the start, in the queue order that the later trades show. The result is the one you would get with all the hours loaded at once: a day of SOL (2026-07-19), five hours of BTC and six of ETH gave identical fills, orders and PnL both ways, for two strategies each.
+
+Where hours can't be joined, the run ends and a new one starts flat with a fresh strategy. `stretches.runs` and `stretches.left_out` say where and why, and so do the rows and caveats of `kit.sweep`, `break_even` and `walk_forward`. What no check can see: an order that nothing touches in the whole stretch.
+
+[Ten days of SOL](july-days.md) is a worked example, with what it cost to run.
 
 ## The three Oxford inputs
 
