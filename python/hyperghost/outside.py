@@ -84,6 +84,11 @@ class Feed:
     Without ``recv_ns``, give ``delay_ms``: every message is then taken as
     received that long after ``exch_ns``. A constant is kinder than a real
     connection, which is slowest when prices move.
+
+    A message received before the venue stamped it, by jitter between the
+    two clocks, is moved to its ``exch_ns``, so that no strategy sees it
+    early. ``moved_rows`` counts them and ``moved_max_ms`` is the furthest
+    one moved. If the median message is early, the feed is refused.
     """
 
     def __init__(self, data: pl.DataFrame, *, delay_ms: float | None = None) -> None:
@@ -121,13 +126,19 @@ class Feed:
             if crossed:
                 raise ValueError(f"{crossed} rows have a bid above the ask: drop or fix them")
         self.delay_p50_ms: float | None = None
+        self.moved_rows = 0
+        self.moved_max_ms = 0.0
         if "exch_ns" in cols:
             lag = data["recv_ns"] - data["exch_ns"]
-            if lag.min() < 0:
-                raise ValueError(
-                    f"a message was received {-lag.min()} ns before the venue stamped it: "
-                    "the two clocks disagree, or the columns are swapped")
             self.delay_p50_ms = lag.median() / _MS
+            if self.delay_p50_ms < 0:
+                raise ValueError(
+                    f"the median message was received {-self.delay_p50_ms:.1f} ms before the venue stamped "
+                    "it: the two clocks disagree, or the columns are swapped")
+            self.moved_rows = int((lag < 0).sum())
+            if self.moved_rows:
+                self.moved_max_ms = -lag.min() / _MS
+                data = data.with_columns(recv_ns=pl.max_horizontal("recv_ns", "exch_ns"))
         self._by_recv = data.sort("recv_ns", maintain_order=True)
         self._recv = self._by_recv["recv_ns"]
         self._venue = None
@@ -466,6 +477,8 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
         "feeds": {name: {
             "messages": f._by_recv.height,
             "delay_p50_ms": f.delay_p50_ms,
+            "moved_rows": f.moved_rows,
+            "moved_max_ms": f.moved_max_ms,
             "blocks_without_price": sum(r < 0 for r in run.rows[name]),
             "longest_silence_ms": max(
                 ((p - f._recv[r]) / _MS for p, r in zip(run.prices, run.rows[name]) if r >= 0), default=None),
