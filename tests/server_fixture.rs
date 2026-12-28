@@ -894,6 +894,99 @@ mod native {
         }
     }
 
+    // CI must actually bind a pathname. Local sandboxes may forbid AF_UNIX
+    // creation while still allowing connected pairs.
+    fn restricted(e: &std::io::Error) -> bool {
+        e.kind() == std::io::ErrorKind::PermissionDenied
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+    }
+
+    #[test]
+    fn filesystem_serve_rebinds_after_crash_and_operator_cleanup() {
+        use std::process::Command;
+        struct ServerProcess(std::process::Child);
+        impl Drop for ServerProcess {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        for revision in [1, 2] {
+            let writer = Writer::new("native-rebind");
+            writer.checkpoint(SEED);
+            let mut process = ServerProcess(
+                Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+                    .arg("serve")
+                    .arg(&writer.root)
+                    .arg("--checkpoints")
+                    .arg(&writer.ck)
+                    .args([
+                        "--market",
+                        "SOL=2",
+                        "--listen",
+                        "127.0.0.1:0",
+                        "--native-socket",
+                    ])
+                    .arg(&path)
+                    .arg("--native-revision")
+                    .arg(revision.to_string())
+                    .args(["--for", "60"])
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let socket = loop {
+                assert!(
+                    process.0.try_wait().unwrap().is_none(),
+                    "serve exited before connect"
+                );
+                match UnixStream::connect(&path) {
+                    Ok(s) => break s,
+                    Err(e)
+                        if Instant::now() < deadline
+                            && matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound
+                                    | std::io::ErrorKind::ConnectionRefused
+                            ) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("connect: {e}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            assert!(Publisher::bind(&path, 1, 1024).is_err());
+            let mut reader = Reader::new(socket);
+            writer.write(SEED + 1, SEED + 3);
+            for height in SEED + 1..=SEED + 3 {
+                let frame = reader.read().unwrap();
+                assert_eq!((frame.height, frame.revision), (height, revision));
+                assert_eq!(frame.coin, "SOL");
+            }
+            drop(process);
+            assert_eq!(
+                reader.read().unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            // Never replace a stale path on bind. The owner has reaped the
+            // old process and can now remove its socket in this private dir.
+            assert!(Publisher::bind(&path, 1, 1024).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
     #[test]
     fn stalled_peer_isolated_and_restart_requires_new_reader() {
         let dir = tempfile::tempdir().unwrap();
@@ -903,7 +996,7 @@ mod native {
                 assert!(Publisher::bind(&path, 2, 1024).is_err());
                 (p, true)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e) if restricted(&e) => {
                 eprintln!("filesystem sockets denied, testing connected Unix streams");
                 (Publisher::new(2, 1024), false)
             }
@@ -996,6 +1089,12 @@ mod native {
         publisher.attach(tx).unwrap();
         let (other, second) = UnixStream::pair().unwrap();
         publisher.attach(other).unwrap();
+        // Darwin can return EINVAL for SO_RCVTIMEO after peer shutdown.
+        for socket in [&rx, &second] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
         let mut huge = sample(2);
         huge.fills.resize(42000, (1, true, 99, 1));
         let mut out = wire(&sample(1));
@@ -1003,9 +1102,6 @@ mod native {
         assert_eq!(out.len(), 0);
         assert!(publisher.service(Some(&huge)).is_err());
         for socket in [rx, second] {
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
             assert_eq!(
                 Reader::new(socket).read().unwrap_err().kind(),
                 std::io::ErrorKind::UnexpectedEof

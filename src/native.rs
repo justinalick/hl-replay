@@ -297,6 +297,19 @@ impl<W: Write> Peer<W> {
     }
 }
 
+// Only ask the event loop for another turn if a short write made progress.
+// A blocked socket must not keep the loop spinning.
+fn dispatch<W: Write>(peers: &mut Vec<Peer<W>>, bytes: &[u8], limit: usize) -> bool {
+    let mut retry = false;
+    peers.retain_mut(|peer| {
+        let before = peer.pending.len() + bytes.len();
+        let keep = peer.send(bytes, limit);
+        retry |= keep && !peer.pending.is_empty() && peer.pending.len() < before;
+        keep
+    });
+    retry
+}
+
 /// Nonblocking fan-out. Each peer has a bounded backlog and one write per turn.
 pub struct Publisher {
     listener: Option<UnixListener>,
@@ -368,6 +381,18 @@ impl Publisher {
     /// # Errors
     /// Returns listener errors. Failed or lagging peers are disconnected.
     pub fn service(&mut self, frame: Option<&Frame>) -> io::Result<()> {
+        self.turn(frame).map(|_| ())
+    }
+
+    /// Service an idle turn. Return true when an incomplete write made
+    /// progress, so the caller can poll again before sleeping.
+    /// # Errors
+    /// Returns listener errors as in [`Self::service`].
+    pub fn service_idle(&mut self) -> io::Result<bool> {
+        self.turn(None)
+    }
+
+    fn turn(&mut self, frame: Option<&Frame>) -> io::Result<bool> {
         if let Some(listener) = &self.listener {
             match listener.accept() {
                 Ok((socket, _)) if self.peers.len() < self.max_clients => {
@@ -397,8 +422,7 @@ impl Publisher {
                 return Err(e);
             }
         }
-        self.peers.retain_mut(|p| p.send(&self.buf, self.limit));
-        Ok(())
+        Ok(dispatch(&mut self.peers, &self.buf, self.limit))
     }
 }
 
@@ -449,9 +473,13 @@ mod tests {
         peer.socket.1 = 4;
         assert!(peer.send(b"ghijkl", 8));
         assert_eq!(peer.pending.as_slices().1, b"ijkl");
-        while !peer.pending.is_empty() {
-            assert!(peer.send(&[], 8));
-        }
+        let mut peers = vec![peer];
+        peers[0].socket.1 = 0;
+        assert!(!dispatch(&mut peers, &[], 8));
+        peers[0].socket.1 = 4;
+        assert!(dispatch(&mut peers, &[], 8));
+        assert!(!dispatch(&mut peers, &[], 8));
+        let peer = &mut peers[0];
         assert_eq!(peer.socket.0, b"abcdefghijkl");
         peer.socket.1 = 0;
         assert!(peer.send(&[1; 8], 8));

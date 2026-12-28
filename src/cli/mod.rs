@@ -1719,7 +1719,7 @@ impl NativeFeed {
             self.publisher.reset();
         }
         // Startup catch-up can deliver a block with Progress.blocks == 0.
-        let delivered = block.is_some();
+        let mut busy = block.is_some();
         if let Some(b) = block {
             if let Err(e) = self.publisher.publish(&b, self.revision, &mut self.frame) {
                 if e.kind() != std::io::ErrorKind::InvalidData {
@@ -1730,9 +1730,9 @@ impl NativeFeed {
                 eprintln!("native gap at block {}: {e}", b.height);
             }
         } else if matches!(live.health(), Health::Serving { .. }) {
-            self.publisher.service(None).map_err(|e| e.to_string())?;
+            busy = self.publisher.service_idle().map_err(|e| e.to_string())?;
         }
-        Ok((p, delivered))
+        Ok((p, busy))
     }
 }
 
@@ -1811,17 +1811,17 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     let until = out.secs.map(|s| Instant::now() + Duration::from_secs(s));
     while until.is_none_or(|u| Instant::now() < u) {
         #[cfg(unix)]
-        let (p, delivered) = if let Some(feed) = &mut native {
+        let (p, native_busy) = if let Some(feed) = &mut native {
             feed.poll(&mut live)?
         } else {
             (server.poll(&mut live)?, false)
         };
         #[cfg(not(unix))]
-        let (p, delivered) = (server.poll(&mut live)?, false);
+        let (p, native_busy) = (server.poll(&mut live)?, false);
         for n in &p.notes {
             eprintln!("{n}");
         }
-        let busy = server.service(&live, &p.notes) || delivered;
+        let busy = server.service(&live, &p.notes) || native_busy;
         if let Some(m) = &monitor {
             m.update(&live, |out| server.metrics(out));
         }

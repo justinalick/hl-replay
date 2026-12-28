@@ -74,30 +74,97 @@ mod bench {
         );
     }
 
+    // Timestamp the last successful read without changing the production codec.
+    thread_local! {
+        static LAST_READ: std::cell::Cell<Option<Instant>> = const {std::cell::Cell::new(None)};
+    }
+    struct TimedInput(UnixStream);
+    impl io::Read for TimedInput {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = io::Read::read(&mut self.0, buf)?;
+            LAST_READ.set(Some(Instant::now()));
+            Ok(n)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Timing {
+        start: Instant,
+        sent: Instant,
+        received: Instant,
+        decoded: Instant,
+        height: u64,
+    }
+    impl Timing {
+        fn elapsed(self) -> u128 {
+            self.decoded.duration_since(self.start).as_nanos()
+        }
+    }
+
     fn measure(
         name: &str,
         frames: &[Frame],
-        mut send: impl FnMut(&Frame) -> usize,
-        mut receive: impl FnMut(&Frame) -> Instant + Send,
+        mut publish: impl FnMut(&Frame) -> usize,
+        mut receive: impl FnMut(&Frame) -> (Instant, Instant) + Send,
     ) {
-        thread::scope(|scope| {
-            let (tx, rx) = mpsc::sync_channel(1);
-            scope.spawn(move || {
+        let serial = std::env::args().nth(1).as_deref() == Some("--serial");
+        let mut samples = Vec::with_capacity(frames.len());
+        let mut bytes = 0;
+        let start = ticks();
+        let mut record = |f: &Frame, read: &mut dyn FnMut(&Frame) -> (Instant, Instant)| {
+            let start = Instant::now();
+            bytes += publish(f);
+            let sent = Instant::now();
+            let (received, decoded) = read(f);
+            samples.push(Timing {
+                start,
+                sent,
+                received,
+                decoded,
+                height: f.height,
+            });
+        };
+        if serial {
+            // Same sockets and payload, no reader wakeup or acknowledgement.
+            for f in frames {
+                record(f, &mut receive);
+            }
+        } else {
+            thread::scope(|scope| {
+                let (tx, rx) = mpsc::sync_channel(1);
+                let (ready, started) = mpsc::sync_channel(0);
+                scope.spawn(move || {
+                    ready.send(()).unwrap();
+                    for f in frames {
+                        tx.send(receive(f)).unwrap();
+                    }
+                });
+                started.recv().unwrap();
                 for f in frames {
-                    tx.send(receive(f)).unwrap();
+                    record(f, &mut |_| rx.recv_timeout(Duration::from_secs(5)).unwrap());
                 }
             });
-            let mut times = Vec::with_capacity(frames.len());
-            let mut bytes = 0;
-            let start = ticks();
-            for f in frames {
-                let now = Instant::now();
-                bytes += send(f);
-                let done = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                times.push(done.duration_since(now).as_nanos());
-            }
-            report(name, times, bytes, ticks().zip(start).map(|(a, b)| a - b));
-        });
+        }
+        let cpu = ticks().zip(start).map(|(a, b)| a - b);
+        samples.sort_unstable_by_key(|t| t.elapsed());
+        report(
+            name,
+            samples.iter().map(|t| t.elapsed()).collect(),
+            bytes,
+            cpu,
+        );
+        // Intervals can overlap across threads. Only attribute time to the
+        // gap after send when the receive timestamp is strictly later.
+        for t in samples.iter().rev().take(10) {
+            println!(
+                "tail {name} height={} total={} send={} post_send={} decode={}",
+                t.height,
+                t.elapsed(),
+                t.sent.duration_since(t.start).as_nanos(),
+                t.received.saturating_duration_since(t.sent).as_nanos(),
+                t.decoded.duration_since(t.received).as_nanos()
+            );
+        }
     }
 
     fn ws(frames: &[Frame]) {
@@ -118,10 +185,11 @@ mod bench {
             },
             |f| {
                 let msg = rx.read().unwrap();
+                let received = Instant::now();
                 let got: Frame = serde_json::from_str(msg.to_text().unwrap()).unwrap();
                 let done = Instant::now();
                 assert_eq!(&got, f);
-                done
+                (received, done)
             },
         );
     }
@@ -133,7 +201,9 @@ mod bench {
     }
     fn native(frames: &[Frame]) {
         let mut tx = Publisher::new(1, 1 << 20);
-        let mut rx = connect(&mut tx);
+        let (server, socket) = UnixStream::pair().unwrap();
+        tx.attach(server).unwrap();
+        let mut rx = Reader::new(TimedInput(socket));
         tx.service(None).unwrap();
         measure(
             "UDS-HGB1",
@@ -146,7 +216,7 @@ mod bench {
                 let got = rx.read().unwrap();
                 let done = Instant::now();
                 assert_eq!(got, f);
-                done
+                (LAST_READ.get().unwrap(), done)
             },
         );
         let mut recovery = Vec::new();

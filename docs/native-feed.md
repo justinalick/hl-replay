@@ -214,3 +214,30 @@ The native medians were similar across builds. Both transports showed large
 tail variation. Treat the observed 1.8× median advantage over matched JSON
 as specific to this host. Recheck under production load before sizing queues
 or setting stale-feed deadlines.
+
+### Diagnosing tail latency and testing a restart
+
+Run the release benchmark with the same CPU affinity in both modes.
+
+```sh
+taskset -c 1,2 target/release/examples/native_latency
+taskset -c 1,2 target/release/examples/native_latency --serial
+```
+
+Both modes transfer the same frames over real sockets. The default uses a
+reader thread. The serial control reads on the writer thread immediately
+after sending each small fixture message, removing the thread handoff.
+It is a diagnostic control only. The benchmark reports the slowest ten
+blocks per round, with nanoseconds from start to send return, positive time
+from send return to completed receive, and decode time. For WebSocket,
+receive includes framing. For HGB1 it ends at the final read. Send and
+receive may overlap. These wall times include scheduling delays and cannot
+prove which kernel or runtime operation caused a spike.
+
+During idle turns the server polls again when an incomplete native write
+makes progress. A blocked peer alone cannot keep the loop spinning.
+The Unix CI tests require filesystem binding. They exercise the server
+binary twice with a new reader and revision after killing and reaping
+the first process. A second bind must fail both during service and after
+a crash until the supervisor removes its own stale socket. A local sandbox
+that denies Unix socket creation can still run the connected-pair tests.
