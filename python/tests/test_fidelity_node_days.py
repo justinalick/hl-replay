@@ -1,0 +1,167 @@
+"""Clock-aligned bootstrap bins must be established before aggregating rows."""
+import gzip
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import fidelity_node as node
+import fidelity_node_days as days
+
+BASE = int(datetime(2026, 12, 24, 8, tzinfo=timezone.utc).timestamp()) * 10**9
+SECOND = 10**9
+COLUMNS = [
+    "oid", "excluded", "px", "add_ts_ns", "gtc", "fate", "ahead_at_add",
+    "filled", "twin_filled", "exact_filled", "ahead_end_of_block",
+    "twin_ahead_end_of_block", "first_fill_block", "twin_first_fill_block",
+]
+
+
+def write_window(directory, label, coin, start, orders):
+    # USD price = 1, one lot = 1; (add nanoseconds, real lots, twin lots).
+    rows = [[i, False, 1, ts, False, 0, 0, real, twin, twin, 0, 0, 1, 1]
+            for i, (ts, real, twin) in enumerate(orders)]
+    real = sum(row[1] for row in orders)
+    d = {
+        "label": label, "coin": coin, "statuses": True,
+        "window_ns": [start, max(row[0] for row in orders)],
+        "columns": COLUMNS, "rows": rows,
+        "pessimistic_rows": [[i, 0, twin] for i, (_, _, twin) in enumerate(orders)],
+        "px_decimals": 0, "sz_decimals": 0, "node_report": {},
+        "adds": len(rows), "paid_taker_blocks": 0, "candidates": len(rows),
+        "sampled": len(rows),
+        "eligible_traded": {"all_maker_traded_px_lots": real, "traded_px_lots": real},
+        "paid_priority_adds": {"traded_px_lots": 0, "orders": 0},
+        "within_one_block": {"traded_px_lots": 0, "orders": 0},
+    }
+    with gzip.open(directory / (label + ".json.gz"), "wt") as f:
+        json.dump(d, f)
+
+
+def read_sums(path):
+    with gzip.open(path, "rt") as f:
+        return json.load(f)
+
+
+def write_sums(path, s):
+    with gzip.open(path, "wt") as f:
+        json.dump(s, f)
+
+
+@pytest.fixture
+def aggregate(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    write_window(raw, "BTC_20261224_a", "BTC", BASE, [
+        (BASE + 300 * SECOND - 1, 10, 2),
+        (BASE + 300 * SECOND, 20, 10),
+        (BASE + 419 * SECOND, 30, 15),
+    ])
+    write_window(raw, "SOL_20261224_a", "SOL", BASE + 2 * SECOND, [
+        (BASE + 300 * SECOND, 40, 30),
+    ])
+    write_window(raw, "BTC_20261224_b", "BTC", BASE + 420 * SECOND, [
+        (BASE + 421 * SECOND, 50, 40),
+    ])
+    write_window(raw, "ETH_20261224_b", "ETH", BASE + 422 * SECOND, [
+        (BASE + 600 * SECOND, 60, 55),
+    ])
+    utc, legacy = tmp_path / "utc.json.gz", tmp_path / "legacy.json.gz"
+    # The real CLI defaults to UTC and preserves the historical opt-in.
+    subprocess.run([sys.executable, str(SCRIPTS / "fidelity_node.py"), "sums", str(raw), str(utc)], check=True)
+    subprocess.run([sys.executable, str(SCRIPTS / "fidelity_node.py"), "sums", str(raw), str(legacy),
+                    "--relative-buckets"], check=True)
+    return utc, legacy
+
+
+def test_staggered_starts_and_mid_bucket_part_boundary(aggregate):
+    utc, legacy = aggregate
+    assert read_sums(utc)["bucket_basis"] == node.UTC_BUCKETS
+    assert read_sums(legacy)["bucket_basis"] == node.RELATIVE_BUCKETS
+    cells, _ = days.load([utc])
+    by = {}
+    for c in cells:
+        by.setdefault(c["clock"], []).append(c)
+    b0 = BASE // node.BUCKET_NS
+    assert sorted(by) == [b0, b0 + 1, b0 + 2]
+    shared = by[b0 + 1]
+    assert {c["cluster"][0] for c in shared} == {
+        "BTC_20261224_a", "SOL_20261224_a", "BTC_20261224_b",
+    }
+    assert sum(c["real"] for c in shared) == 140
+    assert sum(c["twin"] for c in shared) == 95
+    assert sum(c["real"] for c in by[b0]) == 10  # exact boundary minus 1 ns
+    assert sum(c["real"] for c in by[b0 + 2]) == 60
+
+    old, _ = days.load([legacy], legacy_relative=True)
+    assert {(c["clock"], c["cluster"][0]) for c in old} != {(c["clock"], c["cluster"][0]) for c in cells}
+    # Neither bucketing method changes which order rows/values are counted.
+    for key in node.SUM_KEYS:
+        assert sum(c[key] for c in cells) == sum(c[key] for c in old)
+    r, o = days.summary(cells), days.summary(old)
+    assert r["recall"] == o["recall"] == 152 / 210
+    assert r["top_bucket_share"] == 140 / 210
+    assert o["top_bucket_share"] == 110 / 210
+    assert r["recall_without_top_bucket"] == 57 / 70
+
+
+def test_legacy_and_mixed_input_rejected_without_mislabeling(aggregate, tmp_path):
+    utc, legacy = aggregate
+    s = read_sums(legacy)
+    del s["bucket_basis"]  # committed files predate the marker
+    historical = tmp_path / "old.json.gz"
+    write_sums(historical, s)
+    with pytest.raises(ValueError, match="cannot recover exact UTC"):
+        days.load([historical])
+    with pytest.raises(ValueError, match="cannot recover exact UTC"):
+        days.load([utc, legacy])
+    with pytest.raises(ValueError, match="requires only window-relative"):
+        days.load([legacy, utc], legacy_relative=True)
+    s["bucket_basis"] = "future_format"
+    write_sums(historical, s)
+    with pytest.raises(ValueError, match="unknown bucket basis"):
+        days.load([historical])
+
+
+def test_wrong_day_is_not_silently_accepted(aggregate, tmp_path):
+    utc, _ = aggregate
+    s = read_sums(utc)
+    s["windows"][0]["label"] = "BTC_20261225_a"
+    wrong = tmp_path / "wrong.json.gz"
+    write_sums(wrong, s)
+    with pytest.raises(ValueError, match="belongs to 20261224, not 20261225"):
+        days.load([wrong])
+
+
+def test_published_legacy_report_still_reproduces():
+    files = [ROOT / "study/fidelity-node" / f for f in ("node_sums.json.gz", "node_sums_20261224.json.gz")]
+    with pytest.raises(ValueError, match="cannot recover exact UTC"):
+        days.load(files)
+    result, text = days.report(files, legacy_relative=True)
+    assert result["bucket_basis"] == node.RELATIVE_BUCKETS
+    assert "not shared UTC clock buckets" in text
+    # The original tables, not the inaccurate method description, stay intact.
+    historical = (ROOT / "docs/fidelity-node-days-results.md").read_text()
+    assert text.split("## Recall\n", 1)[1].strip() == historical.split("## Recall\n", 1)[1].strip()
+
+
+def test_report_cli_identifies_basis_and_refuses_legacy_by_default(aggregate, tmp_path):
+    utc, legacy = aggregate
+    target = tmp_path / "report.json"
+    cli = [sys.executable, str(SCRIPTS / "fidelity_node_days.py")]
+    refused = subprocess.run([*cli, str(legacy), "--out", str(target)], capture_output=True, text=True)
+    assert refused.returncode != 0 and "cannot recover exact UTC" in refused.stderr
+    assert not target.exists()
+    corrected = subprocess.run([*cli, str(utc), "--out", str(target)], check=True, capture_output=True, text=True)
+    assert "UTC clock buckets shared by all coins and parts" in corrected.stdout
+    result = json.loads(target.read_text())
+    assert result["bucket_basis"] == node.UTC_BUCKETS
+    assert result["groups"]["BTC+ETH+SOL"]["20261224"]["recall"] == 152 / 210
+    original = subprocess.run([*cli, str(legacy), "--legacy-relative"], check=True, capture_output=True, text=True)
+    assert "legacy method; not shared UTC clock buckets" in original.stdout

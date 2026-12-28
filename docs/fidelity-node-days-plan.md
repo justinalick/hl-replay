@@ -52,3 +52,5 @@ Only that the blocks reconcile with the node's checkpoints, and counts per coin 
 ## Addendum
 
 **2026-12-27, after the run.** The runs used a faster build of the same test, 69f8183, not bdce74e. On SOL (2026-12-16, second window) and xyz:GOLD (2026-12-17) its output was byte-identical to bdce74e's. The first start stopped at once on a stray file in the checkpoint folder and produced no results.
+
+**2026-12-28: interval implementation correction.** The published report grouped window-relative buckets by part, not the shared UTC five-minute buckets specified above. The producer now defaults to absolute UTC buckets of order add time; the report joins every coin and part on that clock within each day. The original sums cannot recover timestamps within their bins, so they are accepted only in an explicitly labeled legacy mode. The original tables remain available, with corrected UTC intervals pending reaggregation from retained order rows. Point estimates and counts are not changed by regrouping.

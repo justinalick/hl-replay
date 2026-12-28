@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Held-out fill test on node data: sums and report (docs/fidelity-node.md).
 
-    scripts/fidelity_node.py sums <out dir> <sums.json.gz>
+    scripts/fidelity_node.py sums <out dir> <sums.json.gz> [--relative-buckets]
     scripts/fidelity_node.py report <sums.json.gz> [--out results.json] > results.md
 
 `sums` reads every <label>.json.gz written by examples/holdout_node and
 keeps only sums per window, per five-minute bucket of add time and per
-cell (time in force, fate, queue ahead at add): no order ids, prices of
+cell (time in force, fate, queue ahead at add). By default the bucket is
+its absolute UTC index; --relative-buckets preserves the historical
+window-relative method. No order ids, prices of
 single orders or addresses, so the sums file can be published. `report`
 builds every number of the report from the sums, with 95% percentile
 bootstrap intervals that resample the five-minute buckets.
@@ -19,6 +21,18 @@ import random
 import sys
 
 BUCKET_NS = 300 * 10**9
+UTC_BUCKETS = "utc_epoch_5min_v1"
+RELATIVE_BUCKETS = "window_relative_5min_v1"
+
+
+def bucket_basis(s):
+    # Historical committed sums lack a marker. They are window-relative,
+    # never UTC, even if their start happens to align with a clock bucket.
+    basis = s.get("bucket_basis", RELATIVE_BUCKETS)
+    if basis not in (UTC_BUCKETS, RELATIVE_BUCKETS):
+        raise ValueError(f"unknown bucket basis {basis!r}")
+    return basis
+
 AHEAD_EDGES = [0, 1e4, 1e5, 1e6]  # USD queue ahead at add
 SUM_KEYS = [
     "orders", "traded", "twin_traded", "untraded", "false_fills", "false_fills_ahead",
@@ -36,7 +50,7 @@ def ahead_bucket(usd):
     return f">{int(AHEAD_EDGES[-1])}"
 
 
-def sums(out_dir, dest):
+def sums(out_dir, dest, *, relative_buckets=False):
     windows = []
     for name in sorted(os.listdir(out_dir)):
         if not name.endswith(".json.gz"):
@@ -49,13 +63,14 @@ def sums(out_dir, dest):
         sscale = 10 ** -d["sz_decimals"]
         cells = {}
         excluded = 0
+        origin = d["window_ns"][0] if relative_buckets else 0
         for r in d["rows"]:
             if r[ix["excluded"]]:
                 excluded += 1
                 continue
             px = r[ix["px"]] * pscale
             usd = lambda lots: lots * sscale * px  # noqa: E731
-            bucket = (r[ix["add_ts_ns"]] - d["window_ns"][0]) // BUCKET_NS
+            bucket = (r[ix["add_ts_ns"]] - origin) // BUCKET_NS
             key = (
                 int(bucket),
                 "gtc" if r[ix["gtc"]] else "alo",
@@ -107,7 +122,8 @@ def sums(out_dir, dest):
             "cells": [list(k) + [c[s] for s in SUM_KEYS] for k, c in sorted(cells.items())],
         })
     with gzip.open(dest, "wt") as f:
-        json.dump({"cell_columns": ["bucket", "tif", "fate", "ahead_usd"] + SUM_KEYS,
+        json.dump({"bucket_basis": RELATIVE_BUCKETS if relative_buckets else UTC_BUCKETS,
+                   "cell_columns": ["bucket", "tif", "fate", "ahead_usd"] + SUM_KEYS,
                    "windows": windows}, f, indent=None, sort_keys=True)
     print(f"{len(windows)} windows -> {dest}")
 
@@ -162,12 +178,15 @@ def ci(cells, num, den):
 def report(src, out_json=None):
     with gzip.open(src, "rt") as f:
         s = json.load(f)
+    basis = bucket_basis(s)
     cells = load_cells(s)
     coins = sorted({c["coin"] for c in cells})
     res = {"windows": [], "by_coin": {}, "pooled": {}}
+    bucket_description = ("UTC-aligned five-minute buckets of add time"
+                          if basis == UTC_BUCKETS else "five-minute buckets of add time")
     lines = ["# Held-out fill test on node data: results", "",
              f"Built by `scripts/fidelity_node.py report` from `{os.path.basename(src)}`. "
-             "Intervals: 95% percentile bootstrap over five-minute buckets of add time "
+             f"Intervals: 95% percentile bootstrap over {bucket_description} "
              "(2,000 draws). USD at each order's limit price.", ""]
 
     lines += ["## Windows", "",
@@ -268,8 +287,8 @@ def report(src, out_json=None):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if a[:1] == ["sums"] and len(a) == 3:
-        sums(a[1], a[2])
+    if a[:1] == ["sums"] and (len(a) == 3 or (len(a) == 4 and a[3] == "--relative-buckets")):
+        sums(a[1], a[2], relative_buckets=len(a) == 4)
     elif a[:1] == ["report"] and len(a) in (2, 4):
         report(a[1], a[3] if len(a) == 4 and a[2] == "--out" else None)
     else:

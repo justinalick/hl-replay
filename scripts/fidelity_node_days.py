@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Held-out fill test on node data, day by day (docs/fidelity-node-days-plan.md).
 
-    scripts/fidelity_node_days.py <sums.json.gz>... [--out results.json] > results.md
+    scripts/fidelity_node_days.py <sums.json.gz>... [--out results.json] [--legacy-relative] > results.md
 
 Reads the sums files of `scripts/fidelity_node.py sums` (one per recorded
 day) and reports each day, all days together and the difference between the
 last day and the first. Window labels must be <NAME>_<YYYYMMDD> with an
-optional _<part>.
+optional _<part>. Fresh input must use absolute UTC buckets; legacy
+window-relative sums cannot be rebucketed without the original order rows.
+--legacy-relative reproduces the published legacy analysis, not UTC intervals.
 
 The coins of one day share the same minutes, so one market move hits all of
 them at once. The bootstrap here therefore redraws five-minute buckets of
@@ -14,12 +16,13 @@ clock time with every coin in them, inside each day. The intervals cover the
 minutes of the days that were recorded. They do not cover other days.
 """
 
+import argparse
+from datetime import datetime, timezone
 import gzip
 import json
 import random
-import sys
 
-from fidelity_node import load_cells
+from fidelity_node import BUCKET_NS, RELATIVE_BUCKETS, UTC_BUCKETS, bucket_basis, load_cells
 
 REPS = 2000
 SEED = 1
@@ -35,11 +38,19 @@ def day_part(label):
     return bits[1], bits[2] if len(bits) == 3 else ""
 
 
-def load(paths):
+def load(paths, *, legacy_relative=False):
     cells, windows, seen = [], [], set()
     for p in paths:
         with gzip.open(p, "rt") as f:
             s = json.load(f)
+        basis = bucket_basis(s)
+        expected = RELATIVE_BUCKETS if legacy_relative else UTC_BUCKETS
+        if basis != expected:
+            if basis == RELATIVE_BUCKETS:
+                raise ValueError(f"{p}: window-relative sums cannot recover exact UTC buckets; "
+                                 "regenerate from order rows with fidelity_node.py sums, or "
+                                 "use --legacy-relative to reproduce the old intervals")
+            raise ValueError(f"{p}: --legacy-relative requires only window-relative sums")
         for w in s["windows"]:
             if w["label"] in seen:
                 raise ValueError(f"window {w['label']} is in two sums files")
@@ -47,7 +58,19 @@ def load(paths):
             windows.append(w)
         for c in load_cells(s):
             c["day"], part = day_part(c["cluster"][0])
-            c["clock"] = (part, c["bucket"])
+            if legacy_relative:
+                c["clock"] = (part, c["bucket"])
+            else:
+                bucket = c["bucket"]
+                if type(bucket) is not int:
+                    raise ValueError(f"{p}: UTC bucket must be an integer")
+                # Verify labels and clock agree. A market/part name is not a
+                # cluster boundary; windows crossing midnight need day-specific
+                # inputs so window-level maker totals stay on the same day.
+                utc_day = datetime.fromtimestamp(bucket * (BUCKET_NS // 10**9), timezone.utc).strftime("%Y%m%d")
+                if utc_day != c["day"]:
+                    raise ValueError(f"{p}: UTC bucket {bucket} belongs to {utc_day}, not {c['day']}")
+                c["clock"] = bucket
             cells.append(c)
     return cells, windows
 
@@ -127,18 +150,22 @@ def with_ci(r, name):
     return pct(r[name]) if lo != lo else f"{pct(r[name])} [{100 * lo:.1f}, {100 * hi:.1f}]"
 
 
-def report(paths):
-    cells, windows = load(paths)
+def report(paths, *, legacy_relative=False):
+    cells, windows = load(paths, legacy_relative=legacy_relative)
     days = sorted({c["day"] for c in cells})
     coins = sorted({c["coin"] for c in cells})
     groups = [("BTC+ETH+SOL", lambda c: ":" not in c["coin"])]
     groups += [(coin, lambda c, coin=coin: c["coin"] == coin) for coin in coins]
     groups += [("BTC+ETH+SOL post-only", lambda c: ":" not in c["coin"] and c["tif"] == "alo"),
                ("BTC+ETH+SOL GTC", lambda c: ":" not in c["coin"] and c["tif"] == "gtc")]
-    res = {"days": days, "groups": {}, "maker_share": {}}
+    res = {"bucket_basis": RELATIVE_BUCKETS if legacy_relative else UTC_BUCKETS,
+           "days": days, "groups": {}, "maker_share": {}}
+    method = ("window-relative five-minute buckets grouped by part, inside each day "
+              "(legacy method; not shared UTC clock buckets)"
+              if legacy_relative else "five-minute UTC clock buckets shared by all coins and parts, inside each day")
     out = ["# Held-out fill test on node data, day by day: results", "",
            "Built by `scripts/fidelity_node_days.py`. Intervals: 95% percentile bootstrap over "
-           f"five-minute buckets of clock time shared by all coins, inside each day ({REPS:,} draws). "
+           f"{method} ({REPS:,} draws). "
            "USD at each order's limit price.", "", "## Recall", "",
            "| Orders | Day | Fill recall (USD) | Exact-place recall | Pessimistic window | Order recall "
            "| False fills | Traded orders | Real fill (USD) |",
@@ -198,18 +225,16 @@ def clean(o):
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
-    dest = None
-    if "--out" in args:
-        i = args.index("--out")
-        if i + 1 >= len(args):
-            sys.exit(__doc__)
-        dest = args[i + 1]
-        del args[i:i + 2]
-    if not args:
-        sys.exit(__doc__)
-    results, text = report(args)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("sums", nargs="+")
+    parser.add_argument("--out")
+    parser.add_argument("--legacy-relative", action="store_true")
+    args = parser.parse_args()
+    try:
+        results, text = report(args.sums, legacy_relative=args.legacy_relative)
+    except ValueError as exc:
+        parser.error(str(exc))
     print(text)
-    if dest:
-        with open(dest, "w") as f:
+    if args.out:
+        with open(args.out, "w") as f:
             json.dump(clean(results), f, indent=1, sort_keys=True, allow_nan=False)

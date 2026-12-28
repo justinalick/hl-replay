@@ -1,6 +1,8 @@
 # Held-out fill test on node data, day by day: results
 
-Built by `scripts/fidelity_node_days.py`. Intervals: 95% percentile bootstrap over five-minute buckets of clock time shared by all coins, inside each day (2,000 draws). USD at each order's limit price.
+Built by `scripts/fidelity_node_days.py`. Intervals: 95% percentile bootstrap over window-relative five-minute buckets grouped by part, inside each day (legacy method; not shared UTC clock buckets) (2,000 draws). USD at each order's limit price.
+
+> **Method correction, 2026-12-28.** These are the original published tables, retained for reproduction. The intervals and largest-bucket diagnostics use window-relative clusters rather than the shared UTC clusters specified in the plan. Corrected UTC intervals await reaggregation of the original order rows; point estimates and counts are unaffected. See [corrections](corrections.md).
 
 ## Recall
 

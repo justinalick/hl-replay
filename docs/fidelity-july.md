@@ -40,9 +40,9 @@ By coin, the other seven run from 49.0% [41.6, 56.5] (NEAR) to 59.7% [55.0, 64.3
 |---|---|---|
 | Oxford, 10 days, December 2025 (before priority fees) | 61.2% [55.3, 67.1] | days |
 | **This test, 10 days, July 2026** | **64.1% [60.1, 68.1]** | days |
-| [Our node, 2 days, December 2026](fidelity-node-days-results.md) | 60.3% [55.8, 64.0] | minutes of those two days |
+| [Our node, 2 days, December 2026](fidelity-node-days-results.md) | 60.3% (UTC interval pending) | minutes of those two days |
 
-The intervals overlap. Nothing here says the simulator is better in July than in December.
+The Oxford and July intervals overlap. The node study's original relative-bin intervals are under [method correction](fidelity-node-days-results.md). Nothing here says the simulator is better in July than in December.
 
 ## The 17 false fills
 
@@ -73,4 +73,4 @@ The data does not say in what order a block's takers and GTC orders arrive, so t
 python3 scripts/fidelity_july.py report study/fidelity-july/july_sums.json.gz study/fidelity-july/runs.json --out docs/fidelity-july-results.json > docs/fidelity-july-results.md
 ```
 
-From the raw data, 3.3 GB of downloads, one hour at a time: `scripts/fidelity_july.py run <work dir> <holdout_node binary>`, then `scripts/fidelity_node.py sums <work dir>/out <sums.json.gz>`.
+From the raw data, 3.3 GB of downloads, one hour at a time: `scripts/fidelity_july.py run <work dir> <holdout_node binary>`, then `scripts/fidelity_node.py sums <work dir>/out <sums.json.gz> --relative-buckets` (reproduces the published input bins; the July analysis clusters by day).
