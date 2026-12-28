@@ -45,7 +45,7 @@ Overall counts are close: predicted over real is 0.91 to 1.05 in BTC, ETH and SO
 
 ## December 2026: a check on other data
 
-The test days follow the training days directly and come from the same dataset. The public SOL window from our own node (2026-12-16, 12 minutes, full book) is neither. This check was planned, without a pass mark.
+The test days follow the training days directly and come from the same dataset. The public SOL window from our own node (2026-12-16, 12 minutes, full book) is neither. This check was planned, without a pass mark. That window has no order statuses, so the type of 115,221 of its 131,673 orders was guessed as post-only.
 
 **One release decision was changed because of it, after the results were seen:** the 10 s bad-fill model met every mark in the plan and is left out anyway. A model that cannot beat a constant on days it has not seen should not ship.
 
@@ -82,7 +82,7 @@ The bottom three groups lost on ten days of ten. Weighted by USD the pattern is 
 
 ## Use it
 
-Score the bundled models on your own node's recording. It needs checkpoints, book diffs, fills and order statuses, as for `holdout`:
+Score the bundled models on your own node's recording. It needs checkpoints, book diffs and fills. Order statuses are needed to tell GTC orders from post-only ones; without them an order of unknown type counts as post-only, and `order_types_guessed` in the output says how many did:
 
 ```sh
 hyperghost odds tests/fixtures/node SOL 2

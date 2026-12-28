@@ -211,7 +211,8 @@ class Context:
     - ``hedge_position``: name to the net size held there, by the answers
       received;
     - ``seen_ns``: when your machine had this block, which is when hedges
-      go out; ``prices_ns``: no price in ``feeds`` was received after it.
+      go out; ``prices_ns``: nothing in ``feeds`` or ``hedge_fills`` was
+      received after it.
     """
 
     def __init__(self, base, run, at):
@@ -225,7 +226,9 @@ class Context:
                 row = run.rows[name][at]
                 if row >= 0:
                     self.feeds[name] = Tick(feed._by_recv, row, self.prices_ns - feed._recv[row])
-            self.hedge_fills = run.answers(self.seen_ns)
+            # Not seen_ns: the fill price is an outside price, and an order
+            # sent from this call must not rest on a later one.
+            self.hedge_fills = run.answers(self.prices_ns)
         self.hedge_pending = {h["id"]: (h["feed"], h["side"], h["sz"]) for h in run.pending}
         self.hedge_position = dict(run.position)
 

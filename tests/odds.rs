@@ -17,6 +17,8 @@ fn scores_the_public_sol_recording() {
     assert!(o.status.success(), "{o:?}");
     let r: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!((&r["orders"], &r["fills"]), (&97_925.into(), &722.into()));
+    // The fixture has no order statuses, and the report says what that means.
+    assert_eq!(r["order_types_guessed"], 115_221);
     let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 5e-4;
     // Fills and cancels: better than one rate picked with hindsight.
     for (model, h) in [

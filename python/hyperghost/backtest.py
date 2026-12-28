@@ -392,6 +392,7 @@ def _config(config, need, optional):
 
 
 def _finish(cfg, rates, windows, caveats, rows, body, out):
+    caveats += kit._option_caveats(cfg.get("simulate", {}), cfg.get("latencies", ()))
     unpaid = sum(r["unpaid_funding_hours"] for r in rows)
     if unpaid:
         caveats.append(f"Funding is left out: these runs held a position into {unpaid} hourly payments. "

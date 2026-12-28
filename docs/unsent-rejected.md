@@ -10,7 +10,7 @@ The plan, with its rules, was public before the first run: [unsent-order-plan.md
 - **Sample:** the coin-hours of the [July held-out test](fidelity-july.md) that verified there, less one used while the test was written: 387 coin-hours, none failed.
 - **Rejected arm:** 19,222,406 post-only orders rejected for margin (`perpMarginRejected`, 97%) or for too many open orders (`tooManyOpenOrdersRejected`). None was rejected for a position limit. Each is an order someone sent that never reached the book, so nothing has to be hidden to simulate it.
 - **Accepted arm:** for each, the nearest accepted post-only order of the same wallet and side within 20 blocks, at the same distance from the best price. 6,437,470 rejected orders found one; 12,784,928 did not and are left out.
-- **Simulation:** each rejected order is placed in the block that rejected it, default settings, and canceled after its pair's time on the book (1.1 s on average).
+- **Simulation:** each rejected order is placed in the block that rejected it, on its own (`Flow::PerOrder`: two that rest at once do not compete for a trade), with otherwise default settings, and canceled after its pair's time on the book (1.1 s on average).
 
 ## What it gave
 

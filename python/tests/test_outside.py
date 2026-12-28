@@ -106,6 +106,27 @@ def test_no_price_from_after_the_block_was_seen_or_the_order_was_sent(sol, clock
     assert capped > (0.9 if latency == 1 else 0) * len(stamps)
 
 
+@pytest.mark.parametrize("latency", [1, 4])
+def test_no_hedge_answer_from_after_the_order_was_sent(sol, clock, latency):
+    """A hedge's fill price is an outside price too: a strategy must not see
+    one that came back after its order had to be on its way."""
+    stamps, seen = clock
+    feed = _feed(list(range(stamps[0] - 5_000 * MS, seen[-1] + 5_000 * MS, 7 * MS)))
+    known, told, late = {}, [], []
+
+    def on_block(ctx):
+        told.extend((h["id"], ctx.prices_ns) for h in ctx.hedge_fills)
+        late.extend(h["id"] for h in ctx.hedge_fills if h["known_ns"] > ctx.prices_ns)
+        out = [i for i, k in known.items() if k > ctx.prices_ns]
+        assert sorted(ctx.hedge_pending) == out
+        assert ctx.hedge_position["x"] == len(known) - len(out)
+        known[ctx.hedge("x", "buy", 1)] = ctx.seen_ns + 2 * 20 * MS
+
+    outside.simulate(sol, Call(on_block), {"x": feed}, hedges={"x": outside.Hedge(20, 0)}, latency=latency)
+    assert len(told) > 0.9 * len(stamps)
+    assert late == []
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 def test_random_delays_are_cut_at_the_shortest_that_can_be_drawn(sol, clock, as_dict):
     """No order may land before the price it was sent on had arrived,
@@ -163,6 +184,52 @@ def test_a_fixed_block_delay_and_data_without_a_clock(sol):
     with pytest.raises(ValueError, match="catching up"):
         outside.Feed.from_replay(gold)
     assert outside.Feed.from_replay(gold, block_seen=100).delay_p50_ms == 100
+
+
+class Ladder(hyperghost.Strategy):
+    """Three quotes a side, requoted every 40 blocks; hedges every fill."""
+
+    def __init__(self, hedge=True):
+        self.hedge, self.side, self.heard = hedge, {}, []
+
+    def on_block(self, ctx):
+        if self.hedge:
+            self.heard += [(ctx.block, h["id"], h["px"]) for h in ctx.hedge_fills]
+            for oid, _px, sz, _liq in ctx.fills:
+                ctx.hedge("x", "sell" if self.side[oid] == "bid" else "buy", sz)
+        if ctx.block % 40 == 0:
+            for oid in list(ctx.open):
+                ctx.cancel(oid)
+            for i in range(3):
+                self.side[ctx.submit("bid", round(ctx.best_bid - i * 0.001, 3), 50)] = "bid"
+                self.side[ctx.submit("ask", round(ctx.best_ask + i * 0.001, 3), 50)] = "ask"
+
+
+@pytest.mark.parametrize("options", [{}, {"flow": "per_order"}, {"impact": True}])
+def test_ladders_random_delays_hedges_and_windows_together(sol, clock, tmp_path, options):
+    """A hedged ladder with drawn delays gives the same run whole and in two
+    windows, and its Hyperliquid leg is that of the plain simulator."""
+    fx = hyperghost.node_fixture_paths()
+    mid = tmp_path / "sol_1260155000_l4_checkpoint.json.gz"
+    sol.save_l4(str(mid), "SOL", block=1_260_155_000)
+    c0, c1 = fx["checkpoints"]
+    parts = [hyperghost.NodeReplay(fx["diffs"], fx["fills"], [c0, str(mid)], "SOL", 2, to_block=1_260_155_000),
+             hyperghost.NodeReplay(fx["diffs"], fx["fills"], [str(mid), c1], "SOL", 2)]
+    delays = hyperghost.Delays([(i * 400 * MS, a, 3 + (i * k) % 7) for i in range(500)
+                                for a, k in (("cancel", 3), ("alo", 5), ("taker", 2))], run_ms=10_000)
+    feed = {"x": _feed(list(range(clock[0][0] - 1_000 * MS, clock[1][-1] + 1_000 * MS, 50 * MS)), sz=1e6)}
+    opts = dict(latency=delays, seed=5, maker_fee=0.00015, **options)
+    runs = []
+    for data in (sol, parts):
+        s = Ladder()
+        runs.append((s, outside.simulate(data, s, feed, hedges={"x": outside.Hedge(5, 0.0004)}, **opts)))
+    (a, whole), (b, cut) = runs
+    assert whole.hedges.height == whole.fills.height > 50
+    assert whole.fills.equals(cut.fills) and whole.orders.equals(cut.orders)
+    assert whole.hedges.equals(cut.hedges) and whole.total == cut.total and a.heard == b.heard
+
+    plain = sol.simulate(Ladder(hedge=False), **opts)
+    assert plain.fills.equals(whole.fills) and plain.pnl == whole.pnl
 
 
 # --- the simulation is unchanged ----------------------------------------------
@@ -227,7 +294,7 @@ def _at(block, act, out):
 
 
 def test_a_hedge_fills_at_the_quote_in_force_when_it_arrives(sol, clock):
-    _, seen = clock
+    stamps, seen = clock
     t = seen[100]  # sent then, there 20 ms later
     feed = _feed([t, t + 20 * MS, t + 20 * MS + 1], bid=[100.0, 102.0, 104.0], ask=[101.0, 103.0, 105.0])
     out = []
@@ -244,8 +311,9 @@ def test_a_hedge_fills_at_the_quote_in_force_when_it_arrives(sol, clock):
     assert sim.hedges["status"].to_list() == ["filled", "filled"]
     assert sim.hedges["sent_ns"].to_list() == [t, t]
     assert sim.hedges["arrive_ns"].to_list() == [t + 20 * MS] * 2
-    # Known one more trip later, at the first block seen by then.
-    first = bisect.bisect_left(seen, t + 40 * MS)
+    # Known one more trip later, at the first block whose order can still
+    # rest on it.
+    first = next(i for i, w in enumerate(seen) if min(w, stamps[i + 4]) >= t + 40 * MS)
     assert [(b, h["id"]) for b, h in out] == [(first, 0), (first, 1)]
     p = sim.hedge_pnl["x"]
     assert p["position"] == 1.0 and p["mark"] == 104.5

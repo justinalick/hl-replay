@@ -5,7 +5,7 @@ use std::path::Path;
 
 use hyperghost::fill_test::{self, Options};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::source::{Market, NodeDir, Source, Window};
+use hyperghost::source::{Market, Source, Window};
 
 const FILES: [&str; 3] = ["market.jsonl", "orders.jsonl", "answers.json"];
 
@@ -42,7 +42,7 @@ fn make(args: &[String]) -> Result<(), String> {
     }
     let market = Market::perp(coin, decimals);
     let window = Window::default();
-    let files = NodeDir::new(dir, dir)
+    let files = super::node_dir(dir)
         .files(window)
         .map_err(|e| e.to_string())?;
     opts.unknown_is_cancel = files.statuses.is_empty();

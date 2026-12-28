@@ -503,11 +503,26 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
             f"The chosen variant is the best of {len(variants)} on the training windows; only the "
             "test rows are an estimate, and they too vary from day to day.",
             "Fills lean conservative and other traders do not react (docs/limits.md).",
+            *_option_caveats(sim_opts),
         ],
     }
     if out is not None:
         Path(out).write_text(json.dumps(result, indent=1) + "\n")
     return result
+
+
+def _option_caveats(options, latencies=()) -> list[str]:
+    """What the options of ``simulate`` add to the caveats of a config's
+    result: ``Simulation.caveats`` belongs to one run and is not kept."""
+    out = []
+    if any(isinstance(k, dict) and k.get("samples") for k in (options.get("latency"), *latencies)):
+        out.append("Order delays were drawn once, with one seed for every run: comparisons are fair, but each "
+                   "number is one draw. Change \"seed\", or use kit.delay_range, to see how far delay luck moves "
+                   "it (docs/random-delays.md).")
+    if options.get("flow") == "per_order":
+        out.append("With flow=\"per_order\", orders open together on one side can fill on the same traded lots, so "
+                   "a strategy with several of them reads too good (docs/limits.md).")
+    return out
 
 
 def _map(jobs, workers, run=_run):
