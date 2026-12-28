@@ -86,6 +86,11 @@ harness = false
 name = "latency"
 harness = false
 
+# The tests replay recorded hours, which takes several times longer without
+# optimization. Debug assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
 [profile.bench]
 debug = true
 
