@@ -1087,8 +1087,10 @@ enum PyAction {
 
 /// What a Python strategy sees in one call, and the actions it takes.
 /// Actions run in the order they are taken, after the call returns; each
-/// takes effect `latency` blocks later. On Oxford data the book it shows
-/// includes seed orders chosen by later events (see `Session::simulate`).
+/// takes effect `latency` blocks later. A Context kept after its call
+/// still shows what that call saw and refuses actions. On Oxford data the
+/// book it shows includes seed orders chosen by later events (see
+/// `Session::simulate`).
 #[pyclass(unsendable)]
 struct Context {
     /// Running count of the block just applied; None before the first block.
@@ -1127,9 +1129,22 @@ struct Context {
     next_id: u32,
     known: u32,
     actions: Vec<PyAction>,
+    /// The call this was made for has returned and its actions are taken.
+    /// One added now would never run, and its id would be another order's.
+    returned: bool,
 }
 
 impl Context {
+    fn still_open(&self) -> PyResult<()> {
+        if self.returned {
+            return Err(PyValueError::new_err(
+                "this Context is from a call that has returned: \
+                 act on the one passed to the current call",
+            ));
+        }
+        Ok(())
+    }
+
     fn known(&self, id: u32) -> PyResult<OrderId> {
         if id < self.known {
             Ok(OrderId(id))
@@ -1156,6 +1171,7 @@ impl Context {
     /// tif "alo", "gtc" or "ioc". Returns its order id.
     #[pyo3(signature = (side, px, sz, tif = "alo"))]
     fn submit(&mut self, side: &str, px: f64, sz: f64, tif: &str) -> PyResult<u32> {
+        self.still_open()?;
         let side = match side {
             "bid" => Side::Bid,
             "ask" => Side::Ask,
@@ -1176,6 +1192,7 @@ impl Context {
 
     /// Cancel an order.
     fn cancel(&mut self, order_id: u32) -> PyResult<()> {
+        self.still_open()?;
         let id = self.known(order_id)?;
         self.actions.push(PyAction::Cancel(id));
         Ok(())
@@ -1185,6 +1202,7 @@ impl Context {
     /// and tif at `px` for `sz`, which goes to the back of its level.
     /// Returns the replacement's order id.
     fn modify(&mut self, order_id: u32, px: f64, sz: f64) -> PyResult<u32> {
+        self.still_open()?;
         let old = self.known(order_id)?;
         let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
         let sz = Sz(units(sz, self.sz_div, "size")?);
@@ -1257,10 +1275,16 @@ impl PyStrategy<'_> {
             next_id: n,
             known: n,
             actions: Vec::new(),
+            returned: false,
         };
         let view = Bound::new(py, view)?;
-        self.obj.call_method1(method, (&view,))?;
-        let actions = std::mem::take(&mut view.borrow_mut().actions);
+        let outcome = self.obj.call_method1(method, (&view,));
+        let actions = {
+            let mut view = view.borrow_mut();
+            view.returned = true;
+            std::mem::take(&mut view.actions)
+        };
+        outcome?;
         for a in actions {
             match a {
                 PyAction::Submit(side, p, s, tif) => {

@@ -543,6 +543,11 @@ class Strategy:
     ``submit``, ``cancel`` and ``modify`` methods. Every action takes effect
     ``latency`` blocks later, so a strategy never acts inside the block it
     reacted to.
+
+    A Context serves the one call it is passed to, and its actions run when
+    that call returns. Keep the ids it gives, not the Context: used in a
+    later call it still shows what its own call saw, and ``submit``,
+    ``cancel`` and ``modify`` raise ``ValueError``.
     """
 
     def on_start(self, ctx: Context) -> None:

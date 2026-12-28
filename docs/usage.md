@@ -230,6 +230,8 @@ print(sim.fills, sim.orders)   # Polars frames
 print(sim.pnl["gross"], sim.pnl["net"])
 ```
 
+Every call gets a `ctx` of its own, and what you do on it runs when the call returns. Keep the ids, not the `ctx`: one kept and used in a later call still shows what its call saw, and its `submit`, `cancel` and `modify` raise `ValueError`.
+
 To see losses that recovered before the final mark, request a risk summary
 on the same run.
 

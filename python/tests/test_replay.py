@@ -201,6 +201,58 @@ def test_simulate_modifies_and_validates(replay):
         replay.simulate(Boom())
 
 
+def test_a_context_kept_after_its_call_takes_no_action(replay):
+    # Every call gets a Context of its own, and the actions taken on it run
+    # when the call returns. One kept and used in a later call took the
+    # order, handed back an id that a real order also got, and sent nothing.
+    class SubmitsOnAnOldOne(hyperghost.Strategy):
+        def __init__(self):
+            self.first, self.real, self.late = None, [], []
+
+        def on_start(self, ctx):
+            self.first = ctx
+
+        def on_block(self, ctx):
+            if len(self.real) < 2:
+                self.real.append(ctx.submit("bid", ctx.best_bid, 0.001))
+                self.late.append(self.first.submit("bid", ctx.best_bid, 0.001))
+
+    s = SubmitsOnAnOldOne()
+    with pytest.raises(ValueError, match="call that has returned"):
+        replay.simulate(s)
+    assert s.real == [0] and s.late == []
+
+    # A cancel or a modify on it was dropped the same way: the order stayed.
+    for late in ("cancel", "modify"):
+        class ActsOnAnOldOne(hyperghost.Strategy):
+            def __init__(self):
+                self.kept = self.id = None
+
+            def on_block(self, ctx):
+                if self.kept is None:
+                    self.kept, self.id = ctx, ctx.submit("bid", ctx.best_bid - 100, 0.001)
+                elif ctx.block == 5 and late == "cancel":
+                    self.kept.cancel(self.id)
+                elif ctx.block == 5:
+                    self.kept.modify(self.id, ctx.best_bid - 200, 0.001)
+
+        with pytest.raises(ValueError, match="call that has returned"):
+            replay.simulate(ActsOnAnOldOne())
+
+    # Reading one is harmless: it shows what its call saw.
+    class Reads(hyperghost.Strategy):
+        def __init__(self):
+            self.kept, self.blocks = [], []
+
+        def on_block(self, ctx):
+            self.kept.append(ctx)
+            self.blocks.append(ctx.block)
+
+    r = Reads()
+    replay.simulate(r)
+    assert [c.block for c in r.kept] == r.blocks
+
+
 def test_orders_hyperliquid_rejects_never_rest(replay):
     # BTC prices above $10,000 have no room for a decimal under the
     # five-significant-figure rule, and an order must be worth $10.
