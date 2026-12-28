@@ -90,6 +90,8 @@
 //! ahead of a real resting order by oid, or by cloid with
 //! [`Live::watch_cloid`] when the node writes order statuses.
 
+#[cfg(test)]
+mod active_tests;
 pub mod demo;
 mod rates;
 
@@ -1340,6 +1342,9 @@ impl LiveCounts {
     }
 }
 
+// The crossover depends on event mix. Keep small quoting ladders linear.
+const LINEAR_ORDERS: usize = 16;
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
@@ -1390,6 +1395,12 @@ pub struct Live {
     scratch: Vec<Event>,
     stats: Stats,
     virtuals: Vec<VirtualOrder>,
+    /// Stable IDs into virtuals, in placement order, pending or resting only.
+    active: Vec<Vec<usize>>,
+    /// Only resting IDs. Re-sort reached queues by price and time before
+    /// sharing a trade because index removal does not preserve FIFO.
+    by_price: Vec<crate::price_index::PriceIndex<usize>>,
+    reached: Vec<usize>,
     /// Hypothetical orders that came to rest so far.
     next_rest: u64,
     cloids: FxHashMap<String, Option<u64>>,
@@ -1494,6 +1505,9 @@ impl Live {
             scratch: Vec::new(),
             stats: Stats::default(),
             virtuals: Vec::new(),
+            active: vec![Vec::new(); n],
+            by_price: vec![crate::price_index::PriceIndex::default(); n],
+            reached: Vec::new(),
             next_rest: 0,
             cloids: FxHashMap::default(),
             paid_takers: Vec::new(),
@@ -1636,6 +1650,22 @@ impl Live {
             ),
         ]
         .into_iter()
+        .chain(
+            [
+                (
+                    "virtual_order_slots",
+                    self.virtuals.capacity() * size_of::<VirtualOrder>(),
+                ),
+                (
+                    "active_order_ids",
+                    (self.active.iter().map(Vec::capacity).sum::<usize>()
+                        + self.reached.capacity())
+                        * size_of::<usize>(),
+                ),
+            ]
+            .into_iter()
+            .filter(|&(_, bytes)| bytes != 0),
+        )
     }
 
     /// The markets, in the order given.
@@ -1857,6 +1887,7 @@ impl Live {
             0
         };
         let at = at.saturating_sub(lead).max(head.saturating_add(1));
+        self.active[market].push(self.virtuals.len());
         self.virtuals.push(VirtualOrder {
             market,
             side,
@@ -1889,7 +1920,9 @@ impl Live {
         self.rates.as_ref().and_then(Rates::error)
     }
 
-    /// A hypothetical order by index.
+    /// A hypothetical order by index. Completed orders retain their ID,
+    /// fills and counters for the lifetime of this reader. Their queue
+    /// membership and priority-rate data are released when they retire.
     #[must_use]
     pub fn virtual_order(&self, id: usize) -> Option<&VirtualOrder> {
         self.virtuals.get(id)
@@ -2168,12 +2201,18 @@ impl Live {
             *n = (*n).max(need);
             return;
         }
-        for v in &mut self.virtuals {
+        self.by_price
+            .fill(crate::price_index::PriceIndex::default());
+        for id in self.active.iter_mut().flat_map(|a| a.drain(..)) {
+            let v = &mut self.virtuals[id];
             if matches!(
                 v.state,
                 VirtualState::Resting | VirtualState::Pending { .. }
             ) {
                 v.state = VirtualState::Dropped(format!("book stopped: {reason}"));
+                if let Some(q) = &mut v.queue {
+                    q.retire();
+                }
             }
         }
         notes.push(Note::Stopped {
@@ -2440,9 +2479,19 @@ impl Live {
             VirtualState::Resting => v.queue.as_ref().is_some_and(|q| q.window_open(ts)),
             _ => false,
         };
-        rates.advance(ts, self.virtuals.iter().any(depends));
+        rates.advance(
+            ts,
+            self.active
+                .iter()
+                .flatten()
+                .any(|&id| depends(&self.virtuals[id])),
+        );
         let known = rates.alo(ts);
-        for v in self.virtuals.iter_mut().filter(|v| depends(v)) {
+        for &id in self.active.iter().flatten() {
+            let v = &mut self.virtuals[id];
+            if !depends(v) {
+                continue;
+            }
             v.rates_missing += u64::from(known.is_none());
             // A GTC order's rate is 0.
             let own = v.rate;
@@ -2473,33 +2522,59 @@ impl Live {
     /// feeding the hypothetical orders first, and bring in those that
     /// arrive in this block at their place in its sort.
     fn apply(&mut self, k: usize, b: u64, paid: bool) -> Result<(), String> {
+        if self.active[k].is_empty() {
+            for e in &self.scratch {
+                self.books[k].apply(e).map_err(|err| err.to_string())?;
+            }
+            return Ok(());
+        }
         let ts = self.head_ts;
         let (alo_at, taker_at) = arrival_points(&self.scratch, paid && ts >= PRIORITY_FEES_LIVE_NS);
         let paying = self.paying_arrivals(k, b, paid);
         let mut paying = paying.into_iter().peekable();
         let len = self.scratch.len();
-        let mut resting = self.resting_in(k);
+        // Small sets can scan a short sorted slice instead of looking up
+        // each event in the tree. Rebuild only if an order actually rests.
+        let indexed = self.active[k].len() > LINEAR_ORDERS;
+        let mut linear = if indexed {
+            Vec::new()
+        } else {
+            self.resting_in(k)
+        };
         for i in 0..=len {
+            let before = self.next_rest;
             if i == alo_at {
                 self.arrive(k, b, |v| v.tif == Tif::Alo);
-                resting = self.resting_in(k);
             }
             while let Some((_, _, id)) = paying.next_if(|p| p.0 == i) {
                 self.take(id, b);
             }
             if i == taker_at {
                 self.arrive(k, b, |v| v.tif != Tif::Alo && v.rate == 0);
-                resting = self.resting_in(k);
             }
             if i == len {
                 break;
             }
+            if !indexed && before != self.next_rest {
+                linear = self.resting_in(k);
+            }
             let e = self.scratch[i];
             let book = &mut self.books[k];
-            if !resting.is_empty() {
+            if indexed || !linear.is_empty() {
                 let (traded, left) = event_sizes(book, &e);
                 let mut pool = lots_offered(&e, traded);
-                for &id in &resting {
+                let reached = if indexed {
+                    self.reached.clear();
+                    self.by_price[k].reached(&e, traded, |id| self.reached.push(id));
+                    self.reached.sort_unstable_by_key(|&id| {
+                        let v = &self.virtuals[id];
+                        priority_key(v.side, v.px, v.rested_at)
+                    });
+                    &self.reached
+                } else {
+                    &linear
+                };
+                for &id in reached {
                     let v = &mut self.virtuals[id];
                     let Some(queue) = v.queue.as_mut() else {
                         continue;
@@ -2510,27 +2585,38 @@ impl Live {
                         v.fills.push((b, Sz(filled)));
                         if queue.remaining().0 == 0 {
                             v.state = VirtualState::Filled;
+                            self.by_price[k].remove(v.side, v.px, id);
                         }
                     }
                 }
             }
             book.apply(&e).map_err(|err| err.to_string())?;
         }
-        for v in self.virtuals.iter_mut().filter(|v| v.market == k) {
+        self.active[k].retain(|&id| {
+            let v = &mut self.virtuals[id];
             if let Some(queue) = v.queue.as_mut() {
                 queue.end_block();
+                if v.state != VirtualState::Resting {
+                    queue.retire();
+                }
             }
-        }
+            matches!(
+                v.state,
+                VirtualState::Resting | VirtualState::Pending { .. }
+            )
+        });
         Ok(())
     }
 
     /// The hypothetical orders resting in market `k`, in price then time
     /// priority.
     fn resting_in(&self, k: usize) -> Vec<usize> {
-        let mut ids: Vec<usize> = (0..self.virtuals.len())
+        let mut ids: Vec<usize> = self.active[k]
+            .iter()
+            .copied()
             .filter(|&id| {
                 let v = &self.virtuals[id];
-                v.market == k && v.state == VirtualState::Resting
+                v.state == VirtualState::Resting
             })
             .collect();
         ids.sort_unstable_by_key(|&id| {
@@ -2583,7 +2669,7 @@ impl Live {
                 && v.tif == Tif::Ioc
                 && matches!(v.state, VirtualState::Pending { at } if at <= b)
         };
-        if !self.virtuals.iter().any(due) {
+        if !self.active[k].iter().any(|&id| due(&self.virtuals[id])) {
             return Vec::new();
         }
         let first = arrival_points(&self.scratch, false).1;
@@ -2592,10 +2678,9 @@ impl Live {
             node::ranked_takers(&self.paid_takers, known.as_ref(), self.cfg.hype_px);
         // Someone paid, but whose events are not known: after all.
         let unknown = paid && takers.is_empty() && self.head_ts >= PRIORITY_FEES_LIVE_NS;
-        let mut out: Vec<_> = self
-            .virtuals
+        let mut out: Vec<_> = self.active[k]
             .iter()
-            .enumerate()
+            .map(|&id| (id, &self.virtuals[id]))
             .filter(|(_, v)| due(v))
             .map(|(id, v)| {
                 let after = outranked_until(takers.iter().map(|t| (t.last_seq, t.rate)), v.rate);
@@ -2616,10 +2701,11 @@ impl Live {
     /// Bring in the pending hypothetical orders of market `k` due by block
     /// `b` that `which` picks, in the order they were placed.
     fn arrive(&mut self, k: usize, b: u64, which: impl Fn(&VirtualOrder) -> bool) {
-        for id in 0..self.virtuals.len() {
+        for i in 0..self.active[k].len() {
+            let id = self.active[k][i];
             let v = &self.virtuals[id];
             let due = matches!(v.state, VirtualState::Pending { at } if at <= b);
-            if !due || v.market != k || !which(v) {
+            if !due || !which(v) {
                 continue;
             }
             if v.tif != Tif::Alo {
@@ -2706,6 +2792,7 @@ impl Live {
         let v = &mut self.virtuals[id];
         v.queue = Some(q);
         v.state = VirtualState::Resting;
+        self.by_price[v.market].insert(v.side, v.px, id);
     }
 
     fn note_cloids(&mut self, line: &[u8]) {
