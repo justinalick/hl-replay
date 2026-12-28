@@ -356,19 +356,26 @@ def _resolved(spec, role):
     return out
 
 
+def _source(spec):
+    # Bounds, provenance and simulation must all use the same recording.
+    keys = [key for key in ("fixture", "paths", "archive") if key in spec]
+    if len(keys) != 1:
+        raise ValueError(f"window {spec.get('label')!r}: give exactly one of 'fixture', 'paths' or 'archive'")
+    return keys[0]
+
+
 def _load(spec):
     """A NodeReplay from a window spec, or for an archive its paths."""
-    if "fixture" in spec:
+    source = _source(spec)
+    if source == "fixture":
         return hyperghost.NodeReplay(**hyperghost.node_fixture_paths(spec["fixture"]))
-    if "paths" in spec:
+    if source == "paths":
         return hyperghost.NodeReplay(**spec["paths"])
-    if "archive" in spec:
-        return _archive_paths(spec["archive"], spec.get("blocks"))[1]
-    raise ValueError(f"window {spec.get('label')!r}: give 'fixture', 'paths' or 'archive'")
+    return _archive_paths(spec["archive"], spec.get("blocks"))[1]
 
 
 def _bounds(spec):
-    if "archive" in spec:
+    if _source(spec) == "archive":
         m, _ = _archive_paths(spec["archive"], spec.get("blocks"))
         return m["market"], m["from_block"] - 1, m["to_block"]
     r = _load(spec)
@@ -380,13 +387,13 @@ _CACHE: dict = {}
 _SELECTABLE = frozenset({"net", "gross", "fees", "position", "spread", "markout", "inventory", "fills", "blocks"})
 
 
-def _run(job):
+def _run(job, *, cache=_CACHE):
     """One variant on one window, in a worker process."""
     key = json.dumps(job["window"], sort_keys=True)
-    if key not in _CACHE:
-        _CACHE.clear()  # one window per worker at a time
-        _CACHE[key] = _load(job["window"])
-    r = _CACHE[key]
+    if key not in cache:
+        cache.clear()  # one window per worker at a time
+        cache[key] = _load(job["window"])
+    r = cache[key]
     strat = _strategy_class(job["strategy"])(**job["params"])
     opts = dict(job["simulate"])
     if isinstance(r, dict):  # an archive: stream it, one interval in memory
@@ -412,7 +419,18 @@ def _run(job):
 
 def _grid(grid):
     keys = sorted(grid)
-    for values in itertools.product(*(grid[k] for k in keys)):
+
+    # Sweep sums rows by JSON parameters. Repeating a value would
+    # multiply that variant's score across every training window.
+    def distinct(options):
+        seen = set()
+        for option in options:
+            key = json.dumps(option, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                yield option
+
+    for values in itertools.product(*(distinct(grid[k]) for k in keys)):
         yield dict(zip(keys, values))
 
 
@@ -527,7 +545,10 @@ def _option_caveats(options, latencies=()) -> list[str]:
 
 def _map(jobs, workers, run=_run):
     if workers == 1 or len(jobs) == 1:
-        return [run(j) for j in jobs]
+        # A spawned worker exits after this batch. Give in-process runs
+        # the same lifetime, even when a later call reuses the path.
+        cache = {}
+        return [run(j, cache=cache) for j in jobs]
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 

@@ -116,7 +116,7 @@ The simulator applies post-only priority wherever rates are given, whatever the 
 
 **Trigger:** a result of `hyperghost.outside.simulate` with at least one feed.
 
-Outside prices reach the strategy by the receive times in the feed. Nothing in the data can confirm those: if the clock that stamped them ran behind the node's, the strategy sees prices too early and its result is too good. Record both on one machine. The text gives the longest time the strategy went on one message (`assumptions["outside"]["feeds"][name]["longest_silence_ms"]`): seconds on a busy market mean a hole in the recording.
+Outside prices reach the strategy by the receive times in the feed. Nothing in the data can confirm those: if the clock that stamped them ran behind the node's, the strategy sees prices too early and its result is too good. Record both on one machine. The text gives the longest time the strategy went on one message (`assumptions["outside"]["feeds"][name]["longest_silence_ms"]`): seconds on a busy market mean a hole in the recording. It also says how many messages were received before the venue stamped them and were moved to its time (`moved_rows`, `moved_max_ms`): more than a few mean the two clocks disagree.
 
 When it names a number of blocks (`blocks_capped`), an order sent on those blocks would have landed before the node had written them. Prices there stop at the landing block, so nothing trades on a later one, but the Hyperliquid book the strategy reacts to is still too fresh: raise `latency` ([order-latency.md](order-latency.md)).
 

@@ -223,7 +223,7 @@ pub struct Queue {
 impl Queue {
     /// A virtual order of `sz` joining the back of the level at `px` now.
     pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
-        Self::from_orders(side, px, sz, book.level_orders(side, px).into_iter())
+        Self::from_orders(side, px, sz, book.iter_level_orders(side, px))
     }
 
     /// [`Self::join_back`] for an order that stands in for the historical
@@ -234,8 +234,7 @@ impl Queue {
             side,
             px,
             sz,
-            book.level_orders(side, px)
-                .into_iter()
+            book.iter_level_orders(side, px)
                 .filter(|&(o, _)| o != hidden),
         );
         q.hidden = Some(hidden);
@@ -247,19 +246,12 @@ impl Queue {
     /// `None` if `oid` is not resting.
     pub fn in_place_of(book: &Book, oid: u64, sz: Sz) -> Option<(Side, Self)> {
         let (side, px, _) = book.order(oid)?;
-        let ahead = book
-            .level_orders(side, px)
-            .into_iter()
-            .take_while(|&(o, _)| o != oid);
+        let mut level = book.iter_level_orders(side, px);
+        // take_while consumes the target itself, leaving just its successors.
+        let ahead = level.by_ref().take_while(|&(o, _)| o != oid);
         let mut q = Self::from_orders(side, px, sz, ahead);
         q.own = Some(oid);
-        q.behind = book
-            .level_orders(side, px)
-            .into_iter()
-            .skip_while(|&(o, _)| o != oid)
-            .skip(1)
-            .map(|(o, s)| (o, s.0))
-            .collect();
+        q.behind = level.map(|(o, s)| (o, s.0)).collect();
         Some((side, q))
     }
 
@@ -1654,8 +1646,7 @@ impl State {
         let hidden = self.hidden[id.0 as usize];
         let q = if self.cfg.impact {
             let ahead = book
-                .level_orders(o.side, o.px)
-                .into_iter()
+                .iter_level_orders(o.side, o.px)
                 .filter(|&(oid, _)| Some(oid) != hidden)
                 .map(|(oid, s)| (oid, Sz(s.0 - self.taken.get(&oid).copied().unwrap_or(0))));
             let mut q = Queue::from_orders(o.side, o.px, sz, ahead);
@@ -1753,8 +1744,7 @@ impl State {
             .map(|&(t, o)| (o, t))
             .collect();
         let level: Vec<(u64, u64)> = book
-            .level_orders(q.side, q.px)
-            .into_iter()
+            .iter_level_orders(q.side, q.px)
             .filter(|(o, _)| q.ahead_oids.contains(o))
             .map(|(o, s)| {
                 (
@@ -1790,8 +1780,7 @@ impl State {
     fn effective_best(&self, book: &Book, side: Side) -> Option<Px> {
         book.levels_best_first(side)
             .find(|&(px, _)| {
-                book.level_orders(side, px)
-                    .into_iter()
+                book.iter_level_orders(side, px)
                     .any(|(oid, s)| self.effective(oid, s) > 0)
             })
             .map(|(px, _)| px)
@@ -1883,7 +1872,7 @@ impl State {
     /// size taken.
     fn take_level(&mut self, book: &Book, side: Side, px: Px, want: u64) -> u64 {
         let mut got = 0;
-        for (oid, s) in book.level_orders(side, px) {
+        for (oid, s) in book.iter_level_orders(side, px) {
             let f = (want - got).min(self.effective(oid, s));
             if f == 0 {
                 continue;
@@ -2246,7 +2235,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
     let mut twins: FxHashMap<u64, Twin> = FxHashMap::default();
     for side in [Side::Bid, Side::Ask] {
         for (px, _) in start.levels_best_first(side) {
-            for (oid, sz) in start.level_orders(side, px) {
+            for (oid, sz) in start.iter_level_orders(side, px) {
                 if traded.contains(&oid) {
                     let (_, q) = Queue::in_place_of(start, oid, sz).expect("resting");
                     twins.insert(oid, twin(q));
@@ -2324,6 +2313,20 @@ mod tests {
 
     const BID: Side = Side::Bid;
     const ASK: Side = Side::Ask;
+
+    #[test]
+    fn in_place_splits_at_the_target_in_queue_order() {
+        let mut book = Book::default();
+        for (id, anchor) in [(1, None), (2, None), (3, Some(2))] {
+            book.add(id, BID, Px(10), Sz(id), anchor).unwrap();
+        }
+        let at = |id| Queue::in_place_of(&book, id, Sz(1)).unwrap().1;
+        assert_eq!(at(1).behind, [(3, 3), (2, 2)]);
+        assert_eq!(at(3).ahead(), Sz(1));
+        assert_eq!(at(3).behind, [(2, 2)]);
+        assert_eq!(at(2).ahead(), Sz(4));
+        assert_eq!(at(2).behind, [] as [(u64, u64); 0]);
+    }
 
     struct Ev(Vec<Event>);
 

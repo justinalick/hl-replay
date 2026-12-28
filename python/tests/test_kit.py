@@ -172,3 +172,34 @@ def test_a_sweep_records_what_each_archive_window_read(tmp_path):
     part = _two_interval_archive(tmp_path / "part", on_disk={1})
     assert kit._resolved({"archive": str(part)}, "test")["files_sha256"] == b["files_sha256"]
     assert kit._resolved({"archive": str(full)}, "test")["files_sha256"] != b["files_sha256"]
+
+
+@pytest.mark.parametrize("reader", [kit._bounds, kit._load])
+def test_a_window_has_one_source_for_validation_and_replay(tmp_path, reader):
+    archive = _two_interval_archive(tmp_path / "later", on_disk={1})
+    for spec in ({"fixture": "SOL", "archive": str(archive)},
+                 {"paths": {}, "archive": str(archive)}, {"fixture": "SOL", "paths": {}}):
+        with pytest.raises(ValueError, match="exactly one"):
+            reader(spec)
+
+
+@pytest.mark.parametrize("module", ["kit", "backtest"])
+def test_serial_cache_is_shared_only_within_one_batch(module, monkeypatch):
+    from hyperghost import backtest
+
+    run = kit._run if module == "kit" else backtest._run
+    loads = []
+    original = kit._load
+
+    def load(spec):
+        loads.append(spec)
+        return original(spec)
+
+    monkeypatch.setattr(kit, "_load", load)
+    window = {"fixture": "SOL", "label": "refresh"}
+    job = {"window": window, "strategy": "join_touch", "params": {"size": 0.3},
+           "simulate": {}, "horizon_blocks": 1, "funding": {}, "bucket_s": 60}
+    kit._map([job, job], 1, run)
+    assert loads == [window]
+    kit._map([job], None, run)
+    assert loads == [window, window]

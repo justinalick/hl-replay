@@ -184,6 +184,17 @@ fn scores_by_the_written_rules() {
 }
 
 #[test]
+fn no_credit_for_fills_before_placement() {
+    // Move order 1 from block zero to block two, its first real fill.
+    let orders = ORDERS.replace("[0,1]", "[2,0]");
+    let early = "{\"id\":1,\"fills\":[[1,\"1\"],[2,\"3\"]]}\n{\"id\":2,\"fills\":[]}";
+    let err = score(ANSWERS, &orders, early).unwrap_err();
+    assert!(err.to_string().contains("before placement"));
+    let on_time = early.replace("[1,", "[2,");
+    assert!(score(ANSWERS, &orders, &on_time).unwrap().perfect());
+}
+
+#[test]
 fn incomplete_or_impossible_answers_are_errors() {
     let rest = "{\"id\":2,\"fills\":[]}\n";
     for (line, why) in [
@@ -320,4 +331,15 @@ fn the_commands_and_the_plain_python_reference() {
     let bad = cli(&["score", at, fills.to_str().unwrap()]);
     assert_eq!(bad.status.code(), Some(2));
     assert_eq!(bad.stdout, b"");
+}
+
+#[test]
+fn fills_follow_input_ids_even_when_placement_order_is_reversed() {
+    let orders = r#"{"id":1,"side":"bid","px":"10","sz":"5","place":[4,0],"cancel":5}
+{"id":2,"side":"bid","px":"10","sz":"4","place":[0,1],"cancel":null}
+"#;
+    let expected = r#"{"fills":[[5,"2"]],"id":1}
+{"fills":[[2,"1"],[3,"3"]],"id":2}
+"#;
+    assert_eq!(simulate(MARKET, orders, true).unwrap(), expected);
 }

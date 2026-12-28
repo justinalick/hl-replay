@@ -321,15 +321,15 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
 _CACHE: dict = {}
 
 
-def _run(job):
+def _run(job, *, cache=_CACHE):
     """One strategy on one window, in a worker process: a row, and its PnL
     per time bucket under ``_buckets``."""
     key = json.dumps(job["window"], sort_keys=True)
-    if key not in _CACHE:
-        _CACHE.clear()  # one window per worker at a time
+    if key not in cache:
+        cache.clear()  # one window per worker at a time
         r = kit._load(job["window"])
-        _CACHE[key] = (r, None if isinstance(r, dict) else _marks(r))
-    r, marks = _CACHE[key]
+        cache[key] = (r, None if isinstance(r, dict) else _marks(r))
+    r, marks = cache[key]
     strategy = kit._strategy_class(job["strategy"])(**job["params"])
     if marks is None:  # an archive: stream it, one interval in memory
         from . import data
@@ -547,7 +547,8 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
       average if none had an edge), ``train_net_marked_down`` (the training
       net less that), ``luck_p`` (how often luck alone does at least as
       well) and ``test``. The three luck fields are None when the training
-      steps have fewer than 10 stretches of time.
+      steps have fewer than 10 active stretches or neighboring stretches
+      still move together at the longest usable length.
     - ``test``: every test step together, with an interval. This is the
       estimate; the training numbers are not.
     - ``runs``: every run made, one row per variant and window.
@@ -600,7 +601,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
             runs[t, best] = kit._map([job(w, variants[best]) for w in steps[t]], workers, _run)
         judged = _judge(series[best], size)
         luck = p = None
-        if judged["active_buckets"] >= _MIN_BUCKETS:
+        if judged["verdict"] not in ("too_short", "no_trades"):
             times = judged["bucket_s"] // size
             luck, p = _best_of_many([_merge(s, times) for s in series])
         tested += runs[t, best]

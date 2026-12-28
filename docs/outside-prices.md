@@ -90,7 +90,9 @@ feed = outside.Feed(q.select(
 
 Another Hyperliquid market needs no conversion: `outside.Feed.from_replay(other)` takes its best bid and ask at every block, received when the node wrote the block.
 
-Bad input raises: times not in ns, a bid above its ask, messages received before they were sent, a feed that does not overlap the replay.
+Bad input raises: times not in ns, a bid above its ask, a median message received before it was sent, a feed that does not overlap the replay.
+
+Clocks jitter, so a few messages can carry a `recv_ns` before their `exch_ns`. Those rows are moved to `exch_ns`, so that no strategy sees a quote before the venue stamped it. `feed.moved_rows` and `feed.moved_max_ms` say how many moved and by how much at most; `sim.assumptions["outside"]["feeds"][name]` and the `outside_prices` caveat repeat both. A large count means the clocks disagree: fix them before you trust the result.
 
 ## Time
 

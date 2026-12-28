@@ -430,3 +430,14 @@ def test_split_archive_covers_every_interval_once(tmp_path):
     assert all(a[2] == b[1] for a, b in zip(bounds, bounds[1:]))
     with pytest.raises(ValueError, match="between 1 and 5"):
         backtest.split_archive(tmp_path, 6)
+
+
+def test_walk_forward_withholds_luck_when_buckets_still_move_together(monkeypatch):
+    # At 240 seconds there are ten buckets, but still a strong trend.
+    monkeypatch.setitem(globals(), "noise", lambda n, seed: {i: i + 1 for i in range(n)})
+    _made_up(monkeypatch, lambda w, p, k: p["v"])
+    fold = backtest.walk_forward(WALK)["folds"][0]
+    assert fold["train"]["active_buckets"] == 10
+    assert fold["train"]["verdict"] == "too_short"
+    for key in ("luck_p", "best_by_luck", "train_net_marked_down"):
+        assert fold[key] is None

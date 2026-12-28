@@ -430,3 +430,26 @@ def test_results_say_what_they_rest_on(sol, clock):
     assert [c["code"] for c in sim.caveats][-2:] == ["outside_prices", "hedge_at_the_touch"]
     assert "latency is too short" in sim.caveats[-2]["text"]
     assert sim.hedges.schema["px"] == pl.Float64
+
+
+def test_an_early_quote_is_moved_to_the_venue_time_and_counted():
+    frame = pl.DataFrame({"exch_ns": [T, T + 10 * MS, T + 20 * MS], "recv_ns": [T + MS, T + 9 * MS, T + 21 * MS],
+                          "bid": [100, 110, 110], "ask": [101, 111, 111]})
+    feed = outside.Feed(frame)
+    assert feed._recv.to_list() == [T + MS, T + 10 * MS, T + 21 * MS]
+    assert (feed.moved_rows, feed.moved_max_ms, feed.delay_p50_ms) == (1, 1.0, 1.0)
+    on_time = outside.Feed(frame.with_columns(recv_ns=pl.col("exch_ns")))
+    assert (on_time.moved_rows, on_time.moved_max_ms) == (0, 0.0)
+
+
+def test_results_say_how_many_quotes_were_moved(sol, clock):
+    stamps = clock[0]
+    seen = [t + 5 * MS for t in stamps]
+    seen[1] = stamps[1] - 2 * MS
+    n = len(stamps)
+    feed = outside.Feed(pl.DataFrame({"exch_ns": stamps, "recv_ns": seen, "bid": [100.0] * n, "ask": [101.0] * n}))
+    sim = outside.simulate(sol, Quote(), {"x": feed}, latency=4)
+    row = sim.assumptions["outside"]["feeds"]["x"]
+    assert (row["moved_rows"], row["moved_max_ms"]) == (1, 2.0)
+    text = next(c["text"] for c in sim.caveats if c["code"] == "outside_prices")
+    assert f"1 of {n} messages" in text and "up to 2 ms" in text
