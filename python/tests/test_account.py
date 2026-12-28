@@ -1,6 +1,7 @@
 from dataclasses import replace
+
 import pytest
-from hyperghost.account import DropCopy, Snapshot, Fill, Order
+from hyperghost.account import DropCopy, Fill, Order, Snapshot
 
 scope = ("desk", "SOL")
 cash = (("USDC", 1000),)
@@ -42,15 +43,28 @@ def test_conflicts_and_scope():
     journal.ingest(*scope, fill)
     assert journal.reconcile(10, cash, cut, cut).ready
     for diff in (
-        dict(balances=(("USDC", 9),)),
-        dict(position=8),
-        dict(fills=()),
-        dict(market="BTC"),
-        dict(cut=9),
-        dict(orders=()),
+        {"balances": (("USDC", 9),)},
+        {"position": 8},
+        {"fills": ()},
+        {"market": "BTC"},
+        {"cut": 9},
+        {"orders": ()},
     ):
         assert not journal.reconcile(10, cash, replace(cut, **diff), cut).ready
     journal.ingest(*scope, replace(fill, lots=8))
     assert not journal.reconcile(10, cash, cut, cut).ready
     with pytest.raises(ValueError):
         replace(cut, orders=(bid, bid))
+
+
+def test_restart_replay_and_terminal_conflict():
+    copy = DropCopy(*scope, 4)
+    for event in (bid, fill, fill):
+        copy.ingest(*scope, event)
+    assert copy.reconcile(10, cash, cut, cut).ready
+    cancel = replace(bid, remaining=0, state="canceled")
+    copy.ingest(*scope, cancel)
+    done = replace(cut, orders=(cancel,), cut=11)
+    assert copy.reconcile(11, cash, done, done).ready
+    copy.ingest(*scope, replace(cancel, state="filled"))
+    assert "order conflict c" in copy.reconcile(11, cash, done, done).issues

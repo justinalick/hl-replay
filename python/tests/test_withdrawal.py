@@ -1,6 +1,7 @@
 from dataclasses import replace
+
 import pytest
-from hyperghost.account import Fill, Order, Snapshot, Reconciliation
+from hyperghost.account import Fill, Order, Reconciliation, Snapshot
 from hyperghost.withdrawal import InhibitAudit
 
 bid = Order("bid", "v", "maker", 5)
@@ -51,3 +52,12 @@ def test_even_success_response_requires_a_fresh_cut():
     assert audit.observe(
         14, Reconciliation(replace(start, cut=3, orders=()), ())
     ).issues
+
+
+def test_reconnect_cannot_use_an_older_clear_snapshot():
+    audit = InhibitAudit(1, Reconciliation(start, ()))
+    audit.observe(2, Reconciliation(replace(start, cut=10), ("gap",)))
+    snapshot = replace(
+        start, cut=9, orders=(replace(bid, remaining=0, state="canceled"),)
+    )
+    assert audit.observe(3, Reconciliation(snapshot, ())).cleared_ns is None

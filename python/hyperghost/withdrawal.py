@@ -1,5 +1,7 @@
 """Read-only audit of a single external quote-inhibit episode."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from .account import Reconciliation, _integer
@@ -33,6 +35,7 @@ class InhibitAudit:
         self._start = self._last = request_ns
         self._baseline = baseline.observed
         self._previous = self._baseline
+        self._watermark = self._baseline.cut
         self._ack = None
         self._submissions = {}
         self._dispositions = {}
@@ -69,8 +72,9 @@ class InhibitAudit:
         if (prev.account, prev.market) != (view.account, view.market):
             raise ValueError("wrong account or market")
         issues = list(report.issues)
-        if view.cut <= prev.cut:
+        if view.cut <= self._watermark:
             issues.append("stale cut")
+        self._watermark = max(self._watermark, view.cut)
         orders = {o.client: o for o in view.orders}
         missing = (
             {o.client for o in prev.orders} | self._submissions.keys()
