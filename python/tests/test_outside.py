@@ -186,6 +186,52 @@ def test_a_fixed_block_delay_and_data_without_a_clock(sol):
     assert outside.Feed.from_replay(gold, block_seen=100).delay_p50_ms == 100
 
 
+class Ladder(hyperghost.Strategy):
+    """Three quotes a side, requoted every 40 blocks; hedges every fill."""
+
+    def __init__(self, hedge=True):
+        self.hedge, self.side, self.heard = hedge, {}, []
+
+    def on_block(self, ctx):
+        if self.hedge:
+            self.heard += [(ctx.block, h["id"], h["px"]) for h in ctx.hedge_fills]
+            for oid, _px, sz, _liq in ctx.fills:
+                ctx.hedge("x", "sell" if self.side[oid] == "bid" else "buy", sz)
+        if ctx.block % 40 == 0:
+            for oid in list(ctx.open):
+                ctx.cancel(oid)
+            for i in range(3):
+                self.side[ctx.submit("bid", round(ctx.best_bid - i * 0.001, 3), 50)] = "bid"
+                self.side[ctx.submit("ask", round(ctx.best_ask + i * 0.001, 3), 50)] = "ask"
+
+
+@pytest.mark.parametrize("options", [{}, {"flow": "per_order"}, {"impact": True}])
+def test_ladders_random_delays_hedges_and_windows_together(sol, clock, tmp_path, options):
+    """A hedged ladder with drawn delays gives the same run whole and in two
+    windows, and its Hyperliquid leg is that of the plain simulator."""
+    fx = hyperghost.node_fixture_paths()
+    mid = tmp_path / "sol_1260155000_l4_checkpoint.json.gz"
+    sol.save_l4(str(mid), "SOL", block=1_260_155_000)
+    c0, c1 = fx["checkpoints"]
+    parts = [hyperghost.NodeReplay(fx["diffs"], fx["fills"], [c0, str(mid)], "SOL", 2, to_block=1_260_155_000),
+             hyperghost.NodeReplay(fx["diffs"], fx["fills"], [str(mid), c1], "SOL", 2)]
+    delays = hyperghost.Delays([(i * 400 * MS, a, 3 + (i * k) % 7) for i in range(500)
+                                for a, k in (("cancel", 3), ("alo", 5), ("taker", 2))], run_ms=10_000)
+    feed = {"x": _feed(list(range(clock[0][0] - 1_000 * MS, clock[1][-1] + 1_000 * MS, 50 * MS)), sz=1e6)}
+    opts = dict(latency=delays, seed=5, maker_fee=0.00015, **options)
+    runs = []
+    for data in (sol, parts):
+        s = Ladder()
+        runs.append((s, outside.simulate(data, s, feed, hedges={"x": outside.Hedge(5, 0.0004)}, **opts)))
+    (a, whole), (b, cut) = runs
+    assert whole.hedges.height == whole.fills.height > 50
+    assert whole.fills.equals(cut.fills) and whole.orders.equals(cut.orders)
+    assert whole.hedges.equals(cut.hedges) and whole.total == cut.total and a.heard == b.heard
+
+    plain = sol.simulate(Ladder(hedge=False), **opts)
+    assert plain.fills.equals(whole.fills) and plain.pnl == whole.pnl
+
+
 # --- the simulation is unchanged ----------------------------------------------
 
 

@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 import hyperghost
-from hyperghost import Delays, kit
+from hyperghost import Delays, backtest, kit
 
 
 @pytest.fixture(scope="module")
@@ -153,11 +153,26 @@ def test_passive_then_cross_survives_a_lost_cancel(sol):
     assert sim.orders["status"].to_list() == ["canceled", "expired"]
 
 
+def test_a_backtest_says_that_delays_were_drawn_once_or_lots_filled_twice():
+    drawn = Delays(log(), taker=6).to_dict()
+    cfg = {"strategy": "join_touch", "params": {"size": 0.5}, "latencies": [drawn],
+           "windows": [{"fixture": "xyz:GOLD"}]}
+    note = lambda c: ["one draw" in " ".join(c["caveats"]), "same traded lots" in " ".join(c["caveats"])]
+    assert note(backtest.break_even(cfg, workers=1)) == [True, False]
+    assert note(backtest.break_even({**cfg, "latencies": [2]}, workers=1)) == [False, False]
+    assert note(backtest.break_even({**cfg, "simulate": {"flow": "per_order"}}, workers=1)) == [True, True]
+
+
 def test_a_sweep_config_can_hold_delays():
     cfg = {"strategy": "join_touch", "grid": {"size": [0.5]},
            "simulate": {"latency": Delays(log(), taker=6).to_dict(), "seed": 2},
            "train": [{"fixture": "SOL"}], "test": [{"fixture": "xyz:GOLD"}]}
     json.dumps(cfg)
+    out = kit.sweep(cfg, workers=1)
+    assert any("one draw" in c for c in out["caveats"])
+    cfg["simulate"] = {"latency": 2}
+    assert not any("one draw" in c for c in kit.sweep(cfg, workers=1)["caveats"])
+    cfg["simulate"] = {"latency": Delays(log(), taker=6).to_dict(), "seed": 2}
     row = kit._run({"window": {"fixture": "SOL"}, "strategy": cfg["strategy"], "params": {"size": 0.5},
                     "simulate": cfg["simulate"], "horizon_blocks": 10})
     assert row["fills"] > 0

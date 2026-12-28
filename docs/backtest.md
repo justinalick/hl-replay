@@ -116,7 +116,7 @@ The oracle price is not in node data, so the last mid before the payment stands 
 ## Limits
 
 - **Fills:** the simulator misses real fills and nobody reacts to your orders ([limits.md](limits.md)). The intervals are about luck in the hours replayed, not about that.
-- **Delay:** one fixed delay per run. Real delays vary and bunch up.
+- **Delay:** one fixed delay per run. Real delays vary and bunch up; [drawn ones](random-delays.md) can be given instead, one draw per run.
 - **Ending position:** marked at the mid, with no cost to close it.
 - **Priority fees** are exact in total and spread over the orders that can have paid them, by notional, when PnL is cut into stretches.
 - **Reproduce:** the result holds the config, its SHA-256 and the hyperghost version. The same config gives the same result, random draws included.

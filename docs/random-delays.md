@@ -73,6 +73,6 @@ A cancel can land before the order it cancels when the order drew the longer del
 
 ## Reproducing a run
 
-`sim.assumptions["options"]["delays"]` records the seed, the number of samples, quantiles per kind and a SHA-256 of the samples, never the samples or an order id. `delays.to_dict()` is plain JSON, holds the delays with times counted from your first order, and can stand in for `latency` in `simulate` or in a `kit.sweep` config. It is still a trace of your trading activity, so keep it private.
+`sim.assumptions["options"]["delays"]` records the seed, the number of samples, quantiles per kind and a SHA-256 of the samples, never the samples or an order id. `delays.to_dict()` is plain JSON, holds the delays with times counted from your first order, and can stand in for `latency` in `simulate` or in the config of `kit.sweep`, `backtest.break_even` or `backtest.walk_forward`. There every run draws with the one `seed`, so variants face the same moments, but each number is a single draw, and the result's caveats say so. It is still a trace of your trading activity, so keep it private.
 
 Rust: `report.delays(run_ns, fixed)` builds a `Delays`, and `Simulator::new(...).with_delays(delays, seed)` uses it.
