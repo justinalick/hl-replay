@@ -231,6 +231,36 @@ pub fn join(
     trades: &[Trade],
     scale: Scale,
 ) -> Joined {
+    join_with(diffs, statuses, trades, scale, &Later::default())
+}
+
+/// What later windows say about the orders resting before a window: see
+/// [`super::hours::older_orders`].
+#[derive(Clone, Debug, Default)]
+pub struct Later {
+    /// Orders that only a later window touches.
+    pub seeds: Vec<SeedOrder>,
+    /// When an order was placed ([`SeedOrder::created_ns`]) and whether it
+    /// was triggered, for orders whose first status is in a later window.
+    pub placed: FxHashMap<u64, (u64, bool)>,
+    /// The later events of all those orders, in time order.
+    pub events: Vec<Event>,
+    /// Those that are post-only.
+    pub post_only: FxHashSet<u64>,
+    /// True when some later add names an `insertBefore`.
+    pub paid: bool,
+}
+
+/// [`join`], with what later windows know of the orders resting before the
+/// data. The seeds, and their order, are those of one join over all the
+/// windows.
+pub fn join_with(
+    diffs: &[RawDiff],
+    statuses: &[StatusRecord],
+    trades: &[Trade],
+    scale: Scale,
+    later: &Later,
+) -> Joined {
     let ix = StatusIndex::new(statuses);
     // A transfer away from the book leaves no diff, and its order has no
     // status. One that has a status stays, and must have its fill.
@@ -264,7 +294,13 @@ pub fn join(
         j.seed(d, &st);
         j.push(seq, d, ts, kind);
     }
-    j.finish()
+    for s in &mut j.out.seeds {
+        if let (None, Some(&(at, triggered))) = (s.created_ns, later.placed.get(&s.oid)) {
+            (s.created_ns, s.triggered) = (Some(at), triggered);
+        }
+    }
+    j.out.seeds.extend_from_slice(&later.seeds);
+    j.finish(later)
 }
 
 /// Working state of one [`join`] call.
@@ -484,7 +520,7 @@ impl<'a> Joiner<'a> {
         }
     }
 
-    fn finish(mut self) -> Joined {
+    fn finish(mut self, later: &Later) -> Joined {
         if let Some(t) = self.trades.get(self.next_trade) {
             self.out.issues.push(JoinIssue::TradeWithoutFill {
                 index: self.next_trade,
@@ -493,25 +529,23 @@ impl<'a> Joiner<'a> {
             });
         }
         self.out.trades = self.trades[..self.next_trade].to_vec();
+        // A size cut that is no trade takes the time of the event before it.
+        // With none before it in the data, the event after it is closest.
+        let events = &mut self.out.events;
+        if let Some(k) = events.iter().position(|e| e.ts_ns > 0) {
+            let ts_ns = events[k].ts_ns;
+            events[..k].iter_mut().for_each(|e| e.ts_ns = ts_ns);
+        }
         self.classify();
         queue_seeds(&mut self.out.seeds);
-        self.move_seeds_ahead();
+        self.move_seeds_ahead(later);
         self.out
     }
 
     /// Move seeds that a trade shows to stand ahead of others at their level,
     /// where the data leaves their order open (see the module docs).
-    fn move_seeds_ahead(&mut self) {
-        let paid_places = |e: &Event| {
-            matches!(
-                e.kind,
-                EventKind::Add {
-                    insert_before: Some(_),
-                    ..
-                }
-            )
-        };
-        let paid = self.out.events.iter().any(paid_places);
+    fn move_seeds_ahead(&mut self, later: &Later) {
+        let paid = later.paid || self.out.events.iter().any(is_paid_add);
         let seeds = &self.out.seeds;
         // Tied trigger orders are next to each other (`queue_seeds`).
         if !paid && !seeds.windows(2).any(|w| triggered_together(&w[0], &w[1])) {
@@ -533,6 +567,7 @@ impl<'a> Joiner<'a> {
             .out
             .events
             .iter()
+            .chain(&later.events)
             .filter_map(|e| match e.kind {
                 EventKind::Remove {
                     reason: RemoveReason::SystemCancel(_),
@@ -542,7 +577,7 @@ impl<'a> Joiner<'a> {
             .collect();
         let mut gone = vec![false; seeds.len()];
         let mut moved = 0;
-        for e in &self.out.events {
+        for e in self.out.events.iter().chain(&later.events) {
             let Some(&i) = index.get(&e.oid) else {
                 continue;
             };
@@ -556,7 +591,8 @@ impl<'a> Joiner<'a> {
                     };
                     let at = level.iter().position(|&k| k == i).unwrap_or(0);
                     let passed: Vec<usize> = level[..at].iter().filter(live).copied().collect();
-                    let may_pay = paid && self.is_post_only(e.oid);
+                    let may_pay =
+                        paid && (self.is_post_only(e.oid) || later.post_only.contains(&e.oid));
                     let order_open = |&k: &usize| {
                         may_pay && fee_reaches(&seeds[k], &seeds[i])
                             || triggered_together(&seeds[k], &seeds[i])
@@ -592,10 +628,24 @@ impl<'a> Joiner<'a> {
     }
 
     fn is_post_only(&self, oid: u64) -> bool {
-        self.ix
-            .first(oid)
-            .is_some_and(|r| r.tif_id == tif_id::ALO && !r.is_trigger)
+        self.ix.first(oid).is_some_and(is_post_only)
     }
+}
+
+/// Whether an order's first status in the data says it was post-only.
+pub(super) fn is_post_only(first: &StatusRecord) -> bool {
+    first.tif_id == tif_id::ALO && !first.is_trigger
+}
+
+/// Whether the event places an order that paid for its queue place.
+pub(super) fn is_paid_add(e: &Event) -> bool {
+    matches!(
+        e.kind,
+        EventKind::Add {
+            insert_before: Some(_),
+            ..
+        }
+    )
 }
 
 /// Whether an ALO priority fee could have put `later` in front of

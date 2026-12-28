@@ -1,6 +1,7 @@
 //! Oxford L4 dataset ingest (doi:10.5281/zenodo.18184441), DESIGN.md section 2.
 
 pub mod diff;
+pub mod hours;
 pub(crate) mod index;
 pub mod join;
 pub mod status;
@@ -9,7 +10,7 @@ pub(crate) mod testkit;
 pub mod trade;
 
 pub use diff::{DiffKind, RawDiff};
-pub use join::{Joined, join};
+pub use join::{Joined, Later, join, join_with};
 pub use status::{StatusRecord, parse_statuses};
 pub use trade::{Trade, parse_trades};
 
