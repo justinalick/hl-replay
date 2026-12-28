@@ -34,7 +34,8 @@ fn fixture() -> (Window, Scale) {
 /// `whole` cut into `n` windows of about equal time, each at a block.
 fn cut(whole: &Window, events: &[Event], n: u64) -> Vec<Window> {
     let (first, last) = (events[0].ts_ns, events.last().unwrap().ts_ns);
-    let piece = |ts: u64| (ts.saturating_sub(first) * n / (last - first + 1)).min(n - 1) as usize;
+    let length = (last - first) / n + 1;
+    let piece = |ts: u64| usize::try_from((ts.saturating_sub(first) / length).min(n - 1)).unwrap();
     let mut out: Vec<Window> = (0..n)
         .map(|_| Window {
             diffs: Vec::new(),
@@ -69,7 +70,7 @@ fn a_window_cut_in_pieces_replays_like_the_whole() {
             .collect();
         let (later, reach) = older_orders(&edges.iter().collect::<Vec<_>>());
         assert_eq!(reach, pieces.len());
-        assert!(!later.seeds.is_empty());
+        assert_ne!(later.seeds.len(), 0);
 
         let mut events: Vec<Event> = Vec::new();
         let mut carried: Option<Carried> = None;
