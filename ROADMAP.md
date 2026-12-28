@@ -566,6 +566,21 @@ Why: the maintainer approved it on 2026-12-27 ("Let's add them", to a ranked lis
 
 Scope: one weekend. No resting orders on two markets, no second order book beyond the best quote. Guide: [docs/outside-prices.md](docs/outside-prices.md).
 
+### M44. A fill test for other people's simulators
+
+Why: the matching cases of P2.12 are written by hand. Someone with their own simulator can check its rules on them, but not whether it fills the orders the exchange filled. An outside user already checks their own reader against ours ([issue 178](https://github.com/justinalick/hyperghost/issues/178)). Asked for by the maintainer on 2026-12-27 ("Let's add them"), as one of five features for high-frequency use.
+
+- [x] The file format and the scoring rules are written down and committed before anything is scored ([docs/fill-test.md](docs/fill-test.md))
+- [x] `make` turns a verified recording into a market file, an order list and the answers. The trades that hit the listed orders stay in the market file, without saying who was hit
+- [x] A test is written only if plain price-time priority, reading the public files alone, gets every answer
+- [x] `score` reads answers from any program, reports each group apart, and refuses incomplete or impossible answers
+- [x] A reference in plain Python that uses nothing from hyperghost, and a simulator that ignores the queue as the control that must fail
+- [x] hyperghost's own simulator is scored by the same rules, and the result is published whatever it is
+
+Built 2026-12-27 as [`hyperghost fill-test`](docs/fill-test.md). hyperghost's default finds 274 of 293 filled orders on SOL and 22 of 36 on xyz:GOLD. Not done: running a third party's simulator through it.
+
+Scope: one to one and a half weekends, public recordings and the user's own. It tests who gets a trade, not latency or how others react.
+
 **If time runs short,** M42 waits first, then M40, then M39. No shipped feature is removed to make room.
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.

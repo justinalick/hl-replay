@@ -4,7 +4,7 @@ on the data the wheel bundles.
 
     python -I scripts/check_wheel_cli.py <python of the clean environment>
 
-Runs `--version`, `check`, `extract` and `export hftbacktest` on the
+Runs `--version`, `check`, `extract`, `export hftbacktest` and `fill-test` on the
 bundled SOL node fixture, checks their exit status and output, and replays
 the extracted archive. Exits nonzero with the failing command on error.
 Works on Linux, macOS and Windows.
@@ -83,9 +83,16 @@ def main() -> None:
     if not npy.exists() or npy.stat().st_size < 1000:
         fail(f"export wrote no feed: {sorted(p.name for p in feeds.iterdir()) if feeds.exists() else []}")
 
+    test = work / "fill-test"
+    run("fill-test", "make", fixture, "SOL", "2", str(test))
+    (work / "fills.jsonl").write_text(run("fill-test", "run", str(test)), encoding="utf-8")
+    score = json.loads(run("fill-test", "score", str(test), str(work / "fills.jsonl")))
+    if not 0 < score["filled"]["found"] <= score["filled"]["orders"]:
+        fail(f"fill-test scored nothing: {score}")
+
     run("check", str(work / "no-such-dir"), expect=2)
     run("no-such-command", expect=2)
-    print("ok: the wheel's hyperghost command ran check, extract and export")
+    print("ok: the wheel's hyperghost command ran check, extract, export and fill-test")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **New: `hyperghost fill-test` checks any fill simulator against real orders** ([docs/fill-test.md](docs/fill-test.md)). `make` turns a node recording into a market file, a list of real orders taken out of it, and what each one traded. Your simulator, in any language, says what filled; `score` compares. The trades that hit the listed orders stay in the market, without saying who was hit, so the test doesn't have the held-out test's flaw. No test is written unless plain price-time priority gets every answer from the public files alone. `scripts/fill_test_reference.py` does that without hyperghost, and also has the control: filling on any trade at the price wrongly fills 100 of 102 SOL orders that the queue passed over.
+  - hyperghost's own simulator finds 274 of 293 filled SOL orders and 22 of 36 on xyz:GOLD, or 282 and 35 when it assumes orders land first in their block. Every miss is an order whose place in the queue it can't know.
+  - Rust: `fill_test::{make, solve, simulate, score}`.
+
+  **Still can't do (fill test):** use Oxford-format hours (they lack the full opening book), ask about orders that take, or test latency.
 - **New: outside prices and a hedge on a second market** ([docs/outside-prices.md](docs/outside-prices.md)). `hyperghost.outside.simulate` gives a strategy prices from Binance, another Hyperliquid market or your own signal, each from when your machine received it, and lets it hedge there with taker orders. A strategy has a block when your node had written it, not at the block's stamp (245 ms earlier at the median in the bundled SOL recording), and never sees a price received after its order must have been sent. `sim.hedges`, `sim.hedge_pnl` and `sim.total` report the second leg and both together. Works across hours, with `simulate_segments` windows. The Hyperliquid leg is simulated as before.
 
   **Still can't do (outside prices):** rest orders on two markets at once, walk past the best quote on the hedge venue, draw random hedge delays, count funding or a USDC/USDT gap, or run inside `kit.sweep`. No outside recording is included, and hedge fills are not checked against real ones.
@@ -34,6 +39,8 @@
   **Still can't do (manifest):** keep private data private (a digest of a small block can be guessed), show which of two readers is right, or cover live or Oxford data. The format can still change.
 
 - **The placement bracket with real fee rates.** With each twin paying its own order's priority fee (`examples/holdout_paid --first-in-block`, `scripts/fidelity_paid.py bracket`), the two settings sit on either side of the real place: 64.0% last in block, 65.3% at the exact place, 66.3% first in block, on 5.3 M held-out orders. First in block also fills orders that never traded, for 5.3% of real fill notional, so it stays a bound and the default stays the default ([docs](docs/fidelity-node.md#the-bracket-with-real-fee-rates)).
+
+- **The rejected-order test was run and does not measure what it was meant to** ([docs/unsent-rejected.md](docs/unsent-rejected.md)). On 387 coin-hours of July 2026 the simulator fills post-only orders the exchange rejected at 0.30 [0.26, 0.35] of the rate their paired accepted orders really filled. A split made after that result shows the two groups are not alike (0.51 when the pair came before the rejection, 0.15 when it came after), so the number is reported as a failed comparison, not as the simulator's bias. `examples/rejected_hour`, `scripts/unsent_rejected.py`, sums in `study/fidelity-july/rejected_sums.json.gz`.
 
 ## 0.13.0 (2026-12-27)
 

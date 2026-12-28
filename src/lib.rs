@@ -83,6 +83,7 @@ pub mod event;
 pub mod execution_cost;
 pub mod extract;
 pub mod fidelity;
+pub mod fill_test;
 pub mod hftbacktest;
 pub mod latency;
 pub mod levels;

@@ -255,6 +255,8 @@ target/debug/hyperghost matching --seed 42 --verify-trace observed.json
 
 Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timing. They contain no expected answers. The generator varies both sides, sizes, prices and timing across seven patterns covering competing IOCs, price and time priority with optional cancels, blocked prints, resting and filled replacements, GTC cancellations and multi-level sweeps. The two engines can still share a mistaken assumption. The generator does not model arbitrary exchange traffic.
 
+To check your engine on real orders instead of written cases, use the [fill test](fill-test.md).
+
 #### Check recorded orders
 
 ```sh
