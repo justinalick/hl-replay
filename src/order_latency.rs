@@ -68,7 +68,8 @@ pub struct LogRow {
 /// `tif` (`alo`, `gtc` or `ioc`) are optional, other columns are ignored. Without a header the columns
 /// are `oid,sent_ns,cancel_sent_ns,ack_ns,cancel_ack_ns`, so the file
 /// `own-orders --sent` reads works here unchanged. Empty fields are
-/// missing values; `#` starts a comment line.
+/// missing values; `#` starts a comment line. A byte-order mark before the
+/// first line, which spreadsheets write into "CSV UTF-8", is passed over.
 ///
 /// # Errors
 ///
@@ -89,7 +90,7 @@ pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
     let mut first = true;
     for (i, line) in r.lines().enumerate() {
         let line = line.map_err(|e| e.to_string())?;
-        let t = line.trim();
+        let t = crate::own::without_mark(i, &line).trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
@@ -1777,6 +1778,18 @@ mod tests {
         assert_eq!(r.write_lag_ms, None);
         assert_eq!(r.place.chain_blocks, BTreeMap::from([(1, 1)]));
         assert!(r.to_text().contains("READS SHORT"));
+    }
+
+    /// A spreadsheet saves "CSV UTF-8" with a byte-order mark before the
+    /// first field. It is no part of a column's name or of an oid.
+    #[test]
+    fn a_byte_order_mark_before_the_log_is_passed_over() {
+        let rows = read_log("\u{feff}oid,sent_ns\n5,100\n".as_bytes()).unwrap();
+        assert_eq!(rows, vec![row(5, 100)]);
+        let rows = read_log("\u{feff}5,100,\n6,200,\n".as_bytes()).unwrap();
+        assert_eq!(rows, vec![row(5, 100), row(6, 200)]);
+        // On a later line it is still damage.
+        assert!(read_log("oid,sent_ns\n\u{feff}5,100\n".as_bytes()).is_err());
     }
 
     #[test]

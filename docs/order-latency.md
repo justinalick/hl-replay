@@ -49,7 +49,7 @@ The log is CSV with a header. Times are ns since the Unix epoch on your clock.
 | `cancel_ack_ns` | no | Read, not used yet |
 | `tif` | no | `Alo`, `Gtc` or `Ioc`. Splits the report by kind of action; Hyperliquid lets post-only orders and cancels run ahead of the others. Without it, an order with a taker fill counts as a taker and any other as post-only |
 
-A file with no header is read as `oid,sent_ns,cancel_sent_ns`, the file `own-orders --sent` takes. Times in seconds, milliseconds or microseconds are not converted: every order then falls before the data, and the report says which unit it thinks it saw.
+A file with no header is read as `oid,sent_ns,cancel_sent_ns`, the file `own-orders --sent` takes. A byte-order mark at the start of the file, which spreadsheets write when they save as "CSV UTF-8", is passed over, here and by `own-orders --sent`. Times in seconds, milliseconds or microseconds are not converted: every order then falls before the data, and the report says which unit it thinks it saw.
 
 Options: `--fills` adds orders that only took liquidity (they leave no book diff; their first taker fill marks the block) and makes cancels measurable. `--clock-offset-ms x` is your clock minus the node's, if you know it. `--feed-delay-ms x` is the time from the node writing a line to your strategy having read it. `--basis block-time` counts from block stamps. `--json` prints the report with `sim_latency`; `--per-order` adds one row per order, with oids, so keep that output private. The text and the default JSON hold no oid, price or address.
 

@@ -172,9 +172,20 @@ pub fn oids_in_export(json: &str, coin: &str) -> Result<FxHashSet<u64>, serde_js
     Ok(out)
 }
 
+/// Line `i` of a file (from 0) without the byte-order mark that
+/// spreadsheets write before the first line of a "CSV UTF-8" file. With it,
+/// the first field is no number and no column name.
+pub(crate) fn without_mark(i: usize, line: &str) -> &str {
+    match line.strip_prefix('\u{feff}') {
+        Some(rest) if i == 0 => rest,
+        _ => line,
+    }
+}
+
 /// Read send times: CSV lines `oid,sent_ns` or `oid,sent_ns,cancel_sent_ns`
 /// (the last field may be empty). A first line that does not start with a
-/// digit is a header; `#` starts a comment line.
+/// digit is a header; `#` starts a comment line. A byte-order mark before
+/// the first line is passed over.
 ///
 /// # Errors
 ///
@@ -184,7 +195,7 @@ pub fn read_sent(r: impl BufRead) -> Result<FxHashMap<u64, Sent>, String> {
     let mut out = FxHashMap::default();
     for (i, line) in r.lines().enumerate() {
         let line = line.map_err(|e| e.to_string())?;
-        let t = line.trim();
+        let t = without_mark(i, &line).trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
@@ -1239,6 +1250,26 @@ mod tests {
             }
         );
         assert!(read_sent("x\n7,abc\n".as_bytes()).is_err());
+    }
+
+    /// A spreadsheet saves "CSV UTF-8" with a byte-order mark before the
+    /// first field. A first line that starts with it and then a digit is
+    /// an order, not a header to skip.
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_send_time() {
+        let m = read_sent("\u{feff}5,100\n6,200,300\n".as_bytes()).unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m[&5],
+            Sent {
+                place_ns: 100,
+                cancel_ns: None
+            }
+        );
+        let m = read_sent("\u{feff}oid,sent_ns\n5,100\n".as_bytes()).unwrap();
+        assert_eq!(m.len(), 1);
+        // On a later line it is still damage.
+        assert!(read_sent("5,100\n\u{feff}6,200\n".as_bytes()).is_err());
     }
 
     #[test]
