@@ -2081,7 +2081,7 @@ fn check_fills(r: &NodeReport) -> Result<(), Violation> {
             ),
         ));
     }
-    let unexplained = r.resizes - r.resizes_reduce_only;
+    let unexplained = r.resizes.saturating_sub(r.resizes_reduce_only);
     let updates = r.fills + unexplained;
     #[allow(clippy::cast_precision_loss)]
     if updates > 0 && unexplained as f64 > MAX_RESIZE_SHARE * updates as f64 {
@@ -2251,7 +2251,7 @@ pub fn verified_replay<'a>(
     report.seeds = seed.len();
     let rec_report = crate::reconcile::Report {
         events: kept.len(),
-        blocks: report.blocks_with_events - report.blocks_unchecked,
+        blocks: blocks_in(kept),
         whole_book_checks: later.len(),
         seeds: seed.len(),
         ..Default::default()
@@ -2654,6 +2654,49 @@ mod tests {
                 .check,
             "seed"
         );
+    }
+
+    /// The blocks a verified replay covers are counted from the events it
+    /// keeps, and the fills check takes any counts: `NodeData` has public
+    /// fields, so a caller can hand over events of their own with a report
+    /// that was never filled in.
+    #[test]
+    fn a_report_that_was_never_filled_in_breaks_no_count() {
+        let seed = read_checkpoint(CK.as_bytes(), "SOL", Scale::perp(2), Some(100)).unwrap();
+        let cancel = |oid: u64| {
+            format!(
+                r#"{{"user":"u","oid":{oid},"coin":"SOL","side":"B","px":"10.0","raw_book_diff":"remove"}}"#
+            )
+        };
+        let diffs = [line(101, &cancel(1)), line(102, &cancel(2))];
+        let mut d = data(&diffs, &[line(101, ""), line(102, "")]);
+        // The book after block 101; block 102 comes after the last checkpoint.
+        let after = read_checkpoint(
+            r#"[["SOL",[[
+              {"coin":"SOL","side":"B","limitPx":"10.0","sz":"2.0","oid":2,"isTrigger":false}],[
+              {"coin":"SOL","side":"A","limitPx":"11.0","sz":"3.0","oid":4,"isTrigger":false}]]]]"#
+                .as_bytes(),
+            "SOL",
+            Scale::perp(2),
+            Some(101),
+        )
+        .unwrap();
+        let counts = |d: &NodeData| {
+            let (r, rep) =
+                verified_replay(d, &[seed.clone(), after.clone()], ReplayConfig::default())
+                    .unwrap();
+            (r.report().events, r.report().blocks, rep.blocks_unchecked)
+        };
+        assert_eq!(d.report.blocks_with_events, 2);
+        assert_eq!(counts(&d), (1, 1, 1));
+        d.report = NodeReport::default();
+        assert_eq!(counts(&d), (1, 1, 1));
+
+        let more_than_all = NodeReport {
+            resizes_reduce_only: 1,
+            ..NodeReport::default()
+        };
+        assert!(check_fills(&more_than_all).is_ok());
     }
 
     /// One pass over files with several coins gives each coin what reading
