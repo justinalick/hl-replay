@@ -22,6 +22,9 @@ def test_report(replay):
     assert replay.report["events"] == 173_367
     assert replay.report["blocks"] == 1_776
     assert replay.report["blocks_with_several_batches"] == 6
+    # The whole book is checked after the first block, every 64th and the
+    # last; in between, the levels each block touched.
+    assert replay.report["whole_book_checks"] == 29
     assert replay.report["modifies"] == 933
     assert replay.report["fills"] == 3_253
     # 175 fills were taken by TWAP slices, which have no order status. 60 of
@@ -30,6 +33,20 @@ def test_report(replay):
     assert replay.report["fills_time_confirmed"] == 3_253 - 60
     assert replay.report["fills_size_confirmed"] == 2_504
     assert replay.report["resizes"] == 9
+
+
+def test_the_whole_book_can_be_checked_after_every_block(replay, monkeypatch):
+    monkeypatch.setenv("HYPERGHOST_FULL_BOOK_CHECK", "1")
+    whole = hyperghost.OxfordReplay(
+        FIX / "btc_20251201_00_book_diffs.jsonl.gz",
+        FIX / "btc_20251201_00_order_statuses.bin.gz",
+        FIX / "btc_20251201_00_trades.jsonl.gz",
+        coin="BTC",
+    )
+    assert whole.report["whole_book_checks"] == whole.report["blocks"] == 1_776
+    counts = dict(whole.report, whole_book_checks=29)
+    assert counts == replay.report
+    assert whole.events().equals(replay.events())
 
 
 def test_events(replay):

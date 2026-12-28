@@ -583,23 +583,28 @@ impl Book {
 
     /// [`Self::check_structure`] for the levels at `touched` only: each
     /// one's list links, its orders' side, price and index entries, and its
-    /// total and count. A price with no level left has nothing to check.
+    /// total and count. Returns how many orders of size zero those levels
+    /// hold. A price with no level left has nothing to check. Name each
+    /// level once: one named twice has its empty orders counted twice.
     ///
     /// Every operation on the book changes one level, so after a full check
     /// the levels a run of operations did not touch still hold. What this
     /// leaves to the next full check: that the levels together hold exactly
-    /// the indexed orders, and the count of zero-size orders.
+    /// the indexed orders. The book's own count of zero-size orders
+    /// ([`Self::zero_size_orders`]) is the caller's to compare with the
+    /// number returned, when it knows that no other level holds one.
     ///
     /// # Errors
     ///
     /// Returns a description of the first broken invariant.
-    pub fn check_levels(&self, touched: &[(Side, Px)]) -> Result<(), String> {
+    pub fn check_levels(&self, touched: &[(Side, Px)]) -> Result<usize, String> {
+        let mut zero_sized = 0;
         for &(side, px) in touched {
             if let Some(l) = self.levels_ref(side).get(px) {
-                self.check_level(side, px, l)?;
+                zero_sized += self.check_level(side, px, l)?.1;
             }
         }
-        Ok(())
+        Ok(zero_sized)
     }
 
     /// One level's invariants; returns its order count and how many of its
@@ -645,6 +650,16 @@ impl Book {
     pub(crate) fn corrupt_for_test(&mut self) {
         self.zero_sized += 1;
     }
+
+    /// Break the total of the level at `px`, which must exist. For tests of
+    /// what a check of other levels leaves unread.
+    pub(crate) fn corrupt_level_for_test(&mut self, side: Side, px: Px) {
+        let levels = match side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        };
+        levels.get_mut(px).expect("no level at that price").total += 1;
+    }
 }
 
 #[cfg(test)]
@@ -652,7 +667,8 @@ mod tests {
     use super::*;
 
     /// The check of named levels finds a broken level when it is named, and
-    /// reads no other. A price with no level passes.
+    /// reads no other. A price with no level passes. It counts the emptied
+    /// orders of the levels it reads.
     #[test]
     fn check_levels_reads_the_named_levels_only() {
         let mut b = Book::with_capacity(8, 4);
@@ -664,9 +680,13 @@ mod tests {
             (Side::Ask, Px(101)),
             (Side::Ask, Px(999)),
         ];
-        b.check_levels(&all).unwrap();
+        assert_eq!(b.check_levels(&all), Ok(0));
+        b.fill(3, Sz(2), Sz(0)).unwrap();
+        assert_eq!(b.check_levels(&all), Ok(1));
+        assert_eq!(b.check_levels(&[(Side::Bid, Px(100))]), Ok(0));
+        assert_eq!(b.zero_size_orders(), 1);
         b.bids.get_mut(Px(100)).unwrap().total += 1;
-        b.check_levels(&[(Side::Ask, Px(101))]).unwrap();
+        assert_eq!(b.check_levels(&[(Side::Ask, Px(101))]), Ok(1));
         assert!(b.check_levels(&all).unwrap_err().contains("px 100"));
         assert!(b.check_structure().is_err());
     }

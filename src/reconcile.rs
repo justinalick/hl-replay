@@ -4,7 +4,10 @@
 //! fatal. Each check has a name, reported in [`Violation::check`].
 //!
 //! 1. Book invariants after every block: list and level structure, no order
-//!    of size zero left resting, best bid below best ask.
+//!    of size zero left resting, best bid below best ask. The structure is
+//!    checked at the price levels the block's events touched, and across
+//!    the whole book after the first block, every 64th and the last;
+//!    [`BookCheck::EveryBlock`] checks the whole book every time.
 //! 2. Cross-stream consistency per event, against the order statuses and
 //!    the trade file:
 //!    - Adds. Every add has an `open` or `triggered` status with its side
@@ -105,10 +108,67 @@ pub const CHECKS: [&str; 28] = [
     "no order outlives its terminal status",
 ];
 
-/// The book's whole structure is checked after the first block, after every
-/// this many blocks and after the last; in between, only the levels each
-/// block touched ([`Book::check_levels`]).
-const FULL_CHECK_EVERY: usize = 64;
+/// Under [`BookCheck::Touched`] the whole book is checked after the first
+/// block, after every this many blocks and after the last.
+const WHOLE_BOOK_EVERY: usize = 64;
+
+/// How often a reconciling replay checks the structure of its whole book
+/// ([`Book::check_structure`]): every order's links and index entry, every
+/// level's total and count, and that the levels hold exactly the indexed
+/// orders. It is a check of the book code, not of the data, and every other
+/// check runs the same under both settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BookCheck {
+    /// After each block, the price levels its events touched
+    /// ([`Book::check_levels`]), with the book's count of emptied orders;
+    /// the whole book after the first block, after every 64th and after
+    /// the last.
+    ///
+    /// An operation on the book changes the level it names, so this finds
+    /// what the whole-book check finds, in the same block, with one
+    /// exception: a fault in the book code that damages a level no event of
+    /// the block named, or leaves an order outside every level, is reported
+    /// up to 64 blocks later, and not at all if it is undone before then.
+    /// The book a replay ends with is always checked whole.
+    #[default]
+    Touched,
+    /// The whole book after every block. On a busy hour this is the
+    /// largest single cost of reconciling: every resting order is visited
+    /// once per block.
+    EveryBlock,
+}
+
+impl BookCheck {
+    /// The environment variable that [`Self::from_env`] reads.
+    pub const ENV: &'static str = "HYPERGHOST_FULL_BOOK_CHECK";
+
+    /// [`Self::EveryBlock`] when the environment variable
+    /// `HYPERGHOST_FULL_BOOK_CHECK` is set to anything but nothing or `0`,
+    /// and [`Self::Touched`] otherwise. [`replay_oxford`] and
+    /// [`verified_replay`] choose with this, so the variable reaches every
+    /// caller: the command line, the Python package and the benches.
+    /// [`Report::whole_book_checks`] shows which one ran.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_var(std::env::var_os(Self::ENV).as_deref())
+    }
+
+    fn from_var(value: Option<&std::ffi::OsStr>) -> Self {
+        match value {
+            Some(v) if !v.is_empty() && v != "0" => Self::EveryBlock,
+            _ => Self::Touched,
+        }
+    }
+
+    /// Whether the whole book is due after a block, `blocks_done` blocks
+    /// having been checked before it.
+    fn whole_book_due(self, blocks_done: usize) -> bool {
+        match self {
+            Self::Touched => blocks_done.is_multiple_of(WHOLE_BOOK_EVERY),
+            Self::EveryBlock => true,
+        }
+    }
+}
 
 /// A failed check, with enough context to debug it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +214,11 @@ pub struct Report {
     /// Of those, blocks whose events are not one sorted run, so the replay
     /// splits them into several batches (see [`crate::replay::Batch`]).
     pub blocks_with_several_batches: usize,
+    /// Times the structure of the whole book was checked: once per block
+    /// under [`BookCheck::EveryBlock`], and after the first block, every
+    /// 64th and the last under [`BookCheck::Touched`]. For node data, the
+    /// checkpoints compared.
+    pub whole_book_checks: usize,
     /// User cancels that are the first half of a modify.
     pub modifies: usize,
     /// Seed orders inserted before the first event.
@@ -335,7 +400,10 @@ pub fn verified_replay<'a>(
     })
 }
 
-/// Replay joined Oxford events with full reconciliation.
+/// Replay joined Oxford events with full reconciliation. The structure of
+/// the book is checked as [`BookCheck::from_env`] says: at the levels each
+/// block touched, unless `HYPERGHOST_FULL_BOOK_CHECK` asks for the whole
+/// book after every block.
 ///
 /// # Errors
 ///
@@ -345,6 +413,22 @@ pub fn replay_oxford(
     joined: &Joined,
     statuses: &[StatusRecord],
     scale: Scale,
+) -> Result<(Book, Report), Violation> {
+    replay_oxford_with(joined, statuses, scale, BookCheck::from_env())
+}
+
+/// [`replay_oxford`] with the book check named by the caller, whatever the
+/// environment says. The book and every count but
+/// [`Report::whole_book_checks`] are the same under both.
+///
+/// # Errors
+///
+/// Returns the first [`Violation`], as [`replay_oxford`] does.
+pub fn replay_oxford_with(
+    joined: &Joined,
+    statuses: &[StatusRecord],
+    scale: Scale,
+    check: BookCheck,
 ) -> Result<(Book, Report), Violation> {
     if let Some(issue) = joined.issues.first() {
         return Err(join_violation(issue));
@@ -407,12 +491,9 @@ pub fn replay_oxford(
     let mut touched: Vec<(Side, Px)> = Vec::with_capacity(256);
     for e in &joined.events {
         if group_ts.is_some_and(|t| t != e.ts_ns) {
-            check_group(
-                &book,
-                e.seq,
-                &mut touched,
-                report.blocks.is_multiple_of(FULL_CHECK_EVERY),
-            )?;
+            let whole = check.whole_book_due(report.blocks);
+            check_group(&book, e.seq, &mut touched, whole)?;
+            report.whole_book_checks += usize::from(whole);
             report.blocks += 1;
             report.blocks_with_several_batches += usize::from(split);
             (prev_class, split) = (Class::ORDER[0], false);
@@ -444,6 +525,7 @@ pub fn replay_oxford(
     }
     if group_ts.is_some() {
         check_group(&book, u64::MAX, &mut touched, true)?;
+        report.whole_book_checks += 1;
         report.blocks += 1;
         report.blocks_with_several_batches += usize::from(split);
     }
@@ -825,20 +907,36 @@ fn check_priority(book: &Book, e: &Event, skipped: &FxHashMap<u64, u64>) -> Resu
     Ok(())
 }
 
-/// The checks at the end of a block. The book's structure is checked in
-/// full when `full` is set, and otherwise at the levels the block's events
+/// The checks at the end of a block. The book's structure is checked whole
+/// when `whole` is set, and otherwise at the levels the block's events
 /// touched, which are the only ones a block can have changed.
 fn check_group(
     book: &Book,
     next_seq: u64,
     touched: &mut Vec<(Side, Px)>,
-    full: bool,
+    whole: bool,
 ) -> Result<(), Violation> {
     let seq = (next_seq != u64::MAX).then_some(next_seq);
-    let structure = if full {
+    let structure = if whole {
         book.check_structure()
     } else {
-        book.check_levels(touched)
+        // A block often comes back to a level it left: read each once.
+        touched.sort_unstable_by_key(|&(side, px)| (side == Side::Ask, px));
+        touched.dedup();
+        // The block before ended with no emptied order anywhere (the check
+        // below), so every one there is now sits at a touched level, and
+        // the book's own count must be the count of those.
+        book.check_levels(touched).and_then(|emptied| {
+            if emptied == book.zero_size_orders() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{emptied} orders have size zero at the levels the block touched, the book \
+                     counts {}",
+                    book.zero_size_orders()
+                ))
+            }
+        })
     };
     touched.clear();
     structure.map_err(|detail| Violation {
@@ -1652,6 +1750,98 @@ mod tests {
         let full = |seq| check_group(&book, seq, &mut Vec::new(), true).unwrap_err();
         assert_eq!(full(7).seq, Some(7));
         assert_eq!(full(u64::MAX).seq, None);
+    }
+
+    /// `HYPERGHOST_FULL_BOOK_CHECK` asks for the whole book after every
+    /// block when it is set to anything but nothing or `0`.
+    #[test]
+    fn the_environment_names_the_book_check() {
+        let named = |v: Option<&str>| BookCheck::from_var(v.map(std::ffi::OsStr::new));
+        assert_eq!(BookCheck::default(), BookCheck::Touched);
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(named(off), BookCheck::Touched, "{off:?}");
+        }
+        for on in ["1", "true", "yes"] {
+            assert_eq!(named(Some(on)), BookCheck::EveryBlock, "{on}");
+        }
+    }
+
+    /// The lighter check reads the whole book after the first block and
+    /// after every 64th. The last block is checked whole wherever it falls.
+    #[test]
+    fn the_whole_book_is_due_after_the_first_block_and_every_64th() {
+        let due = |check: BookCheck| -> Vec<usize> {
+            (0..200)
+                .filter(|&done| check.whole_book_due(done))
+                .collect()
+        };
+        assert_eq!(due(BookCheck::Touched), [0, 64, 128, 192]);
+        assert_eq!(due(BookCheck::EveryBlock), (0..200).collect::<Vec<_>>());
+    }
+
+    /// Both book checks pass the same stream and leave the same book and
+    /// the same counts; only the number of whole-book checks differs. The
+    /// stream has five blocks: the lighter check reads the whole book after
+    /// the first and after the last.
+    #[test]
+    fn both_book_checks_agree() {
+        let c = valid();
+        let run = |check| replay_oxford_with(&c.join(), &c.statuses, SCALE, check).unwrap();
+        let (light_book, light) = run(BookCheck::Touched);
+        let (whole_book, whole) = run(BookCheck::EveryBlock);
+        assert_eq!(light_book.snapshot(), whole_book.snapshot());
+        assert_eq!((light.blocks, light.whole_book_checks), (5, 2));
+        assert_eq!((whole.blocks, whole.whole_book_checks), (5, 5));
+        let rest = |r: Report| Report {
+            whole_book_checks: 0,
+            ..r
+        };
+        assert_eq!(rest(light), rest(whole));
+    }
+
+    /// What the lighter check finds in the block where it happens, and the
+    /// one thing it leaves to the next whole-book check.
+    #[test]
+    fn the_lighter_check_reads_the_touched_levels_and_the_count_of_emptied_orders() {
+        const EMPTY: &str = "no zero-size order rests at a block boundary";
+        let (bid, ask) = ((BID, Px(PX)), (ASK, Px(PX + 10)));
+        let fresh = || {
+            let mut book = Book::default();
+            book.add(1, BID, bid.1, Sz(SZ), None).unwrap();
+            book.add(2, ASK, ask.1, Sz(SZ), None).unwrap();
+            book
+        };
+        let light = |book: &Book, at: &[(Side, Px)]| check_group(book, 0, &mut at.to_vec(), false);
+        let whole = |book: &Book| check_group(book, 0, &mut Vec::new(), true);
+
+        // A level the block came back to is read once, and a level that is
+        // gone has nothing to read.
+        let book = fresh();
+        light(&book, &[bid, ask, bid, (ASK, Px(PX + 99))]).unwrap();
+
+        // An order emptied by a trade and not removed fails the same check
+        // under both.
+        let mut book = fresh();
+        book.fill(1, Sz(SZ), Sz(0)).unwrap();
+        assert_eq!(light(&book, &[bid]).unwrap_err().check, EMPTY);
+        assert_eq!(whole(&book).unwrap_err().check, EMPTY);
+
+        // The book's count of emptied orders is wrong: found in the same
+        // block, whichever level the block touched.
+        let mut book = fresh();
+        book.corrupt_for_test();
+        let err = light(&book, &[ask]).unwrap_err();
+        assert_eq!(err.check, "book structure");
+        assert!(err.detail.ends_with("the book counts 1"), "{}", err.detail);
+
+        // A level's total is wrong. The lighter check finds it when the
+        // block touched that level. When it did not, the fault waits for
+        // the next whole-book check.
+        let mut book = fresh();
+        book.corrupt_level_for_test(BID, bid.1);
+        assert_eq!(light(&book, &[bid]).unwrap_err().check, "book structure");
+        light(&book, &[ask]).unwrap();
+        assert_eq!(whole(&book).unwrap_err().check, "book structure");
     }
 
     /// The trade file and the statuses must agree on what each order took,

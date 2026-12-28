@@ -9,7 +9,7 @@ use hyperghost::oxford::{
     self,
     status::{status_id, tif_id},
 };
-use hyperghost::reconcile::{Report, replay_oxford};
+use hyperghost::reconcile::{BookCheck, Report, replay_oxford, replay_oxford_with};
 use hyperghost::{Class, EventKind, RemoveReason, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
@@ -36,8 +36,8 @@ fn fixture_counts_match_manifest() {
 fn fixture_reconciles() {
     let f = common::load();
     let joined = f.join();
-    let (book, report) =
-        replay_oxford(&joined, &f.statuses, f.scale).unwrap_or_else(|v| panic!("{v}"));
+    let (book, report) = replay_oxford_with(&joined, &f.statuses, f.scale, BookCheck::Touched)
+        .unwrap_or_else(|v| panic!("{v}"));
     println!("{report:#?}");
     assert_eq!(report.events, f.diffs.len());
     assert_eq!(
@@ -57,6 +57,8 @@ fn fixture_reconciles() {
             events: 173_367,
             blocks: 1776,
             blocks_with_several_batches: 6,
+            // After the first block, every 64th and the last.
+            whole_book_checks: 29,
             modifies: 933,
             seeds: 1982,
             seeds_moved_ahead: 0,
@@ -89,6 +91,35 @@ fn fixture_reconciles() {
     assert_eq!((twap, report.fills_time_confirmed), (175, 3253 - 60));
     assert_eq!(report.fills_size_confirmed, 2504);
     assert!(book.best_bid() < book.best_ask());
+}
+
+/// The whole-book check after every block passes the fixture too, and leaves
+/// the same book and the same counts as the lighter default: the two differ
+/// in how soon a fault in the book code would show, not in what they accept.
+#[test]
+fn fixture_reconciles_with_the_whole_book_checked_after_every_block() {
+    let f = common::load();
+    let joined = f.join();
+    let run = |check| {
+        replay_oxford_with(&joined, &f.statuses, f.scale, check).unwrap_or_else(|v| panic!("{v}"))
+    };
+    let (light_book, light) = run(BookCheck::Touched);
+    let (whole_book, whole) = run(BookCheck::EveryBlock);
+    assert_eq!(light_book.snapshot(), whole_book.snapshot());
+    assert_eq!(
+        (light.whole_book_checks, whole.whole_book_checks),
+        (29, 1776)
+    );
+    assert_eq!(
+        Report {
+            whole_book_checks: 0,
+            ..light
+        },
+        Report {
+            whole_book_checks: 0,
+            ..whole
+        }
+    );
 }
 
 /// Audit finding 2: v0.1.1 gave a fill the previous diff's time unless the

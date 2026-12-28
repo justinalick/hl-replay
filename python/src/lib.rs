@@ -152,6 +152,7 @@ fn oxford_session(
             ("events", r.events),
             ("blocks", r.blocks),
             ("blocks_with_several_batches", r.blocks_with_several_batches),
+            ("whole_book_checks", r.whole_book_checks),
             ("modifies", r.modifies),
             ("seeds", r.seeds),
             ("seeds_moved_ahead", r.seeds_moved_ahead),
