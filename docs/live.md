@@ -38,6 +38,46 @@ for update in reader.block_updates(depth=5):
 - Each market frame contains `l2` and `l4` in the same tuple formats as the corresponding live accessors, scoped to the selected levels. Executions cover all prices and retain native event order. Side B means an aggressive buy and A a sell. Only matched maker fills count. A resize, cancellation, hypothetical fill or final removal after a fill never creates another print. The terminal trade key combines height and native sequence per market. It is a local identifier.
 - Reset local state before consuming a frame with `reset=True`. Only serving books are published. A gap or checkpoint mismatch can invalidate prior observations. A new checkpoint establishes a fresh boundary. Recover missing periods from verified archives where available. Monitor verified height, lag and disk usage when consuming bursts.
 
+## Can I still use the last frame?
+
+A serving reader can be catching up. Use the timestamp of the delivered
+frame. A strategy that checks only on arrival cannot notice silence.
+With a build from this checkout, run the following on a single thread
+on **every timer tick**, even when there is no new block. Supply your own
+limits. On our mainnet node the newest block was 0.84 s old at the median, and
+the distance to the last matched checkpoint climbs past 10,000 blocks with the
+node's own checkpoints (about 8,700 with a snapshot every 10 minutes). Limits
+below those block most frames.
+
+```python
+from hyperghost.freshness import FrameGuard
+
+guard = FrameGuard(max_age_ns=3_000_000_000, max_silence_ns=2_000_000_000,
+                   max_unverified=12_000)
+latest = None
+
+def tick(reader):
+    global latest
+    update = reader.poll_block(depth=5)
+    guard.observe(update)
+    if update["reset"]:
+        latest = None  # also clear any rolling strategy state here
+    if update["block"] is not None:
+        latest = update
+    reason = guard.reason()
+    return (latest if reason is None else None), reason
+```
+
+Call `guard.reason()` again immediately before using a cached frame. Idle
+polls leave the monotonic expiry running. A stale, future-dated or too
+distant frame stays blocked until a new eligible frame. A skipped,
+duplicate or reversed height, or loss of serving state, requires a serving
+reset or a fresh reader and guard. Discard both on a poll exception.
+Use a synchronized host clock. The guard cannot detect a consistently
+wrong clock, validate fills or withdraw outstanding orders. Keep an
+independent watchdog for a stalled reader thread. Continue recording all
+frames for research even when suppressing decisions.
+
 ## No node? Try it on a fake one
 
 `--demo` plays a recorded node fixture into a temporary directory exactly as a node writes it (hourly files under `node_*_by_block/hourly/`, block by block at the recorded block pace, each line's `local_time` stamped as it is written, the closing checkpoint dropped in when its block lands) and follows it. From a clone of the repository:
