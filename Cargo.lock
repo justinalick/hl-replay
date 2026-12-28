@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "hyperghost"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "csv",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "hyperghost-py"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "flate2",
  "hyperghost",

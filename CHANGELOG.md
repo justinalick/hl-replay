@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-28)
+
+**If your strategy rests more than one order per side, its simulated fills will drop.** Your open orders now share the market instead of each filling on all of it. With one order per side nothing changes. `flow="per_order"` gives the old results.
+
+New tools ask how far to trust a backtest: random order delays, intervals on PnL, the slowest delay at which it still pays, and a test of any fill simulator on real orders. Strategies can also use outside prices and hedge on a second market.
+
+- **Breaking (results):** the default above. Compare runs from 0.13.0 and 0.14.0 only with `flow="per_order"`.
+- **Breaking (Rust):** `sim::SimConfig`, `live::LiveConfig`, `order_latency::LogRow`, `OrderLag` and `LatencyReport` have new public fields. Build the configs with `..SimConfig::default()` and `LiveConfig::new`.
+
+Each change is described below.
 
 - **New: the chance that an order is filled or canceled first, and a score that ranks fills by how likely they are to turn bad** ([docs/order-outcomes.md](docs/order-outcomes.md)). `hyperghost odds DIR COIN SZ_DECIMALS` scores the bundled models on your node recording; in Rust, `predict::features` and `predict::Models` give them for your own order. Fitted on real orders of July 2026 for ten coins. The pass marks were public first, and each of ten test days was predicted from earlier days only.
   - Filled or canceled first beats a lookup table by 11.2%, 7.9% and 8.3% in log loss at 1, 10 and 60 s. Bad fills pass at 1 s (6.0%) and 10 s (1.8%).
@@ -14,13 +23,13 @@
   - Rust: `fill_test::{make, solve, simulate, score}`.
 
   **Still can't do (fill test):** use Oxford-format hours (they lack the full opening book), ask about orders that take, or test latency.
-- **New: outside prices and a hedge on a second market** ([docs/outside-prices.md](docs/outside-prices.md)). `hyperghost.outside.simulate` gives a strategy prices from Binance, another Hyperliquid market or your own signal, each from when your machine received it, and lets it hedge there with taker orders. A strategy has a block when your node had written it, not at the block's stamp (245 ms earlier at the median in the bundled SOL recording), and never sees a price received after its order must have been sent. `sim.hedges`, `sim.hedge_pnl` and `sim.total` report the second leg and both together. Works across hours, with `simulate_segments` windows. The Hyperliquid leg is simulated as before.
+- **New: outside prices and a hedge on a second market** ([docs/outside-prices.md](docs/outside-prices.md)). `hyperghost.outside.simulate` gives a strategy prices from Binance, another Hyperliquid market or your own signal, each from when your machine received it, and lets it hedge there with taker orders. A strategy has a block when your node had written it, not at the block's stamp (245 ms earlier at the median in the bundled SOL recording), and never sees a price, or a hedge's fill, received after its order must have been sent. `sim.hedges`, `sim.hedge_pnl` and `sim.total` report the second leg and both together. Works across hours, with `simulate_segments` windows. The Hyperliquid leg is simulated as before.
 
   **Still can't do (outside prices):** rest orders on two markets at once, walk past the best quote on the hedge venue, draw random hedge delays, count funding or a USDC/USDT gap, or run inside `kit.sweep`. No outside recording is included, and hedge fills are not checked against real ones.
 - **New: random order delays** ([docs/random-delays.md](docs/random-delays.md)). `simulate(latency=Delays.from_report(report), seed=7)` draws each simulated order's delay from the ones `hyperghost order-latency` measured, separately for cancels, post-only orders and takers, and `kit.delay_range` runs many seeds to give a range of PnL. Draws replay stretches of the log, so slow spells stay together. On the bundled SOL window, with made-up delays, the one run at the median delay beat about 95% of the runs with drawn delays. Rust: `Delays`, `Simulator::with_delays`. A constant `latency` gives the same results as before.
   - `order-latency` reports lags by kind of action, and reads an optional `tif` column in the order log.
   - `kit.PassiveThenCross` sends its cancel again while the order still rests, since a cancel can now land before its order and be lost.
-  - **Breaking (Rust):** `order_latency::LogRow`, `OrderLag` and `LatencyReport` have new public fields.
+  - `kit.sweep`, `backtest.break_even` and `backtest.walk_forward` take drawn delays too. They use one seed for every run and say in `caveats` that each number is one draw.
 
   **Still can't do (random delays):** turn the range into a confidence interval for profit (every run sees the same market), make delays longer when the replayed window is busy, or measure orders that were rejected. No real order log has been through it.
 - **Changed default: your simulated orders share the market.** Each traded lot now fills at most one resting order of a run, in price then time priority. Before, each order was filled on its own, so a ladder filled on the same trades several times: on the bundled SOL window, 50 SOL bids on neighboring ticks filled 1.45 times (3 bids), 1.82 times (5) and 2.75 times (10) what they fill now. (0.12.0 said 1.44, 1.90 and 2.84; the script behind those was not kept, and the new figures come from `tests/shared_flow.rs`.) If you rest more than one order per side, your backtest's fills will drop; with one per side, nothing changes ([limits](docs/limits.md#no_reaction)).
@@ -28,9 +37,8 @@
   - A post-only order that pays for priority goes ahead of a cheaper one of yours at the same price while that one is under 400 ms old. This also applies with `impact=True`, which used time alone.
   - `assumptions["options"]["flow"]` records the choice, and the `no_reaction` caveat follows it. A result saved by an earlier version keeps the old caveat.
   - Live mode shares each market's trades between its hypothetical orders the same way.
-  - **Breaking (Rust):** `SimConfig` and `live::LiveConfig` have a new public field, `flow`.
 
-  **Still can't do:** share between orders that take. Two simulated takers can take the same resting size unless `impact=True`.
+  **Still can't do (shared fills):** share between orders that take. Two simulated takers can take the same resting size unless `impact=True`.
 
 - **New: `hyperghost.backtest` asks whether a backtest's profit is real** ([docs/backtest.md](docs/backtest.md)). Python only; no simulation result changes.
   - `break_even` runs one strategy at a range of delays and gives the slowest at which it still makes money, and the slowest at which that profit can be told apart from luck.
@@ -38,7 +46,7 @@
   - `walk_forward` tunes on one stretch, tests on the next and repeats. It marks the training winner down by what the best of that many variants earns by luck (White's reality check, which allows for variants that trade alike).
   - `funding` charges the hourly funding payments that `Simulation.pnl` leaves out, from the public `fundingHistory` rates. Without rates, the other three count the payments they left out.
 
-  **Still can't do (backtest):** vary the delay within a run, show funding to a strategy while it runs, use the oracle price for funding (it uses the mid), or say how days outside the data differ.
+  **Still can't do (backtest):** put delay luck into its intervals (`kit.delay_range` shows it apart), show funding to a strategy while it runs, use the oracle price for funding (it uses the mid), or say how days outside the data differ.
 
 - **New: `hyperghost manifest` finds the first block where two readers of the same node files differ** ([docs/manifest.md](docs/manifest.md)). `write` gives one line per block: for each stream the event count and a digest, or that the block is missing, and a digest of the whole book after it, queue order included. `compare` names the first block that differs and in what, and lists everything it could not compare. `show` prints the text hashed for one block. Until now two readers could compare books only at checkpoints, 10,000 blocks apart in the fixtures. The bytes hashed are written down with a test vector and a second writer in plain Python (`scripts/block_manifest.py`). Off by default, behind feature `tools`, which the wheel has on.
   - Proposed by [MadVincent6666](https://github.com/MadVincent6666) in [issue 178](https://github.com/justinalick/hyperghost/issues/178). They report replaying the public SOL fixture with their own Python reader and reaching our closing book exactly: 11,939 orders, every queue in order. Their counts of events, trades and size cuts match what we get from the same files with separate code; we have not run their program.
@@ -48,6 +56,8 @@
 - **The placement bracket with real fee rates.** With each twin paying its own order's priority fee (`examples/holdout_paid --first-in-block`, `scripts/fidelity_paid.py bracket`), the two settings sit on either side of the real place: 64.0% last in block, 65.3% at the exact place, 66.3% first in block, on 5.3 M held-out orders. First in block also fills orders that never traded, for 5.3% of real fill notional, so it stays a bound and the default stays the default ([docs](docs/fidelity-node.md#the-bracket-with-real-fee-rates)).
 
 - **The rejected-order test was run and does not measure what it was meant to** ([docs/unsent-rejected.md](docs/unsent-rejected.md)). On 387 coin-hours of July 2026 the simulator fills post-only orders the exchange rejected at 0.30 [0.26, 0.35] of the rate their paired accepted orders really filled. A split made after that result shows the two groups are not alike (0.51 when the pair came before the rejection, 0.15 when it came after), so the number is reported as a failed comparison, not as the simulator's bias. `examples/rejected_hour`, `scripts/unsent_rejected.py`, sums in `study/fidelity-july/rejected_sums.json.gz`.
+
+- **Fixed: `hyperghost holdout` did not find the checkpoints of an archive made by `extract`** and stopped with "no checkpoint".
 
 ## 0.13.0 (2026-12-27)
 

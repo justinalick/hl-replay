@@ -94,7 +94,7 @@ The machine's speed moved by half or more between runs, so the ranges are what r
 
 On our own node's private recording (2026-12-16, two windows run before and after on one busy machine, one window at a time, one run each) the whole held-out run went from 8 min 14 s to 1 min 52 s on SOL (4.4x) and from 51 s to 7 s on xyz:GOLD (7x), with the same bytes out.
 
-`cargo bench --bench replay -- runner_requoter` times such a strategy on the Oxford fixture. Sharing each traded lot between open orders, the default after 0.13.0, makes it about 8% slower (medians of three alternating runs: 14.5 ms against 13.5); a strategy with one order per side costs the same.
+`cargo bench --bench replay -- runner_requoter` times such a strategy on the Oxford fixture. Sharing each traded lot between open orders, the default since 0.14.0, makes it about 8% slower (medians of three alternating runs: 14.5 ms against 13.5); a strategy with one order per side costs the same.
 
 ## Per-update latency
 
