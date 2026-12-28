@@ -55,7 +55,7 @@ The run is cut into minutes (`bucket_s`), and the PnL of each minute, marked at 
 
 **With a few days of data, expect `unclear`.** Below five days, even a clear verdict is about the hours replayed, and the text says so.
 
-`by_day` lists the net PnL of each UTC day. From five days up, `day_low` and `day_high` are a second interval, Student's t with whole days as the observations, and the verdict is `profit` or `loss` only when both intervals exclude zero. Minutes of one day share its trend, so an interval over minutes alone can call a few good days an edge. A day with few hours counts as one day like any other.
+`by_day` lists the net PnL of each UTC day. From five days up, `day_low` and `day_high` are a second interval, Student's t with whole days as the observations, and the verdict is `profit` or `loss` only when both intervals exclude zero. Minutes of one day share its trend, so an interval over minutes alone can call a few good days an edge. A day counts when it has more than half as many stretches of data as the day with the most. Short sessions of one length are days like any other. A first block stamped a moment before midnight, or a recording that runs an hour into the next day, is not a day: its PnL is counted with the nearest day that is, `days` and `by_day` leave it out, and `short_days` counts it. The rule counts stretches of `bucket_s`, so with a `bucket_s` of a whole day it cannot tell and every day counts.
 
 How often a 95% interval holds the true value, on made-up PnL with no edge (3,000 series per cell, `scripts/backtest_coverage.py`):
 

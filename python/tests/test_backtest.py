@@ -202,6 +202,58 @@ def test_the_text_warns_about_few_days():
     assert got["days"] == 5 and "day" not in got["text"]
 
 
+def test_a_recording_that_starts_a_moment_before_midnight_is_one_day():
+    oxf = hyperghost.OxfordReplay(*hyperghost.fixture_paths())  # 180 s, the first 0.13 s before 00:00 UTC
+    sim = oxf.simulate(kit.JoinTouch(size=0.3), latency=2)
+    out = backtest.interval(oxf, sim, bucket_s=10)
+    assert (out["days"], out["short_days"]) == (1, 1), (out["by_day"], out["text"])
+    assert "covers 1 day and part of another," in out["text"]
+    # The moment before midnight is not lost: it is counted with the day that follows.
+    assert [d["day"] for d in out["by_day"]] == ["2025-12-01"]
+    assert out["by_day"][0]["net"] == pytest.approx(out["net"])
+
+
+def test_a_sliver_before_midnight_does_not_unlock_the_day_interval():
+    rng = random.Random(0)
+    first = 20_000 * 1440  # a minute that opens a UTC day
+    four_days = {k: rng.gauss(0.05, 1.0) for k in range(first, first + 4 * 1440)}
+    before = backtest._judge(four_days, 60)
+    assert (before["days"], before["short_days"], before["day_low"]) == (4, 0, None)
+    assert "covers 4 days, so the interval says nothing about how other days differ" in before["text"]
+    # The same four days, with a first block stamped a moment before midnight: one more, empty, minute.
+    after = backtest._judge({first - 1: 0.0, **four_days}, 60)
+    assert (after["days"], after["short_days"], after["day_low"]) == (4, 1, None), after["text"]
+    assert after["by_day"] == before["by_day"]
+    assert after["text"] == before["text"].replace("4 days,", "4 days and part of another,")
+
+
+def test_a_day_counts_when_it_has_more_than_half_the_data_of_the_fullest():
+    def judged(*minutes, pnl=1.0):
+        return backtest._judge({d * 1440 + m: pnl * (1 + (m + d) % 3) for d, n in enumerate(minutes)
+                                for m in range(n)}, 60)
+
+    # Short sessions of one length are days like any other.
+    assert judged(*[30] * 5)["days"] == 5
+    # Six hours, four whole days and one hour: neither end is a day, and their PnL is not dropped.
+    got = judged(360, 1440, 1440, 1440, 1440, 60)
+    assert (got["days"], got["short_days"], got["day_low"]) == (4, 2, None)
+    assert "covers 4 days and parts of 2 others," in got["text"]
+    assert [d["day"] for d in got["by_day"]] == ["1970-01-02", "1970-01-03", "1970-01-04", "1970-01-05"]
+    assert sum(d["net"] for d in got["by_day"]) == pytest.approx(got["net"])
+    assert got["by_day"][0]["net"] > got["by_day"][1]["net"] < got["by_day"][3]["net"]
+    # Exactly half is not more than half; one minute more is.
+    assert judged(720, 1440)["days"] == 1 and judged(721, 1440)["days"] == 2
+    # A short day between two whole ones goes with the earlier.
+    three = judged(1440, 10, 1440)
+    assert three["days"] == 2 and three["by_day"][0]["net"] > three["by_day"][1]["net"]
+    # Five days that count and one that does not: the interval is over the five.
+    five = judged(1440, 1440, 1440, 1440, 1440, 5)
+    nets = [d["net"] for d in five["by_day"]]
+    assert (five["days"], five["short_days"], len(nets)) == (5, 1, 5) and "the 5 days" in five["text"]
+    half = 2.7764 * statistics.stdev(nets) * math.sqrt(5)
+    assert five["day_high"] - five["net"] == pytest.approx(half, rel=1e-3)
+
+
 def test_a_verdict_must_also_stand_out_from_day_to_day():
     # Every minute of a day shares that day's drift, so the minutes agree with
     # one another and the days do not.

@@ -239,6 +239,30 @@ def _merge(b, times):
     return out
 
 
+def _days(buckets, bucket_s):
+    """PnL per UTC day that counts as one, for the interval over days, and
+    how many days with data do not count.
+
+    That interval takes the days as observations of one kind, so a day
+    counts when it has more than half as many buckets as the day with the
+    most. Short sessions of one length all count. A first block stamped a
+    moment before midnight, or a recording that runs an hour into the next
+    day, is no day of its own: its PnL goes with the nearest day that
+    counts, the earlier of two. The rule sees buckets, not the time inside
+    one: with a bucket of a whole day, every day that has one counts."""
+    per = 86_400 // bucket_s
+    size = {}
+    for k in buckets:
+        size[k // per] = size.get(k // per, 0) + 1
+    most = max(size.values(), default=0)
+    counted = sorted(d for d, n in size.items() if 2 * n > most)
+    home = {d: d if 2 * n > most else min(counted, key=lambda c: (abs(c - d), c)) for d, n in size.items()}
+    out = dict.fromkeys(counted, 0.0)
+    for k, x in buckets.items():
+        out[home[k // per]] += x
+    return out, len(size) - len(counted)
+
+
 def _judge(buckets, bucket_s):
     """Net, a 95% interval and a verdict from PnL per time bucket."""
     b, size = buckets, bucket_s
@@ -250,11 +274,11 @@ def _judge(buckets, bucket_s):
             break
         b, size = wider, 2 * size
     active = sum(x != 0 for x in b.values())
-    by_day = _merge(buckets, 86_400 // bucket_s)
+    by_day, short = _days(buckets, bucket_s)
     days = len(by_day)
     net = sum(b.values())
     out = {"net": net, "low": None, "high": None, "bucket_s": size, "buckets": len(b), "active_buckets": active,
-           "days": days, "day_low": None, "day_high": None,
+           "days": days, "short_days": short, "day_low": None, "day_high": None,
            "by_day": [{"day": f"{datetime.fromtimestamp(d * 86_400, timezone.utc):%Y-%m-%d}", "net": x}
                       for d, x in sorted(by_day.items())]}
     if not active:
@@ -286,7 +310,8 @@ def _judge(buckets, bucket_s):
         "unclear": "This result cannot be told apart from luck: the interval includes zero.",
     }[out["verdict"]]
     if days < _MIN_DAYS:
-        out["text"] += (f" The data covers {days} day{'s' if days > 1 else ''}, so the interval says nothing "
+        part = "" if not short else " and part of another" if short == 1 else f" and parts of {short} others"
+        out["text"] += (f" The data covers {days} day{'s' if days > 1 else ''}{part}, so the interval says nothing "
                         "about how other days differ.")
     elif out["verdict"] != "unclear":
         out["text"] += f" It is also larger than the differences between the {days} days explain."
@@ -314,10 +339,15 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
     used. Pass funding ``rates`` (see :func:`funding`) to include funding;
     without them ``unpaid_funding_hours`` counts the payments left out.
 
-    ``by_day`` is the net PnL of each UTC day. From five days up,
-    ``day_low`` and ``day_high`` are a second interval, with the days as
-    observations, and the verdict is ``"profit"`` or ``"loss"`` only when
-    neither interval includes zero.
+    ``by_day`` is the net PnL of each UTC day and ``days`` their number.
+    From five days up, ``day_low`` and ``day_high`` are a second interval,
+    with the days as observations, and the verdict is ``"profit"`` or
+    ``"loss"`` only when neither interval includes zero. A day counts when
+    it has more than half as many stretches as the day with the most:
+    short sessions of one length are days, a first block stamped a moment
+    before midnight is not, and its PnL is counted with the nearest day
+    that is. ``short_days`` is the number of days with data that do not
+    count.
 
     ``verdict`` is ``"profit"``, ``"loss"``, ``"unclear"`` (an interval
     includes zero), ``"too_short"`` (fewer than 10 stretches made or lost
@@ -680,8 +710,9 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
             # From five days up, whole days are redrawn, as the verdict has
             # an interval over days: the stretches of one day share its
             # trend, and drawn apart they call a few good days an edge.
-            times = 86_400 // size if judged["days"] >= _MIN_DAYS else judged["bucket_s"] // size
-            luck, p = _best_of_many([_merge(s, times) for s in series])
+            whole_days = judged["days"] >= _MIN_DAYS
+            luck, p = _best_of_many([_days(s, size)[0] if whole_days else _merge(s, judged["bucket_s"] // size)
+                                     for s in series])
         tested += runs[t, best]
         folds.append({"train_steps": list(train), "test_step": t, "chosen": variants[best], "train": judged,
                       "best_by_luck": luck, "train_net_marked_down": None if luck is None else net[best] - luck,
