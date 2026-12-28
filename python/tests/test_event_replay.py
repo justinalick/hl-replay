@@ -1,0 +1,65 @@
+import hyperghost as hg
+import polars as pl
+import pytest
+from hyperghost.event_replay import Event, blocks, run, ticks
+from hyperghost.outside import Feed
+
+
+def tape(last):
+    return [
+        Event("block", "HL", 1),
+        Event("tick", "X", 2, 10, 1),
+        Event("tick", "X", 4, 11, 2),
+        Event("block", "HL", 8, last),
+        Event("ack", "X", 9, last, 5),
+    ]
+
+
+class Example:
+    def on_tick(self, event):
+        if event.data == 10:
+            return [Event("timer", "local", 3)]
+        return [Event("arrival", "X", 5, "hedge", 5)]
+
+
+def test_between_blocks_and_no_lookahead():
+    def venue(event):
+        return [Event("fill", "X", 7, 1, 5)]
+
+    log = run(tape(100), Example(), exchange=venue)
+    assert [d.trigger.recv_ns for d in log] == [1, 2, 3, 4, 7, 8, 9]
+    assert log[3].requests[0].data == "hedge"
+    assert log == run(tape(100), Example(), exchange=venue)
+    assert log[:5] == run(tape(999), Example(), exchange=venue)[:5]
+    assert log[:5] == run(tape(999), Example(), exchange=venue, until_ns=7)
+
+
+def test_tie_break_block_mode_and_clock_reversal():
+    class Block:
+        def on_block(self, event, inbox):
+            assert [e.kind for e in inbox] == ["fill", "ack", "tick", "tick"]
+
+    rows = [Event(k, "x", 2) for k in ("block", "tick", "ack", "fill", "tick")]
+    assert len(run(rows, Block(), mode="block")) == 1
+    with pytest.raises(ValueError):
+        run([Event("tick", "X", 9, 11)], Example())
+    with pytest.raises(ValueError):
+        Event("ack", "X", 5, None, 6)
+
+
+def test_native_clock_and_feed():
+    epoch = 10**18
+    feed = Feed(
+        pl.DataFrame(
+            {
+                "exch_ns": [epoch + 1, epoch + 2],
+                "recv_ns": [epoch + 5, epoch + 4],
+                "signal": [1, 2],
+            }
+        )
+    )
+    assert [t.data["signal"] for t in ticks("X", feed)] == [2, 1]
+    replay = hg.NodeReplay(**hg.node_fixture_paths())
+    events = list(blocks(replay, block_seen=1))
+    assert len(events) == replay.top_of_book().height
+    assert all(x.recv_ns == x.exch_ns + 1000000 for x in events)
