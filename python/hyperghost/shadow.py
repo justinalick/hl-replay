@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from bisect import bisect_right
+from itertools import chain
 from time import time_ns
 
 
@@ -75,40 +76,60 @@ class Journal:
 
 def parity(replay, path):
     """Compare snapshots and cumulative fills. Inactive arrivals have no exact offline block."""
+    # Retain outcomes for the fill pass, never an entire journal of depth snapshots.
+    outcomes = []
+    error = None
     with open(path) as f:
-        rows = [json.loads(line) for line in f]
-    if not rows:
-        raise ValueError("empty journal")
-    order = rows[0]["intent"]
-    if order["coin"] != replay._coin:
-        raise ValueError("different market")
-    heights = replay.events()["height"].unique().sort().to_list()
-    if not heights or heights[0] is None:
-        raise ValueError("node tape required")
-    prev = -1
-    for i, r in enumerate(rows):
-        if (
-            r["schema"] != 1
-            or not r["valid"]
-            or r["intent"] != order
-            or not r["head"]
-            or r["head"][0] < prev
-        ):
-            return {"state": "invalid", "row": i}
-        prev = r["head"][0]
-        if prev < heights[0] or prev > heights[-1]:
-            return {"state": "outside_active_window", "row": i}
-        book = [list(x) for x in replay.l2_at(block=prev, depth=r["depth"]).iter_rows()]
-        if book != r["book"]:
-            return {"state": "book_divergence", "row": i, "height": prev}
-    start = rows[0]["head"][0]
+        first = f.readline()
+        if not first:
+            raise ValueError("empty journal")
+        first = json.loads(first)
+        order = first["intent"]
+        if order["coin"] != replay._coin:
+            raise ValueError("different market")
+        heights = replay._session._active_heights()
+        if not heights:
+            raise ValueError("node tape required")
+
+        def observations():
+            nonlocal error
+            prev = -1
+            for i, r in enumerate(chain((first,), map(json.loads, f))):
+                if (
+                    r["schema"] != 1
+                    or not r["valid"]
+                    or r["intent"] != order
+                    or not r["head"]
+                    or r["head"][0] < prev
+                ):
+                    error = {"state": "invalid", "row": i}
+                    return
+                prev = r["head"][0]
+                if prev < heights[0] or prev > heights[-1]:
+                    error = {"state": "outside_active_window", "row": i}
+                    return
+                outcomes.append((prev, r.get("outcome")))
+                yield prev, r["depth"], r["book"]
+
+        mismatch = replay._session._first_book_mismatch(observations())
+        if mismatch is not None:
+            return {
+                "state": "book_divergence",
+                "row": mismatch,
+                "height": outcomes[mismatch][0],
+            }
+        if error:
+            return error
+
+    start = outcomes[0][0]
+    prev = outcomes[-1][0]
     pos = bisect_right(heights, start)
     arrival = start + order["latency"]
     active = pos + order["latency"] - 1
     info = {
         "chain_arrival": arrival,
         "active_arrival": heights[active] if active < len(heights) else None,
-        "observations": len(rows),
+        "observations": len(outcomes),
     }
     if prev < arrival:
         return dict(state="pending", **info)
@@ -126,14 +147,11 @@ def parity(replay, path):
     fills = replay.simulate(
         Probe(), latency=heights.index(arrival) - pos + 1
     ).fills.to_dicts()
-    for i, r in enumerate(rows):
-        outcome = r["outcome"]
+    for i, (height, outcome) in enumerate(outcomes):
         if outcome["state"] == "dropped":
             return dict(state="invalid", row=i, **info)
         simulated = [
-            [x["height"], x["px"], x["sz"]]
-            for x in fills
-            if x["height"] <= r["head"][0]
+            [x["height"], x["px"], x["sz"]] for x in fills if x["height"] <= height
         ]
         recorded = outcome["taker_fills"] + [
             [h, order["px"], q] for h, q in outcome["fills"]
