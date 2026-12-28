@@ -332,3 +332,14 @@ fn the_commands_and_the_plain_python_reference() {
     assert_eq!(bad.status.code(), Some(2));
     assert_eq!(bad.stdout, b"");
 }
+
+#[test]
+fn fills_follow_input_ids_even_when_placement_order_is_reversed() {
+    let orders = r#"{"id":1,"side":"bid","px":"10","sz":"5","place":[4,0],"cancel":5}
+{"id":2,"side":"bid","px":"10","sz":"4","place":[0,1],"cancel":null}
+"#;
+    let expected = r#"{"fills":[[5,"2"]],"id":1}
+{"fills":[[2,"1"],[3,"3"]],"id":2}
+"#;
+    assert_eq!(simulate(MARKET, orders, true).unwrap(), expected);
+}

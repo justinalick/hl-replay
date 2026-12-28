@@ -300,10 +300,16 @@ pub fn simulate(market: &str, orders: &str, first_in_block: bool) -> Result<Stri
         sim = sim.assume_first_in_block();
     }
     let mut ids = vec![None; orders.len()];
+    // Simulator ids are dense in submission order. Input rows can be
+    // scheduled out of order, so keep both directions of the mapping.
+    let mut rows = Vec::with_capacity(orders.len());
     for i in 0..market.blocks.len() {
         for &n in places.get(&i).into_iter().flatten() {
             let o = orders[n];
-            ids[n] = Some(sim.submit(o.side, o.px, o.sz, Tif::Alo));
+            let id = sim.submit(o.side, o.px, o.sz, Tif::Alo);
+            debug_assert_eq!(id.0 as usize, rows.len());
+            rows.push(n);
+            ids[n] = Some(id);
         }
         for &n in cancels.get(&i).into_iter().flatten() {
             sim.cancel(ids[n].expect("placed in an earlier block"));
@@ -315,11 +321,7 @@ pub fn simulate(market: &str, orders: &str, first_in_block: bool) -> Result<Stri
     }
     let mut fills = vec![Fills::default(); orders.len()];
     for f in sim.fills() {
-        // Every id was made above, in the order of `submit` calls.
-        let n = ids
-            .iter()
-            .position(|id| *id == Some(f.id))
-            .expect("one of ours");
+        let n = rows[f.id.0 as usize];
         let block = usize::try_from(f.block).expect("a block of the test");
         fills[n].push(block, f.sz);
     }
