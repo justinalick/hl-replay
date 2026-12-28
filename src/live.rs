@@ -2755,7 +2755,7 @@ impl Live {
     /// Give `id`, about to rest with the queue `q`, its place in time among
     /// the hypothetical orders: last, or ahead of those at its price that it
     /// outbid, as the simulator does.
-    fn take_place(&mut self, id: usize, q: &Queue, ts: u64) {
+    fn take_place(&mut self, id: usize, q: &mut Queue, ts: u64) {
         let (market, side, px, rate) = {
             let v = &self.virtuals[id];
             (v.market, v.side, v.px, v.rate)
@@ -2765,14 +2765,23 @@ impl Live {
         if rate == 0 {
             return;
         }
+        let shared = self.cfg.flow == Flow::Shared;
         for other in self.resting_in(market).into_iter().rev() {
-            let o = &self.virtuals[other];
+            let o = &mut self.virtuals[other];
             if (o.side, o.px) != (side, px) {
                 continue;
             }
-            let Some(older) = &o.queue else { return };
-            if !q.outbids(rate, older, o.rate, ts) {
+            let Some(older) = o.queue.as_mut() else {
                 return;
+            };
+            if !q.outbids(rate, older, o.rate, ts) {
+                if shared {
+                    q.stay_behind(older);
+                }
+                return;
+            }
+            if shared {
+                q.went_ahead_of(older);
             }
             let place = o.rested_at;
             self.virtuals[other].rested_at = self.virtuals[id].rested_at;
@@ -2914,7 +2923,7 @@ impl Live {
             }
         }
         v.charge(v.px, sz.0);
-        self.take_place(id, &q, ts);
+        self.take_place(id, &mut q, ts);
         let v = &mut self.virtuals[id];
         v.queue = Some(q);
         v.state = VirtualState::Resting;

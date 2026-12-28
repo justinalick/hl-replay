@@ -68,6 +68,7 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -208,6 +209,13 @@ pub struct Queue {
     /// end first, and once one has, nothing goes ahead of it or of
     /// this order any more.
     outbid: Vec<(u64, u64)>,
+    /// The hypothetical orders this one outbid ([`Self::went_ahead_of`]):
+    /// for each, whether it has stopped resting and the end of its window.
+    /// One that still rests locks this order's place as those in `outbid`
+    /// do.
+    outbid_own: Vec<(Arc<AtomicBool>, u64)>,
+    /// Set when this order stops resting, for the orders that outbid it.
+    gone: Option<Arc<AtomicBool>>,
     /// Every add at this level inside the window goes ahead
     /// ([`Self::assume_window_adds_paid`]).
     all_paid: bool,
@@ -269,6 +277,8 @@ impl Queue {
             hidden: None,
             behind: Vec::new(),
             outbid: Vec::new(),
+            outbid_own: Vec::new(),
+            gone: None,
             all_paid: false,
             prio: None,
             jumped: 0,
@@ -405,6 +415,43 @@ impl Queue {
         self.outbid
             .iter()
             .any(|&(_, ts)| alo_window_end(ts) <= ts_ns)
+            || self
+                .outbid_own
+                .iter()
+                .any(|(gone, until)| *until <= ts_ns && !gone.load(Ordering::Relaxed))
+    }
+
+    /// Note that this order went ahead of `older`, a hypothetical order at
+    /// its price ([`Self::outbids`]). `older` stands behind it from now on,
+    /// so once `older` has been on the book for the whole window, and while
+    /// it rests, it ends the tail behind this order as a historical order
+    /// would.
+    pub(crate) fn went_ahead_of(&mut self, older: &mut Self) {
+        if let Some(until) = older.tail_until {
+            let gone = older.gone.get_or_insert_with(Arc::default);
+            self.outbid_own.push((Arc::clone(gone), until));
+        }
+    }
+
+    /// Keep this order, just placed, behind `front`, a hypothetical order
+    /// at its price that it did not go ahead of. What stands ahead of
+    /// `front` stands ahead of this order too, so the historical orders it
+    /// jumped ([`Self::jump`]) up to the last one `front` has ahead go back
+    /// in front of it: the tail it sorted into starts behind `front`.
+    pub(crate) fn stay_behind(&mut self, front: &Self) {
+        let Some(last) = self
+            .behind
+            .iter()
+            .rposition(|(o, _)| front.ahead_oids.contains(o))
+        else {
+            return;
+        };
+        let back: Vec<_> = self.behind.drain(..=last).collect();
+        for (o, s) in back {
+            self.outbid.retain(|&(b, _)| b != o);
+            self.jumped = self.jumped.saturating_sub(s);
+            self.go_ahead(o, s);
+        }
     }
 
     /// Close the block. Size still owed (see [`Self::on_event`]) has no
@@ -614,6 +661,10 @@ impl Queue {
         self.ahead_oids = FxHashSet::default();
         self.behind = Vec::new();
         self.outbid = Vec::new();
+        self.outbid_own = Vec::new();
+        if let Some(gone) = self.gone.take() {
+            gone.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Count the historical order `oid` of size `sz` ahead of this one.
@@ -622,10 +673,13 @@ impl Queue {
         self.ahead_oids.insert(oid);
     }
 
-    /// Size `oid`, ahead of this order, lost to a hypothetical taker.
+    /// Size `oid` lost to a hypothetical taker: ahead of this order, or
+    /// behind it, where it may yet go ahead with what it has left.
     fn deplete(&mut self, oid: u64, sz: u64) {
         if self.ahead_oids.contains(&oid) {
             self.ahead = self.ahead.saturating_sub(sz);
+        } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == oid) {
+            b.1 = b.1.saturating_sub(sz);
         }
     }
 
@@ -1242,7 +1296,12 @@ impl<'a> Simulator<'a> {
     /// while its own window is open, a later add at its level goes ahead of
     /// it if that add paid more. Once an order it outbid has been on the
     /// book for the whole window, its place is locked: that order ends the
-    /// tail behind it. Equal rates keep time order. An oid not in
+    /// tail behind it. Hypothetical orders that share the flow
+    /// ([`Flow::Shared`]) stand in that one queue too: an older one that a
+    /// new one cannot pass ends the tail for it, so it jumps nothing that
+    /// stands ahead of that order, and one it did pass locks its place
+    /// like a historical order, while it rests. Equal rates keep time
+    /// order. An oid not in
     /// `rates` counts as having paid nothing, so `rates` must cover the
     /// replayed blocks ([`crate::priority::AloRates::covers`]); an add the
     /// data shows jumping (`insertBefore`) whose oid is missing paid an
@@ -1699,7 +1758,10 @@ impl State {
 
     /// Give the newly rested `id` its place in time among the hypothetical
     /// orders: last, or ahead of those at its price that it outbid
-    /// ([`Queue::outbids`]), which then each move back one place.
+    /// ([`Queue::outbids`]), which then each move back one place. Where the
+    /// orders share the flow, the first one it does not outbid also ends
+    /// the tail of historical orders it sorted into
+    /// ([`Queue::stay_behind`]).
     fn take_place(&mut self, id: OrderId, ts_ns: u64) {
         let new = id.0 as usize;
         self.rested_at[new] = self.next_rest;
@@ -1719,15 +1781,27 @@ impl State {
             .filter(|&r| (self.orders[r].side, self.orders[r].px) == (o.side, o.px))
             .collect();
         level.sort_unstable_by_key(|&r| std::cmp::Reverse(self.rested_at[r]));
+        let shared = self.cfg.impact || self.cfg.flow == Flow::Shared;
+        let Some(mut q) = self.queues[new].take() else {
+            return;
+        };
         for r in level {
-            let (Some(q), Some(older)) = (&self.queues[new], &self.queues[r]) else {
-                return;
+            let paid = rate(self, r).unwrap_or(0);
+            let Some(older) = self.queues[r].as_mut() else {
+                break;
             };
-            if !q.outbids(own, older, rate(self, r).unwrap_or(0), ts_ns) {
-                return;
+            if !q.outbids(own, older, paid, ts_ns) {
+                if shared {
+                    q.stay_behind(older);
+                }
+                break;
+            }
+            if shared {
+                q.went_ahead_of(older);
             }
             self.rested_at.swap(new, r);
         }
+        self.queues[new] = Some(q);
     }
 
     /// The historical orders at the back of `q`'s level that a new order
