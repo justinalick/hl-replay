@@ -13,7 +13,7 @@ stripped of trader addresses by `scripts/fidelity_july.py`, then reduced to
 one row per order or fill. The hours' extracts stay in <work dir>/tmp, so a
 second run downloads nothing. `score` predicts each test day from models fitted
 on the days before it and keeps sums per coin and day, which `report` reads.
-`export` refits the models that passed on all days, for `src/predict`, with a
+`export` refits the models that ship on all days, for `src/predict`, with a
 few of their predictions to test the Rust code against. `markouts` prints what
 fills went on to make, by predicted chance; it was added after the results.
 """
@@ -378,7 +378,7 @@ ABOUT = ("Fitted by scripts/order_outcomes.py on 2026-07-18 to 07-31 of D. Zhai,
 
 
 def export(a):
-    """Refit what passed on every day and write it for `src/predict/model.rs`."""
+    """Refit what ships on every day and write it for `src/predict/model.rs`."""
     work = Path(a.work).resolve()
     ships = {}
     for t in json.loads(Path(a.results).read_text())["tests"]:
@@ -418,7 +418,14 @@ def export(a):
 # --- report -----------------------------------------------------------------
 
 MIN_GAIN = 0.01  # of the table's log loss
+# Passed the plan's marks but not released. Added after the results: on the
+# December 2026 recording it did worse than a constant (docs/order-outcomes.md).
+HELD_BACK = {("bad_fill", 10)}
 CALIBRATED = (0.8, 1.25)  # predicted over observed
+
+
+def held(t):
+    return ", but held back after the December check" if (t["model"], t["horizon_s"]) in HELD_BACK else ""
 
 
 def report(a):
@@ -470,7 +477,7 @@ def report(a):
             "versus_constant": gain(*k, fj.PERPS, "log_loss", "constant"),
             "marks": {n: bool(v) for n, v in marks.items()}, "passed": bool(all(marks.values())),
             "coins": {c: {"gain": g[c], "fills_only": one[c], "predicted_over_observed": cal[c],
-                          "ships": bool(all(marks.values()) and coin_ok[c])} for c in g}})
+                          "ships": bool(all(marks.values()) and coin_ok[c] and k not in HELD_BACK)} for c in g}})
 
     pct = lambda g: f"{100 * g['value']:.1f}% [{100 * g['lo']:.1f}, {100 * g['hi']:.1f}]"  # noqa: E731
     title = {"bad_fill": "Bad fill", "first": "Fill or cancel first"}
@@ -484,7 +491,7 @@ def report(a):
         miss = [n for n, v in t["marks"].items() if not v]
         out.append(f"| {title[t['model']]} | {t['horizon_s']} s | {pct(t['main'])} | {t['p_holm']:.4f} | "
                    f"{pct(t['fills_only']) if t['model'] == 'first' else ''} | {pct(t['versus_constant'])} | "
-                   f"{'**passed**' if t['passed'] else 'failed: not ' + ', not '.join(miss)} |")
+                   f"{('**passed**' + held(t)) if t['passed'] else 'failed: not ' + ', not '.join(miss)} |")
     for t in res["tests"]:
         cols = ["predicted / real"] if t["model"] == "bad_fill" else ["on fills alone", "fills, predicted / real",
                                                                       "removals, predicted / real"]

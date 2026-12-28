@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **New: chances that an order is filled or canceled first, and that a fill turns bad** ([docs/order-outcomes.md](docs/order-outcomes.md)). `hyperghost odds DIR COIN SZ_DECIMALS` scores the bundled models on your node recording; in Rust, `predict::features` and `predict::Models` give the chances for your own order. Fitted on real orders of July 2026 for ten coins. The pass marks were public first, and each of ten test days was predicted from earlier days only.
+- **New: the chance that an order is filled or canceled first, and a score that ranks fills by how likely they are to turn bad** ([docs/order-outcomes.md](docs/order-outcomes.md)). `hyperghost odds DIR COIN SZ_DECIMALS` scores the bundled models on your node recording; in Rust, `predict::features` and `predict::Models` give them for your own order. Fitted on real orders of July 2026 for ten coins. The pass marks were public first, and each of ten test days was predicted from earlier days only.
   - Filled or canceled first beats a lookup table by 11.2%, 7.9% and 8.3% in log loss at 1, 10 and 60 s. Bad fills pass at 1 s (6.0%) and 10 s (1.8%).
-  - **Bad fills at 60 s failed and are not included.**
-  - **On December 2026 data the bad-fill chances run 13 to 14 points too high**, and at 10 s they do worse than a constant. Check them with `odds` before you rely on them.
+  - **Only the 1 s bad-fill score is included.** 60 s failed. 10 s passed in July but did worse than a constant on December 2026 data.
+  - **The bad-fill score is not a probability.** On December 2026 data it runs 14 points above the real rate. `odds` shows how well it ranks fills on your recording.
 
   **Still can't do (chances):** give the fill chance of a simulated order, say what an order you never cancel would do, cover HIP-3 markets, or be called from Python. Fill chances above about 40% are overstated.
 - **New: `hyperghost fill-test` checks any fill simulator against real orders** ([docs/fill-test.md](docs/fill-test.md)). `make` turns a node recording into a market file, a list of real orders taken out of it, and what each one traded. Your simulator, in any language, says what filled; `score` compares. The trades that hit the listed orders stay in the market, without saying who was hit, so the test doesn't have the held-out test's flaw. No test is written unless plain price-time priority gets every answer from the public files alone. `scripts/fill_test_reference.py` does that without hyperghost, and also has the control: filling on any trade at the price wrongly fills 100 of 102 SOL orders that the queue passed over.

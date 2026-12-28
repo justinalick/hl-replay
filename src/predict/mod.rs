@@ -11,8 +11,8 @@
 //!   its profit against the later mid.
 //!
 //! Features never read an event of a later block. [`Models`] turns them into
-//! chances. Read `docs/order-outcomes.md` first: the bad-fill chances ran
-//! about 13 points too high on a recording from December.
+//! chances of a fill or a removal, and into a bad-fill score that ranks fills
+//! and is not a probability (`docs/order-outcomes.md`).
 //!
 //! ```
 //! use hyperghost::book::Book;
@@ -37,9 +37,9 @@
 //! let models = Models::july_2026("SOL").unwrap();
 //! let odds = models.first(&x, false, 10).unwrap();
 //! assert!((odds.neither + odds.fill + odds.removed - 1.0).abs() < 1e-9);
-//! let bad = models.bad_fill(&x, 2_000_000_000, 10).unwrap();
+//! let bad = models.bad_fill_score(&x, 2_000_000_000, 1).unwrap();
 //! assert!((0.0..=1.0).contains(&bad));
-//! assert!(models.bad_fill(&x, 2_000_000_000, 60).is_none()); // failed its test
+//! assert!(models.bad_fill_score(&x, 2_000_000_000, 10).is_none()); // 1 s only
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

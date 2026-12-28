@@ -6,6 +6,22 @@ use hyperghost::replay::ReplayConfig;
 use hyperghost::source::{Loaded, Market, NodeDir, Source, Window};
 use serde_json::{Value, json};
 
+/// The chance that a bad fill scores above one that was not, ties counted
+/// half: 0.5 is no better than guessing. `None` without both kinds.
+#[allow(clippy::cast_precision_loss)]
+fn ranking(scored: &mut [(f64, bool)]) -> Option<f64> {
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut good, mut bad, mut wins) = (0.0, 0.0, 0.0);
+    for tied in scored.chunk_by(|a, b| a.0.total_cmp(&b.0).is_eq()) {
+        let b = tied.iter().filter(|s| s.1).count() as f64;
+        let g = tied.len() as f64 - b;
+        wins += b * (good + g / 2.0);
+        good += g;
+        bad += b;
+    }
+    (good > 0.0 && bad > 0.0).then(|| wins / (good * bad))
+}
+
 /// Chances and outcomes of one model at one horizon.
 #[derive(Default)]
 struct Score {
@@ -45,6 +61,7 @@ impl Score {
     }
 }
 
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let (args, detail) = match args {
         [a @ .., flag] if flag == "--rows" => (a, true),
@@ -78,21 +95,24 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
 
     let horizons = LOOKBACKS_NS.map(|h| (h, u32::try_from(h / 1_000_000_000).unwrap_or(0)));
     let mut report = json!({
+        "note": "bad_fill_score ranks fills and is not a probability; ranking is the chance that a bad fill scores above a good one, 0.5 is guessing",
         "coin": coin,
         "verified_to": info.verified_to,
         "orders": rows.placed.len(),
         "fills": rows.hits.len(),
         "fills_of_orders_added_in_that_block": rows.filled_in_block,
-        "bad_fill": {}, "filled_first": {}, "removed_first": {},
+        "bad_fill_score": {}, "filled_first": {}, "removed_first": {},
     });
     let (mut placed, mut hits) = (Vec::new(), Vec::new());
     for (i, (ns, s)) in horizons.into_iter().enumerate() {
         let key = format!("{s}s");
         let mut bad = Score::default();
+        let mut scored = Vec::new();
         for (row, h) in rows.hits.iter().enumerate() {
-            if let Some(p) = models.bad_fill(&h.x, h.age_ns, s) {
+            if let Some(p) = models.bad_fill_score(&h.x, h.age_ns, s) {
                 bad.add(p, h.markout_bps[i] < 0.0);
-                hits.push(json!({"fill": row, "ts_ns": h.ts_ns, "horizon_s": s, "bad": p, "markout_bps": h.markout_bps[i]}));
+                scored.push((p, h.markout_bps[i] < 0.0));
+                hits.push(json!({"fill": row, "ts_ns": h.ts_ns, "horizon_s": s, "bad_fill_score": p, "markout_bps": h.markout_bps[i]}));
             }
         }
         let (mut fill, mut removed) = (Score::default(), Score::default());
@@ -105,7 +125,19 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                 placed.push(json!({"order": row, "ts_ns": o.ts_ns, "horizon_s": s, "fill": p.fill, "removed": p.removed, "filled_first": filled, "removed_first": gone}));
             }
         }
-        report["bad_fill"][&key] = bad.report();
+        // The score's level is off outside July 2026, so nothing here calls it
+        // a predicted rate.
+        report["bad_fill_score"][&key] = if bad.n == 0 {
+            Value::Null
+        } else {
+            json!({
+                "fills": bad.n,
+                "bad": bad.observed,
+                "bad_rate": bad.observed as f64 / bad.n as f64,
+                "mean_score": bad.predicted / bad.n as f64,
+                "ranking": ranking(&mut scored),
+            })
+        };
         report["filled_first"][&key] = fill.report();
         report["removed_first"][&key] = removed.report();
     }

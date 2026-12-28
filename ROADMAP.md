@@ -581,14 +581,14 @@ Built 2026-12-27 as [`hyperghost fill-test`](docs/fill-test.md). hyperghost's de
 
 Scope: one to one and a half weekends, public recordings and the user's own. It tests who gets a trade, not latency or how others react.
 
-### M45. Chances of a fill, a cancel and a bad fill
+### M45. Chances of a fill or cancel, and a bad-fill score
 
 Why: the maintainer approved it on 2026-12-27 ("Let's do them all", to a list of probability models).
 
 - [x] Pass marks and test days committed before any test row was made
 - [x] Filled or canceled first at 1, 10 and 60 s: beats a lookup table on ten unseen days
-- [x] Bad fill at 1 and 10 s: beats it too. 60 s failed and is not shipped
-- [ ] Bad-fill chances that hold their level in another month. On twelve minutes of December they were 13 to 14 points too high
+- [x] Bad fill at 1 s: beats it too. 60 s failed. 10 s passed but did worse than a constant on December data, so neither ships
+- [ ] A bad-fill output that holds its level in another month, so it can be called a probability. On twelve minutes of December it was 14 points too high at 1 s, so it ships as a ranking score
 - Dropped: a fill chance for simulated orders. The held-out tests hide the order they would learn from, and rejected orders gave no usable comparison
 
 Guide: [docs/order-outcomes.md](docs/order-outcomes.md).

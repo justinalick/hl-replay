@@ -30,13 +30,16 @@ fn scores_the_public_sol_recording() {
             "{model} {h}"
         );
     }
-    // Bad fills: the published overstatement, and no model at 60 s.
-    assert!(near(&r["bad_fill"]["1s"]["observed_rate"], 0.2922));
-    assert!(near(&r["bad_fill"]["1s"]["predicted_rate"], 0.4347));
-    assert!(near(&r["bad_fill"]["10s"]["predicted_rate"], 0.5387));
-    assert!(r["bad_fill"]["60s"].is_null());
+    // Bad fills: a ranking score, its published overstatement, 1 s only.
+    assert!(r["note"].as_str().unwrap().contains("not a probability"));
+    let bad = &r["bad_fill_score"];
+    assert!(near(&bad["1s"]["bad_rate"], 0.2922));
+    assert!(near(&bad["1s"]["mean_score"], 0.4347));
+    assert!(near(&bad["1s"]["ranking"], 0.786));
+    assert!(bad["1s"].get("predicted_rate").is_none());
+    assert!(bad["10s"].is_null() && bad["60s"].is_null());
     // Rows carry chances and outcomes, and nothing that names an order.
-    assert_eq!(r["rows"]["fills"].as_array().unwrap().len(), 2 * 722);
+    assert_eq!(r["rows"]["fills"].as_array().unwrap().len(), 722);
     assert_eq!(r["rows"]["orders"].as_array().unwrap().len(), 3 * 97_925);
     assert!(r["rows"]["orders"][0].get("oid").is_none());
 }

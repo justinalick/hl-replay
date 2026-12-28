@@ -270,7 +270,7 @@
      "predicted_over_observed": [
       1.0181981043007515
      ],
-     "ships": true
+     "ships": false
     },
     "ETH": {
      "gain": {
@@ -288,7 +288,7 @@
      "predicted_over_observed": [
       1.006047035453229
      ],
-     "ships": true
+     "ships": false
     },
     "SOL": {
      "gain": {
@@ -306,7 +306,7 @@
      "predicted_over_observed": [
       0.980948604935439
      ],
-     "ships": true
+     "ships": false
     },
     "HYPE": {
      "gain": {
@@ -324,7 +324,7 @@
      "predicted_over_observed": [
       0.9901440523894043
      ],
-     "ships": true
+     "ships": false
     },
     "ZEC": {
      "gain": {
@@ -342,7 +342,7 @@
      "predicted_over_observed": [
       1.010897566020235
      ],
-     "ships": true
+     "ships": false
     },
     "LIT": {
      "gain": {
@@ -360,7 +360,7 @@
      "predicted_over_observed": [
       1.0150128606016209
      ],
-     "ships": true
+     "ships": false
     },
     "WLD": {
      "gain": {
@@ -378,7 +378,7 @@
      "predicted_over_observed": [
       0.9796927358877556
      ],
-     "ships": true
+     "ships": false
     },
     "XRP": {
      "gain": {
@@ -396,7 +396,7 @@
      "predicted_over_observed": [
       1.0467810676171063
      ],
-     "ships": true
+     "ships": false
     },
     "NEAR": {
      "gain": {
@@ -414,7 +414,7 @@
      "predicted_over_observed": [
       0.9999991941391683
      ],
-     "ships": true
+     "ships": false
     },
     "PUMP": {
      "gain": {
@@ -432,7 +432,7 @@
      "predicted_over_observed": [
       0.9451587733358059
      ],
-     "ships": true
+     "ships": false
     }
    }
   },

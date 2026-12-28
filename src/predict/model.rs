@@ -150,8 +150,8 @@ struct Fits {
 /// They were fitted on real orders of July 2026 and describe orders like
 /// those: ones people chose to send, keep and cancel. They do not say what
 /// an order you never cancel would do. On a recording five months later the
-/// bad-fill chances were 13 to 14 points too high; use them to rank fills
-/// (`docs/order-outcomes.md`).
+/// bad-fill scores ran 14 points above the real rate, so they rank
+/// fills and are not probabilities (`docs/order-outcomes.md`).
 #[derive(Clone, Debug)]
 pub struct Models {
     bad_fill: Option<Fit>,
@@ -190,12 +190,15 @@ impl Models {
         Ok((out.bad_fill.is_some() || out.first.is_some()).then_some(out))
     }
 
-    /// If this order fills in the next block, the chance that the mid
-    /// `horizon_s` seconds later is on the losing side of its price, before
-    /// fees. `x` describes the order now and `age_ns` is the time since it
+    /// **A ranking score, not a probability**, though it lies between 0 and
+    /// 1: higher means that if this order fills in the next block, the mid
+    /// `horizon_s` seconds later is more likely to be on the losing side of
+    /// its price, before fees. On a recording from another month its level
+    /// was 14 points too high (`docs/order-outcomes.md`). Compare
+    /// scores of one coin with each other only. Only 1 s is released. `x` describes the order now and `age_ns` is the time since it
     /// was placed. `None` for a horizon without a released model.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    pub fn bad_fill(&self, x: &Features, age_ns: u64, horizon_s: u32) -> Option<f64> {
+    pub fn bad_fill_score(&self, x: &Features, age_ns: u64, horizon_s: u32) -> Option<f64> {
         let age = ((age_ns as f64 / 1e9) as f32).min(MAX_AGE_S).ln_1p();
         let p = self.bad_fill.as_ref()?.odds(x, ("age", age), horizon_s)?;
         Some(p[1])

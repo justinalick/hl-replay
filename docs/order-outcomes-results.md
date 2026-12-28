@@ -5,7 +5,7 @@ Built by `scripts/order_outcomes.py report`. 10 test days, each predicted by mod
 | Model | Horizon | Gain over the table, BTC+ETH+SOL | p | On fills alone | Gain over a constant | Verdict |
 |---|---:|---|---:|---|---|---|
 | Bad fill | 1 s | 6.0% [5.0, 7.0] | 0.0006 |  | 36.7% [33.9, 39.6] | **passed** |
-| Bad fill | 10 s | 1.8% [1.4, 2.3] | 0.0006 |  | 13.3% [9.8, 16.8] | **passed** |
+| Bad fill | 10 s | 1.8% [1.4, 2.3] | 0.0006 |  | 13.3% [9.8, 16.8] | **passed**, but held back after the December check |
 | Bad fill | 60 s | 0.5% [-0.1, 1.0] | 0.0816 |  | 2.1% [1.0, 3.2] | failed: not beats the table, not by 1% or more |
 | Fill or cancel first | 1 s | 11.2% [9.9, 12.5] | 0.0006 | 8.7% [7.6, 9.7] | 26.3% [24.9, 27.7] | **passed** |
 | Fill or cancel first | 10 s | 7.9% [6.7, 9.0] | 0.0006 | 9.6% [8.8, 10.3] | 25.5% [23.7, 27.3] | **passed** |
@@ -54,16 +54,16 @@ Predicted against real, BTC, ETH and SOL together:
 
 | Coin | Gain over the table | predicted / real | Ships |
 |---|---|---|---|
-| BTC | 2.3% [1.6, 3.0] | 1.02 | yes |
-| ETH | 1.5% [0.7, 2.2] | 1.01 | yes |
-| SOL | 1.7% [1.2, 2.2] | 0.98 | yes |
-| HYPE | 1.4% [0.9, 1.9] | 0.99 | yes |
-| ZEC | 1.9% [1.0, 2.8] | 1.01 | yes |
-| LIT | 3.7% [2.6, 4.9] | 1.02 | yes |
-| WLD | 3.6% [2.4, 4.7] | 0.98 | yes |
-| XRP | 3.4% [1.9, 4.9] | 1.05 | yes |
-| NEAR | 5.4% [3.8, 6.9] | 1.00 | yes |
-| PUMP | 1.3% [0.7, 2.0] | 0.95 | yes |
+| BTC | 2.3% [1.6, 3.0] | 1.02 | no |
+| ETH | 1.5% [0.7, 2.2] | 1.01 | no |
+| SOL | 1.7% [1.2, 2.2] | 0.98 | no |
+| HYPE | 1.4% [0.9, 1.9] | 0.99 | no |
+| ZEC | 1.9% [1.0, 2.8] | 1.01 | no |
+| LIT | 3.7% [2.6, 4.9] | 1.02 | no |
+| WLD | 3.6% [2.4, 4.7] | 0.98 | no |
+| XRP | 3.4% [1.9, 4.9] | 1.05 | no |
+| NEAR | 5.4% [3.8, 6.9] | 1.00 | no |
+| PUMP | 1.3% [0.7, 2.0] | 0.95 | no |
 
 | Day | 07-22 | 07-23 | 07-24 | 07-25 | 07-26 | 07-27 | 07-28 | 07-29 | 07-30 | 07-31 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

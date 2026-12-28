@@ -200,7 +200,9 @@ Usage:
       Use --outcomes for cumulative fill and removal counts by queue position.
   hyperghost odds DIR COIN SZ_DECIMALS [--rows]
       Score the bundled July 2026 outcome models on your node recording.
-      Use --rows for each order's and fill's chances next to what happened.
+      Gives the chances that an order is filled or taken off first, and a
+      bad-fill score at 1 s. The score ranks fills. It is NOT a probability, though
+      it lies between 0 and 1. --rows lists each one next to what happened.
   hyperghost holdout DIR COIN SZ_DECIMALS [--reconstruct [--replica FILE --asset ID]]
       Compare recorded fills with simulated orders on a verified node window.
       Reconstruct historical allocations from crossed prints and optional requests.
