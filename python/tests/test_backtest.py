@@ -7,6 +7,9 @@ import math
 import random
 import statistics
 import shutil
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import polars as pl
@@ -63,14 +66,55 @@ def test_priority_fees_fall_on_the_orders_that_can_have_paid():
     class S:
         fills = pl.DataFrame({"order_id": [2, 3], "block": [7, 8], "px": [10.0, 10.0], "sz": [1.0, 1.0],
                               "liquidity": ["taker", "taker"]})
-        orders = pl.DataFrame({"order_id": [0, 1, 2, 3], "live_block": [1, 2, 7, 8], "px": [10.0] * 4,
-                               "sz": [3.0, 1.0, 1.0, 1.0], "tif": ["alo", "alo", "ioc", "gtc"],
-                               "status": ["resting", "rejected", "filled", "filled"]})
+        # Order 4 is what a modify of order 0 placed: only a fresh post-only order pays.
+        orders = pl.DataFrame({"order_id": [0, 1, 2, 3, 4], "live_block": [1, 2, 7, 8, 9], "px": [10.0] * 5,
+                               "sz": [3.0, 1.0, 1.0, 1.0, 3.0], "tif": ["alo", "alo", "ioc", "gtc", "alo"],
+                               "status": ["canceled", "rejected", "filled", "filled", "resting"],
+                               "replaces": [None, None, None, None, 0]})
         pnl = {"alo_priority_fees": 0.4, "taker_priority_fees": 0.2}
         assumptions = {"options": {"maker_fee": 0.0, "taker_fee": 0.0}}
 
     fees = {b: f for b, f in backtest._fees_by_block(S()).items() if f}
     assert fees == {1: pytest.approx(0.4), 7: pytest.approx(0.2)}
+
+
+class Follow(hyperghost.Strategy):
+    """Rest a post-only bid ``below`` the best bid and follow it with modify.
+    When it is gone, place a new one."""
+
+    def __init__(self, below):
+        self.below, self.oid = below, None
+
+    def on_block(self, ctx):
+        if ctx.best_bid is None:
+            return
+        px = round(ctx.best_bid - self.below, 4)
+        if self.oid not in ctx.open:
+            self.oid = ctx.submit("bid", px, 0.05, "alo")
+        elif self.oid in ctx.resting and ctx.resting[self.oid][1] != px:
+            self.oid = ctx.modify(self.oid, px, 0.05)
+
+
+def test_a_modify_pays_no_priority_fee(gold):
+    rates = hyperghost.read_replica(str(REPLICA), 110003)
+    for below in (0.0, 30.0):  # at the touch it fills and is placed again; far below it never fills
+        sim = gold.simulate(Follow(below), latency=2, maker_fee=0.00015, alo_rates=rates, alo_rate_bps=1.0)
+        o, f = sim.orders, sim.fills
+        # Nearly every order is one that a modify placed.
+        assert o["replaces"].null_count() < 10 < o.height and bool(f.height) == (below == 0.0)
+        # What each block cost: the maker fee of its fills, and 1 bp of each
+        # fresh order that came to rest in it.
+        cost = {}
+        for b, px, sz in zip(f["block"], f["px"], f["sz"]):
+            cost[b] = cost.get(b, 0.0) + px * sz * 0.00015
+        for b, px, sz, st, old in zip(o["live_block"], o["px"], o["sz"], o["status"], o["replaces"]):
+            if old is None and st not in ("pending", "rejected"):
+                cost[b] = cost.get(b, 0.0) + px * sz * 1e-4
+        assert sum(cost.values()) == pytest.approx(sim.pnl["fees"])
+        assert backtest._fees_by_block(sim) == pytest.approx(cost)
+    # Far below, one fee is all that happened: one minute lost money, not one for every modify.
+    got = backtest.interval(gold, sim)
+    assert len(cost) == 1 and (got["active_buckets"], got["verdict"]) == (1, "too_short")
 
 
 # --- a fake run, small enough to do by hand -------------------------------
@@ -148,6 +192,43 @@ def test_interval_says_when_funding_is_left_out(tmp_path):
     got = backtest.interval(Book(), Sim(), rates=path)
     assert got["unpaid_funding_hours"] == 0 and got["funding"] == pytest.approx(-0.0204)
     assert got["net"] == pytest.approx(Sim.pnl["net"] - 0.0204)
+
+
+class BuyFirst(hyperghost.Strategy):
+    """Buy 1 at 12 with an IOC that lands in the first block."""
+
+    def on_start(self, ctx):
+        ctx.submit("bid", 12.0, 1.0, "ioc")
+
+
+def test_an_ending_position_without_a_mid_is_refused_in_words(tmp_path):
+    # Two made-up blocks: the first adds a bid, the second takes the only ask away.
+    def order(oid, side, px):
+        return {"coin": "SOL", "oid": oid, "side": side, "limitPx": px, "sz": "1.0"}
+
+    def event(o, diff):
+        return {"coin": "SOL", "oid": o["oid"], "side": o["side"], "px": o["limitPx"], "raw_book_diff": diff}
+
+    bid, ask, low = order(1, "B", "10.0"), order(2, "A", "12.0"), order(3, "B", "9.0")
+    paths = {"diffs": str(tmp_path / "diffs"), "fills": str(tmp_path / "fills"), "coin": "SOL", "sz_decimals": 2,
+             "checkpoints": [str(tmp_path / "before"), str(tmp_path / "after")], "heights": [100, 102]}
+    for path, book in zip(paths["checkpoints"], ([[bid], [ask]], [[bid, low], []])):
+        Path(path).write_text(json.dumps([["SOL", book]]))
+    with open(paths["diffs"], "w") as diffs, open(paths["fills"], "w") as fills:
+        for height, e in ((101, event(low, {"new": {"sz": "1.0"}})), (102, event(ask, "remove"))):
+            row = {"block_time": f"2026-12-16T00:00:0{height - 100}", "block_number": height}
+            print(json.dumps({**row, "events": [e]}), file=diffs)
+            print(json.dumps({**row, "events": []}), file=fills)
+    r = hyperghost.NodeReplay(**paths)
+    sim = r.simulate(BuyFirst())
+    assert sim.pnl["position"] == 1 and sim.pnl["net"] is None
+    buy, tiny = {"strategy": f"{__name__}:BuyFirst"}, {"label": "tiny", "paths": paths}
+    for run in (lambda: backtest.funding(r, sim, []),
+                lambda: backtest.interval(r, sim),
+                lambda: backtest.break_even({**buy, "latencies": [1], "windows": [tiny]}, workers=1),
+                lambda: backtest.walk_forward({**buy, "grid": {}, "steps": [tiny, {"fixture": "SOL"}]}, workers=1)):
+        with pytest.raises(ValueError, match="no mid to value it at"):
+            run()
 
 
 # --- the interval and its verdict -----------------------------------------
@@ -290,6 +371,21 @@ def test_break_even_runs_each_delay(sol, tmp_path):
     assert again == got == json.loads(out.read_text())
 
 
+def test_the_first_docs_example_runs_as_a_script(tmp_path):
+    page = (Path(__file__).parents[2] / "docs/backtest.md").read_text(encoding="utf-8")
+    code = page.split("```python\n")[1].split("```")[0]
+    # Workers are started with spawn. The page and the module say what a script needs for that.
+    for text in (page, backtest.__doc__):
+        assert 'if __name__ == "__main__":' in text and "workers=1" in text
+    script = tmp_path / "example.py"
+    script.write_text('if __name__ == "__main__":\n' + textwrap.indent(code, "    ")
+                      + '    print((result["break_even"], result["clear_to"], result["profitable_again"]))\n',
+                      encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == code.strip().splitlines()[-1].lstrip("# ")
+
+
 def _made_up(monkeypatch, pnl):
     """Replace the runs with made-up PnL: ``pnl(window label, params,
     latency)`` per bucket of 40. Returns the list of runs asked for."""
@@ -327,6 +423,17 @@ def test_break_even_is_the_last_delay_before_the_first_loss(monkeypatch):
     assert got["break_even"] == 2 and got["reached_end"] and not got["profitable_again"]
 
 
+def test_break_even_tells_a_clear_loss_from_an_unclear_result(monkeypatch):
+    _made_up(monkeypatch, lambda w, p, k: {1: -2, 2: 0}[k])
+    cfg = {"strategy": "x", "latencies": [1, 2], "windows": [{"label": "a"}]}
+    lost, unclear = backtest.break_even(cfg), backtest.break_even({**cfg, "latencies": [2]})
+    assert (lost["rows"][0]["verdict"], unclear["rows"][0]["verdict"]) == ("loss", "unclear")
+    assert lost["clear_to"] is None and unclear["clear_to"] is None
+    assert "the loss is larger than chance explains" in lost["caveats"][0]
+    assert not any("cannot be told apart from luck" in c for c in lost["caveats"])
+    assert "the profit cannot be told apart from luck" in unclear["caveats"][0]
+
+
 @pytest.mark.parametrize("change, match", [
     ({"latencies": []}, "at least one latency"),
     ({"latencies": [2, 1]}, "fastest first"),
@@ -335,6 +442,11 @@ def test_break_even_is_the_last_delay_before_the_first_loss(monkeypatch):
     ({"windows": BREAK["windows"] * 2}, "count twice"),
     ({"latency": [1]}, "unknown config keys"),
     ({"funding": {"SOL": [rate(1, 9)]}}, "fraction"),
+    ({"latencies": 2}, "'latencies' must be a list"),
+    ({"windows": BREAK["windows"][0]}, "'windows' must be a list"),
+    ({"params": [0.3]}, "'params' must be an object"),
+    ({"simulate": None}, "'simulate' must be an object"),
+    ({"funding": None}, "'funding' must be an object"),
 ])
 def test_break_even_refuses(change, match):
     with pytest.raises(ValueError, match=match):
@@ -416,6 +528,8 @@ def test_walk_forward_agrees_with_a_sweep(gold):
     ({"steps": [[{"label": "a"}, {"label": "b"}], {"label": "c"}]}, "two windows of one market"),
     ({"grid": {"v": []}}, "grid is empty"),
     ({"select": "net"}, "unknown config keys"),
+    ({"steps": STEPS[0]}, "'steps' must be a list"),
+    ({"grid": [0, 1, 2]}, "'grid' must be an object"),
 ])
 def test_walk_forward_refuses(monkeypatch, change, match):
     _made_up(monkeypatch, lambda w, p, k: 0.0)

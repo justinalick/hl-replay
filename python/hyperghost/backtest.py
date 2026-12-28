@@ -12,6 +12,10 @@
     backtest.break_even("latency.json")    # the slowest delay that still makes money
     backtest.walk_forward("walk.json")     # tune, test on what follows, move on, repeat
 
+:func:`break_even` and :func:`walk_forward` start worker processes with
+``spawn``: in a script, call them under ``if __name__ == "__main__":``, or
+pass ``workers=1``.
+
 :func:`funding` charges the hourly funding payments that
 ``Simulation.pnl`` leaves out, and the three functions above take the same
 rates. Everything rests on ``simulate``, so the limits of its fills
@@ -54,6 +58,14 @@ def _marks(replay, last=None):
     return top["ts_ns"].to_list(), kit._mids_from_top(top, last)
 
 
+def _net(sim):
+    """The net PnL of a run. Raises when the simulator could not value it."""
+    net = sim.pnl["net"]
+    if net is None:
+        raise ValueError("a position is open at the end and the book has no mid to value it at")
+    return float(net)
+
+
 def _fees_by_block(sim):
     """What each block cost in fees. Trading fees fall on their fill. The two
     priority totals are spread over the orders that can have paid them, by
@@ -76,9 +88,11 @@ def _fees_by_block(sim):
 
     if pnl["alo_priority_fees"]:
         d = sim.orders
+        # Only a fresh post-only order pays: the replacement a modify places does not.
         spread(pnl["alo_priority_fees"],
-               [(b, px * sz) for b, px, sz, tif, st in zip(d["live_block"], d["px"], d["sz"], d["tif"], d["status"])
-                if tif == "alo" and st not in ("pending", "rejected", "not_modified")])
+               [(b, px * sz) for b, px, sz, tif, st, old in zip(d["live_block"], d["px"], d["sz"], d["tif"],
+                                                                 d["status"], d["replaces"])
+                if tif == "alo" and old is None and st not in ("pending", "rejected", "not_modified")])
     if pnl["taker_priority_fees"]:
         tif = dict(zip(sim.orders["order_id"], sim.orders["tif"]))
         spread(pnl["taker_priority_fees"],
@@ -171,7 +185,7 @@ def funding(replay, sim, rates) -> dict:
     ts, mids = _marks(replay)
     paid, _ = _funding(ts, mids, sim, rates, replay._coin)
     total = sum(p["pnl"] for p in paid)
-    return {"market": replay._coin, "pnl": total, "net": float(sim.pnl["net"]) + total, "payments": paid}
+    return {"market": replay._coin, "pnl": total, "net": _net(sim) + total, "payments": paid}
 
 
 def _buckets(ts, mids, sim, payments, bucket_ns):
@@ -206,8 +220,8 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
         value = cash + (pos * mids[i] if pos else 0.0)
     out[key] += value - before
     # The path is rebuilt here from the fills: it must end where the simulator did.
-    net = sim.pnl["net"]
-    if net is None or not math.isclose(value, net, abs_tol=1e-6 * max(1.0, abs(cash))):
+    net = _net(sim)
+    if not math.isclose(value, net, abs_tol=1e-6 * max(1.0, abs(cash))):
         raise ValueError(f"the PnL path ends at {value}, the simulation at {net}: cannot split it over time")
     for p in payments:
         out[p["ts_ns"] // bucket_ns] += p["pnl"]
@@ -376,7 +390,7 @@ def _numbers(ts, mids, sim, job, market):
     rates = job["funding"].get(market)
     paid, hours = _funding(ts, mids, sim, rates, market)
     fund = sum(p["pnl"] for p in paid)
-    return {"net": float(sim.pnl["net"]) + fund, "fees": float(sim.pnl["fees"]),
+    return {"net": _net(sim) + fund, "fees": float(sim.pnl["fees"]),
             "funding": fund if rates is not None else None,
             "unpaid_funding_hours": 0 if rates is not None else len(hours),
             "fills": sim.fills.height, "position": float(sim.pnl["position"]), "blocks": len(ts),
@@ -426,6 +440,11 @@ def _config(config, need, optional):
     unknown = sorted(set(cfg) - set(need) - set(optional))
     if unknown:
         raise ValueError(f"unknown config keys {unknown}: use {sorted((*need, *optional))}")
+    for k, kind in {"latencies": list, "windows": list, "steps": list, "grid": dict, "params": dict,
+                    "simulate": dict, "funding": dict}.items():
+        if k in cfg and not isinstance(cfg[k], kind):
+            shape = "a list, [...]" if kind is list else "an object, {...}"
+            raise ValueError(f"{k!r} must be {shape} (see docs/backtest.md)")
     _bucket_s(cfg.get("bucket_s", 60))
     rates = {}
     for market, rows in cfg.get("funding", {}).items():
@@ -527,7 +546,10 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     if again:
         caveats.append(f"It makes money again at slower delays {again}: the differences between delays are "
                        "mostly noise, so read no break-even from this data.")
-    if clear is None:
+    if rows[0]["verdict"] == "loss":
+        caveats.append("At the fastest delay the loss is larger than chance explains, so there is no break-even "
+                       "delay in this data.")
+    elif clear is None:
         caveats.append("At the fastest delay the profit cannot be told apart from luck, so the data does not "
                        "support any break-even delay.")
     return _finish(cfg, rates, [kit._resolved(w, "run") for w in windows], caveats, runs,
