@@ -597,6 +597,45 @@ Guide: [docs/order-outcomes.md](docs/order-outcomes.md).
 
 **Left out on purpose:** more studies on the Oxford data (they predate priority fees), more vendor formats, more strategies in the kit, and modeled reactions of other traders.
 
+## Milestones (after 0.14.0)
+
+Status: requested by the maintainer on 2026-12-28 ("lets develop a new roadmap of features"). Proposed order; it changes if the maintainer says so. M46 comes first even though earlier milestones have open boxes (an exception to rule 1); those boxes are M48. After this batch, a new feature needs a request from someone who would use it.
+
+### M46. Backtests over many days of free 2026 data
+
+Who: anyone testing a quoting strategy without a node. Why: the July 2026 hours load and simulate, but `backtest.break_even` and `simulate_segments` raise a `TypeError` on them in 0.14.0, since both take node recordings only. That leaves two bundled 12-minute fixtures, on which [the backtest guide](docs/backtest.md) calls every delay "unclear".
+
+Checked on 2026-12-28: two joined hours pass every check (SOL 80,898 blocks, BTC 86,963, each the sum of its two hours). Two hours of SOL still left a simple quoter's result unclear. One BTC hour peaks at 0.9 GB, so days must run hour by hour.
+
+- [ ] A range of July hours is fetched with one call that resumes after a failure and downloads the files shared by all coins once
+- [ ] Sweep, break-even and walk-forward accept July hours
+- [ ] Hours run one at a time with position, orders and queue places carried over. One full day run this way gives the same fills as that day run whole
+- [ ] A missing block stops the run or splits it into labeled segments, never silently
+- [ ] Results are reported per day with intervals, with days held out
+- [ ] Gzip files joined with `cat` are read to the end. Today `OxfordReplay` reads the first one only and reports success
+- [ ] A clean install reproduces a ten-day example on a laptop, with its peak memory, download size and time written down
+
+Dropped if books fail their checks where hours join and the cause can't be fixed: these files have no checkpoints, and an hour starts with only the orders it later touches.
+
+### M47. Score NautilusTrader with the fill test
+
+Who: its users on Hyperliquid. Why: one of them [asked for block-batched matching with cancels before IOC orders](https://github.com/nautechsystems/nautilus_trader/issues/5882) on 2026-12-10.
+
+- [ ] NautilusTrader runs through the cases of M44 as hftbacktest did, and the result is published whatever it is
+- [ ] An adapter is built or declined in writing, on the size of the gap
+
+Dropped if it can't take an order-by-order feed.
+
+### M48. Close what is open
+
+- [ ] The open boxes of M40 and M41
+- [ ] Boxes of finished milestones are ticked with where the work is, or say what is missing (M24, M26, M36, M38, M39)
+- [ ] The docs say that a cancel gets mempool priority only when sent with `fast: true` ([priority fees](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/priority-fees))
+
+**Only if someone asks:** the `odds` models from Python, and a refit on a month after July 2026 (M45's open boxes).
+
+**Left out, and why:** a compact binary replay format (B10). Loading and checking a BTC hour takes 3.5 s and downloading it takes 87 s, so the format would save the small part.
+
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
 Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hyperghost/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hyperghost` wheel. Budget: 1 weekend; nothing else is added to it.
