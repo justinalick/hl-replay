@@ -74,6 +74,7 @@ nav:
       - "Chances: fill, cancel first, bad fill": order-outcomes.md
       - Benchmarks: benchmarks.md
       - Execution tools: execution-tools.md
+      - Test your own simulator: fill-test.md
       - Corrections: corrections.md
   - API reference: api.md
   - How to cite: cite.md

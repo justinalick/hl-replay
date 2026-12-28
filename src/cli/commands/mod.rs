@@ -1,4 +1,5 @@
 //! Shared report entry points. All input is local.
+mod fill_test;
 mod forecast;
 mod holdout;
 mod matching;
@@ -97,6 +98,9 @@ fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
     }
     if cmd == "odds" {
         return odds::run(args);
+    }
+    if cmd == "fill-test" {
+        return fill_test::run(args);
     }
     if cmd == "holdout" {
         return holdout::run(args);
