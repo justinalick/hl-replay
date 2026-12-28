@@ -45,6 +45,26 @@ one module. `Context`, the object a strategy receives, is described in
 
 ::: hyperghost.deadline
 
+::: hyperghost.clock_guard
+
+::: hyperghost.feed_veto
+
+::: hyperghost.availability
+
+::: hyperghost.account
+
+::: hyperghost.exposure
+
+::: hyperghost.withdrawal
+
+::: hyperghost.market_history
+
+::: hyperghost.admission
+
+::: hyperghost.gateway
+
+::: hyperghost.repair
+
 ::: hyperghost.metrics
 
 ::: hyperghost.outside

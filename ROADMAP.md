@@ -681,6 +681,14 @@ Who: operators with two nodes. Tested on two made-up nodes, since a second real 
 - [ ] Each release has a short report: commit, hardware, input digest, limits, what passed, what failed and what isn't covered. Failed runs are listed beside the ones that passed
 - [ ] Someone new reproduces the browser replay, the printed SOL result and a refused old frame without a node, keys or private files
 
+### M54. Desk checks
+
+Who: someone already running a strategy, who brings their own records. Added on 2026-12-28 from #220 to #229 under the same words as M49 to M53. The limits hold: no module sends an order, and the tests need nobody's real account.
+
+- [x] Ten modules with a page each, tested on made-up records ([desk checks](docs/desk-checks.md))
+- [ ] `feed_veto` and `clock_guard` are run on a recording with a stalled feed, and the false alarms are counted
+- [ ] `gateway` is compared with the venue's published limits again before each release, since they change
+
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
 Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hyperghost/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hyperghost` wheel. Budget: 1 weekend; nothing else is added to it.

@@ -34,6 +34,11 @@
 ### New
 
 - **Refuse to decide on an old book.** `hyperghost.freshness.FrameGuard` checks each frame of `Live.poll_block` for age, silence, skipped blocks and distance from the last matched checkpoint (#213). For the websocket server, clients can subscribe to `blockEnd`, one message after each block's updates, and `hyperghost.deadline.DecisionGate` allows a decision only while the books are complete and fresh (#216). While such a client is connected the server reads one block at a time, about half as fast when catching up.
+- **[Desk checks](docs/desk-checks.md)**: ten Python modules that check records you supply. None connects to an exchange or sends an order, and all are tested on made-up accounts only.
+  - Account: compare your fills, orders and balances with two other sources (`account`, #220), bound the position any mix of open orders could reach (`exposure`, #221), and show when quotes were gone after a stop (`withdrawal`, #222).
+  - Feeds: count the trading done while a feed was late (`availability`, #223), add clock error to a book's age (`clock_guard`, #226), and compare a book with a second feed (`feed_veto`, #227).
+  - Rules: HIP-3 market definitions as known at a block (`market_history`, #224), margin and open interest at entry and fill (`admission`, #225), and Hyperliquid's request limits (`gateway`, #229).
+  - Records: mark results from a bad stretch and redo them (`repair`, #228).
 - **Rust:** `Live::last_apply_span` and `Server::poll` (#216, #217).
 - **From a checkout:** `scripts/decision_trace.py` measures how old the book is when a reader decides (#217). `scripts/watch_report.py` and `scripts/service_evidence.py` score a recorded live run against limits set before it (#212, #218). `scripts/live_watch.py` keeps recording while the server is down (#211).
 - The docs site has the [one-minute BTC replay](https://justinalick.github.io/hyperghost/viewer/) that runs in the browser (#210).
