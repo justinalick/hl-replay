@@ -110,7 +110,7 @@ jobs:
         shell: bash
         run: |
           ${{ matrix.run }} python -c "import platform; print(platform.platform(), platform.machine())"
-          ${{ matrix.run }} python -m pip install dist/*.whl pytest
+          ${{ matrix.run }} python -m pip install dist/*.whl pytest "tzdata; sys_platform == 'win32'"
           ${{ matrix.run }} python -m pytest -q python/tests
       - uses: actions/upload-artifact@v4
         with:
