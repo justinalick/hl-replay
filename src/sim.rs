@@ -1592,16 +1592,20 @@ impl State {
     /// actions (the same order canceled twice) stay two actions.
     fn take_due(&mut self, b: &Batch, pred: impl Fn(&Self, Action) -> bool) -> Vec<Action> {
         let mut taken = Vec::new();
-        let mut i = 0;
-        while i < self.pending.len() {
+        // Preserve submission order in each partition, including duplicates.
+        let mut keep = 0;
+        for i in 0..self.pending.len() {
             let (due, a) = self.pending[i];
             if due <= b.block && pred(self, a) {
                 taken.push(a);
-                self.pending.remove(i);
             } else {
-                i += 1;
+                if i != keep {
+                    self.pending[keep] = (due, a);
+                }
+                keep += 1;
             }
         }
+        self.pending.truncate(keep);
         taken
     }
 
@@ -2006,28 +2010,53 @@ impl State {
         self.share_order = order;
     }
 
-    fn apply_cancel(&mut self, id: OrderId) {
+    /// Retire immediately so a duplicate cancel still misses. Slots stay
+    /// valid until the cancel phase finishes, when survivors move once.
+    fn cancel_slot(&mut self, id: OrderId) -> Option<usize> {
         let o = &mut self.orders[id.0 as usize];
-        if o.status == Status::Resting {
-            o.status = Status::Canceled;
-            let slot = self.slots[id.0 as usize];
+        if o.status != Status::Resting {
+            o.cancel_missed = true;
+            return None;
+        }
+        o.status = Status::Canceled;
+        self.stop_following(id);
+        Some(self.slots[id.0 as usize])
+    }
+
+    /// A modify must finish removing the old order before placing the new one.
+    fn apply_cancel(&mut self, id: OrderId) {
+        if let Some(slot) = self.cancel_slot(id) {
             self.resting.remove(slot);
             for (i, r) in self.resting.iter().enumerate().skip(slot) {
                 self.slots[r.0 as usize] = i;
             }
-            self.stop_following(id);
-        } else {
-            o.cancel_missed = true;
         }
     }
 
     fn run_cancels(&mut self, b: &Batch) {
         let cancels = self.take_due(b, |_, a| matches!(a, Action::Cancel(_)));
-        for &a in &cancels {
+        if let [Action::Cancel(id)] = cancels.as_slice() {
+            self.apply_cancel(*id);
+            return;
+        }
+        let mut first = self.resting.len();
+        for a in cancels {
             if let Action::Cancel(id) = a {
-                self.apply_cancel(id);
+                if let Some(slot) = self.cancel_slot(id) {
+                    first = first.min(slot);
+                }
             }
         }
+        let mut keep = first;
+        for i in first..self.resting.len() {
+            let id = self.resting[i];
+            if self.orders[id.0 as usize].status == Status::Resting {
+                self.resting[keep] = id;
+                self.slots[id.0 as usize] = keep;
+                keep += 1;
+            }
+        }
+        self.resting.truncate(keep);
     }
 }
 
@@ -3000,6 +3029,46 @@ mod tests {
         step(&mut s);
         assert_eq!(s.order(id).status, Status::Canceled);
         assert_eq!(s.queue_position(id), None);
+    }
+
+    #[test]
+    fn cancel_burst_preserves_survivor_slots_duplicates_and_delayed_actions() {
+        for timing in [CancelTiming::BeforeTakers, CancelTiming::AfterTakers] {
+            let mut e = Ev(Vec::new());
+            for i in 1..=4 {
+                e.add(i * 10, i, ASK, 200, 1);
+            }
+            let mut s = sim(&e.0, 1, timing);
+            let ids: Vec<_> = (0..8)
+                .map(|_| s.submit(BID, Px(100), Sz(1), Tif::Alo))
+                .collect();
+            step(&mut s);
+            for i in [6, 2, 2, 0, 4] {
+                s.cancel(ids[i]);
+                if i == 6 || i == 0 {
+                    // Keep a later cancel between actions due now.
+                    s.st.pending.push((2, Action::Cancel(ids[i + 1])));
+                }
+            }
+            step(&mut s);
+            assert_eq!(s.st.resting, [ids[1], ids[3], ids[5], ids[7]]);
+            for (slot, id) in s.st.resting.iter().enumerate() {
+                assert_eq!(s.st.slots[id.0 as usize], slot);
+            }
+            for i in [0, 2, 4, 6] {
+                assert_eq!(s.order(ids[i]).status, Status::Canceled);
+                assert_eq!(s.order(ids[i]).cancel_missed, i == 2);
+            }
+            assert!(matches!(s.st.pending.as_slice(),
+                [(2, Action::Cancel(a)), (2, Action::Cancel(b))] if *a == ids[7] && *b == ids[1]));
+            step(&mut s);
+            assert_eq!(s.st.resting, [ids[3], ids[5]]);
+            let replacement = s.modify(ids[3], Px(99), Sz(1));
+            step(&mut s);
+            assert_eq!(s.st.resting, [ids[5], replacement]);
+            assert_eq!(s.st.slots[ids[5].0 as usize], 0);
+            assert_eq!(s.st.slots[replacement.0 as usize], 1);
+        }
     }
 
     #[test]
