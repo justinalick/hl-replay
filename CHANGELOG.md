@@ -38,6 +38,16 @@
 
 ### Faster
 
+- **Loading an hour of Oxford-layout data takes about half the time**, with the same events, trades, report and final book, and the same peak memory. An hour of July 2026 loads and reconciles in 2.4 s instead of 4.7 for BTC, 2.0 instead of 3.8 for ETH and 0.8 instead of 1.5 for SOL ([benchmarks](docs/benchmarks.md#loading-an-hour-2026-12-28)). `OxfordReplay`, the commands that read these files and `source::OxfordFiles` gain; node data does not.
+  - The three files are read and parsed on threads, order ids are hashed so that neighbouring ids share memory, and installed builds unpack gzip with zlib-rs, as the benches and tests already did.
+  - **The default checks less in one place.** The book's own bookkeeping (level totals and counts, queue links, the index of orders) was read across the whole book after every block. It is now read after every block at the price levels the block changed, and across the whole book after the first block, after every 64th and after the last. A fault of the book's own code at a level no event names is therefore found up to 64 blocks after it happened, or at the end of the window, and no longer in its own block; one that was undone again before then is not found. Bad input cannot hide there: of 8,675 injected input errors the same 43 get through as before, and this check never caught any of the others. Every other check runs as before ([DESIGN.md section 6](DESIGN.md#6-reconciliation)).
+  - **To keep the old check,** set `HYPERGHOST_FULL_BOOK_CHECK=1` in the environment: Python, the command line and Rust read it. The BTC hour then loads in 3.5 s. `report["whole_book_checks"]` says how often the whole book was read.
+  - **Gzip files that `extract`, `manifest` and a `.gz` book export write hold the same lines in other bytes** than 0.14.0's installed builds wrote, because the compressor changed with the reader: 3% larger on the SOL recording's diffs. One version still gives the same bytes for the same input.
+  - **Rust:** `oxford::read_window`, `oxford::diff::parse_diffs_threaded`, `reconcile::BookCheck` and `reconcile::replay_oxford_with`. **Breaking:** `reconcile::Report` has a new public field, `whole_book_checks`.
+  - **From a checkout:** `cargo bench --bench latency` loads the way the library does and prints reading and parsing as one step. `HYPERGHOST_COIN` names the coin of `HYPERGHOST_DATA`.
+
+  **Still can't do (loading):** load an hour in a tenth of the time (only a file of already verified events would, backlog B10, not built), load node data any faster, or build the Python tables faster: `events()` still takes about 2 s on an hour of BTC.
+
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 
 - Live mode, with the same books, fills and orders as before on the bundled recordings and on an hour of BTC, ETH and SOL from July 2026:
