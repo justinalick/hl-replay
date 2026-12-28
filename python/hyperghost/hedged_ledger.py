@@ -1,0 +1,289 @@
+"""Consolidated marked P&L for linear products and collateral, using decimal inputs."""
+
+from __future__ import annotations
+
+import itertools
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal
+
+
+def _d(value):
+    result = Decimal(str(value))
+    if not result.is_finite():
+        raise ValueError("nonfinite amount")
+    return result
+
+
+def _price(value):
+    result = _d(value)
+    if result <= 0:
+        raise ValueError("nonpositive price")
+    return result
+
+
+@dataclass(frozen=True)
+class Point:
+    ns: int
+    reporting: str
+    equity: Decimal | None
+    accounts: dict
+    missing: tuple
+
+
+class Ledger:
+    """Keys are (venue,currency) for cash and (venue,currency,market) for inventory."""
+
+    def __init__(self, reporting, opening):
+        if not reporting:
+            raise ValueError("missing reporting currency")
+        self.reporting = reporting
+        self.cash = defaultdict(lambda: defaultdict(Decimal))
+        self.positions = defaultdict(Decimal)
+        self._posted = {}
+        self.series = []
+        self._last = -1
+        for (venue, ccy), value in opening.items():
+            self.cash[venue, ccy]["capital"] = _d(value)
+
+    def _post(self, key, ns, entries, positions=()):
+        record = ns, entries, positions
+        if not key or type(ns) is not int or ns < 0:
+            raise ValueError("invalid posting")
+        if key in self._posted:
+            if self._posted[key] != record:
+                raise ValueError("conflicting journal entry")
+            return False
+        if ns < self._last or (self.series and ns <= self.series[-1].ns):
+            raise ValueError("closed accounting period")
+        for account, category, value in entries:
+            self.cash[account][category] += value
+        for instrument, size in positions:
+            self.positions[instrument] += size
+        self._posted[key] = record
+        self._last = ns
+        return True
+
+    def trade(self, key, ns, instrument, units, price, *, fee=0, priority=0):
+        venue, ccy, market = instrument
+        qty = _d(units)
+        if not qty or not all((venue, ccy, market)):
+            raise ValueError("invalid trade")
+        account = venue, ccy
+        return self._post(
+            key,
+            ns,
+            (
+                (account, "trading", -qty * _price(price)),
+                (account, "fees", -_d(fee)),
+                (account, "priority", -_d(priority)),
+            ),
+            ((instrument, qty),),
+        )
+
+    def hedge(self, key, fill, ccy, market):
+        """Post one depth_hedge.Execution on the economic clock."""
+        return self.trade(
+            key,
+            fill.at,
+            (fill.venue, ccy, market),
+            fill.units,
+            fill.price,
+            fee=fill.fee,
+        )
+
+    def funding(self, key, ns, account, amount):
+        return self._post(key, ns, ((account, "funding", _d(amount)),))
+
+    def transfer(self, key, ns, source, destination, ccy, amount):
+        amount = _price(amount)
+        return self._post(
+            key,
+            ns,
+            (
+                ((source, ccy), "transfer", -amount),
+                ((destination, ccy), "transfer", amount),
+            ),
+        )
+
+    def convert(self, key, ns, venue, sold, bought, paid, received):
+        if sold == bought:
+            raise ValueError("same currency")
+        return self._post(
+            key,
+            ns,
+            (
+                ((venue, sold), "conversion", -_price(paid)),
+                ((venue, bought), "conversion", _price(received)),
+            ),
+        )
+
+    def snapshot(self, ns, marks, fx):
+        """Provide fresh marks and reporting units per currency. No forward filling."""
+        if (
+            type(ns) is not int
+            or ns < 0
+            or ns < self._last
+            or (self.series and ns <= self.series[-1].ns)
+        ):
+            raise ValueError("snapshot chronology")
+        accounts = {}
+        missing = []
+        total = Decimal(0)
+        for account, categories in self.cash.items():
+            currency = account[1]
+            rate = 1 if currency == self.reporting else fx.get(currency)
+            if rate is None:
+                missing.append(("fx", currency))
+            else:
+                rate = _price(rate)
+            inventory = Decimal(0)
+            positions = {}
+            for instrument, units in self.positions.items():
+                if instrument[:2] != account or not units:
+                    continue
+                positions[instrument[2]] = units
+                px = marks.get(instrument)
+                if px is None:
+                    missing.append(("mark", instrument))
+                    inventory = None
+                elif inventory is not None:
+                    inventory += units * _price(px)
+            cash = sum(categories.values(), Decimal(0))
+            value = (
+                None if inventory is None or rate is None else (cash + inventory) * rate
+            )
+            if value is not None:
+                total += value
+            accounts[account] = {
+                "components": dict(categories),
+                "cash": cash,
+                "positions": positions,
+                "inventory": inventory,
+                "fx": rate,
+                "equity": value,
+            }
+        point = Point(
+            ns, self.reporting, None if missing else total, accounts, tuple(missing)
+        )
+        self.series.append(point)
+        return point
+
+
+def from_simulation(sim, ccys, market, reporting, fx, *, primary="HL", end_ns):
+    """End-of-run adapter for one outside.simulate window starting flat."""
+    if primary in sim.hedge_pnl:
+        raise ValueError("ambiguous venue")
+    ledger = Ledger(reporting, {})
+    ledger.snapshot(0, {}, {})
+    marks = {}
+    for venue, pnl in [(primary, sim.pnl), *sim.hedge_pnl.items()]:
+        name = (venue, ccys[venue], market)
+        priority = _d(pnl.get("alo_priority_fees", 0)) + _d(
+            pnl.get("taker_priority_fees", 0)
+        )
+        ledger._post(
+            venue,
+            end_ns,
+            (
+                (name[:2], "trading", _d(pnl["cash"])),
+                (name[:2], "priority", -priority),
+                (name[:2], "fees", priority - _d(pnl["fees"])),
+            ),
+            ((name, _d(pnl["position"])),),
+        )
+        marks[name] = pnl["mark"]
+    ledger.snapshot(end_ns, marks, fx)
+    return ledger
+
+
+def _series(points):
+    points = list(points)
+    if len(points) < 2 or any(
+        a.reporting != b.reporting or a.ns >= b.ns
+        for a, b in itertools.pairwise(points)
+    ):
+        raise ValueError("need ordered comparable snapshots")
+    return points
+
+
+def summary(points):
+    """Bridge opening to closing equity, including revaluation of opening balances."""
+    points = _series(points)
+    first, last = points[0], points[-1]
+    result = {
+        "reporting": first.reporting,
+        "net": None,
+        "bridge": None,
+        "drawdown": None,
+        "unmarked": sum(p.equity is None for p in points),
+    }
+    if first.equity is None or last.equity is None:
+        return result
+    bridge = defaultdict(Decimal)
+    for key, end in last.accounts.items():
+        start = first.accounts.get(key)
+        if start:
+            bridge["fx"] += (start["cash"] + start["inventory"]) * (
+                end["fx"] - start["fx"]
+            )
+        before = start["components"] if start else {}
+        for category, value in end["components"].items():
+            bridge[category] += (value - before.get(category, 0)) * end["fx"]
+        bridge["inventory"] += (
+            end["inventory"] - (start["inventory"] if start else 0)
+        ) * end["fx"]
+    if first.accounts.keys() - last.accounts.keys():
+        raise ValueError("account disappeared")
+    result.update(net=last.equity - first.equity, bridge=dict(bridge))
+    if not result["unmarked"]:
+        peak = first.equity
+        worst = Decimal(0)
+        for point in points:
+            peak = max(peak, point.equity)
+            worst = max(worst, peak - point.equity)
+        result["drawdown"] = worst
+    return result
+
+
+def _paths(paths):
+    if not paths:
+        raise ValueError("no paths")
+    data = {key: _series(points) for key, points in paths.items()}
+    if len({tuple((p.ns, p.reporting) for p in rows) for rows in data.values()}) != 1:
+        raise ValueError("unaligned paths")
+    return data
+
+
+def break_even(paths):
+    """Longest profitable prefix of tested delays. Unknown or zero stops the prefix."""
+    data = _paths(paths)
+    rows = {delay: summary(data[delay]) for delay in sorted(data)}
+    best = None
+    for delay, row in rows.items():
+        if row["unmarked"] or row["net"] <= 0:
+            break
+        best = delay
+    return {"break_even": best, "rows": rows}
+
+
+def walk_forward(paths, train, test):
+    """Choose by trailing consolidated P&L, then score the next disjoint intervals."""
+    data = _paths(paths)
+    if any(type(n) is not int or n <= 0 for n in (train, test)):
+        raise ValueError("invalid window")
+    count = len(next(iter(data.values())))
+    folds = []
+    for i in range(train, count - test, test):
+        training = {k: summary(rows[i - train : i + 1]) for k, rows in data.items()}
+        eligible = [k for k, r in training.items() if not r["unmarked"]]
+        choice = max(eligible, key=lambda k: training[k]["net"]) if eligible else None
+        sample = data[choice][i : i + test + 1] if choice is not None else None
+        folds.append(
+            {
+                "cut": next(iter(data.values()))[i].ns,
+                "choice": choice,
+                "test": summary(sample) if sample else None,
+            }
+        )
+    return folds
