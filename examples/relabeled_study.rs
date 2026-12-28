@@ -22,7 +22,7 @@ use hyperghost::oxford::{self, diff::parse_diffs};
 use hyperghost::reconcile::replay_oxford;
 use hyperghost::replay::next_block;
 use hyperghost::study::{self, Arm, DEFAULT_HORIZONS_NS, Report};
-use hyperghost::{Class, Event, Scale};
+use hyperghost::{Class, Event, EventKind, Scale};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -77,8 +77,13 @@ fn read_labels(path: &Path) -> Result<Labels, Box<dyn std::error::Error>> {
     Ok(out)
 }
 
-/// Apply the labels; returns (blocks relabeled, events whose class changed).
-fn relabel(events: &mut [Event], labels: &Labels) -> Result<(usize, usize), String> {
+/// Apply the labels; returns (blocks relabeled, events whose class changed)
+/// and adds to `ran_late` the places of the post-only adds labeled taker.
+fn relabel(
+    events: &mut [Event],
+    labels: &Labels,
+    ran_late: &mut Vec<usize>,
+) -> Result<(usize, usize), String> {
     let mut spans = Vec::new();
     let (mut start, mut index) = (0, 0u64);
     while let Some(b) = next_block(events, start, index) {
@@ -105,9 +110,14 @@ fn relabel(events: &mut [Event], labels: &Labels) -> Result<(usize, usize), Stri
     }
     let mut changed = 0;
     for (s, ts) in &spans {
-        for (e, c) in events[*s..].iter_mut().zip(&labels[ts]) {
+        for (i, (e, c)) in events[*s..].iter_mut().zip(&labels[ts]).enumerate() {
             if let Some(c) = *c {
                 changed += usize::from(e.class != c);
+                if (e.class, c) == (Class::Maker, Class::Taker)
+                    && matches!(e.kind, EventKind::Add { .. })
+                {
+                    ran_late.push(s + i);
+                }
                 e.class = c;
             }
         }
@@ -131,20 +141,24 @@ fn run(
     );
     replay_oxford(&joined, &statuses, scale)?;
     let iocs = study::unfilled_iocs(&statuses, scale)?;
-    let study = |events: &[Event]| {
-        study::cancels_before_takers_with_iocs(
+    // A post-only add labeled taker ran with the takers and takes nothing.
+    let study = |events: &[Event], ran_late: &[usize]| {
+        study::priority_rules_relabeled(
             joined.seeded_book()?,
             events,
             scale,
             &DEFAULT_HORIZONS_NS,
             &iocs,
+            1,
+            ran_late,
         )
         .map_err(Box::<dyn std::error::Error>::from)
     };
-    let before = study(&joined.events)?;
+    let before = study(&joined.events, &[])?;
     let mut events = joined.events.clone();
-    let (blocks, changed) = relabel(&mut events, &read_labels(labels)?)?;
-    let after = study(&events)?;
+    let mut ran_late = Vec::new();
+    let (blocks, changed) = relabel(&mut events, &read_labels(labels)?, &mut ran_late)?;
+    let after = study(&events, &ran_late)?;
     println!("relabeled blocks: {blocks}, events whose class changed: {changed}");
     println!("| | Oxford classes | node-action classes |");
     println!("|---|---:|---:|");

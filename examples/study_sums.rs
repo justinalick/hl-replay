@@ -78,14 +78,19 @@ fn run(
     if v.mismatch_count > 0 {
         return Err(format!("queue model: {} mismatches", v.mismatch_count).into());
     }
-    let relabeled = one_run.then(|| hyperghost::relabel::one_run(&mut joined.events));
+    // The post-only adds that `one_run` labels taker: they take nothing.
+    let mut ran_late = Vec::new();
+    let relabeled =
+        one_run.then(|| hyperghost::relabel::one_run_listing(&mut joined.events, &mut ran_late));
     let iocs = study::unfilled_iocs(&statuses, scale)?;
-    let r = study::cancels_before_takers_with_iocs(
+    let r = study::priority_rules_relabeled(
         joined.seeded_book()?,
         &joined.events,
         scale,
         &DEFAULT_HORIZONS_NS,
         &iocs,
+        1,
+        &ran_late,
     )?;
     let mut out = json!({
         "label": label,
