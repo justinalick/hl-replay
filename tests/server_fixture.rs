@@ -1106,16 +1106,18 @@ mod native {
             && std::env::var_os("GITHUB_ACTIONS").is_none()
     }
 
+    /// A `serve` process, killed and reaped when dropped.
+    struct ServerProcess(std::process::Child);
+    impl Drop for ServerProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn filesystem_serve_rebinds_after_crash_and_operator_cleanup() {
         use std::process::Command;
-        struct ServerProcess(std::process::Child);
-        impl Drop for ServerProcess {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("feed");
         match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
@@ -1190,6 +1192,97 @@ mod native {
             assert!(Publisher::bind(&path, 1, 1024).is_err());
             fs::remove_file(&path).unwrap();
         }
+    }
+
+    /// A listener that fails between two blocks ends `serve` with exit 1,
+    /// a failure a restart may cure, as it does when it fails while a block
+    /// is sent. It used to exit 2 with the help, the code of a command
+    /// line that can't work, which the documented unit never restarts.
+    /// Here clients use up the server's file descriptors, so an accept
+    /// fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_native_listener_failure_between_blocks_exits_1() {
+        use std::io::Read as _;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("feed");
+        match Publisher::bind(&dir.path().join("probe"), 1, 1024) {
+            Err(e) if restricted(&e) => {
+                eprintln!("filesystem Unix sockets denied locally");
+                return;
+            }
+            result => drop(result.unwrap()),
+        }
+        let writer = Writer::new("native-fds");
+        writer.checkpoint(SEED);
+        // 64 descriptors: about a dozen for the server itself, the rest
+        // for clients, of which it would take 256.
+        let mut process = ServerProcess(
+            Command::new("sh")
+                .args(["-c", r#"ulimit -n 64 && exec "$0" "$@""#])
+                .arg(env!("CARGO_BIN_EXE_hyperghost"))
+                .arg("serve")
+                .arg(&writer.root)
+                .arg("--checkpoints")
+                .arg(&writer.ck)
+                .args([
+                    "--market",
+                    "SOL=2",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--native-socket",
+                ])
+                .arg(&path)
+                .args(["--native-revision", "1", "--for", "60"])
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let socket = loop {
+            assert!(
+                process.0.try_wait().unwrap().is_none(),
+                "serve exited before connect"
+            );
+            match UnixStream::connect(&path) {
+                Ok(s) => break s,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("connect: {e}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        // Serving: between blocks it accepts on every turn.
+        let mut reader = Reader::new(socket);
+        writer.write(SEED + 1, SEED + 3);
+        for height in SEED + 1..=SEED + 3 {
+            assert_eq!(reader.read().unwrap().height, height);
+        }
+        let mut clients = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = process.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "serve still runs with {} clients",
+                clients.len()
+            );
+            if clients.len() < 200 {
+                clients.extend(UnixStream::connect(&path));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let mut said = String::new();
+        let mut stderr = process.0.stderr.take().unwrap();
+        stderr.read_to_string(&mut said).unwrap();
+        assert_eq!(status.code(), Some(1), "{said}");
+        assert!(said.contains("Too many open files"), "{said}");
     }
 
     #[test]
