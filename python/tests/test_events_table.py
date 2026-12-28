@@ -17,7 +17,14 @@ import hyperghost
 # The types `event_chunks` asks for, so that an all-empty chunk keeps them.
 CHUNK_TYPES = {
     "height": pl.UInt64, "size_before": pl.Float64, "size_after": pl.Float64,
-    "remove_reason": pl.String,
+    "remove_reason": pl.String, "insert_before": pl.Int64,
+}
+# So every chunk has these columns, whatever rows it holds.
+CHUNK_SCHEMA = {
+    "ts_ns": pl.Int64, "height": pl.UInt64, "seq": pl.Int64, "oid": pl.Int64,
+    "side": pl.String, "px": pl.Float64, "kind": pl.String,
+    "size_before": pl.Float64, "size_after": pl.Float64,
+    "remove_reason": pl.String, "class": pl.String, "insert_before": pl.Int64,
 }
 NAMES = [
     "ts_ns", "height", "seq", "oid", "side", "px", "kind", "size_before",
@@ -71,7 +78,8 @@ def test_the_whole_table_is_the_one_the_lists_give(replays, name, route):
 
 
 def test_a_column_without_values_has_no_type(replays, route):
-    # Oxford files carry no block height and no paid priority.
+    # The Oxford recording has no block height and no order that paid for
+    # its place.
     types = replays["oxford"].events().schema
     assert types["height"] == types["insert_before"] == pl.Null
     types = replays["node"].events().schema
@@ -92,6 +100,21 @@ def test_chunks_are_the_ones_the_lists_give(replays, name, size, route):
         same(chunk, from_lists(session, offset, size, CHUNK_TYPES))
         offset += chunk.height
     assert all(c.height == size for c in chunks[:-1])
+
+
+@pytest.mark.parametrize("name", ["oxford", "node", "hip3"])
+@pytest.mark.parametrize("size", [16384, 100])
+def test_every_chunk_has_the_same_column_types(replays, name, size):
+    # `insert_before` took its type from the rows a chunk happened to hold:
+    # whole numbers in a chunk with an order that paid to be placed ahead of
+    # another, and no type in a chunk without one. That was 474 of the SOL
+    # recording's 2,643 chunks of 100 rows, and every chunk of the Oxford
+    # recording, whose data has no such order.
+    chunks = 0
+    for chunk in replays[name].event_chunks(size):
+        assert dict(chunk.schema) == CHUNK_SCHEMA
+        chunks += 1
+    assert chunks == -(-replays[name].report["events"] // size)
 
 
 @pytest.mark.parametrize("name", ["oxford", "node", "hip3"])

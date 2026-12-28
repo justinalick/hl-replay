@@ -936,7 +936,12 @@ class _Replay:
         return dict(self._session.report())
 
     def event_chunks(self, size: int = 16384) -> Iterator[pl.DataFrame]:
-        """Yield bounded column batches from the native session in event order."""
+        """Yield bounded column batches from the native session in event order.
+
+        The columns are those of ``events``. Their types are the same in
+        every batch, whatever rows it holds: ``height`` is ``UInt64`` and
+        ``insert_before`` is ``Int64`` also where no row has a value.
+        """
         if size < 1:
             raise ValueError("size must be positive")
         offset = 0
@@ -944,6 +949,7 @@ class _Replay:
             chunk = _events_table(self._session, offset, size, {
                 "height": pl.UInt64, "size_before": pl.Float64,
                 "size_after": pl.Float64, "remove_reason": pl.String,
+                "insert_before": pl.Int64,
             })
             if chunk.height == 0:
                 break
