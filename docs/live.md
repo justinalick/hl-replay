@@ -116,7 +116,7 @@ On the mainnet node the book was seeded from an info-server snapshot and matched
 
 ## Still can't do
 
-- Hypothetical orders whose taking changes the book (the offline simulator's impact mode).
+- Hypothetical orders whose taking changes the book (the offline simulator's impact mode). Resting ones do share each traded lot, as offline; `Live(flow="per_order")` (Rust `LiveConfig::flow`) fills each on its own.
 - Show that the rates keep up on a mainnet node: `replica_cmds` is about 2 GB compressed per 10,000 blocks, and the feed was tested on the fixtures only.
 - Read compressed (`.gz`, `.zst`) files as they grow: those are read as finished hours, for catch-up only.
 - Wake on change where the OS sends no file events (some network filesystems): it falls back to reading every 100 ms while watching, or every 2 ms with `watch=False`.

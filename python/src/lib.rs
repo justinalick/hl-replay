@@ -21,7 +21,7 @@ use hyperghost::oxford::{self, diff::parse_diffs};
 use hyperghost::reconcile::replay_oxford;
 use hyperghost::replay::{Replay, ReplayConfig, next_block};
 use hyperghost::sim::{
-    CancelTiming, Liquidity, OrderId, RankedTaker, SimConfig, Simulator, Status, Tif,
+    CancelTiming, Flow, Liquidity, OrderId, RankedTaker, SimConfig, Simulator, Status, Tif,
 };
 use hyperghost::snapshot::{self, At, Stamp};
 use hyperghost::source::{Market, NodeDir, Window};
@@ -457,7 +457,7 @@ impl Session {
     /// Simulated orders pay no priority fee unless `alo_rate` is nonzero,
     /// which needs `alo_rates`: then every fresh post-only order that
     /// rests pays it at placement, filled or not.
-    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false, taker_rate = 0, hype_px = None, delays = None, seed = 0))]
+    #[pyo3(signature = (strategy, latency = 1, cancel_timing = "before_takers", maker_fee = 0.0, taker_fee = 0.0, impact = false, alo_rate = 0, alo_rates = None, risk = false, taker_rate = 0, hype_px = None, flow = "shared", delays = None, seed = 0))]
     #[allow(clippy::too_many_arguments)] // the Python keyword arguments
     fn simulate<'py>(
         &self,
@@ -473,6 +473,7 @@ impl Session {
         risk: bool,
         taker_rate: u64,
         hype_px: Option<f64>,
+        flow: &str,
         delays: Option<PyRef<'py, NativeDelays>>,
         seed: u64,
     ) -> PyResult<Bound<'py, PyDict>> {
@@ -486,6 +487,7 @@ impl Session {
             alo_rates.as_deref(),
             taker_rate,
             hype_px,
+            flow,
             delays.as_deref().map(|d| (d, seed)),
         )?;
         let adapter = PyStrategy {
@@ -1017,6 +1019,7 @@ impl Session {
         alo_rates: Option<&AloRates>,
         taker_rate: u64,
         hype_px: Option<f64>,
+        flow: &str,
         delays: Option<(&NativeDelays, u64)>,
     ) -> PyResult<Simulator<'_>> {
         if !maker_fee.is_finite() || !taker_fee.is_finite() {
@@ -1049,6 +1052,12 @@ impl Session {
                 )));
             }
         };
+        let flow = parse_flow(flow)?;
+        if impact && flow == Flow::PerOrder {
+            return Err(PyValueError::new_err(
+                "impact mode always shares the flow: use flow=\"shared\", or impact=False",
+            ));
+        }
         // A Session exists only after load_oxford or load_node reconciled
         // this window.
         let replay = Replay::new(self.seed.clone(), self.events.as_slice(), self.cfg);
@@ -1057,6 +1066,7 @@ impl Session {
             SimConfig {
                 latency,
                 cancel_timing,
+                flow,
                 impact,
             },
         )
@@ -1712,6 +1722,17 @@ fn fill_heights_in(
         .collect()
 }
 
+/// The `flow` option of `simulate` and `Live`.
+pub(crate) fn parse_flow(flow: &str) -> PyResult<Flow> {
+    match flow {
+        "shared" => Ok(Flow::Shared),
+        "per_order" => Ok(Flow::PerOrder),
+        other => Err(PyValueError::new_err(format!(
+            "flow must be shared or per_order, not {other}"
+        ))),
+    }
+}
+
 /// Run one strategy over consecutive verified windows (each a Python
 /// `NodeReplay`), carrying the book, the strategy and every hypothetical
 /// order from one window to the next, so only one window's events are in
@@ -1735,6 +1756,7 @@ fn simulate_segments<'py>(
     risk: bool,
     taker_rate: u64,
     hype_px: Option<f64>,
+    flow: &str,
     delays: Option<PyRef<'py, NativeDelays>>,
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -1767,6 +1789,7 @@ fn simulate_segments<'py>(
                     alo_rates.as_deref(),
                     taker_rate,
                     hype_px,
+                    flow,
                     delays.as_deref().map(|d| (d, seed)),
                 )?,
                 PyStrategy {

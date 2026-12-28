@@ -132,7 +132,8 @@ def test_assumption_keys_are_stable(defaults):
     assert set(a["verification"]) == {"kind", "checked", "seed_height", "verified_to",
                                       "checkpoints_compared", "full_seed_book", "order_statuses",
                                       "input_counts_scope", "input_counts"}
-    assert set(a["options"]) == {"latency", "delays", "latency_unit", "cancel_timing", "impact", "risk",
+    assert set(a["options"]) == {"latency", "delays", "latency_unit", "cancel_timing", "flow", "impact",
+                                 "risk",
                                  "maker_fee", "taker_fee", "order_rules_checked"}
     assert set(a["priority"]) == {"cutover_ns", "cutover_utc", "window_vs_cutover", "paid_takers",
                                   "alo_rates_supplied", "own_rate_bps", "own_rate_units",
@@ -157,7 +158,7 @@ def test_node_assumptions_describe_the_verified_window(sol, defaults):
     assert v["input_counts_scope"] == "input"
     assert v["input_counts"] == sol.report
     assert a["options"] == {"latency": 1, "delays": None, "latency_unit": "blocks",
-                            "cancel_timing": "before_takers", "impact": False, "risk": False,
+                            "cancel_timing": "before_takers", "flow": "shared", "impact": False, "risk": False,
                             "maker_fee": 0.0, "taker_fee": 0.0, "order_rules_checked": True}
     p = a["priority"]
     assert p["window_vs_cutover"] == "after" and p["paid_takers"] == "from_node_fills"
@@ -182,7 +183,7 @@ def test_options_are_recorded_as_used(gold, rates):
                         alo_rates=rates, risk=True)
     o, p = sim.assumptions["options"], sim.assumptions["priority"]
     assert o == {"latency": 3, "delays": None, "latency_unit": "blocks", "cancel_timing": "after_takers",
-                 "impact": True, "risk": True, "maker_fee": 0.00015, "taker_fee": 0.00045,
+                 "flow": "shared", "impact": True, "risk": True, "maker_fee": 0.00015, "taker_fee": 0.00045,
                  "order_rules_checked": True}
     assert (p["own_rate_bps"], p["own_rate_units"], p["alo_rates_supplied"]) == (1.0, 10_000, True)
     assert sim.assumptions["strategy"] == "Touch"
@@ -191,6 +192,22 @@ def test_options_are_recorded_as_used(gold, rates):
     text = " ".join(c["text"] for c in sim.caveats)
     assert "pay 1 bp" in text and "checked against real ones on two hours of one evening only" in text
     assert "Impact mode is first order only" in text
+
+
+def test_flow_is_recorded_and_checked(sol):
+    sim = sol.simulate(hyperghost.Strategy(), flow="per_order")
+    assert sim.assumptions["options"]["flow"] == "per_order"
+    with pytest.raises(ValueError, match="flow"):
+        sol.simulate(hyperghost.Strategy(), flow="alone")
+    with pytest.raises(ValueError, match="impact"):
+        sol.simulate(hyperghost.Strategy(), flow="per_order", impact=True)
+
+
+def test_a_result_saved_before_the_flow_option_keeps_its_caveat(defaults):
+    old = copy.deepcopy(defaults["sol"].assumptions)
+    del old["options"]["flow"]
+    [c] = [c for c in cv.caveats(old) if c["code"] == "no_reaction"]
+    assert "same traded size" in c["text"]
 
 
 # --- outputs unchanged -----------------------------------------------------

@@ -8,17 +8,17 @@
 //! The whole book is one `Vec` in arrival order: historical orders and the
 //! resting hypothetical orders side by side. A level's queue is that `Vec`
 //! filtered by side and price, so "ahead of" is "earlier in the `Vec`".
-//! By default hypothetical orders never change historical flow, and never
-//! see each other.
+//! By default hypothetical orders never change historical flow. Each
+//! historical event's flow goes to the resting hypothetical orders in price,
+//! then time, priority, each lot to one of them; size owed to an order is
+//! set aside from the flow when it is owed. With `Flow::PerOrder` each order
+//! is offered the whole flow instead, as if it were the only one.
 //!
 //! In impact mode (DESIGN.md section 7) every historical order also has a
 //! size in the world with the hypothetical orders, its effective size. A
 //! hypothetical taker takes from effective sizes, in queue order. A
 //! historical fill or cut takes its size off the effective size, as far as
-//! it goes; a fill's flow is what it took there. Each historical event's
-//! flow goes to the resting hypothetical orders in price, then time,
-//! priority, each lot to one of them; size owed to an order is set aside
-//! from the flow when it is owed.
+//! it goes; a fill's flow is what it took there. The flow is always shared.
 //!
 //! A block is run as an explicit list of steps. Its batches are the runs of
 //! events whose class never drops. The last batch takes the hypothetical
@@ -34,7 +34,7 @@
 //! 6. historical takers,
 //! 7. hypothetical cancels, under the takers-before-cancels counterfactual.
 
-use hyperghost::sim::{CancelTiming, Liquidity, OrderId, SimFill, SimOrder, Status, Tif};
+use hyperghost::sim::{CancelTiming, Flow, Liquidity, OrderId, SimFill, SimOrder, Status, Tif};
 use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 
 /// A hypothetical action, as submitted.
@@ -62,6 +62,7 @@ enum Entry {
 pub struct Coverage {
     pub impact_takes: u64,
     pub shared_flow: u64,
+    pub shared_flow_no_impact: u64,
     pub depleted_fills: u64,
     pub split_blocks: u64,
     pub queue_fills: u64,
@@ -86,6 +87,8 @@ pub struct Reference {
     /// Blocks until a cancel, a post-only order and a taker land.
     pub latency: [u64; 3],
     pub timing: CancelTiming,
+    /// Each lot of flow goes to one order.
+    pub share: bool,
     pub impact: bool,
     pub orders: Vec<SimOrder>,
     pub fills: Vec<SimFill>,
@@ -116,10 +119,11 @@ fn other(side: Side) -> Side {
 }
 
 impl Reference {
-    pub fn new(latency: [u64; 3], timing: CancelTiming, impact: bool) -> Self {
+    pub fn new(latency: [u64; 3], timing: CancelTiming, flow: Flow, impact: bool) -> Self {
         Self {
             latency,
             timing,
+            share: impact || flow == Flow::Shared,
             impact,
             ..Self::default()
         }
@@ -507,13 +511,13 @@ impl Reference {
             Entry::Virt(_) => unreachable!(),
         });
         let traded = self.traded(e, size);
-        // Impact mode: one pool of flow, handed out in price-time priority.
+        // One pool of flow, handed out in price-time priority.
         let mut pool = match e.kind {
             EventKind::Add { sz, .. } => sz.0,
             _ => traded,
         };
         let mut order = self.resting();
-        if self.impact {
+        if self.share {
             order.sort_by_key(|id| {
                 let o = self.orders[id.0 as usize];
                 let px = if o.side == Side::Bid { -o.px.0 } else { o.px.0 };
@@ -523,7 +527,7 @@ impl Reference {
         let mut released = Vec::new();
         for id in order {
             let o = self.orders[id.0 as usize];
-            let avail = if self.impact { pool } else { u64::MAX };
+            let avail = if self.share { pool } else { u64::MAX };
             if e.side != o.side {
                 // A taker that rests at a price crossing ours would have
                 // traded with us first. A post-only one would be rejected.
@@ -554,7 +558,7 @@ impl Reference {
             } else if traded > 0 {
                 if self.ahead(id).unwrap() > 0 {
                     let i = id.0 as usize;
-                    let owe = if self.impact {
+                    let owe = if self.share {
                         traded
                             .min(pool)
                             .min(self.remaining[i].saturating_sub(self.owed[i]))
@@ -628,12 +632,13 @@ impl Reference {
         }
     }
 
-    /// Impact mode: `used` of the event's flow is gone; count when an
+    /// Shared flow: `used` of the event's flow is gone; count when an
     /// order got less than the event offered.
     fn spend(&mut self, pool: &mut u64, used: u64, offered: u64) {
-        if self.impact {
+        if self.share {
             if *pool < offered {
                 self.cov.shared_flow += 1;
+                self.cov.shared_flow_no_impact += u64::from(!self.impact);
             }
             *pool -= used;
         }
