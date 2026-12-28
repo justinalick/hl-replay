@@ -404,6 +404,17 @@ fn cost_value(
 #[allow(clippy::cast_precision_loss)]
 #[pymethods]
 impl Session {
+    /// Estimate retained buffers for sweep preflight on node sessions.
+    fn node_buffer_bytes(&self) -> usize {
+        self.seed.heap_bytes()
+            + self.events.capacity() * size_of::<Event>()
+            + self.paid_takers.capacity() * size_of::<PaidTaker>()
+            + self
+                .paid
+                .as_ref()
+                .map_or(0, |p| p.capacity() * size_of::<u64>())
+    }
+
     fn holdout_json(&self, seed: u64, count: usize, unknown_is_cancel: bool) -> PyResult<String> {
         tools::trace(self, seed, count, unknown_is_cancel)
     }

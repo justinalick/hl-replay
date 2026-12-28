@@ -203,3 +203,50 @@ def test_serial_cache_is_shared_only_within_one_batch(module, monkeypatch):
     assert loads == [window]
     kit._map([job], None, run)
     assert loads == [window, window]
+
+
+def test_serial_sweep_reuses_only_its_own_verified_windows(monkeypatch):
+    loads, tops = [], []
+    load, top = kit._load, hyperghost.NodeReplay.top_of_book
+
+    def counted(spec):
+        loads.append(spec["fixture"])
+        return load(spec)
+
+    def counted_top(replay):
+        tops.append(replay._coin)
+        return top(replay)
+
+    monkeypatch.setattr(kit, "_load", counted)
+    monkeypatch.setattr(hyperghost.NodeReplay, "top_of_book", counted_top)
+    expected = kit.sweep(CONFIG, workers=1)
+    assert loads == tops == ["SOL", "xyz:GOLD"]
+    loads.clear()
+    tops.clear()
+    monkeypatch.setattr(kit, "_PREFLIGHT_BYTES", 0)
+    assert kit.sweep(CONFIG, workers=1) == expected
+    assert loads == ["SOL", "xyz:GOLD"] * 2
+    assert tops == ["SOL", "xyz:GOLD"]
+
+
+def test_window_reloaded_after_preflight_must_keep_its_bounds(monkeypatch, sol):
+    job = {"window": {"fixture": "SOL"}, "bounds": ("SOL", 0, 1)}
+    monkeypatch.setattr(kit, "_load", lambda spec: sol)
+    with pytest.raises(ValueError, match="bounds changed"):
+        kit._run(job, cache={})
+
+
+def test_marks_use_one_pass_with_the_carry_in_mid():
+    import polars as pl
+    from hyperghost import backtest
+
+    class Replay:
+        calls = 0
+
+        def top_of_book(self):
+            self.calls += 1
+            return pl.DataFrame({"ts_ns": [1, 2, 3], "bid_px_0": [None, 5, 8], "ask_px_0": [7, 7, 7]})
+
+    replay = Replay()
+    assert backtest._marks(replay, 4) == ([1, 2, 3], [4, 6, 6])
+    assert replay.calls == 1

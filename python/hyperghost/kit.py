@@ -180,7 +180,10 @@ BASELINES = {"join_touch": JoinTouch, "inventory_skew": InventorySkew,
 
 
 def _mids(replay, last=None):
-    t = replay.top_of_book()
+    return _mids_from_top(replay.top_of_book(), last)
+
+
+def _mids_from_top(t, last):
     out = []
     for b, a in zip(t["bid_px_0"].to_list(), t["ask_px_0"].to_list()):
         if b and a and b < a:
@@ -343,11 +346,11 @@ def _archive_paths(d, blocks=None):
     return {**m, "from_block": first, "to_block": last}, paths
 
 
-def _resolved(spec, role):
+def _resolved(spec, role, *, bounds=None):
     """What a window actually read: its market, blocks and, for an archive,
     a SHA-256 over the manifest's SHA-256s of the files it used, so two runs
     of one config can be told apart when the archive on disk changed."""
-    market, lo, hi = _bounds(spec)
+    market, lo, hi = _bounds(spec) if bounds is None else bounds
     out = {"label": spec.get("label"), "role": role, "market": market, "seed_block": lo, "to_block": hi,
            "files_sha256": None}
     if "july_2026" in spec:
@@ -386,7 +389,25 @@ def _bounds(spec):
         m, _ = _archive_paths(spec["archive"], spec.get("blocks"))
         return m["market"], m["from_block"] - 1, m["to_block"]
     r = _load(spec)
-    return r._coin, r._session.node_bounds[0], r._session.node_bounds[1]
+    return r._coin, *r._session.node_bounds
+
+
+# Only the serial runner can borrow native sessions from preflight. Never
+# retain an unbounded list of books or pickle one into a spawned worker.
+_PREFLIGHT_BYTES = 128 * 1024 * 1024
+
+
+def _prepare(spec, budget):
+    if "paths" not in spec and "fixture" not in spec:
+        return {"window": spec, "bounds": _bounds(spec)}, budget
+    replay = _load(spec)
+    job = {"window": spec, "bounds": (replay._coin, *replay._session.node_bounds)}
+    if budget:
+        size = replay._session.node_buffer_bytes()
+        if size <= budget:
+            job["replay"] = replay
+            budget -= size
+    return job, budget
 
 
 _CACHE: dict = {}
@@ -429,8 +450,11 @@ def _run(job, *, cache=_CACHE):
     key = json.dumps(job["window"], sort_keys=True)
     if key not in cache:
         cache.clear()  # one window per worker at a time
-        cache[key] = _load(job["window"])
-    r = cache[key]
+        r = job["replay"] if "replay" in job else _load(job["window"])
+        cache[key] = (r, None if isinstance(r, dict) else _mids(r))
+    r, marks = cache[key]
+    if marks is not None and "bounds" in job and (r._coin, *r._session.node_bounds) != job["bounds"]:
+        raise ValueError("window bounds changed after preflight")
     strat = _strategy_class(job["strategy"])(**job["params"])
     opts = dict(job["simulate"])
     if isinstance(r, dict):  # an archive: stream it, one interval in memory
@@ -446,7 +470,7 @@ def _run(job, *, cache=_CACHE):
         parts = decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids)
     else:
         sim = r.simulate(strat, **opts)
-        parts = decompose(r, sim, horizon_blocks=job["horizon_blocks"])
+        parts = decompose(r, sim, horizon_blocks=job["horizon_blocks"], mids=marks)
     return {"window": job["window"].get("label"), "params": job["params"], **_numbers(sim, parts)}
 
 
@@ -499,6 +523,11 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     the best of many variants is biased upward. Running the saved
     ``config`` again gives the same rows. With ``out``, the result is
     written there as JSON.
+
+    With ``workers=1``, preflight can retain verified node recordings for
+    this call (up to 128 MiB of estimated native buffers). Strategies and
+    their simulations are fresh for each variant. Archive segments still
+    stream one at a time. Keep recording files unchanged during a sweep.
     """
     if not isinstance(config, dict):
         config = json.loads(Path(config).read_text())
@@ -519,10 +548,18 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     variants = list(_grid(cfg["grid"]))
     if not variants:
         raise ValueError("the grid is empty")
-    train_b = [(_bounds(w), w.get("label")) for w in cfg["train"]]
+    budget = _PREFLIGHT_BYTES if workers == 1 else 0
+    training, held_out = [], []
+    for w in cfg["train"]:
+        window, budget = _prepare(w, budget)
+        training.append(window)
     for w in cfg["test"]:
-        (c, lo, hi) = _bounds(w)
-        for (c2, lo2, hi2), lab in train_b:
+        window, budget = _prepare(w, budget)
+        held_out.append(window)
+        c, lo, hi = window["bounds"]
+        for prior in training:
+            c2, lo2, hi2 = prior["bounds"]
+            lab = prior["window"].get("label")
             if c == c2 and lo < hi2 and lo2 < hi:
                 raise ValueError(f"test window {w.get('label')!r} overlaps training window {lab!r} "
                                  f"(blocks {max(lo, lo2)}..{min(hi, hi2)}): hold it out")
@@ -533,15 +570,15 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
                 raise ValueError(f"test window {w.get('label')!r} starts at block {lo}, before "
                                  f"training window {lab!r} ends at {hi2}: test windows must come "
                                  "after every training window, in any market")
-    jobs = [{"window": w, "strategy": cfg["strategy"], "params": p, "simulate": sim_opts,
-             "horizon_blocks": horizon} for w in cfg["train"] for p in variants]
+    jobs = [{**w, "strategy": cfg["strategy"], "params": p, "simulate": sim_opts,
+             "horizon_blocks": horizon} for w in training for p in variants]
     train = _map(jobs, workers)
     score = {}
     for row in train:
         score.setdefault(json.dumps(row["params"], sort_keys=True), []).append(row[select])
     best = max(variants, key=lambda p: (sum(score[json.dumps(p, sort_keys=True)]), -variants.index(p)))
-    test = _map([{"window": w, "strategy": cfg["strategy"], "params": best, "simulate": sim_opts,
-                  "horizon_blocks": horizon} for w in cfg["test"]], workers)
+    test = _map([{**w, "strategy": cfg["strategy"], "params": best, "simulate": sim_opts,
+                  "horizon_blocks": horizon} for w in held_out], workers)
     blob = json.dumps(cfg, sort_keys=True).encode()
     result = {
         "schema": 1,
@@ -549,7 +586,8 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
         "config": cfg,
         "config_sha256": hashlib.sha256(blob).hexdigest(),
         "variants_tried": len(variants),
-        "windows": [_resolved(w, "train") for w in cfg["train"]] + [_resolved(w, "test") for w in cfg["test"]],
+        "windows": [_resolved(w["window"], role, bounds=w["bounds"])
+                    for role, group in (("train", training), ("test", held_out)) for w in group],
         "selected_on": select,
         "chosen": best,
         "train": train,
