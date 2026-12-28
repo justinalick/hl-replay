@@ -18,7 +18,7 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `fills_err_low`
 
-**Trigger:** every result. It is about one order at a time; several open at once can err high ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
+**Trigger:** every result. It is about one order at a time; with `flow="per_order"`, several open at once can err high together ([`no_reaction`](#no_reaction)). The text differs with the market: BTC, ETH and SOL get the measured figures below; any other market is told the model was measured on those three and on seven other perps, where it recovered less, and too thinly on a HIP-3 market.
 
 **Bias:** predicted fills of resting orders are too few, not too many. On real BTC, ETH and SOL orders held out of the replay, the simulator recovered **64.1%** [60.1, 68.1] of real maker fill notional on ten days of July 2026 (single days 55.3% to 70.7%), 61.2% [55.3, 67.1] on Oxford data (December 2025) and 60.3% [55.8, 64.0] on two days of node data (December 2026). On seven other perps in July 2026 it recovered **56.8%** [53.3, 60.4], from 49.0% (NEAR) to 59.7% (LIT). The miss is largest at the front of a new level and for GTC orders that rest; partial fills before a cancel get none. On the thin HIP-3 market xyz:GOLD it was 23.9% on one day and 77.0% on another, 71.9% [48.0, 79.6] together (721 traded orders): too thin to rely on, so on other markets it may err further low. 17 of 82 million held-out orders that never traded got a predicted fill, all GTC orders run ahead of something that came first in their own block ([why](fidelity-july.md#the-17-false-fills)). That is a consistency check, not a measure of invented fills.
 
@@ -26,13 +26,15 @@ What is not used. The `report` counters (`assumptions["verification"]["input_cou
 
 ## `no_reaction`
 
-**Trigger:** every result. The text differs with `impact`.
+**Trigger:** every result. The text differs with `flow` and `impact`.
 
 Simulated orders never change the historical book, and nobody reacts to them.
 
-**Bias, without `impact`:** each simulated order reads the recorded trades on its own, so several open at once on one side can fill on the same traded size. For one order at a time nothing changes; for a ladder, total fills are too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, filled 1.44 times (3 bids), 1.90 times (5) and 2.84 times (10) what the same strategy fills with `impact=True`. Quoting more than one price per side, or several strategies in one run? Use `impact=True`.
+**Several orders at once share what traded.** Each traded lot fills at most one resting order of a run: the best price first, then the earliest, except that a post-only order that paid to go ahead of a younger, cheaper one of yours is ahead of it. One order per side fills exactly as if it were alone. If you run several strategies in one simulation, they share too; run them apart to compare them.
 
-With `impact=True` they take size from the historical orders they hit and each lot of historical flow fills at most one of them, but that is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
+**With `flow="per_order"`** (Rust `Flow::PerOrder`; the only behavior up to 0.13.0, unless `impact=True`) each order reads all the recorded trades on its own, for many unrelated what-ifs in one run. Don't add their fills up: several open at once on one side can fill on the same traded size, so the total is too **high**. On the bundled SOL window, bids of 50 SOL on neighboring ticks, requoted every 50 blocks at latency 2, fill 1.45 times (3 bids), 1.82 times (5) and 2.75 times (10) what they fill when they share (`tests/shared_flow.rs`).
+
+**Orders that take liquidity share nothing by default:** each sees the whole recorded book, so two of them can take the same resting size, in one block or in later ones. For a strategy that takes more than once from the same quotes, the total is too **high**. With `impact=True` simulated takers use up the historical orders they hit for everything that comes later. That is first order only: no trader reacts, and the book the strategy reads is unchanged. The held-out tests hold behavior fixed too, so how others would react is untested; no direction of bias is established.
 
 **Evidence:** [results.md](results.md#what-the-evidence-does-not-show), [fidelity-node.md](fidelity-node.md#what-this-does-not-show), DESIGN.md section 7.
 
@@ -43,6 +45,14 @@ With `impact=True` they take size from the historical orders they hit and each l
 `latency` counts blocks that touch the coin, the replay's time unit, not milliseconds: an action submitted after block `t` takes effect in block `t + latency`. That is at least `latency` chain blocks, and longer in wall-clock time when the coin is quiet (offline, about 86 ms per SOL block). `assumptions["options"]["latency_unit"]` is always `"blocks"`.
 
 **Evidence:** [latency.md](latency.md#limits), [README](../README.md#hyperghost).
+
+## `delays_drawn`
+
+**Trigger:** `latency` is a `Delays` with measured samples. (A `Delays` of constants only gets `latency_in_blocks`.)
+
+Each order drew its delay, so the result is one possible run and changes with `seed`. Run many seeds with `kit.delay_range`. Their range shows delay luck on this one window: it is not a confidence interval for profit. The draws do not know when the window was busy, which is when real delays are worst, so for a strategy hurt in busy moments the range is too kind.
+
+**Evidence:** [random-delays.md](random-delays.md#what-it-cant-tell-you).
 
 ## `cancel_timing_counterfactual`
 
@@ -101,3 +111,21 @@ Spanning the window is checked by block time only. An oid missing from the rates
 The simulator applies post-only priority wherever rates are given, whatever the block time. With `alo_rate_bps` above zero, each simulated post-only order that rests is charged the placement fee (`alo_priority_fees`, included in `pnl["fees"]` and `pnl["net"]`) and placed ahead of the orders at its level that rested less than 400 ms earlier and paid less, which in old data is nearly all such orders (on the Oxford fixture, one 0.001 BTC bid every 100 blocks at 1 bp went ahead of about 41 BTC). Hyperliquid had no priority fees then, so neither the fee nor the queue jump happened: read such a run as the 2026 rule applied to old data.
 
 **Evidence:** `Simulator::with_alo_priority` in `src/sim.rs` (not gated by block time), [priority-fees.md](priority-fees.md#how-the-simulator-uses-the-rates).
+
+## `outside_prices`
+
+**Trigger:** a result of `hyperghost.outside.simulate` with at least one feed.
+
+Outside prices reach the strategy by the receive times in the feed. Nothing in the data can confirm those: if the clock that stamped them ran behind the node's, the strategy sees prices too early and its result is too good. Record both on one machine. The text gives the longest time the strategy went on one message (`assumptions["outside"]["feeds"][name]["longest_silence_ms"]`): seconds on a busy market mean a hole in the recording.
+
+When it names a number of blocks (`blocks_capped`), an order sent on those blocks would have landed before the node had written them. Prices there stop at the landing block, so nothing trades on a later one, but the Hyperliquid book the strategy reacts to is still too fresh: raise `latency` ([order-latency.md](order-latency.md)).
+
+**Evidence:** [outside-prices.md](outside-prices.md#time), `python/tests/test_outside.py`.
+
+## `hedge_at_the_touch`
+
+**Trigger:** a result of `hyperghost.outside.simulate` with at least one `Hedge`.
+
+**Bias:** mostly too kind. A hedge fills at the best quote when it arrives, up to the size shown, after a constant delay. Real delays grow when prices move, which is when you hedge. The size you took is offered again as soon as the feed has a new message. Deeper levels are not modeled, so a hedge larger than the touch is left partly unfilled instead of paying more. Both legs are added as one currency (USDC and USDT count the same), and funding, margin and moving money between venues are left out. Hedge fills have not been checked against real ones.
+
+**Evidence:** none measured; the rules are in [outside-prices.md](outside-prices.md#hedges).

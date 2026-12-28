@@ -1,0 +1,11 @@
+diff --git a/src/sim.rs b/src/sim.rs
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -605,7 +605,6 @@
+     /// between the two.
+     pub(crate) fn outbids(&self, own: u64, older: &Self, rate: u64, ts_ns: u64) -> bool {
+         own > rate
+-            && older.window_open(ts_ns)
+             && !older.locked_in(ts_ns)
+             && self
+                 .ahead_oids

@@ -15,7 +15,7 @@ When reporting, give the numbers as this model's output and state the limits tha
 - Size ahead is a lower bound. Resting orders the data never touches are invisible. That does not make a resting order fill too soon.
 - Copies of hidden real orders got 61% [55, 67] of the real fill notional on Oxford data, so fills run low.
 - A few in-block labels are wrong, and the simulation does not correct them (docs/sorted-labels.md on GitHub).
-- Nobody reacts to the hypothetical order, and without `impact` it takes nothing from the historical book.
+- Nobody reacts to the hypothetical order, and without `impact` it takes nothing from the historical book. Several orders resting in one `simulate` run share what traded.
 
 A status of `rejected` means Hyperliquid would reject the order (5 significant figures, price decimals, or the $10 minimum notional); say which rule and suggest a valid order.
 

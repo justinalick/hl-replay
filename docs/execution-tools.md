@@ -187,7 +187,7 @@ To test another engine, feed it `cases.json` and write its final order states in
 | `fill-ahead-advances-queue` | A partial fill of the historical order ahead, five lots down to two, moves the bid up to two lots ahead without filling it. |
 | `print-through-queue-ahead` | A print at 99 fills the bid at 100 although five historical lots still rest ahead of it there. The trade reached a worse price, so the engine skipped those lots. |
 
-Each entry of `cases` identifies a scenario by `id`. Set `impact` and `cancel_timing` from that entry, replay its `blocks` and compare the final order states with `expected`. With `impact` enabled, orders consume shared liquidity in price and time order. With it disabled, each order sees the original historical flow.
+Each entry of `cases` identifies a scenario by `id`. Set `impact` and `cancel_timing` from that entry, replay its `blocks` and compare the final order states with `expected`. With `impact` enabled, orders consume shared liquidity in price and time order. With it disabled, each order sees the original historical flow on its own (`flow="per_order"` in `simulate`, not its default).
 
 Each case starts with an empty book, integer ticks and lots, one block of latency and no fees. Blocks are 1 ms apart starting at 1 ms. In each block apply maker adds, due hypothetical ALOs, due cancels for `before`, due IOC/GTC bids, then historical taker events. The `after` timing moves cancels to the end. The block's `after` actions are decisions for the next block, in array order.
 

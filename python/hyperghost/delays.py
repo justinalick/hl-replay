@@ -1,0 +1,138 @@
+"""Order delays that differ by action, drawn from the ones you measured.
+
+``simulate(latency=2)`` gives every order and cancel the same delay. A
+:class:`Delays` in its place gives cancels, post-only orders and takers their
+own, constant or drawn from a log of real ones. ``seed`` numbers the run:
+one seed always gives the same run, and :func:`hyperghost.kit.delay_range`
+runs many to show how far delay luck alone moves the result. See
+docs/random-delays.md.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from ._hyperghost import NativeDelays as _NativeDelays
+
+__all__ = ["ACTIONS", "Delays"]
+
+#: ``cancel``; ``alo``, a post-only order or a modify; ``taker``, an IOC or
+#: GTC order.
+ACTIONS = ("cancel", "alo", "taker")
+
+
+class Delays:
+    """A delay in blocks for each kind of action (:data:`ACTIONS`).
+
+    ``samples`` are measured delays: rows of ``(sent_ns, action, blocks)``,
+    or a polars DataFrame or list of dicts with those names, in any order.
+    ``cancel``, ``alo`` and ``taker`` give a kind a constant instead. Every
+    kind needs one or the other::
+
+        Delays(cancel=2, alo=2, taker=6)          # constants, nothing drawn
+        Delays(samples, taker=6)                  # cancels and post-only drawn
+        Delays.from_report(report)                # from hyperghost.order_latency
+
+    Drawn delays come in stretches of ``run_ms`` of block time. Each stretch
+    replays a piece of the log that starts at a random sample, so slow
+    moments stay together, and cancels and orders are slow at the same time
+    if they were in the log. ``run_ms`` should be longer than your slow
+    moments last. The log should cover several times ``run_ms``, or every
+    run replays the same few moments.
+
+    :meth:`to_dict` gives plain JSON, which ``simulate`` also takes as
+    ``latency``, so delays fit in a sweep config.
+    """
+
+    def __init__(self, samples=(), *, run_ms: float = 30_000, cancel: int | None = None,
+                 alo: int | None = None, taker: int | None = None):
+        rows = samples.to_dicts() if hasattr(samples, "to_dicts") else list(samples)
+        out = []
+        for r in rows:
+            sent, action, blocks = (r["sent_ns"], r["action"], r["blocks"]) if isinstance(r, dict) else r
+            if action not in ACTIONS:
+                raise ValueError(f"action must be one of {', '.join(ACTIONS)}, not {action!r}")
+            out.append((int(sent), action, int(blocks)))
+        if not run_ms > 0 or run_ms > 1e12:
+            raise ValueError("run_ms must be positive")
+        self.samples = out
+        self.run_ms = float(run_ms)
+        self.constant = {"cancel": cancel, "alo": alo, "taker": taker}
+        self._native = _NativeDelays(out, max(1, round(self.run_ms * 1e6)), cancel, alo, taker)
+
+    @classmethod
+    def from_report(cls, report: dict, **kwargs) -> "Delays":
+        """The delays :func:`hyperghost.order_latency` measured, called with
+        ``per_order=True``. Keyword arguments are those of the class. Only
+        the times between orders are kept, and no oid. Read
+        ``report["warnings"]`` first: a wrong clock gives wrong delays."""
+        rows = report.get("orders")
+        if rows is None:
+            raise ValueError("the report has no orders: call order_latency with per_order=True")
+        first = min((r["sent_ns"] for r in rows), default=0)
+        return cls([(r["sent_ns"] - first, r["action"], r["replay_blocks"]) for r in rows], **kwargs)
+
+    @property
+    def is_random(self) -> bool:
+        """Whether anything is drawn, so that the seed matters."""
+        return self._native.is_random()
+
+    def quantile(self, action: str, p: float) -> int:
+        """The delay a share ``p`` of the action's samples met (nearest
+        rank), or its constant."""
+        return self._native.quantile(action, p)
+
+    def at_quantile(self, p: float) -> "Delays":
+        """Every kind of action at its quantile ``p``, as constants."""
+        return Delays(**{a: self.quantile(a, p) for a in ACTIONS})
+
+    def draw(self, seed: int, now_ns: int, action: str) -> int:
+        """The delay of an action sent when the last block time was
+        ``now_ns``, in run ``seed``."""
+        return self._native.draw(seed, now_ns, action)
+
+    def to_dict(self) -> dict:
+        """Plain JSON from which :meth:`from_dict` rebuilds the same draws."""
+        out: dict = {k: v for k, v in self.constant.items() if v is not None}
+        if self.samples:
+            out.update(run_ms=self.run_ms, samples=[list(s) for s in self.samples])
+        return out
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Delays":
+        """The inverse of :meth:`to_dict`."""
+        extra = set(d) - {"samples", "run_ms", *ACTIONS}
+        if extra:
+            raise ValueError(f"unknown delay settings: {', '.join(sorted(map(str, extra)))}")
+        return cls(d.get("samples", ()), **{k: v for k, v in d.items() if k != "samples"})
+
+    def describe(self) -> dict:
+        """What ``Simulation.assumptions`` records: per kind its constant,
+        or the number of samples with their median and 90th percentile; and
+        a SHA-256 over :meth:`to_dict`, to tell two logs apart."""
+        by = {}
+        for a in ACTIONS:
+            k = self.constant[a]
+            by[a] = {"constant": k} if k is not None else {
+                "samples": sum(s[1] == a for s in self.samples),
+                "p50": self.quantile(a, 0.5), "p90": self.quantile(a, 0.9)}
+        return {**by, "run_ms": self.run_ms if self.is_random else None,
+                "sha256": hashlib.sha256(json.dumps(self.to_dict(), sort_keys=True).encode()).hexdigest()}
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, Delays) and self.to_dict() == other.to_dict()
+
+    __hash__ = None
+
+    def __repr__(self) -> str:
+        parts = [f"{a}={self.constant[a]}" if self.constant[a] is not None else
+                 f"{a}: {sum(s[1] == a for s in self.samples)} samples" for a in ACTIONS]
+        return f"Delays({', '.join(parts)})"
+
+
+def split(latency) -> tuple:
+    """``simulate``'s ``latency`` as (constant blocks, Delays or None)."""
+    if isinstance(latency, dict):
+        latency = Delays.from_dict(latency)
+    return (1, latency) if isinstance(latency, Delays) else (latency, None)

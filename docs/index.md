@@ -29,7 +29,8 @@ page). CI executes each one and fails if any output changes.
 
 - **Write a strategy:** [the `Context` a strategy sees](extending.md#a-strategy),
   [baselines, a PnL split and held-out sweeps](kit.md),
-  [break-even delay, luck and rolling retests](backtest.md), [API reference](api.md).
+  [break-even delay, luck and rolling retests](backtest.md),
+  [outside prices and a hedge](outside-prices.md), [API reference](api.md).
 - **Get more data:** [what exists without a node](data.md). Ten coins in
   July 2026, with priority fees, and three in December 2025 download in one
   call. Other dates and HIP-3 markets need your own node
@@ -52,8 +53,8 @@ page). CI executes each one and fails if any output changes.
   notional could still be filled from what was left, and the simulator got 94% of
   that. Seven other perps gave 56.8%. 17 of 82 million orders that never traded
   got a fill ([ten days of July 2026](fidelity-july.md)).
-- That holds for one order at a time. Several open at once on one side can fill
-  on the same traded size, so pass `impact=True` for a ladder
+- That test compares orders one at a time. Several of yours open at once share
+  what traded, each traded lot filling at most one of them
   ([limits](limits.md#no_reaction)).
 - Other traders do not react to your simulated orders.
 - Orders that pay priority fees are tested on two hours of one evening

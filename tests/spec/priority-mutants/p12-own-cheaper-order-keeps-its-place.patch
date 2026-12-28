@@ -1,0 +1,12 @@
+diff --git a/src/sim.rs b/src/sim.rs
+--- a/src/sim.rs
++++ b/src/sim.rs
+@@ -604,7 +604,7 @@
+     /// not locked in, and no historical order that kept its place stands
+     /// between the two.
+     pub(crate) fn outbids(&self, own: u64, older: &Self, rate: u64, ts_ns: u64) -> bool {
+-        own > rate
++        own > rate + own
+             && older.window_open(ts_ns)
+             && !older.locked_in(ts_ns)
+             && self

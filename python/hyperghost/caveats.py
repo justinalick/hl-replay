@@ -40,6 +40,7 @@ CODES = (
     "fills_err_low",
     "no_reaction",
     "latency_in_blocks",
+    "delays_drawn",
     "cancel_timing_counterfactual",
     "queue_ahead_incomplete",
     "order_types_guessed",
@@ -47,6 +48,8 @@ CODES = (
     "priority_rates_partial",
     "priority_rates_supplied",
     "priority_outside_fee_era",
+    "outside_prices",
+    "hedge_at_the_touch",
 )
 
 
@@ -90,13 +93,21 @@ def caveats(assumptions: dict) -> list[dict]:
             "Impact mode is first order only: simulated orders take size from the "
             "historical book, but no trader reacts to them.",
         ))
-    else:
+    elif opts.get("flow") == "shared":
+        out.append(_c(
+            "no_reaction",
+            "Simulated orders never change the historical book and nobody reacts to "
+            "them. Open orders share what traded, each lot filling one of them. "
+            "Orders that take do not: two can take the same resting size unless "
+            "impact=True.",
+        ))
+    else:  # flow="per_order", or a result from 0.13.0 or earlier
         out.append(_c(
             "no_reaction",
             "Simulated orders never change the historical book and nobody reacts to "
             "them. Each is filled on its own, so several open at once on one side can "
-            "fill on the same traded size and together fill too much; impact=True "
-            "shares each lot between them.",
+            "fill on the same traded size and together fill too much; "
+            "flow=\"shared\" gives each lot to one of them.",
         ))
     latency = opts.get("latency")
     if isinstance(latency, int) and latency > 1:
@@ -106,6 +117,22 @@ def caveats(assumptions: dict) -> list[dict]:
             f"at least {latency} chain blocks, and longer in wall-clock time when the "
             "coin is quiet.",
         ))
+    delays = opts.get("delays")
+    if delays:
+        if delays.get("run_ms") is not None:
+            out.append(_c(
+                "delays_drawn",
+                f"Order delays are drawn from measured ones, seed {delays.get('seed')}: this is "
+                "one possible run, not the expected result. Run many seeds. Their range shows "
+                "delay luck on this window only, not market risk, and the draws do not know "
+                "when this window was busy.",
+            ))
+        else:
+            out.append(_c(
+                "latency_in_blocks",
+                "The delays count blocks that touch the coin, not milliseconds: at least as many "
+                "chain blocks, and longer in wall-clock time when the coin is quiet.",
+            ))
     if opts.get("cancel_timing") == "after_takers":
         out.append(_c(
             "cancel_timing_counterfactual",
@@ -127,6 +154,39 @@ def caveats(assumptions: dict) -> list[dict]:
             "as post-only, which sets where they run inside their block.",
         ))
     out.extend(_priority(prio))
+    out.extend(_outside(assumptions.get("outside")))
+    return out
+
+
+def _outside(outside: dict | None) -> list[dict]:
+    """For results of ``hyperghost.outside.simulate``."""
+    if not outside:
+        return []
+    out = []
+    blocks = outside.get("blocks_capped") or 0
+    if outside.get("feeds"):
+        worst = max((f.get("longest_silence_ms") or 0 for f in outside["feeds"].values()), default=0)
+        text = (
+            "Outside prices are placed by the receive times given, which nothing here can check: "
+            "a recording whose clock runs behind the node's shows prices too early. The longest a "
+            f"strategy went on one message was {worst / 1000:.1f} s."
+        )
+        if blocks:
+            text += (
+                f" In {blocks} blocks an order would have landed before the node had written the "
+                "block it reacted to, so prices there stop earlier: with many of them, latency is "
+                "too short for this node."
+            )
+        out.append(_c("outside_prices", text))
+    if outside.get("hedges"):
+        text = (
+            "Hedges are taker orders filled at the best quote after a constant delay, with no price "
+            "impact and no reaction. Both legs' cash is added as one currency, and funding, margin "
+            "and transfers are left out."
+        )
+        if not all(h.get("sizes_known") for h in outside["hedges"].values()):
+            text += " A feed without sizes fills any size at the touch."
+        out.append(_c("hedge_at_the_touch", text))
     return out
 
 
