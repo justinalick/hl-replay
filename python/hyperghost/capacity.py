@@ -92,6 +92,9 @@ def replay(day, scale, *, omit=(), retained_ppm=1000000):
     """Reserve all required hedge units before allocating any hedged fill."""
     if not _units(scale) or _units(retained_ppm) > 1000000:
         raise ValueError("invalid scale or retention")
+    if isinstance(omit, str):
+        # `in` on a string matches pieces of it: "ab" would also drop "a".
+        raise ValueError("omit takes a collection of strategy names")
     left = {k: p.units * retained_ppm // 1000000 for k, p in day.pools.items()}
     cash = Decimal(0)
     position = peak = used = 0

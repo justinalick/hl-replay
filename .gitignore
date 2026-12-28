@@ -42,9 +42,12 @@ rustc-ice-*.txt
 !study/fidelity-paid/paid_sums.json.gz
 !study/order-outcomes/scores.json.gz
 
-# Python
+# Python. `pip install ./terminal` leaves build/ and *.egg-info/ in the
+# checkout; untracked, they would stop `cargo package` or ship in the crate.
 __pycache__/
 .pytest_cache/
+build/
+*.egg-info/
 *.so
 *.pyd
 .venv/

@@ -6,6 +6,9 @@ rust-version = "1.87"
 description = "Cross-check of hyperghost's book against oxarchive's L4 reconstructor on Oxford diffs (M8)"
 license = "MIT OR Apache-2.0"
 publish = false
+# `cargo run --release` is the snapshot cross-check of docs/cross-validation.md;
+# the queue-order comparison is `--bin node_vs_oxarchive`.
+default-run = "hyperghost-xval"
 
 # Kept out of the hyperghost workspace on purpose: oxarchive pulls an HTTP
 # client (reqwest, tokio, native-tls), and the library must not. This crate

@@ -60,8 +60,8 @@ pub struct MarketRules {
     pub margin_mode: MarginMode,
     /// `isDelisted`.
     pub delisted: bool,
-    /// `growthMode == "enabled"` (HIP-3): the normal fee is cut by 90%
-    /// before the deployer's share is added.
+    /// `growthMode == "enabled"` (HIP-3): the normal fee or rebate is cut
+    /// by 90% before the deployer's share is added.
     pub growth_mode: bool,
     /// The HIP-3 deployer's fee scale: the asset's `deployerFeeScale` in
     /// `meta` (older responses put one per dex in `perpDexs`, used when the
@@ -131,19 +131,22 @@ impl Market {
     /// The fees a user with normal rates `base` pays on this market, and
     /// the part of them that goes to the HIP-3 deployer.
     ///
-    /// Follows Hyperliquid's `setDeployerFees` rule ([HL-HIP3-FEES]) with
-    /// non-aligned collateral (`x = y`; the docs say no aligned quote asset
-    /// exists on mainnet). For a fee `x > 0`: growth mode first cuts `x` by
-    /// 90%; then with scale `s <= 1` the user pays `x + s*x`, of which `s*x`
-    /// goes to the deployer, and with `s > 1` the user pays `2*s*x`, half to
-    /// the deployer. For a rebate `x < 0` the user receives `x` and the
-    /// deployer funds `x*s/(1+s)` of it (`x/2` when `s > 1`). Growth mode
-    /// is not applied to rebates: the docs give no case for it.
+    /// Follows Hyperliquid's `setDeployerFees` rule ([HL-HIP3-FEES]) and its
+    /// fee formula ([HL-FEES]) with non-aligned collateral (`x = y`; the
+    /// docs say no aligned quote asset exists on mainnet). Growth mode first
+    /// cuts `x` by 90%, a fee and a rebate alike. Then for a fee `x > 0`:
+    /// with scale `s <= 1` the user pays `x + s*x`, of which `s*x` goes to
+    /// the deployer, and with `s > 1` the user pays `2*s*x`, half to the
+    /// deployer. For a rebate `x < 0` the user receives `x` and the deployer
+    /// funds `x*s/(1+s)` of it (`x/2` when `s > 1`). The docs give what a
+    /// user receives under growth mode, not who funds it: the split of a
+    /// growth-mode rebate is assumed to be the same as without it.
     ///
     /// On the main dex the scale is 0, so `total == base` and the deployer
     /// part is zero.
     ///
     /// [HL-HIP3-FEES]: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions
+    /// [HL-FEES]: https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
     pub fn fees(&self, base: Fees) -> FeeSplit {
         let (maker, maker_d) = split(base.maker, &self.rules);
         let (taker, taker_d) = split(base.taker, &self.rules);
@@ -170,8 +173,8 @@ pub struct FeeSplit {
 /// `(user rate, deployer part)` for one normal rate `x`.
 fn split(x: f64, r: &MarketRules) -> (f64, f64) {
     let s = r.deployer_fee_scale;
+    let x = if r.growth_mode { x * 0.1 } else { x };
     if x >= 0.0 {
-        let x = if r.growth_mode { x * 0.1 } else { x };
         if s <= 1.0 {
             (x + s * x, s * x)
         } else {
@@ -631,6 +634,64 @@ mod tests {
         let f = Market::perp("BTC", 5).fees(base);
         assert_eq!(f.total, base);
         assert_eq!(f.deployer, Fees::ZERO);
+    }
+
+    /// Hyperliquid's fee page: with growth mode on, "protocol fees, rebates,
+    /// volume contributions, and L1 user rate limit contributions are
+    /// reduced by 90%". The rebate is a tenth before it is split.
+    #[test]
+    fn growth_mode_cuts_rebates_too() {
+        let base = Fees {
+            maker: -0.00003,
+            taker: 0.00045,
+        };
+        let f = with(0.5, true).fees(base);
+        assert!(close(f.total.maker, -0.000_003), "{f:?}");
+        assert!(close(f.deployer.maker, -0.000_003 * 0.5 / 1.5), "{f:?}");
+        let f = with(2.0, true).fees(base);
+        assert!(close(f.total.maker, -0.000_003), "{f:?}");
+        assert!(close(f.deployer.maker, -0.000_001_5), "{f:?}");
+        // Without growth mode the rebate is whole.
+        let f = with(0.5, false).fees(base);
+        assert!(close(f.total.maker, -0.00003), "{f:?}");
+    }
+
+    /// What a user pays by Hyperliquid's "Fee formula for developers"
+    /// ([HL-FEES]), for a perp with non-aligned collateral and no referral
+    /// discount.
+    ///
+    /// [HL-FEES]: https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
+    fn documented(rate: f64, scale: f64, growth: bool) -> f64 {
+        let hip3 = if scale < 1.0 {
+            scale + 1.0
+        } else {
+            scale * 2.0
+        };
+        let rate = rate * if growth { 0.1 } else { 1.0 };
+        if rate > 0.0 { rate * hip3 } else { rate }
+    }
+
+    #[test]
+    fn user_rates_match_the_documented_formula() {
+        for growth in [false, true] {
+            for scale in [0.0, 0.25, 0.5, 1.0, 2.0, 3.0, 9.99] {
+                for maker in [0.00015, 0.0, -0.00001, -0.00003] {
+                    let base = Fees {
+                        maker,
+                        taker: 0.00045,
+                    };
+                    let f = with(scale, growth).fees(base);
+                    assert!(
+                        close(f.total.maker, documented(maker, scale, growth)),
+                        "maker {maker} scale {scale} growth {growth}: {f:?}"
+                    );
+                    assert!(
+                        close(f.total.taker, documented(base.taker, scale, growth)),
+                        "taker scale {scale} growth {growth}: {f:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

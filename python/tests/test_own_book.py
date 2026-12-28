@@ -41,3 +41,12 @@ def test_real_book_copy():
     sweep = book.sweep(hedge, "ask", first["px"], 1)
     assert sweep.canceled[0].oid == first["oid"]
     assert len(frame) == len(book.orders()) + 1
+
+
+def test_one_account_name_is_not_a_set_of_letters():
+    # frozenset("desk") is the accounts d, e, s and k. The desk's own order
+    # then counted as outside size in levels("external"), with no error.
+    with pytest.raises(ValueError):
+        OwnBook(rows, {1: Owner("desk", "quote"), 2: outside}, "desk")
+    book = OwnBook(rows, {1: Owner("desk", "quote"), 2: outside}, ["desk"])
+    assert book.levels()[("ask", 10)] == 5

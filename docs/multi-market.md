@@ -38,7 +38,7 @@ What is read, per market:
 |-|-|-|
 | `szDecimals` | `meta` universe | lot size, and price decimals `6 - szDecimals` |
 | `maxLeverage`, `marginMode`, `isDelisted` | `meta` universe | reported, not simulated |
-| `growthMode` | `meta` universe (HIP-3) | cuts the normal fee by 90% |
+| `growthMode` | `meta` universe (HIP-3) | cuts the normal fee, or rebate, by 90% |
 | `deployerFeeScale` | `meta` universe (HIP-3; older responses had one per dex in `perpDexs`, used as a fallback) | the HIP-3 deployer's fee share |
 | asset id | position in `perpDexs` and `meta` | `100000 + 10000 * dex_index + index_in_meta` for HIP-3 ([asset ids](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids)) |
 
@@ -55,17 +55,21 @@ that has none (the Oxford coins). It sets no deployer fee.
 `Market::fees(base)` takes your normal maker and taker rates and returns what
 you pay on that market and the deployer's part of it, by the rule in
 Hyperliquid's [HIP-3 deployer actions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions)
-page (`SetDeployerFees`). For a fee `x > 0` and scale `s`: growth mode first
-makes `x` a tenth; with `s <= 1` you pay `x + s*x`, of which `s*x` goes to the
-deployer; with `s > 1` you pay `2*s*x`, half to the deployer. A rebate is
-split, not increased. The unit test checks every row of Hyperliquid's table.
+page (`SetDeployerFees`) and the formula on its
+[fees](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) page.
+Growth mode first makes `x` a tenth, a fee and a rebate alike. Then for a fee
+`x > 0` and scale `s`: with `s <= 1` you pay `x + s*x`, of which `s*x` goes to
+the deployer; with `s > 1` you pay `2*s*x`, half to the deployer. A rebate is
+split, not increased. The unit tests check every row of Hyperliquid's table
+and its formula for what a user pays.
 
 `Pnl::of_fills_on(fills, side_of, base, &market)` includes the deployer's
 share in `fees` and reports it alone in `deployer_fees`.
 
-Assumptions, stated because the docs don't settle them: growth mode is not
-applied to rebates; collateral is not "aligned" (the docs say no aligned
-quote asset exists on mainnet).
+Assumptions, stated because the docs don't settle them: a growth-mode rebate
+is split between the protocol and the deployer as any other rebate is;
+collateral is not "aligned" (the docs say no aligned quote asset exists on
+mainnet).
 
 ## Reading the node files
 

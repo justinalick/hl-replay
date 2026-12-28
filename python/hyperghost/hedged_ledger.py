@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -199,9 +198,10 @@ def from_simulation(sim, ccys, market, reporting, fx, *, primary="HL", end_ns):
 
 def _series(points):
     points = list(points)
+    # Not itertools.pairwise: that needs Python 3.10 and the package runs on 3.9.
     if len(points) < 2 or any(
         a.reporting != b.reporting or a.ns >= b.ns
-        for a, b in itertools.pairwise(points)
+        for a, b in zip(points, points[1:])
     ):
         raise ValueError("need ordered comparable snapshots")
     return points

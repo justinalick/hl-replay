@@ -54,3 +54,12 @@ def test_paired_days_and_fixed_overhead():
         frontier(days + days, [1])
     with pytest.raises(ValueError):
         frontier(days, [2, 1])
+
+
+def test_omit_takes_names_not_one_string():
+    # `in` on a string matches pieces of it, so omit="ab" also dropped the
+    # strategies "a" and "b", with no error.
+    with pytest.raises(ValueError):
+        replay(day, 1, omit="ab")
+    assert replay(day, 1, omit={"ab"}) == replay(day, 1)
+    assert replay(day, 1, omit=["a"])["fills"] == {"b": 1}
