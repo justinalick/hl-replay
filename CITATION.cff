@@ -1,7 +1,7 @@
 cff-version: 1.2.0
-message: "If you use hl-replay in your work, please cite it as below. If you use the Oxford L4 data, cite that dataset too (see references)."
+message: "If you use hyperghost in your work, please cite it as below. If you use the Oxford L4 data, cite that dataset too (see references)."
 type: software
-title: "hl-replay: execution simulator for Hyperliquid's order-by-order (L4) book"
+title: "hyperghost: execution simulator for Hyperliquid's order-by-order (L4) book"
 abstract: >-
   Replays Hyperliquid's order-by-order (L4) book from a node's own files or
   the Oxford L4 dataset, verified against L4 checkpoints, and simulates
@@ -9,13 +9,13 @@ abstract: >-
 authors:
   - given-names: Justin
     family-names: Alick
-version: 0.12.0
+version: 0.13.0
 date-released: "2026-12-27"
 # Dual-licensed: MIT OR Apache-2.0, at your option (CFF lists alternatives).
 license:
   - MIT
   - Apache-2.0
-repository-code: "https://github.com/justinalick/hl-replay"
+repository-code: "https://github.com/justinalick/hyperghost"
 keywords:
   - hyperliquid
   - order book

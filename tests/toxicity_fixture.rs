@@ -1,8 +1,8 @@
 //! M17 taker tags and maker markouts on the committed fixture.
 
-use hl_replay::Scale;
-use hl_replay::study::{self, DEFAULT_HORIZONS_NS};
-use hl_replay::toxicity;
+use hyperghost::Scale;
+use hyperghost::study::{self, DEFAULT_HORIZONS_NS};
+use hyperghost::toxicity;
 
 #[allow(missing_docs, dead_code)]
 mod common;

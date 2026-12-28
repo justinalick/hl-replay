@@ -2,12 +2,12 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::oxford::Joined;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{
+use hyperghost::oxford::Joined;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{
     CancelTiming, OrderId, SimConfig, Simulator, Status, Tif, validate_queue_model,
 };
-use hl_replay::{Side, Sz};
+use hyperghost::{Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;
@@ -141,7 +141,7 @@ fn verified_simulator_matches_the_unchecked_path() {
     let f = common::load();
     let j = f.join();
     let window =
-        hl_replay::reconcile::verified_replay(&j, &f.statuses, f.scale, ReplayConfig::default())
+        hyperghost::reconcile::verified_replay(&j, &f.statuses, f.scale, ReplayConfig::default())
             .unwrap();
     assert_eq!(window.report().blocks, 1776);
     let run = |mut s: Simulator<'_>| {

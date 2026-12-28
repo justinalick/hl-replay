@@ -1075,8 +1075,8 @@ pub fn ranked_takers(
 /// Reads node files for one coin.
 ///
 /// ```no_run
-/// use hl_replay::node::{NodeReader, open};
-/// use hl_replay::Scale;
+/// use hyperghost::node::{NodeReader, open};
+/// use hyperghost::Scale;
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let data = NodeReader::new("SOL", Scale::perp(2))
 ///     .read(open("node_raw_book_diffs/hourly/20261216/19")?,

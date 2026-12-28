@@ -1,4 +1,4 @@
-//! M27: `hl-replay check` on the committed node fixture, and on copies of
+//! M27: `hyperghost check` on the committed node fixture, and on copies of
 //! it with injected gaps, rewinds, conflicting copies and cut-off lines,
 //! laid out as a node writes them (`node_*_by_block/hourly/{date}/{hour}`).
 
@@ -10,10 +10,10 @@ mod frames;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use hl_replay::Scale;
-use hl_replay::check::{CheckReport, ClosingBooks, Stream, WindowReader, check, check_with};
-use hl_replay::node::{NodeReader, read_checkpoint_file, verified_replay};
-use hl_replay::replay::ReplayConfig;
+use hyperghost::Scale;
+use hyperghost::check::{CheckReport, ClosingBooks, Stream, WindowReader, check, check_with};
+use hyperghost::node::{NodeReader, read_checkpoint_file, verified_replay};
+use hyperghost::replay::ReplayConfig;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -37,7 +37,8 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("hl-replay-check-{name}-{}", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("hyperghost-check-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         for h in [SEED, END] {
@@ -73,7 +74,7 @@ impl Drop for Dir {
     }
 }
 
-fn stream(r: &CheckReport, s: Stream) -> &hl_replay::check::StreamReport {
+fn stream(r: &CheckReport, s: Stream) -> &hyperghost::check::StreamReport {
     r.streams.iter().find(|x| x.stream == s).unwrap()
 }
 
@@ -428,7 +429,7 @@ fn junk_empty_and_missing_streams_do_not_panic() {
     let s = stream(&r, Stream::Diffs);
     assert!(s.files.iter().any(|f| f.error.is_some()));
     let _ = r.to_text();
-    assert!(check(Path::new("/nonexistent/hl-replay")).is_err());
+    assert!(check(Path::new("/nonexistent/hyperghost")).is_err());
 }
 
 #[test]
@@ -708,7 +709,7 @@ fn check_bounds_repeated_wide_gaps_do_not_wrap() {
 
 #[test]
 fn check_bounds_inclusive_length_caps_only_the_full_domain() {
-    use hl_replay::check::Range;
+    use hyperghost::check::Range;
 
     let max = u64::MAX;
     assert_eq!(Range { from: 0, to: 0 }.len(), 1);

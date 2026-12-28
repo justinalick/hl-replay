@@ -1,10 +1,10 @@
-"""The ``hl-replay`` command line, from the wheel: no Rust needed.
+"""The ``hyperghost`` command line, from the wheel: no Rust needed.
 
-``pip install hl-replay`` installs an ``hl-replay`` command that runs the
-same code as ``cargo install hl-replay --features tools``: ``check``,
+``pip install hyperghost`` installs a ``hyperghost`` command that runs the
+same code as ``cargo install hyperghost --features tools``: ``check``,
 ``extract``, ``export hftbacktest``, ``own-orders``, ``live``,
 ``priority-fees`` and the execution tools. ``serve`` needs the cargo build
-with ``--features server``. Run ``hl-replay --help`` for every command.
+with ``--features server``. Run ``hyperghost --help`` for every command.
 
 From Python, ``main(["check", path])`` returns the exit status instead of
 exiting.
@@ -17,7 +17,7 @@ import signal
 import sys
 from collections.abc import Sequence
 
-from ._hl_replay import _cli
+from ._hyperghost import _cli
 
 __all__ = ["main", "run"]
 
@@ -34,7 +34,7 @@ def run(args: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point of the ``hl-replay`` console script. With no ``argv``,
+    """Entry point of the ``hyperghost`` console script. With no ``argv``,
     reads ``sys.argv[1:]`` and exits with the command's status."""
     if argv is not None:
         return run(argv)
@@ -47,5 +47,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     sys.exit(run(sys.argv[1:]))
 
 
-if __name__ == "__main__":  # python -m hl_replay.cli, where the hl-replay script is not on PATH
+if __name__ == "__main__":  # python -m hyperghost.cli, where the hyperghost script is not on PATH
     main()

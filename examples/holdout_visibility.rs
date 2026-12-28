@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::fidelity::{self, Fate};
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::Tif;
+use hyperghost::Scale;
+use hyperghost::fidelity::{self, Fate};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::Tif;
 use serde_json::json;
 
 fn seed(label: &str) -> u64 {

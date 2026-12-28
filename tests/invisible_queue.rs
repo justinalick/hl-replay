@@ -25,10 +25,10 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::book::Book;
-use hl_replay::replay::{Replay, ReplayConfig};
-use hl_replay::sim::{SimConfig, Simulator, Tif};
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::book::Book;
+use hyperghost::replay::{Replay, ReplayConfig};
+use hyperghost::sim::{SimConfig, Simulator, Tif};
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 use proptest::prelude::*;
 
 const G: u64 = 1_000_000;

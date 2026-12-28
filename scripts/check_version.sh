@@ -30,13 +30,13 @@ check() {
 
 [ -n "$crate" ] || { echo "error: no version in Cargo.toml" >&2; exit 1; }
 check "python/Cargo.toml" "$(manifest python/Cargo.toml)"
-check "the hl-replay dependency in python/Cargo.toml" \
-    "$(sed -n 's/^hl-replay = .*version = "\([^"]*\)".*/\1/p' python/Cargo.toml)"
+check "the hyperghost dependency in python/Cargo.toml" \
+    "$(sed -n 's/^hyperghost = .*version = "\([^"]*\)".*/\1/p' python/Cargo.toml)"
 check "python/pyproject.toml" "$(manifest python/pyproject.toml)"
-check "python/hl_replay/__init__.py" \
-    "$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' python/hl_replay/__init__.py)"
-check "hl-replay in Cargo.lock" "$(locked hl-replay)"
-check "hl-replay-py in Cargo.lock" "$(locked hl-replay-py)"
+check "python/hyperghost/__init__.py" \
+    "$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' python/hyperghost/__init__.py)"
+check "hyperghost in Cargo.lock" "$(locked hyperghost)"
+check "hyperghost-py in Cargo.lock" "$(locked hyperghost-py)"
 if [ $# -ge 1 ]; then
     check "the tag $1" "${1#v}"
     case "$1" in v[0-9]*) ;; *) echo "error: the tag '$1' does not start with v and a digit" >&2; status=1 ;; esac

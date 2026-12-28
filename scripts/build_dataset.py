@@ -6,7 +6,7 @@
 RECORDING is a node recording directory: the node's hourly files compressed
 with zstd (`diffs_*.jsonl.zst`, `fills_*.jsonl.zst`, `statuses_*.jsonl.zst`)
 and its L4 checkpoints `l4_abci_<height>.json.zst`. For each market it writes
-`OUT/<slug>-<day>/` in the layout `hl_replay.NodeReplay.from_node_dir` reads:
+`OUT/<slug>-<day>/` in the layout `hyperghost.NodeReplay.from_node_dir` reads:
 one file per stream per checkpoint interval and one file per checkpoint,
 gzip -9 with no timestamps so a rebuild is byte-identical.
 
@@ -266,14 +266,14 @@ SZ_DECIMALS = {"BTC": 5, "ETH": 4, "SOL": 2, "xyz:GOLD": 4}
 
 
 def verify(d: Path, coin: str, files):
-    """Replay the archive with hl-replay: every checkpoint must match."""
-    import hl_replay
+    """Replay the archive with hyperghost: every checkpoint must match."""
+    import hyperghost
 
     by = {s: [str(d / f["path"]) for f in files if f["stream"] == s] for s, _ in STREAMS}
     cks = [str(d / f["path"]) for f in files if f["stream"] == "checkpoint"]
-    r = hl_replay.NodeReplay(by["diffs"], by["fills"], cks, coin, SZ_DECIMALS[coin],
+    r = hyperghost.NodeReplay(by["diffs"], by["fills"], cks, coin, SZ_DECIMALS[coin],
                              statuses=by["statuses"] or None)
-    return {"report": r.report, "checkpoints": len(cks), "hl_replay": hl_replay.__version__}
+    return {"report": r.report, "checkpoints": len(cks), "hyperghost": hyperghost.__version__}
 
 
 def main(argv=None):
@@ -295,7 +295,7 @@ def main(argv=None):
             f["bytes"] = p.stat().st_size
             f["sha256"] = sha256(p)
         m = {
-            "format": "hl-replay-dataset",
+            "format": "hyperghost-dataset",
             "version": 1,
             "market": c,
             "day": a.day,

@@ -4,8 +4,8 @@
 //! type, and well-typed records with arbitrary strings where numbers and
 //! times go.
 
-use hl_replay::Scale;
-use hl_replay::oxford::{diff::parse_diffs, parse_statuses, parse_trades, read_gz};
+use hyperghost::Scale;
+use hyperghost::oxford::{diff::parse_diffs, parse_statuses, parse_trades, read_gz};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -102,7 +102,7 @@ proptest! {
 
     #[test]
     fn arbitrary_gzip_input_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
-        let path = std::env::temp_dir().join(format!("hl_replay_prop_{}.gz", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hyperghost_prop_{}.gz", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let _ = read_gz(&path);
         std::fs::remove_file(&path).unwrap();

@@ -1,4 +1,4 @@
-//! Check a node's output before trusting it (ROADMAP M27, `hl-replay check`).
+//! Check a node's output before trusting it (ROADMAP M27, `hyperghost check`).
 //!
 //! A non-validator node's writers can lose or repeat data without an error:
 //! a writer that stalls drops the blocks it missed
@@ -346,7 +346,7 @@ fn parse_line(line: &[u8]) -> Result<(u64, u64, &str), String> {
 }
 
 /// [`parse_line`]'s hash of a line's block time and events.
-fn content_hash(time: &[u8], events: &[u8]) -> u64 {
+pub(crate) fn content_hash(time: &[u8], events: &[u8]) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(time);
     hasher.write_u8(0);
@@ -1421,7 +1421,7 @@ impl CheckReport {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut o = String::new();
-        let _ = writeln!(o, "hl-replay check {}", self.root);
+        let _ = writeln!(o, "hyperghost check {}", self.root);
         for s in &self.streams {
             let span = match (s.first_block, s.last_block) {
                 (Some(a), Some(z)) => format!("blocks {a}..={z}"),
@@ -1738,9 +1738,9 @@ fn scan_lines(
 /// is a gap, wherever the window ends.
 ///
 /// ```no_run
-/// use hl_replay::check::WindowReader;
-/// use hl_replay::node::NodeReader;
-/// use hl_replay::Scale;
+/// use hyperghost::check::WindowReader;
+/// use hyperghost::node::NodeReader;
+/// use hyperghost::Scale;
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let (from, to) = (885_820_001, 885_830_000);
 /// let diffs = WindowReader::new(
@@ -1845,7 +1845,7 @@ impl WindowReader {
             io::ErrorKind::InvalidData,
             format!(
                 "block {b} is missing, but the files hold block {high} after it \
-                 (run `hl-replay check`)"
+                 (run `hyperghost check`)"
             ),
         )
     }
@@ -1861,7 +1861,7 @@ impl WindowReader {
             let (from, to) = (self.from, self.scan_to);
             let cancel = Arc::clone(&self.cancel);
             std::thread::Builder::new()
-                .name("hl-replay-window".to_owned())
+                .name("hyperghost-window".to_owned())
                 .spawn(move || {
                     let end = scan_file(&path, from, to, &tx, &cancel);
                     let _ = tx.send(end.map_or_else(Scanned::Failed, Scanned::End));
@@ -1957,7 +1957,7 @@ impl WindowReader {
                 io::ErrorKind::InvalidData,
                 format!(
                     "block {want} is in the files only before block {}, out of order; \
-                     not reordered (run `hl-replay check`)",
+                     not reordered (run `hyperghost check`)",
                     want - 1
                 ),
             ));
@@ -1971,7 +1971,7 @@ impl WindowReader {
         Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             format!(
-                "blocks {want}..={} are not in the files (run `hl-replay check`)",
+                "blocks {want}..={} are not in the files (run `hyperghost check`)",
                 self.to
             ),
         ))

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import hl_replay
+import hyperghost
 import polars as pl
 
 SUFFIXES = {
@@ -31,7 +31,7 @@ CAVEATS = [
     "Model: Hyperliquid matching as of December 2025 on Oxford L4 data, the only data this server loads (node files: use the Python package). No priority fees; nobody reacts to the hypothetical order.",
     "Invisible queue: resting orders the data never touches are not in the book, so the size ahead reported here is a lower bound. That does not make a resting order fill too soon: an order nothing touched had nothing trade past it.",
     "Held-out test (docs/fidelity.md): twins of hidden real Oxford orders got 61% [55, 67] of the real fill notional, so fills here run low for a single order. The older queue check (0 mismatches) is circular: consistency, not accuracy.",
-    "In-block labels are provisional (issue 30): a post-only add sent with a GTC or IOC can sort with the takers, and a modify's cancel half with the modify.",
+    "A few in-block labels are wrong (docs/sorted-labels.md): a post-only add sent with a GTC or IOC is taken to run before the takers, and a modify's cancel half with the cancels. The studies correct them; this simulation does not.",
     "Without impact=True the order never changes the historical book; with it, the effect is first order only.",
 ]
 
@@ -45,7 +45,7 @@ class Window:
     id: str
     coin: str
     stem: str
-    replay: hl_replay.OxfordReplay
+    replay: hyperghost.OxfordReplay
     report: dict[str, int]
     _top: dict[int, pl.DataFrame] = field(default_factory=dict)
 
@@ -69,7 +69,7 @@ def _iso(ts_ns: int | None) -> str | None:
 def _resolve(path: str) -> Path:
     p = Path(os.path.expanduser(path))
     if not p.is_absolute():
-        p = Path(os.environ.get("HL_REPLAY_DATA", ".")) / p
+        p = Path(os.environ.get("HYPERGHOST_DATA", ".")) / p
     return p.resolve()
 
 
@@ -90,12 +90,12 @@ class Store:
         """Load and reconcile one Oxford window, or refuse.
 
         ``stem="fixture"`` loads the three-minute BTC fixture that ships
-        inside the hl-replay package (0.4.1 and later).
+        inside the hyperghost package.
         """
         if stem == "fixture":
-            fixture_paths = getattr(hl_replay, "fixture_paths", None)
+            fixture_paths = getattr(hyperghost, "fixture_paths", None)
             if fixture_paths is None:
-                raise Refused("this hl-replay has no bundled fixture; upgrade to 0.4.1 or later, or give a stem")
+                raise Refused("this hyperghost has no bundled fixture; upgrade it, or give a stem")
             stem = fixture_paths()[0]
         base = _resolve(stem)
         for suffix in SUFFIXES.values():
@@ -114,7 +114,7 @@ class Store:
         if key in self._by_stem:
             return self.summary(self._windows[self._by_stem[key]])
         try:
-            replay = hl_replay.OxfordReplay(paths["diffs"], paths["statuses"], paths["trades"], coin=coin)
+            replay = hyperghost.OxfordReplay(paths["diffs"], paths["statuses"], paths["trades"], coin=coin)
         except (RuntimeError, ValueError, OSError) as e:
             # The library reconciles on load; a failure means unverified data,
             # and nothing is served from it.
@@ -186,7 +186,7 @@ class Store:
         maker_fee: float = 0.0,
         taker_fee: float = 0.0,
         impact: bool = False,
-    ) -> tuple[Window, _OneOrder, hl_replay.Simulation]:
+    ) -> tuple[Window, _OneOrder, hyperghost.Simulation]:
         w = self.get(window)
         if side not in ("bid", "ask"):
             raise Refused("side must be 'bid' or 'ask'")
@@ -275,7 +275,7 @@ class Store:
         }
 
 
-class _OneOrder(hl_replay.Strategy):
+class _OneOrder(hyperghost.Strategy):
     """Place one order after a given block, follow it, cancel it if asked."""
 
     def __init__(
@@ -297,7 +297,7 @@ class _OneOrder(hl_replay.Strategy):
         self.done = False
         self.canceled = False
 
-    def on_block(self, ctx: hl_replay.Context) -> None:
+    def on_block(self, ctx: hyperghost.Context) -> None:
         if self.done or self.error:
             return
         if self.id is None:

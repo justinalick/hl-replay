@@ -2,6 +2,7 @@
 """Check an M9 rerun against the committed record.
 
     m9_check.py <hours.tsv> <manifests dir> <expected results.json> <new results.json>
+    m9_check.py --results <expected results.json> <new results.json>     # check 2 only
 
 1. Every coin-hour that docs/m9-hours.tsv marks `ok` has a manifest whose three
    extract SHA-256s match the list, and no other hour has one.
@@ -51,8 +52,11 @@ def same(a, b, path="$"):
 
 
 def main():
-    tsv, manifests, expected, new = sys.argv[1:5]
-    check_hours(tsv, manifests)
+    if sys.argv[1] == "--results":
+        expected, new = sys.argv[2:4]
+    else:
+        tsv, manifests, expected, new = sys.argv[1:5]
+        check_hours(tsv, manifests)
     same(json.loads(Path(expected).read_text()), json.loads(Path(new).read_text()))
     print(f"results match {expected}")
 

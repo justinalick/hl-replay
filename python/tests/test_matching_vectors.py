@@ -1,6 +1,6 @@
 """Independent reader for the v2 bid and v3 ask matching examples.
 
-Run with Python 3.9+ to emit results for hl-replay matching (default v2, --suite v3 for asks).
+Run with Python 3.9+ to emit results for hyperghost matching (default v2, --suite v3 for asks).
 Use --trace to include every block, optionally with --input FILE for exported seeded cases.
 """
 

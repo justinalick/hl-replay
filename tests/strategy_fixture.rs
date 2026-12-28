@@ -3,11 +3,11 @@
 
 use std::num::NonZeroU64;
 
-use hl_replay::oxford::Joined;
-use hl_replay::replay::{Digest, Replay, ReplayConfig};
-use hl_replay::sim::{CancelTiming, OrderId, SimConfig, SimFill, SimOrder, Simulator, Tif};
-use hl_replay::strategy::{Ctx, Fees, Runner, Strategy};
-use hl_replay::{Scale, Side, Sz};
+use hyperghost::oxford::Joined;
+use hyperghost::replay::{Digest, Replay, ReplayConfig};
+use hyperghost::sim::{CancelTiming, OrderId, SimConfig, SimFill, SimOrder, Simulator, Tif};
+use hyperghost::strategy::{Ctx, Fees, Runner, Strategy};
+use hyperghost::{Scale, Side, Sz};
 
 #[allow(missing_docs, dead_code)]
 mod common;

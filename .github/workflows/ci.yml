@@ -76,10 +76,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --features server --test server_fixture
         if: ${{ !cancelled() }}
-      # Fill review and benchmark verification (feature "tools") are off by default.
+      # Fill review, benchmark verification and block manifests (feature "tools") are off by default.
       - run: cargo clippy --features tools --all-targets -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo test --features tools --lib --test execution_cli
+      - run: cargo test --features tools --lib --test execution_cli --test manifest_cli
         if: ${{ !cancelled() }}
       - run: cargo doc --no-deps --features tools
         if: ${{ !cancelled() }}
@@ -100,7 +100,7 @@ jobs:
       - run: scripts/spec_mutants.sh
 
   msrv:
-    # The library, the bindings and the `hl-replay` command build on
+    # The library, the bindings and the `hyperghost` command build on
     # `rust-version` with the lock file (`cargo install --locked`). The tests
     # need a newer compiler (CONTRIBUTING.md), so this job only checks those.
     # Without `--locked`, `cargo install` picks dependency versions that need
@@ -124,10 +124,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: cargo clippy -p hl-replay-py -- -D warnings
+      - run: cargo clippy -p hyperghost-py -- -D warnings
       # Plain `cargo test` covers only the root package; the bindings crate
       # has its own Rust unit tests (python/src/risk.rs).
-      - run: cargo test -p hl-replay-py --lib --locked
+      - run: cargo test -p hyperghost-py --lib --locked
         if: ${{ !cancelled() }}
       # A lint failure must not hide the binding tests either. numpy is
       # installed first so numpy-gated assertions run instead of skipping.
@@ -170,9 +170,9 @@ jobs:
           python-version: "3.12"
       - name: Bundled fixture matches the committed one
         run: |
-          for f in btc_20251201_00_book_diffs.jsonl.gz btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz ATTRIBUTION.md; do cmp "tests/fixtures/oxford/$f" "python/hl_replay/fixture/$f" || exit 1; done
-          for f in tests/fixtures/node/*; do cmp "$f" "python/hl_replay/fixture/node/$(basename "$f")" || exit 1; done
-          for f in tests/fixtures/node_hip3/*; do cmp "$f" "python/hl_replay/fixture/node_hip3/$(basename "$f")" || exit 1; done
+          for f in btc_20251201_00_book_diffs.jsonl.gz btc_20251201_00_order_statuses.bin.gz btc_20251201_00_trades.jsonl.gz ATTRIBUTION.md; do cmp "tests/fixtures/oxford/$f" "python/hyperghost/fixture/$f" || exit 1; done
+          for f in tests/fixtures/node/*; do cmp "$f" "python/hyperghost/fixture/node/$(basename "$f")" || exit 1; done
+          for f in tests/fixtures/node_hip3/*; do cmp "$f" "python/hyperghost/fixture/node_hip3/$(basename "$f")" || exit 1; done
       - name: Build the wheel
         run: pip install "maturin>=1.7,<2" && maturin build --release -m python/Cargo.toml -o "$RUNNER_TEMP/wheels"
       - name: Install it into a clean environment outside the checkout
@@ -183,11 +183,11 @@ jobs:
         run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"
 
   wheel-cli:
-    # ROADMAP, public good, feature 1: `pip install hl-replay` gives a working
-    # `hl-replay` command, no Rust needed. Build the wheel (the runner needs
+    # ROADMAP, public good, feature 1: `pip install hyperghost` gives a working
+    # `hyperghost` command, no Rust needed. Build the wheel (the runner needs
     # Rust for that, the user does not), install it into a clean environment
     # outside the checkout and run check, extract and export there.
-    name: hl-replay command from the wheel (${{ matrix.os }})
+    name: hyperghost command from the wheel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -212,7 +212,7 @@ jobs:
           if [ -x "$RUNNER_TEMP/stranger/Scripts/python.exe" ]; then py="$RUNNER_TEMP/stranger/Scripts/python.exe"; else py="$RUNNER_TEMP/stranger/bin/python"; fi
           "$py" -m pip install "$RUNNER_TEMP"/wheels/*.whl
           echo "STRANGER_PY=$py" >> "$GITHUB_ENV"
-      - name: check, extract and export with the wheel's hl-replay
+      - name: check, extract and export with the wheel's hyperghost
         run: python -I scripts/check_wheel_cli.py "$STRANGER_PY"
 
   docs:

@@ -1,7 +1,7 @@
-site_name: hl-replay
-site_url: https://justinalick.github.io/hl-replay/
+site_name: hyperghost
+site_url: https://justinalick.github.io/hyperghost/
 site_description: Execution simulator for Hyperliquid's order-by-order (L4) book
-repo_url: https://github.com/justinalick/hl-replay
+repo_url: https://github.com/justinalick/hyperghost
 edit_uri: edit/main/docs/
 docs_dir: docs
 strict: true
@@ -9,6 +9,8 @@ hooks:
   - scripts/mkdocs_hooks.py
 theme:
   name: material
+  logo: img/logo.svg
+  favicon: img/favicon.svg
   features: [navigation.sections, content.code.copy]
 plugins:
   - search
@@ -42,12 +44,14 @@ nav:
       - Build and share an archive: build-an-archive.md
       - 2026 data and privacy: dataset.md
       - Research kit: kit.md
+      - "Backtests: break-even delay, luck, retests": backtest.md
       - Metrics: metrics.md
       - Limits: limits.md
       - Adding a data source or strategy: extending.md
   - Your node:
       - "Check: which blocks are safe to replay": check.md
       - "Extract: keep only what you replay": extract.md
+      - "Manifest: find the first block where two readers differ": manifest.md
       - Live books from a running node: live.md
       - Websocket server: server.md
       - "Leave it running: service, alerts, proxy": running-live.md

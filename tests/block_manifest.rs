@@ -1,18 +1,18 @@
-//! The block manifest (docs/block-manifest-plan.md) built a second way: diffs
-//! and books come from hl-replay's own node reader and book, not from the
-//! Python reference (`scripts/block_manifest.py`). Both must give the same
-//! file, byte for byte, on the two bundled node fixtures.
+//! The block manifest (docs/manifest.md) built a third way: diffs and books
+//! come from hyperghost's own node reader and book, not from `hyperghost
+//! manifest` or the Python reference (`scripts/block_manifest.py`). All must
+//! give the same file, byte for byte, on the two bundled node fixtures.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::BufRead;
 
-use hl_replay::Scale;
-use hl_replay::book::Book;
-use hl_replay::event::{Event, EventKind, Side};
-use hl_replay::node::{self, NodeReader};
-use hl_replay::num::{Px, Sz};
-use hl_replay::snapshot::decimal;
+use hyperghost::Scale;
+use hyperghost::book::Book;
+use hyperghost::event::{Event, EventKind, Side};
+use hyperghost::node::{self, NodeReader};
+use hyperghost::num::{Px, Sz};
+use hyperghost::snapshot::decimal;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -99,9 +99,6 @@ impl Coin {
     }
 
     fn stream(&self, stream: &str, block: u64, lines: &[String]) -> String {
-        if lines.is_empty() {
-            return format!(r#""{stream}":{{"events":0}}"#);
-        }
         let t = format!("hlbm1 {stream} {} {block}\n{}", self.name, lines.concat());
         format!(
             r#""{stream}":{{"events":{},"digest":"{:032x}"}}"#,
@@ -181,7 +178,7 @@ fn manifest(coin: &Coin, stem: &str, first: u64, last: u64, with_statuses: bool)
 
     let mut out = format!(
         concat!(
-            r#"{{"format":"hl-replay block manifest","version":1,"coin":"{}","from":{},"to":{},"#,
+            r#"{{"format":"l4 block manifest","version":1,"coin":"{}","from":{},"to":{},"#,
             r#""streams":["diffs","fills"{}],"start":{{"block":{},{}}},"seeded":[{}],"checked":[{}]}}"#,
             "\n"
         ),
@@ -258,7 +255,7 @@ fn sol_fixture_gives_the_reference_file() {
             1_260_160_000,
             false
         ),
-        "42cfdede68c57ced0a0187b8002397407f871fbef1bab6bcd3e09f0ae1eee95a"
+        "5abd023ebf78b0f1f55458dce950d535fe2467d4f785caa5d0f6d020cf6f8574"
     );
 }
 
@@ -276,6 +273,6 @@ fn gold_fixture_gives_the_reference_file() {
             1_260_590_000,
             true
         ),
-        "2f2fb451af33c8a439bfa34d6f4a48e314399383b96c96513d88e427accc27fa"
+        "db39d4e3f6d6139ce5711e72bd14f65980eb36a292d021fb84e4ed555f8f79bd"
     );
 }

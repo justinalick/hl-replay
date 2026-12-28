@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay
+import hyperghost
 
 FIX = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "node_hip3"
 BASE = FIX / "xyzGOLD_1260580001_1260590000"
@@ -14,12 +14,12 @@ GOLD = 110_003  # 100000 + 10000 * 1 (xyz) + 3 (GOLD in xyz's live meta)
 
 @pytest.fixture(scope="module")
 def rates():
-    return hl_replay.read_replica(str(BASE) + "_replica_cmds.jsonl.gz", GOLD)
+    return hyperghost.read_replica(str(BASE) + "_replica_cmds.jsonl.gz", GOLD)
 
 
 @pytest.fixture(scope="module")
 def replay():
-    return hl_replay.NodeReplay(
+    return hyperghost.NodeReplay(
         str(BASE) + "_node_raw_book_diffs.jsonl.gz",
         str(BASE) + "_node_fills.jsonl.gz",
         [FIX / "xyzGOLD_1260580000_l4_checkpoint.json.gz", FIX / "xyzGOLD_1260590000_l4_checkpoint.json.gz"],
@@ -45,7 +45,7 @@ def test_every_priority_placement_paid_more_than_what_it_jumped(replay, rates):
     assert {d["distance"] for d in rep["by_distance"]} >= {"at best"}
 
 
-class Probe(hl_replay.Strategy):
+class Probe(hyperghost.Strategy):
     """0.01 GOLD at the best bid every 200 blocks."""
 
     def on_start(self, ctx):

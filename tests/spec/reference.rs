@@ -34,8 +34,8 @@
 //! 6. historical takers,
 //! 7. hypothetical cancels, under the takers-before-cancels counterfactual.
 
-use hl_replay::sim::{CancelTiming, Liquidity, OrderId, SimFill, SimOrder, Status, Tif};
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
+use hyperghost::sim::{CancelTiming, Liquidity, OrderId, SimFill, SimOrder, Status, Tif};
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
 
 /// A hypothetical action, as submitted.
 #[derive(Clone, Copy, Debug)]

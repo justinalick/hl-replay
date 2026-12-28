@@ -1,4 +1,4 @@
-"""Run the wheel's `hl-replay` command as a stranger would (ROADMAP, public
+"""Run the wheel's `hyperghost` command as a stranger would (ROADMAP, public
 good, feature 1): from a clean environment with no Rust and no checkout,
 on the data the wheel bundles.
 
@@ -30,18 +30,18 @@ def main() -> None:
         fail("usage: check_wheel_cli.py <python>")
     python = Path(sys.argv[1])
     scripts = python.parent
-    exe = scripts / ("hl-replay.exe" if os.name == "nt" else "hl-replay")
+    exe = scripts / ("hyperghost.exe" if os.name == "nt" else "hyperghost")
     if not exe.exists():
         fail(f"{exe} not installed by the wheel")
     # Run from an empty directory, so nothing from a checkout is in reach.
-    work = Path(tempfile.mkdtemp(prefix="hlr-wheel-cli-"))
+    work = Path(tempfile.mkdtemp(prefix="hyperghost-wheel-cli-"))
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
 
     def run(*args: str, expect: int = 0) -> str:
         p = subprocess.run([str(exe), *args], cwd=work, env=env, capture_output=True, text=True)
-        print(f"$ hl-replay {' '.join(args)}  -> {p.returncode}")
+        print(f"$ hyperghost {' '.join(args)}  -> {p.returncode}")
         if p.returncode != expect:
-            fail(f"hl-replay {' '.join(args)} exited {p.returncode}, expected {expect}\n"
+            fail(f"hyperghost {' '.join(args)} exited {p.returncode}, expected {expect}\n"
                  f"stdout:\n{p.stdout[-2000:]}\nstderr:\n{p.stderr[-2000:]}")
         return p.stdout
 
@@ -52,12 +52,12 @@ def main() -> None:
             fail(f"python -c failed:\n{code}\n{p.stderr[-2000:]}")
         return p.stdout.strip()
 
-    version = py("import hl_replay; print(hl_replay.__version__)")
+    version = py("import hyperghost; print(hyperghost.__version__)")
     out = run("--version")
-    if out.strip() != f"hl-replay {version}":
+    if out.strip() != f"hyperghost {version}":
         fail(f"--version printed {out.strip()!r}, the package is {version}")
 
-    fixture = py("import hl_replay; print(hl_replay.node_fixture_dir())")
+    fixture = py("import hyperghost; print(hyperghost.node_fixture_dir())")
 
     report = json.loads(run("check", fixture, "--json"))
     if report.get("problems") != 0 or not report.get("windows"):
@@ -65,13 +65,13 @@ def main() -> None:
 
     archive = work / "archive"
     manifest = json.loads(run("extract", fixture, "--market", "SOL=2", "--out", str(archive), "--json"))
-    if not (archive / "hl-replay-archive.json").exists():
+    if not (archive / "hyperghost-archive.json").exists():
         fail(f"extract wrote no manifest: {json.dumps(manifest)[:500]}")
     # The archive replays, verified, to the same events as the bundled files.
     same = py(
-        "import hl_replay\n"
-        f"a = hl_replay.NodeReplay.from_archive({str(archive)!r}, 'SOL')\n"
-        "b = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())\n"
+        "import hyperghost\n"
+        f"a = hyperghost.NodeReplay.from_archive({str(archive)!r}, 'SOL')\n"
+        "b = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())\n"
         "print(len(a.events()) > 0 and a.events().equals(b.events()))"
     )
     if same != "True":
@@ -85,7 +85,7 @@ def main() -> None:
 
     run("check", str(work / "no-such-dir"), expect=2)
     run("no-such-command", expect=2)
-    print("ok: the wheel's hl-replay command ran check, extract and export")
+    print("ok: the wheel's hyperghost command ran check, extract and export")
 
 
 if __name__ == "__main__":

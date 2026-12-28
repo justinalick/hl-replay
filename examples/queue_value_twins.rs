@@ -24,11 +24,11 @@ use std::process::ExitCode;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::queue_value::{self, Config};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::validate_queue_model;
-use hl_replay::{Scale, Side};
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::queue_value::{self, Config};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::validate_queue_model;
+use hyperghost::{Scale, Side};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,7 +68,7 @@ fn hour_start_ns(date: &str, hour: &str) -> Result<u64, String> {
     {
         return Err("expected YYYYMMDD and hour 0 through 23".into());
     }
-    let start = hl_replay::node::parse_time_ns(&format!(
+    let start = hyperghost::node::parse_time_ns(&format!(
         "{}-{}-{}T{hour:0>2}:00:00",
         &date[..4],
         &date[4..6],
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn timing_output_refuses_to_replace_an_existing_file() {
-        let path = std::env::temp_dir().join(format!("hlr-timing-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hyperghost-timing-{}", std::process::id()));
         let mut file = std::fs::File::create_new(&path).unwrap();
         file.write_all(b"existing").unwrap();
         drop(file);

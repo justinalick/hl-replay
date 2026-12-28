@@ -8,12 +8,12 @@ import gzip
 
 import pytest
 
-import hl_replay
+import hyperghost
 
 
 def test_oxford_files_of_another_coin_say_so():
     with pytest.raises(ValueError, match="no ETH rows in the book diffs or trades"):
-        hl_replay.OxfordReplay(*hl_replay.fixture_paths(), coin="ETH")
+        hyperghost.OxfordReplay(*hyperghost.fixture_paths(), coin="ETH")
 
 
 def test_empty_oxford_files_are_refused(tmp_path):
@@ -24,20 +24,20 @@ def test_empty_oxford_files_are_refused(tmp_path):
             pass
         paths.append(str(p))
     with pytest.raises(ValueError, match="no BTC rows"):
-        hl_replay.OxfordReplay(*paths, coin="BTC")
+        hyperghost.OxfordReplay(*paths, coin="BTC")
 
 
 def test_a_missing_oxford_file_is_named(tmp_path):
-    diffs, statuses, trades = hl_replay.fixture_paths()
+    diffs, statuses, trades = hyperghost.fixture_paths()
     missing = tmp_path / "not_here_statuses.bin.gz"
     with pytest.raises(RuntimeError, match="not_here_statuses.bin.gz"):
-        hl_replay.OxfordReplay(diffs, str(missing), trades, coin="BTC")
+        hyperghost.OxfordReplay(diffs, str(missing), trades, coin="BTC")
 
 
 def test_a_missing_checkpoint_directory_is_named(tmp_path):
     missing = tmp_path / "no_such_checkpoints"
     with pytest.raises(RuntimeError, match="no_such_checkpoints"):
-        hl_replay.NodeReplay.from_node_dir(hl_replay.node_fixture_dir(), str(missing), "SOL", 2)
+        hyperghost.NodeReplay.from_node_dir(hyperghost.node_fixture_dir(), str(missing), "SOL", 2)
 
 
 
@@ -47,14 +47,14 @@ def test_a_tilde_path_is_expanded(tmp_path, monkeypatch):
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    shutil.copytree(hl_replay.node_fixture_dir(), tmp_path / "fx")
-    direct = hl_replay.NodeReplay.from_node_dir(tmp_path / "fx", tmp_path / "fx", "SOL", 2)
-    assert hl_replay.NodeReplay.from_node_dir("~/fx", "~/fx", "SOL", 2).report == direct.report
-    (seg,) = list(hl_replay.NodeReplay.segments_from_node_dir("~/fx", "~/fx", "SOL", 2))
+    shutil.copytree(hyperghost.node_fixture_dir(), tmp_path / "fx")
+    direct = hyperghost.NodeReplay.from_node_dir(tmp_path / "fx", tmp_path / "fx", "SOL", 2)
+    assert hyperghost.NodeReplay.from_node_dir("~/fx", "~/fx", "SOL", 2).report == direct.report
+    (seg,) = list(hyperghost.NodeReplay.segments_from_node_dir("~/fx", "~/fx", "SOL", 2))
     assert seg.report == direct.report
-    hl_replay.extract("~/fx", "~/arc", ["SOL"])
-    assert hl_replay.NodeReplay.from_archive("~/arc", "SOL").report == direct.report
-    assert len(list(hl_replay.NodeReplay.segments_from_archive("~/arc", "SOL"))) == 1
-    assert hl_replay.check("~/fx", "~/fx")["problems"] == hl_replay.check(tmp_path / "fx")["problems"]
-    out = hl_replay.export_hftbacktest("~/fx", "~/fx", {"SOL": 2}, "~/feeds")
+    hyperghost.extract("~/fx", "~/arc", ["SOL"])
+    assert hyperghost.NodeReplay.from_archive("~/arc", "SOL").report == direct.report
+    assert len(list(hyperghost.NodeReplay.segments_from_archive("~/arc", "SOL"))) == 1
+    assert hyperghost.check("~/fx", "~/fx")["problems"] == hyperghost.check(tmp_path / "fx")["problems"]
+    out = hyperghost.export_hftbacktest("~/fx", "~/fx", {"SOL": 2}, "~/feeds")
     assert (tmp_path / "feeds" / "SOL.npy").is_file() and out["SOL"]["file"].startswith(str(tmp_path))

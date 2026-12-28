@@ -1,4 +1,4 @@
-//! `hl-replay extract` (ROADMAP M28) on the committed node fixture: the
+//! `hyperghost extract` (ROADMAP M28) on the committed node fixture: the
 //! archive replays to exactly what the raw files replay to, other coins'
 //! events are dropped without touching the kept ones, ranges are cut at
 //! checkpoints, and a damaged or unknown archive is refused.
@@ -9,10 +9,10 @@ mod frames;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use hl_replay::extract::{self, Archive, Input, Options};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::snapshot::{self, At};
-use hl_replay::source::{Loaded, Market, NodeFiles, Source, Window};
+use hyperghost::extract::{self, Archive, Input, Options};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::snapshot::{self, At};
+use hyperghost::source::{Loaded, Market, NodeFiles, Source, Window};
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -32,7 +32,7 @@ fn ck(h: u64) -> PathBuf {
 
 fn text(p: &Path) -> String {
     let mut s = String::new();
-    hl_replay::node::open(p)
+    hyperghost::node::open(p)
         .unwrap()
         .read_to_string(&mut s)
         .unwrap();
@@ -40,7 +40,7 @@ fn text(p: &Path) -> String {
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("hlr-extract-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("hyperghost-extract-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
 }
@@ -157,7 +157,7 @@ fn archive_replays_like_the_raw_files() {
     assert_eq!(v[0].events, from_archive.events().len() as u64);
 
     // `check` reads an archive as it reads a node's files.
-    let r = hl_replay::check::check(&out).unwrap();
+    let r = hyperghost::check::check(&out).unwrap();
     assert_eq!(r.problems, 0, "{}", r.to_text());
     assert_eq!(r.windows.len(), 1);
     assert_eq!((r.windows[0].from, r.windows[0].to), (SEED + 1, END));
@@ -538,7 +538,7 @@ fn refuses_gaps_bad_ranges_and_unknown_archives() {
     assert!(e.contains("version 2"), "{e}");
     std::fs::write(
         &man,
-        orig.replace("hl-replay-archive\"", "something-else\""),
+        orig.replace("hyperghost-archive\"", "something-else\""),
     )
     .unwrap();
     assert!(Archive::open(&good).is_err());
@@ -565,6 +565,18 @@ fn refuses_gaps_bad_ranges_and_unknown_archives() {
         assert!(e.contains("not a path inside the archive"), "{e}");
     }
 
+    // An archive written by 0.12.0 or earlier, under the project's old name.
+    std::fs::remove_file(&man).unwrap();
+    let old = good.join("hl-replay-archive.json");
+    std::fs::write(
+        &old,
+        orig.replace("hyperghost-archive\"", "hl-replay-archive\""),
+    )
+    .unwrap();
+    let a = Archive::open(&good).unwrap();
+    assert!(a.market("SOL").is_ok());
+    std::fs::remove_file(&old).unwrap();
+
     // A coin the archive does not hold.
     std::fs::write(&man, &orig).unwrap();
     let a = Archive::open(&good).unwrap();
@@ -578,7 +590,7 @@ fn refuses_gaps_bad_ranges_and_unknown_archives() {
 
 #[test]
 fn command_line_extracts_and_verifies() {
-    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let bin = env!("CARGO_BIN_EXE_hyperghost");
     let out = tmp("cli");
     let run = |args: &[&str]| std::process::Command::new(bin).args(args).output().unwrap();
     let o = run(&[
@@ -639,7 +651,7 @@ fn command_line_extracts_and_verifies() {
 /// names that carry only their height; and a layout made of symlinks.
 #[test]
 fn command_line_named_files_and_symlinks() {
-    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let bin = env!("CARGO_BIN_EXE_hyperghost");
     let run = |args: &[&str]| std::process::Command::new(bin).args(args).output().unwrap();
     let cks = tmp("cli-cks");
     std::fs::create_dir_all(&cks).unwrap();
@@ -774,7 +786,7 @@ fn a_malformed_last_line_is_skipped_only_while_a_plain_file_grows() {
 /// checkpoint the data does not reach says so on stderr, `--json` or not.
 #[test]
 fn command_line_warns_of_checkpoints_beyond_the_data() {
-    let bin = env!("CARGO_BIN_EXE_hl-replay");
+    let bin = env!("CARGO_BIN_EXE_hyperghost");
     let cks = tmp("cli-beyond-cks");
     std::fs::create_dir_all(&cks).unwrap();
     let beyond = END + 10_000;

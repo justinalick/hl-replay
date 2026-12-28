@@ -1,11 +1,11 @@
-"""hl_replay.metrics: each metric on a hand-built tape whose answer is
+"""hyperghost.metrics: each metric on a hand-built tape whose answer is
 worked out in the comments, then on the bundled fixtures."""
 
 import polars as pl
 import pytest
 
-import hl_replay
-from hl_replay import metrics as m
+import hyperghost
+from hyperghost import metrics as m
 
 MS = 1_000_000
 
@@ -92,7 +92,7 @@ def test_markouts_by_hand():
 
 @pytest.mark.parametrize("market", ["SOL", "xyz:GOLD"])
 def test_on_the_fixtures(market):
-    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths(market))
+    r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths(market))
     lt = m.order_lifetimes(r)
     assert lt.height > 0 and (lt.filter(pl.col("end") != "open")["lifetime_ms"] >= 0).all()
     ctf = m.cancel_to_fill(r)
@@ -109,7 +109,7 @@ def test_on_the_fixtures(market):
 def test_the_rebuilt_book_is_the_replay_book():
     """The metrics' own book, rebuilt from the seed and the events, equals
     the replay's book at the end, queue order included."""
-    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+    r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
     ev, seed = m._frames(r)
     b = m._Book(seed)
     assert ev["insert_before"].is_not_null().any(), "the fixture has priority adds"

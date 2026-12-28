@@ -7,11 +7,11 @@ use std::io::{BufRead, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hl_replay::Scale;
-use hl_replay::live::demo::local_time;
-use hl_replay::live::{Live, LiveConfig};
-use hl_replay::monitor::{Monitor, MonitorConfig};
-use hl_replay::node::open;
+use hyperghost::Scale;
+use hyperghost::live::demo::local_time;
+use hyperghost::live::{Live, LiveConfig};
+use hyperghost::monitor::{Monitor, MonitorConfig};
+use hyperghost::node::open;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -115,7 +115,7 @@ fn healthy_only_while_serving_a_recent_book() {
     let (code, why) = get(addr, "/healthz");
     assert_eq!(code, 503);
     assert!(why.contains("waiting for a checkpoint"), "{why}");
-    assert!(get(addr, "/metrics").1.contains("\nhl_replay_serving 0\n"));
+    assert!(get(addr, "/metrics").1.contains("\nhyperghost_serving 0\n"));
 
     serve_seed(dir.path(), &mut live);
     std::thread::sleep(Duration::from_millis(300)); // text is rebuilt 4 times a second
@@ -125,27 +125,27 @@ fn healthy_only_while_serving_a_recent_book() {
     let (code, t) = get(addr, "/metrics");
     assert_eq!(code, 200);
     for (name, v) in [
-        ("hl_replay_healthy", 1.0),
-        ("hl_replay_serving", 1.0),
-        ("hl_replay_head_block", 1_260_150_200.0),
-        ("hl_replay_verified_block", 1_260_150_000.0),
-        ("hl_replay_blocks_since_verified", 200.0),
-        ("hl_replay_blocks_total", 200.0),
-        ("hl_replay_seeds_total", 1.0),
-        ("hl_replay_stops_total", 0.0),
-        ("hl_replay_stream_blocks_total{stream=\"diffs\"}", 200.0),
+        ("hyperghost_healthy", 1.0),
+        ("hyperghost_serving", 1.0),
+        ("hyperghost_head_block", 1_260_150_200.0),
+        ("hyperghost_verified_block", 1_260_150_000.0),
+        ("hyperghost_blocks_since_verified", 200.0),
+        ("hyperghost_blocks_total", 200.0),
+        ("hyperghost_seeds_total", 1.0),
+        ("hyperghost_stops_total", 0.0),
+        ("hyperghost_stream_blocks_total{stream=\"diffs\"}", 200.0),
         (
-            "hl_replay_stream_missing_blocks_total{stream=\"fills\"}",
+            "hyperghost_stream_missing_blocks_total{stream=\"fills\"}",
             0.0,
         ),
-        ("hl_replay_apply_seconds_bucket{le=\"+Inf\"}", 200.0),
-        ("hl_replay_apply_seconds_count", 200.0),
+        ("hyperghost_apply_seconds_bucket{le=\"+Inf\"}", 200.0),
+        ("hyperghost_apply_seconds_count", 200.0),
         ("mine", 7.0),
     ] {
         assert!((value(&t, name) - v).abs() < 1e-9, "{name}: {t}");
     }
     for (part, size) in live.memory() {
-        let shown = value(&t, &format!("hl_replay_memory_bytes{{part=\"{part}\"}}"));
+        let shown = value(&t, &format!("hyperghost_memory_bytes{{part=\"{part}\"}}"));
         let size = u32::try_from(size).unwrap();
         assert!((shown - f64::from(size)).abs() < 1e-9, "{part}: {t}");
         // Nothing that lives between two blocks is empty by now.

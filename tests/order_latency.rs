@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::process::Command;
 
-use hl_replay::order_latency::{Basis, LatencyConfig, LogRow, measure, reason, scan};
-use hl_replay::own::{self, OwnConfig, Sent};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::source::{Market, NodeFiles, Source, Window};
+use hyperghost::order_latency::{Basis, LatencyConfig, LogRow, measure, reason, scan};
+use hyperghost::own::{self, OwnConfig, Sent};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::source::{Market, NodeFiles, Source, Window};
 use rustc_hash::FxHashSet;
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
@@ -32,11 +32,11 @@ struct Block {
 
 fn blocks() -> Vec<Block> {
     use std::io::BufRead;
-    let r = hl_replay::node::open(format!("{NODE}/{DIFFS}")).unwrap();
+    let r = hyperghost::node::open(format!("{NODE}/{DIFFS}")).unwrap();
     r.lines()
         .map(|l| {
             let v: serde_json::Value = serde_json::from_str(&l.unwrap()).unwrap();
-            let t = |k: &str| hl_replay::node::parse_time_ns(v[k].as_str().unwrap()).unwrap();
+            let t = |k: &str| hyperghost::node::parse_time_ns(v[k].as_str().unwrap()).unwrap();
             let ev = v["events"].as_array().unwrap();
             let mine = |new: bool| -> Vec<u64> {
                 ev.iter()
@@ -56,9 +56,9 @@ fn blocks() -> Vec<Block> {
         .collect()
 }
 
-fn scanned(oids: &FxHashSet<u64>, fills: bool) -> hl_replay::order_latency::Scan {
-    let d = hl_replay::node::open(format!("{NODE}/{DIFFS}")).unwrap();
-    let f = fills.then(|| hl_replay::node::open(format!("{NODE}/{FILLS}")).unwrap());
+fn scanned(oids: &FxHashSet<u64>, fills: bool) -> hyperghost::order_latency::Scan {
+    let d = hyperghost::node::open(format!("{NODE}/{DIFFS}")).unwrap();
+    let f = fills.then(|| hyperghost::node::open(format!("{NODE}/{FILLS}")).unwrap());
     scan(d, f, "SOL", oids).unwrap()
 }
 
@@ -283,9 +283,9 @@ fn a_node_that_was_catching_up_is_not_used_as_a_clock() {
     // The first 40 adds of the coin after block 100, each sent 150 ms
     // before its block's stamp.
     let mut log = Vec::new();
-    for l in hl_replay::node::open(path).unwrap().lines().skip(100) {
+    for l in hyperghost::node::open(path).unwrap().lines().skip(100) {
         let v: serde_json::Value = serde_json::from_str(&l.unwrap()).unwrap();
-        let stamp = hl_replay::node::parse_time_ns(v["block_time"].as_str().unwrap()).unwrap();
+        let stamp = hyperghost::node::parse_time_ns(v["block_time"].as_str().unwrap()).unwrap();
         for e in v["events"].as_array().unwrap() {
             if e["raw_book_diff"].get("new").is_some() && log.len() < 40 {
                 log.push(LogRow {
@@ -298,7 +298,7 @@ fn a_node_that_was_catching_up_is_not_used_as_a_clock() {
     }
     let oids: FxHashSet<u64> = log.iter().map(|r| r.oid).collect();
     let s = scan(
-        hl_replay::node::open(path).unwrap(),
+        hyperghost::node::open(path).unwrap(),
         None,
         "xyz:GOLD",
         &oids,
@@ -329,7 +329,7 @@ fn a_node_that_was_catching_up_is_not_used_as_a_clock() {
 #[test]
 fn the_cli_reports_without_oids_unless_asked() {
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-order-latency-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-order-latency-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let csv = dir.join("sent.csv");
     let mut text = String::from("oid,sent_ns,ack_ns\n");
@@ -349,7 +349,7 @@ fn the_cli_reports_without_oids_unless_asked() {
     }
     std::fs::write(&csv, text).unwrap();
     let run = |extra: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        let out = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
             .args(["order-latency", NODE, "--market", "SOL", "--sent"])
             .arg(&csv)
             .args(extra)
@@ -391,7 +391,7 @@ fn the_cli_reports_without_oids_unless_asked() {
     let (_, json, _) = run(&["--json", "--per-order"]);
     assert!(json.contains(&oid));
     // The files named one by one give the same report as the directory.
-    let by_file = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let by_file = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(["order-latency", "--diffs"])
         .arg(format!("{NODE}/{DIFFS}"))
         .args(["--market", "SOL", "--json", "--sent"])
@@ -608,7 +608,7 @@ fn own_orders_says_so_when_the_node_was_catching_up() {
     );
     let none = FxHashSet::default();
     let scan = scan(
-        hl_replay::node::open(diffs).unwrap(),
+        hyperghost::node::open(diffs).unwrap(),
         None,
         "xyz:GOLD",
         &none,
@@ -626,7 +626,7 @@ fn own_orders_says_so_when_the_node_was_catching_up() {
 #[test]
 fn the_own_orders_cli_counts_from_node_write_time_and_refuses_duplicate_rows() {
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-own-sent-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-own-sent-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = String::from("oid,sent_ns\n");
     let mut last = String::new();
@@ -642,7 +642,7 @@ fn the_own_orders_cli_counts_from_node_write_time_and_refuses_duplicate_rows() {
         let csv = dir.join(name);
         std::fs::write(&csv, body).unwrap();
         let f = sol_files();
-        let mut c = Command::new(env!("CARGO_BIN_EXE_hl-replay"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hyperghost"));
         c.args(["own-orders", "--market", "SOL", "--max-k", "1", "--json"]);
         c.args(["--user", USER, "--sent"]).arg(&csv);
         c.arg("--diffs").arg(&f.diffs[0]);
@@ -741,7 +741,7 @@ fn own_orders_names_the_unit_of_a_send_log_that_is_not_in_ns() {
 fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
     use std::io::{Read, Write};
     let b = blocks();
-    let dir = std::env::temp_dir().join(format!("hlr-cut-tail-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hyperghost-cut-tail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cut = br#"{"local_time":"2026-12-16T19:28:19.5","block_num"#;
     for (name, src) in [
@@ -751,7 +751,7 @@ fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
         let hour = dir.join(name).join("hourly/20261216");
         std::fs::create_dir_all(&hour).unwrap();
         let mut text = Vec::new();
-        hl_replay::node::open(format!("{NODE}/{src}"))
+        hyperghost::node::open(format!("{NODE}/{src}"))
             .unwrap()
             .read_to_end(&mut text)
             .unwrap();
@@ -766,7 +766,7 @@ fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
     }
     std::fs::write(&csv, text).unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+        let out = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
             .arg(args[0])
             .arg(&dir)
             .args(&args[1..])

@@ -1,10 +1,10 @@
 //! Historical allocation uses opening queues before scoring against observed maker fills.
 use std::collections::HashMap;
 
-use hl_replay::fidelity::HeldOut;
-use hl_replay::replay::next_block;
-use hl_replay::sim::Tif;
-use hl_replay::{Book, Class, Event, EventKind, RemoveReason};
+use hyperghost::fidelity::HeldOut;
+use hyperghost::replay::next_block;
+use hyperghost::sim::Tif;
+use hyperghost::{Book, Class, Event, EventKind, RemoveReason};
 use serde_json::{Value, json};
 
 use super::{Flow, Flows, allocate};
@@ -51,7 +51,7 @@ fn ambiguous(e: &Event, flows: &[Flow], tape: bool) -> bool {
             && f.side != e.side
             && if tape {
                 f.px == e.px
-            } else if f.side == hl_replay::Side::Bid {
+            } else if f.side == hyperghost::Side::Bid {
                 e.px <= f.px
             } else {
                 e.px >= f.px
@@ -259,7 +259,7 @@ pub(super) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::{Px, Side, Sz};
+    use hyperghost::{Px, Side, Sz};
 
     fn buy(lead: bool) -> Flow {
         Flow {

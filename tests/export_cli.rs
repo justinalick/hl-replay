@@ -1,14 +1,14 @@
-//! M32: `hl-replay export hftbacktest` on the node fixture laid out as a
+//! M32: `hyperghost export hftbacktest` on the node fixture laid out as a
 //! node writes it, and on the Oxford hour.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hl_replay::hftbacktest::{self, ExportReport};
-use hl_replay::replay::ReplayConfig;
-use hl_replay::snapshot::{At, book_at, write_l4};
-use hl_replay::source::{Market, NodeDir, Source, Window};
+use hyperghost::hftbacktest::{self, ExportReport};
+use hyperghost::replay::ReplayConfig;
+use hyperghost::snapshot::{At, book_at, write_l4};
+use hyperghost::source::{Market, NodeDir, Source, Window};
 
 const NODE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const OX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oxford");
@@ -16,7 +16,7 @@ const SEED: u64 = 1_260_150_000;
 const END: u64 = 1_260_160_000;
 
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("hlr-export-{tag}-{}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("hyperghost-export-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -30,7 +30,7 @@ fn node_dir(root: &Path) -> (PathBuf, PathBuf) {
         ("fills", "node_fills_by_block"),
     ] {
         let mut text = String::new();
-        hl_replay::node::open(format!(
+        hyperghost::node::open(format!(
             "{NODE}/sol_{}_{END}_node_{kind}.jsonl.gz",
             SEED + 1
         ))
@@ -58,7 +58,7 @@ fn node_dir(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let o = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(args)
         .output()
         .unwrap();
@@ -230,7 +230,7 @@ fn oxford_export_matches_the_library() {
     assert_eq!(audit["event_blocks"], serde_json::Value::Null);
     assert_eq!(audit["windows"], 1);
     assert_eq!(audit["feed_latency_ns"], 1_000_000);
-    let src = hl_replay::source::OxfordFiles {
+    let src = hyperghost::source::OxfordFiles {
         diffs: diffs.into(),
         statuses: statuses.into(),
         trades: trades.into(),

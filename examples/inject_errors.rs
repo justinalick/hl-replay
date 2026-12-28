@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::oxford::{self, DiffKind, RawDiff, StatusRecord, Trade, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::validate_queue_model;
-use hl_replay::{Class, Event, EventKind, Px, RemoveReason, Scale, Sz};
+use hyperghost::oxford::{self, DiffKind, RawDiff, StatusRecord, Trade, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::validate_queue_model;
+use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Scale, Sz};
 
 /// The three input files, parsed.
 struct Input {
@@ -164,7 +164,7 @@ impl Sites {
         let mut last_add: HashMap<(bool, i64, u64), usize> = HashMap::new();
         let mut last_fill: HashMap<(bool, i64, u64), (usize, usize)> = HashMap::new();
         for (i, e) in events.iter().enumerate() {
-            let queue = (e.side == hl_replay::Side::Bid, e.px.0, e.ts_ns);
+            let queue = (e.side == hyperghost::Side::Bid, e.px.0, e.ts_ns);
             let mut site = Site {
                 at: i,
                 prev_ts: if i > 0 { events[i - 1].ts_ns } else { 0 },

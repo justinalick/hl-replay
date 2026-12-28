@@ -25,7 +25,7 @@ why(){ # what the node and the server were doing before a restart
 
 stops(){ # the raw lines around each block that stopped serving, once
   local b s f k
-  for b in $(sudo journalctl -u hl-replay-serve --no-pager -o cat | grep STOPPED | grep -oE 'block [0-9]+:' | grep -oE '[0-9]+' | sort -u); do
+  for b in $(sudo journalctl -u hyperghost-serve --no-pager -o cat | grep STOPPED | grep -oE 'block [0-9]+:' | grep -oE '[0-9]+' | sort -u); do
     grep -qx "$b" $ST/stops 2>/dev/null && continue
     echo "$b" >> $ST/stops; log "saving blocks around $b"
     for s in raw_book_diffs fills order_statuses; do
@@ -51,8 +51,8 @@ probe(){ # "block lag_seconds" from the newest raw-diffs hour file
 }
 
 copy(){
-  journalctl -u hl-replay-serve --no-pager -o short-iso > ~/out/serve.log 2>/dev/null || sudo journalctl -u hl-replay-serve --no-pager -o short-iso > ~/out/serve.log
-  systemctl show hl-replay-serve -p NRestarts,ActiveState,MemoryPeak > ~/out/unit.txt
+  journalctl -u hyperghost-serve --no-pager -o short-iso > ~/out/serve.log 2>/dev/null || sudo journalctl -u hyperghost-serve --no-pager -o short-iso > ~/out/serve.log
+  systemctl show hyperghost-serve -p NRestarts,ActiveState,MemoryPeak > ~/out/unit.txt
   cp ~/agent.log ~/out/agent.log
   tail -c 20000000 ~/node.log > ~/out/node.log
   jq -n --arg now "$(date -u +%FT%TZ)" --arg block "$BN" --arg lag_s "$LAG" --arg started "$(get started)" --arg tx_gb "$tx" \
@@ -84,7 +84,7 @@ while true; do
   if [ -z "$(get started)" ] && [ -n "$LAG" ] && [ "$LAG" -lt 110 ]; then
     n=$(( $(num steady) + 1 )); put steady $n
     if [ $n -ge 10 ]; then # ten minutes near the tip
-      sudo systemctl enable --now hl-replay-serve; put started $now; log "serve started at block $BN, lag ${LAG}s"
+      sudo systemctl enable --now hyperghost-serve; put started $now; log "serve started at block $BN, lag ${LAG}s"
       nohup sh -c 'while :; do python3 ~/src/scripts/live_watch.py --coin BTC --coin ETH --coin SOL --coin xyz:GOLD --out ~/out/watch.jsonl; sleep 5; done' >> ~/watch.err 2>&1 &
     fi
   elif [ -z "$(get started)" ]; then put steady 0; fi

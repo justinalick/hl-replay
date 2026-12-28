@@ -12,7 +12,7 @@ fields that identify a trader are dropped, rejected orders are not read, and
 each 70-byte status is cut to its first 54 bytes (the December 2025 layout).
 
 Each file's place in the tars comes from the index of
-`hl_replay.data.fetch_july_2026`. `run` takes the sample hours one at a time and deletes each hour's extracts
+`hyperghost.data.fetch_july_2026`. `run` takes the sample hours one at a time and deletes each hour's extracts
 when it is done. Finished coin-hours are kept in <work dir>/out and skipped
 on a rerun. A coin-hour that fails is written to <work dir>/failed.json with
 its error and is not replaced. `scripts/fidelity_node.py sums` then reduces
@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
-    "_july2026", Path(__file__).resolve().parent.parent / "python/hl_replay/_july2026.py")
+    "_july2026", Path(__file__).resolve().parent.parent / "python/hyperghost/_july2026.py")
 _july2026 = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_july2026)
 

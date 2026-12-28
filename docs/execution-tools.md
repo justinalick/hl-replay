@@ -1,17 +1,17 @@
 # Local execution tools
 
-Install with `pip install hl-replay` (its `hl-replay` command includes every tool from 0.8.0), or `cargo install --locked hl-replay --features tools` for access to `review` and `benchmark` from a Rust build. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
+Install with `pip install hyperghost` (its `hyperghost` command includes every tool), or `cargo install --locked hyperghost --features tools` for access to `review` and `benchmark` from a Rust build. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
 
 ## P0 • 01 • How much can I trade?
 
 ```sh
-hl-replay cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3 --json
+hyperghost cost --demo SOL --side buy --quote-budget 50000 --limit-bps 20 --fee-bps 3 --json
 ```
 
 The synthetic SOL example fills 499.49, spends 49,999.898 before fees, leaves 0.102 and stops at lot rounding. The estimated fee is 14.9999694 in quote units. If fees must fit inside the cash balance, reserve them separately. Check stop and residual before interpreting VWAP.
 
 ```python
-import hl_replay as hl
+import hyperghost as hl
 
 book = {"market":"X","sz_decimals":0,"bids":[["99","2"]],
         "asks":[["101","2"],["102","3"]]}
@@ -33,7 +33,7 @@ Pass the same JSON object to `--book FILE`. Optional `time_ns` is an unsigned de
 Use `NodeReplay.cost_series` to price the same hypothetical order at several heights in one forward replay. This example uses the bundled SOL recording.
 
 ```python
-import hl_replay as hl
+import hyperghost as hl
 
 node = hl.NodeReplay(**hl.node_fixture_paths())
 rows = node.cost_series(
@@ -53,7 +53,7 @@ Each row contains the single-query cost plus `requested_block`, `seed_height`, `
 ```sh
 printf '%s\n' '[{"coin":"X","side":"B","parent":"a","oid":1,"tid":2,"px":"101","sz":"6","fee":"0.60","feeToken":"USDC","crossed":true}]' > fills.json
 printf '%s\n' 'coin,side,parent,target,decision_px,deadline_px,quote' 'X,buy,a,10,100,103,USDC' > intent.csv
-hl-replay review --fills fills.json --intent intent.csv --json
+hyperghost review --fills fills.json --intent intent.csv --json
 ```
 
 Use `hl.review("fills.json", intent="intent.csv")` or lists of dictionaries. Each file accepts a JSON array or headered CSV. Monetary inputs are decimal strings. Use one account per invocation. Side is B/buy or A/sell. A negative fee is a rebate. Optional crossed is true for takers and false for makers. Absent liquidity flags are counted as unknown.
@@ -67,30 +67,30 @@ Signed execution cost is signed gross less signed decision value of executed qua
 For time-aligned diagnostics, use `hl.review(fills, replay=r, horizon_ms=1000, tolerance_ms=500)` on a single matching coin with exchange `time` in milliseconds. The pre-fill mid strictly precedes the recorded millisecond. The forward mid is the first at or after the target. Stale or unavailable marks are null. Effective spread is twice signed fill deviation from the pre-fill mid, in bp. Markout uses signed future-mid change relative to fill price. Neither identifies exact arrival.
 
 ```sh
-# Use an archive made by hl-replay extract, with fills for its market
+# Use an archive made by hyperghost extract, with fills for its market
 printf '%s\n' '{"kind":"archive","archive":"local-archive","coin":"SOL"}' > source.json
-python -m hl_replay review --source source.json --options '{"fills":"sol.json"}'
+python -m hyperghost review --source source.json --options '{"fills":"sol.json"}'
 ```
 
 ## P0 • 03 • Verify a benchmark
 
 ```sh
-hl-replay benchmark --html > benchmark.html
-hl-replay benchmark --csv > hours.csv
-hl-replay benchmark --inputs > inventory.csv
-hl-replay benchmark --verify extracts
-python -m hl_replay score-hour --extracts extracts --options '{"label":"BTC_20251202_06"}'
+hyperghost benchmark --html > benchmark.html
+hyperghost benchmark --csv > hours.csv
+hyperghost benchmark --inputs > inventory.csv
+hyperghost benchmark --verify extracts
+python -m hyperghost score-hour --extracts extracts --options '{"label":"BTC_20251202_06"}'
 ```
 
 Open the HTML locally. Its volume tab uses published sums at e6e2f1b. The markout tab uses three short bundled fixtures. Price times simulated size divided by price times actual size can exceed 100% with excess fills. It is different from matched recall. [Oxford dataset](https://doi.org/10.5281/zenodo.18184441) by Albers, Cucuringu, Howison and Shestopaloff, CC BY 4.0. See [fixture provenance](../tests/fixtures/oxford/ATTRIBUTION.md) and [node notes](../tests/fixtures/node/README.md).
 
 - `hl.benchmark("html")`, `hl.benchmark("csv")` and `hl.benchmark("inputs")` return text. `hl.benchmark("verify", directory="extracts")` returns complete labels, missing files and mismatches. CLI verification exits 1 on incomplete or damaged inventory, 2 on invalid input. Inventory hashes bind the compressed bytes of local flat files. Recompression can change them.
 - Run `python scripts/public_inventory.py` from the checkout to rebuild both CSVs from the committed study sums and hour index. Expect 120 labels, 200 distinct source members and 360 extracts. The HTML is a frozen publication. Rebuilding the CSVs does not refresh it.
-- `hl_replay.selection.score_hour(directory, label)` verifies the three pinned files before loading. It reuses the original FNV-1a label seed and native 20,000-order sample. Compare actual and predicted quote totals within 0.00001. CLI exits 1 if the baseline differs. The included three-minute BTC excerpt is outside this 120-hour catalog. A successful single-hour comparison covers one hour only.
+- `hyperghost.selection.score_hour(directory, label)` verifies the three pinned files before loading. It reuses the original FNV-1a label seed and native 20,000-order sample. Compare actual and predicted quote totals within 0.00001. CLI exits 1 if the baseline differs. The included three-minute BTC excerpt is outside this 120-hour catalog. A successful single-hour comparison covers one hour only.
 
 #### How much does the fill ratio vary by date?
 
-Run `hl-replay benchmark --uncertainty` or call `hl_replay.benchmark("uncertainty")`. The metric divides total predicted fill USD by total actual fill USD. The bundled 120 coin-hours span just ten dates. The estimate is 61.19% with an exploratory 95% bootstrap interval of 56.50% to 65.96%. The report includes separate BTC, ETH and SOL estimates.
+Run `hyperghost benchmark --uncertainty` or call `hyperghost.benchmark("uncertainty")`. The metric divides total predicted fill USD by total actual fill USD. The bundled 120 coin-hours span just ten dates. The estimate is 61.19% with an exploratory 95% bootstrap interval of 56.50% to 65.96%. The report includes separate BTC, ETH and SOL estimates.
 
 Each of 10,000 draws resamples ten dates with replacement. All hours, markets and both sides of each predicted/actual pair stay together. The report uses seed 42 and the nearest-rank 2.5th and 97.5th percentiles. Treating dates as independent may understate uncertainty. This measures variation in historical volume ratios. It cannot establish order-level recall or predict future performance.
 
@@ -99,12 +99,12 @@ Each of 10,000 draws resamples ten dates with replacement. All hours, markets an
 The Python CLI accepts `--fixture BTC`, `SOL` or `xyz:GOLD`. Alternatively `--source FILE` accepts JSON with kind node, oxford or archive and the matching constructor keywords. Options map directly to Python function keywords. These tools materialize a window in memory. Split long tapes at verified boundaries.
 
 ```sh
-python -m hl_replay survival --fixture BTC --options '{"time_ns":1764547207612373282,"limit":90300,"side":"buy","size":"0.002"}'
-python -m hl_replay explain-order --fixture BTC --options '{"oid":253900105335}'
-python -m hl_replay audit --fixture SOL --options '{"count":1000000,"horizons":[1000],"breakdown_ms":1000}'
-python -m hl_replay tables --fixture BTC --options '{"output":"new-study"}'
-python -m hl_replay compare --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"start":30,"deadline":60}'
-python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"windows":[[30,60],[31,61]]}'
+python -m hyperghost survival --fixture BTC --options '{"time_ns":1764547207612373282,"limit":90300,"side":"buy","size":"0.002"}'
+python -m hyperghost explain-order --fixture BTC --options '{"oid":253900105335}'
+python -m hyperghost audit --fixture SOL --options '{"count":1000000,"horizons":[1000],"breakdown_ms":1000}'
+python -m hyperghost tables --fixture BTC --options '{"output":"new-study"}'
+python -m hyperghost compare --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"start":30,"deadline":60}'
+python -m hyperghost paired --fixture BTC --options '{"side":"buy","size":0.002,"limit":90500,"windows":[[30,60],[31,61]]}'
 ```
 
 **04 • Depth.** `research.survival` freezes executable order identities at the cap. Size increases count as new depth. Reductions consume new quantity first. Departures preserve event reasons. Recovery is elapsed time from observation to first return after falling below 50% or 90% at timestamp end. Absent thresholds never broke. Null means unrecovered. Censored observations stop at tape end. Executing 20, canceling 50 and adding 70 against 100 leaves only 30 original.
@@ -126,7 +126,7 @@ On the three bundled fixtures the sign of the missed-fill markout changes betwee
 To compare each policy with a single immediate-or-cancel (IOC) order in the same window, pass `contrasts=True` to `policies.paired` or enable it in the CLI options.
 
 ```sh
-python -m hl_replay paired --fixture BTC --options '{"side":"buy","size":0.003,"limit":90500,"taker_bps":3,"windows":[[30,60],[31,61]],"contrasts":true}'
+python -m hyperghost paired --fixture BTC --options '{"side":"buy","size":0.003,"limit":90500,"taker_bps":3,"windows":[[30,60],[31,61]],"contrasts":true}'
 ```
 
 The default report contains `runs` and `summary`. Enabling `contrasts` adds one entry per alternative in row order. Use `arm_index` to look up the original zero-based row in each run, even when two rows share a `policy` and `rate_bps`.
@@ -140,8 +140,8 @@ Each value in `deltas_bps` is IOC shortfall minus the alternative's shortfall, i
 **09 • Priority.** Supply verified replica rates to rerun passive attempts and an unpaid repost control. GTC and modify replacements now use zero own rate for rank and billing. Fees are charged at placement even without fills. The break-even rate holds the measured fill outcome fixed. Recompute every rate because ranks jump. The following paths assume a checkout.
 
 ```sh
-python -m hl_replay priority --fixture xyz:GOLD --options '{"side":"buy","size":0.02,"limit":6000,"start":20,"deadline":60,"asset":110003,"priority_bps":[0.1,1],"replica":"tests/fixtures/node_hip3/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz"}'
-python -m hl_replay quality --fixture xyz:GOLD --options '{"budget":50000,"samples":5}'
+python -m hyperghost priority --fixture xyz:GOLD --options '{"side":"buy","size":0.02,"limit":6000,"start":20,"deadline":60,"asset":110003,"priority_bps":[0.1,1],"replica":"tests/fixtures/node_hip3/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz"}'
+python -m hyperghost quality --fixture xyz:GOLD --options '{"budget":50000,"samples":5}'
 ```
 
 **10 • Quality.** `research.quality` reports time-weighted spread, stale and invalid durations and fixed-clock buy walks. Supply an ordered reference list with ts_ns, px and optional closed. Basis uses the latest eligible past price times multiplier. Closed, stale or missing reference disables basis. Normalize currency before comparison. Check capacity and residuals alongside cost.
@@ -150,7 +150,7 @@ python -m hl_replay quality --fixture xyz:GOLD --options '{"budget":50000,"sampl
 
 <!-- not run: needs a serving hl.Live reader -->
 ```python
-from hl_replay.shadow import Journal, parity
+from hyperghost.shadow import Journal, parity
 
 # live is a serving hl.Live reader and replay covers the same node interval
 with Journal(live, "probe.jsonl", coin="SOL", side="bid", px=80, sz=1) as journal:
@@ -159,7 +159,7 @@ with Journal(live, "probe.jsonl", coin="SOL", side="bid", px=80, sz=1) as journa
 print(parity(replay, "probe.jsonl"))
 ```
 
-Run `python -m hl_replay parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
+Run `python -m hyperghost parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
 
 ### 12: Compare matching engines
 
@@ -169,10 +169,10 @@ From a checkout, build the current CLI and compare the native engine with the in
 
 ```sh
 cargo build --locked
-target/debug/hl-replay matching --vectors > cases.json
-target/debug/hl-replay matching --json > native.json
+target/debug/hyperghost matching --vectors > cases.json
+target/debug/hyperghost matching --json > native.json
 python3 python/tests/test_matching_vectors.py > independent.json
-target/debug/hl-replay matching --verify independent.json
+target/debug/hyperghost matching --verify independent.json
 ```
 
 To test another engine, feed it `cases.json` and write its final order states in the same format as `native.json`. Pass that file to `--verify`. The command compares results against the embedded expectations. It never executes a submitted file. A clean comparison reports `matched: 11` with empty `missing`, `extra` and `mismatches` lists. Differences exit 1 and identify the affected cases. Invalid JSON, a wrong schema or invalid usage exits 2. The native run also exits 1 if its results disagree with the expectations.
@@ -200,10 +200,10 @@ Each case starts with an empty book, integer ticks and lots, one block of latenc
 Choose `--suite v3` before the operation to run [14 ask cases](../src/public_data/matching-v3.json). The default remains `--suite v2`. Supply the same suite to the producer and verifier. A schema mismatch exits 2.
 
 ```sh
-target/debug/hl-replay matching --suite v3 --vectors > asks.json
-target/debug/hl-replay matching --suite v3 --json > native-asks.json
+target/debug/hyperghost matching --suite v3 --vectors > asks.json
+target/debug/hyperghost matching --suite v3 --json > native-asks.json
 python3 python/tests/test_matching_vectors.py --suite v3 > independent-asks.json
-target/debug/hl-replay matching --suite v3 --verify independent-asks.json
+target/debug/hyperghost matching --suite v3 --verify independent-asks.json
 ```
 
 The first eleven cases mirror the bids. Each case has a `side` for submitted orders. Swap historical sides, replace every price with 200 minus that price and give lower asks priority. Sizes and final outcomes stay the same.
@@ -230,9 +230,9 @@ A final result can hide a temporary priority or timing error. From a checkout, r
 
 ```sh
 cargo build --locked --features tools
-target/debug/hl-replay matching --suite v3 --trace > native.json
+target/debug/hyperghost matching --suite v3 --trace > native.json
 python3 -I -S python/tests/test_matching_vectors.py --suite v3 --trace > independent.json
-target/debug/hl-replay matching --suite v3 --verify-trace independent.json
+target/debug/hyperghost matching --suite v3 --verify-trace independent.json
 ```
 
 Each schema 1 trace has a `source` (`v2`, `v3` or `seed-N`) and a `traces` object keyed by case ID. Each case contains one array of order rows per block, in submission order. Take the snapshot after the block's decisions. A new order is pending and its queue position is null until it arrives. A replacement has its own row.
@@ -242,15 +242,15 @@ Verification compares the submitted trace with the native engine. It returns the
 #### Run a randomized comparison
 
 ```sh
-python3 scripts/compare_matching.py target/debug/hl-replay --seed 0 --count 10
+python3 scripts/compare_matching.py target/debug/hyperghost --seed 0 --count 10
 ```
 
 Each unsigned 64-bit seed produces 64 scenarios. The runner stops on the first failing seed. To reproduce one batch, use its seed in both native commands.
 
 ```sh
-target/debug/hl-replay matching --seed 42 --vectors > batch.json
+target/debug/hyperghost matching --seed 42 --vectors > batch.json
 python3 -I -S python/tests/test_matching_vectors.py --trace --input batch.json > observed.json
-target/debug/hl-replay matching --seed 42 --verify-trace observed.json
+target/debug/hyperghost matching --seed 42 --verify-trace observed.json
 ```
 
 Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timing. They contain no expected answers. The generator varies both sides, sizes, prices and timing across seven patterns covering competing IOCs, price and time priority with optional cancels, blocked prints, resting and filled replacements, GTC cancellations and multi-level sweeps. The two engines can still share a mistaken assumption. The generator does not model arbitrary exchange traffic.
@@ -258,7 +258,7 @@ Schema 4 inputs carry the seed, case IDs, sides, blocks, impact and cancel timin
 #### Check recorded orders
 
 ```sh
-target/debug/hl-replay holdout tests/fixtures/node_hip3 xyz:GOLD 4
+target/debug/hyperghost holdout tests/fixtures/node_hip3 xyz:GOLD 4
 ```
 
 For your own recording, supply a node directory with checkpoints, book diffs, fills and order statuses, then the market and its size decimals. Unlike `forecast`, `holdout` reads only the node directory layout, not an archive from `extract`. The command verifies the replay through its last usable checkpoint. A failed verification exits 2. A completed measurement exits 0 even when predictions disagree.
@@ -280,8 +280,8 @@ Use `--reconstruct` to estimate which post-only orders received historical flow.
 ```sh
 cargo build --release --locked
 dir=tests/fixtures/node_hip3
-target/release/hl-replay holdout "$dir" xyz:GOLD 4 --reconstruct
-target/release/hl-replay holdout "$dir" xyz:GOLD 4 --reconstruct \
+target/release/hyperghost holdout "$dir" xyz:GOLD 4 --reconstruct
+target/release/hyperghost holdout "$dir" xyz:GOLD 4 --reconstruct \
     --replica "$dir/xyzGOLD_1260580001_1260590000_replica_cmds.jsonl.gz" --asset 110003
 ```
 
@@ -307,9 +307,9 @@ The normal node replay still needs the original recording, including maker fills
 At placement block close, what is the chance a newly resting order will trade in the next 20 chain blocks? Run the experimental backtest from a checkout with verified node checkpoints, diffs and fills. Status files are optional.
 
 ```sh
-cargo build --locked --release --bin hl-replay
-target/release/hl-replay forecast tests/fixtures/node SOL 2 --outcomes
-target/release/hl-replay forecast tests/fixtures/node_hip3 xyz:GOLD 4 --rows
+cargo build --locked --release --bin hyperghost
+target/release/hyperghost forecast tests/fixtures/node SOL 2 --outcomes
+target/release/hyperghost forecast tests/fixtures/node_hip3 xyz:GOLD 4 --rows
 ```
 
 A partial fill counts. A cancel without a fill counts as a miss. A placement-block fill does not count, though any surviving quantity enters the cohort. The forecast includes all time-in-force types. This measures the recorded cancellation policy along with market activity. It cannot tell you what would have happened if a cancelled order had stayed open.
@@ -369,6 +369,6 @@ Bias and binned error are in percentage points. The later SOL, ETH and BTC rows 
 
 ## Review and release gates
 
-Run `cargo test --locked`, `cargo test --locked --features tools --lib --test execution_cli`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --features tools --all-targets -- -D warnings`, `cargo clippy -p hl-replay-py -- -D warnings` and `python -m pytest -q python/tests`. Only the `tools` build compiles and tests `review` and `benchmark`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
+Run `cargo test --locked`, `cargo test --locked --features tools --lib --test execution_cli`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --features tools --all-targets -- -D warnings`, `cargo clippy -p hyperghost-py -- -D warnings` and `python -m pytest -q python/tests`. Only the `tools` build compiles and tests `review` and `benchmark`. The tests cover the numerical examples, digest corruption, cohort accounting, sign reversal at equal recall, censorship, paid priority, journal gaps and individual CLI reports.
 
 Remaining release work includes a verified full-hour extract run, richer source metadata and dashboard regeneration, client-ID and modify-chain clips, calibrated cancel intervals, sweep-conditioned recovery distributions, extreme partial allocation bounds, independent validation of actual payers, session-aware cross-market reports and production shadow captures. Exchange conformance would require independent observations of actual matching outcomes.

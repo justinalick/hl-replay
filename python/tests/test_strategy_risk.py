@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import hl_replay as h
+import hyperghost as h
 
 
 @pytest.fixture(scope="module")

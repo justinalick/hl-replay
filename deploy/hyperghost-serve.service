@@ -1,10 +1,10 @@
-# systemd unit for `hl-replay serve` beside a Hyperliquid non-validator node.
+# systemd unit for `hyperghost serve` beside a Hyperliquid non-validator node.
 # Guide: docs/running-live.md. Change the user, paths and markets, then:
-#   sudo cp hl-replay-serve.service /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now hl-replay-serve
+#   sudo cp hyperghost-serve.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now hyperghost-serve
 [Unit]
-Description=hl-replay: checked L4 books from the local Hyperliquid node
-Documentation=https://justinalick.github.io/hl-replay/running-live/
+Description=hyperghost: checked L4 books from the local Hyperliquid node
+Documentation=https://justinalick.github.io/hyperghost/running-live/
 After=network.target
 # Never give up restarting.
 StartLimitIntervalSec=0
@@ -12,7 +12,7 @@ StartLimitIntervalSec=0
 [Service]
 # The node's own user: the node writes the snapshots, this process deletes them.
 User=hl
-ExecStart=/usr/local/bin/hl-replay serve /home/hl/hl/data \
+ExecStart=/usr/local/bin/hyperghost serve /home/hl/hl/data \
     --checkpoints /home/hl/l4 --info-server 127.0.0.1:3001 --snapshot-every 600 \
     --market SOL=2 --market xyz:GOLD=4 \
     --listen 127.0.0.1:8000 --max-clients 32 --max-buffer-mb 64 \

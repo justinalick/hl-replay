@@ -3,15 +3,15 @@
 // replay).
 //
 // The input is the committed fixture, or the extract in the directory named
-// by the `HL_REPLAY_DATA` environment variable: the three files that
+// by the `HYPERGHOST_DATA` environment variable: the three files that
 // `scripts/extract_oxford_fixture.py` writes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hl_replay::Scale;
-use hl_replay::oxford::{self, Joined, StatusRecord, Trade, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
+use hyperghost::Scale;
+use hyperghost::oxford::{self, Joined, StatusRecord, Trade, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
 
 pub struct Fixture {
     /// The directory the data came from.
@@ -51,7 +51,7 @@ fn peak_rss() -> Option<u64> {
 }
 
 pub fn load() -> Fixture {
-    let dir = std::env::var_os("HL_REPLAY_DATA").map_or_else(
+    let dir = std::env::var_os("HYPERGHOST_DATA").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/oxford"),
         PathBuf::from,
     );

@@ -4,10 +4,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use hl_replay::live::{Live, LiveConfig};
-use hl_replay::node::read_checkpoint_file;
-use hl_replay::sim::Tif;
-use hl_replay::{Px, Scale, Side, Sz};
+use hyperghost::live::{Live, LiveConfig};
+use hyperghost::node::read_checkpoint_file;
+use hyperghost::sim::Tif;
+use hyperghost::{Px, Scale, Side, Sz};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/node");
 const SEED: u64 = 1_260_150_000;
@@ -20,7 +20,7 @@ struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("hl-replay-audit-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("hyperghost-audit-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for s in ["raw_book_diffs", "fills"] {
             fs::create_dir_all(root.join(format!("node_{s}_by_block/hourly/20261216"))).unwrap();
@@ -103,10 +103,10 @@ fn node_checkpoint_numbers_the_docs_quote() {
 fn an_equal_rate_does_not_jump_a_young_order() {
     use std::num::NonZeroU64;
 
-    use hl_replay::book::Book;
-    use hl_replay::replay::{Replay, ReplayConfig};
-    use hl_replay::sim::{CancelTiming, SimConfig, Simulator};
-    use hl_replay::{Class, Event, EventKind};
+    use hyperghost::book::Book;
+    use hyperghost::replay::{Replay, ReplayConfig};
+    use hyperghost::sim::{CancelTiming, SimConfig, Simulator};
+    use hyperghost::{Class, Event, EventKind};
     use rustc_hash::FxHashMap;
 
     let t = 1_000_000_000;

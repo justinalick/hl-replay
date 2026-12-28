@@ -276,7 +276,7 @@ struct Seen {
 /// never checked. It cannot be built by hand:
 ///
 /// ```compile_fail
-/// let r = hl_replay::reconcile::Reconciled { replay: todo!(), report: Default::default() };
+/// let r = hyperghost::reconcile::Reconciled { replay: todo!(), report: Default::default() };
 /// ```
 #[derive(Debug)]
 pub struct Reconciled<'a> {

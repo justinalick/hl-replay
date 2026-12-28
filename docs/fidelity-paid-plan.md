@@ -10,7 +10,7 @@ A post-only order can pay a priority fee to go ahead of orders placed less than 
 
 The earlier test hides a real order and submits a twin, a simulated copy, in its place. The twin paid nothing. A twin that pays nothing joins the back of the level, so it cannot stand in for an order that went ahead of others: a miss would say nothing about the simulator. The book diffs say that an order went ahead, not what it paid.
 
-The rates have been readable since hl-replay 0.5.4, from the node's `replica_cmds` ([priority-fees.md](priority-fees.md)), and the simulator can place an order that pays one. What was missing is a rate per simulated order. The test now gives each twin **the rate its own order paid**.
+The rates have been readable since hyperghost 0.5.4, from the node's `replica_cmds` ([priority-fees.md](priority-fees.md)), and the simulator can place an order that pays one. What was missing is a rate per simulated order. The test now gives each twin **the rate its own order paid**.
 
 - The rate is something the trader chooses and sends, like price and size. Giving it to the twin gives nothing of the answer away.
 - The twin is not told where the node put the real order, or that it went ahead of anyone.

@@ -3,10 +3,10 @@
 from decimal import localcontext
 from types import SimpleNamespace
 
-import hl_replay as h
+import hyperghost as h
 import polars as pl
 import pytest
-from hl_replay.policies import compare
+from hyperghost.policies import compare
 
 
 @pytest.fixture(scope="module")
@@ -109,7 +109,7 @@ def test_large_full_fill_uses_exact_callback_lots(btc, monkeypatch):
 def test_priority_contrasts_preserve_duplicate_rates():
     from pathlib import Path
 
-    from hl_replay.policies import paired
+    from hyperghost.policies import paired
 
     args = h.node_fixture_paths("xyz:GOLD")
     rates = h.read_replica(next(Path(args["diffs"]).parent.glob("*replica*")), 110003)

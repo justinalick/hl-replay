@@ -13,12 +13,12 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hl_replay::Scale;
-use hl_replay::oxford::{self, diff::parse_diffs};
-use hl_replay::reconcile::replay_oxford;
-use hl_replay::sim::validate_queue_model;
-use hl_replay::study::DEFAULT_HORIZONS_NS;
-use hl_replay::toxicity::{self, Cell};
+use hyperghost::Scale;
+use hyperghost::oxford::{self, diff::parse_diffs};
+use hyperghost::reconcile::replay_oxford;
+use hyperghost::sim::validate_queue_model;
+use hyperghost::study::DEFAULT_HORIZONS_NS;
+use hyperghost::toxicity::{self, Cell};
 use serde_json::json;
 
 fn main() -> ExitCode {

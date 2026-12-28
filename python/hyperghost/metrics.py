@@ -2,10 +2,10 @@
 
 ::
 
-    import hl_replay
-    from hl_replay import metrics
+    import hyperghost
+    from hyperghost import metrics
 
-    r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths("xyz:GOLD"))
+    r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
     metrics.order_lifetimes(r)                 # one row per order added in the window
     metrics.cancel_to_fill(r)                  # one row per side
     metrics.depth_survival(r, blocks=20)       # one row per sampled block and side

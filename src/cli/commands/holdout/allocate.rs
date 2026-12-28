@@ -1,7 +1,7 @@
 //! Allocate aggressor flow to the visible resting queue in a scratch book.
 
 use super::Flow;
-use hl_replay::{Book, Side, Sz};
+use hyperghost::{Book, Side, Sz};
 
 /// Prints trade at one reported price. Submitted orders instead sweep the
 /// opposite side through their limit. Leave zero-sized nodes in place so
@@ -50,7 +50,7 @@ pub(super) fn consume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::Px;
+    use hyperghost::Px;
 
     fn order(side: Side, price: i64, lots: u64) -> Flow {
         Flow {

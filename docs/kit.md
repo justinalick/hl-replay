@@ -10,15 +10,15 @@ Who it is for: someone testing a quoting or execution strategy who wants a fair 
 | `kit.InventorySkew` | `JoinTouch` that moves both quotes by `skew` price units per unit held, against the position (the linear skew of Avellaneda and Stoikov 2008, without the volatility term), and stops adding past `max_position`. The quote that reduces the position steps inside the spread, never closer than one `tick` to the other side. With latency that quote can reach the other side by the time it lands, and a post-only order that would cross is rejected, so expect more rejected orders than `JoinTouch` (on the SOL fixture at latency 2 and size 0.3: 226, 231 and 237 at `skew` 0.002, 0.005 and 0.05, against 88) | `size`, `skew`, `max_position`, `tick` (the market's price step: the default 0.001 suits SOL, and a price off the market's grid raises), `requote` |
 | `kit.PassiveThenCross` | Rests the whole order at the touch for `patience` blocks, cancels it, and once the cancel has landed (`latency` blocks later) sends what is left as one IOC at `limit` | `side`, `size`, `limit`, `patience` |
 
-`PassiveThenCross` is the `fallback` arm of `hl_replay.policies.compare`, written as a `Strategy` so it can be swept. For a paired comparison of execution arms (IOC, slices, passive, fallback) on the same intent, use `policies.compare` and `policies.paired` ([execution-tools.md](execution-tools.md)).
+`PassiveThenCross` is the `fallback` arm of `hyperghost.policies.compare`, written as a `Strategy` so it can be swept. For a paired comparison of execution arms (IOC, slices, passive, fallback) on the same intent, use `policies.compare` and `policies.paired` ([execution-tools.md](execution-tools.md)).
 
 ## Where the PnL came from
 
 ```python
-import hl_replay
-from hl_replay import kit
+import hyperghost
+from hyperghost import kit
 
-r = hl_replay.NodeReplay(**hl_replay.node_fixture_paths())
+r = hyperghost.NodeReplay(**hyperghost.node_fixture_paths())
 sim = r.simulate(kit.JoinTouch(size=0.5), latency=2, maker_fee=0.00015, taker_fee=0.00045)
 kit.decompose(r, sim, horizon_blocks=10)
 # {'spread': 0.0055, 'markout': -0.2364, 'inventory': 0.9211, 'fees': 0.4478, 'net': 0.2424, ...}
@@ -64,4 +64,5 @@ result["variants_tried"], result["chosen"], result["test"]
 ## Limits
 
 - Fills lean conservative: in the held-out test on BTC, ETH and SOL the simulator recovers 64.1% of real fill notional, 94% of what is left to find once the real order is hidden, and makes almost no false fills ([fidelity-july.md](fidelity-july.md)). It is not the share of your own fills it finds ([why](fidelity.md#why-the-held-out-test-is-a-floor), [limits.md](limits.md)). Several orders open at once on one side can fill on the same traded size unless `impact=True` ([limits.md](limits.md#no_reaction)); the kit's own strategies rest at most one per side. Priority-fee orders are tested on two hours of one evening ([fidelity-paid.md](fidelity-paid.md)). Other traders do not react to yours.
-- Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row.
+- Each row is one window. With a few days of data, the test rows are anecdotes, not estimates of a distribution: show every row. [backtest.md](backtest.md) puts an interval on a result, repeats the split over several steps, and corrects the winner for the number of variants tried.
+- PnL leaves out funding payments. `backtest.funding` adds them ([backtest.md](backtest.md#funding)).

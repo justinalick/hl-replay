@@ -1,5 +1,5 @@
 //! Fixed-plan diagnostic. Counts refer to scheduled instants, never to twins.
-use hl_replay::queue_value::{Config, Placement};
+use hyperghost::queue_value::{Config, Placement};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -92,7 +92,7 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hl_replay::queue_value::Mark;
+    use hyperghost::queue_value::Mark;
 
     #[test]
     fn full_grid_distinguishes_unobserved_empty_and_coalesced_rows() {

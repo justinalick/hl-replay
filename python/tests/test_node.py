@@ -6,17 +6,17 @@ from decimal import Decimal
 import polars as pl
 import pytest
 
-import hl_replay
+import hyperghost
 
 
 @pytest.fixture(scope="module")
 def paths():
-    return hl_replay.node_fixture_paths()
+    return hyperghost.node_fixture_paths()
 
 
 @pytest.fixture(scope="module")
 def replay(paths):
-    return hl_replay.NodeReplay(**paths)
+    return hyperghost.NodeReplay(**paths)
 
 
 def test_report(replay):
@@ -59,7 +59,7 @@ def test_parquet_checkpoints_and_split_files(paths, replay, tmp_path):
     halves = [tmp_path / "a.jsonl", tmp_path / "b.jsonl"]
     halves[0].write_text("".join(lines[:4000]))
     halves[1].write_text("".join(lines[4000:]))
-    r = hl_replay.NodeReplay(**{**paths, "diffs": halves, "checkpoints": cks})
+    r = hyperghost.NodeReplay(**{**paths, "diffs": halves, "checkpoints": cks})
     assert r.report == replay.report
     assert r.top_of_book(depth=3).equals(replay.top_of_book(depth=3))
 
@@ -70,7 +70,7 @@ def test_a_wrong_parquet_checkpoint_fails(paths, tmp_path):
     t = t.with_columns(pl.col("sz").str.replace(r"^", "1"))  # every size off
     t.write_parquet(tmp_path / "1260160000.parquet")
     with pytest.raises(RuntimeError, match="checkpoint"):
-        hl_replay.NodeReplay(
+        hyperghost.NodeReplay(
             **{**paths, "checkpoints": [first, tmp_path / "1260160000.parquet"]}
         )
 
@@ -115,10 +115,10 @@ def test_from_node_dir(paths, tmp_path):
     cks.mkdir()
     for c in paths["checkpoints"]:
         shutil.copy(c, cks / Path(c).name)
-    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    r = hyperghost.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
     assert r.report["checkpoints_checked"] == 1
     with pytest.raises(ValueError):
-        hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first)
+        hyperghost.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first)
 
 
 def test_from_node_dir_reads_a_restarted_nodes_repeated_blocks(paths, tmp_path):
@@ -136,7 +136,7 @@ def test_from_node_dir_reads_a_restarted_nodes_repeated_blocks(paths, tmp_path):
     cks.mkdir()
     for c in paths["checkpoints"]:
         shutil.copy(c, cks / Path(c).name)
-    r = hl_replay.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
+    r = hyperghost.NodeReplay.from_node_dir(data, cks, "SOL", 2, from_block=first + 1)
     assert r.report["blocks"] == 10_000 and r.report["checkpoints_checked"] == 1
 
 
@@ -153,17 +153,17 @@ def test_segments_from_node_dir(paths, replay, tmp_path):
     for c in paths["checkpoints"]:
         shutil.copy(c, cks / Path(c).name)
     replay.save_l4(cks / f"sol_{mid}.json", "SOL", block=mid)
-    parts = list(hl_replay.NodeReplay.segments_from_node_dir(data, cks, "SOL", 2))
+    parts = list(hyperghost.NodeReplay.segments_from_node_dir(data, cks, "SOL", 2))
     assert [p.report["checkpoints_checked"] for p in parts] == [1, 1]
     assert sum(p.report["events"] for p in parts) == replay.report["events"]
 
 
 def test_bundled_hip3_fixture_rebuilds_its_end_checkpoint():
-    p = hl_replay.node_fixture_paths("xyz:GOLD")
+    p = hyperghost.node_fixture_paths("xyz:GOLD")
     assert p["coin"] == "xyz:GOLD" and p["sz_decimals"] == 4 and "statuses" in p
-    r = hl_replay.NodeReplay(**p)
+    r = hyperghost.NodeReplay(**p)
     rep = r.report
     assert (rep["blocks"], rep["events"], rep["insert_before"]) == (10_000, 30_590, 372)
     assert (rep["checkpoints_checked"], rep["verified_to"], rep["fills_unmatched"]) == (1, 1_260_590_000, 0)
     with pytest.raises(ValueError, match="xyz:GOLD"):
-        hl_replay.node_fixture_paths("GOLD")
+        hyperghost.node_fixture_paths("GOLD")

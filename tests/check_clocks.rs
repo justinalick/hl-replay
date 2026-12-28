@@ -8,7 +8,8 @@ struct Recording(PathBuf);
 
 impl Recording {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("hlr-clocks-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("hyperghost-clocks-{tag}-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -39,7 +40,7 @@ impl Drop for Recording {
 }
 
 fn check(root: &Path, args: &[&str], exit: i32) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .arg("check")
         .args(args)
         .arg(root)

@@ -1,5 +1,5 @@
 //! Independent lot-by-lot checks for the aggregate displayed-depth walk.
-use hl_replay::execution_cost::{Request, snapshot};
+use hyperghost::execution_cost::{Request, snapshot};
 
 // Deliberately unsorted. At mid 10,000 each price unit is exactly one bp.
 const DEPTH: &str = r#"{"market":"X","sz_decimals":0,
@@ -100,8 +100,8 @@ fn capacity_overflow_is_rejected_even_when_the_order_is_small() {
 
 #[test]
 fn nonpositive_opposite_best_price_cannot_set_the_midpoint() {
-    use hl_replay::execution_cost::walk;
-    use hl_replay::{Book, Px, Scale, Side, Sz};
+    use hyperghost::execution_cost::walk;
+    use hyperghost::{Book, Px, Scale, Side, Sz};
 
     let r = request("buy", Some(1), None);
     for bid in [0, -100] {

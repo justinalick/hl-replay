@@ -1,6 +1,6 @@
-//! `hl-replay serve` latency: node write to a websocket client holding the
+//! `hyperghost serve` latency: node write to a websocket client holding the
 //! block. Runs `Live` and the server in this process, with one `l4Book`
-//! client on loopback in a thread, the way `hl-replay serve` runs them.
+//! client on loopback in a thread, the way `hyperghost serve` runs them.
 //!
 //! ```text
 //! cargo run --release --features server --example serve_latency -- [--blocks 3000]
@@ -11,7 +11,7 @@
 //! With no data directory it plays the SOL node fixture as a fake node
 //! (`live::demo::Demo`) at the recorded pace. Per block with an `Updates`
 //! message: node write to book (the line's `local_time` to the book holding
-//! it, as `hl-replay live --for` reports), book to client (the book holding
+//! it, as `hyperghost live --for` reports), book to client (the book holding
 //! it to the client having parsed its message), and their sum. Only blocks
 //! read while the node was writing them count, and only polls where every
 //! block applied has a write-to-book figure, so each sum pairs the two
@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use hl_replay::Scale;
-use hl_replay::live::demo::Demo;
-use hl_replay::live::{Live, LiveConfig, Stats};
-use hl_replay::server::{Server, ServerConfig};
+use hyperghost::Scale;
+use hyperghost::live::demo::Demo;
+use hyperghost::live::{Live, LiveConfig, Stats};
+use hyperghost::server::{Server, ServerConfig};
 use tungstenite::Message;
 
 struct Args {

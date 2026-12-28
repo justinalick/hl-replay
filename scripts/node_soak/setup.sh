@@ -1,16 +1,16 @@
 #!/bin/bash
-# Node and hl-replay setup (as ubuntu).
+# Node and hyperghost setup (as ubuntu).
 set -e
 cd ~; . ~/env.sh
 curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
-git clone -q https://github.com/justinalick/hl-replay ~/src && git -C ~/src checkout -q "$REV"
+git clone -q https://github.com/justinalick/hyperghost ~/src && git -C ~/src checkout -q "$REV"
 ~/.cargo/bin/cargo install -q --locked --path ~/src --features server
-sudo install -m 755 ~/.cargo/bin/hl-replay /usr/local/bin/hl-replay
+sudo install -m 755 ~/.cargo/bin/hyperghost /usr/local/bin/hyperghost
 mkdir -p ~/l4
 # The published unit, with this box's user, paths and markets only.
 sed -e 's/^User=hl$/User=ubuntu/' -e 's#/home/hl/#/home/ubuntu/#g' \
     -e 's/--market SOL=2 --market xyz:GOLD=4/--market BTC=5 --market ETH=4 --market SOL=2 --market xyz:GOLD=4/' \
-    ~/src/deploy/hl-replay-serve.service | sudo tee /etc/systemd/system/hl-replay-serve.service >/dev/null
+    ~/src/deploy/hyperghost-serve.service | sudo tee /etc/systemd/system/hyperghost-serve.service >/dev/null
 sudo systemctl daemon-reload
 # The published crontab lines, but keeping 4 hours: every stream of every coin is written.
 cat > ~/cron <<'C'

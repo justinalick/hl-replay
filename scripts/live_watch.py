@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch a running `hl-replay serve` for as long as it runs.
+"""Watch a running `hyperghost serve` for as long as it runs.
 
 Two checks from outside the server. A client rebuilds every market's book
 from one `l4Book` snapshot and the updates after it; every --every seconds a

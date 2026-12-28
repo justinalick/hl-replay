@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use hl_replay::Side;
-use hl_replay::clip::{self, Clip, Kind};
-use hl_replay::oxford::Joined;
-use hl_replay::replay::{Replay, ReplayConfig};
+use hyperghost::Side;
+use hyperghost::clip::{self, Clip, Kind};
+use hyperghost::oxford::Joined;
+use hyperghost::replay::{Replay, ReplayConfig};
 use serde_json::Value;
 
 #[allow(missing_docs, dead_code)]
@@ -66,7 +66,7 @@ fn ints(v: &Value, key: &str) -> Vec<i64> {
         .collect()
 }
 
-fn engine_side(book: &hl_replay::Book, side: Side, base: i64) -> LevelMap {
+fn engine_side(book: &hyperghost::Book, side: Side, base: i64) -> LevelMap {
     clip::levels(book, side, base)
         .into_iter()
         .map(|[p, t, c]| (p, (t, c)))

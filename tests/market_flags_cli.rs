@@ -11,7 +11,7 @@ const MARKETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/marke
 const USER: &str = "0x0000000000000000000000000000000000000001";
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_hl-replay"))
+    let o = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
         .args(args)
         .output()
         .unwrap();
@@ -23,7 +23,7 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("hlr-mkt-{tag}-{}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("hyperghost-mkt-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     p
 }

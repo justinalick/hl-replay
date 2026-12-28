@@ -3,9 +3,9 @@ mod forecast;
 mod holdout;
 mod matching;
 
-use hl_replay::execution_cost::{self, Request};
+use hyperghost::execution_cost::{self, Request};
 #[cfg(feature = "tools")]
-use hl_replay::{benchmark, review};
+use hyperghost::{benchmark, review};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, process::ExitCode};
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
@@ -47,9 +47,9 @@ fn cost(f: &mut Flags) -> Result<Value, String> {
 
 /// `review` and `benchmark` need the optional dependencies of feature "tools".
 #[cfg(not(feature = "tools"))]
-fn needs_tools(cmd: &str) -> String {
+pub(super) fn needs_tools(cmd: &str) -> String {
     format!(
-        "`{cmd}` needs the tools feature: cargo install --locked hl-replay --features tools \
+        "`{cmd}` needs the tools feature: cargo install --locked hyperghost --features tools \
          (the Python wheel includes it)"
     )
 }
