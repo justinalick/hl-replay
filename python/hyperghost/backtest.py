@@ -416,10 +416,19 @@ def _together(rows):
     return out
 
 
-def _config(config, need, optional):
+def _config(config, need, optional, out=None):
     if not isinstance(config, dict):
         config = json.loads(Path(config).read_text())
     cfg = json.loads(json.dumps(config))  # plain JSON, a copy
+    if out is not None:
+        # The result holds the config, and its file is strict JSON. Say so
+        # now, not when the file is written and every run has been made.
+        try:
+            json.dumps(cfg, allow_nan=False)
+        except ValueError:
+            raise ValueError("the config holds a number that is not finite (inf or NaN), and the result file "
+                             "is strict JSON, which has none: leave that setting out to get its default, give "
+                             "a large number, or run without 'out'") from None
     for k in need:
         if k not in cfg:
             raise ValueError(f"the config needs {k!r} (see docs/backtest.md)")
@@ -487,9 +496,12 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     - ``profitable_again``: slower delays that make money after a faster one
       did not. A slower order seldom has a real advantage, so any entry here
       says the differences between delays are mostly noise.
+
+    ``out`` writes the result, with ``config`` in it, as strict JSON. A
+    config that holds ``inf`` or NaN is then refused before any run.
     """
     cfg, rates = _config(config, ("strategy", "latencies", "windows"),
-                         ("params", "simulate", "bucket_s", "funding"))
+                         ("params", "simulate", "bucket_s", "funding"), out)
     lat, windows = cfg["latencies"], cfg["windows"]
     if not windows:
         raise ValueError("give at least one window")
@@ -552,7 +564,11 @@ def _best_of_many(series, seed=0, draws=2000):
     replacement, the same ones for every variant, and keep the best total.
     Drawing them together keeps variants that trade alike from counting as
     separate tries. Returns the average best total and the share of draws
-    whose best total reaches the best one observed."""
+    whose best total reaches the best one observed.
+
+    The average is exactly zero for one variant and never below zero for
+    several: each centered total averages zero, and the largest of them
+    cannot average less. The mean of a finite number of draws can."""
     keys = sorted(set().union(*series))
     n = len(keys)
     best = max(sum(s.values()) for s in series)
@@ -570,7 +586,8 @@ def _best_of_many(series, seed=0, draws=2000):
         for i in rng.choices(range(n), k=n):
             w[i] += 1
         tops.append(max(sum(map(mul, w, r)) for r in rows))
-    return mean(tops), (1 + sum(t >= best for t in tops)) / (draws + 1)
+    luck = 0.0 if len(rows) == 1 else max(0.0, mean(tops))
+    return luck, (1 + sum(t >= best for t in tops)) / (draws + 1)
 
 
 def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike | None = None) -> dict:
@@ -601,16 +618,21 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
       net less that), ``luck_p`` (how often luck alone does at least as
       well) and ``test``. The three luck fields are None when the training
       steps have fewer than 10 active stretches or neighboring stretches
-      still move together at the longest usable length.
+      still move together at the longest usable length. They come from
+      redrawing the stretches of ``train``, and from five days of training
+      up from redrawing whole UTC days.
     - ``test``: every test step together, with an interval. This is the
       estimate; the training numbers are not.
     - ``runs``: every run made, one row per variant and window.
 
     Changing the grid after seeing ``test`` and running again uses the test
     data up: the result is then a training number too.
+
+    ``out`` writes the result, with ``config`` in it, as strict JSON. A
+    config that holds ``inf`` or NaN is then refused before any run.
     """
     cfg, rates = _config(config, ("strategy", "grid", "steps"),
-                         ("simulate", "train_steps", "anchored", "bucket_s", "funding"))
+                         ("simulate", "train_steps", "anchored", "bucket_s", "funding"), out)
     steps = [s if isinstance(s, list) else [s] for s in cfg["steps"]]
     width, anchored = cfg.get("train_steps", 1), cfg.get("anchored", False)
     if isinstance(width, bool) or not isinstance(width, int) or width < 1:
@@ -655,7 +677,10 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
         judged = _judge(series[best], size)
         luck = p = None
         if judged["verdict"] not in ("too_short", "no_trades"):
-            times = judged["bucket_s"] // size
+            # From five days up, whole days are redrawn, as the verdict has
+            # an interval over days: the stretches of one day share its
+            # trend, and drawn apart they call a few good days an edge.
+            times = 86_400 // size if judged["days"] >= _MIN_DAYS else judged["bucket_s"] // size
             luck, p = _best_of_many([_merge(s, times) for s in series])
         tested += runs[t, best]
         folds.append({"train_steps": list(train), "test_step": t, "chosen": variants[best], "train": judged,

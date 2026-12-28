@@ -93,9 +93,13 @@ result["test"], result["folds"]
 
 These three fields are null when training has too few active stretches or neighboring stretches still move together. Redrawing those stretches independently would discard that dependence.
 
-The correction is White's reality check (*A Reality Check for Data Snooping*, Econometrica, 2000): each variant's average is removed, the same stretches of time are drawn for all of them, and the best total is kept, 2,000 times. Twenty variants that trade almost alike then count as about one try, not twenty, which formulas that take only the number of tries get wrong. On made-up variants with no edge, `luck_p` was 0.05 or less in 2% to 8% of 250 trials per setting, against the 5% it should be.
+The correction is White's reality check (*A Reality Check for Data Snooping*, Econometrica, 2000): each variant's average is removed, the same stretches of time are drawn for all of them, and the best total is kept, 2,000 times. Twenty variants that trade almost alike then count as about one try, not twenty, which formulas that take only the number of tries get wrong. On made-up variants with no edge, `luck_p` was 0.05 or less in 2% to 8% of 250 trials per setting, against the 5% it should be. With one variant `best_by_luck` is zero: there was nothing to pick from.
+
+From five days of training up, whole UTC days are drawn and not the stretches inside them, for the reason the verdict has its interval over days: the stretches of one day share its trend. On made-up days where each variant has a level of its own, small enough that neighboring hours correlate only 0.11, drawing the hours gave a `luck_p` of 0.05 or less in 17% to 83% of trials with no edge. Drawing the days gave under 1% to 11%, highest for one variant over five days (`scripts/backtest_coverage.py`). So with five to ten days, read a `luck_p` near 0.05 as unclear.
 
 It corrects for the grid it sees. If you look at `test`, change the grid and run again, `test` is a training number too, and nothing here can tell.
+
+`out`, here and in `break_even`, writes the result with its config as strict JSON, which has no `inf` or NaN. A config that holds one is refused before any run is made: leave that setting out for its default, or give a large number.
 
 ## Funding
 

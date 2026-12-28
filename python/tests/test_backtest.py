@@ -262,6 +262,20 @@ def test_a_real_edge_survives_the_mark_down():
     assert sum(series[-1].values()) > luck > 0 and p < 0.01
 
 
+def test_one_variant_has_no_luck_to_mark_down():
+    # The best of one variant without an edge earns nothing on average, and
+    # the best of several never less than nothing. The average of the draws
+    # came out below zero for about half the seeds, so a marked-down training
+    # net could be above the net it marks down.
+    one = noise(30, seed=7)
+    assert [backtest._best_of_many([one], seed=s, draws=200)[0] for s in range(20)] == [0.0] * 20
+    # Two variants that trade almost alike: nearly one try, never less than none.
+    twin = {k: x + 1e-9 * (k % 2) for k, x in one.items()}
+    assert min(backtest._best_of_many([one, twin], seed=s, draws=200)[0] for s in range(20)) >= 0.0
+    # The chance is still that of the one variant's own total.
+    assert 0.0 < backtest._best_of_many([one], draws=200)[1] <= 1.0
+
+
 def test_best_by_luck_by_hand():
     # Two stretches, one variant earning (1, -1) and one (-1, 1). Half the
     # draws take one stretch twice, and the best total is then 2; the others
@@ -420,6 +434,61 @@ def test_the_luck_correction_uses_the_stretches_of_the_interval(monkeypatch):
     assert fold["train"]["bucket_s"] > 60 and seen == [[fold["train"]["buckets"]] * 3]
 
 
+def _days_of_hours(monkeypatch, pnl, days, hours=24):
+    """Training steps of one UTC day each, with made-up PnL per hour:
+    ``pnl(day, variant, hour)``. Returns the config."""
+    labels = [f"d{i}" for i in range(days + 1)]
+    midnight = 480_000 * 24  # the hour number of a UTC midnight
+
+    def bounds(w):
+        i = labels.index(w["label"])
+        return "SOL", 100 * i, 100 * i + 100
+
+    def run(jobs, workers, *fns):
+        return [{"window": j["window"]["label"], "market": "SOL", "params": j["params"], "fills": 1, "blocks": 10,
+                 "seconds": 1.0, "unpaid_funding_hours": 0,
+                 "_buckets": {midnight + hours * d + h: pnl(d, j["params"]["v"], h) for h in range(hours)}}
+                for j in jobs for d in [labels.index(j["window"]["label"])]]
+
+    monkeypatch.setattr(kit, "_bounds", bounds)
+    monkeypatch.setattr(kit, "_map", run)
+    monkeypatch.setattr(kit, "_resolved", lambda w, role: {"label": w["label"], "role": role})
+    return {"strategy": "x", "grid": {"v": list(range(8))}, "steps": [{"label": d} for d in labels],
+            "train_steps": days, "bucket_s": 3600}
+
+
+@pytest.mark.parametrize("days, redrawn", [(4, 96), (5, 5), (6, 6)])
+def test_the_luck_correction_redraws_whole_days_from_five_days_up(monkeypatch, days, redrawn):
+    # The verdict has an interval over days from five days up, because the
+    # hours of one day share its trend. The luck correction has to redraw the
+    # same thing, or it calls a few good days an edge.
+    r = random.Random(3)
+    cfg = _days_of_hours(monkeypatch, lambda d, v, h: r.gauss(0, 1), days)
+    seen = []
+    monkeypatch.setattr(backtest, "_best_of_many", lambda s: seen.append({len(x) for x in s}) or (0.0, 1.0))
+    fold = backtest.walk_forward(cfg)["folds"][0]
+    assert fold["train"]["days"] == days and fold["train"]["bucket_s"] == 3600
+    assert (fold["train"]["day_low"] is None) == (days < 5)
+    assert seen == [{redrawn}]
+
+
+def test_luck_p_is_seldom_small_when_days_differ_and_nothing_has_an_edge(monkeypatch):
+    # Six days of hours, eight variants, none with an edge. Each variant has a
+    # level of its own on each day, 0.35 of an hour's standard deviation:
+    # neighboring hours correlate 0.11, too little for the fields to be
+    # withheld. Redrawing the hours gave luck_p <= 0.05 in 33 of these 60
+    # trials; it should be about 3 of 60.
+    r = random.Random(42)
+    small = 0
+    for _ in range(60):
+        level = {}
+        cfg = _days_of_hours(
+            monkeypatch, lambda d, v, h: level.setdefault((d, v), r.gauss(0, 0.35)) + r.gauss(0, 1), 6)
+        fold = backtest.walk_forward(cfg)["folds"][0]
+        small += fold["luck_p"] is not None and fold["luck_p"] <= 0.05
+    assert small <= 9, f"luck_p <= 0.05 in {small} of 60 trials with no edge"
+
+
 def test_markets_in_one_step_share_their_time(monkeypatch):
     _made_up(monkeypatch, lambda w, p, k: 0.0)
     two = [[{"label": f"{m}{i}", "market": m, "at": i} for m in ("SOL", "BTC")] for i in range(3)]
@@ -458,6 +527,24 @@ def test_walk_forward_refuses(monkeypatch, change, match):
     _made_up(monkeypatch, lambda w, p, k: 0.0)
     with pytest.raises(ValueError, match=match):
         backtest.walk_forward({**WALK, **change})
+
+
+@pytest.mark.parametrize("run, cfg", [
+    (backtest.break_even, {"strategy": "x", "params": {"max_position": float("inf")}, "latencies": [1, 2],
+                           "windows": [{"label": "a"}]}),
+    (backtest.walk_forward, {**WALK, "grid": {"v": [0, 1], "limit": [float("inf")]}}),
+])
+def test_a_config_that_cannot_be_saved_is_refused_before_it_runs(monkeypatch, tmp_path, run, cfg):
+    # A result file is strict JSON, which has no infinity. kit.InventorySkew's
+    # documented default is max_position=inf, so a config can hold one. The
+    # error came when the file was written: every run was made, then lost.
+    asked = _made_up(monkeypatch, lambda w, p, k: 0.1)
+    out = tmp_path / "result.json"
+    with pytest.raises(ValueError, match="not finite"):
+        run(cfg, out=out)
+    assert asked == [] and not out.exists()
+    # Without a file to write, the same config runs as it did.
+    assert run(cfg)["config"] == cfg and asked
 
 
 # --- archives -------------------------------------------------------------
