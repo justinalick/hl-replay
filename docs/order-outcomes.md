@@ -102,7 +102,7 @@ In Rust, for your own order: `hyperghost::predict::features` describes it from t
 
 ## Left out: the fill chance of a simulated order
 
-The only fills such a model could learn from are the held-out tests, and most fills missing there are missing because the test hides the real order ([fidelity-node.md](fidelity-node.md)). A model would learn that flaw. The one independent source, orders the exchange rejected, was tried separately and gave no usable comparison: its two groups of orders were not alike. So a simulated fill still comes without a probability.
+The only fills such a model could learn from are the held-out tests, and most fills missing there are missing because the test hides the real order ([fidelity-node.md](fidelity-node.md)). A model would learn that flaw. The one independent source, orders the exchange rejected, was [tried separately](unsent-rejected.md) and gave no usable comparison: its two groups of orders were not alike. So a simulated fill still comes without a probability.
 
 ## What this does not show
 
