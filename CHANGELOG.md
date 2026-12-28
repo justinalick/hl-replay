@@ -22,6 +22,7 @@
 
 - **Fixed: `OxfordReplay` read only the first part of gzip files joined with `cat`, and reported success.** It now reads them to the end. Files written by the fetchers have one part and were not affected.
 - A backtest over five days or more is called `profit` or `loss` only if the interval over days excludes zero too. Before, the interval over minutes decided alone. Net PnL and that interval don't change.
+- Node replay and live mode match a fill to the book by price and side too, not only by order and size. A fill that disagrees with the book is refused. Liquidations taken over by the backstop, auto-deleveraging and nettings between vaults never count as trades. No bundled recording changes (#245).
 - Outside feeds move a message received before its exchange timestamp to that timestamp. Earlier versions let a strategy see it early. `Feed.moved_rows` and `Feed.moved_max_ms` say how many moved and by how much at most, and the result's assumptions and `outside_prices` caveat repeat both. A feed whose median message is early is still refused (#201).
 - Rerun sweeps and backtests if the recording changed at a reused path. Serial runs now reload it for each batch (#202).
 - Sweeps and walk-forward tests count repeated JSON grid values once. A duplicate could previously multiply a variant's training score and change the winner (#203).
@@ -37,6 +38,10 @@
   - Building the 11,891-order SOL book from a checkpoint takes 0.3 ms instead of 13 (#240).
 - `simulate` handles many orders or cancels landing in one block faster: a run that cancels 1,000 orders at a time took a third less time in all. Ordinary runs don't change (#241).
 - `shadow.parity` reads the recording once instead of once per row: about 10 times faster on 12 rows, more on longer journals (#242).
+- `metrics.depth_survival`, `queue_fill_curve` and `markouts` run in Rust, with the same tables to the last digit. On July 2026 hours of BTC, ETH and SOL they are 15 to 20, 11 to 15 and 6 to 10 times faster (#250, #251, #252).
+- `kit.sweep` with `workers=1` loads each recording once instead of twice. Four variants on the bundled recordings take 0.6 s instead of 1.2 (#253).
+- `ShadowLimits.reserve` keeps running totals: 1.3 µs instead of 116 with 1,000 working orders (#249).
+- Live mode sees a new checkpoint file when it appears instead of at the next scan. From file to first block took 27 ms instead of 540 (median, SOL recording). The scan each second stays as a fallback (#254).
 
 ### New
 
@@ -50,6 +55,8 @@
   - Hedging: replay two venues on their own clocks (`event_replay`, #232), send hedges into moving depth (`depth_hedge`, #233), get flat with a venue down (`unwind`, #235), and draw latencies and rejections together (`congestion`, #231).
   - Orders: match a taker order around your own resting ones (`own_book`, #230) and value a place in the queue against canceling (`queue_decision`, #236).
   - Results: a HIP-3 perp against its futures basket (`basis`, #244), one PnL across venues and currencies (`hedged_ledger`, #234), and how much size a set of strategies can take (`capacity`, #243).
+- **[Local binary feed](docs/native-feed.md)** for a Rust or C++ program on the same Linux or macOS machine: `hyperghost serve --native-socket` writes the best 20 levels and every maker fill of each block to a Unix socket. It has no authentication, so keep the socket in a private directory (#245).
+- `Live.poll_block(include_l4=False)` leaves out the per-order rows: about half the time per block at 50 levels, little at 5 (#255).
 - `Live.stats()` and the metrics page time each poll and each delivered block, idle calls and construction of the Python frame included (#238).
 - **Rust:** `Live::last_apply_span` and `Server::poll` (#216, #217).
 - **From a checkout:** `scripts/decision_trace.py` measures how old the book is when a reader decides (#217). `scripts/watch_report.py` and `scripts/service_evidence.py` score a recorded live run against limits set before it (#212, #218). `scripts/live_watch.py` keeps recording while the server is down (#211).

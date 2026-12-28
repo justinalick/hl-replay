@@ -697,6 +697,14 @@ Who: the same person as M54, asking what a one-market backtest leaves out. Added
 - [ ] `event_replay` with `depth_hedge` gives the fills of `outside.simulate` on the bundled recording when both are set to the same rules
 - [ ] `queue_decision` is run on held-out July 2026 orders, and its preferred action beats always keeping or always canceling, or the page says it does not
 
+### M56. Local binary feed
+
+Who: someone who runs a strategy in Rust or C++ on the same machine as the server. Added on 2026-12-28 from #245 under the same words.
+
+- [x] `serve --native-socket` sends each block's top 20 levels and maker fills, and closes the connection at any gap ([native feed](docs/native-feed.md))
+- [x] Its blocks equal `Live.poll_block` over 15,000 July 2026 blocks each of BTC and SOL
+- [ ] It runs beside a real node, with the age of each block measured at the reader
+
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
 Status: approved by the maintainer on 2026-12-16 in [issue 34](https://github.com/justinalick/hyperghost/issues/34) ("i want to make the MCP"), out of milestone order on the maintainer's call (rule 1 would put the current milestone first). No milestone number, so the v0.5 numbering is untouched. Kept outside the crate and the `hyperghost` wheel. Budget: 1 weekend; nothing else is added to it.
