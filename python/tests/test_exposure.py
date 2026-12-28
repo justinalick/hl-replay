@@ -1,0 +1,47 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import pytest
+from hyperghost.account import Order, Snapshot, Reconciliation
+from hyperghost.exposure import ShadowLimits
+
+
+def report(cut, *orders):
+    return Reconciliation(
+        Snapshot("desk", "SOL", cut, 4, (("USDC", 10),), orders, ()), ()
+    )
+
+
+def test_cancel_race_and_hedge():
+    guard = ShadowLimits("desk", "SOL", 10, 30)
+    bid = Order("bid", "v", "mm", 10, "cancel_pending")
+    hedge = Order("sell", None, "hedge", -6, "pending")
+    guard.refresh(report(1, bid, hedge))
+    risk = guard.exposure()
+    assert (risk.minimum, risk.maximum, risk.gross_working) == (-2, 14, 16)
+    assert risk.by_strategy["hedge"] == (-6, 0, 6)
+    assert not guard.reserve("b", "mm", 1, cut=1)
+    guard.refresh(report(2, replace(bid, state="canceled", remaining=0), hedge))
+    assert guard.exposure().maximum == 4
+    assert guard.reserve("b", "mm", 6, cut=2)
+    guard.refresh(report(3, hedge))
+    assert guard.exposure().maximum == 10
+    guard.refresh(report(4, hedge, Order("b", "v2", "mm", 5)))
+    assert guard.exposure().maximum == 9
+
+
+def test_competing_strategies_and_unknown():
+    guard = ShadowLimits("desk", "SOL", 100, 5)
+    guard.refresh(report(1))
+    with ThreadPoolExecutor(4) as pool:
+        assert (
+            sum(pool.map(lambda k: guard.reserve(str(k), str(k), 5, cut=1), range(10)))
+            == 1
+        )
+    guard.invalidate()
+    with pytest.raises(RuntimeError):
+        guard.reserve("x", "a", 1, cut=1)
+    guard.refresh(replace(report(2), issues=("gap",)))
+    with pytest.raises(RuntimeError):
+        guard.exposure()
+    with pytest.raises(ValueError):
+        guard.refresh(report(1))

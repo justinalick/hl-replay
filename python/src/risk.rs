@@ -137,3 +137,25 @@ mod tests {
         assert!(path.record(Some(-f64::MAX)).is_err());
     }
 }
+
+/// Reachable position if any subset of signed open lots executes.
+/// Widen before summing so i64::MIN and aggregated gross remain representable.
+#[pyfunction]
+pub(super) fn lot_bounds(position: i64, leaves: Vec<i64>) -> (i128, i128, i128) {
+    let mut low = i128::from(position);
+    let mut high = low;
+    for size in leaves {
+        low += i128::from(size.min(0));
+        high += i128::from(size.max(0));
+    }
+    (low, high, high - low)
+}
+
+#[test]
+fn lot_extremes() {
+    let max = i128::from(i64::MAX);
+    assert_eq!(
+        lot_bounds(i64::MAX, vec![i64::MIN, i64::MAX]),
+        (-1, max * 2, max * 2 + 1)
+    );
+}
