@@ -20,6 +20,15 @@
 
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 
+### New
+
+- **Refuse to decide on an old book.** `hyperghost.freshness.FrameGuard` checks each frame of `Live.poll_block` for age, silence, skipped blocks and distance from the last matched checkpoint (#213). For the websocket server, clients can subscribe to `blockEnd`, one message after each block's updates, and `hyperghost.deadline.DecisionGate` allows a decision only while the books are complete and fresh (#216). While such a client is connected the server reads one block at a time, about half as fast when catching up.
+- **Rust:** `Live::last_apply_span` and `Server::poll` (#216, #217).
+- **From a checkout:** `scripts/decision_trace.py` measures how old the book is when a reader decides (#217). `scripts/watch_report.py` and `scripts/service_evidence.py` score a recorded live run against limits set before it (#212, #218). `scripts/live_watch.py` keeps recording while the server is down (#211).
+- The docs site has the [one-minute BTC replay](https://justinalick.github.io/hyperghost/viewer/) that runs in the browser (#210).
+
+**Still can't do (live):** show a full mainnet day within these limits, or cancel orders for you. The checks say when not to trust a book; your own system must act on it.
+
 ## 0.14.0 (2026-12-28)
 
 **If your strategy rests more than one order per side, its simulated fills will drop.** Your open orders now share the market instead of each filling on all of it. With one order per side nothing changes. `flow="per_order"` gives the old results.

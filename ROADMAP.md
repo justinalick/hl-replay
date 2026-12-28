@@ -599,7 +599,7 @@ Guide: [docs/order-outcomes.md](docs/order-outcomes.md).
 
 ## Milestones (after 0.14.0)
 
-Status: requested by the maintainer on 2026-12-28 ("lets develop a new roadmap of features"). Proposed order; it changes if the maintainer says so. M46 comes first even though earlier milestones have open boxes (an exception to rule 1); those boxes are M48. After this batch, a new feature needs a request from someone who would use it.
+Status: requested by the maintainer on 2026-12-28 ("lets develop a new roadmap of features"). Proposed order; it changes if the maintainer says so. M46 comes first even though earlier milestones have open boxes (an exception to rule 1); those boxes are M48. M49 to M53 were added the same day from [#215](https://github.com/justinalick/hyperghost/pull/215), after the maintainer said: "Never pass up on new features." Two limits stay: no third paid 24-hour node run (maintainer, 2026-12-27), and nothing that needs anyone's own orders or accounts. M49 to M53 use the bundled recordings and made-up nodes.
 
 ### M46. Backtests over many days of free 2026 data
 
@@ -635,6 +635,51 @@ Dropped if it can't take an order-by-order feed.
 **Only if someone asks:** the `odds` models from Python, and a refit on a month after July 2026 (M45's open boxes).
 
 **Left out, and why:** a compact binary replay format (B10). Loading and checking a BTC hour takes 3.5 s and downloading it takes 87 s, so the format would save the small part.
+
+### M49. Never decide on an old book
+
+Who: bot builders and node operators who read live books. Why: a book can match every checkpoint and still be old. On the second mainnet day the newest block was 0.84 s old at the median and 75 s at p99 ([running live](docs/running-live.md)). Those 0.84 s, not the 78 ns per update, are what a strategy waits for.
+
+- [x] Decision age is traced on the SOL and xyz:GOLD recordings, from the scheduled write to the decision, for the Rust, Python and websocket readers, with bursts, late fills, file rotation and a slow subscriber (`scripts/decision_trace.py`, [server guide](docs/server.md))
+- [x] A Python reader can refuse a frame that is old, silent, out of sequence or too far from a matched checkpoint (`hyperghost.freshness`)
+- [x] The websocket server can mark the end of every block, quiet ones too, and a client can hold decisions until its books are complete and fresh (`blockEnd`, `hyperghost.deadline`). The handoff to a risk supervisor is tested with a fake one
+- [x] A recorded run is scored against limits set before it started: age, gaps, checkpoints, restarts and memory (`scripts/watch_report.py`, `scripts/service_evidence.py`), and the watcher survives a server outage. Tested on made-up logs and short demos
+- [ ] Faults injected into a running `serve`: a silent disconnect, a repeated block, a late snapshot, a clock step and a message from before a restart. No decision passes on a bad frame. Today only the client half is tested, on written messages
+- [ ] Age and silence limits come from a held-out break-even curve on a recording, with the share of decisions they reject. `decision_trace.py --calibration` reads such a plan; none has been made
+- [ ] Memory after a checkpoint stays within a stated budget over a simulated day. A 12-checkpoint retest read 48 to 101 MB, too short to tell
+
+The 24-hour mainnet box stays in M35, open.
+
+### M50. Replay the decision a strategy saw
+
+Who: anyone comparing a live strategy with its backtest. Virtual orders on recordings only.
+
+- [ ] The shadow recorder (`hyperghost.shadow`) keeps, for more than one order, the block the strategy saw, when it arrived, the intent, the cancel and the fills
+- [ ] On SOL and xyz:GOLD, live and offline replay agree at the same arrival block, including blocks that don't touch the coin, cancels in the same block, paid priority, several orders at one price and resets. The first difference is named, and unmatched rows are counted
+- [ ] An offline mode counts latency in chain blocks, as live mode does. The default stays as it is
+- [ ] Differences in fills, queue ahead and markout are split by activity and by the age of the book, on held-out days
+
+### M51. Pay only for the data you read
+
+Who: Python and websocket users on busy markets. Why: `Live.poll_block` builds every order of every level it returns, and the server reads the node and serves its clients on one thread.
+
+- [ ] `poll_block` can return price levels only, or trades only. The fields asked for equal today's, the default is unchanged, and the time saved is published for depths 1, 5 and 20
+- [ ] The cost of 1, 8 and 32 websocket clients is measured. If it is the bottleneck, each client gets its own bounded queue, and one that overflows is told of the gap and sent a new snapshot. If it isn't, nothing is built
+
+### M52. Switch between two sources
+
+Who: operators with two nodes. Tested on two made-up nodes, since a second real one costs money.
+
+- [ ] Two readers compare books at the same block. On a disagreement nothing is served, and a matching checkpoint on one side doesn't settle it
+- [ ] A switch withdraws the old book and starts again from a verified snapshot. No client gets a mix of both or the same trade twice
+- [ ] Tests: one side late, one side restarted, both stalled, a different queue order, late messages from the old source. The time without a book is published
+
+### M53. Easy to try, and to check
+
+- [x] The README links a [replay of one minute of BTC](https://justinalick.github.io/hyperghost/viewer/) that runs in the browser
+- [ ] CI opens the published viewer page and steps through its clip
+- [ ] Each release has a short report: commit, hardware, input digest, limits, what passed, what failed and what isn't covered. Failed runs are listed beside the ones that passed
+- [ ] Someone new reproduces the browser replay, the printed SOL result and a refused old frame without a node, keys or private files
 
 ## Approved backlog item B17: MCP server and Claude Code plugin
 
