@@ -57,7 +57,7 @@ _BLOCK_NUMBER = re.compile(rb'"block_number":(\d+)')
 MAX_BLOCKS_APART = 100
 _BLOCK_TIME = re.compile(rb'"(?:block_time|time)":"([^"]+)"')
 # A window edge this close to the edge of a file is moved to it (see `pick`).
-_EDGE_NS = 10 * 10**9
+EDGE_NS = 10 * 10**9
 
 
 @lru_cache(maxsize=1)
@@ -109,11 +109,11 @@ def pick(t: datetime, seconds: int) -> tuple[list[datetime], int | None, int | N
         if first is None:
             continue
         first = int(u.timestamp()) * 10**9 + round(first * 1000) * 10**6
-        if first >= b - _EDGE_NS:
-            end = None if first <= b + _EDGE_NS else b
+        if first >= b - EDGE_NS:
+            end = None if first <= b + EDGE_NS else b
             break
-        if first <= a + _EDGE_NS:
-            used, begin = [], None if first >= a - _EDGE_NS else a
+        if first <= a + EDGE_NS:
+            used, begin = [], None if first >= a - EDGE_NS else a
         elif not used:
             break
         used.append(u)
@@ -421,10 +421,10 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
             paths[c] = {k: staged[c] / n for k, n in where[c][1].items()}
         hour_ns = int(t.timestamp()) * 10**9
         lo, hi = begin or 0, end or 1 << 62
-        need = hour_ns + seconds * 10**9 - _EDGE_NS
+        need = hour_ns + seconds * 10**9 - EDGE_NS
 
         def covers(kind, e):
-            if not e or e["first"] > hour_ns + _EDGE_NS or e["last"] < need:
+            if not e or e["first"] > hour_ns + EDGE_NS or e["last"] < need:
                 raise d.DatasetError(f"the hour's {kind.replace('_', ' ')} do not cover the window: the dataset's "
                                      "node was down or behind for part of it. Try fewer minutes or another hour")
 

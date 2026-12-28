@@ -63,6 +63,13 @@ class Stretch:
                 return
 
 
+def start_ns(stretch) -> int:
+    """The UTC start of a stretch's first hour."""
+    from . import data
+
+    return int(data._parse_start(stretch.start).timestamp()) * 10**9
+
+
 class Stretches:
     """See :func:`hyperghost.data.july_2026_stretches`. ``runs`` lists
     ``{"from", "hours", "ended"}`` per stretch and ``left_out`` the hours in

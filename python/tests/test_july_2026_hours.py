@@ -205,6 +205,17 @@ def test_windows_that_meet_inside_a_block_do_not_overlap(tmp_path, pieces):
     assert a[0] == "BTC" and a[2] == b[1] < b[2]
 
 
+def test_a_block_just_before_midnight_is_no_extra_day(tmp_path, pieces):
+    s = next(iter(data.july_2026_stretches("BTC", FIRST, 1, dest=write(tmp_path, pieces, 1))))
+    # The fixture's first block is at 23:59:59.867 on 30 November.
+    s.start = "2025-12-01T00:00Z"
+    job = {"strategy": "join_touch", "params": {"size": 0.01}, "simulate": {}, "funding": {}, "bucket_s": 60}
+    [got] = backtest._stretch(s, [job])
+    assert min(got["_buckets"]) * 60 == data._parse_start(s.start).timestamp()
+    judged = backtest._judge(got["_buckets"], 60)
+    assert judged["days"] == 1 and judged["net"] == pytest.approx(got["net"])
+
+
 def test_a_test_never_starts_inside_its_training(tmp_path, pieces):
     dest = write(tmp_path, pieces, 4)
     walk = lambda *steps: backtest.walk_forward({"strategy": "join_touch", "grid": {"size": [0.01, 0.02]},  # noqa: E731

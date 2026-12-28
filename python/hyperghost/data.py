@@ -44,15 +44,21 @@ import tempfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # lzma, urllib.request and http.client are imported where they are used:
 # some source-built Pythons lack _lzma, and `import hyperghost` must not need it.
 
-__all__ = ["FetchError", "coverage", "fetch_july_2026", "fetch_july_2026_hours", "july_2026_stretches", "july_2026_days", "DatasetError", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node",
-           "node_segments", "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS", "JULY_2026_DOI"]
+__all__ = ["FetchError", "DatasetError", "coverage", "fetch_july_2026", "fetch_july_2026_hours", "july_2026_stretches",
+           "july_2026_days", "fetch_july_2026_rejected", "fetch_oxford", "fetch_node", "node_segments",
+           "KNOWN_BAD_HOURS", "OXFORD_COINS", "OXFORD_DOI", "ZENODO_BASE", "NODE_DATASET_URL", "JULY_2026_COINS",
+           "JULY_2026_DOI"]
 
 from . import _july2026
 from ._july2026 import COINS as JULY_2026_COINS, DOI as JULY_2026_DOI
+
+if TYPE_CHECKING:
+    from ._hours import Stretches
 
 # Version of the shape of the fetch manifest and of coverage() entries.
 SCHEMA = 1
@@ -550,7 +556,7 @@ def fetch_july_2026_hours(
 
 
 def july_2026_stretches(coin: str, start: datetime | str, hours: int = 24, *,
-                        dest: str | os.PathLike[str]) -> "Stretches":
+                        dest: str | os.PathLike[str]) -> Stretches:
     """Fetched hours of the July 2026 dataset, joined where they can be.
 
     Iterating gives one :class:`Stretch` after another, each a series of

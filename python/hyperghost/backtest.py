@@ -34,7 +34,7 @@ from statistics import NormalDist, mean, stdev
 
 import hyperghost
 
-from . import _hours, kit
+from . import _hours, _july2026, kit
 
 __all__ = ["interval", "funding", "break_even", "walk_forward", "split_archive"]
 
@@ -386,11 +386,14 @@ def _numbers(ts, mids, sim, job, market):
 def _stretch(windows, jobs):
     """Every job over one stretch of July 2026 hours, loaded once."""
     ts, mids = [], []
+    start = _hours.start_ns(windows)
 
     def each():
         for w in windows:
             t, m = _marks(w, mids[-1] if mids else None)
-            ts.extend(t)
+            # The first block of an hour can carry a time just before it. At
+            # midnight that would count as one more day.
+            ts.extend(start if start - _july2026.EDGE_NS < x < start else x for x in t)
             mids.extend(m)
             yield w
 
