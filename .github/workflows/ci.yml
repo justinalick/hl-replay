@@ -190,6 +190,25 @@ jobs:
         run: python3 -I scripts/check_python_docs.py names
         if: ${{ !cancelled() }}
 
+  python-floor:
+    # README and python/pyproject.toml promise Python 3.9, and the extension is
+    # built for it (abi3-py39). The job above runs 3.12 only, and a call that
+    # needs 3.10 (itertools.pairwise) reached main in hedged_ledger unnoticed.
+    name: python bindings on the declared floor (Python 3.9)
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: pip install ./python pytest numpy
+      - run: pytest -q python/tests
+
   python-stranger:
     # ROADMAP rule 18: install the built wheel where no checkout is visible
     # and run the README and usage examples word for word.
