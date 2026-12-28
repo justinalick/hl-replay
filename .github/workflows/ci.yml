@@ -121,6 +121,10 @@ jobs:
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # This job compiles the library once per bug and runs short tests, so
+      # optimizing costs more than it saves (17 minutes instead of 4 to 7).
+      CARGO_PROFILE_DEV_OPT_LEVEL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
