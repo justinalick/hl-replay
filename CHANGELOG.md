@@ -95,6 +95,7 @@
 - `backtest.break_even` and `backtest.walk_forward` refuse a config that holds `inf` or NaN before any run when `out` is given. They made every run and then failed to save, with Python's "Out of range float values are not JSON compliant".
 - `kit.sweep` refuses such a config too when `out` is given. It saved the result with `Infinity` or `NaN` in it, which is not JSON: Python reads that file back, and jq, JavaScript and every strict parser refuse all of it. A grid such as `"max_position": [1, float("inf")]`, the plain way to try a strategy with and without a position limit, was enough. Kept in memory, without `out`, such a sweep runs as before.
 - Docs: [order-outcomes](docs/order-outcomes.md) now says why `order_types_guessed` can exceed `orders`, and its rebuild no longer asks for scipy. [outside-prices](docs/outside-prices.md) said a feed that ended before the replay is refused, which it is not.
+- `event_chunks()` gives every batch the same column types. `insert_before` had no type (`Null`) in a batch where no order had paid to be placed ahead of another: 474 of the 2,643 batches of 100 rows of the bundled SOL recording, and every batch of a recording without such orders, as the Oxford data of 2025 is. It is `Int64` in every batch now, as its values were. No value changes, and `events()` does not change.
 
 ### Faster
 
@@ -106,7 +107,15 @@
   - **Rust:** `oxford::read_window`, `oxford::diff::parse_diffs_threaded`, `reconcile::BookCheck` and `reconcile::replay_oxford_with`. **Breaking:** `reconcile::Report` has a new public field, `whole_book_checks`.
   - **From a checkout:** `cargo bench --bench latency` loads the way the library does and prints reading and parsing as one step. `HYPERGHOST_COIN` names the coin of `HYPERGHOST_DATA`.
 
-  **Still can't do (loading):** load an hour in a tenth of the time (only a file of already verified events would, backlog B10, not built), load node data any faster, or build the Python tables faster: `events()` still takes about 2 s on an hour of BTC.
+  **Still can't do (loading):** load an hour in a tenth of the time (only a file of already verified events would, backlog B10, not built), or load node data any faster.
+
+- **`events()` builds its table 5 to 8 times faster on an hour of data where NumPy is installed, and about 3 times faster where it is not**, with the same values and column types. The 3.1 million rows of the July 2026 BTC hour take 0.30 s instead of 2.26, and add 484 MB to the process at the peak instead of 1,583 ([benchmarks](docs/benchmarks.md#the-events-table)).
+  - The extension hands each column to Polars as one run of bytes. Before, it filled twelve Python lists with one entry per value, 36 million entries for that hour.
+  - **NumPy stays optional.** hyperghost uses it when your program has imported it, and imports it itself for 500,000 rows or more. Where NumPy is not installed, the same hour takes 0.72 s and adds 649 MB.
+  - `event_chunks()` gains too: one pass over that hour in its default batches takes 0.38 s instead of 1.04, or 0.81 s without NumPy.
+  - The tables were compared with those of the code before, by hash: 27 tables and sets of batches over 12.1 million rows, on Polars 2.2.0 and 1.0.0, with NumPy and without.
+
+  **Still can't do (events table):** build a table or a batch under 8,192 rows any faster (those are built as before), come near the NumPy times without NumPy, or build `blocks()`, `book_at()` and the simulator's `fills` and `orders` this way: they still make a Python object for every value.
 
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
 

@@ -516,8 +516,8 @@ Why: with 0.12.0 the only 2026 windows a stranger can replay are two bundled 12-
 Why: the replay itself runs at 78 to 181 ns per update ([benchmarks](docs/benchmarks.md)), so most waiting is probably in loading, joining and the Python callback. A tenfold gain has been suggested to the maintainer; nobody has shown where it is.
 
 - [x] The main workflows are timed on public data, with the share of each stage: loading by step, the replay, one simulation, `events()` and a node load, on an hour of July 2026 and the node recording ([benchmarks](docs/benchmarks.md#where-an-hours-time-goes), 2026-12-28)
-- [ ] Every speedup shipped has a before and after on the same machine and identical output, digest included. Loading an Oxford-layout hour has: 4.7 s to 2.4 s for BTC, same digests on four hours and the fixture ([benchmarks](docs/benchmarks.md#loading-an-hour-2026-12-28)). `events()` and node loads are not done
-- [x] If no tenfold gain exists, the page says so and gives the profile: loading has none left short of a file of verified events (B10, 0.24 s in a trial), and the page names the one other place with a large factor, `events()`
+- [ ] Every speedup shipped has a before and after on the same machine and identical output, digest included. Loading an Oxford-layout hour has: 4.7 s to 2.4 s for BTC, same digests on four hours and the fixture ([benchmarks](docs/benchmarks.md#loading-an-hour-2026-12-28)). `events()` has: 2.26 s to 0.30 s for the same hour with NumPy installed and 0.72 s without, same tables by hash on four hours and the three bundled recordings ([benchmarks](docs/benchmarks.md#the-events-table)). Node loads are not done
+- [x] If no tenfold gain exists, the page says so and gives the profile: loading has none left short of a file of verified events (B10, 0.24 s in a trial), and the page named the one other place with a large factor, `events()`, which the box above now covers
 
 ### M40. Test the tests on the code written since 0.1.2
 

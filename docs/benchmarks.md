@@ -197,9 +197,34 @@ The July BTC hour above, by step. "Before" is one thread at a time, median of fi
 | Join | 0.78 s | 0.64 s |
 | Reconcile | 2.62 s | 1.26 s |
 
-For scale, on the same hour and machine, through the Python package after the change: `OxfordReplay(...)` 2.5 s, one `simulate` of `kit.JoinTouch` 0.42 s, `events()` 2.0 s and 1.2 GB of memory for its 3.1 million rows. The replay itself takes 0.15 s (timed on main; this change leaves its code alone). Loading the public node recording (SOL, 10,000 blocks) takes 0.21 s.
+For scale, on the same hour and machine, through the Python package after the change: `OxfordReplay(...)` 2.5 s, one `simulate` of `kit.JoinTouch` 0.42 s, and `events()` about 2 s for its 3.1 million rows, which a later change brought to 0.3 s ([the events table](#the-events-table)). The replay itself takes 0.15 s (timed on main; this change leaves its code alone). Loading the public node recording (SOL, 10,000 blocks) takes 0.21 s.
 
-**There is no tenfold gain left in loading** (ROADMAP M39). The three steps that remain are about the same size, and each is bound by memory: the hour's 1.5 million orders and 3 million statuses do not fit the processor's cache. Only work that is not done at all would go much further, which means a file of events that were verified once. In a trial, such a file of the BTC hour was read back in 0.24 s (143 MB uncompressed; gzipped it is 22 MB). That is backlog item B10 and is not built. The other place where a large factor is left is `events()`, which builds twelve Python lists and hands them to Polars; a trial that handed over raw columns instead built the same table in 0.5 to 0.7 s, depending on the Polars version. That is not built either.
+**There is no tenfold gain left in loading** (ROADMAP M39). The three steps that remain are about the same size, and each is bound by memory: the hour's 1.5 million orders and 3 million statuses do not fit the processor's cache. Only work that is not done at all would go much further, which means a file of events that were verified once. In a trial, such a file of the BTC hour was read back in 0.24 s (143 MB uncompressed; gzipped it is 22 MB). That is backlog item B10 and is not built. The other place where a large factor was left was `events()`, and that one is built: the next section.
+
+### The events table
+
+`events()` took about as long as loading the hour. The extension filled twelve Python lists with one entry per value, 36 million entries for the 3.1 million rows of the July BTC hour, and Polars read them back into columns. The extension now hands over each column as one run of bytes. The table is the same, values and column types.
+
+| | BTC | ETH | SOL | BTC, 2025-12-01 |
+|---|---:|---:|---:|---:|
+| Rows | 3,061,122 | 2,516,034 | 1,049,251 | 5,008,093 |
+| Before | 2.26 s [1.93, 2.61] | 1.69 s [1.60, 2.16] | 0.65 s [0.64, 0.91] | 3.42 s [3.18, 3.86] |
+| After | 0.30 s [0.29, 0.36] | 0.26 s [0.25, 0.30] | 0.14 s [0.13, 0.16] | 0.49 s [0.45, 0.52] |
+| After, in a program that had imported NumPy | 0.24 s [0.20, 0.27] | 0.18 s [0.18, 0.20] | 0.09 s [0.09, 0.11] | 0.36 s [0.34, 0.44] |
+| After, without NumPy | 0.72 s [0.59, 1.00] | 0.60 s [0.55, 0.64] | 0.25 s [0.23, 0.36] | 1.07 s [0.93, 1.18] |
+| Memory added at the peak, before | 1,583 MB | 1,299 MB | 603 MB | 2,572 MB |
+| Memory added at the peak, after | 484 MB | 399 MB | 170 MB | 733 MB |
+| Memory added at the peak, after, without NumPy | 649 MB | 532 MB | 219 MB | 971 MB |
+
+**How it was timed.** The hours and the machine of the table above, Python 3.13, Polars 2.2.0, NumPy 2.5.3. A run is a new process that loads the hour and calls `events()` once. Five runs per cell, the four rows of an hour taken in turn, median with the fastest and the slowest in brackets. A second call in the same process is faster (0.18 s for BTC), because it reuses memory the first one touched; a script that builds the table once does not see that. Memory is the most the process held during the call over what it held before it (`VmHWM` in `/proc/self/status`, reset before the call); the five runs agree to 2 MB. "Before" is main at c061eb7. On Polars 1.0.0, the oldest the package allows, the BTC hour took 2.46 s before and takes 0.27 s, or 0.70 s without NumPy.
+
+**NumPy is optional**, and hyperghost does not depend on it. With NumPy a column's bytes become a Polars column without a visit to each value. Without it Polars reads them one Python number at a time, which is still about three times faster than the lists were. NumPy is used when the program has imported it, and hyperghost imports it for 500,000 rows or more, where the import (0.06 s on the BTC hour) is repaid; the "After" row includes that import. An install of NumPy that fails to import is passed over.
+
+**In chunks.** `event_chunks()` gives the same rows in batches of 16,384. One pass over the July BTC hour, 187 batches, took 1.04 s [0.94, 1.11] and takes 0.38 s [0.34, 0.43], or 0.81 s [0.80, 0.87] without NumPy (five runs each, as above). A batch under 8,192 rows is built from lists as before, so smaller batches gain nothing: the bytes cost 0.5 to 0.9 ms a table before the first row, and overtake the lists between 4,000 and 8,000 rows without NumPy and between 1,000 and 4,000 with it, depending on the recording and the Polars version.
+
+**Memory afterwards.** The finished table takes what it took, about 340 MB for the BTC hour. Two seconds after the call the process holds 388 MB over its level before the call, where it held 337 MB before the change (one run each). The other 50 MB are NumPy itself (12 MB) and freed memory that the C allocator keeps for reuse (`malloc_trim` hands back 35 MB).
+
+**The tables are the same.** For the three bundled recordings and the four hours, `events()` and `event_chunks()` at two to four batch sizes were hashed, values and column types separately: 27 tables and sets of batches over 12.1 million rows, on Polars 2.2.0 and 1.0.0, with NumPy, without it, and with every table sent through the bytes however short. Every hash of values equals main's, and so does every column type of the seven whole tables. Of the 20 sets of batches, 12 have main's column types and 8 differ in one column, by a fault this change fixes: `insert_before` had no type in a batch where no order had paid to be placed ahead of another, which is every batch of the 2025 data and some batches of 100 rows of the node recordings. It is `Int64` in every batch now.
 
 ## The ingest speedup
 
@@ -265,6 +290,13 @@ python3 -c 'from hyperghost import data; data.fetch_july_2026("ETH", "2026-07-22
 HYPERGHOST_DATA=july/eth_20260722_14_3600s HYPERGHOST_COIN=ETH cargo bench --bench latency
 # The same, with the whole book's structure read after every block.
 HYPERGHOST_FULL_BOOK_CHECK=1 HYPERGHOST_DATA=july/eth_20260722_14_3600s HYPERGHOST_COIN=ETH cargo bench --bench latency
+
+# The events table: the first call of a new process. Run it with NumPy
+# installed and without.
+python3 -c 'import time, hyperghost
+from hyperghost import data
+r = hyperghost.OxfordReplay(*data.fetch_july_2026("BTC", "2026-07-22T14:00Z", dest="july"), coin="BTC")
+t = time.perf_counter(); table = r.events(); print(time.perf_counter() - t, table.shape)'
 ```
 
 `--hour 1` extracts the next hour (3,915,424 updates). It reconciles, replays without allocating, and over five runs its median was 19.2 M updates/s with p50 76 ns and p99 266 ns.

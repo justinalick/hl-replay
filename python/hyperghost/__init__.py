@@ -78,8 +78,8 @@ _FIXTURE = Path(__file__).parent / "fixture"
 
 # A table shorter than this is built from lists, one Python object per value.
 # Unpacking bytes costs most of a millisecond before the first row and the
-# lists a tenth of that. The bytes catch up at about five thousand rows
-# without NumPy and at about two and a half thousand with it. One limit
+# lists a tenth of that. The bytes catch up between four and eight thousand
+# rows without NumPy, and between one and four thousand with it. One limit
 # above both leaves every shorter table exactly as fast as it was.
 _RAW_ROWS = 8192
 # This many rows are worth importing NumPy for, in one table or in the
