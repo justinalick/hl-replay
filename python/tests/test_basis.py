@@ -1,7 +1,6 @@
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
-from zoneinfo import ZoneInfo
 
 import pytest
 from hyperghost.basis import Book, Price, linked_change, monitor, weights
@@ -61,13 +60,15 @@ def test_missing_and_stale_inputs_and_fx():
 def test_holiday_and_dst():
     holiday = quote({"H": replace(a, sessions=()), "M": b})
     assert holiday["fair"] == 100 and all(row["size"] == 0 for row in holiday["rows"])
-    ny = ZoneInfo("America/New_York")
+    # New York's offsets either side of the change on March 8, written out
+    # because Windows has no time zone database.
+    ny = {d: timezone(timedelta(hours=h)) for d, h in ((6, -5), (9, -4))}
     regular = replace(
         a,
         sessions=tuple(
             (
-                datetime(2026, 3, d, 9, 30, tzinfo=ny),
-                datetime(2026, 3, d, 16, tzinfo=ny),
+                datetime(2026, 3, d, 9, 30, tzinfo=ny[d]),
+                datetime(2026, 3, d, 16, tzinfo=ny[d]),
             )
             for d in (6, 9)
         ),
