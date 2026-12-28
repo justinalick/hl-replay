@@ -756,6 +756,57 @@ impl Session {
         Ok((d, stamp.and_then(|s| s.height), stamp.map(|s| s.ts_ns)))
     }
 
+    /// Node events already follow block order. Avoid constructing a whole
+    /// DataFrame (including every event column) to get the active heights.
+    fn _active_heights(&self) -> PyResult<Vec<u64>> {
+        let mut out = Vec::new();
+        for e in self.events.iter() {
+            let h = e
+                .block
+                .ok_or_else(|| PyValueError::new_err("node tape required"))?;
+            if out.last() != Some(&h) {
+                out.push(h);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Consume one journal observation at a time. Pull the next row only
+    /// after comparing this one, so later bad rows cannot mask a mismatch.
+    fn _first_book_mismatch(&self, observations: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+        use pyo3::types::PyList;
+
+        let (mut prev, end) = self
+            .node_bounds
+            .ok_or_else(|| PyValueError::new_err("node tape required"))?;
+        let py = observations.py();
+        let mut replay = Replay::new(self.seed.clone(), &self.events, self.cfg);
+        for (i, row) in observations.try_iter()?.enumerate() {
+            let (height, depth, expected): (u64, usize, Bound<'_, PyAny>) = row?.extract()?;
+            if !(prev..=end).contains(&height) {
+                return Err(PyValueError::new_err(
+                    "unordered or unverified journal height",
+                ));
+            }
+            snapshot::advance_through_unverified(&mut replay, At::Block(height)).map_err(err)?;
+            prev = height;
+            let actual = PyList::empty(py);
+            for l in snapshot::l2(replay.book(), depth) {
+                let level = (
+                    if l.side == Side::Bid { "bid" } else { "ask" },
+                    l.px.0 as f64 / self.px_div,
+                    l.sz.0 as f64 / self.sz_div,
+                    l.orders,
+                );
+                actual.append(level.into_pyobject(py)?.to_list())?;
+            }
+            if !actual.eq(expected)? {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
     /// The best `depth` levels per side after the block: side, px, sz,
     /// orders.
     #[pyo3(signature = (depth, block = None, time_ns = None))]

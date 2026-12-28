@@ -230,3 +230,54 @@ def test_paired_and_strata(btc):
         sum(x["score"]["actual"]["lots"] for x in result["strata"].values())
         == result["horizons_ms"]["1000"]["actual"]["lots"]
     )
+
+
+def test_shadow_one_pass_preserves_duplicates_silent_heights_and_first_error(
+    tmp_path, monkeypatch
+):
+    r = h.NodeReplay(**h.node_fixture_paths("SOL"))
+    heights = r.events()["height"].unique().sort().to_list()
+    assert r._session._active_heights() == heights
+    start = next(x for x, y in zip(heights, heights[1:]) if y == x + 1)  # noqa: RUF007
+    quiet = next(x + 1 for x, y in zip(heights, heights[1:]) if x > start and y > x + 1)  # noqa: RUF007
+    path = tmp_path / "observations.jsonl"
+    intent = dict(coin="SOL", side="bid", px=10, sz=1, latency=1, tif="alo")
+
+    def row(block, depth):
+        return dict(
+            schema=1,
+            valid=True,
+            head=[block, 0],
+            depth=depth,
+            intent=intent,
+            book=r.l2_at(depth=depth, block=block).rows(),
+            outcome=dict(state="resting", fills=[], taker_fills=[]),
+        )
+
+    rows = [row(start, 1), row(start, 3), row(quiet, 2), row(heights[-1], 5)]
+
+    def check(items):
+        path.write_text("".join(json.dumps(item) + "\n" for item in items))
+        return parity(r, path)
+
+    def no_prefix_rebuild(*args, **kwargs):
+        raise AssertionError("materialized the event frame or rebuilt a prefix")
+
+    monkeypatch.setattr(type(r), "events", no_prefix_rebuild)
+    monkeypatch.setattr(type(r), "l2_at", no_prefix_rebuild)
+    assert check(rows)["state"] == "books_and_fills_match"
+    assert check(rows[:2])["state"] == "pending"
+    assert check(rows + [rows[0]]) == {"state": "invalid", "row": 4}
+    assert (
+        check([dict(rows[0], head=[start - 100, 0])])["state"]
+        == "outside_active_window"
+    )
+    bad = dict(rows[1], book=[])
+    assert check([rows[0], bad, {}]) == {
+        "state": "book_divergence",
+        "row": 1,
+        "height": start,
+    }
+    changed = dict(rows[-1], outcome=dict(rows[-1]["outcome"], fills=[[quiet, 1]]))
+    result = check(rows[:-1] + [changed])
+    assert (result["state"], result["row"]) == ("fill_divergence", 3)
