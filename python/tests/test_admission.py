@@ -57,3 +57,19 @@ def test_competing_reductions_cap_and_missing_state():
         == "definition_changed"
     )
     h.close()
+
+
+def test_plain_order_cannot_close_lots_already_reserved():
+    h = History(":memory:")
+    h.record(rule)
+    long = replace(cut, position=4, open_interest=5000)
+    assert check(h, rule, 10, 100, long, -4, 100).allowed
+    taken = replace(long, reducing_reserved=3)
+    assert check(h, rule, 10, 100, taken, -1, 100).allowed
+    assert check(h, rule, 10, 100, taken, -4, 100).reason == "open_interest"
+    # Both fill: short 3 lots at 100, so 30 of margin at 10x.
+    room = replace(taken, open_interest=0)
+    assert check(h, rule, 10, 100, room, -4, 100).initial == 30
+    poor = check(h, rule, 10, 100, replace(room, cross_equity=29), -4, 100)
+    assert poor.reason == "margin"
+    h.close()

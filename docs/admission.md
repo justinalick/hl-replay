@@ -12,6 +12,8 @@ Pass signed integer lots, prices in quote atoms per lot and marked collateral
 in the same atoms. Select exactly one pool. Other margin includes all other
 committed requirements in that pool. Exclude the candidate. Supply its fee
 cost conservatively. Track reducing_reserved in lots across strategies.
+An order without reduce_only is checked as if those reductions fill first,
+so whatever they leave it to open needs margin and open interest.
 Repeat check with phase="fill" and a fresh cut for each partial execution,
 using actual execution price and excluding this order from reservations.
 Use result.lots only when allowed. A fenced or unknown result blocks admission.

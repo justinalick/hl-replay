@@ -104,7 +104,13 @@ def check(
         if lots * pos >= 0 or size == 0:
             return Check("reduce_only")
         lots = size if lots > 0 else -size
-    closing = min(abs(pos), abs(lots)) if pos * lots < 0 else 0
+    after = abs(pos + lots)
+    closing = 0
+    if pos * lots < 0:
+        # Reductions already reserved may fill first, leaving less to close.
+        left = max(0, abs(pos) - cut.reducing_reserved)
+        closing = min(left, abs(lots))
+        after = max(after, abs(lots) - left)
     opening = abs(lots) - closing
     if opening:
         if type(cut.open_interest) is not int or cut.open_interest < 0:
@@ -112,7 +118,7 @@ def check(
         if cut.open_interest + opening * cut.mark > expected.oi_cap:
             return Check("open_interest")
     floor, initial, maintenance = requirements(
-        expected, abs(pos + lots) * cut.mark, cut.leverage
+        expected, after * cut.mark, cut.leverage
     )
     # A passive limit cannot count unearned price improvement as collateral.
     impact = lots * (cut.mark - price)
