@@ -153,7 +153,7 @@ fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
 }
 
 pub(super) fn command(cmd: &str, args: &[String]) -> ExitCode {
-    if matches!(args,[x] if x=="--help"||x=="-h") {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", super::help_for(Some(cmd)));
         return ExitCode::SUCCESS;
     }

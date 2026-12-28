@@ -29,6 +29,10 @@
 - Walk-forward reports leave the three luck estimates null when training buckets remain correlated at the longest usable duration (#199).
 - **Fixed: a maker rebate on a HIP-3 market in growth mode was ten times too large.** `Market::fees`, `Pnl::of_fills_on` and Python's `Markets.fees` cut a fee by 90% under growth mode and left a rebate whole. Hyperliquid's [fee formula](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) cuts both. Fees, markets without growth mode and the main dex don't change.
 
+### Fixed
+
+- Every command answers `--help` and `-h` with its usage and exit status 0, alone or after other arguments. `live` called the flag an unknown option, or read `-h` as the data directory. `fill-test make`, `run` and `score` and the research commands answered only when the flag was the one argument: `fill-test run --help` looked for `--help/market.jsonl`.
+
 ### Faster
 
 - The queue-value study offers each event only to the simulated orders it can reach. On the BTC fixture it runs 10 times faster with an instant every 10 s and 50 times with one every second, with the same results (#207).
