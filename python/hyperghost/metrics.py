@@ -299,20 +299,29 @@ def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
     hs = [float(h) for h in horizons_ms]
     if not hs or any(h <= 0 for h in hs):
         raise ValueError("horizons_ms must be positive")
-    ev = replay.events()
-    tob = replay.top_of_book()
-    return _markouts(ev, tob, hs)
+    from . import NodeReplay, OxfordReplay
+
+    if type(replay) in (NodeReplay, OxfordReplay):
+        fills = replay._session.maker_fills()
+        if not fills:
+            return _markout_frame([])
+        return _markout_rows(fills, replay.top_of_book(), hs)
+    return _markouts(replay.events(), replay.top_of_book(), hs)
 
 
 def _markouts(ev, tob, hs):
+    f = ev.filter(pl.col("kind") == "fill").select(
+        "ts_ns", "oid", "side", "px", (pl.col("size_before") - pl.col("size_after")).alias("sz"))
+    return _markout_rows(f.iter_rows(), tob, hs)
+
+
+def _markout_rows(fills, tob, hs):
     mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid")).filter(
         pl.col("mid").is_not_null())
     ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
     last = ts[-1] if ts else None
-    f = ev.filter(pl.col("kind") == "fill").select(
-        "ts_ns", "oid", "side", "px", (pl.col("size_before") - pl.col("size_after")).alias("sz"))
     rows = []
-    for t, oid, side, px, sz in f.iter_rows():
+    for t, oid, side, px, sz in fills:
         s = 1.0 if side == "bid" else -1.0
         for h in hs:
             at = t + int(h * 1e6)
@@ -323,6 +332,10 @@ def _markouts(ev, tob, hs):
             rows.append({"ts_ns": t, "oid": oid, "side": side, "px": px, "sz": sz, "horizon_ms": h,
                          "mid_after": m,
                          "markout_bps": None if m is None else s * (m - px) / px * 1e4})
+    return _markout_frame(rows)
+
+
+def _markout_frame(rows):
     return pl.DataFrame(rows, schema={"ts_ns": pl.Int64, "oid": pl.Int64, "side": pl.String, "px": pl.Float64,
                                       "sz": pl.Float64, "horizon_ms": pl.Float64, "mid_after": pl.Float64,
                                       "markout_bps": pl.Float64})
