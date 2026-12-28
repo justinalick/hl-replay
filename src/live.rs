@@ -1212,9 +1212,32 @@ impl Waiter {
     }
 }
 
+// Bound both the queue and work per poll. A full channel or a missing event
+// leaves discovery to the periodic directory scan.
+const CHECKPOINT_HINTS: usize = 16;
+
+fn published_checkpoint<'a>(dir: &Path, event: &'a notify::Event) -> Option<&'a Path> {
+    use notify::EventKind::{Access, Modify};
+    use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
+    if !matches!(
+        event.kind,
+        Modify(ModifyKind::Name(RenameMode::To | RenameMode::Both))
+            | Access(AccessKind::Close(AccessMode::Write))
+    ) {
+        return None;
+    }
+    // For a paired rename, only the destination was published.
+    let path = event.paths.last()?;
+    (path.parent() == Some(dir)
+        && !path.to_string_lossy().ends_with(".tmp")
+        && height_in_name(path).is_some())
+    .then_some(path)
+}
+
 /// A watch on the directories live mode reads: every change, and every
 /// finished background job, sends a wake-up.
 struct Watch {
+    checkpoints: Receiver<PathBuf>,
     _watcher: notify::RecommendedWatcher,
     wake: Sender<()>,
     woken: Arc<Mutex<Receiver<()>>>,
@@ -1225,18 +1248,24 @@ impl Watch {
         use notify::{EventKind, RecursiveMode, Watcher as _};
         let (wake, woken) = std::sync::mpsc::channel();
         let tx = wake.clone();
+        let (publish, published) = std::sync::mpsc::sync_channel(CHECKPOINT_HINTS);
+        let dir = std::path::absolute(checkpoints)?;
         let mut watcher = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
-            // Opening and reading a file is no news; anything else (data
-            // written, a file or hour directory made, an error) is.
-            if !matches!(&r, Ok(e) if matches!(e.kind, EventKind::Access(_))) {
-                let _ = tx.send(());
+            if let Ok(e) = &r {
+                if let Some(path) = published_checkpoint(&dir, e) {
+                    let _ = publish.try_send(path.to_owned());
+                } else if matches!(e.kind, EventKind::Access(_)) {
+                    return;
+                }
             }
+            let _ = tx.send(());
         })?;
         for d in streams {
             watcher.watch(d, RecursiveMode::Recursive)?;
         }
         watcher.watch(checkpoints, RecursiveMode::NonRecursive)?;
         Ok(Self {
+            checkpoints: published,
             _watcher: watcher,
             wake,
             woken: Arc::new(Mutex::new(woken)),
@@ -2788,50 +2817,68 @@ impl Live {
                 .last_scan
                 .is_some_and(|s| t.duration_since(s) < Duration::from_secs(1))
         {
+            for _ in 0..CHECKPOINT_HINTS {
+                let Some(path) = self
+                    .watch
+                    .as_ref()
+                    .and_then(|w| w.checkpoints.try_recv().ok())
+                else {
+                    break;
+                };
+                // Use the same path spelling as read_dir, including relative roots.
+                if let Some(name) = path.file_name() {
+                    self.consider_checkpoint(self.cfg.checkpoints.join(name));
+                }
+            }
             return Ok(());
         }
         self.last_scan = Some(t);
-        // One still being written when it was read is worth another try.
-        let changed: Vec<PathBuf> = self
+        for e in std::fs::read_dir(&self.cfg.checkpoints)?.filter_map(Result::ok) {
+            self.consider_checkpoint(e.path());
+        }
+        Ok(())
+    }
+
+    // Notifications can only schedule a candidate. The ordinary reader and
+    // comparison still have to succeed before the verified height advances.
+    fn consider_checkpoint(&mut self, p: PathBuf) {
+        if self
             .unreadable
-            .iter()
-            .filter(|(p, was)| stamp(p).is_some_and(|now| now != **was))
-            .map(|(p, _)| p.clone())
-            .collect();
-        for p in changed {
+            .get(&p)
+            .is_some_and(|was| stamp(&p).is_some_and(|now| now != *was))
+        {
             self.unreadable.remove(&p);
             self.tried.remove(&p);
         }
-        for e in std::fs::read_dir(&self.cfg.checkpoints)?.filter_map(Result::ok) {
-            let p = e.path();
-            let name = p.to_string_lossy();
-            if !p.is_file()
-                || name.ends_with(".tmp")
-                || crate::priority::is_replica_cmds(&p)
-                || self.tried.contains(&p)
-            {
-                continue;
-            }
-            // No block follows the largest height, so no checkpoint named
-            // with it can seed (and `h + 1` below never overflows).
-            if let Some(h) = height_in_name(&p).filter(|&h| h < u64::MAX) {
-                let floor = self.base_height.unwrap_or(0);
-                if self.base_height.is_none() || h > floor {
-                    self.pending.entry(h).or_insert_with(|| p.clone());
-                }
-                self.tried.insert(p);
-            } else if !e.file_name().to_string_lossy().starts_with('.') {
-                // As node directories treat it: never guess a height.
-                self.queued.push(Note::BadCheckpoint {
-                    file: p.clone(),
-                    reason: "no block height in its name (name checkpoints by height, \
-                             e.g. 1260150000.json): not used"
-                        .into(),
-                });
-                self.tried.insert(p);
-            }
+        let name = p.to_string_lossy();
+        if !p.is_file()
+            || name.ends_with(".tmp")
+            || crate::priority::is_replica_cmds(&p)
+            || self.tried.contains(&p)
+        {
+            return;
         }
-        Ok(())
+        // No block follows the largest height, so no checkpoint named
+        // with it can seed (and `h + 1` below never overflows).
+        if let Some(h) = height_in_name(&p).filter(|&h| h < u64::MAX) {
+            let floor = self.base_height.unwrap_or(0);
+            if self.base_height.is_none() || h > floor {
+                self.pending.entry(h).or_insert_with(|| p.clone());
+            }
+            self.tried.insert(p);
+        } else if p
+            .file_name()
+            .is_some_and(|n| !n.to_string_lossy().starts_with('.'))
+        {
+            // As node directories treat it: never guess a height.
+            self.queued.push(Note::BadCheckpoint {
+                file: p.clone(),
+                reason: "no block height in its name (name checkpoints by height, \
+                             e.g. 1260150000.json): not used"
+                    .into(),
+            });
+            self.tried.insert(p);
+        }
     }
 
     /// Start reading the next usable checkpoint, if any.
@@ -3375,6 +3422,87 @@ fn snapshot_height(p: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_notifications_filter_streams_reads_and_partial_files() {
+        use notify::EventKind::{Access, Modify};
+        use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
+        let dir = Path::new("checkpoints");
+        let target = dir.join("123456.json");
+        let moved =
+            |file| notify::Event::new(Modify(ModifyKind::Name(RenameMode::To))).add_path(file);
+        assert!(published_checkpoint(dir, &moved(dir.join("123456.json.tmp"))).is_none());
+        assert!(published_checkpoint(dir, &moved(PathBuf::from("streams/123456.json"))).is_none());
+        assert!(published_checkpoint(dir, &moved(dir.join("manifest"))).is_none());
+        let pair = notify::Event::new(Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(dir.join("123456.json.tmp"))
+            .add_path(target.clone());
+        assert_eq!(published_checkpoint(dir, &pair), Some(target.as_path()));
+        let close =
+            |mode| notify::Event::new(Access(AccessKind::Close(mode))).add_path(target.clone());
+        assert!(published_checkpoint(dir, &close(AccessMode::Read)).is_none());
+        assert_eq!(
+            published_checkpoint(dir, &close(AccessMode::Write)),
+            Some(target.as_path())
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn atomic_publish_can_schedule_before_the_next_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        let mut live = Live::open(cfg).unwrap();
+        assert!(live.watching(), "{:?}", live.watch_error());
+        let partial = root.join("pending.tmp");
+        let target = dir.join("123456.json");
+        std::fs::write(&partial, "not verified").unwrap();
+        std::fs::rename(&partial, &target).unwrap();
+        let start = Instant::now();
+        while live.pending.is_empty() && start.elapsed() < Duration::from_secs(5) {
+            live.wait(Duration::from_millis(20));
+            // Disable periodic discovery without imposing a subsecond timing assertion.
+            live.last_scan = Some(Instant::now());
+            live.scan_checkpoints(false).unwrap();
+        }
+        assert_eq!(live.pending.get(&123_456), Some(&target));
+        assert!(live.base_height.is_none());
+    }
+
+    #[test]
+    fn checkpoint_hint_and_fallback_only_schedule_unverified_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let first = dir.join("123456.json");
+        std::fs::write(&first, "incomplete").unwrap();
+        live.consider_checkpoint(first.clone());
+        assert_eq!(live.pending.remove(&123_456), Some(first.clone()));
+        live.unreadable
+            .insert(first.clone(), stamp(&first).unwrap());
+        live.consider_checkpoint(first.clone());
+        assert!(live.pending.is_empty());
+        std::fs::write(&first, "changed length").unwrap();
+        live.consider_checkpoint(first.clone());
+        assert_eq!(live.pending.get(&123_456), Some(&first));
+        let missed = dir.join("123457.json");
+        std::fs::write(&missed, "missed event").unwrap();
+        live.scan_checkpoints(true).unwrap();
+        assert_eq!(live.pending.get(&123_457), Some(&missed));
+        assert!(live.base_height.is_none());
+        assert!(matches!(live.health(), Health::Resyncing { .. }));
+    }
 
     #[test]
     fn snapshot_height_reads_both_shapes() {
