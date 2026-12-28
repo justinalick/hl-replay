@@ -30,6 +30,8 @@ import polars as pl
 import hyperghost
 
 from ._hyperghost import block_clock as _block_clock
+from .delays import ACTIONS
+from .delays import split as _split_latency
 
 __all__ = ["Feed", "Hedge", "simulate"]
 
@@ -390,7 +392,8 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
 
     At each block the strategy gets the last message of each feed received
     by then, but none received later than ``order_ms`` before the stamp of
-    the block its orders land in (``latency`` blocks on). Without that cap a
+    the block its orders land in (``latency`` blocks on, or the shortest
+    delay that :class:`hyperghost.Delays` can draw). Without that cap a
     ``latency`` shorter than the node's delay would let an order trade on a
     price that arrived after it. ``assumptions["outside"]["blocks_capped"]``
     counts the blocks where it applied: if that is most of them, ``latency``
@@ -416,11 +419,15 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
             raise TypeError(f"hedges[{name!r}] must be an outside.Hedge")
         if feeds[name]._venue is None:
             raise ValueError(f"to hedge on {name!r} its feed needs exch_ns, bid and ask")
-    latency = options.get("latency", 1)
-    # Only a plain block count with no paid head start fixes the landing
-    # block. Otherwise assume the soonest one.
-    fixed = isinstance(latency, int) and not options.get("taker_rate_bps")
-    run = _Run(strategy, feeds, hedges, block_seen, _ns(order_ms, "order_ms"), max(latency, 1) if fixed else 1)
+    # The soonest block an order can land in: exact for a plain block count,
+    # the shortest delay that can be drawn for Delays, and the next block if
+    # takers pay for a head start.
+    latency, delays = _split_latency(options.get("latency", 1))
+    if delays is not None:
+        latency = min(delays.quantile(a, 0) for a in ACTIONS)
+    if options.get("taker_rate_bps") or not isinstance(latency, int):
+        latency = 1
+    run = _Run(strategy, feeds, hedges, block_seen, _ns(order_ms, "order_ms"), max(latency, 1))
     if hasattr(replay, "simulate"):
         run.add_window(replay)
         sim = replay.simulate(run, **options)

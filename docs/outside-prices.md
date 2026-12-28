@@ -101,7 +101,7 @@ A block's stamp is not when you have the block. In the bundled SOL recording the
 
 `sim.assumptions["outside"]["blocks_capped"]` counts the blocks where the cut applied. On the SOL recording that is nearly all of them at `latency=1` and a third at 4. If it is large, `latency` is wrong for your node; the cut keeps later outside prices out but does not make the Hyperliquid book any older.
 
-If `latency` is not one fixed number of blocks, or the orders pay `taker_rate_bps`, the cut assumes they land in the next block. Across windows (`simulate_segments`), the last `latency` blocks of a window are cut at its last stamp. Both err toward older prices.
+With [random delays](random-delays.md) (`latency=Delays(...)`) no order knows its own delay in advance, so the cut assumes the shortest one that can be drawn. If the orders pay `taker_rate_bps`, it assumes they land in the next block. Across windows (`simulate_segments`), the last `latency` blocks of a window are cut at its last stamp. All three err toward older prices.
 
 ## Hedges
 

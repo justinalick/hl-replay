@@ -106,6 +106,40 @@ def test_no_price_from_after_the_block_was_seen_or_the_order_was_sent(sol, clock
     assert capped > (0.9 if latency == 1 else 0) * len(stamps)
 
 
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_random_delays_are_cut_at_the_shortest_that_can_be_drawn(sol, clock, as_dict):
+    """No order may land before the price it was sent on had arrived,
+    whatever delay it draws."""
+    stamps, seen = clock
+    span = stamps[-1] - stamps[0]
+    delays = hyperghost.Delays([(i * span // 40, "alo", 3 + i % 9) for i in range(40)], run_ms=5_000,
+                               cancel=4, taker=12)
+    got, sent = [], {}
+
+    def on_block(ctx):
+        got.append(ctx.prices_ns)
+        for oid in list(ctx.open):
+            ctx.cancel(oid)
+        sent[ctx.submit("bid", ctx.best_bid, 1)] = ctx.prices_ns
+
+    sim = outside.simulate(sol, Call(on_block), {"x": outside.Feed(pl.DataFrame({"recv_ns": stamps}))},
+                           latency=delays.to_dict() if as_dict else delays, seed=7)
+    assert got == [min(s, stamps[min(i + 3, len(stamps) - 1)]) for i, s in enumerate(seen)]
+    landed = sim.orders.drop_nulls("live_block").select("order_id", "live_block").rows()
+    assert len(landed) > 0.9 * len(stamps)
+    assert all(sent[oid] <= stamps[live] for oid, live in landed if live < len(stamps))
+    assert {"delays_drawn", "outside_prices"} <= {c["code"] for c in sim.caveats}
+
+
+@pytest.mark.parametrize("flow", ["shared", "per_order"])
+def test_the_flow_option_reaches_the_simulator(sol, flow):
+    feed = outside.Feed(pl.DataFrame({"recv_ns": [10**18]}))
+    plain = sol.simulate(Quote(), latency=4, flow=flow)
+    sim = outside.simulate(sol, Quote(), {"x": feed}, latency=4, flow=flow)
+    assert sim.assumptions["options"]["flow"] == flow
+    assert sim.fills.equals(plain.fills) and sim.pnl == plain.pnl
+
+
 def test_a_paid_taker_rate_assumes_the_soonest_landing(sol, clock):
     stamps, seen = clock
     got = []
