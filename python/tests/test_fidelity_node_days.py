@@ -180,3 +180,52 @@ def test_report_cli_identifies_basis_and_refuses_legacy_by_default(aggregate, tm
     assert result["groups"]["BTC+ETH+SOL"]["20261224"]["recall"] == 152 / 210
     original = subprocess.run([*cli, str(legacy), "--legacy-relative"], check=True, capture_output=True, text=True)
     assert "legacy method; not shared UTC clock buckets" in original.stdout
+
+
+def single_day(capsys, tmp_path, sums):
+    out = tmp_path / "single.json"
+    node.report(sums, out)
+    return json.loads(out.read_text()), capsys.readouterr().out
+
+
+def test_the_single_day_report_reproduces_and_agrees_with_the_two_day_report(capsys, tmp_path):
+    study = ROOT / "study/fidelity-node"
+    result, text = single_day(capsys, tmp_path, study / "node_sums_utc.json.gz")
+    assert text.strip() == (ROOT / "docs/fidelity-node-results.md").read_text().strip()
+    assert result == json.loads((ROOT / "docs/fidelity-node-results.json").read_text())
+    assert result["bucket_basis"] == node.UTC_BUCKETS
+    # One day, one interval: the same orders and the same buckets, whichever script reports them.
+    both, _ = days.report([study / "node_sums_utc.json.gz", study / "node_sums_20261224_utc.json.gz"])
+    rows = [(result["pooled"]["perps"], "BTC+ETH+SOL", "20261216"), (result["by_coin"]["xyz:GOLD"], "xyz:GOLD", "20261217")]
+    rows += [(result["by_coin"][coin], coin, "20261216") for coin in ("BTC", "ETH", "SOL")]
+    for mine, group, day in rows:
+        theirs = both["groups"][group][day]
+        for key in ("recall", "exact", "pess"):
+            assert mine[key] == pytest.approx(theirs[key]), (group, key)
+            assert mine[key + "_ci"] == pytest.approx(theirs[key + "_ci"]), (group, key)
+    assert f"| **BTC+ETH+SOL** | {days.with_ci(both['groups']['BTC+ETH+SOL']['20261216'], 'recall')} |" in text
+
+
+def test_the_first_published_single_day_intervals_are_kept_under_their_own_name(capsys, tmp_path):
+    result, text = single_day(capsys, tmp_path, ROOT / "study/fidelity-node/node_sums.json.gz")
+    assert result["bucket_basis"] == node.RELATIVE_BUCKETS
+    assert "start at each window's first block" in text and "too narrow" in text
+    # Published until 2026-12-28 (docs/corrections.md).
+    assert "| **BTC+ETH+SOL** | 60.5% [54.6, 65.6] | 63.7% [58.2, 68.3] | 58.1% [51.7, 63.5] |" in text
+
+
+def test_five_minutes_that_two_parts_and_two_coins_share_are_drawn_once(aggregate, capsys, tmp_path):
+    utc, _ = aggregate
+    cells = node.load_cells(read_sums(utc))
+    # Three clock buckets hold (twin, real) of (2, 10), (95, 140) and (55, 60). The middle one is in
+    # three windows: the end of BTC's first part, the start of its second, and SOL. Drawn as the one
+    # stretch of time it is, all three draws are the first bucket once in 27, so the low end is that
+    # bucket's own 20%, and the high end the last bucket's. Drawn per window there are five clusters,
+    # and both ends move inward.
+    assert len({c["cluster"] for c in cells}) == 5 and len({c["bucket"] for c in cells}) == 3
+    assert node.clock_boot(cells, "twin", "real") == (pytest.approx(2 / 10), pytest.approx(55 / 60))
+    lo, hi = node.boot(cells, "twin", "real")
+    assert lo > 0.3 and hi < 0.9
+    result, text = single_day(capsys, tmp_path, utc)
+    assert "five-minute UTC clock buckets of add time, shared by all coins and parts" in text
+    assert result["pooled"]["perps"]["recall_ci"] == [pytest.approx(2 / 10), pytest.approx(55 / 60)]

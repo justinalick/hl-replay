@@ -487,7 +487,7 @@ The order is by how much an item changes what a user or a reviewer can conclude.
 
 ### M36. How good is the fill model, for an order never sent (underway)
 
-Why: 60.5% [54.6, 65.6] is what a hidden real order gets back. It is not the accuracy of an order you add, and 36.3 of the 39.5 missing points come from the test itself ([fidelity-node](docs/fidelity-node.md#where-the-missing-395-points-go)). Orders that paid a priority fee took 23.3% of maker fill notional and were untested in 0.12.0. All of the 2026 perp evidence is two hours of one evening.
+Why: 60.5% [52.1, 68.8] is what a hidden real order gets back. It is not the accuracy of an order you add, and 36.3 of the 39.5 missing points come from the test itself ([fidelity-node](docs/fidelity-node.md#where-the-missing-395-points-go)). Orders that paid a priority fee took 23.3% of maker fill notional and were untested in 0.12.0. All of the 2026 perp evidence is two hours of one evening.
 
 - [ ] In-block placement is reported as a bracket: today's rule and a first-in-block bound, both run on the same node hours, with the over-fill of the second stated
 - [ ] A written design for testing an order that was never sent, with the ideas rejected and why. It needs real orders at random; it runs only if the maintainer says so, outside this repository, since order submission stays a non-goal here

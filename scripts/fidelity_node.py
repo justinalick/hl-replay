@@ -11,7 +11,11 @@ its absolute UTC index; --relative-buckets preserves the historical
 window-relative method. No order ids, prices of
 single orders or addresses, so the sums file can be published. `report`
 builds every number of the report from the sums, with 95% percentile
-bootstrap intervals that resample the five-minute buckets.
+bootstrap intervals that resample the five-minute buckets. On UTC sums a
+bucket is drawn with every coin and part in it, as
+scripts/fidelity_node_days.py draws it. On window-relative sums each
+window's buckets are drawn on their own: the first published method, whose
+intervals are too narrow (docs/corrections.md).
 """
 
 import gzip
@@ -166,13 +170,34 @@ def boot(cells, num, den, reps=2000, seed=1):
     return (vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1])
 
 
+def clock_boot(cells, num, den, reps=2000, seed=1):
+    """`boot` over UTC buckets, each drawn with every coin and part in it.
+
+    The coins share the same minutes, and where a recording is cut into
+    parts is not a boundary in time: clusters of (window, bucket) draw the
+    five minutes two parts share as two. Draws as
+    scripts/fidelity_node_days.py does, so a day that both report has one
+    interval."""
+    by = {}
+    for c in cells:
+        b = by.setdefault(c["bucket"], [0.0, 0.0])
+        b[0] += c[num]
+        b[1] += c[den]
+    buckets = [by[k] for k in sorted(by)]
+    if len(buckets) < 2:
+        return (float("nan"), float("nan"))
+    rng = random.Random(seed)
+    vals = []
+    for _ in range(reps):
+        n, d = map(sum, zip(*rng.choices(buckets, k=len(buckets))))
+        if d:
+            vals.append(n / d)
+    vals.sort()
+    return (vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1])
+
+
 def pct(x):
     return f"{100 * x:.1f}%"
-
-
-def ci(cells, num, den):
-    lo, hi = boot(cells, num, den)
-    return f"{pct(ratio(cells, num, den))} [{100 * lo:.1f}, {100 * hi:.1f}]"
 
 
 def report(src, out_json=None):
@@ -181,9 +206,18 @@ def report(src, out_json=None):
     basis = bucket_basis(s)
     cells = load_cells(s)
     coins = sorted({c["coin"] for c in cells})
-    res = {"windows": [], "by_coin": {}, "pooled": {}}
-    bucket_description = ("UTC-aligned five-minute buckets of add time"
-                          if basis == UTC_BUCKETS else "five-minute buckets of add time")
+    res = {"bucket_basis": basis, "windows": [], "by_coin": {}, "pooled": {}}
+    draw = clock_boot if basis == UTC_BUCKETS else boot
+
+    def ci(cs, num, den):
+        lo, hi = draw(cs, num, den)
+        return f"{pct(ratio(cs, num, den))} [{100 * lo:.1f}, {100 * hi:.1f}]"
+
+    bucket_description = ("five-minute UTC clock buckets of add time, shared by all coins and parts"
+                          if basis == UTC_BUCKETS else
+                          "five-minute buckets of add time that start at each window's first block, each "
+                          "window's drawn on their own (the first published method; its intervals are too "
+                          "narrow, see docs/corrections.md)")
     lines = ["# Held-out fill test on node data: results", "",
              f"Built by `scripts/fidelity_node.py report` from `{os.path.basename(src)}`. "
              f"Intervals: 95% percentile bootstrap over {bucket_description} "
@@ -201,9 +235,9 @@ def report(src, out_json=None):
 
     def row(name, cs):
         r = {
-            "recall": ratio(cs, "twin", "real"), "recall_ci": boot(cs, "twin", "real"),
-            "exact": ratio(cs, "exact", "real"), "exact_ci": boot(cs, "exact", "real"),
-            "pess": ratio(cs, "pess", "real"), "pess_ci": boot(cs, "pess", "real"),
+            "recall": ratio(cs, "twin", "real"), "recall_ci": draw(cs, "twin", "real"),
+            "exact": ratio(cs, "exact", "real"), "exact_ci": draw(cs, "exact", "real"),
+            "pess": ratio(cs, "pess", "real"), "pess_ci": draw(cs, "pess", "real"),
             "order_recall": ratio(cs, "twin_traded", "traded"),
             "false_fill_rate": ratio(cs, "false_fills", "untraded"),
             "false_fills": sum(c["false_fills"] for c in cs),
@@ -240,7 +274,7 @@ def report(src, out_json=None):
             cs = [c for c in perp if c[key] == v]
             if not cs or not sum(c["real"] for c in cs):
                 continue
-            res["by_" + key][v] = {"recall": ratio(cs, "twin", "real"), "recall_ci": boot(cs, "twin", "real"),
+            res["by_" + key][v] = {"recall": ratio(cs, "twin", "real"), "recall_ci": draw(cs, "twin", "real"),
                                    "exact": ratio(cs, "exact", "real"), "real_usd": sum(c["real"] for c in cs)}
             out.append(f"| {v} | {ci(cs, 'twin', 'real')} | {pct(ratio(cs, 'exact', 'real'))} | "
                        f"{pct(ratio(cs, 'twin_traded', 'traded'))} | {sum(c['real'] for c in cs):,.0f} | "
