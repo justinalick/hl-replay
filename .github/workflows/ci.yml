@@ -238,16 +238,6 @@ jobs:
         run: python3 -I scripts/check_python_docs.py run "$RUNNER_TEMP/stranger/bin/python"
       - name: The README animation is still what the replay gives
         run: '"$RUNNER_TEMP/stranger/bin/python" -I scripts/make_hero.py --check'
-      # release.yml installs each wheel with pytest and nothing else and runs
-      # these tests, on main and on a tag but not on an ordinary pull request.
-      # The two jobs above install numpy, so a test that imported numpy without
-      # `pytest.importorskip` passed every check of its pull request and turned
-      # the release build red once it was on main (0b85f30).
-      - name: Python tests pass without numpy, as the release build runs them
-        run: |
-          python -m venv "$RUNNER_TEMP/bare"
-          "$RUNNER_TEMP/bare/bin/python" -m pip install "$RUNNER_TEMP"/wheels/*.whl pytest
-          "$RUNNER_TEMP/bare/bin/python" -m pytest -q python/tests
 
   wheel-cli:
     # ROADMAP, public good, feature 1: `pip install hyperghost` gives a working
@@ -283,6 +273,17 @@ jobs:
           echo "STRANGER_PY=$py" >> "$GITHUB_ENV"
       - name: check, extract and export with the wheel's hyperghost
         run: python -I scripts/check_wheel_cli.py "$STRANGER_PY"
+      # release.yml installs each wheel with pytest and nothing else and runs
+      # the Python tests on it, on main and on a tag but not on an ordinary
+      # pull request. The Python jobs above run on Linux and install numpy. So
+      # one test that needed numpy, and four that failed on Windows alone,
+      # passed every check of their pull request and turned the release build
+      # red once they were on main (0b85f30). Last, because it adds pytest to
+      # the clean environment.
+      - name: Python tests pass on the wheel with pytest alone, as the release build runs them
+        run: |
+          "$STRANGER_PY" -m pip install pytest
+          "$STRANGER_PY" -m pytest -q python/tests
 
   docs:
     # ROADMAP, public good, feature 6: every notebook runs on the built wheel
