@@ -3,6 +3,9 @@
 Use one single-writer DropCopy per account, market and opening checkpoint.
 The adapter consumes local normalized records. Keep the private journal
 outside the repository. No network credentials are required.
+Nothing here opens a connection, writes a file or logs a record. The example
+and the tests use made-up accounts and orders. Reconciliation.issues holds
+order and trade IDs, so treat it as private too.
 
 ```python
 from hyperghost.account import DropCopy, Order, Fill, Snapshot
