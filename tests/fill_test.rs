@@ -839,3 +839,51 @@ fn an_order_the_matching_skipped_is_not_asked_about() {
         r#"[["cancel",20,"skipped"],["take","bid","99.9","0.03","scheduled"]]"#
     );
 }
+
+/// Post-only order 20 rests in front of order 21 at 99.9. Its scheduled
+/// cancel runs at the head of a block, and then a TWAP slice fills order
+/// 21. The texts have every scheduled trade run ahead of the cancels of
+/// its block, so asked about, order 20 would take the slice. It is left
+/// out.
+#[test]
+fn an_order_canceled_ahead_of_a_scheduled_trade_is_not_asked_about() {
+    use Side::{Ask, Bid};
+    let scheduled_cancel = EventKind::Remove {
+        reason: RemoveReason::Cancel,
+    };
+    let loaded = toy(
+        [
+            vec![resting(5, Bid, 980, 1)],
+            vec![resting(3, Ask, 1001, 5)],
+        ],
+        &[
+            (100, 20, Bid, 999, add(5), Class::Maker),
+            (100, 30, Bid, 990, add(3), Class::Maker),
+            (100, 21, Bid, 999, add(5), Class::Taker),
+            (101, 20, Bid, 999, scheduled_cancel, Class::Lead),
+            (101, 21, Bid, 999, fill(5, 2), Class::Lead),
+            (102, 11, Ask, 1010, add(1), Class::Maker),
+        ],
+        [
+            vec![
+                resting(21, Bid, 999, 2),
+                resting(30, Bid, 990, 3),
+                resting(5, Bid, 980, 1),
+            ],
+            vec![resting(3, Ask, 1001, 5), resting(11, Ask, 1010, 1)],
+        ],
+    );
+    let verified = loaded.verify(ReplayConfig::default()).unwrap();
+    let t = make(verified, TOY, Options::default()).unwrap();
+    let answers: Value = serde_json::from_str(&t.answers).unwrap();
+    assert_eq!(answers["left_out_canceled_after_trade"], 1);
+    assert_eq!(answers["answers"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        block_events(&t, 1),
+        r#"[["cancel",20],["take","bid","99.9","0.03","scheduled"]]"#
+    );
+    for first in [false, true] {
+        let reply = simulate(&t.market, &t.orders, first).unwrap();
+        assert!(!reply.contains("[["), "{reply}");
+    }
+}

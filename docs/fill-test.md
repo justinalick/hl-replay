@@ -76,7 +76,7 @@ One line of JSON per order, for every order, fills as block and size:
 
 ## Which orders are asked
 
-Post-only orders from the recording that were added once, outlived the block they arrived in, were never resized or removed by the exchange, were not placed in front of another order, and had no order placed directly in front of them. Orders canceled after a trade at their price in the same block are left out, because the block number alone can't say which came first, and so are orders that a trade went past (the exchange skipped them); `answers.json` has their count. They come in three groups:
+Post-only orders from the recording that were added once, outlived the block they arrived in, were never resized or removed by the exchange, were not placed in front of another order, and had no order placed directly in front of them. Three kinds of order are left out, and `answers.json` has their count. An order canceled after a trade at its price in the same block, because the block number alone can't say which came first. An order canceled just before a TWAP slice that reaches its price (a scheduled cancel runs at the head of its block too), because here every scheduled trade runs ahead of its block's cancels. And an order that a trade went past, because the exchange skipped it and nothing here can say so. They come in three groups:
 
 1. **Filled**: it traded.
 2. **Passed over**: others traded at its side and price while it rested, and it got nothing. This is where the queue matters.
@@ -98,7 +98,7 @@ Before it writes anything, `make` replays the recording and checks it against th
 
 Two rules for picking orders changed after the first run. Orders canceled after a trade in the same block are now left out, because the first SOL test could not be solved with them in. Orders may now share a price while nothing trades there; before, they could not share it at all.
 
-On 2026-12-28 `make` learned about orders the exchange skips while matching. Its recording has such an order's cancel after the trade that went past it, and the test now has it before, marked `"skipped"`. Before, any recording with one was refused with "is not on the book": about one trade in a hundred goes past an order in the Oxford BTC sample. Neither public recording has one, so both tests are the same files as before.
+On 2026-12-28 `make` learned about orders the exchange skips while matching. Its recording has such an order's cancel after the trade that went past it, and the test now has it before, marked `"skipped"`. Before, any recording with one was refused with "is not on the book": about one trade in a hundred goes past an order in the Oxford BTC sample. The last two kinds of order above are left out since then; one of either among the listed orders had the whole recording refused. Neither public recording has any of this, so both tests are the same files as before.
 
 ## Results on the two public recordings
 
