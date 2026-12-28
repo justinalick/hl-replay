@@ -278,43 +278,16 @@ fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
     out
 }
 
-/// Block time `2026-12-16T19:00:00.123456789` (UTC, no zone) to ns.
+/// Block time `2026-12-16T19:00:00.123456789` (UTC) to ns, read as every
+/// other time in a node's files is ([`crate::node::parse_time_ns`]).
 ///
 /// # Errors
 ///
-/// A message if the text is not of that form.
+/// A message if the text is not of that form or is no time a clock can
+/// show: month 13, 30 February, hour 24, a leap second, a year before 1970
+/// or one past what 64 bits of nanoseconds hold.
 pub fn parse_time(text: &str) -> Result<u64, String> {
-    let bad = || format!("bad block time {text:?}");
-    let (date, rest) = text.split_once('T').ok_or_else(bad)?;
-    let (hms, frac) = rest.split_once('.').unwrap_or((rest, ""));
-    let num = |x: &str| x.parse::<i64>().map_err(|_| bad());
-    let ymd: Vec<_> = date.split('-').collect();
-    let clock: Vec<_> = hms.split(':').collect();
-    if ymd.len() != 3
-        || clock.len() != 3
-        || frac.len() > 9
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(bad());
-    }
-    let (year, month, day) = (num(ymd[0])?, num(ymd[1])?, num(ymd[2])?);
-    // Days from civil (Howard Hinnant's algorithm).
-    let yr = if month <= 2 { year - 1 } else { year };
-    let era = yr.div_euclid(400);
-    let yoe = yr - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days * 86_400 + num(clock[0])? * 3600 + num(clock[1])? * 60 + num(clock[2])?;
-    let mut ns = 0u64;
-    let mut unit = 100_000_000u64;
-    for b in frac.bytes() {
-        ns += u64::from(b - b'0') * unit;
-        unit /= 10;
-    }
-    u64::try_from(secs)
-        .map_err(|_| bad())
-        .map(|s| s * 1_000_000_000 + ns)
+    crate::node::parse_time_ns(text).map_err(|_| format!("bad block time {text:?}"))
 }
 
 /// Read the post-only orders on `assets` and their priority rates from
@@ -1034,5 +1007,21 @@ mod tests {
         assert_eq!(parse_time("2026-04-13T00:00:00.000000001").unwrap() % 10, 1);
         assert!(parse_time("2026-04-13 00:00:00").is_err());
         assert!(parse_time("2026-04-13T00:00:00.1234567890").is_err());
+        // As in the node's other files, a `Z` may follow fractional seconds.
+        assert_eq!(
+            parse_time("2026-04-13T00:00:00.5Z").unwrap(),
+            crate::sim::PRIORITY_FEES_LIVE_NS + 500_000_000
+        );
+        // A time no clock can show is refused. It was read as another moment.
+        for bad in [
+            "2026-13-45T99:99:99",
+            "2026-02-30T00:00:00",
+            "2026-04-13T24:00:00",
+            "2026-04-13T00:00:60",
+            "2026-4-13T00:00:00",
+            "9999-01-01T00:00:00",
+        ] {
+            assert!(parse_time(bad).is_err(), "{bad}");
+        }
     }
 }
