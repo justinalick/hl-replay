@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from operator import index
 from os import PathLike
+import sys
 import tempfile
 from pathlib import Path
 
@@ -74,6 +75,92 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _FIXTURE = Path(__file__).parent / "fixture"
+
+# A table shorter than this is built from lists, one Python object per value.
+# Unpacking bytes costs most of a millisecond before the first row and the
+# lists a tenth of that. The bytes catch up at about five thousand rows
+# without NumPy and at about two and a half thousand with it. One limit
+# above both leaves every shorter table exactly as fast as it was.
+_RAW_ROWS = 8192
+# A table this long is worth importing NumPy for: NumPy takes about 0.04 s
+# to import, and without it a column costs about 0.07 s more per million rows.
+_NUMPY_ROWS = 500_000
+_numpy_failed = False
+
+
+def _numpy(rows: int):
+    """NumPy for a table of ``rows`` rows, or ``None`` for the plain route.
+
+    NumPy turns a column's raw bytes into a column without visiting each
+    value. The plain route needs nothing but Polars and makes a Python
+    number for every value, at about three times the cost. NumPy is used
+    when the program has already imported it, and imported here only for a
+    table long enough to repay the import: never by ``import hyperghost``,
+    and not for a table of a few thousand rows.
+    """
+    global _numpy_failed
+    np = sys.modules.get("numpy")
+    if np is None and rows >= _NUMPY_ROWS and not _numpy_failed:
+        try:
+            import numpy as np
+        except Exception:  # not installed, or broken: the plain route needs neither
+            _numpy_failed = True
+    return np
+
+
+def _column(raw: bytes, code: str, dtype, np) -> pl.Series:
+    """A column from its values' raw bytes in this machine's byte order.
+    ``code`` is the value type, spelled as ``struct`` and NumPy both do."""
+    values = memoryview(raw).cast(code) if np is None else np.frombuffer(raw, dtype=code)
+    return pl.Series("", values, dtype=dtype)
+
+
+def _events_table(session, offset: int = 0, limit: int | None = None,
+                  overrides: dict | None = None) -> pl.DataFrame:
+    """Events ``offset`` to ``offset + limit`` of a session as a frame.
+
+    For a long table the extension hands each column over as raw bytes, so
+    that no Python object is made per value. The frame is the one
+    ``pl.DataFrame`` builds from the lists of ``session.events``, column
+    types included: a column with no value in it has type ``Null`` unless
+    ``overrides`` names another.
+    """
+    overrides = overrides or {}
+    raw = session.events_raw(offset, limit, _RAW_ROWS)
+    if raw is None:  # a short table, or one the bytes cannot carry
+        return pl.DataFrame(session.events(offset, limit), schema_overrides=overrides)
+    rows, columns = raw
+    np = _numpy(rows)
+    out, worked_out = {}, []
+    for name, kind, words, data in columns:
+        out[name] = None
+        if data is None:  # no row has a value
+            continue
+        if kind == "code":  # an index into the words; their count where there is no value
+            words = pl.lit(pl.Series("", [*words, None], dtype=pl.String))
+            codes = pl.lit(_column(data, "B", pl.UInt8, np)).cast(pl.UInt32)
+            worked_out.append(words.gather(codes).alias(name))
+        elif kind == "int":
+            out[name] = _column(data, "q", pl.Int64, np)
+        elif kind == "int_or_none":  # -1 where there is no value
+            col = pl.lit(_column(data, "q", pl.Int64, np))
+            worked_out.append(pl.when(col >= 0).then(col).alias(name))
+        elif kind == "float":
+            out[name] = _column(data, "d", pl.Float64, np)
+        else:  # float_or_none: NaN where there is no value
+            col = pl.lit(_column(data, "d", pl.Float64, np))
+            worked_out.append(pl.when(col.is_not_nan()).then(col).alias(name))
+    # One query for the columns that take work, so that Polars does them
+    # side by side.
+    for col in pl.select(worked_out).get_columns():
+        out[col.name] = col
+    for name, col in out.items():
+        want = overrides.get(name)
+        if col is None or (want is None and col.null_count() == rows):
+            out[name] = pl.Series("", [None], dtype=want or pl.Null).new_from_index(0, rows)
+        elif want is not None:
+            out[name] = col.cast(want)
+    return pl.DataFrame(out)
 
 
 class Live:
@@ -854,14 +941,14 @@ class _Replay:
             raise ValueError("size must be positive")
         offset = 0
         while True:
-            cols = self._session.events(offset, size)
-            if not cols["seq"]:
-                break
-            yield pl.DataFrame(cols, schema_overrides={
+            chunk = _events_table(self._session, offset, size, {
                 "height": pl.UInt64, "size_before": pl.Float64,
                 "size_after": pl.Float64, "remove_reason": pl.String,
             })
-            offset += len(cols["seq"])
+            if chunk.height == 0:
+                break
+            yield chunk
+            offset += chunk.height
 
     def events(self) -> pl.DataFrame:
         """Every joined book event in stream order.
@@ -877,7 +964,7 @@ class _Replay:
         oid of the order it was placed directly in front of; null when it
         joins the back of its level).
         """
-        return pl.DataFrame(self._session.events())
+        return _events_table(self._session)
 
     def blocks(self, depth: int = 1, chunk_blocks: int = 10_000) -> Iterator[pl.DataFrame]:
         """Replay block by block, yielding frames of up to ``chunk_blocks`` rows.
