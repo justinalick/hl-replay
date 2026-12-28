@@ -9,18 +9,20 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
-hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and fills hypothetical orders against the real flow, with exact queue position and latency in blocks. It is free, and you need no node, vendor or account to start.
+<a href="#try-it"><img src="https://raw.githubusercontent.com/justinalick/hyperghost/main/docs/img/queue.svg" alt="Animation: a simulated bid for 10 SOL joins a recorded queue behind 548.39 SOL. Three orders ahead cancel, the last one trades, and the bid fills after 24.7 seconds." width="100%"></a>
 
-**[▶ Replay one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · **[Docs and tutorials](https://justinalick.github.io/hyperghost/)** · [Rust API](https://docs.rs/hyperghost)
+The ghost is your order. Everything around it was recorded. hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and simulates your fills in it, with exact queue position and latency in blocks. Free, with data included.
+
+**[▶ Step through one minute of BTC](https://justinalick.github.io/hyperghost/viewer/)** · **[Run the example](#try-it)** · **[Docs](https://justinalick.github.io/hyperghost/)** · [Rust API](https://docs.rs/hyperghost)
 
 ## Evidence
 
 | | |
 |---|---|
-| **The book is right** | Replayed from one node checkpoint to the next, all **11,939 orders** match, in exact queue order at all 9,255 price levels. Any mismatch stops the run. [How it is tested](https://justinalick.github.io/hyperghost/correctness/) |
-| **The fills are close to real ones** | Hide a real resting order, submit a copy, compare fills. The copy got **64%** of the real fills by value, where **68%** was the most it could find: hiding an order also deletes the trades that hit it. Ten days of BTC, ETH and SOL, July 2026. [Results, intervals and seven other coins](https://justinalick.github.io/hyperghost/fidelity-july/) |
-| **It is fast** | **78 ns** per book update at the median, 327 ns at p99, on an hour of BTC (Oxford data, shared cloud VM). No heap allocation in the replay. [Benchmarks](https://justinalick.github.io/hyperghost/benchmarks/) |
-| **It answers real questions** | Hyperliquid cancels quotes before takers trade. Without that rule, **10.4%** of maker volume would move to quotes their owners had canceled, and at most 0.9% would be added. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
+| **11,939 of 11,939** | orders match after a replay from one node checkpoint to the next, in exact queue order at all 9,255 price levels. Any mismatch stops the run. [How it is tested](https://justinalick.github.io/hyperghost/correctness/) |
+| **64% of a possible 68%** | of real fills found, by value. The test hides a real resting order and submits a copy. Hiding it also deletes the trades that hit it, hence the ceiling. Ten days of BTC, ETH and SOL, July 2026. [Results, intervals and seven other coins](https://justinalick.github.io/hyperghost/fidelity-july/) |
+| **78 ns** | per book update at the median, 327 ns at p99, on an hour of BTC (Oxford data, shared cloud VM). No heap allocation in the replay. [Benchmarks](https://justinalick.github.io/hyperghost/benchmarks/) |
+| **10.4%** | of maker volume would move to quotes their owners had canceled if Hyperliquid did not cancel before takers trade; at most 0.9% would be added. [Study of 681 coin-hours, December 2025](https://justinalick.github.io/hyperghost/cancel-first/) |
 
 ## Try it
 
@@ -28,7 +30,7 @@ hyperghost rebuilds Hyperliquid's order-by-order (L4) book, checks it, and fills
 pip install hyperghost
 ```
 
-Python 3.9+ on Linux, macOS or Windows. No Rust needed.
+Python 3.9+ on Linux, macOS or Windows. This is the run in the animation:
 
 ```python
 import hyperghost
@@ -58,9 +60,9 @@ print(f"filled {size:.2f} SOL at {price} in block {block}")
 filled 10.00 SOL at 53.862 in block 1260150340
 ```
 
-`latency` is the number of blocks from decision to resting order ([measure yours](https://justinalick.github.io/hyperghost/order-latency/)). Every result lists the limits that apply to it in `sim.caveats`, where `sim` is what `simulate` returns.
+`latency` is the number of blocks from decision to resting order ([measure yours](https://justinalick.github.io/hyperghost/order-latency/)). Every result lists the limits that apply to it in `.caveats`.
 
-The install also gives a `hyperghost` command that checks data, extracts markets, follows a live node and exports to hftbacktest: `hyperghost --help`.
+The `hyperghost` command checks data, extracts markets, follows a live node and exports to hftbacktest.
 
 ## Data
 
@@ -81,17 +83,15 @@ The install also gives a `hyperghost` command that checks data, extracts markets
 
 ## How it works
 
-A Rust core with Python bindings.
-
 1. **Read** the node's files and checkpoints ([`node.rs`](https://github.com/justinalick/hyperghost/blob/main/src/node.rs)).
 2. **Replay** each block in Hyperliquid's order: post-only orders, then cancels, then takers ([`replay.rs`](https://github.com/justinalick/hyperghost/blob/main/src/replay.rs), [`book.rs`](https://github.com/justinalick/hyperghost/blob/main/src/book.rs)).
 3. **Check** the book against the next checkpoint, and stop if they differ.
 4. **Simulate** your order: it fills when trades use up the queue ahead of it or cross its price ([`sim.rs`](https://github.com/justinalick/hyperghost/blob/main/src/sim.rs)).
 
-More in the [design notes](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md), the [usage guide](https://justinalick.github.io/hyperghost/usage/), and the [other studies and tools](https://justinalick.github.io/hyperghost/results/). In Rust: `cargo install --locked hyperghost` (1.87+).
+A Rust core with Python bindings. More in the [design notes](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md), the [usage guide](https://justinalick.github.io/hyperghost/usage/), and the [other studies and tools](https://justinalick.github.io/hyperghost/results/). In Rust: `cargo install --locked hyperghost` (1.87+).
 
 ## Cite and license
 
-Cite with [CITATION.cff](https://github.com/justinalick/hyperghost/blob/main/CITATION.cff). See also the [changelog](https://github.com/justinalick/hyperghost/blob/main/CHANGELOG.md), [roadmap](https://github.com/justinalick/hyperghost/blob/main/ROADMAP.md) and [contributing guide](https://github.com/justinalick/hyperghost/blob/main/CONTRIBUTING.md).
+Cite with [CITATION.cff](https://github.com/justinalick/hyperghost/blob/main/CITATION.cff). [Changelog](https://github.com/justinalick/hyperghost/blob/main/CHANGELOG.md), [roadmap](https://github.com/justinalick/hyperghost/blob/main/ROADMAP.md) and [contributing guide](https://github.com/justinalick/hyperghost/blob/main/CONTRIBUTING.md).
 
 Code: MIT or Apache-2.0. The Oxford fixture and `viewer/clip.json` are a modified extract of the Oxford L4 dataset (Albers, Cucuringu, Howison, Shestopaloff, SSRN 6465720; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441)), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [ATTRIBUTION.md](https://github.com/justinalick/hyperghost/blob/main/tests/fixtures/oxford/ATTRIBUTION.md). The bundled outcome models (`hyperghost odds`) are fitted on D. Zhai's Hyperliquid Level-4 dataset ([doi:10.5281/zenodo.24563234](https://doi.org/10.5281/zenodo.24563234)), CC BY 4.0. Node fixtures: our own node, addresses pseudonymized ([README](https://github.com/justinalick/hyperghost/blob/main/tests/fixtures/node/README.md)).

@@ -2,6 +2,8 @@
 
 **Would my order have filled on Hyperliquid, when, and how much was ahead of it?**
 
+![Animation: a simulated bid for 10 SOL joins a real queue behind 548.39 SOL and fills 24.7 seconds later](img/queue.svg)
+
 hyperghost rebuilds Hyperliquid's order-by-order (L4) book from a node's output
 or a public L4 dataset, checks it (against the node's own checkpoints where
 there are any), and fills hypothetical orders against the real flow with exact
