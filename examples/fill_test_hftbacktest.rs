@@ -355,7 +355,8 @@ fn run(
     let (mut out, mut rejected) = (String::new(), 0);
     for (n, o) in orders.iter().enumerate() {
         let theirs = &hbt.orders(0)[&(n as u64)];
-        // It fills all of an order or nothing.
+        // This exchange model fills all of an order or nothing, and it is the
+        // only one that hftbacktest has for order-by-order data.
         let fills = match theirs.status {
             Status::Filled => json!([[block_at(theirs.exch_timestamp), o["sz"]]]),
             _ => json!([]),

@@ -120,16 +120,16 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 
 [hftbacktest](https://github.com/nkaz001/hftbacktest) 0.9.4, the Rust crate, through [`examples/fill_test_hftbacktest.rs`](../examples/fill_test_hftbacktest.rs). The example reads the two public files and nothing else. These settings and limits were written down before the first score.
 
-**Settings.** Its order-by-order (L3) feed with `L3FIFOQueueModel`, `NoPartialFillExchange` (the only exchange model it has for L3), zero latency, no fees, post-only (`GTX`) orders. It runs twice:
+**Settings.** Its order-by-order (L3) feed with `L3FIFOQueueModel`, `NoPartialFillExchange`, zero latency, no fees, post-only (`GTX`) orders. It runs twice:
 
 - *Exact place*: every event gets its own time, and each order arrives between the two events it really arrived between. Cancels arrive after the scheduled trades that open their block and before the rest of it. This is all that the test says, so it is the fairest score of its matching.
 - *Before the block*: each order and cancel arrives just before its block's first event. This is what you get from a feed that has block times only, such as the one `hyperghost export hftbacktest` writes. Compare it with hyperghost's "first in its block".
 
-**What its feed can't express**, so these are not errors in its code:
+**What its order-by-order feed and exchange model can't express**, so these are not errors in its code:
 
 - A trade needs the id of the order it hit. The test doesn't give one, so the example works out whom each trade would have hit had the listed orders never existed, as hyperghost's own run does. Size that finds nobody trades with a made-up order at the back.
 - A paid place in the queue. The feed adds every order at the back, so an order that paid to go ahead stays behind the simulated order.
-- A partial fill. The first trade that reaches an order fills all of it, so an order that really got part of its size can't have the exact size.
+- A partial fill. hftbacktest has an exchange model with partial fills, but only for feeds of price levels (L2). For order-by-order feeds its Rust builder [stops at `unimplemented!()`](https://github.com/nkaz001/hftbacktest/blob/a244a14250b42d97fc305569c93c4117cd5e1dff/hftbacktest/src/backtest/mod.rs#L545-L547) and its Python one says ["L3PartialFillExchange is unsupported"](https://github.com/nkaz001/hftbacktest/blob/a244a14250b42d97fc305569c93c4117cd5e1dff/py-hftbacktest/src/lib.rs#L520-L526) (the same on its main branch on 2026-12-28). So here the first trade that reaches an order fills all of it, and an order that really got part of its size can't have the exact size.
 
 **Results.** "Size it reports" is the size of its fills on the orders that really filled, next to what they really traded.
 
@@ -145,11 +145,11 @@ Run hyperghost yourself with `hyperghost fill-test run sol-test`, or with `--fir
 | hyperghost, first in its block | 35 | 34 | 33 | 2.70 | 0 | 0 |
 
 - **Its queue is right.** Told where each order arrives, it finds every real fill, in the right block. With block times only, it still finds more of them than hyperghost does.
-- **Its sizes are not, on this data.** Many of these orders really got part of their size: 117 of the 293 on SOL and 31 of the 36 on GOLD. It fills all of an order at the first touch, so it reports twice the size really traded on SOL and 36 times on GOLD. Orders of the smallest size can't have this error.
+- **Its sizes are not, on this data.** Many of these orders really got part of their size: 117 of the 293 on SOL and 31 of the 36 on GOLD. With order-by-order data it fills all of an order at the first touch, so it reports twice the size really traded on SOL and 36 times on GOLD. Orders of the smallest size can't have this error.
 - **Paid places explain all 15 wrong fills at the exact place.** In each, the trade hit an order that came later and had paid to go ahead of the listed one, which the feed puts behind it. With block times only, 12 of the 26 are the same, and in the other 14 the trade hit an order that had joined earlier in the listed order's own block.
 - Before the block, it misses three SOL orders that a TWAP slice filled in the block of their cancel: the slice runs before the block's cancels, but here the cancel comes first. Ten more are rejected on arrival, because the last block's book still crosses them. None of the ten really filled.
 
-This says how one version does with these settings on two short windows. Your own feed or exchange model can do better: both limits come from the feed's fields and the one L3 exchange model, not from the queue code.
+This says how one version does with these settings on two short windows. It was not run on price levels (L2), where partial fills work but the queue is an estimate. Your own feed or exchange model can do better: both limits come from the feed's fields and the one L3 exchange model, not from the queue code.
 
 One setting changed after the first run. Cancels first arrived at the end of a block that had no unscheduled trade, and one GOLD order filled wrongly against an order added in that block, after the real one was gone. That was the example's mistake, not hftbacktest's.
 
