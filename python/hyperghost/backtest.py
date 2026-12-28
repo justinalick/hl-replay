@@ -31,7 +31,7 @@ import math
 import os
 import random
 from bisect import bisect_left
-from datetime import datetime, timezone
+from datetime import date, timedelta
 from operator import mul
 from pathlib import Path
 from statistics import NormalDist, mean, stdev
@@ -293,7 +293,8 @@ def _judge(buckets, bucket_s):
     net = sum(b.values())
     out = {"net": net, "low": None, "high": None, "bucket_s": size, "buckets": len(b), "active_buckets": active,
            "days": days, "short_days": short, "day_low": None, "day_high": None,
-           "by_day": [{"day": f"{datetime.fromtimestamp(d * 86_400, timezone.utc):%Y-%m-%d}", "net": x}
+           # Not `datetime.fromtimestamp`: on Windows it takes no time before 1970 or after the year 3000.
+           "by_day": [{"day": (date(1970, 1, 1) + timedelta(days=d)).isoformat(), "net": x}
                       for d, x in sorted(by_day.items())]}
     if not active:
         out["verdict"], out["text"] = "no_trades", "Nothing traded, so there is nothing to judge."

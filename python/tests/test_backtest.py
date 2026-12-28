@@ -335,6 +335,16 @@ def test_a_day_counts_when_it_has_more_than_half_the_data_of_the_fullest():
     assert five["day_high"] - five["net"] == pytest.approx(half, rel=1e-3)
 
 
+def test_a_day_is_labeled_the_same_on_every_system():
+    # The label came from `datetime.fromtimestamp`, which on Windows takes no
+    # time before 1970 or after the year 3000: four tests further down, whose
+    # made-up days lie in 3284, failed there and nowhere else. This one passed
+    # before the change everywhere but on Windows.
+    got = backtest._judge({d * 1440 + m: 1.0 + m % 2 for d in (-1, 0, 20_000, 480_000) for m in range(30)}, 60)
+    assert [d["day"] for d in got["by_day"]] == ["1969-12-31", "1970-01-01", "2024-10-04", "3284-03-12"]
+    assert got["days"] == 4 and got["short_days"] == 0
+
+
 def test_a_verdict_must_also_stand_out_from_day_to_day():
     # Every minute of a day shares that day's drift, so the minutes agree with
     # one another and the days do not.
@@ -615,7 +625,7 @@ def _days_of_hours(monkeypatch, pnl, days, hours=24):
     """Training steps of one UTC day each, with made-up PnL per hour:
     ``pnl(day, variant, hour)``. Returns the config."""
     labels = [f"d{i}" for i in range(days + 1)]
-    midnight = 480_000 * 24  # the hour number of a UTC midnight
+    midnight = 480_000 * 24  # the hour number of a UTC midnight, in the year 3284: any day will do
 
     def bounds(w):
         i = labels.index(w["label"])
