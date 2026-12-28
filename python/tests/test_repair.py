@@ -49,3 +49,32 @@ def test_cannot_publish_late_rows_against_bad_generation():
     with pytest.raises(ValueError):
         log.execution("x", 2)
     log.close()
+
+
+def test_second_bad_range_is_fenced_while_the_first_is_pending():
+    log = RepairLog(":memory:")
+    log.append("g", Derived("label", "long", 5, 12, -1))
+    log.append("g", Derived("feature", "late", 8, 9, -1))
+    assert log.invalidate("g", 1, 5, 5, 6) == 1
+    assert log.invalidate("g", 7, 8, 8, 10) == 2
+    assert all(pending and value is None for _, _, pending, value in log.view("g"))
+    seeds = []
+
+    def seed(checkpoint):
+        seeds.append(checkpoint)
+        return {}
+
+    fixed = log.replay(
+        "g",
+        10,
+        seed,
+        ((h, h) for h in range(2, 13)),
+        lambda state, h, x: {**state, h: x},
+        lambda s, k, n, a, b: sum(s[i] for i in range(a, b + 1)),
+    )
+    assert fixed == 2 and seeds == [1]
+    assert [value for *_, value in log.view("g")] == [17, sum(range(5, 13))]
+    assert log.replay("g", 6, seed, (), None, None) == 0
+    with pytest.raises(ValueError, match="newer"):
+        log.invalidate("g", 1, 2, 3, 4)
+    log.close()

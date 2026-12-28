@@ -18,6 +18,11 @@ Do not submit orders or mutate external state inside callbacks.
 
 view(generation) returns the original row, invalidated flag, pending flag
 and publishable value. Suppress pending rows. Corrected decisions are
-counterfactuals. A failed replay rolls back every replacement. Retry the
+counterfactuals. A second bad range found before the first is repaired is
+fenced at once. One replay then repairs both, so seed receives the earliest
+open checkpoint and the blocks must run from there through the last affected
+or detected height. A failed replay rolls back every replacement. Retry the
 same incident after restart. Use a fresh generation for new source data.
 The caller supplies verified blocks and invokes invalidation on mismatch.
+The store is a local SQLite file. Keep one that holds real fills outside the
+repository. The tests use made-up records.

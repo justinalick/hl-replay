@@ -86,10 +86,10 @@ class RepairLog:
                     raise ValueError("incident conflict")
                 return 0
             if self.db.execute(
-                "SELECT 1 FROM incidents WHERE gen=? AND (done=0 OR detected>=?)",
+                "SELECT 1 FROM incidents WHERE gen=? AND detected>?",
                 (gen, detected),
             ).fetchone():
-                raise ValueError("pending or newer incident")
+                raise ValueError("newer incident")
             self.db.execute(
                 "INSERT INTO incidents VALUES(?,?,?,?,?,0)",
                 (gen, checkpoint, first, last, detected),
@@ -101,18 +101,25 @@ class RepairLog:
             ).rowcount
 
     def replay(self, gen, detected, seed, blocks, step, derive):
-        """Rebuild from a verified seed. Callbacks may only mutate local state."""
+        """Rebuild every pending row. Callbacks may only mutate local state.
+
+        Open incidents are repaired together, from the earliest checkpoint among
+        them, because a row can depend on more than one suspect range.
+        """
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             incident = self.db.execute(
-                "SELECT checkpoint,done FROM incidents WHERE gen=? AND detected=?",
+                "SELECT done FROM incidents WHERE gen=? AND detected=?",
                 (gen, detected),
             ).fetchone()
             if not incident:
                 raise KeyError(detected)
-            checkpoint, done = incident
-            if done:
+            if incident[0]:
                 return 0
+            checkpoint, detected = self.db.execute(
+                "SELECT min(checkpoint),max(detected) FROM incidents WHERE gen=? AND done=0",
+                (gen,),
+            ).fetchone()
             rows = self.db.execute(
                 "SELECT kind,name,first,last FROM derived WHERE gen=? AND pending=1 ORDER BY last,kind,name",
                 (gen,),
@@ -135,8 +142,8 @@ class RepairLog:
                     )
                     i += 1
             self.db.execute(
-                "UPDATE incidents SET done=1 WHERE gen=? AND detected=?",
-                (gen, detected),
+                "UPDATE incidents SET done=1 WHERE gen=?",
+                (gen,),
             )
             return i
 
