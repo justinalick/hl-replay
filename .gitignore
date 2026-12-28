@@ -40,6 +40,9 @@ rustc-ice-*.txt
 !study/fidelity-node/node_sums_20261224_utc.json.gz
 !study/fidelity-july/july_sums.json.gz
 !study/fidelity-paid/paid_sums.json.gz
+!study/fidelity-paid/paid_sums_utc.json.gz
+!study/fidelity-paid/bracket_sums.json.gz
+!study/fidelity-paid/bracket_sums_utc.json.gz
 !study/order-outcomes/scores.json.gz
 
 # Python. `pip install ./terminal` leaves build/ and *.egg-info/ in the

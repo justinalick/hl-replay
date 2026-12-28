@@ -284,6 +284,19 @@ jobs:
         run: |
           "$STRANGER_PY" -m pip install pytest
           "$STRANGER_PY" -m pytest -q python/tests
+      # The events table reads its columns through numpy when numpy is there
+      # (`_events_table` in python/hyperghost/__init__.py). The step above
+      # runs without numpy, and so do the wheel jobs of the release build, so
+      # that route ran on Linux alone, in the Python jobs above. Run its tests
+      # once more with numpy, on every system this job runs on. The import
+      # comes first: without numpy these tests skip, and the step would pass
+      # having tested nothing. Last, because it adds numpy to the clean
+      # environment.
+      - name: The events table's numpy route passes on this system
+        run: |
+          "$STRANGER_PY" -m pip install numpy
+          "$STRANGER_PY" -c "import numpy; print('numpy', numpy.__version__)"
+          "$STRANGER_PY" -m pytest -q python/tests/test_events_table.py
 
   docs:
     # ROADMAP, public good, feature 6: every notebook runs on the built wheel

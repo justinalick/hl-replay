@@ -1,6 +1,6 @@
 # Held-out orders that paid a priority fee: results
 
-Built by `scripts/fidelity_paid.py report` from `paid_sums.json.gz`. Intervals: 95% percentile bootstrap over five-minute buckets of add time (2,000 draws). USD at each order's limit price. The perps are BTC, ETH and SOL.
+Built by `scripts/fidelity_paid.py report` from `paid_sums_utc.json.gz`. Intervals: 95% percentile bootstrap over five-minute UTC clock buckets of add time, shared by all coins and parts (2,000 draws). USD at each order's limit price. The perps are BTC, ETH and SOL.
 
 ## Placement rule against the node's own placements (no fills)
 
@@ -15,34 +15,34 @@ Built by `scripts/fidelity_paid.py report` from `paid_sums.json.gz`. Intervals: 
 
 | | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Twin / exact | Over-fill | False fills | Same queue place |
 |---|---:|---:|---:|---|---|---|---:|---:|---:|
-| Paid and went ahead (`insertBefore`) | 780,042 | 15,464 | 93,396,115 | 68.2% [64.7, 71.2] | 70.2% [66.8, 73.1] | 97.0% [96.2, 97.8] | 0.1% | 21 of 764,578 | 69.4% |
-| Paid, nothing to go ahead of | 332,830 | 4,716 | 42,266,235 | 60.1% [55.0, 64.5] | 63.2% [58.1, 67.3] | 95.2% [91.4, 97.6] | 0.0% | 1 of 328,114 | 67.6% |
-| Post-only, paid nothing | 4,194,015 | 25,276 | 191,597,011 | 73.7% [67.1, 79.9] | 74.6% [68.3, 80.6] | 98.8% [98.1, 99.3] | 0.0% | 0 of 4,168,739 | 69.0% |
-| GTC that came to rest | 16,531 | 2,437 | 43,580,887 | 16.1% [10.8, 22.4] | 16.1% [10.8, 22.4] | 100.0% [100.0, 100.0] | 0.0% | 0 of 14,094 | 96.6% |
-| **All held-out orders** | 5,323,418 | 47,893 | 370,840,248 | 64.0% [59.5, 67.8] | 65.3% [60.9, 68.9] | 97.9% [97.2, 98.5] | 0.0% | 22 of 5,275,525 | 69.1% |
+| Paid and went ahead (`insertBefore`) | 780,042 | 15,464 | 93,396,115 | 68.2% [64.2, 71.5] | 70.2% [66.5, 73.4] | 97.0% [96.1, 97.8] | 0.1% | 21 of 764,578 | 69.4% |
+| Paid, nothing to go ahead of | 332,830 | 4,716 | 42,266,236 | 60.1% [54.7, 64.8] | 63.2% [57.9, 67.9] | 95.2% [91.3, 97.7] | 0.0% | 1 of 328,114 | 67.6% |
+| Post-only, paid nothing | 4,194,015 | 25,276 | 191,597,011 | 73.7% [66.2, 81.5] | 74.6% [67.4, 82.1] | 98.8% [98.1, 99.2] | 0.0% | 0 of 4,168,739 | 69.0% |
+| GTC that came to rest | 16,531 | 2,437 | 43,580,887 | 16.1% [10.3, 22.9] | 16.1% [10.3, 22.9] | 100.0% [100.0, 100.0] | 0.0% | 0 of 14,094 | 96.6% |
+| **All held-out orders** | 5,323,418 | 47,893 | 370,840,248 | 64.0% [57.6, 70.0] | 65.3% [59.2, 71.2] | 97.9% [97.1, 98.5] | 0.0% | 22 of 5,275,525 | 69.1% |
 
 ## Paid and went ahead (`insertBefore`), by coin
 
 | | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Twin / exact | Over-fill | False fills | Same queue place |
 |---|---:|---:|---:|---|---|---|---:|---:|---:|
-| BTC | 452,048 | 10,259 | 79,288,154 | 68.3% [64.0, 71.9] | 70.3% [66.1, 73.8] | 97.2% [96.3, 98.0] | 0.0% | 17 of 441,789 | 63.2% |
-| ETH | 199,171 | 4,084 | 12,573,692 | 69.2% [63.5, 74.2] | 71.9% [67.0, 76.4] | 96.2% [93.3, 98.0] | 0.1% | 2 of 195,087 | 76.9% |
-| SOL | 128,823 | 1,121 | 1,534,270 | 54.5% [48.0, 59.6] | 55.1% [48.5, 60.4] | 98.9% [96.8, 100.5] | 0.3% | 2 of 127,702 | 80.0% |
+| BTC | 452,048 | 10,259 | 79,288,154 | 68.3% [63.6, 72.2] | 70.3% [65.8, 73.9] | 97.2% [96.2, 98.0] | 0.0% | 17 of 441,789 | 63.2% |
+| ETH | 199,171 | 4,084 | 12,573,691 | 69.2% [62.4, 75.2] | 71.9% [65.7, 77.6] | 96.2% [93.6, 97.8] | 0.1% | 2 of 195,087 | 76.9% |
+| SOL | 128,823 | 1,121 | 1,534,270 | 54.5% [47.9, 59.8] | 55.1% [48.9, 60.3] | 98.9% [96.8, 100.6] | 0.3% | 2 of 127,702 | 80.0% |
 
 ## Controls: the same orders with another fee, perps
 
 | Twin pays | Fill recall, went ahead | Fill recall, all that paid | Over-fill, all that paid | False fills | Queue ahead, twin / real |
 |---|---|---|---:|---:|---:|
-| nothing | 41.3% [34.6, 47.4] | 42.6% [36.0, 48.4] | - | - | 2.04 |
-| what the order paid | 68.2% [64.7, 71.2] | 65.7% [62.0, 68.8] | 0.0% | 22 | 1.06 |
-| 100 bp | 294.2% [266.9, 330.1] | 277.7% [249.9, 315.8] | 198.5% | 99,891 | - |
+| nothing | 41.3% [33.8, 48.5] | 42.6% [35.9, 49.2] | - | - | 2.04 |
+| what the order paid | 68.2% [64.2, 71.5] | 65.7% [61.8, 69.3] | 0.0% | 22 | 1.06 |
+| 100 bp | 294.2% [263.5, 333.1] | 277.7% [248.5, 319.6] | 198.5% | 99,891 | - |
 
 ## Paid and went ahead, perps, by how the order ended
 
 | | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Same queue place |
 |---|---:|---:|---:|---:|---:|---:|
 | filled | 8,986 | 8,986 | 75,454,534 | 84.3% | 86.9% | 86.0% |
-| canceled | 770,841 | 6,474 | 17,938,100 | 0.3% | 0.0% | 69.2% |
+| canceled | 770,841 | 6,474 | 17,938,099 | 0.3% | 0.0% | 69.2% |
 
 ## Paid and went ahead, perps, by queue ahead at add (USD)
 
