@@ -93,7 +93,7 @@ impl Tape {
     }
 }
 
-/// Describe an order of `size` at `px` with `ahead` lots before it at its
+/// Describe an order of `own_lots` at `px` with `ahead` lots before it at its
 /// price, from the book and tape at a block's close. `None` if the book has
 /// no two-sided quote or the tape does not reach back a minute.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -101,10 +101,10 @@ pub fn features(
     book: &Book,
     tape: &Tape,
     scale: Scale,
-    (side, px, size, ahead): (Side, Px, Sz, Sz),
+    (side, px, own_lots, ahead): (Side, Px, Sz, Sz),
 ) -> Option<Features> {
-    let div = 10f64.powi(i32::try_from(scale.px_decimals + scale.sz_decimals).ok()?);
-    let usd = |lots: u64, p: Px| lots as f64 * p.0 as f64 / div;
+    let per_usd = 10f64.powi(i32::try_from(scale.px_decimals + scale.sz_decimals).ok()?);
+    let usd = |lots: u64, p: Px| lots as f64 * p.0 as f64 / per_usd;
     let other = match side {
         Side::Bid => Side::Ask,
         Side::Ask => Side::Bid,
@@ -131,7 +131,7 @@ pub fn features(
         .sum();
     let behind = book
         .level(side, px)
-        .map_or(0, |l| l.total.saturating_sub(ahead.0 + size.0));
+        .map_or(0, |l| l.total.saturating_sub(ahead.0 + own_lots.0));
     let imbalance = |n: usize| {
         let sum = |v: &[(Px, f64)]| v.iter().take(n).map(|x| x.1).sum::<f64>();
         let (a, b) = (sum(&own), sum(&opp));
@@ -156,7 +156,7 @@ pub fn features(
         better.ln_1p(),
         bps(px, best).ln_1p(),
         f64::from(px == best),
-        usd(size.0, px).ln_1p(),
+        usd(own_lots.0, px).ln_1p(),
         usd(behind, px).ln_1p(),
         bps(best, opp_best).ln_1p(),
         imbalance(1),
@@ -332,6 +332,7 @@ fn outcomes(events: &[Event]) -> FxHashMap<usize, First> {
 ///
 /// If `one_in` is zero.
 #[allow(clippy::cast_precision_loss)]
+#[allow(clippy::too_many_lines)] // one walk over the blocks, in order
 pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result<Rows, BookError> {
     let mut out = Rows::default();
     let (Some(first), Some(last)) = (events.first(), events.last()) else {

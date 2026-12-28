@@ -2,8 +2,10 @@
 //! hour in the Oxford format.
 //!
 //! ```text
-//! cargo run --release --example predict_rows -- <hour dir> <COIN> <out prefix> <ONE_IN> [--time-gap-s S]
+//! cargo run --release --example predict_rows -- <hour dir> <COIN> <out prefix> <ONE_IN> [--time-gap-s S | --node]
 //! ```
+//!
+//! With `--node`, `<hour dir>` holds a node's own files and checkpoints instead.
 //!
 //! The hour is verified first; a failure is an error and nothing is written.
 //! Writes `<out prefix>.placed.f32` and `<out prefix>.hits.f32`, both
@@ -16,7 +18,7 @@ use std::process::ExitCode;
 
 use hyperghost::predict::{self, FEATURES, First};
 use hyperghost::replay::ReplayConfig;
-use hyperghost::source::{Market, OxfordFiles, Source, Window};
+use hyperghost::source::{Market, NodeDir, OxfordFiles, Source, Window};
 use hyperghost::{Scale, Side};
 use serde_json::json;
 
@@ -33,13 +35,15 @@ fn main() -> ExitCode {
 
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    let (args, gap) = match args {
-        [a @ .., flag, s] if flag == "--time-gap-s" => (a, Some(s.parse::<u64>()?)),
-        a => (a, None),
+    let (args, gap, node) = match args {
+        [a @ .., flag, s] if flag == "--time-gap-s" => (a, Some(s.parse::<u64>()?), false),
+        [a @ .., flag] if flag == "--node" => (a, None, true),
+        a => (a, None, false),
     };
     let [dir, coin, prefix, one_in] = args else {
         return Err(
-            "usage: predict_rows <hour dir> <COIN> <out prefix> <ONE_IN> [--time-gap-s S]".into(),
+            "usage: predict_rows <hour dir> <COIN> <out prefix> <ONE_IN> [--time-gap-s S | --node]"
+                .into(),
         );
     };
     let one_in: u32 = one_in.parse()?;
@@ -48,12 +52,17 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     let scale = Scale::for_coin(coin).ok_or_else(|| format!("unknown coin {coin}"))?;
     let dir = Path::new(dir);
-    let loaded = OxfordFiles {
-        diffs: dir.join("book_diffs.jsonl.gz"),
-        statuses: dir.join("order_statuses.bin.gz"),
-        trades: dir.join("trades.jsonl.gz"),
-    }
-    .load(&Market::perp(coin, scale.sz_decimals), Window::default())?;
+    let market = Market::perp(coin, scale.sz_decimals);
+    let loaded = if node {
+        NodeDir::new(dir, dir).load(&market, Window::default())?
+    } else {
+        OxfordFiles {
+            diffs: dir.join("book_diffs.jsonl.gz"),
+            statuses: dir.join("order_statuses.bin.gz"),
+            trades: dir.join("trades.jsonl.gz"),
+        }
+        .load(&market, Window::default())?
+    };
     let mut cfg = ReplayConfig::default();
     if let Some(s) = gap {
         cfg.max_time_gap_ns = s
