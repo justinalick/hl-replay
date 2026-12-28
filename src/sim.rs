@@ -609,7 +609,8 @@ impl Queue {
     }
 
     /// Free the lists only a resting order's queue needs. The counters stay.
-    fn retire(&mut self) {
+    pub(crate) fn retire(&mut self) {
+        self.prio = None;
         self.ahead_oids = FxHashSet::default();
         self.behind = Vec::new();
         self.outbid = Vec::new();
