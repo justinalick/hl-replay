@@ -254,6 +254,20 @@ def test_the_single_day_report_agrees_with_the_two_day_report(capsys, tmp_path):
     assert f"| **BTC+ETH+SOL** | {days.with_ci(both['groups']['BTC+ETH+SOL']['20261216'], 'recall')} |" in text
 
 
+def test_another_set_of_draws_moves_the_interval_as_far_as_the_way_of_drawing():
+    # docs/corrections.md and docs/fidelity-node.md: on 2026-12-28 the first day's interval went from
+    # [51.8, 68.3], each coin's and each part's buckets drawn separately, to the shared draw's
+    # [52.1, 68.8]. That step says nothing about the orders: other sets of 2,000 draws move either end
+    # of the shared draw as far.
+    cells = [c for c in node.load_cells(read_sums(ROOT / "study/fidelity-node/node_sums_utc.json.gz"))
+             if c["coin"] in ("BTC", "ETH", "SOL")]
+    assert [round(100 * x, 1) for x in node.boot(cells, "twin", "real")] == [51.8, 68.3]
+    lows, highs = zip(*(node.clock_boot(cells, "twin", "real", seed=seed) for seed in range(1, 21)))
+    assert (round(100 * lows[0], 1), round(100 * highs[0], 1)) == (52.1, 68.8)  # the published draws
+    assert (round(100 * min(lows), 1), round(100 * max(lows), 1)) == (51.9, 52.5)
+    assert (round(100 * min(highs), 1), round(100 * max(highs), 1)) == (67.9, 68.9)
+
+
 def test_the_first_published_single_day_intervals_are_kept_under_their_own_name(capsys, tmp_path):
     result, text = single_day(capsys, tmp_path, ROOT / "study/fidelity-node/node_sums.json.gz")
     assert result["bucket_basis"] == node.RELATIVE_BUCKETS
