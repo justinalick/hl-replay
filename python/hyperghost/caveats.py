@@ -171,6 +171,13 @@ def _outside(outside: dict | None) -> list[dict]:
             "a recording whose clock runs behind the node's shows prices too early. The longest a "
             f"strategy went on one message was {worst / 1000:.1f} s."
         )
+        for name, f in outside["feeds"].items():
+            if f.get("moved_rows"):
+                text += (
+                    f" In feed {name!r}, {f['moved_rows']} of {f['messages']} messages were received before "
+                    f"the venue stamped them, by up to {f['moved_max_ms']:.3g} ms, and were moved to the "
+                    "venue's time: the two clocks do not quite agree."
+                )
         if blocks:
             text += (
                 f" In {blocks} blocks an order would have landed before the node had written the "
