@@ -181,6 +181,8 @@ Loading an hour of Oxford-layout files, from compressed files to verified events
 
 **The outputs are the same.** On the four hours and on the fixture, every event, seed and trade, every count of the reconciliation report and the final book were hashed and compared with main's, with and without `HYPERGHOST_FULL_BOOK_CHECK`. `examples/inject_errors` prints the same bytes as on main under both settings: the same 43 of 8,675 injected errors get through, and none of the others is caught by the check that changed.
 
+**One core.** Pinned to one core, where nothing can run side by side, the July BTC hour took 5.05 s [4.83, 6.71] before and 3.25 s [3.02, 3.99] after (seven runs each, taken in turn) and peaked at 653 MB and 655 MB. So a sweep that keeps every core busy still loads in about a third less time, from the other three changes.
+
 **Memory.** Read side by side as first written, the July BTC hour peaked at 711 MB, 9% over main. Two changes brought it back to 653 MB in every run: each piece's list of diffs gets its room before it is filled, and the diffs are parsed once the statuses are, so that the statuses' packed bytes are gone by then.
 
 ### Where an hour's time goes
