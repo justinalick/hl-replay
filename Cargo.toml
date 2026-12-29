@@ -111,3 +111,9 @@ required-features = ["tools"]
 [[example]]
 name = "native_latency"
 required-features = ["server"]
+
+# dhat counts the entire process, including libtest's concurrent allocations.
+[[test]]
+name = "native_alloc"
+required-features = ["server"]
+harness = false
