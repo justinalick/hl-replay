@@ -51,7 +51,11 @@ def review(
     import io
     from bisect import bisect_left
 
-    if tolerance_ms < 0 or horizon_ms <= 0:
+    from .research import _duration_ns
+
+    horizon_ns = _duration_ns(horizon_ms, "horizon")
+    tolerance_ns = _duration_ns(tolerance_ms, "tolerance")
+    if not horizon_ns:
         raise ValueError("invalid clock constraints")
     records = (
         json.loads(raw)
@@ -62,7 +66,7 @@ def review(
     times = b["ts_ns"].to_list()
 
     def mark(i, target):
-        if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ms * 1000000:
+        if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ns:
             return None
         bid, ask = b["bid_px_0"][i], b["ask_px_0"][i]
         return (bid + ask) / 2 if bid and ask and ask > bid else None
@@ -80,7 +84,7 @@ def review(
             before = after = None
             if t is not None and times and times[0] <= t <= times[-1]:
                 before = mark(bisect_left(times, t) - 1, t)
-                target = t + horizon_ms * 1000000
+                target = t + horizon_ns
                 after = mark(bisect_left(times, target), target)
             group["marks"].append(
                 {

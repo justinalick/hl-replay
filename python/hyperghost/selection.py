@@ -11,9 +11,11 @@ from math import isclose
 from pathlib import Path
 
 from .execution import benchmark
+from .research import _duration_ns
 
 
 def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
+    horizon_ns = _duration_ns(horizon_ms, "horizon")
     times = [p[0] for p in trace["marks"]]
     mids = [p[1] for p in trace["marks"]]
     div = trace["divisor"]
@@ -23,7 +25,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
         allocation not in ("fifo", "proportional")
         or clock not in ("after", "asof")
         or model not in ("exact", "predicted")
-        or horizon_ms <= 0
+        or not horizon_ns
     ):
         raise ValueError("invalid scoring options")
 
@@ -33,7 +35,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
         acc = groups[bucket]
         acc["lots"] += q
         acc["quote"] += p * q / div
-        target = t + horizon_ms * 1_000_000
+        target = t + horizon_ns
         j = (
             bisect_left(times, target)
             if clock == "after"
