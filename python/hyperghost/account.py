@@ -112,6 +112,7 @@ class DropCopy:
         self.opening = _integer(opening_position)
         self._orders = {}
         self._clients = {}
+        self._directions = {}
         self._fills = {}
         self._issues = set()
         self._last = -1
@@ -119,6 +120,12 @@ class DropCopy:
 
     def disconnect(self):
         self._resume_after = self._last
+
+    def _direction(self, oid, lots):
+        # Absolute leaves already include early executions. Check the side
+        # when either half arrives, without applying those fills again.
+        if lots and self._directions.setdefault(oid, lots > 0) != (lots > 0):
+            self._issues.add(f"side conflict {oid}")
 
     def ingest(self, account, market, event):
         """Order events are absolute leaves AFTER all preceding executions."""
@@ -139,6 +146,8 @@ class DropCopy:
             ):
                 self._issues.add(f"venue id reused {event.oid}")
                 return
+            if event.oid is not None:
+                self._direction(event.oid, event.remaining or (old.remaining if old else 0))
             self._orders[event.client] = event
         elif isinstance(event, Fill):
             key = (event.oid, event.trade)
@@ -147,6 +156,7 @@ class DropCopy:
                     self._issues.add(f"fill conflict {key}")
                 return
             self._fills[key] = event
+            self._direction(event.oid, event.lots)
             client = self._clients.get(event.oid)
             if client is not None:
                 order = self._orders[client]

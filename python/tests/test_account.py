@@ -68,3 +68,23 @@ def test_restart_replay_and_terminal_conflict():
     assert copy.reconcile(11, cash, done, done).ready
     copy.ingest(*scope, replace(cancel, state="filled"))
     assert "order conflict c" in copy.reconcile(11, cash, done, done).issues
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_wrong_side_is_latched_regardless_of_ack_order(early):
+    journal = DropCopy(*scope, 4)
+    wrong = replace(fill, lots=-3)
+    for event in ((wrong, bid) if early else (bid, wrong)):
+        journal.ingest(*scope, event)
+    snap = replace(cut, position=1, orders=(bid,), fills=(wrong,))
+    assert "side conflict v" in journal.reconcile(10, cash, snap, snap).issues
+
+
+def test_early_fill_checked_against_pending_side_at_terminal_ack():
+    journal = DropCopy(*scope, 4)
+    done = replace(bid, remaining=0, state="filled")
+    wrong = replace(fill, lots=-10)
+    for event in (replace(bid, oid=None, state="pending"), wrong, done):
+        journal.ingest(*scope, event)
+    snap = replace(cut, position=-6, orders=(done,), fills=(wrong,))
+    assert not journal.reconcile(10, cash, snap, snap).ready
