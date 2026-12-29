@@ -71,3 +71,17 @@ def test_an_order_sent_after_the_stop_is_reported_even_when_clear():
     result = audit.observe(12, Reconciliation(cut, ()))
     assert result.cleared_ns == 2 and not result.issues
     assert result.post_inhibit_orders == (late,)
+
+
+def test_disputed_new_order_cannot_disappear_on_recovery():
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    audit.observe(2, Reconciliation(replace(start, cut=2), ("oms position",)))
+    lost = audit.observe(3, Reconciliation(replace(empty, cut=3), ()))
+    assert lost.cleared_ns is None and lost.unresolved == ("bid",)
+    done = replace(bid, remaining=0, state="canceled")
+    wrong = replace(start, cut=4, orders=(replace(done, oid="other"),))
+    assert audit.observe(4, Reconciliation(wrong, ())).cleared_ns is None
+    recovered = replace(start, cut=5, orders=(done,))
+    proof = audit.observe(5, Reconciliation(recovered, ()))
+    assert proof.cleared_ns == 5 and proof.post_inhibit_orders == (done,)
