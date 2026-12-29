@@ -1426,6 +1426,26 @@ mod native {
     }
 
     #[test]
+    fn idle_reader_can_reconnect_at_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idle.sock");
+        let mut publisher = match Publisher::bind(&path, 1, 4096) {
+            Err(e) if restricted(&e) => return,
+            result => result.unwrap(),
+        };
+        let first = UnixStream::connect(&path).unwrap();
+        publisher.service_idle().unwrap();
+        drop(first);
+        let replacement = UnixStream::connect(&path).unwrap();
+        replacement
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        publisher.service_idle().unwrap();
+        publisher.service(Some(&sample(1))).unwrap();
+        assert_eq!(Reader::new(replacement).read().unwrap(), &sample(1));
+    }
+
+    #[test]
     fn stalled_peer_isolated_and_restart_requires_new_reader() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("feed");

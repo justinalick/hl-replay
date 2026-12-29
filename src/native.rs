@@ -451,10 +451,11 @@ impl Publisher {
             match listener.accept() {
                 Ok((socket, _)) => {
                     // A failed setup affects only this incoming connection.
-                    if let Err(e) = self.attach(socket) {
-                        if self.peers.len() < self.max_clients {
+                    match self.attach(socket) {
+                        Err(e) if self.peers.len() < self.max_clients => {
                             eprintln!("native client setup failed: {e}");
                         }
+                        _ => (),
                     }
                 }
                 Err(e)
@@ -487,23 +488,15 @@ mod tests {
 
     #[test]
     fn idle_disconnect_frees_slot_before_next_publish() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("idle.sock");
-        let mut publisher = Publisher::bind(&path, 1, 4096).unwrap();
-        let first = UnixStream::connect(&path).unwrap();
-        publisher.service_idle().unwrap();
+        let mut publisher = Publisher::new(1, 4096);
+        let (tx, first) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        first.shutdown(std::net::Shutdown::Write).unwrap();
         let (extra, _reader) = UnixStream::pair().unwrap();
         assert!(publisher.attach(extra).is_err());
         drop(first);
-        let mut replacement = UnixStream::connect(&path).unwrap();
-        replacement
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        publisher.service_idle().unwrap();
-        publisher.peers[0].socket.write_all(b"x").unwrap();
-        let mut byte = [0];
-        replacement.read_exact(&mut byte).unwrap();
-        assert_eq!(byte, *b"x");
+        let (tx, _replacement) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
     }
 
     #[test]
