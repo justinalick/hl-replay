@@ -50,6 +50,15 @@ function reset() {
   clock = 0;
   flashes.clear();
   $("tape").replaceChildren();
+  showPhases([0, 0, 0, 0]);
+}
+
+// The counts under the ladder, by class, of the block shown last.
+function showPhases(phase) {
+  for (const [name, cls] of [["maker", CLASS.MAKER], ["cancel", CLASS.CANCEL], ["taker", CLASS.TAKER]]) {
+    $("n-" + name).textContent = phase[cls];
+    $("ph-" + name).classList.toggle("on", phase[cls] > 0);
+  }
 }
 
 // Apply one block; when `show` is set, record flashes, the tape and phase counts.
@@ -84,12 +93,7 @@ function applyBlock(b, show) {
     }
   }
   if (show) {
-    $("n-maker").textContent = phase[CLASS.MAKER];
-    $("n-cancel").textContent = phase[CLASS.CANCEL];
-    $("n-taker").textContent = phase[CLASS.TAKER];
-    $("ph-maker").classList.toggle("on", phase[CLASS.MAKER] > 0);
-    $("ph-cancel").classList.toggle("on", phase[CLASS.CANCEL] > 0);
-    $("ph-taker").classList.toggle("on", phase[CLASS.TAKER] > 0);
+    showPhases(phase);
     addTrades(trades, clip.blocks.t_ms[b]);
   }
 }

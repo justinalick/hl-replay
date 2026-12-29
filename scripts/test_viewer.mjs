@@ -30,7 +30,7 @@ const document = {
 };
 const source = readFileSync(new URL("../viewer/viewer.js", import.meta.url), "utf8");
 const viewer = runInNewContext(source + `
-  ({ load(data) { clip = data; reset(); }, applyBlock, draw, fmtPx, fmtSz, updateText })
+  ({ load(data) { clip = data; reset(); }, applyBlock, draw, fmtPx, fmtSz, updateText, seek })
 `, {
   document, performance, window: {}, matchMedia: () => ({ matches: true }),
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -115,3 +115,9 @@ for (let b = 0, start = 0; b < blocks; start = bundled.blocks.end[b++]) {
       `block ${b + 1} counts cancels it does not have`);
   }
 }
+
+// Back at the start no block has run, so no count of the last one may stay.
+viewer.seek(40);
+assert.notDeepEqual(shown().counts, [0, 0, 0]);
+viewer.seek(0);
+assert.deepEqual(shown(), { counts: [0, 0, 0], lit: [false, false, false] });
