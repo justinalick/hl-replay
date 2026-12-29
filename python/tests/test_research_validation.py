@@ -158,3 +158,9 @@ def test_decimal_duration_resolves_to_whole_nanoseconds():
     assert labels["target_ns"][0] == LabelTape.start + 1 + 123
     with pytest.raises(ValueError, match="horizon"):
         tables(LabelTape(), horizon_ms=0.0001234)
+
+
+def test_survival_keeps_one_nanosecond_at_epoch():
+    tape = LabelTape()
+    result = survival(tape, time_ns=tape.start + 1, side="buy", limit=2, horizon_ms=0.000001)
+    assert result["end_ns"] == tape.start + 2 and not result["censored"]
