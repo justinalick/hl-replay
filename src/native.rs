@@ -393,9 +393,11 @@ impl Publisher {
         // A reader can disappear during silence without a write to expose it.
         // Probe only under admission pressure. A half-close of the reader's
         // write side is legal, so require a full hangup or socket error.
+        // Ask for OUT: macOS reports no hangup when no event is asked for,
+        // and calls a half-close a hangup when IN is.
         if self.peers.len() >= self.max_clients {
             self.peers.retain(|peer| {
-                let mut fds = [PollFd::new(&peer.socket, PollFlags::empty())];
+                let mut fds = [PollFd::new(&peer.socket, PollFlags::OUT)];
                 poll(&mut fds, Some(&Timespec::default())).is_err()
                     || !fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
             });
