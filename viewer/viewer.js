@@ -100,17 +100,15 @@ function applyBlock(b, show) {
 
 function addTrades(trades, tMs) {
   const list = $("tape");
-  // A filled ask is a buy by the taker, a filled bid a sell. Best price first.
-  const rows = [...trades].map(([key, sz]) => {
-    const [side, px] = key.split(":").map(Number);
-    return { side, px, sz };
-  }).sort((a, b) => (a.side === 1 ? a.px - b.px : b.px - a.px));
-  for (const t of rows) {
+  // A filled ask is a buy by the taker, a filled bid a sell. One row for each
+  // price, in the order the prices first traded, so the newest ends on top.
+  for (const [key, size] of trades) {
+    const [side, price] = key.split(":").map(Number);
     const li = document.createElement("li");
-    li.className = (t.side === 1 ? "buy" : "sell") + (reduceMotion ? "" : " new");
-    li.title = fmtTime(tMs) + (t.side === 1 ? " buy" : " sell");
-    const px = document.createElement("span"); px.className = "px"; px.textContent = fmtPx(t.px);
-    const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = fmtSz(t.sz);
+    li.className = (side === 1 ? "buy" : "sell") + (reduceMotion ? "" : " new");
+    li.title = fmtTime(tMs) + (side === 1 ? " buy" : " sell");
+    const px = document.createElement("span"); px.className = "px"; px.textContent = fmtPx(price);
+    const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = fmtSz(size);
     li.append(px, sz);
     list.prepend(li);
   }

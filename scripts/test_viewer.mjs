@@ -65,6 +65,10 @@ const shown = () => ({
   counts: phases.map(p => Number(elements["n-" + p].textContent)),
   lit: phases.map(p => Boolean(elements["ph-" + p].classList.on)),
 });
+// The tape from its oldest row to its newest.
+const rows = () => tape.children
+  .map(li => `${li.title} ${li.children[0].textContent} x ${li.children[1].textContent}`)
+  .reverse();
 const KIND = { ADD: 0, FILL: 1, RESIZE: 2, CANCEL: 3, SYSCANCEL: 4, FILLREMOVE: 5, REMOVE: 6 };
 const CLASS = { LEAD: 0, MAKER: 1, CANCEL: 2, TAKER: 3 };
 // A clip from its opening levels and blocks of [side, price, kind, size change, class] events.
@@ -121,3 +125,22 @@ viewer.seek(40);
 assert.notDeepEqual(shown().counts, [0, 0, 0]);
 viewer.seek(0);
 assert.deepEqual(shown(), { counts: [0, 0, 0], lit: [false, false, false] });
+
+// The tape keeps the order the prices traded in. In the first block a TWAP
+// slice sells into the best bid, a post-only bid comes to rest above it and a
+// taker sells into that one: the better price traded last. In the second a
+// sell falls between two buys.
+viewer.load(clipOf({ bids: [[-5, 5, 1]], asks: [[9, 5, 1]] }, [[
+  [0, -5, KIND.FILL, -1, CLASS.LEAD],
+  [0, 5, KIND.ADD, 3, CLASS.MAKER],
+  [0, 5, KIND.FILL, -1, CLASS.TAKER],
+], [
+  [1, 9, KIND.FILL, -1, CLASS.TAKER], [0, 5, KIND.FILL, -1, CLASS.TAKER],
+  [1, 8, KIND.ADD, 2, CLASS.TAKER], [1, 8, KIND.FILL, -1, CLASS.TAKER],
+]]));
+viewer.applyBlock(0, true);
+assert.deepEqual(rows(), ["00:00:00.000 sell 95 x 1", "00:00:00.000 sell 105 x 1"]);
+viewer.applyBlock(1, true);
+assert.deepEqual(rows().slice(2), [
+  "00:00:00.100 buy 109 x 1", "00:00:00.100 sell 105 x 1", "00:00:00.100 buy 108 x 1",
+]);
