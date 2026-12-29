@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: the browser viewer counted a TWAP slice's fills as cancels.** The counts under the [one-minute BTC replay](https://justinalick.github.io/hyperghost/viewer/) added everything the exchange runs at the head of a block to "Cancels". In the bundled minute that is 134 fills from TWAP slices, in 16 of the 611 blocks: eight of those blocks read "Takers and fills 0" beside new rows on the tape, and block 423, which holds 35 such fills and nothing else, read "Cancels 35". A fill at the head of a block now counts with "Takers and fills" and a scheduled cancel with "Cancels". Three smaller faults of the page go with it:
+  - Back at the start of the clip, the counts of the block shown last stayed lit under "block 0". They are now zero.
+  - The tape listed a block's trades best price first, which is the wrong order when a better price trades after a worse one, as in the minute's second block, and no order at all when both sides trade. It now lists them in the order they happened.
+  - A step back or a move of the scrubber emptied the tape and showed the last block's trades alone. The tape now holds the last 40 rows before the position, as it does when the clip plays.
+
+  The page shows a recording; no replay result, clip or library function changes.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
