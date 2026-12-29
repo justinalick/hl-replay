@@ -509,22 +509,28 @@ impl<'a, S: Strategy> Runner<'a, S> {
 
     /// Profit of every fill so far, marked at [`mid_price`].
     /// `None` when the book has no mid and the position is open. `fees`
-    /// includes the post-only priority fees the simulator's orders paid
-    /// ([`Simulator::alo_priority_fees`], charged at placement, filled or
-    /// not), as Python's `simulate` reports them.
+    /// includes the priority fees the simulator's orders paid, as Python's
+    /// `simulate` reports them: post-only orders at placement, filled or not
+    /// ([`Simulator::alo_priority_fees`]), and IOC orders on what they
+    /// filled ([`Simulator::taker_priority_fees`]).
     ///
     /// # Panics
     ///
     /// If a position leaves the signed lot range or raw priority fees
-    /// overflow. For checked accounting, use [`Pnl::try_of_fills`] and
-    /// [`Simulator::try_alo_priority_fees`].
+    /// overflow. For checked accounting, use [`Pnl::try_of_fills`],
+    /// [`Simulator::try_alo_priority_fees`] and
+    /// [`Simulator::taker_priority_fees`].
     #[allow(clippy::cast_precision_loss)]
     pub fn pnl(&self, fees: Fees, scale: Scale) -> Option<Pnl> {
         let mut p = Pnl::of_fills(self.sim.fills(), |id| self.sim.order(id).side, fees, scale);
-        p.fees += self.sim.alo_priority_fees() as f64
-            / (pow10(scale.px_decimals)
-                * pow10(scale.sz_decimals)
-                * crate::priority::RATE_DENOM as f64);
+        let div = pow10(scale.px_decimals)
+            * pow10(scale.sz_decimals)
+            * crate::priority::RATE_DENOM as f64;
+        let taker = self
+            .sim
+            .taker_priority_fees()
+            .expect("taker priority fee overflow");
+        p.fees += self.sim.alo_priority_fees() as f64 / div + taker as f64 / div;
         p.marked_at_mid(self.sim.book(), scale)
     }
 
@@ -657,6 +663,52 @@ mod tests {
         let gross = Pnl::of_fills(&fills, side, Fees::ZERO, scale);
         assert!(close(gross.inventory, 0.0) && close(gross.gross(), -56.0));
         assert!(close(gross.net(), gross.gross()));
+    }
+
+    /// A paid IOC's priority fee is a cost of the run, as in Python's `pnl`.
+    #[test]
+    fn runner_pnl_charges_what_a_paid_ioc_owes() {
+        struct Buy;
+        impl Strategy for Buy {
+            fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
+                if ctx.orders().is_empty() {
+                    ctx.submit(Side::Bid, Px(1000), Sz(100_000), crate::sim::Tif::Ioc);
+                }
+            }
+        }
+        let scale = Scale::perp(5);
+        let event = |ts_ns, oid, side, px| Event {
+            ts_ns,
+            block: None,
+            seq: oid,
+            oid,
+            side,
+            px: Px(px),
+            kind: EventKind::Add {
+                sz: Sz(200_000),
+                insert_before: None,
+            },
+            class: Class::Maker,
+        };
+        let t = crate::sim::PRIORITY_FEES_LIVE_NS;
+        let events = [
+            event(t, 1, Side::Ask, 1000),
+            event(t + 1, 2, Side::Bid, 990),
+        ];
+        let replay = Replay::new(
+            crate::book::Book::default(),
+            &events,
+            ReplayConfig::default(),
+        );
+        // 1 bp of the 100 USDC it fills.
+        let sim =
+            Simulator::unverified(replay, SimConfig::default()).with_taker_priority(10_000, []);
+        let mut run = Runner::new(sim, Buy);
+        run.run().unwrap();
+        assert_eq!(run.sim().fills().len(), 1);
+        let p = run.pnl(Fees::ZERO, scale).unwrap();
+        assert!((p.fees - 0.01).abs() < 1e-12, "{}", p.fees);
+        assert!((p.gross() - p.net() - 0.01).abs() < 1e-9);
     }
 
     #[test]
