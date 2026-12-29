@@ -18,10 +18,14 @@ fn cost_json(input: Option<&str>, options: &str) -> PyResult<String> {
     Ok(v.to_string())
 }
 #[pyfunction]
-fn review_json(input: &str, intents: Option<&str>) -> PyResult<String> {
-    Ok(review::review(input, intents)
-        .map_err(PyValueError::new_err)?
-        .to_string())
+#[pyo3(signature = (input, intents, marks=false))]
+fn review_json(input: &str, intents: Option<&str>, marks: bool) -> PyResult<String> {
+    let result = if marks {
+        review::review_with_marks(input, intents)
+    } else {
+        review::review(input, intents)
+    };
+    Ok(result.map_err(PyValueError::new_err)?.to_string())
 }
 #[pyfunction]
 fn benchmark_data(kind: &str, path: Option<PathBuf>) -> PyResult<String> {

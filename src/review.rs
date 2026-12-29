@@ -146,6 +146,25 @@ impl Group {
 /// # Errors
 /// Fails closed on malformed rows, conflicting identities and invalid accounting.
 pub fn review(fills: &str, intents: Option<&str>) -> Result<Value, String> {
+    aggregate(rows(fills)?, intents)
+}
+
+/// Return the report and its one-based row inputs for optional tape marks.
+/// Only prices and exchange timestamps are retained alongside the report.
+///
+/// # Errors
+/// Same validation as [`review`].
+pub fn review_with_marks(fills: &str, intents: Option<&str>) -> Result<Value, String> {
+    let records = rows(fills)?;
+    let marks: Vec<_> = records
+        .iter()
+        .map(|v| json!({"px": v["px"], "time": v["time"]}))
+        .collect();
+    let report = aggregate(records, intents)?;
+    Ok(json!([report, marks]))
+}
+
+fn aggregate(records: Vec<Value>, intents: Option<&str>) -> Result<Value, String> {
     let mut groups = BTreeMap::<Key, Group>::new();
     if let Some(s) = intents {
         for (idx, v) in rows(s)?.into_iter().enumerate() {
@@ -162,7 +181,7 @@ pub fn review(fills: &str, intents: Option<&str>) -> Result<Value, String> {
     }
     let mut seen = HashMap::new();
     let mut duplicates = vec![];
-    for (idx, v) in rows(fills)?.into_iter().enumerate() {
+    for (idx, v) in records.into_iter().enumerate() {
         let line = idx + 1;
         let identity = (
             field(&v, "coin")?.to_string(),

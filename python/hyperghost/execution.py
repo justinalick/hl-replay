@@ -43,21 +43,15 @@ def review(
     """Review one account locally. Inputs are paths or lists of dicts."""
     raw = _read(fills)
     report = json.loads(
-        native.review_json(raw, None if intent is None else _read(intent))
+        native.review_json(raw, None if intent is None else _read(intent), replay is not None)
     )
     if replay is None:
         return report
-    import csv
-    import io
+    report, records = report
     from bisect import bisect_left
 
     if tolerance_ms < 0 or horizon_ms <= 0:
         raise ValueError("invalid clock constraints")
-    records = (
-        json.loads(raw)
-        if raw.lstrip().startswith("[")
-        else list(csv.DictReader(io.StringIO(raw), skipinitialspace=True))
-    )
     b = replay.top_of_book()
     times = b["ts_ns"].to_list()
 
@@ -76,7 +70,7 @@ def review(
             fill = records[index - 1]
             px = float(fill["px"])
             # Exchange userFills time has only millisecond precision. Exclude the whole tick.
-            t = int(fill["time"]) * 1000000 if fill.get("time") is not None else None
+            t = int(fill["time"]) * 1000000 if fill["time"] not in (None, "") else None
             before = after = None
             if t is not None and times and times[0] <= t <= times[-1]:
                 before = mark(bisect_left(times, t) - 1, t)
