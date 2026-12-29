@@ -315,7 +315,7 @@ def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
     ``ts_ns + horizon``) and ``markout_bps`` = s * (mid_after - px) / px
     * 10,000, with s = +1 for a resting bid and -1 for a resting ask: the
     maker's gain in basis points. A horizon past the window's end gives a
-    null mid and markout.
+    null mid and markout, and so does one where the book has only one side.
 
     Limit: the mid is the replayed book's, which every taker of the block
     has already moved, so short horizons include the trade's own impact.
