@@ -1,13 +1,16 @@
 //! Isolated allocator regression for a warmed block encoder and decoder.
-#![cfg(all(unix, feature = "server"))]
+#[cfg(not(unix))]
+fn main() {}
 
+#[cfg(unix)]
 use hyperghost::native::{Frame, Reader};
 
+#[cfg(unix)]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
-fn warmed_codec_reuses_its_buffers() {
+#[cfg(unix)]
+fn main() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let mut f = Frame {
         revision: 1,
