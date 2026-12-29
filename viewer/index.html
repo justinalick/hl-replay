@@ -60,7 +60,7 @@
   <section class="notes">
     <h2>Reading it</h2>
     <p>Each row is a price with orders resting at it: asks above the spread, bids below. A bar's length is the size resting there. A row lights gold when a resting order at that price trades; a run of gold rows is a taker sweeping through several levels. The thin mark at a row's left edge shows orders added (green or red) and canceled (grey).</p>
-    <p>Hyperliquid sorts each block's actions before it matches them, so a maker canceling in the same block as a taker gets out first. Most of what you see is that: post-only quotes placed and pulled every block, with a few takers in between.</p>
+    <p>Hyperliquid sorts each block's actions before it matches them, so a maker canceling in the same block as a taker gets out first. Most of what you see is that: post-only quotes placed and pulled every block, with a few takers in between. A few blocks open with the exchange's own actions, TWAP slices and scheduled cancels; the counts under the ladder put their fills with the takers and their cancels with the cancels.</p>
     <p>The clip is precomputed by <a href="https://github.com/justinalick/hyperghost">hyperghost</a> from a replay that passes all of its consistency checks, and a test checks that the levels shown here equal the engine's book after every block.</p>
     <p class="muted small" id="source"></p>
     <p class="muted small">The data is licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (<a href="https://doi.org/10.5281/zenodo.18184441">dataset</a>). Changes: one minute of BTC only, aggregated to resting size per price level after each block, trader addresses removed. The dataset's authors do not endorse this page.</p>

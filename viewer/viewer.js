@@ -68,9 +68,13 @@ function applyBlock(b, show) {
     level[1] += COUNT_DELTA[kind];
     if (level[1] <= 0) levels.delete(px); else levels.set(px, level);
     if (!show) continue;
-    phase[ev.class[i]]++;
+    const fill = kind === KIND.FILL || kind === KIND.FILLREMOVE;
+    // What the exchange runs at the head of a block has no count of its own:
+    // a TWAP slice's fills count as fills, a scheduled cancel as a cancel.
+    const cls = ev.class[i];
+    phase[cls !== CLASS.LEAD ? cls : fill ? CLASS.TAKER : CLASS.CANCEL]++;
     const key = side + ":" + px;
-    if (kind === KIND.FILL || kind === KIND.FILLREMOVE) {
+    if (fill) {
       if (d < 0) trades.set(key, (trades.get(key) ?? 0n) - BigInt(d));
       flashes.set(key, { kind: "fill", at: now });
     } else if (kind === KIND.ADD) {
@@ -81,10 +85,10 @@ function applyBlock(b, show) {
   }
   if (show) {
     $("n-maker").textContent = phase[CLASS.MAKER];
-    $("n-cancel").textContent = phase[CLASS.CANCEL] + phase[CLASS.LEAD];
+    $("n-cancel").textContent = phase[CLASS.CANCEL];
     $("n-taker").textContent = phase[CLASS.TAKER];
     $("ph-maker").classList.toggle("on", phase[CLASS.MAKER] > 0);
-    $("ph-cancel").classList.toggle("on", phase[CLASS.CANCEL] + phase[CLASS.LEAD] > 0);
+    $("ph-cancel").classList.toggle("on", phase[CLASS.CANCEL] > 0);
     $("ph-taker").classList.toggle("on", phase[CLASS.TAKER] > 0);
     addTrades(trades, clip.blocks.t_ms[b]);
   }

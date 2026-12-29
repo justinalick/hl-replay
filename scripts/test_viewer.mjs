@@ -22,7 +22,10 @@ const tape = {
 const spread = {};
 const elements = { tape, spread, ladder: { getContext: () => ctx, clientWidth: 600, clientHeight: 660 } };
 const document = {
-  getElementById: id => elements[id] ?? { classList: { toggle() {} } },
+  // One object per id, so a test can read what the page was told to show.
+  getElementById: id => (elements[id] ??= {
+    setAttribute() {}, classList: { toggle(name, on) { this[name] = on; } },
+  }),
   createElement: () => ({ append(...children) { this.children = children; } }),
 };
 const source = readFileSync(new URL("../viewer/viewer.js", import.meta.url), "utf8");
@@ -55,3 +58,60 @@ viewer.load({ ...data, px_base: 10, px_decimals: 3, sz_decimals: 5 });
 assert.equal(viewer.fmtPx(-11), "-0.001");
 assert.equal(viewer.fmtSz(1), "0.00001");
 assert.equal(viewer.fmtSz(max), "90071992547.40991");
+
+// The counts under the ladder, and which of the three are lit.
+const phases = ["maker", "cancel", "taker"];
+const shown = () => ({
+  counts: phases.map(p => Number(elements["n-" + p].textContent)),
+  lit: phases.map(p => Boolean(elements["ph-" + p].classList.on)),
+});
+const KIND = { ADD: 0, FILL: 1, RESIZE: 2, CANCEL: 3, SYSCANCEL: 4, FILLREMOVE: 5, REMOVE: 6 };
+const CLASS = { LEAD: 0, MAKER: 1, CANCEL: 2, TAKER: 3 };
+// A clip from its opening levels and blocks of [side, price, kind, size change, class] events.
+function clipOf(init, blocks) {
+  const ev = { side: [], px: [], kind: [], d: [], class: [] };
+  const end = [];
+  for (const block of blocks) {
+    for (const [side, px, kind, d, cls] of block) {
+      ev.side.push(side); ev.px.push(px); ev.kind.push(kind); ev.d.push(d); ev.class.push(cls);
+    }
+    end.push(ev.kind.length);
+  }
+  return {
+    px_base: 100, px_decimals: 0, sz_decimals: 0, t0_ns: 0, init,
+    blocks: { t_ms: end.map((_, i) => i * 100), end }, ev,
+  };
+}
+const bundled = JSON.parse(readFileSync(new URL("../viewer/clip.json", import.meta.url), "utf8"));
+const blocks = bundled.blocks.end.length;
+
+// The exchange runs TWAP slices and scheduled cancels at the head of a block
+// (Class::Lead in src/event.rs). A slice's fills are fills and a scheduled
+// cancel is a cancel, whatever else the block holds.
+viewer.load(clipOf({ bids: [[-1, 5, 2], [-2, 5, 1]], asks: [[1, 5, 2]] }, [[
+  [1, 1, KIND.FILL, -2, CLASS.LEAD], [1, 1, KIND.FILLREMOVE, 0, CLASS.LEAD],
+  [0, -2, KIND.CANCEL, -5, CLASS.LEAD],
+  [0, -1, KIND.ADD, 1, CLASS.MAKER],
+  [0, -1, KIND.CANCEL, -1, CLASS.CANCEL],
+  [1, 1, KIND.FILL, -1, CLASS.TAKER],
+], [
+  [1, 1, KIND.FILL, -1, CLASS.LEAD],
+]]));
+viewer.applyBlock(0, true);
+assert.deepEqual(shown(), { counts: [1, 2, 3], lit: [true, true, true] });
+viewer.applyBlock(1, true);
+assert.deepEqual(shown(), { counts: [0, 0, 1], lit: [false, false, true] });
+// On the bundled minute: a block with a trade lights "Takers and fills", and
+// "Cancels" is lit only where an order left or shrank without trading.
+viewer.load(bundled);
+for (let b = 0, start = 0; b < blocks; start = bundled.blocks.end[b++]) {
+  tape.replaceChildren();
+  viewer.applyBlock(b, true);
+  const kinds = bundled.ev.kind.slice(start, bundled.blocks.end[b]);
+  const { lit } = shown();
+  if (tape.children.length) assert.ok(lit[2], `block ${b + 1} trades with no fill counted`);
+  if (lit[1]) {
+    assert.ok(kinds.some(k => k !== KIND.ADD && k !== KIND.FILL && k !== KIND.FILLREMOVE),
+      `block ${b + 1} counts cancels it does not have`);
+  }
+}
