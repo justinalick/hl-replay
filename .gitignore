@@ -31,8 +31,10 @@ rustc-ice-*.txt
 !tests/fixtures/**
 !python/hyperghost/fixture/**
 !study/m9/m9_sums.tar.gz
+!study/m9/m9_sums_sorted_before_fix.tar.gz
 !study/m15/m15_sums.tar.gz
 !study/m16/m16_sums.tar.gz
+!study/m16/m16_sums_sorted_before_fix.tar.gz
 !study/m17/m17_sums.tar.gz
 !study/fidelity-node/node_sums.json.gz
 !study/fidelity-node/node_sums_20261224.json.gz
