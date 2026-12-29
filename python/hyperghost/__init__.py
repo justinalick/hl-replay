@@ -379,15 +379,16 @@ class Live:
         """Why ``replica_cmds`` can no longer be read, if it can't."""
         return self._n.priority_error()
 
-    def virtual_order(self, id: int) -> dict:
+    def virtual_order(self, id: int, *, maker_start=0, taker_start=0) -> dict:
         """``state`` (pending, resting, filled, expired, dropped),
         ``reason`` (for dropped), ``ahead`` (while resting), ``remaining``,
         ``fills`` while resting as (block, size), ``taker_fills`` on
         arrival as (block, price, size), ``priority_fee`` in USDC,
         ``priority_jumped`` and ``priority_passed`` (as in
         ``Simulation.orders``), and ``rates_missing``, the blocks whose
-        rates came too late to place it by."""
-        return self._n.virtual_order(id)
+        rates came too late to place it by. Optional offsets skip prior
+        maker and taker executions independently."""
+        return self._n.virtual_order(id, maker_start, taker_start)
 
     def stats(self) -> dict:
         """Blocks, events, latency (node write to book) and per-block cost

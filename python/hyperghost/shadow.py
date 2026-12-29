@@ -13,7 +13,7 @@ class Journal:
     """One virtual probe per new private file. Call capture after each live update."""
 
     def __init__(
-        self, live, path, *, coin, side, px, sz, latency=1, tif="alo", depth=5
+        self, live, path, *, coin, side, px, sz, latency=1, tif="alo", depth=5, delta=False
     ):
         if not live.health()["serving"] or not live.head():
             raise ValueError("unverified session")
@@ -28,6 +28,9 @@ class Journal:
             "tif": tif,
         }
         self.depth = depth
+        self.delta = delta
+        self.offsets = (0, 0)
+        self.sequence = 0
         self.live = live
         self.invalid = False
         self.file = os.fdopen(
@@ -45,7 +48,7 @@ class Journal:
         head = self.live.head()
         self.invalid |= not h["serving"] or not head
         row = {
-            "schema": 1,
+            "schema": 2 if self.delta else 1,
             "intent": self.intent,
             "depth": self.depth,
             "observed_ns": time_ns(),
@@ -53,15 +56,26 @@ class Journal:
             "verified_at": h.get("verified_at"),
             "valid": not self.invalid,
         }
+        if self.delta:
+            row.update(sequence=self.sequence, offsets=self.offsets)
         if not self.invalid:
+            kwargs = {}
+            if self.delta:
+                kwargs = dict(maker_start=self.offsets[0], taker_start=self.offsets[1])
             row.update(
                 book=self.live.l2(self.intent["coin"], self.depth),
-                outcome=self.live.virtual_order(self.id),
+                outcome=self.live.virtual_order(self.id, **kwargs),
             )
             if self.live.head() != head:
                 raise ValueError("concurrent poll")
         self.file.write(json.dumps(row, allow_nan=False) + "\n")
         self.file.flush()
+        if self.delta and not self.invalid:
+            self.sequence += 1
+            self.offsets = (
+                self.offsets[0] + len(row["outcome"]["fills"]),
+                self.offsets[1] + len(row["outcome"]["taker_fills"]),
+            )
         return row
 
     def close(self):
@@ -85,6 +99,7 @@ def parity(replay, path):
             raise ValueError("empty journal")
         first = json.loads(first)
         order = first["intent"]
+        schema = first["schema"]
         if order["coin"] != replay._coin:
             raise ValueError("different market")
         heights = replay._session._active_heights()
@@ -94,9 +109,11 @@ def parity(replay, path):
         def observations():
             nonlocal error
             prev = -1
+            makers = takers = 0
             for i, r in enumerate(chain((first,), map(json.loads, f))):
                 if (
-                    r["schema"] != 1
+                    schema not in (1, 2)
+                    or r["schema"] != schema
                     or not r["valid"]
                     or r["intent"] != order
                     or not r["head"]
@@ -108,7 +125,19 @@ def parity(replay, path):
                 if prev < heights[0] or prev > heights[-1]:
                     error = {"state": "outside_active_window", "row": i}
                     return
-                outcomes.append((prev, r.get("outcome")))
+                outcome = r.get("outcome")
+                if schema == 2:
+                    if (
+                        r.get("sequence") != i
+                        or r.get("offsets") != [makers, takers]
+                        or not outcome
+                        or (makers and outcome["taker_fills"])
+                    ):
+                        error = {"state": "invalid", "row": i}
+                        return
+                    makers += len(outcome["fills"])
+                    takers += len(outcome["taker_fills"])
+                outcomes.append((prev, outcome))
                 yield prev, r["depth"], r["book"]
 
         mismatch = replay._session._first_book_mismatch(observations())
@@ -147,16 +176,27 @@ def parity(replay, path):
     fills = replay.simulate(
         Probe(), latency=heights.index(arrival) - pos + 1
     ).fills.to_dicts()
+    simulated, recorded = [], []
+    cursor = 0
     for i, (height, outcome) in enumerate(outcomes):
         if outcome["state"] == "dropped":
             return dict(state="invalid", row=i, **info)
-        simulated = [
-            [x["height"], x["px"], x["sz"]] for x in fills if x["height"] <= height
-        ]
-        recorded = outcome["taker_fills"] + [
+        start_fill = cursor
+        while cursor < len(fills) and fills[cursor]["height"] <= height:
+            x = fills[cursor]
+            simulated.append([x["height"], x["px"], x["sz"]])
+            cursor += 1
+        batch = outcome["taker_fills"] + [
             [h, order["px"], q] for h, q in outcome["fills"]
         ]
-        if simulated != recorded:
+        if schema == 2:
+            recorded.extend(batch)
+            mismatch = simulated[start_fill:] != batch
+        else:
+            # Legacy rows are cumulative. Check even the old prefix for edits.
+            recorded = batch
+            mismatch = simulated != recorded
+        if mismatch:
             return dict(
                 state="fill_divergence",
                 row=i,

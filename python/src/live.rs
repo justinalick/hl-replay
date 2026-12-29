@@ -407,7 +407,14 @@ impl NativeLive {
 
     /// A hypothetical order as a dict: state, ahead, remaining, fills,
     /// taker_fills.
-    fn virtual_order<'py>(&self, py: Python<'py>, id: usize) -> PyResult<Bound<'py, PyDict>> {
+    #[pyo3(signature = (id, maker_start=0, taker_start=0))]
+    fn virtual_order<'py>(
+        &self,
+        py: Python<'py>,
+        id: usize,
+        maker_start: usize,
+        taker_start: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
         let v = self
             .inner
             .virtual_order(id)
@@ -430,11 +437,18 @@ impl NativeLive {
         {
             d.set_item("ahead", v.ahead().map(|a| a.0 as f64 / sd))?;
             d.set_item("remaining", v.remaining().0 as f64 / sd)?;
-            let fills: Vec<(u64, f64)> =
-                v.fills.iter().map(|(b, z)| (*b, z.0 as f64 / sd)).collect();
+            let fills: Vec<(u64, f64)> = v
+                .fills
+                .get(maker_start..)
+                .ok_or_else(|| PyValueError::new_err("invalid maker offset"))?
+                .iter()
+                .map(|(b, z)| (*b, z.0 as f64 / sd))
+                .collect();
             d.set_item("fills", fills)?;
             let taker: Vec<(u64, f64, f64)> = v
                 .taker_fills
+                .get(taker_start..)
+                .ok_or_else(|| PyValueError::new_err("invalid taker offset"))?
                 .iter()
                 .map(|(b, p, z)| (*b, p.0 as f64 / pd, z.0 as f64 / sd))
                 .collect();
