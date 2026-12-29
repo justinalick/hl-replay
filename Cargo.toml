@@ -32,8 +32,8 @@ sha2 = { version = "0.10", optional = true }
 # Only for `hyperghost serve` (feature "server").
 tungstenite = { version = "0.30", optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["net", "thread"], optional = true }
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "net", "thread"], optional = true }
 
 [features]
 # The `hyperghost` command line as a library function (`cli::run`), so the

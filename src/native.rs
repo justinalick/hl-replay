@@ -1,6 +1,7 @@
 //! Opt-in single-market block stream over Unix sockets. See docs/native-feed.md.
 use crate::Side;
 use crate::live::LiveBlock;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
@@ -389,6 +390,16 @@ impl Publisher {
     /// # Errors
     /// Returns an error if full or nonblocking mode is unavailable.
     pub fn attach(&mut self, socket: UnixStream) -> io::Result<()> {
+        // A reader can disappear during silence without a write to expose it.
+        // Probe only under admission pressure. A half-close of the reader's
+        // write side is legal, so require a full hangup or socket error.
+        if self.peers.len() >= self.max_clients {
+            self.peers.retain(|peer| {
+                let mut fds = [PollFd::new(&peer.socket, PollFlags::empty())];
+                poll(&mut fds, Some(&Timespec::default())).is_err()
+                    || !fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
+            });
+        }
         if self.peers.len() >= self.max_clients {
             return Err(io::Error::other("native client limit"));
         }
@@ -438,13 +449,14 @@ impl Publisher {
     fn turn(&mut self, frame: Option<&Frame>) -> io::Result<bool> {
         if let Some(listener) = &self.listener {
             match listener.accept() {
-                Ok((socket, _)) if self.peers.len() < self.max_clients => {
+                Ok((socket, _)) => {
                     // A failed setup affects only this incoming connection.
                     if let Err(e) = self.attach(socket) {
-                        eprintln!("native client setup failed: {e}");
+                        if self.peers.len() < self.max_clients {
+                            eprintln!("native client setup failed: {e}");
+                        }
                     }
                 }
-                Ok(_) => (),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -472,6 +484,27 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_disconnect_frees_slot_before_next_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("idle.sock");
+        let mut publisher = Publisher::bind(&path, 1, 4096).unwrap();
+        let first = UnixStream::connect(&path).unwrap();
+        publisher.service_idle().unwrap();
+        let (extra, _reader) = UnixStream::pair().unwrap();
+        assert!(publisher.attach(extra).is_err());
+        drop(first);
+        let mut replacement = UnixStream::connect(&path).unwrap();
+        replacement
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        publisher.service_idle().unwrap();
+        publisher.peers[0].socket.write_all(b"x").unwrap();
+        let mut byte = [0];
+        replacement.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"x");
+    }
 
     #[test]
     fn recovered_peer_catches_up_without_an_idle_poll() {
