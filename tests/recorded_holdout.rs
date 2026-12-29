@@ -97,7 +97,13 @@ fn mismatched_end_checkpoint_suppresses_the_report() {
     for output in [historical, forecast] {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(output.stdout, b"");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("checkpoint verification"));
+        let says = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(says.contains("checkpoint verification"));
+        // Which check failed, and where.
+        assert!(
+            says.contains("book after block 1260590000 differs"),
+            "{says}"
+        );
     }
 }
 

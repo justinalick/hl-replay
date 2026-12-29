@@ -104,7 +104,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         return Err("expected node recording".into());
     };
     let (verified, info) = verified_replay(&data, &checkpoints, ReplayConfig::default())
-        .map_err(|_| "node recording failed checkpoint verification")?;
+        .map_err(|e| format!("node recording failed checkpoint verification: {e}"))?;
     let replay = verified.into_replay();
     long_enough(replay.events())?;
     let rows = predict::rows(replay.book(), replay.events(), market.scale, 1)

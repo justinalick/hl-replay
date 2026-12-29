@@ -114,7 +114,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         return Err("expected node recording".into());
     };
     let (verified, report) = verified_replay(&data, &checkpoints, ReplayConfig::default())
-        .map_err(|_| "node recording failed checkpoint verification")?;
+        .map_err(|e| format!("node recording failed checkpoint verification: {e}"))?;
     let replay = verified.into_replay();
     let events = replay.events();
     let added = events

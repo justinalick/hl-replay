@@ -145,7 +145,11 @@ pub(super) fn run(suite: &Suite, source: &str, args: &[String]) -> Result<bool, 
     let input = match args {
         [flag] if flag == "--trace" => None,
         [flag, path] if flag == "--verify-trace" => Some(path),
-        _ => return Err("choose --trace or --verify-trace FILE for block comparisons".into()),
+        _ => {
+            return Err(
+                "choose --vectors, --json, --verify FILE, --trace or --verify-trace FILE (with --seed: --vectors, --trace or --verify-trace FILE)".into(),
+            );
+        }
     };
     let mut traces = BTreeMap::new();
     for case in &suite.cases {
