@@ -61,6 +61,8 @@ Of the 63, 55 sit in blocks that already looked sorted, which this method cannot
 
 The same 681 coin-hours, from the same Oxford files, with `scripts/sorted_labels_run.py` at commit 889e24e. An hour was used only if its three extracts had the SHA-256 values in [m9-hours.tsv](m9-hours.tsv). The BTC hours were run twice, on two machines with different extraction programs, and gave the same files byte for byte. Without `--one-run` the same programs give the published sums. `scripts/m9_pooled.py` and `scripts/priority_rules.py` are unchanged, with the draws and seeds of 0.4.0.
 
+The sums in the repository are from a second run of all 681 hours on 2026-12-28, at commit 20988cf, after [a fix](#a-fix-after-the-run).
+
 Reproduce the pooled figures from the committed sums, in about ten seconds:
 
 ```text
@@ -71,14 +73,17 @@ scripts/m9_reproduce.sh sorted /tmp/sorted
 
 Found in an audit on 2026-12-28. The sort rule labels a post-only order that ran with the takers a taker. The study then read it as a taker's order that came to rest, and let a canceled quote it crossed trade with it. Hyperliquid would have rejected that order: a post-only order never takes. `relabel::one_run_listing` now lists those orders and `study::priority_rules_relabeled` keeps them from taking; `study_sums --one-run` and `priority_sums --one-run` use both.
 
-**The figures on this page were computed before the fix and have not been rerun.** That takes the 681 hours of Oxford files, which the audit did not have. What is known without them:
+**All 681 hours were run again with the fix on 2026-12-28. No figure of the 681 hours on this page changes, and one row of the priority-rule tables changes in its last digit.** The same Oxford files, with `scripts/sorted_labels_run.py` at commit 20988cf, and every hour's three extracts held to the SHA-256 values in [m9-hours.tsv](m9-hours.tsv) as before.
 
-- **Only the cancel-first figures can move, and the share only down.** A canceled quote fills from three sources: trades that printed (10.36% of maker notional), unfilled IOC orders (0.84%) and orders that came to rest (0.10%). The wrong fills are of the third kind. So the 11.30% is too high by at most 0.10 points, and by that much only if every fill of that kind was a wrong one. Which way the markout gaps move is not known; fills of that kind are under 1% of the notional they are measured on.
-- **The third kind barely moved when the labels were corrected:** from 3,174 fills and $43.77 M with the old labels, where the error cannot happen, to 3,190 fills and $43.79 M, of $43.2 bn of maker notional. All of the change is in the 597 hours where a post-only order was relabeled. That is a net change, so it does not bound the error by itself.
-- **On the bundled three-minute BTC fixture the fix changes nothing:** two post-only orders are relabeled there and the sums are the same byte for byte.
-- **The post-only figures do not read these fills** and cannot change.
+- **Cancel-first: 12 wrong fills, worth $2,757.** A canceled quote fills from three sources: trades that printed (10.36% of maker notional), unfilled IOC orders (0.84%) and orders that came to rest (0.10%). The wrong fills were of the third kind, which goes from 3,190 fills and $43,789,442 to 3,178 fills and $43,786,684. Part of the size they had used now fills from the other two, $144 more from prints and $872 more from IOC orders. So canceled quotes get $1,741 less, of $4.88 bn, and the share stays 11.30% [10.10, 12.49]: it is 0.000004 points lower. 672 of the 681 hours give the same sums byte for byte. [m9-results-sorted.md](m9-results-sorted.md) and [sorted-labels-results.md](sorted-labels-results.md) are the same in every digit they print, and no value in [m9-results-sorted.json](m9-results-sorted.json) moves by more than 0.03% of itself.
+- **Priority rules: 12, 20, 31 and 80 fills fewer** to canceled quotes with windows of 1, 2, 4 and 8 blocks, of 973,344 to 3,767,260. 50 of the 681 hours change. One row of [priority-rules-results-sorted.md](priority-rules-results-sorted.md) changes, SOL with windows of eight blocks: the cancel arm's share goes from +73.717% [+65.104, +82.330] to +73.716% [+65.104, +82.329], and the interval of its 1 s gap from [-3.064, -2.112] to [-3.065, -2.112].
+- **The post-only figures, and the fills that really happened, are the same in every hour** of both studies. They do not read these fills.
+- **The fix alone makes the difference.** The 50 hours that change were also run with the code just before the fix (commit bd79f61) and with the fix's own commit (3800a82). The first gives the first run's sums and the second the second run's, byte for byte, in both studies. The other 631 hours are the same in the two runs.
+- **On the two hours with the node's actions, no row that was run again changes.** They are outside the 681, and were run with the code before the fix and after it. With Oxford's labels and with the sort rule's, the rows of the table under [How good are the new labels](#how-good-are-the-new-labels) come out as printed both times, and the sort rule's sums behind them are the same byte for byte. Its rows with the node's own labels, and the figures for the 1,170 cancels below it, are from before the fix and were not run again: their label files were not kept. With the labels kept from 2026-12-14, which cover the 599 blocks that are not one sorted run, the fix changes nothing; those give the node-action rows but for three post-only figures in the last digit (19.363% for 19.362%, +0.141 for +0.142, 18.164% for 18.163%). With windows of eight blocks and the sort rule's labels, the fix takes one fill of 67,592 from canceled quotes in hour 00; no figure for these hours uses such windows.
 
-One real hour was tried and not measured: the download of BTC, 2025-12-02 15:00 UTC, stopped at a server error after 1.5 GB.
+Before the rerun this section gave a bound in its place: the share could only be lower, by at most 0.10 points, which is the whole third source. The 12 fills are 0.4% of that source's 3,190.
+
+`study/m9/m9_sums_sorted.tar.gz` and `study/m16/m16_sums_sorted.tar.gz` now hold the second run. The first run's files for the hours that changed are kept beside them, in `m9_sums_sorted_before_fix.tar.gz` (9 hours) and `m16_sums_sorted_before_fix.tar.gz` (50 hours); put over the second run's, they give the first run back, file for file the two archives at tag v0.15.0. `python/tests/test_sorted_labels_rerun.py` holds this section's figures for the 681 hours to the two sets.
 
 ## What still uses the old labels
 
