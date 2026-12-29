@@ -85,3 +85,20 @@ def test_disputed_new_order_cannot_disappear_on_recovery():
     recovered = replace(start, cut=5, orders=(done,))
     proof = audit.observe(5, Reconciliation(recovered, ()))
     assert proof.cleared_ns == 5 and proof.post_inhibit_orders == (done,)
+
+
+@pytest.mark.parametrize("remaining,state", [(0, "filled"), (6, "open")])
+def test_a_fill_seen_on_a_disputed_cut_cannot_vanish(remaining, state):
+    empty = replace(start, orders=())
+    late = replace(bid, client="late", oid="late", remaining=remaining, state=state)
+    hit = Fill("late-1", "late", 4)
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    seen = replace(empty, cut=2, position=empty.position + 4, orders=(late,), fills=(*empty.fills, hit))
+    audit.observe(2, Reconciliation(seen, ("oms position",)))
+    done = late if not remaining else replace(late, remaining=0, state="canceled")
+    lost = audit.observe(3, Reconciliation(replace(empty, cut=3, orders=(done,)), ()))
+    assert lost.cleared_ns is None and "missing execution history" in lost.issues
+    gone = audit.observe(4, Reconciliation(replace(empty, cut=4), ()))
+    assert gone.cleared_ns is None and gone.unresolved == ("late",)
+    proof = audit.observe(5, Reconciliation(replace(seen, cut=5, orders=(done,)), ()))
+    assert proof.cleared_ns == 5 and proof.post_inhibit_fills == (hit,)

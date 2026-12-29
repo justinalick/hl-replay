@@ -40,6 +40,7 @@ class InhibitAudit:
         self._ack = None
         self._submissions = {}
         self._suspect = {}
+        self._suspect_fills = set()
         self._dispositions = {}
         self._clear = None
 
@@ -78,18 +79,20 @@ class InhibitAudit:
             issues.append("stale cut")
         self._watermark = max(self._watermark, view.cut)
         orders = {o.client: o for o in view.orders}
-        # A disputed cut cannot prove closure, but can reveal new risk.
-        # Preserve the first known venue identity until a clean cut resolves it.
+        # A disputed cut cannot prove closure, but can reveal new risk, from an
+        # order already filled as well as a working one. Preserve its fills and
+        # the first known venue identity until a clean cut resolves them.
         if view.cut > prev.cut:
+            self._suspect_fills.update(view.fills)
             for key, order in orders.items():
-                if order.remaining and (key not in self._suspect or self._suspect[key].oid is None):
+                if key not in self._suspect or self._suspect[key].oid is None:
                     self._suspect[key] = order
         missing = (
             {o.client for o in prev.orders} | self._submissions.keys() | self._suspect.keys()
         ) - orders.keys()
         if missing:
             issues.append("missing order history")
-        if not set(prev.fills).issubset(view.fills):
+        if not self._suspect_fills.union(prev.fills).issubset(view.fills):
             issues.append("missing execution history")
         if view.position != prev.position + sum(
             f.lots for f in set(view.fills) - set(prev.fills)
@@ -110,6 +113,7 @@ class InhibitAudit:
         else:
             self._previous = view
             self._suspect.clear()
+            self._suspect_fills.clear()
         if issues or unresolved:
             self._clear = None
         elif self._clear is None:
