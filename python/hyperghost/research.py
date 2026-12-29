@@ -75,8 +75,9 @@ def survival(replay, *, time_ns, side, limit, horizon_ms=1000, size=None):
         amount = float(size) if isinstance(size, str) else size
         if not _finite(amount) or amount <= 0:
             raise ValueError("bad size")
-    end = time_ns + horizon_ms * 1_000_000
-    if not _finite(end):
+    time_ns = index(time_ns)
+    end = time_ns + _duration_ns(horizon_ms, "horizon")
+    if end > 2**63 - 1:
         raise ValueError("bad cohort horizon")
     ev = replay.events()
     if not len(ev) or time_ns < ev["ts_ns"][0] or time_ns > ev["ts_ns"][-1]:
