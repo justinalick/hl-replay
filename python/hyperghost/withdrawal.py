@@ -39,6 +39,7 @@ class InhibitAudit:
         self._watermark = self._baseline.cut
         self._ack = None
         self._submissions = {}
+        self._suspect = {}
         self._dispositions = {}
         self._clear = None
 
@@ -77,8 +78,14 @@ class InhibitAudit:
             issues.append("stale cut")
         self._watermark = max(self._watermark, view.cut)
         orders = {o.client: o for o in view.orders}
+        # A disputed cut cannot prove closure, but can reveal new risk.
+        # Preserve the first known venue identity until a clean cut resolves it.
+        if view.cut > prev.cut:
+            for key, order in orders.items():
+                if order.remaining and (key not in self._suspect or self._suspect[key].oid is None):
+                    self._suspect[key] = order
         missing = (
-            {o.client for o in prev.orders} | self._submissions.keys()
+            {o.client for o in prev.orders} | self._submissions.keys() | self._suspect.keys()
         ) - orders.keys()
         if missing:
             issues.append("missing order history")
@@ -88,10 +95,12 @@ class InhibitAudit:
             f.lots for f in set(view.fills) - set(prev.fills)
         ):
             issues.append("unexplained position change")
-        for o in prev.orders:
+        for o in (*prev.orders, *self._suspect.values()):
             current = orders.get(o.client)
             if current and (
-                (o.oid is not None and o.oid != current.oid)
+                o.strategy != current.strategy
+                or o.remaining * current.remaining < 0
+                or (o.oid is not None and o.oid != current.oid)
                 or (not o.remaining and o != current)
             ):
                 issues.append("order identity or terminal conflict")
@@ -100,6 +109,7 @@ class InhibitAudit:
             unresolved.update(o.client for o in prev.orders if o.remaining)
         else:
             self._previous = view
+            self._suspect.clear()
         if issues or unresolved:
             self._clear = None
         elif self._clear is None:
