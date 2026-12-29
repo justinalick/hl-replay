@@ -67,7 +67,6 @@ function applyBlock(b, show) {
   const start = b === 0 ? 0 : clip.blocks.end[b - 1];
   const end = clip.blocks.end[b];
   const phase = [0, 0, 0, 0];
-  const trades = new Map(); // "side:px" -> size, for the tape
   const now = performance.now();
   for (let i = start; i < end; i++) {
     const side = ev.side[i], px = ev.px[i], kind = ev.kind[i], d = ev.d[i];
@@ -84,7 +83,6 @@ function applyBlock(b, show) {
     phase[cls !== CLASS.LEAD ? cls : fill ? CLASS.TAKER : CLASS.CANCEL]++;
     const key = side + ":" + px;
     if (fill) {
-      if (d < 0) trades.set(key, (trades.get(key) ?? 0n) - BigInt(d));
       flashes.set(key, { kind: "fill", at: now });
     } else if (kind === KIND.ADD) {
       if (flashes.get(key)?.kind !== "fill") flashes.set(key, { kind: "add", at: now });
@@ -94,18 +92,34 @@ function applyBlock(b, show) {
   }
   if (show) {
     showPhases(phase);
-    addTrades(trades, clip.blocks.t_ms[b]);
+    addTrades(tradesOf(b), clip.blocks.t_ms[b], true);
   }
 }
 
-function addTrades(trades, tMs) {
+// The size traded at each price in a block, as "side:px" -> size, in the
+// order the prices first traded.
+function tradesOf(b) {
+  const ev = clip.ev;
+  const trades = new Map();
+  for (let i = b === 0 ? 0 : clip.blocks.end[b - 1]; i < clip.blocks.end[b]; i++) {
+    const kind = ev.kind[i], d = ev.d[i];
+    if ((kind === KIND.FILL || kind === KIND.FILLREMOVE) && d < 0) {
+      const key = ev.side[i] + ":" + ev.px[i];
+      trades.set(key, (trades.get(key) ?? 0n) - BigInt(d));
+    }
+  }
+  return trades;
+}
+
+// Put a block's trades on the tape. Rows marked `fresh` arrive lit.
+function addTrades(trades, tMs, fresh) {
   const list = $("tape");
   // A filled ask is a buy by the taker, a filled bid a sell. One row for each
   // price, in the order the prices first traded, so the newest ends on top.
   for (const [key, size] of trades) {
     const [side, price] = key.split(":").map(Number);
     const li = document.createElement("li");
-    li.className = (side === 1 ? "buy" : "sell") + (reduceMotion ? "" : " new");
+    li.className = (side === 1 ? "buy" : "sell") + (fresh && !reduceMotion ? " new" : "");
     li.title = fmtTime(tMs) + (side === 1 ? " buy" : " sell");
     const px = document.createElement("span"); px.className = "px"; px.textContent = fmtPx(price);
     const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = fmtSz(size);
@@ -118,7 +132,17 @@ function addTrades(trades, tMs) {
 function seek(block) {
   reset();
   const target = Math.max(0, Math.min(block, clip.blocks.end.length));
-  for (let b = 0; b < target; b++) applyBlock(b, b >= target - 1);
+  for (let b = 0; b < target - 1; b++) applyBlock(b, false);
+  // The tape holds the last trades before the position, as it does when the
+  // clip has played up to it. Only the last block's rows arrive lit.
+  const older = [];
+  for (let b = target - 2, rows = 0; b >= 0 && rows < TAPE_ROWS; b--) {
+    const trades = tradesOf(b);
+    rows += trades.size;
+    older.unshift([trades, b]);
+  }
+  for (const [trades, b] of older) addTrades(trades, clip.blocks.t_ms[b], false);
+  if (target > 0) applyBlock(target - 1, true);
   nextBlock = target;
   clock = target > 0 ? clip.blocks.t_ms[target - 1] : 0;
   updateText();

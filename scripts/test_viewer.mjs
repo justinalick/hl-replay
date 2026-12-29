@@ -18,6 +18,7 @@ const tape = {
   children: [],
   replaceChildren() { this.children = []; },
   prepend(item) { this.children.unshift(item); },
+  get lastChild() { return { remove: () => this.children.pop() }; },
 };
 const spread = {};
 const elements = { tape, spread, ladder: { getContext: () => ctx, clientWidth: 600, clientHeight: 660 } };
@@ -29,13 +30,15 @@ const document = {
   createElement: () => ({ append(...children) { this.children = children; } }),
 };
 const source = readFileSync(new URL("../viewer/viewer.js", import.meta.url), "utf8");
-const viewer = runInNewContext(source + `
-  ({ load(data) { clip = data; reset(); }, applyBlock, draw, fmtPx, fmtSz, updateText, seek })
+// A viewer for a reader who asked for reduced motion, or one who did not.
+const open = reduceMotion => runInNewContext(source + `
+  ({ load(data) { clip = data; reset(); }, applyBlock, draw, fmtPx, fmtSz, fmtTime, updateText, seek, stepOnce })
 `, {
-  document, performance, window: {}, matchMedia: () => ({ matches: true }),
+  document, performance, window: {}, matchMedia: () => ({ matches: reduceMotion }),
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
   fetch: () => new Promise(() => {}), // Supply synthetic clips directly.
 });
+const viewer = open(true);
 const max = Number.MAX_SAFE_INTEGER;
 const data = {
   px_base: 0, px_decimals: 0, sz_decimals: 0, t0_ns: 0,
@@ -144,3 +147,27 @@ viewer.applyBlock(1, true);
 assert.deepEqual(rows().slice(2), [
   "00:00:00.100 buy 109 x 1", "00:00:00.100 sell 105 x 1", "00:00:00.100 buy 108 x 1",
 ]);
+
+// The tape is the last trades before the position, whichever way the reader
+// came: stepping forward, stepping back or dragging the scrubber.
+const forward = [[]];
+viewer.load(bundled);
+for (let k = 1; k <= blocks; k++) {
+  viewer.stepOnce();
+  forward.push(rows());
+}
+assert.equal(forward[blocks].length, 40, "the bundled minute fills the tape");
+for (let k = blocks; k >= 0; k--) {
+  viewer.seek(k);
+  assert.deepEqual(rows(), forward[k], `tape at block ${k}`);
+}
+// For a reader who sees motion, only the last block's trades arrive lit.
+const moving = open(false);
+moving.load(bundled);
+for (let k = 1; k <= blocks; k++) {
+  moving.seek(k);
+  const now = moving.fmtTime(bundled.blocks.t_ms[k - 1]);
+  for (const li of tape.children) {
+    assert.equal(li.className.endsWith(" new"), li.title.startsWith(now), `${li.title} at block ${k}`);
+  }
+}
