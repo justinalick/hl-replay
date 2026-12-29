@@ -120,3 +120,11 @@ def test_the_rebuilt_book_is_the_replay_book():
     mine = [(s, p, o, b.levels[s][p][o]) for s in ("bid", "ask")
             for p in sorted(b.levels[s], reverse=(s == "bid")) for o in b.levels[s][p]]
     assert mine == list(end.select("side", "px", "oid", "sz").iter_rows())
+
+
+def test_markouts_do_not_bridge_one_sided_book():
+    top = pl.DataFrame({"ts_ns": [0, MS, 2 * MS], "bid_px_0": [9, 9, 11],
+                        "ask_px_0": [11, None, 13]})
+    rows = m._markout_rows([(0, 1, "bid", 10, 1)], top, [1, 1.5, 2])
+    assert rows["mid_after"].to_list() == [None, None, 12]
+    assert rows["markout_bps"].to_list() == [None, None, 2000]

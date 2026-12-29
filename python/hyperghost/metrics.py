@@ -341,8 +341,7 @@ def _markouts(ev, tob, hs):
 
 
 def _markout_rows(fills, tob, hs):
-    mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid")).filter(
-        pl.col("mid").is_not_null())
+    mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid"))
     ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
     last = ts[-1] if ts else None
     rows = []
