@@ -22,7 +22,7 @@ class Reader:
 
     def virtual_order(self, id, maker_start=0, taker_start=0):
         takers = [[2, 99, 1]] if self.height >= 2 else []
-        makers = [[3, 100, 2]] if self.height >= 3 else []
+        makers = [[3, 2]] if self.height >= 3 else []
         return dict(state="resting", fills=makers[maker_start:],
                     taker_fills=takers[taker_start:])
 
