@@ -198,6 +198,10 @@ def test_a_paying_order_live():
                 break
         v = live.virtual_order(i)
         assert v["state"] == "filled"
+        count = len(v["taker_fills"])
+        assert live.virtual_order(i, taker_start=count)["taker_fills"] == []
+        with pytest.raises(ValueError, match="offset"):
+            live.virtual_order(i, taker_start=count + 1)
         paid = sum(p * z for _, p, z in v["taker_fills"])
         assert v["priority_fee"] == pytest.approx(paid * 1e-4)
         assert live.priority_error() is None

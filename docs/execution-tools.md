@@ -159,6 +159,8 @@ with Journal(live, "probe.jsonl", coin="SOL", side="bid", px=80, sz=1) as journa
 print(parity(replay, "probe.jsonl"))
 ```
 
+Pass `delta=True` to `Journal` for long sessions. Schema 2 stores only new maker and taker fills per capture, with a sequence number and prior fill counts. Parity checks both counts and rejects skipped or reordered rows. The default schema 1 keeps cumulative fills for older readers.
+
 Run `python -m hyperghost parity --source source.json --options '{"path":"probe.jsonl"}'`. Inspect the first mismatch. Inactive chain arrivals cannot be exactly replayed on a coin-active tape. The report exposes both heights and withholds a match. Compare recorded L2 and cumulative fills only. A non-serving observation invalidates the session. Poll gaps between captures and unobserved queue changes remain limitations.
 
 ### 12: Compare matching engines
