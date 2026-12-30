@@ -3801,7 +3801,6 @@ mod tests {
         );
     }
 
-    /// A long run reports its recent blocks, not its first million.
     #[test]
     fn reused_record_buffer_keeps_partial_lines_separate() {
         let mut t = Tail::new(Stream::Fills, PathBuf::new());
@@ -3814,9 +3813,10 @@ mod tests {
         assert_eq!(t.partial, b"{\"");
         let got = t.pop().unwrap();
         assert_eq!(got.line.as_ptr(), ptr);
-        assert_eq!(got.line, line);
+        assert_eq!(got.line.as_slice(), line);
     }
 
+    /// A long run reports its recent blocks, not its first million.
     #[test]
     fn samples_keep_the_last_ones() {
         let mut v = Vec::new();
