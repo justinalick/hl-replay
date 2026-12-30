@@ -123,6 +123,8 @@ def test_a_missing_hour_splits_the_run_and_is_named(tmp_path, pieces):
     for row in got["rows"]:
         [w] = row["windows"]
         a, b = w["stretches"]
+        # Each stretch starts a fresh clock, so two blocks have no preceding interval.
+        assert row["delay_ms"] == pytest.approx(row["latency"] * 1000 * w["seconds"] / (w["blocks"] - 2))
         assert (a["from"], a["hours"], b["from"], b["hours"]) == ("2026-07-19T00:00Z", 2, "2026-07-19T03:00Z", 3)
         assert "02:00Z is missing: lost blocks" in a["ended"] and b["ended"] is None
         assert w["left_out"] == [{"hour": "2026-07-19T02:00Z", "reason": "lost blocks"}]

@@ -426,6 +426,7 @@ def _numbers(ts, mids, sim, job, market):
             "unpaid_funding_hours": 0 if rates is not None else len(hours),
             "fills": sim.fills.height, "position": float(sim.pnl["position"]), "blocks": len(ts),
             "seconds": (ts[-1] - ts[0]) / 1e9 if ts else 0.0,
+            "_intervals": max(len(ts) - 1, 0),
             "_buckets": _buckets(ts, mids, sim, paid, job["bucket_s"] * 10**9)}
 
 
@@ -448,7 +449,7 @@ def _stretch(windows, jobs):
 
 
 def _row(r):
-    return {k: v for k, v in r.items() if k != "_buckets"}
+    return {k: v for k, v in r.items() if k not in ("_buckets", "_intervals")}
 
 
 def _together(rows):
@@ -526,7 +527,8 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     - ``rows``: per delay, ``net`` with its interval and verdict (see
       :func:`interval`), ``delay_ms`` (the delay times the average time
       between blocks that touch the coin; None if the delay is not a whole
-      number of blocks) and one row per window. Delays given as a dict
+      number of blocks or there are no observed intervals) and one row per
+      window. Delays given as a dict
       (:meth:`hyperghost.Delays.to_dict`) are named here, and in the three
       fields below, by :meth:`hyperghost.Delays.describe`: their samples
       stay in ``config`` alone.
@@ -568,9 +570,12 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     rows = []
     for i, k in enumerate(lat):
         mine = runs[i::len(lat)]
-        blocks = sum(r["blocks"] for r in mine)
+        # A stretch of N blocks contributes N-1 measured intervals. There is
+        # no observed delay from one independent run to the next.
+        intervals = sum(r["_intervals"] for r in mine)
+        fixed = isinstance(k, int) and not isinstance(k, bool)
         rows.append({"latency": hyperghost.Delays.from_dict(k).describe() if isinstance(k, dict) else k,
-                     "delay_ms": k * 1000 * sum(r["seconds"] for r in mine) / blocks if whole and blocks else None,
+                     "delay_ms": k * 1000 * sum(r["seconds"] for r in mine) / intervals if fixed and intervals else None,
                      **_judge(_together(mine), size), "fills": sum(r["fills"] for r in mine),
                      "windows": [_row(r) for r in mine]})
 
