@@ -268,18 +268,24 @@ impl Book {
                 self.add(e.oid, e.side, e.px, sz, insert_before)
             }
             EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
-                self.check_identity(e)?;
-                self.fill(e.oid, before, after)
+                let slot = *self.index.get(&e.oid).ok_or(BookError::UnknownOid(e.oid))? as usize;
+                Self::check_identity(&self.nodes[slot], e)?;
+                self.fill_slot(slot, before, after)
             }
             EventKind::Remove { .. } => {
-                self.check_identity(e)?;
-                self.remove(e.oid).map(|_| ())
+                let std::collections::hash_map::Entry::Occupied(entry) = self.index.entry(e.oid)
+                else {
+                    return Err(BookError::UnknownOid(e.oid));
+                };
+                Self::check_identity(&self.nodes[*entry.get() as usize], e)?;
+                let slot = entry.remove();
+                self.unlink(slot);
+                Ok(())
             }
         }
     }
 
-    fn check_identity(&self, e: &Event) -> Result<(), BookError> {
-        let n = &self.nodes[*self.index.get(&e.oid).ok_or(BookError::UnknownOid(e.oid))? as usize];
+    fn check_identity(n: &Node, e: &Event) -> Result<(), BookError> {
         if n.side != e.side {
             return Err(BookError::Mismatch {
                 oid: e.oid,
@@ -396,7 +402,12 @@ impl Book {
     /// larger than `before`.
     pub fn fill(&mut self, oid: u64, before: Sz, after: Sz) -> Result<(), BookError> {
         let slot = *self.index.get(&oid).ok_or(BookError::UnknownOid(oid))? as usize;
+        self.fill_slot(slot, before, after)
+    }
+
+    fn fill_slot(&mut self, slot: usize, before: Sz, after: Sz) -> Result<(), BookError> {
         let n = self.nodes[slot];
+        let oid = n.oid;
         if n.sz != before || after > before {
             return Err(BookError::BadFill {
                 oid,
@@ -422,6 +433,10 @@ impl Book {
     /// Returns [`BookError::UnknownOid`] if `oid` does not rest.
     pub fn remove(&mut self, oid: u64) -> Result<Sz, BookError> {
         let slot = self.index.remove(&oid).ok_or(BookError::UnknownOid(oid))?;
+        Ok(self.unlink(slot))
+    }
+
+    fn unlink(&mut self, slot: u32) -> Sz {
         let n = self.nodes[slot as usize];
         if n.prev != NIL {
             self.nodes[n.prev as usize].next = n.next;
@@ -444,7 +459,7 @@ impl Book {
         }
         self.zero_sized -= usize::from(n.sz.0 == 0);
         self.free.push(slot);
-        Ok(n.sz)
+        n.sz
     }
 
     /// Best bid price: the highest price with size resting.
@@ -754,6 +769,32 @@ mod tests {
         assert_eq!((copy.order_capacity(), copy.level_capacity()), (100, 40));
         assert_eq!(copy.snapshot(), b.snapshot());
         copy.check_structure().unwrap();
+    }
+
+    #[test]
+    fn slot_reuse_rejects_mismatches_without_unlinking() {
+        let mut b = Book::default();
+        b.add(1, Side::Ask, Px(7), Sz(4), None).unwrap();
+        b.remove(1).unwrap();
+        b.add(2, Side::Bid, Px(5), Sz(8), None).unwrap();
+        let mut e = Event {
+            block: Some(9),
+            ts_ns: 1,
+            seq: 1,
+            oid: 2,
+            side: Side::Ask,
+            px: Px(5),
+            class: crate::event::Class::Cancel,
+            kind: EventKind::Remove {
+                reason: crate::event::RemoveReason::Cancel,
+            },
+        };
+        assert!(matches!(b.apply(&e), Err(BookError::Mismatch { .. })));
+        assert_eq!(b.size_of(2), Some(Sz(8)));
+        e.side = Side::Bid;
+        b.apply(&e).unwrap();
+        assert!(b.is_empty());
+        b.check_structure().unwrap();
     }
 
     #[test]
