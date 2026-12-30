@@ -571,3 +571,14 @@ def test_cli_new_options(db, tmp_path, monkeypatch, capsys):
     main()
     r = json.loads(capsys.readouterr().out)
     assert r["weighted_net_bps"] == 1000 and r["rank"] == 1
+
+
+@pytest.mark.parametrize(("bid", "ask"), [("2.997", "3.003"), ("99.9", "100.1")])
+def test_exact_band_edges_are_visible_and_cover_the_band(db, bid, ask):
+    levels = {"bids": [[bid, 1]], "asks": [[ask, 1]]}
+    store.append(db, [("BTC", "book", t, t, levels) for t in (0, 100)])
+    report = result(db, "liquidity", band_bps=10)
+    for side, price in (("bids", bid), ("asks", ask)):
+        assert report["latest"][side]["usd"] == float(price)
+        assert report["latest"][side]["band_covered"]
+        assert report[side + "_overlap"] == 1

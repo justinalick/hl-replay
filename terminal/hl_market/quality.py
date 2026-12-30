@@ -202,20 +202,22 @@ class Market:
         }
         self.release(t, True)
         if not self.marks:
+            # Compare raw decimal prices at the inclusive band boundary.
+            radius = mid * Decimal(str(self.band)) / 10000
             sample = {}
             for key in ("bids", "asks"):
-                sample[key] = {
-                    p: q
-                    for p, q in b[key]
-                    if abs(p - b["mid"]) <= b["mid"] * self.band / 10000
-                }
+                sample[key] = {}
+                for (raw, _), (p, q) in zip(data[key], b[key], strict=True):
+                    if abs(Decimal(str(raw)) - mid) > radius:
+                        # book() has already verified best-to-worst ordering.
+                        break
+                    sample[key][p] = q
                 dollars = [p * q for p, q in sample[key].items()]
                 total = sum(dollars)
                 self.latest[key] = {
                     "usd": total,
                     "largest_level_share": ratio(max(dollars, default=0), total),
-                    "band_covered": abs(b[key][-1][0] - b["mid"])
-                    >= b["mid"] * self.band / 10000,
+                    "band_covered": abs(Decimal(str(data[key][-1][0])) - mid) >= radius,
                 }
             self.enqueue(t, sample)
 
