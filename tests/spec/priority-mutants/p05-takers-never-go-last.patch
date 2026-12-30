@@ -1,13 +1,13 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index a289c55..a91ba20 100644
+index 9c83a5f..82afe7f 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -867,7 +867,7 @@ impl State {
-     /// historical takers: from the fees' launch, in a block where a taker
-     /// paid one, or in every block when the data does not say.
+@@ -1009,7 +1009,7 @@ impl State {
      fn takers_go_last(&self, b: &Batch) -> bool {
--        b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
-+        false && b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
-     }
- 
-     /// Take the paying IOC orders due in this batch, at the start of its
+         // Ranked arrivals also establish payment, even when a resumed
+         // window only supplied detailed ranks and no block summary.
+-        b.ts_ns >= PRIORITY_FEES_LIVE_NS
++        false && b.ts_ns >= PRIORITY_FEES_LIVE_NS
+             && (self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+                 || self
+                     .ranked

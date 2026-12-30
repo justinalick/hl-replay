@@ -56,7 +56,8 @@
 //!
 //! **Impact mode** ([`SimConfig::impact`], DESIGN.md section 7). A
 //! hypothetical taker takes size from the historical orders it hits, in
-//! queue order, and every later event sees what is left: later
+//! queue order. When a historical taker crosses a hypothetical maker,
+//! only its unfilled remainder rests. Every later event sees what is left: later
 //! hypothetical takers, post-only cross checks, queue places, and
 //! historical fills, which trade only what is left of their order (what
 //! they cannot take is lost, not passed deeper: the taker's limit is not in
@@ -541,7 +542,7 @@ impl Queue {
                 return 0;
             }
             if self.ahead > 0 {
-                self.owed += match pool {
+                let deferred = match pool {
                     None => traded,
                     Some(ref mut p) => {
                         let r = traded
@@ -551,6 +552,9 @@ impl Queue {
                         r
                     }
                 };
+                // One block can turn over more than a level can hold at once.
+                // Settlement can never consume more than the remaining u64 lots.
+                self.owed = self.owed.saturating_add(deferred);
                 return 0;
             }
             return self.take_from(traded, &mut pool);
@@ -563,6 +567,16 @@ impl Queue {
             self.take_from(traded, &mut pool)
         } else {
             0
+        }
+    }
+
+    /// A priced add can jump another historical order without passing us.
+    /// Keep the recorded order for a later add whose rate is missing.
+    fn insert_behind(&mut self, oid: u64, sz: u64, anchor: Option<u64>) {
+        if let Some(i) = anchor.and_then(|a| self.behind.iter().position(|&(o, _)| o == a)) {
+            self.behind.insert(i, (oid, sz));
+        } else {
+            self.behind.push((oid, sz));
         }
     }
 
@@ -618,23 +632,28 @@ impl Queue {
                     self.go_ahead(e.oid, sz);
                     self.passed += sz;
                 } else {
-                    self.behind.push((e.oid, sz));
+                    self.insert_behind(e.oid, sz, insert_before);
                 }
             }
         } else if self.tracks_behind(e.ts_ns) {
-            if insert_before.is_some() || self.all_paid {
+            // Even an unknown payer cannot sort past an expired order
+            // behind us. Its anchor may be farther back in the young tail.
+            if (insert_before.is_some() || self.all_paid) && !self.locked_in(e.ts_ns) {
                 let skipped = insert_before
                     .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
                     .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
                 let moved: Vec<_> = self.behind.drain(..skipped).collect();
                 for (o, s) in moved {
+                    // One we had outbid no longer stands behind us, so the
+                    // end of its window does not lock our place.
+                    self.outbid.retain(|&(b, _)| b != o);
                     self.go_ahead(o, s);
                     self.passed += s;
                 }
                 self.go_ahead(e.oid, sz);
                 self.passed += sz;
             } else {
-                self.behind.push((e.oid, sz));
+                self.insert_behind(e.oid, sz, insert_before);
             }
         }
     }
@@ -1012,7 +1031,14 @@ impl State {
     /// historical takers: from the fees' launch, in a block where a taker
     /// paid one, or in every block when the data does not say.
     fn takers_go_last(&self, b: &Batch) -> bool {
-        b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+        // Ranked arrivals also establish payment, even when a resumed
+        // window only supplied detailed ranks and no block summary.
+        b.ts_ns >= PRIORITY_FEES_LIVE_NS
+            && (self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+                || self
+                    .ranked
+                    .as_ref()
+                    .is_some_and(|r| r.contains_key(&b.ts_ns)))
     }
 
     /// Take the paying IOC orders due in this batch, at the start of its
@@ -2161,6 +2187,23 @@ impl State {
                 self.record_fill(self.slots[id.0 as usize], filled, e);
             }
         }
+        // The historical taker would have traded with our makers before
+        // resting. Only the unused pool joins its level in the impact book.
+        if let (true, EventKind::Add { sz, .. }) = (self.cfg.impact, e.kind) {
+            let used = sz.0 - pool;
+            if used > 0 {
+                self.taken.insert(e.oid, used);
+                // Same-price queues on the incoming side just observed
+                // the full add, regardless of the order of visits.
+                for id in &order {
+                    if let Some(q) = &mut self.queues[id.0 as usize] {
+                        if q.side == e.side {
+                            q.deplete(e.oid, used);
+                        }
+                    }
+                }
+            }
+        }
         self.share_order = order;
     }
 
@@ -2821,6 +2864,25 @@ mod tests {
         let filled = q.on_event(book, e);
         book.apply(e).unwrap();
         filled
+    }
+
+    #[test]
+    fn audit_deferred_flow_across_batches_does_not_wrap() {
+        let mut book = Book::default();
+        book.add(1, BID, Px(100), Sz(1), None).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(3));
+        let mut events = Ev(Vec::new());
+        // Each batch fits the level. Total turnover in the block exceeds u64.
+        for (oid, size) in [(2, u64::MAX - 1), (3, 2)] {
+            events.add(20, oid, BID, 100, size);
+            events.gone(20, oid, BID, 100, RemoveReason::Fill);
+        }
+        for e in &events.0 {
+            assert_eq!(feed(&mut q, &mut book, e), 0);
+        }
+        events.gone(20, 1, BID, 100, RemoveReason::SystemCancel(12));
+        assert_eq!(feed(&mut q, &mut book, events.0.last().unwrap()), 3);
+        assert_eq!(q.remaining(), Sz(0));
     }
 
     /// Size that traded behind our order stays owed until every order ahead
@@ -3745,6 +3807,36 @@ mod tests {
         run(1_000, [Some(50), None, Some(5)], 5); // behind the unknown one
     }
 
+    #[test]
+    fn ranked_taker_in_next_window_keeps_unpaid_ioc_last() {
+        let ts_ns = PRIORITY_FEES_LIVE_NS + 20;
+        let mut e = Ev(Vec::new());
+        e.add(ts_ns - 10, 1, ASK, 100, 5);
+        e.fill(ts_ns, 1, ASK, 100, 5, 3);
+        let r = Replay::new(Book::default(), &e.0[..1], ReplayConfig::default());
+        let cfg = SimConfig {
+            impact: true,
+            ..SimConfig::default()
+        };
+        let mut s = Simulator::unverified(r, cfg)
+            .with_paid_takers([])
+            .with_taker_priority(10, []);
+        step(&mut s);
+        let paid = s.submit(BID, Px(100), Sz(3), Tif::Ioc);
+        s.set_taker_rate(0);
+        let unpaid = s.submit(BID, Px(100), Sz(3), Tif::Ioc);
+        let mut carry = s.suspend().unwrap();
+        carry.add_ranked_takers([RankedTaker {
+            ts_ns,
+            last_seq: e.0[1].seq,
+            rate: Some(20),
+        }]);
+        let mut s = Simulator::resume(carry, &e.0[1..]);
+        step(&mut s);
+        assert_eq!(s.order(paid).filled, Sz(3));
+        assert_eq!(s.order(unpaid).filled, Sz(0));
+    }
+
     /// Of two hypothetical IOCs, the one that pays more takes first.
     #[test]
     fn hypothetical_iocs_run_by_rate() {
@@ -3895,6 +3987,39 @@ mod tests {
         assert_eq!(s.order(alo).status, Status::Resting);
         // The historical book is unchanged.
         assert_eq!(s.book().best_ask(), Some(Px(100)));
+    }
+
+    #[test]
+    fn crossing_remainder_cannot_trade_twice_in_impact_mode() {
+        for impact in [false, true] {
+            let mut e = Ev(Vec::new());
+            e.add(1, 1, BID, 90, 1);
+            e.rests(2, 2, ASK, 100, 5);
+            e.add(3, 3, BID, 89, 1);
+            e.gone(4, 2, ASK, 100, RemoveReason::Cancel);
+            let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+            let mut s = Simulator::unverified(
+                r,
+                SimConfig {
+                    impact,
+                    ..SimConfig::default()
+                },
+            );
+            step(&mut s);
+            let maker = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+            step(&mut s);
+            assert_eq!(s.order(maker).filled, Sz(3));
+            let ask = s.submit(ASK, Px(100), Sz(1), Tif::Alo);
+            let buyer = s.submit(BID, Px(100), Sz(1), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(buyer).filled, Sz(1));
+            assert_eq!(
+                s.queue_position(ask).unwrap().ahead,
+                Sz(if impact { 1 } else { 5 })
+            );
+            step(&mut s);
+            assert_eq!(s.queue_position(ask).unwrap().ahead, Sz(0));
+        }
     }
 
     #[test]
@@ -4269,6 +4394,17 @@ mod tests {
                     if filled > 0 {
                         let slot = st.resting.iter().position(|&r| r == id).unwrap();
                         st.record_fill(slot, filled, e);
+                    }
+                }
+                // In the full scan, remove maker executions from the
+                // incoming remainder across every surviving queue.
+                if let (true, EventKind::Add { sz, .. }) = (st.cfg.impact, e.kind) {
+                    if pool < sz.0 {
+                        st.taken.insert(e.oid, sz.0 - pool);
+                        for id in &st.resting {
+                            let q = st.queues[id.0 as usize].as_mut().unwrap();
+                            q.deplete(e.oid, sz.0 - pool);
+                        }
                     }
                 }
                 return;

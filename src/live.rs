@@ -784,16 +784,9 @@ impl Tail {
             return Ok(None);
         }
         self.last_list = Some(now);
-        let files = hourly(&self.dir)?;
-        Ok(match &self.path {
-            // Retention may unlink the file we still have open. Compare
-            // date and numeric hour so 10 follows 9 even in that case.
-            Some(cur) => {
-                let key = hour_key(cur);
-                files.into_iter().find(|p| hour_key(p) > key)
-            }
-            None => files.first().cloned(),
-        })
+        // At the live edge this runs at EOF on almost every block. Seeking
+        // needs the archive, but rollover needs only the first later hour.
+        next_hour(&self.dir, self.path.as_deref())
     }
 
     /// Take the oldest line read.
@@ -893,7 +886,7 @@ impl Tail {
 
     fn split(&mut self, chunk: &[u8], _notes: &mut [Note], trouble: &mut Vec<Trouble>) {
         let mut rest = chunk;
-        while let Some(i) = rest.iter().position(|&c| c == b'\n') {
+        while let Some(i) = memchr::memchr(b'\n', rest) {
             let mut line = std::mem::take(&mut self.partial);
             line.extend_from_slice(&rest[..i]);
             rest = &rest[i + 1..];
@@ -1071,6 +1064,29 @@ fn list(r: io::Result<std::fs::ReadDir>) -> io::Result<Vec<PathBuf>> {
     }
 }
 
+/// Find the successor even when retention unlinks the open file. Use the
+/// same day, numeric hour and path tie-break as `hourly()`, without opening
+/// older directories or enumerating any day after a successor is found.
+fn next_hour(dir: &Path, current: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    let key = current.and_then(hour_key);
+    let mut days = list(std::fs::read_dir(dir))?;
+    days.retain(|day| key.is_none_or(|(d, _)| day.as_path() >= d) && day.is_dir());
+    days.sort();
+    for day in days {
+        let next = list(std::fs::read_dir(day))?
+            .into_iter()
+            .filter_map(|path| {
+                let (date, hour) = hour_key(&path)?;
+                (Some((date, hour)) > key).then_some((hour, path))
+            })
+            .min();
+        if let Some((_, path)) = next {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 /// `hourly/{date}/{hour}[.ext]` under `dir`, in time order, one file per
 /// hour: the plain one while an operator's compressed copy sits (or is
 /// still being written) next to it.
@@ -1132,7 +1148,7 @@ fn next_line_start(f: &mut File, from_byte: u64, end: u64) -> io::Result<Option<
         if n == 0 {
             return Ok(None);
         }
-        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+        if let Some(i) = memchr::memchr(b'\n', &buf[..n]) {
             let s = pos + i as u64 + 1;
             return Ok((s < end).then_some(s));
         }
@@ -2983,7 +2999,13 @@ impl Live {
         let cut = b - keep;
         for l in &mut self.log {
             let i = l.partition_point(|e| e.block.is_some_and(|x| x < cut));
-            drop_front(l, i);
+            // The logical cutoff advances every block. While resyncing the
+            // log is private, and seed() trims through the chosen checkpoint
+            // before replay. Move the suffix only when at least 1/32 of the
+            // buffer has expired, so each removed event pays for <=31 moves.
+            if i > 0 && i >= l.len().div_ceil(32) {
+                drop_front(l, i);
+            }
         }
         self.log_from = Some(cut);
         self.pending.retain(|&h, _| h + 1 >= cut);
@@ -3043,6 +3065,10 @@ impl Live {
     // Notifications can only schedule a candidate. The ordinary reader and
     // comparison still have to succeed before the verified height advances.
     fn consider_checkpoint(&mut self, p: PathBuf) {
+        self.consider_checkpoint_with(p, Path::is_file);
+    }
+
+    fn consider_checkpoint_with(&mut self, p: PathBuf, is_file: impl FnOnce(&Path) -> bool) {
         if self
             .unreadable
             .get(&p)
@@ -3051,11 +3077,12 @@ impl Live {
             self.unreadable.remove(&p);
             self.tried.remove(&p);
         }
-        let name = p.to_string_lossy();
-        if !p.is_file()
-            || name.ends_with(".tmp")
+        // Retry changed unreadable files above, but avoid a filesystem
+        // metadata lookup for each checkpoint already considered.
+        if self.tried.contains(&p)
+            || p.to_string_lossy().ends_with(".tmp")
             || crate::priority::is_replica_cmds(&p)
-            || self.tried.contains(&p)
+            || !is_file(&p)
         {
             return;
         }
@@ -3665,6 +3692,39 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_rescans_skip_known_paths_and_retry_changed_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let file = dir.join("123456.json");
+        // An early hint can arrive before publication. A missing file must
+        // remain eligible for the next scan.
+        live.consider_checkpoint(file.clone());
+        assert!(!live.tried.contains(&file));
+        std::fs::write(&file, "partial").unwrap();
+        live.consider_checkpoint(file.clone());
+        assert_eq!(live.pending.remove(&123_456), Some(file.clone()));
+        let unexpected = |p: &Path| panic!("unnecessary metadata probe for {}", p.display());
+        live.consider_checkpoint_with(file.clone(), unexpected);
+        live.consider_checkpoint_with(dir.join("123457.tmp"), unexpected);
+        live.consider_checkpoint_with(dir.join("replica_cmds.123458"), unexpected);
+        live.unreadable.insert(file.clone(), stamp(&file).unwrap());
+        live.consider_checkpoint_with(file.clone(), unexpected);
+        assert!(live.pending.is_empty());
+        std::fs::write(&file, "replacement").unwrap();
+        live.consider_checkpoint(file.clone());
+        assert_eq!(live.pending.get(&123_456), Some(&file));
+        assert!(!live.unreadable.contains_key(&file));
+        assert!(live.base_height.is_none());
+    }
+
+    #[test]
     fn checkpoint_hint_and_fallback_only_schedule_unverified_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -3890,6 +3950,29 @@ mod seek_tests {
     use super::*;
 
     #[test]
+    fn split_preserves_partial_records_across_vector_and_chunk_boundaries() {
+        let first = br#"{"block_time":"t","block_number":1,"events":[]}"#;
+        let second = br#"{"block_time":"t","block_number":2,"events":[]}"#;
+        let mut input = vec![b' '; 65_536 - first.len()];
+        input.extend_from_slice(first);
+        input.extend_from_slice(b"\n\r\n \t\n");
+        input.extend_from_slice(second);
+        input.extend_from_slice(b"\npartial");
+        for width in [1, 15, 16, 31, 32, 63, 64, 65_536, 65_537, READ_CHUNK] {
+            let mut tail = Tail::new(Stream::Diffs, PathBuf::new());
+            let mut trouble = vec![];
+            for part in input.chunks(width) {
+                tail.split(part, &mut [], &mut trouble);
+            }
+            assert!(trouble.is_empty());
+            assert_eq!(tail.out.len(), 2);
+            assert_eq!(tail.out[0].line, input[..65_536]);
+            assert_eq!(tail.out[1].line, second);
+            assert_eq!(tail.partial, b"partial");
+        }
+    }
+
+    #[test]
     fn line_before_lands_just_before_the_block() {
         use std::fmt::Write as _;
         let p = std::env::temp_dir().join(format!("hyperghost-seek-{}", std::process::id()));
@@ -3922,5 +4005,39 @@ mod seek_tests {
             );
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn live_successors_match_full_seek_order_even_after_retention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for day in ["20261229", "20261230", "20261231", "20270101"] {
+            std::fs::create_dir(root.join(day)).unwrap();
+        }
+        for name in [
+            "20261229/23",
+            "20261230/9.gz",
+            "20261230/9",
+            "20261230/10",
+            "20261230/10.gz",
+            "20261231/partial",
+            "20270101/0.gz",
+        ] {
+            std::fs::write(root.join(name), []).unwrap();
+        }
+        let files = hourly(root).unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(next_hour(root, None).unwrap().as_ref(), files.first());
+        for (i, current) in files.iter().enumerate() {
+            assert_eq!(
+                next_hour(root, Some(current)).unwrap().as_ref(),
+                files.get(i + 1)
+            );
+            std::fs::remove_file(current).unwrap();
+            assert_eq!(
+                next_hour(root, Some(current)).unwrap().as_ref(),
+                files.get(i + 1)
+            );
+        }
     }
 }

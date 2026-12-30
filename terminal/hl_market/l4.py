@@ -60,12 +60,32 @@ KEYFRAME = 128
 class Queues:
     def __init__(self):
         self.previous = {}
+        self.raw = {}
+
+    def reset(self):
+        self.previous.clear()
+        self.raw.clear()
+
+    def prepare(self, coin, frame):
+        # Compare complete ordered queues. Equal totals and counts can hide
+        # replacements, priority changes and offsetting size changes.
+        book, raw = group(frame)
+        old = self.raw.get(coin, {})
+        levels = {}
+        for key, queue in raw.items():
+            prior = old.get(key)
+            levels[key] = prior[1] if prior and prior[0] == queue else describe(queue)
+        self.raw[coin] = {key: (queue, levels[key]) for key, queue in raw.items()}
+        return book, levels
 
     def pack(self, coin, seq, orders):
         levels = {}
         for order in orders:
             key = (order["side"], order["px"])
             levels.setdefault(key, []).append(order)
+        return self.pack_levels(coin, seq, levels)
+
+    def pack_levels(self, coin, seq, levels):
         old, parent, distance = self.previous.get(coin, ({}, None, 0))
         if distance >= KEYFRAME:
             old, parent, distance = {}, None, 0
@@ -75,45 +95,78 @@ class Queues:
         return zlib.compress(encode(patch).encode(), 1)
 
 
+class QueueReader:
+    """One tape, one previous close. Consumers treat returned rows as read-only."""
+
+    def __init__(self, db):
+        self.db = db
+        self.previous = None
+
+    def read(self, seq):
+        # A writer may have pruned a parent or the same connection may have
+        # edited the tape. Never use a cached prefix across such changes.
+        version = (
+            self.db.total_changes,
+            self.db.execute("PRAGMA data_version").fetchone()[0],
+        )
+        target = seq
+        patches = []
+        levels = {}
+        depth = 0
+        for _ in range(KEYFRAME):
+            row = self.db.execute(
+                "SELECT payload FROM orders WHERE seq=?", (seq,)
+            ).fetchone()
+            if not row:
+                raise ValueError("unknown or incomplete order snapshot")
+            if isinstance(row[0], str):
+                # Historical block changes and tapes created before compression.
+                self.previous = None
+                return json.loads(row[0])
+            try:
+                parent, keys, changed = json.loads(zlib.decompress(row[0]))
+            except zlib.error as exc:
+                raise ValueError("corrupt queue snapshot") from exc
+            patches.append((keys, changed))
+            if parent is None:
+                break
+            if parent >= seq:
+                raise ValueError("invalid queue ancestry")
+            if self.previous and self.previous[:2] == (version, parent):
+                depth, prior = self.previous[2:]
+                if depth + len(patches) > KEYFRAME:
+                    raise ValueError("missing queue keyframe")
+                levels = prior.copy()
+                break
+            seq = parent
+        else:
+            raise ValueError("missing queue keyframe")
+        for keys, changed in reversed(patches):
+            for rows in changed:
+                levels[(rows[0]["side"], rows[0]["px"])] = rows
+            levels = {tuple(key): levels[tuple(key)] for key in keys}
+        self.previous = version, target, depth + len(patches), levels
+        return [order for rows in levels.values() for order in rows]
+
+
 def unpack(db, seq):
-    patches = []
-    for _ in range(KEYFRAME):
-        row = db.execute("SELECT payload FROM orders WHERE seq=?", (seq,)).fetchone()
-        if not row:
-            raise ValueError("unknown or incomplete order snapshot")
-        if isinstance(row[0], str):
-            # Historical block changes and tapes created before compression.
-            return json.loads(row[0])
-        try:
-            parent, keys, changed = json.loads(zlib.decompress(row[0]))
-        except zlib.error as exc:
-            raise ValueError("corrupt queue snapshot") from exc
-        patches.append((keys, changed))
-        if parent is None:
-            break
-        if parent >= seq:
-            raise ValueError("invalid queue ancestry")
-        seq = parent
-    else:
-        raise ValueError("missing queue keyframe")
-    levels = {}
-    for keys, changed in reversed(patches):
-        for rows in changed:
-            levels[(rows[0]["side"], rows[0]["px"])] = rows
-        levels = {tuple(key): levels[tuple(key)] for key in keys}
-    return [order for rows in levels.values() for order in rows]
+    return QueueReader(db).read(seq)
 
 
-def write(db, coin, kind, t, exchange, data, orders=None, queues=None):
+def write(db, coin, kind, t, exchange, data, orders=None, queues=None, *, levels=None):
     cursor = db.execute(
         "INSERT INTO events(coin,kind,recv,exchange_ms,payload,trade_key) VALUES(?,?,?,?,?,?)",
         (coin, kind, t, exchange, encode(data), data.get("tid")),
     )
-    if orders is not None:
+    if levels is not None:
+        payload = queues.pack_levels(coin, cursor.lastrowid, levels)
+    elif orders is not None:
         payload = (
             queues.pack(coin, cursor.lastrowid, orders) if queues else encode(orders)
         )
-        db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, payload))
+    else:
+        return
+    db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, payload))
 
 
 def details(tape, q):
@@ -248,12 +301,38 @@ def import_tape(args):
     print(encode({"books": blocks, "native": session.report}))
 
 
-def snapshot(frame):
+def visible(frame):
     book = {"bids": [], "asks": []}
     selected = set()
     for side, px, sz, _ in frame["l2"]:
         book[side + "s"].append([px, sz])
         selected.add((side, px))
+    return book, selected
+
+
+def group(frame):
+    book, selected = visible(frame)
+    raw = {}
+    for order in frame["l4"]:
+        key = order[0], order[1]
+        if key in selected:
+            raw.setdefault(key, []).append(tuple(order))
+    return book, raw
+
+
+def describe(queue):
+    rows = []
+    total = Decimal(0)
+    for side, px, oid, sz in queue:
+        rows.append(
+            {"side": side, "px": px, "oid": str(oid), "sz": sz, "ahead": str(total)}
+        )
+        total += Decimal(str(sz))
+    return rows
+
+
+def snapshot(frame):
+    book, selected = visible(frame)
     orders = []
     ahead = {}
     for side, px, oid, sz in frame["l4"]:
@@ -279,7 +358,7 @@ def follow(db, live, markets, depth, seconds=None):
     integrity = {}
 
     def gap(reason, t):
-        queues.previous.clear()
+        queues.reset()
         with db:
             for c in markets:
                 write(
@@ -354,7 +433,7 @@ def follow(db, live, markets, depth, seconds=None):
             with db:
                 for coin in markets:
                     frame = u["markets"][coin]
-                    book, orders = snapshot(frame)
+                    book, levels = queues.prepare(coin, frame)
                     for fill in frame["executions"]:
                         trade = {
                             **tag,
@@ -367,11 +446,20 @@ def follow(db, live, markets, depth, seconds=None):
                         write(db, coin, "trade", last, exchange, trade)
                     book.update(
                         tag,
-                        orders=len(orders),
+                        orders=sum(map(len, levels.values())),
                         executions=len(frame["executions"]),
                         integrity=integrity,
                     )
-                    write(db, coin, "book", last, exchange, book, orders, queues)
+                    write(
+                        db,
+                        coin,
+                        "book",
+                        last,
+                        exchange,
+                        book,
+                        queues=queues,
+                        levels=levels,
+                    )
             published = head = block
             if timed:
                 published_ns = ns

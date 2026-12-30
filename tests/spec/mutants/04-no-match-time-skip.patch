@@ -1,11 +1,11 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1703f49..8cb1e2b 100644
+index 3ea4a6a..802a62a 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -199,7 +199,7 @@ impl Queue {
+@@ -542,7 +542,7 @@ impl Queue {
              }
              if self.ahead > 0 {
-                 self.owed += match pool {
+                 let deferred = match pool {
 -                    None => traded,
 +                    None => 0,
                      Some(ref mut p) => {

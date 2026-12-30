@@ -178,22 +178,49 @@ impl Rates {
     }
 }
 
-/// The entries of `dir` that `key` takes, lowest key first.
-fn sorted<K: Ord>(dir: &Path, key: impl Fn(&str) -> Option<K>) -> io::Result<Vec<(K, PathBuf)>> {
-    let mut all = Vec::new();
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        if let Some(k) = e.file_name().to_str().and_then(&key) {
-            all.push((k, e.path()));
+/// Keep only eligible directory names before sorting, and build paths
+/// only for the start times and dates we actually visit.
+fn directories_from(dir: &Path, from: &str) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if let Some(key) = name.to_str().filter(|s| *s >= from).and_then(text) {
+            names.push(key);
         }
     }
-    all.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(all)
+    names.sort_unstable();
+    Ok(names)
 }
 
-/// The newest entry of `dir` by `key`.
+/// Startup chooses the last entry with the greatest key, just as a
+/// stable sort followed by pop would.
 fn newest<K: Ord>(dir: &Path, key: impl Fn(&str) -> Option<K>) -> io::Result<Option<PathBuf>> {
-    Ok(sorted(dir, key)?.pop().map(|(_, p)| p))
+    let mut best = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Some(k) = entry.file_name().to_str().and_then(&key) {
+            if best.as_ref().is_none_or(|(previous, _)| k >= *previous) {
+                best = Some((k, entry));
+            }
+        }
+    }
+    Ok(best.map(|(_, entry)| entry.path()))
+}
+
+/// Keep the first entry at the lowest eligible numeric height. Read the
+/// whole directory so a later entry or a directory error is never missed.
+fn first_height(dir: &Path, after: Option<u64>) -> io::Result<Option<PathBuf>> {
+    let mut best = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let Some(h) = entry.file_name().to_str().and_then(height) else {
+            continue;
+        };
+        if Some(h) > after && best.as_ref().is_none_or(|(previous, _)| h < *previous) {
+            best = Some((h, entry));
+        }
+    }
+    Ok(best.map(|(_, entry)| entry.path()))
 }
 
 /// The name of a start-time or date directory. Both sort as text.
@@ -235,20 +262,13 @@ fn next_file(root: &Path, held: &Path) -> io::Result<Option<PathBuf>> {
     let (Some(start), Some(date), Some(at)) = at else {
         return newest_file(root);
     };
-    for (s, dir) in sorted(root, text)? {
-        if s < start {
-            continue;
-        }
-        for (d, dir) in sorted(&dir, text)? {
-            if s == start && d < date {
-                continue;
-            }
-            let later = s != start || d != date;
-            let next = sorted(&dir, height)?
-                .into_iter()
-                .find(|&(h, _)| later || h > at);
-            if let Some((_, p)) = next {
-                return Ok(Some(p));
+    for s in directories_from(root, &start)? {
+        let dir = root.join(&s);
+        let lower = if s == start { date.as_str() } else { "" };
+        for d in directories_from(&dir, lower)? {
+            let after = (s == start && d == date).then_some(at);
+            if let Some(path) = first_height(&dir.join(d), after)? {
+                return Ok(Some(path));
             }
         }
     }
@@ -359,7 +379,7 @@ impl ReplicaTail {
         assets: &[u32],
         tx: &SyncSender<Result<BlockRates, String>>,
     ) -> Result<bool, String> {
-        while let Some(i) = b.iter().position(|&c| c == b'\n') {
+        while let Some(i) = memchr::memchr(b'\n', b) {
             self.part.extend_from_slice(&b[..i]);
             b = &b[i + 1..];
             let line = std::mem::take(&mut self.part);
@@ -490,6 +510,60 @@ mod tests {
             }
         }
         seconds
+    }
+
+    #[test]
+    fn successors_follow_numeric_heights_and_reset_at_each_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for day in ["1/01", "2/02", "2/03", "2/04", "3/01", "4/00"] {
+            std::fs::create_dir_all(root.join(day)).unwrap();
+        }
+        for name in [
+            "1/01/999",
+            "2/02/100",
+            "2/02/10",
+            "2/02/9",
+            "2/02/8",
+            "2/02/11.tmp",
+            "2/02/18446744073709551616",
+            "2/03/partial",
+            "2/04/0",
+            "3/01/2",
+            "4/00/10",
+            "4/00/9",
+        ] {
+            std::fs::write(root.join(name), []).unwrap();
+        }
+        assert_eq!(newest_file(root).unwrap(), Some(root.join("4/00/10")));
+        let mut held = root.join("2/02/9");
+        // Retention may remove the open file while the tail still holds its path.
+        std::fs::remove_file(&held).unwrap();
+        for successor in [
+            "2/02/10", "2/02/100", "2/04/0", "3/01/2", "4/00/9", "4/00/10",
+        ] {
+            let expected = root.join(successor);
+            assert_eq!(next_file(root, &held).unwrap().as_ref(), Some(&expected));
+            held = expected;
+        }
+        assert_eq!(next_file(root, &held).unwrap(), None);
+        assert_eq!(next_file(root, &root.join("bad")).unwrap(), Some(held));
+    }
+
+    #[test]
+    fn height_selection_does_not_depend_on_creation_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for h in (0..257).map(|i| (i * 103) % 257) {
+            std::fs::write(dir.join(h.to_string()), []).unwrap();
+        }
+        for h in 0..256 {
+            assert_eq!(
+                first_height(dir, Some(h)).unwrap(),
+                Some(dir.join((h + 1).to_string()))
+            );
+        }
+        assert_eq!(first_height(dir, Some(u64::MAX)).unwrap(), None);
     }
 
     /// The reader was held up at the end of a file while the node finished

@@ -4,6 +4,20 @@ from hl_market.scanner import Scanner, scan
 from hl_market.store import append, open_db, read
 
 
+def test_depth_includes_exact_ten_bp_edges():
+    from hl_market.scanner import book_values
+
+    values = book_values(
+        {
+            "bids": [["2.997", "10"], ["2.99699", "100"]],
+            "asks": [["3.003", "10"], ["3.00301", "100"]],
+        }
+    )
+    assert values["bid_usd"] == 2.997 * 10
+    assert values["ask_usd"] == 3.003 * 10
+    assert values["spread_bps"] == 20
+
+
 def test_scan(tmp_path):
     events = [
         ("BTC", "book", t, t, {"bids": [["99.99", str(q)]], "asks": [["100.01", "1"]]})
@@ -296,3 +310,61 @@ def test_cooldown_does_not_round_away_native_nanoseconds():
             )
         )
     assert [a["seq"] for a in alerts] == [1, 250]
+
+
+def test_volume_multiple_starts_after_twenty_complete_utc_buckets():
+    for start in (0, 1):
+        engine = Scanner(
+            [{"name": "burst", "cooldown": 0, "all": [["volume_multiple", ">=", 5]]}]
+        )
+
+        def trade(t, size, engine=engine):
+            return engine.step(
+                {
+                    "coin": "BTC",
+                    "kind": "trade",
+                    "recv": t,
+                    "seq": t,
+                    "data": {"px": 1, "sz": size, "side": "B"},
+                }
+            )
+
+        assert not trade(start, 1)
+        for slot in range(1, 20):
+            assert not trade(slot * 30000, 1)
+        assert bool(trade(600000, 5)) == (start == 0)
+        assert trade(630000, 5)
+
+
+def test_volume_baseline_reused_until_bucket_rollover(monkeypatch):
+    import statistics
+
+    from hl_market.scanner import Market
+
+    calls = []
+    median = statistics.median
+
+    def counted(values):
+        calls.append(1)
+        return median(values)
+
+    monkeypatch.setattr(statistics, "median", counted)
+    market = Market()
+
+    def trade(slot):
+        return market.update(
+            {
+                "kind": "trade",
+                "recv": slot * 30000,
+                "data": {"px": 1, "sz": slot + 1, "side": "B"},
+            }
+        )
+
+    for i in range(21):
+        trade(i)
+    calls.clear()
+    assert trade(21)["volume_multiple"] == 22 / 11.5
+    assert trade(21)["volume_multiple"] == 44 / 11.5
+    assert len(calls) == 1
+    assert trade(22)["volume_multiple"] == 23 / 12.5
+    assert "volume_multiple" not in trade(50)

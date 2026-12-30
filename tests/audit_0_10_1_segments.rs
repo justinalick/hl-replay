@@ -102,7 +102,7 @@ impl Quoter {
         let n = s.replay().blocks_done();
         let (bid, ask) = (s.book().best_bid(), s.book().best_ask());
         let every = self.alo_every.max(1);
-        if n % every == 0 {
+        if n.is_multiple_of(every) {
             if let Some(b) = bid {
                 self.ids.push(s.submit(Side::Bid, b, Sz(150), Tif::Alo));
             }
