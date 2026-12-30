@@ -204,3 +204,95 @@ def test_invalid_depth_cannot_trigger_alert():
             "data": {"bids": [[99, 1], [100, 1]], "asks": [[101, 1]]},
         }
     )
+
+
+def test_forward_observes_the_full_native_horizon(tmp_path):
+    from hl_market.scanner import markout
+
+    start = 1_800_000_000_000_000_500
+    with closing(open_db(tmp_path / "native", True)) as db:
+        append(
+            db,
+            [
+                (
+                    "SOL",
+                    "book",
+                    i,
+                    ns // 1_000_000,
+                    {
+                        "source": "node",
+                        "ns": str(ns),
+                        "bids": [[p - 1, 1]],
+                        "asks": [[p + 1, 1]],
+                    },
+                )
+                for i, (ns, p) in enumerate(
+                    [
+                        (start, 100),
+                        (start + 999_999_999, 90),
+                        (start + 1_000_000_000, 101),
+                    ]
+                )
+            ],
+        )
+        alert = next(scan(db))
+        assert round(markout(db, alert, 1)) == 100
+        assert alert["time_ns"] == str(start)
+        assert alert["time_ms"] == start // 1_000_000
+
+
+def test_native_scanner_preserves_window_edges_and_skips_late_trades():
+    engine = Scanner([{"name": "flow", "all": [["trade_usd", ">", 0]], "cooldown": 0}])
+    start = 1_800_000_000_000_000_500
+
+    def trade(i, offset):
+        ns = start + offset
+        return engine.step(
+            {
+                "seq": i,
+                "coin": "SOL",
+                "recv": i,
+                "exchange_ms": ns // 1_000_000,
+                "kind": "trade",
+                "data": {
+                    "source": "node-live",
+                    "ns": str(ns),
+                    "side": "B",
+                    "px": "1",
+                    "sz": "1",
+                },
+            }
+        )
+
+    assert trade(1, 0)
+    assert not trade(2, -1)
+    assert trade(3, 29_999_999_999)[0]["values"]["volume_30s"] == 2
+    assert trade(4, 30_000_000_000)[0]["values"]["volume_30s"] == 2
+
+
+def test_cooldown_does_not_round_away_native_nanoseconds():
+    engine = Scanner(
+        [{"name": "trade", "all": [["trade_usd", ">", 0]], "cooldown": 0.000000249}]
+    )
+    start = 1_800_000_000_000_000_000
+    alerts = []
+    for i in (0, 248, 249):
+        alerts.extend(
+            engine.step(
+                {
+                    "seq": i + 1,
+                    "coin": "SOL",
+                    "kind": "trade",
+                    "recv": 0,
+                    "exchange_ms": start // 1_000_000,
+                    "data": {
+                        "source": "node",
+                        "ns": str(start + i),
+                        "side": "A",
+                        "px": 1,
+                        "sz": 1,
+                    },
+                }
+            )
+        )
+    assert [a["seq"] for a in alerts] == [1, 250]
