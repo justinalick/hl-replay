@@ -47,3 +47,20 @@ def test_account_headroom_and_capacity():
     assert result["results"][0].outcomes[0][1] == "open_limit"
     assert result["results"][2].status == "account_limit"
     assert result["open"]["desk"] == set()
+
+
+def test_simultaneous_replies_follow_send_order_even_for_unsorted_input():
+    order = replace(orders, latency=5)
+    stop = replace(cancel, clients=order.clients, latency=3)
+    for tape in ([order, stop], [stop, order]):
+        report = simulate(Budget("test"), a, tape, 5)
+        assert report["open"]["desk"] == {"old"}
+        assert report["results"][tape.index(stop)].outcomes == (("a", "canceled"),)
+
+
+def test_simultaneous_replies_respect_cancel_priority_at_send():
+    desk = {"desk": Account(capacity=1, resting=("old",))}
+    stop = replace(cancel, at=0, latency=orders.latency)
+    report = simulate(Budget("test"), desk, [orders, stop], 1)
+    assert report["open"]["desk"] == {"a"}
+    assert report["results"][0].outcomes == (("a", "open"),)

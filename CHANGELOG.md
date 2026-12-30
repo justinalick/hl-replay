@@ -25,6 +25,8 @@
 
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
 
+- **Changed results** — `gateway.simulate` now resolves simultaneous replies in the order the gateway sent the requests. Previously, rearranging input rows could turn a successful cancellation into a missed one, even with distinct arrival times.
+
 - **Your results can change in three places.** No published figure uses any of them, and the replay itself gives the same books as before.
   - **Impact mode with paid post-only orders.** An order that your own taker had used up could still lock your maker's place in the queue after 400 ms. A later order that paid more now passes your maker once the older order has nothing left. One with size left still locks the place.
   - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
