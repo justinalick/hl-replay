@@ -25,7 +25,7 @@
 
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
 
-- **Your results can change in these places.** The replay itself gives the same books as before, and no published figure changes.
+- **Your results can change in these places.** The replay itself gives the same books as before, and no published figure uses any of them except the size split of the toxicity study, which stays the same.
   - **Impact mode with paid post-only orders.** An order that your own taker had used up could still lock your maker's place in the queue after 400 ms. A later order that paid more now passes your maker once the older order has nothing left. One with size left still locks the place.
   - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
   - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
