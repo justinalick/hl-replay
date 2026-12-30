@@ -139,6 +139,7 @@ class Market:
         self.trades = deque()
         self.vol = self.delta = 0
         self.buckets = deque(maxlen=21)
+        self.volume_base = None
         self.oi = deque()
         self.cool = {}
         self.start = None
@@ -189,14 +190,20 @@ class Market:
             m = {"trade_usd": amount, "volume_30s": self.vol, "delta_30s": self.delta}
             slot = t // BUCKET
             last = self.buckets[-1][0] if self.buckets else slot - 1
+            if slot != last:
+                self.volume_base = None
             for i in range(max(last + 1, slot - 20), slot + 1):
                 self.buckets.append([i, 0])
             self.buckets[-1][1] += amount
             # The oldest baseline bucket must be observed from its UTC boundary.
             if (slot - 20) * BUCKET >= self.start:
-                base = statistics.median(v for _, v in list(self.buckets)[:-1])
-                if base > 0:
-                    m["volume_multiple"] = self.buckets[-1][1] / base
+                # Only the numerator changes within a UTC bucket.
+                if self.volume_base is None:
+                    self.volume_base = statistics.median(
+                        v for _, v in list(self.buckets)[:-1]
+                    )
+                if self.volume_base > 0:
+                    m["volume_multiple"] = self.buckets[-1][1] / self.volume_base
         elif k == "context":
             if d.get("openInterest") is not None:
                 value = float(d["openInterest"])
