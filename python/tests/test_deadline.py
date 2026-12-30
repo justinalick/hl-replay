@@ -70,6 +70,20 @@ def test_quiet_block_partial_and_reset():
     assert gate.eligible() == (2, 0, 5)
 
 
+@pytest.mark.parametrize("height", [4, 5])
+def test_startup_updates_must_follow_their_market_snapshot(height):
+    requests = []
+    gate = DecisionGate(["SOL"], lambda event: requests.append(event) is None, [].append,
+                        clock=Clock(), max_age_ns=10, max_silence_ns=5,
+                        max_unverified=3, interval_ns=1)
+    gate.observe(snapshot(5))
+    gate.observe(dict(channel="l4Book", data={"Updates": dict(coin="SOL", height=height)}))
+    gate.observe(end(6, 1, 9))
+    assert gate.eligible() is None
+    assert requests[-1]["reason"] == "invalid_stream"
+    assert all(entry["kind"] != "recover" for entry in requests)
+
+
 def test_blocks_pass_while_subscribing():
     def update(height):
         return dict(channel="l4Book", data={"Updates": dict(coin="SOL", height=height)})

@@ -106,7 +106,7 @@ class DecisionGate:
                     else:
                         u = data["Updates"]
                         coin, height = u["coin"], _uint(u["height"])
-                        if coin not in self.snapshots:
+                        if coin not in self.snapshots or height <= self.snapshots[coin]:
                             raise ValueError
                         if coin in self.pending and (
                                 self.last or height <= self.pending[coin]):
