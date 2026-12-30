@@ -15,6 +15,8 @@
 
 - `odds`, `forecast` and `holdout` say what failed when a recording does not pass its checkpoint: the check, the block and the first difference. They said only "node recording failed checkpoint verification". `matching` with an unknown option names all five it takes, not two.
 
+- **Breaking** — `InhibitAudit.cancel` requires a nonblank string client ID, as orders do. Rejected cancel and disposition events leave no records, and invalid observations no longer advance the audit clock.
+
 - **Fixed: four checks that could pass, or lose data, when they should not.**
   - `withdrawal.InhibitAudit` could call an account clear after an order or a fill showed up on a disputed account cut and was gone from the next clean one. Anything a disputed cut shows must now be accounted for before the audit clears.
   - `account.DropCopy` did not notice an execution on the wrong side when it arrived before the order's acknowledgment. The same events in the other order were caught. Both now give `side conflict`.

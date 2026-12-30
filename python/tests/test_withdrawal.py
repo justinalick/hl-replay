@@ -8,6 +8,28 @@ bid = Order("bid", "v", "maker", 5)
 start = Snapshot("a", "SOL", 1, 0, (("USD", 20),), (bid,), ())
 
 
+def test_rejected_events_leave_no_withdrawal_evidence():
+    audit = InhibitAudit(10, Reconciliation(start, ()))
+    audit.cancel(11, "bid")
+    with pytest.raises(ValueError, match="clock reversal"):
+        audit.cancel(10, "ghost")
+    with pytest.raises(ValueError, match="unmatched"):
+        audit.disposition(12, "ghost", "success")
+    with pytest.raises(ValueError, match="clock reversal"):
+        audit.disposition(10, "bid", "success")
+    with pytest.raises(ValueError, match="identifier"):
+        audit.cancel(100, " ")
+    with pytest.raises(ValueError, match="integer"):
+        audit.observe(100, Reconciliation(start, ()), scheduled_cancel_ns=1.5)
+    with pytest.raises(ValueError, match="wrong account"):
+        audit.observe(100, Reconciliation(replace(start, account="other"), ()))
+    done = replace(bid, remaining=0, state="canceled")
+    snapshot = replace(start, cut=2, orders=(done,))
+    proof = audit.observe(12, Reconciliation(snapshot, ()))
+    assert proof.submitted_ns == {"bid": (1,)} and not proof.dispositions
+    assert proof.cleared_ns == 2 and not proof.unresolved
+
+
 def test_lost_cancel_partial_fill_disconnect_and_recovery():
     audit = InhibitAudit(100, Reconciliation(start, ()))
     audit.acknowledge(101)

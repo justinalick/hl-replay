@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import chain
 
-from .account import Reconciliation, _integer
+from .account import Reconciliation, _integer, _key
 
 
 @dataclass(frozen=True)
@@ -58,24 +58,27 @@ class InhibitAudit:
             self._ack = elapsed
 
     def cancel(self, now, client):
-        self._submissions.setdefault(client, []).append(self._advance(now))
+        _key(client)
+        elapsed = self._advance(now)
+        self._submissions.setdefault(client, []).append(elapsed)
         self._clear = None
 
     def disposition(self, now, client, status):
         if client not in self._submissions or not status:
             raise ValueError("unmatched disposition")
-        self._dispositions.setdefault(client, []).append((self._advance(now), status))
+        elapsed = self._advance(now)
+        self._dispositions.setdefault(client, []).append((elapsed, status))
 
     def observe(self, now, report: Reconciliation, *, scheduled_cancel_ns=None):
         """Return evidence at receipt. Only a fresh complete account cut can prove withdrawal."""
-        elapsed = self._advance(now)
         due = (
-            None if scheduled_cancel_ns is None else _integer(scheduled_cancel_ns) - now
+            None if scheduled_cancel_ns is None else _integer(scheduled_cancel_ns) - _integer(now)
         )
         view = report.observed
         prev = self._previous
         if (prev.account, prev.market) != (view.account, view.market):
             raise ValueError("wrong account or market")
+        elapsed = self._advance(now)
         issues = list(report.issues)
         if view.cut <= self._watermark:
             issues.append("stale cut")
