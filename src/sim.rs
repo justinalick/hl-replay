@@ -522,8 +522,8 @@ impl Queue {
                 if matches!(e.kind, EventKind::Remove { .. }) {
                     self.behind.retain(|&(o, _)| o != e.oid);
                     self.outbid.retain(|&(o, _)| o != e.oid);
-                } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == e.oid) {
-                    b.1 = b.1.saturating_sub(left);
+                } else {
+                    self.cut_behind(e.oid, left);
                 }
             }
             if self.ahead_oids.contains(&e.oid) {
@@ -678,8 +678,19 @@ impl Queue {
     fn deplete(&mut self, oid: u64, sz: u64) {
         if self.ahead_oids.contains(&oid) {
             self.ahead = self.ahead.saturating_sub(sz);
-        } else if let Some(b) = self.behind.iter_mut().find(|(o, _)| *o == oid) {
-            b.1 = b.1.saturating_sub(sz);
+        } else {
+            self.cut_behind(oid, sz);
+        }
+    }
+
+    /// In impact mode an outbid order can run out of size before the
+    /// recording removes it. It no longer locks our place in the tail.
+    fn cut_behind(&mut self, oid: u64, sz: u64) {
+        if let Some((_, left)) = self.behind.iter_mut().find(|(o, _)| *o == oid) {
+            *left = left.saturating_sub(sz);
+            if *left == 0 {
+                self.outbid.retain(|&(o, _)| o != oid);
+            }
         }
     }
 
@@ -1745,7 +1756,8 @@ impl State {
             let ahead = book
                 .iter_level_orders(o.side, o.px)
                 .filter(|&(oid, _)| Some(oid) != hidden)
-                .map(|(oid, s)| (oid, Sz(s.0 - self.taken.get(&oid).copied().unwrap_or(0))));
+                .map(|(oid, s)| (oid, Sz(self.effective(oid, s))))
+                .filter(|(_, s)| s.0 > 0);
             let mut q = Queue::from_orders(o.side, o.px, sz, ahead);
             q.hidden = hidden;
             q
