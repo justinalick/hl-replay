@@ -296,3 +296,27 @@ def test_cooldown_does_not_round_away_native_nanoseconds():
             )
         )
     assert [a["seq"] for a in alerts] == [1, 250]
+
+
+def test_volume_multiple_starts_after_twenty_complete_utc_buckets():
+    for start in (0, 1):
+        engine = Scanner(
+            [{"name": "burst", "cooldown": 0, "all": [["volume_multiple", ">=", 5]]}]
+        )
+
+        def trade(t, size, engine=engine):
+            return engine.step(
+                {
+                    "coin": "BTC",
+                    "kind": "trade",
+                    "recv": t,
+                    "seq": t,
+                    "data": {"px": 1, "sz": size, "side": "B"},
+                }
+            )
+
+        assert not trade(start, 1)
+        for slot in range(1, 20):
+            assert not trade(slot * 30000, 1)
+        assert bool(trade(600000, 5)) == (start == 0)
+        assert trade(630000, 5)
