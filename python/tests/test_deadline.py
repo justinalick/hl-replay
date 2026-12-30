@@ -129,3 +129,28 @@ def test_reader_stall_expires_without_reader_calls():
         assert gate.eligible() is None
     assert [x["kind"] for x in log[::2]] == ["inhibit", "inhibit", "recover", "inhibit", "inhibit"]
     assert all(x["kind"] == "ack" for x in log[1::2])
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_expiry_without_ack_cannot_recover_in_same_observation(raises):
+    requests = []
+
+    def sink(event):
+        requests.append(event["kind"])
+        if event["reason"] == "expired":
+            if raises:
+                raise TimeoutError
+            return False
+        return True
+
+    gate, log = make(sink)
+    assert gate.eligible() == (1, 1, 1)
+    # The reader, rather than the watchdog, notices expiry just as a fresh
+    # marker arrives. The risk supervisor has not acknowledged the stop.
+    gate.clock.mono += 5
+    gate.observe(end(2, 1, 2, reset=False))
+    gate.observe(end(3, 1, 3, reset=False))
+    assert gate.eligible() is None
+    assert requests == ["inhibit", "inhibit", "recover", "inhibit"]
+    assert log[-2]["reason"] == "expired" and not log[-1]["ok"]
+    assert gate.reason == "unacknowledged"

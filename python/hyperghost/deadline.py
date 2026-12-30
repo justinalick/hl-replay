@@ -90,6 +90,10 @@ class DecisionGate:
             if self.closed or self.failed:
                 return
             self._check()
+            # Expiry can itself issue an inhibit. Never tell the supervisor
+            # to recover on this marker if it did not acknowledge that stop.
+            if self.failed:
+                return
             try:
                 channel, data = message["channel"], message["data"]
                 if channel == "error" or (channel == "status" and data["serving"] is not True):
