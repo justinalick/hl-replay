@@ -53,13 +53,9 @@
 //! (every gzip CRC, every zstd frame and its checksum) before any of its
 //! blocks is used, so a damaged hour is an
 //! error ([`LiveError::Io`]) with none of its blocks applied. The check
-//! and the read use one open file, rewound between them, so the bytes
-//! served are the bytes checked (audit R4b). The check runs inside
-//! [`Live::poll`] (and so `updates(seconds=...)` in Python) and blocks it
-//! until the hour is decoded: a second decode of each finished compressed
-//! hour, about 9 s for a 1.6 GB (decoded) zstd hour on a loaded 8-core
-//! machine. [`Live::open`] starting inside a compressed hour decodes it
-//! twice (the check, then the read from its top to the start block). A
+//! runs on one worker per stream. A worker stages the validated bytes in
+//! an anonymous temporary file. Allow temporary storage for one unpacked
+//! hour per stream. A worker error stops that stream before publication. A
 //! reseed from a checkpoint reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
@@ -679,6 +675,10 @@ struct Tail {
     dir: PathBuf,
     path: Option<PathBuf>,
     src: Option<Box<dyn Read>>,
+    archive: Option<Receiver<io::Result<File>>>,
+    archive_error: Option<(io::ErrorKind, String)>,
+    archive_wake: Option<SyncSender<()>>,
+    cpus: placement::Cpus,
     /// Plain files grow; compressed ones are finished hours.
     growing: bool,
     buf: Vec<u8>,
@@ -710,6 +710,10 @@ impl Tail {
             counts: StreamCounts::default(),
             path: None,
             src: None,
+            archive: None,
+            archive_error: None,
+            archive_wake: None,
+            cpus: placement::asked(),
             growing: false,
             buf: vec![0; READ_CHUNK],
             partial: Vec::new(),
@@ -764,13 +768,28 @@ impl Tail {
 
     fn open(&mut self, p: PathBuf) -> io::Result<()> {
         let growing = growing(&p);
-        let src: Box<dyn Read> = if growing {
-            Box::new(File::open(&p)?)
+        let file = File::open(&p)?;
+        if growing {
+            self.src = Some(Box::new(file));
         } else {
-            open_checked(&p, || {})?
-        };
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let name = p.clone();
+            let cpus = self.cpus;
+            let wake = self.archive_wake.clone();
+            std::thread::Builder::new()
+                .name("validate-hour".into())
+                .spawn(move || {
+                    placement::keep_to(cpus);
+                    let result = stage_hour(file, &name, || {});
+                    let _ = tx.send(result);
+                    if let Some(w) = wake {
+                        let _ = w.try_send(());
+                    }
+                })?;
+            self.src = None;
+            self.archive = Some(rx);
+        }
         self.growing = growing;
-        self.src = Some(src);
         self.path = Some(p);
         Ok(())
     }
@@ -818,6 +837,29 @@ impl Tail {
                 // node did not pause here, so this is no stall.
                 self.last_line = now;
                 return Ok(());
+            }
+            if let Some((kind, message)) = &self.archive_error {
+                return Err(io::Error::new(*kind, message.clone()));
+            }
+            if let Some(rx) = &self.archive {
+                let result = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(TryRecvError::Empty) => {
+                        self.last_line = now;
+                        return Ok(());
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        Err(io::Error::other("archive validator exited"))
+                    }
+                };
+                self.archive = None;
+                match result {
+                    Ok(file) => self.src = Some(Box::new(file)),
+                    Err(e) => {
+                        self.archive_error = Some((e.kind(), e.to_string()));
+                        return Err(e);
+                    }
+                }
             }
             let Some(src) = self.src.as_mut() else {
                 if let Some(p) = self.next_file(now)? {
@@ -968,17 +1010,8 @@ impl Tail {
     }
 }
 
-/// Open a finished compressed (`.gz` or `.zst`) hour for reading, after
-/// decoding it to its end ([`node::open`] checks every gzip CRC and every
-/// zstd frame and its checksum): a fault late in the file would otherwise
-/// surface only after the blocks before it had reached the book.
-///
-/// The check and the read use one open file, rewound between them (audit
-/// R4b), so the bytes served are the bytes checked even if the path is
-/// replaced meanwhile. A file changed in place under us is not guarded.
-/// The check costs a second decode of the hour, and blocks the caller
-/// ([`Live::poll`]) while it runs. `between` runs after the check (tests).
-fn open_checked(p: &Path, between: impl FnOnce()) -> io::Result<Box<dyn Read>> {
+/// Stage one complete validated hour. Never expose a partial file.
+fn stage_hour(f: File, p: &Path, between: impl FnOnce()) -> io::Result<File> {
     let context = |e: io::Error| {
         let msg = e.to_string();
         let shown = p.display().to_string();
@@ -998,15 +1031,12 @@ fn open_checked(p: &Path, between: impl FnOnce()) -> io::Result<Box<dyn Read>> {
             e @ node::NodeError::Record { .. } => io::Error::other(e.to_string()),
         })
     };
-    let mut f = File::open(p)?;
-    {
-        // A clone shares the file offset: finish with it before rewinding.
-        let mut r = decode(f.try_clone()?).map_err(context)?;
-        io::copy(&mut r, &mut io::sink()).map_err(context)?;
-    }
+    let mut staged = tempfile::tempfile().map_err(context)?;
+    let mut r = decode(f).map_err(context)?;
+    io::copy(&mut r, &mut staged).map_err(context)?;
     between();
-    f.seek(io::SeekFrom::Start(0))?;
-    Ok(Box::new(decode(f)?))
+    staged.seek(io::SeekFrom::Start(0)).map_err(context)?;
+    Ok(staged)
 }
 
 /// The other side.
@@ -1638,7 +1668,10 @@ impl Live {
             .map_or_else(|| newest.unwrap_or(0), |h| h + 1);
         // Older checkpoints can't seed: the log starts after them.
         live.pending.retain(|&h, _| h + 1 >= from);
+        let wake = live.waker();
         for t in &mut live.tails {
+            t.archive_wake = wake.clone();
+            t.cpus = live.helper_cpus;
             t.seek(from)?;
         }
         Ok(live)
@@ -3825,6 +3858,25 @@ mod tests {
     /// Audit R4b: the bytes served are the bytes checked. A damaged file
     /// renamed over the hour after its check is not what is read.
     #[test]
+    fn archive_worker_never_publishes_corrupt_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("broken.gz");
+        let mut bytes = gz(b"{}\n");
+        bytes.pop();
+        std::fs::write(&file, bytes).unwrap();
+        let mut t = Tail::new(Stream::Fills, d.path().to_owned());
+        t.open(file).unwrap();
+        assert!(t.archive.is_some() && t.src.is_none());
+        let end = Instant::now() + Duration::from_secs(10);
+        while t.poll(1024, &mut vec![], &mut vec![]).is_ok() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert!(t.out.is_empty() && t.src.is_none());
+        assert!(t.poll(1024, &mut vec![], &mut vec![]).is_err());
+    }
+
+    #[test]
     fn a_checked_hour_serves_the_bytes_it_checked() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("16.gz");
@@ -3835,12 +3887,15 @@ mod tests {
         bad[n - 8] ^= 0xff; // the CRC
         let swap = dir.path().join("swap.gz");
         std::fs::write(&swap, &bad).unwrap();
-        let mut r = open_checked(&p, || std::fs::rename(&swap, &p).unwrap()).unwrap();
+        let mut r = stage_hour(File::open(&p).unwrap(), &p, || {
+            std::fs::rename(&swap, &p).unwrap()
+        })
+        .unwrap();
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, good);
         // And a damaged hour is refused before any of it is read.
-        assert!(open_checked(&p, || {}).is_err());
+        assert!(stage_hour(File::open(&p).unwrap(), &p, || {}).is_err());
     }
 }
 
