@@ -11,6 +11,11 @@ def _json(value):
     return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
+def _check_heights(*heights):
+    if any(type(h) is not int or h < 0 for h in heights):
+        raise ValueError("expected nonnegative integer block heights")
+
+
 @dataclass(frozen=True)
 class Derived:
     kind: str
@@ -52,11 +57,12 @@ class RepairLog:
                 raise ValueError("execution conflict")
 
     def append(self, gen, row: Derived):
+        _check_heights(row.first, row.last)
         if (
             row.kind not in ("feature", "decision", "label", "report")
             or not row.key
             or not gen
-            or not 0 <= row.first <= row.last
+            or row.first > row.last
         ):
             raise ValueError("invalid derived row")
         with self.db:
@@ -73,7 +79,8 @@ class RepairLog:
 
     def invalidate(self, gen, checkpoint, first, last, detected):
         """Commit the fence before attempting any replay. Bounds inclusive."""
-        if not 0 <= checkpoint < first <= last <= detected:
+        _check_heights(checkpoint, first, last, detected)
+        if not checkpoint < first <= last <= detected:
             raise ValueError("invalid checkpoint span")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -106,6 +113,7 @@ class RepairLog:
         Open incidents are repaired together, from the earliest checkpoint among
         them, because a row can depend on more than one suspect range.
         """
+        _check_heights(detected)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             incident = self.db.execute(
@@ -124,13 +132,18 @@ class RepairLog:
                 "SELECT kind,name,first,last FROM derived WHERE gen=? AND pending=1 ORDER BY last,kind,name",
                 (gen,),
             ).fetchall()
+            # Older stores could hold fractional values in INTEGER columns.
+            # No verified block would match them, stranding every later row.
+            _check_heights(checkpoint, detected)
+            for _, _, first, last in rows:
+                _check_heights(first, last)
             stop = max(detected, rows[-1][3] if rows else detected)
             state = seed(checkpoint)
             stream = iter(blocks)
             i = 0
             for h in range(checkpoint + 1, stop + 1):
                 item = next(stream, None)
-                if item is None or item[0] != h:
+                if item is None or type(item[0]) is not int or item[0] != h:
                     raise ValueError(f"need verified block {h}")
                 state = step(state, h, item[1])
                 while i < len(rows) and rows[i][3] == h:
@@ -141,6 +154,8 @@ class RepairLog:
                         (body, gen, kind, key),
                     )
                     i += 1
+            if i != len(rows):
+                raise ValueError("pending row outside replay heights")
             self.db.execute(
                 "UPDATE incidents SET done=1 WHERE gen=?",
                 (gen,),

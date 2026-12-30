@@ -32,6 +32,7 @@
 
 - **Now refused**, each because it could give a wrong answer without a word:
   - `kit.sweep`: two windows of one market that share blocks, within `train` or within `test`. The shared blocks counted twice, which could change the variant chosen or make the held-out sample look larger. Windows may still meet at a checkpoint.
+  - **Breaking** — `RepairLog` requires integer block heights. A fractional height could leave rows pending while replay marked their incident complete. Replay now keeps the incident open on failure.
   - `outside.Feed.from_replay`: windows of more than one market. A hedge on one coin could be priced from another coin's book.
   - `cost` and `cost_series`: a size, a budget or a local book's size that is off the grid by float noise. A budget of 10000.999999999999 bought a lot that costs 10001. Pass decimal strings: `0.1 + 0.2` as a float is refused. Node files are read as before.
   - `ServerConfig::max_buffer` of zero (Rust), when the server binds.

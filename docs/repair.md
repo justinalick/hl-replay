@@ -9,6 +9,9 @@ and future markouts. Store confirmed fills separately with execution(id, body).
     log.replay("run-1", 110, seed, verified_blocks, step, derive)
 
 The first call commits a durable invalidation before running user code.
+Use nonnegative integer block heights throughout. If an older store has
+a fractional pending height, replay fails and leaves the incident open.
+Rebuild the affected records from verified source data before retrying.
 Use the entire suspect range after the last verified checkpoint if the
 precise corruption is unknown. Pass seed(checkpoint), contiguous verified
 (height, payload) pairs through the last affected horizon, step(state,
