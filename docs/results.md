@@ -26,6 +26,8 @@ Twelve offline tools ([guide](execution-tools.md)): the cost of a size on a book
 
 ## How it works
 
+In short; the [architecture page](architecture.md) has the full charts.
+
 ```mermaid
 flowchart LR
     N["node files"] --> M["read + checkpoints<br/>src/node"] --> D
