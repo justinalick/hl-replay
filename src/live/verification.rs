@@ -45,6 +45,10 @@ impl Verification {
         self.joined[k].take();
     }
 
+    pub(super) fn frozen(&self, k: usize) -> &[Event] {
+        self.prefix.as_ref().map_or(&[], |p| p[k].as_slice())
+    }
+
     /// The event API promises a contiguous slice. A follower at the tip
     /// only needs the tail. Materialize a join for a lagging follower
     /// only if the requested range actually crosses the split.
@@ -306,6 +310,25 @@ mod tests {
             std::thread::yield_now();
         }
         notes
+    }
+
+    #[test]
+    fn split_follower_preserves_boundaries_without_materializing() {
+        let (_dir, mut live) = setup();
+        append(&mut live, 13);
+        for after in 9..=14 {
+            let (from, parts) = live.event_segments_after("SOL", after).unwrap();
+            assert_eq!(from, 11);
+            let actual: Vec<_> = parts.into_iter().flatten().copied().collect();
+            let expected: Vec<_> = (11..=13).filter(|&h| h > after).map(event).collect();
+            assert_eq!(actual, expected);
+            assert!(live.verifying.as_ref().unwrap().joined[0].get().is_none());
+        }
+        finish(&mut live);
+        assert_eq!(
+            live.event_segments_after("SOL", 11).unwrap().1[1],
+            [event(12), event(13)]
+        );
     }
 
     #[test]
