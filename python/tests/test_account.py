@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 import pytest
-from hyperghost.account import DropCopy, Fill, Order, Snapshot
+from hyperghost.account import DropCopy, Fill, Order, Reconciliation, Snapshot
 
 scope = ("desk", "SOL")
 cash = (("USDC", 1000),)
@@ -111,3 +111,25 @@ def test_snapshot_keeps_its_own_immutable_copy():
     orders.clear()
     fills.clear()
     assert snap == cut
+
+
+def test_reconciliation_keeps_its_own_disputed_evidence():
+    issues, orders, fills = ["venue order c"], [bid], [fill]
+    report = Reconciliation(cut, issues, orders, fills)
+    issues.clear()
+    orders.clear()
+    fills.clear()
+    assert not report.ready
+    assert report.issues == ("venue order c",)
+    assert report.disputed_orders == (bid,)
+    assert report.disputed_fills == (fill,)
+
+
+def test_reconciliation_validates_and_replays_iterator_evidence():
+    with pytest.raises(ValueError, match="disputed"):
+        Reconciliation(cut, iter(()), disputed_orders=iter((bid,)))
+    report = Reconciliation(cut, iter(("gap",)), iter((bid,)), iter((fill,)))
+    for _ in range(2):
+        assert tuple(report.issues) == ("gap",)
+        assert tuple(report.disputed_orders) == (bid,)
+        assert tuple(report.disputed_fills) == (fill,)

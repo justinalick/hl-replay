@@ -109,6 +109,11 @@ class Reconciliation:
     disputed_fills: tuple[Fill, ...] = field(default=(), repr=False)
 
     def __post_init__(self):
+        # A report is shared between consumers. Neither a reused input buffer
+        # nor one consumer iterating it may change the evidence for another.
+        object.__setattr__(self, "issues", tuple(self.issues))
+        object.__setattr__(self, "disputed_orders", tuple(self.disputed_orders))
+        object.__setattr__(self, "disputed_fills", tuple(self.disputed_fills))
         if not self.issues and (self.disputed_orders or self.disputed_fills):
             raise ValueError("disputed evidence requires an issue")
 
