@@ -1189,8 +1189,13 @@ mod native {
             }
             result => drop(result.unwrap()),
         }
-        for revision in [1, 2] {
+        for revision in [1, 2, 3] {
             let writer = Writer::new("native-rebind");
+            let extra = if revision == 3 {
+                vec!["--native-only", "--listen", "invalid-address"]
+            } else {
+                vec![]
+            };
             writer.checkpoint(SEED);
             let mut process = ServerProcess(
                 Command::new(env!("CARGO_BIN_EXE_hyperghost"))
@@ -1208,6 +1213,7 @@ mod native {
                     .arg(&path)
                     .arg("--native-revision")
                     .arg(revision.to_string())
+                    .args(extra)
                     .args(["--for", "60"])
                     .spawn()
                     .unwrap(),

@@ -158,7 +158,7 @@ Usage:
           [--info-server <host:port>] [--snapshot-every <seconds>]
           [--max-unverified <blocks>] [--no-statuses]
           [--metrics <addr:port>] [--max-age <seconds>] [--max-buffer-mb <n>]
-          [--native-socket <private-path> --native-revision <n>] (Unix, one coin)
+          [--native-socket <private-path> --native-revision <n> [--native-only]] (Unix, one coin)
           [--native-cpus <writer,reader>] (Linux, keep helpers off both CPUs)
       Live mode behind a websocket server (default --listen 127.0.0.1:8000):
       l2Book and l4Book in the message format of Hyperliquid's
@@ -1785,6 +1785,10 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     use hyperghost::server::{Server, ServerConfig};
     let mut scfg = ServerConfig::default();
     #[cfg(unix)]
+    let mut native_only = false;
+    #[cfg(not(unix))]
+    let native_only = false;
+    #[cfg(unix)]
     let (mut socket, mut revision) = (None, None);
     #[cfg(target_os = "linux")]
     let mut cpus = None;
@@ -1794,6 +1798,8 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
         match a.as_str() {
             #[cfg(target_os = "linux")]
             "--native-cpus" => cpus = Some(native_cpus(it.next())?),
+            #[cfg(unix)]
+            "--native-only" => native_only = true,
             #[cfg(unix)]
             "--native-socket" => {
                 socket = Some(
@@ -1838,6 +1844,14 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
             _ => rest.push(a.clone()),
         }
     }
+    #[cfg(unix)]
+    if native_only && (socket.is_none() || revision.is_none()) {
+        return Err(
+            "serve: --native-only requires --native-socket and --native-revision"
+                .to_owned()
+                .into(),
+        );
+    }
     let (cfg, out) = parse_live(&rest).map_err(|e| e.replacen("live:", "serve:", 1))?;
     let idle = cfg.poll_every;
     #[cfg(target_os = "linux")]
@@ -1853,12 +1867,17 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
         &scfg,
         live.markets().len(),
     )?;
-    let server = Server::bind(scfg.clone())
-        .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
-    eprintln!(
-        "serving on ws://{}",
-        server.local_addr().map_err(|e| e.to_string())?
-    );
+    let server = if native_only {
+        None
+    } else {
+        let server = Server::bind(scfg.clone())
+            .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
+        eprintln!(
+            "serving on ws://{}",
+            server.local_addr().map_err(|e| e.to_string())?
+        );
+        Some(server)
+    };
     serve_loop(
         live,
         server,
@@ -1873,7 +1892,7 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
 #[cfg(feature = "server")]
 fn serve_loop(
     mut live: hyperghost::live::Live,
-    mut server: hyperghost::server::Server,
+    mut server: Option<hyperghost::server::Server>,
     monitor: Option<&hyperghost::monitor::Monitor>,
     seconds: Option<u64>,
     idle: std::time::Duration,
@@ -1886,16 +1905,26 @@ fn serve_loop(
         let (p, native_busy) = if let Some(feed) = &mut native {
             feed.poll(&mut live)?
         } else {
-            (server.poll(&mut live)?, false)
+            (
+                server.as_ref().expect("WebSocket mode").poll(&mut live)?,
+                false,
+            )
         };
         #[cfg(not(unix))]
-        let (p, native_busy) = (server.poll(&mut live)?, false);
+        let (p, native_busy) = (
+            server.as_ref().expect("WebSocket mode").poll(&mut live)?,
+            false,
+        );
         for n in &p.notes {
             eprintln!("{n}");
         }
-        let busy = server.service(&live, &p.notes) || native_busy;
+        let busy = server.as_mut().is_some_and(|s| s.service(&live, &p.notes)) || native_busy;
         if let Some(m) = monitor {
-            m.update(&live, |out| server.metrics(out));
+            m.update(&live, |out| {
+                if let Some(s) = &server {
+                    s.metrics(out);
+                }
+            });
         }
         if p.blocks == 0 && p.notes.is_empty() && !busy {
             // Wakes at once on a node write; at most `idle` so new clients
