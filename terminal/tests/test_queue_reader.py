@@ -2,7 +2,6 @@ import json
 import zlib
 
 import pytest
-
 from hl_market import l4
 from hl_market.depletion import Inventory
 
@@ -17,13 +16,13 @@ def test_incremental_inventory_reads_one_patch_per_close(tmp_path, monkeypatch):
                     queues.previous.clear()
                 for coin in ("X", "Y"):
                     orders = [
-                        dict(side="ask", px=10, oid=coin + str(i), sz=i + 1)
+                        {"side": "ask", "px": 10, "oid": coin + str(i), "sz": i + 1}
                         for i in (range(2) if n % 2 else reversed(range(2)))
                     ]
                     if n == 3:
                         orders = []
                     l4.write(db, coin, "book", n, n, {"asks": []}, orders, queues)
-        rows = [dict(seq=i, data={"asks": []}) for i in range(1, 25, 2)]
+        rows = [{"seq": i, "data": {"asks": []}} for i in range(1, 25, 2)]
         expected = {i: l4.unpack(db, i) for i in range(1, 25)}
         inv = Inventory(db, "buy", "node-live")
         queries = []
