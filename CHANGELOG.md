@@ -41,6 +41,8 @@
   - `withdrawal.InhibitAudit` and `exposure.ShadowLimits` forgot an order or a fill that only the venue or the order system had shown on a disputed cut. Both now wait until a later clean cut accounts for it. `account.Reconciliation` carries the evidence in two new fields, `disputed_orders` and `disputed_fills`.
   - `account.Snapshot` read iterators once to check them and then found them empty, so a difference could go unseen. It now keeps its own copy.
 
+- **Breaking** — `ShadowLimits.reserve` rejects a client ID even when an earlier terminal order has dropped out of the latest cut. Supply a new ID for every intent. The guard retains one ID per client for its lifetime.
+
 - **Fixed: `hedged_ledger.Ledger` could post half a trade or transfer** when a later part of it failed, and post the first half again on a retry. A failed posting now changes nothing.
 
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.

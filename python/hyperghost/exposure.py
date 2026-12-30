@@ -49,12 +49,12 @@ class ShadowLimits:
         self._working = {}
         self._disputed_orders = {}
         self._disputed_fills = set()
+        self._known = set()
         self._cut = -1
         self._clear_cut()
 
     def _clear_cut(self):
         self._current = None
-        self._known = ()
         self._totals = None
 
     def invalidate(self):
@@ -103,8 +103,9 @@ class ShadowLimits:
                         raise ValueError("reservation identity conflict")
             self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
             self._working = {k: o for k, o in indexed.items() if o.remaining}
-            # Terminal IDs still block reuse, even though they carry no risk.
-            self._known = indexed.keys()
+            # Never recycle a client ID, even if a later cut omits terminal
+            # history. Invalidation only retires the exposure measurement.
+            self._known.update(indexed)
             self._disputed_orders.clear()
             self._disputed_fills.clear()
             self._current = view

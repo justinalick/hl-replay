@@ -13,6 +13,18 @@ def report(cut, *orders):
     )
 
 
+def test_terminal_id_cannot_be_reserved_after_history_is_compacted():
+    guard = ShadowLimits("desk", "SOL", 10, 30)
+    guard.refresh(report(1))
+    assert guard.reserve("id", "s", 1, cut=1)
+    guard.refresh(report(2, Order("id", None, "s", 0, "rejected")))
+    guard.invalidate()
+    guard.refresh(report(3))
+    with pytest.raises(ValueError, match="duplicate"):
+        guard.reserve("id", "s", 1, cut=3)
+    assert guard.reserve("next", "s", 1, cut=3)
+
+
 def test_cancel_race_and_hedge():
     guard = ShadowLimits("desk", "SOL", 10, 30)
     bid = Order("bid", "v", "mm", 10, "cancel_pending")
