@@ -98,3 +98,24 @@ def test_reject_target_before_first_expiry():
 def test_a_missing_perp_book_says_so():
     with pytest.raises(ValueError, match="perp's Book"):
         monitor(t, timedelta(seconds=30), None, None, None, mix, {}, {}, [4])
+
+
+def test_reused_ladder_and_session_buffers_cannot_reprice_an_earlier_basis():
+    bids, asks = [[98, 4]], [[100, 4]]
+    hours = [list(session[0])]
+    captured = replace(a, bids=bids, asks=asks, sessions=hours)
+    expected = quote({"H": a, "M": b})
+
+    # A later update overwrites the adapter's arrays. It must never reach
+    # the earlier as-of computation with that computation's receipt time.
+    bids[0][:] = [120, 20]
+    asks[0][:] = [122, 20]
+    assert quote({"H": captured, "M": b}) == expected
+    hours[0][1] = t
+    assert quote({"H": captured, "M": b}) == expected
+
+
+def test_basis_materializes_single_pass_ladders_and_trading_sessions():
+    captured = replace(a, bids=iter(a.bids), asks=iter(a.asks), sessions=iter(session))
+    for _ in range(2):
+        assert quote({"H": captured, "M": b}) == quote({"H": a, "M": b})
