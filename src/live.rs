@@ -104,7 +104,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1230,12 +1230,7 @@ impl Waiter {
             std::thread::sleep(self.poll_every.min(timeout));
             return false;
         };
-        let woken = match rx.recv_timeout(self.rescan_every.min(timeout)) {
-            Ok(()) => true,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
-        };
-        while rx.try_recv().is_ok() {}
-        woken
+        rx.recv_timeout(self.rescan_every.min(timeout)).is_ok()
     }
 }
 
@@ -1266,14 +1261,17 @@ fn published_checkpoint<'a>(dir: &Path, event: &'a notify::Event) -> Option<&'a 
 struct Watch {
     checkpoints: Receiver<PathBuf>,
     _watcher: notify::RecommendedWatcher,
-    wake: Sender<()>,
+    wake: SyncSender<()>,
     woken: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Watch {
     fn new(streams: &[&Path], checkpoints: &Path) -> notify::Result<Self> {
         use notify::{EventKind, RecursiveMode, Watcher as _};
-        let (wake, woken) = std::sync::mpsc::channel();
+        // Poll-only readers may never wait. A wake carries no data, so
+        // a single pending signal covers every change before the next
+        // wait. Publish the actual hints and job results separately.
+        let (wake, woken) = std::sync::mpsc::sync_channel(1);
         let tx = wake.clone();
         let (publish, published) = std::sync::mpsc::sync_channel(CHECKPOINT_HINTS);
         let dir = std::path::absolute(checkpoints)?;
@@ -1285,7 +1283,7 @@ impl Watch {
                     return;
                 }
             }
-            let _ = tx.send(());
+            let _ = tx.try_send(());
         })?;
         for d in streams {
             watcher.watch(d, RecursiveMode::Recursive)?;
@@ -2319,7 +2317,7 @@ impl Live {
         }
     }
 
-    fn waker(&self) -> Option<Sender<()>> {
+    fn waker(&self) -> Option<SyncSender<()>> {
         self.watch.as_ref().map(|w| w.wake.clone())
     }
 
@@ -3133,7 +3131,7 @@ impl Live {
                 .collect();
             let _ = tx.send((h, path, was, r));
             if let Some(w) = wake {
-                let _ = w.send(());
+                let _ = w.try_send(());
             }
         });
         self.loading = Some(rx);
@@ -3369,7 +3367,7 @@ impl Live {
             placement::keep_to(cpus);
             let _ = tx.send(take_info_snapshot(&addr, &dir));
             if let Some(w) = wake {
-                let _ = w.send(());
+                let _ = w.try_send(());
             }
         });
         self.snapshot_job = Some(rx);
@@ -3594,6 +3592,26 @@ fn snapshot_height(p: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_without_waiting_keeps_only_one_wakeup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let watch = Watch::new(&[], tmp.path()).unwrap();
+        for _ in 0..4096 {
+            let _ = watch.wake.try_send(());
+        }
+        let pending = watch.woken.lock().unwrap().try_iter().count();
+        assert_eq!(pending, 1);
+        let waiter = Waiter {
+            woken: Some(Arc::clone(&watch.woken)),
+            rescan_every: Duration::from_secs(1),
+            poll_every: Duration::ZERO,
+        };
+        assert!(!waiter.wait(Duration::ZERO));
+        watch.wake.try_send(()).unwrap();
+        assert!(waiter.wait(Duration::ZERO));
+        assert!(!waiter.wait(Duration::ZERO));
+    }
 
     #[test]
     fn checkpoint_notifications_filter_streams_reads_and_partial_files() {
