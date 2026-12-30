@@ -72,6 +72,10 @@ class Book:
 
     def __post_init__(self):
         _utc(self.received)
+        # A receipt fixes the ladders and calendar together. Copy each
+        # pair too, since adapters can reuse and overwrite individual rows.
+        for name in ("bids", "asks", "sessions"):
+            object.__setattr__(self, name, tuple(tuple(row) for row in getattr(self, name)))
         _positive(self.multiplier)
         if (
             not self.currency
