@@ -631,7 +631,7 @@ impl Server {
     /// whether any socket had work, so an idle caller can sleep.
     pub fn service(&mut self, live: &Live, notes: &[Note]) -> bool {
         let now = Instant::now();
-        let mut busy = self.accept(now);
+        let mut busy = false;
         let mut cache = Cache::default();
         let head = live.head().map(|h| h.0);
         let serving = matches!(live.health(), Health::Serving { .. });
@@ -722,11 +722,22 @@ impl Server {
             }
             !c.dead
         });
-        busy || self.clients.len() != before
+        // Reclaim disconnected clients before testing the connection cap.
+        // A new handshake gets its first request turn on the next service.
+        let removed = self.clients.len() != before;
+        self.accept(Instant::now()) || busy || removed
     }
 
     fn accept(&mut self, now: Instant) -> bool {
-        let mut busy = false;
+        // Finish or retire the previous turn's handshakes first. Only
+        // still-pending connections should count against a reconnect.
+        let connected = self.clients.len();
+        for (mid, peer, since) in std::mem::take(&mut self.pending) {
+            if now.duration_since(since) < self.cfg.handshake_timeout {
+                self.handshake(Err(mid), peer, since);
+            }
+        }
+        let mut busy = self.clients.len() != connected;
         for _ in 0..ACCEPTS_PER_TURN {
             match self.listener.accept() {
                 Ok((stream, peer)) => {
@@ -761,11 +772,6 @@ impl Server {
                     }
                     break;
                 }
-            }
-        }
-        for (mid, peer, since) in std::mem::take(&mut self.pending) {
-            if now.duration_since(since) < self.cfg.handshake_timeout {
-                self.handshake(Err(mid), peer, since);
             }
         }
         busy

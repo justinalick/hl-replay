@@ -470,6 +470,27 @@ fn idle_view(w: &Writer) -> Live {
     live
 }
 
+/// A reconnect ready on the turn that expires an old handshake gets that slot.
+#[test]
+fn expired_handshake_releases_its_place_before_accept() {
+    let w = Writer::new("replace-handshake");
+    let live = idle_view(&w);
+    let mut server = Server::bind(ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        max_clients: 1,
+        handshake_timeout: Duration::from_millis(25),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let _first = std::net::TcpStream::connect(addr).unwrap();
+    assert!(server.service(&live, &[]));
+    std::thread::sleep(Duration::from_millis(50));
+    let _next = std::net::TcpStream::connect(addr).unwrap();
+    assert!(server.service(&live, &[]));
+    assert_eq!(server.counts().refused, 0);
+}
+
 /// Connections that never finish the handshake neither keep the loop from
 /// sleeping nor hold a client's place for good.
 #[test]
