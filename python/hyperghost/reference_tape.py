@@ -1,0 +1,81 @@
+"""Timestamped oracle, index, mark and funding inputs for Portfolio.
+
+Use ReferenceTape.from_csv(path) as the first hook. Required CSV columns
+are the Update fields. Prices in ticks, signed funding rates in parts per
+million. 'funding' is a rate observation, 'payment' is an actual settlement.
+Publication is gated by receipt time. Discrete decisions see all updates
+received through their timestamp. The ordered batch preserves intrablock
+excursions. Use at() for freshness-sensitive reads.
+"""
+
+from dataclasses import dataclass
+import csv
+
+
+@dataclass(frozen=True)
+class Update:
+    received: int
+    effective: int
+    market: str
+    kind: str
+    value: int
+
+
+class ReferenceTape:
+    def __init__(self, rows):
+        self.rows = tuple(rows)
+        self.latest = {}
+        self.batch = ()
+        self.cursor = 0
+        self.now = -1
+        last = {}
+        t = -1
+        for r in self.rows:
+            k = (r.market, r.kind)
+            if (
+                not r.market
+                or r.kind not in ("mark", "index", "oracle", "funding", "payment")
+                or any(type(v) is not int for v in (r.received, r.effective, r.value))
+                or not 0 <= r.effective <= r.received
+                or r.received < t
+                or r.effective <= last.get(k, -1)
+                or (r.kind in ("mark", "index", "oracle") and r.value <= 0)
+            ):
+                raise ValueError("invalid, duplicate or out-of-order update")
+            last[k] = r.effective
+            t = r.received
+
+    @classmethod
+    def from_csv(cls, path):
+        with open(path, newline="", encoding="utf-8-sig") as stream:
+            return cls(
+                Update(
+                    int(r["received"]),
+                    int(r["effective"]),
+                    r["market"],
+                    r["kind"],
+                    int(r["value"]),
+                )
+                for r in csv.DictReader(stream)
+            )
+
+    def advance(self, now):
+        if type(now) is not int or now < 0 or now < self.now:
+            raise ValueError("invalid clock")
+        start = self.cursor
+        while self.cursor < len(self.rows) and self.rows[self.cursor].received <= now:
+            r = self.rows[self.cursor]
+            self.latest[r.market, r.kind] = r
+            self.cursor += 1
+        self.batch = self.rows[start : self.cursor]
+        self.now = now
+        return self.batch
+
+    def on_block(self, desk):
+        self.advance(desk.ts_ns)
+
+    def at(self, market, kind, max_age):
+        if type(max_age) is not int or max_age < 0:
+            raise ValueError("invalid age")
+        r = self.latest.get((market, kind))
+        return r.value if r and self.now - r.effective <= max_age else None
