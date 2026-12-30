@@ -1,6 +1,7 @@
 from datetime import date
-from hyperghost.synthetic import replay, Definition, Quote, roll
+
 import pytest
+from hyperghost.synthetic import Definition, Quote, replay, roll
 
 
 def test_spread_and_missing_leg():
@@ -22,3 +23,20 @@ def test_rebalance_first_known_cut():
     d = roll(5, 2, dates, date(2026, 1, 2))
     x = list(replay([Quote(1, "A", 10, 11, 1, 2), Quote(3, "B", 20, 21, 3, 2), d], 5))
     assert len(x) == 1 and x[0].ts_ns == 5 and x[0].ask == 16
+
+
+def test_scheduled_rebalance_preserves_intervening_quotes():
+    events = [
+        Definition(1, 1, (("A", 1),)),
+        Definition(2, 10, (("A", 2),)),
+        Quote(3, "A", 10, 11, 6, 6),
+        Quote(8, "A", 12, 13, 6, 6),
+        Quote(11, "A", 14, 15, 6, 6),
+    ]
+    assert [(b.ts_ns, b.bid) for b in replay(events, 5)] == [
+        (1, None),
+        (3, 10),
+        (8, 12),
+        (10, 24),
+        (11, 28),
+    ]

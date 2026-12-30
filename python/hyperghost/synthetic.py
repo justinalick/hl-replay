@@ -1,8 +1,8 @@
 """Replay point-in-time linear baskets, calendar spreads and curves.
 
 Pass a time-ordered stream of Definition and Quote records to replay().
-All clocks are receipt nanoseconds. Definitions must be ordered by
-activation (later of receipt and effective). For constant maturity use
+All clocks are receipt nanoseconds. Definitions activate at the later of
+receipt and effective time. For constant maturity use
 roll() each day. Negative coefficients sell a leg to buy the basket.
 Use common price units and fold contract multipliers and DV01 weights
 into coefficients. Prices for one composite unit at the touch only.
@@ -10,6 +10,8 @@ into coefficients. Prices for one composite unit at the touch only.
 
 from dataclasses import dataclass
 from fractions import Fraction as F
+from heapq import heappop, heappush
+
 from .basis import weights
 
 
@@ -45,20 +47,38 @@ def roll(received, effective, expiries, target):
     return Definition(received, effective, tuple(weights(expiries, target).items()))
 
 
+def _activated(stream):
+    pending = []
+    last = -1
+    for i, item in enumerate(stream):
+        if not isinstance(item, (Definition, Quote)):
+            raise TypeError("unknown event")
+        now = item.received
+        if type(now) is not int or now < max(0, last):
+            raise ValueError("reversed receipt")
+        last = now
+        while pending and pending[0][0] <= now:
+            due, _, event = heappop(pending)
+            yield due, event
+        if isinstance(item, Definition):
+            if type(item.effective) is not int or item.effective < 0:
+                raise ValueError("invalid activation")
+            if item.effective > now:
+                heappush(pending, (item.effective, i, item))
+                continue
+        yield now, item
+    while pending:
+        due, _, event = heappop(pending)
+        yield due, event
+
+
 def replay(stream, max_age_ns):
     if type(max_age_ns) is not int or max_age_ns < 0:
         raise ValueError("invalid age")
     books = {}
     legs = ()
-    last = -1
-    for item in stream:
-        now = item.received
-        if type(now) is not int or now < max(0, last):
-            raise ValueError("reversed receipt")
+    for now, item in _activated(stream):
         if isinstance(item, Definition):
-            if type(item.effective) is not int or item.effective < 0:
-                raise ValueError("invalid activation")
-            now = max(now, item.effective)
             legs = tuple((m, F(str(w))) for m, w in item.legs)
             if (
                 not legs
@@ -66,16 +86,13 @@ def replay(stream, max_age_ns):
                 or any(not m or not w for m, w in legs)
             ):
                 raise ValueError("invalid basket")
-        elif isinstance(item, Quote):
+        else:
             b, a = F(str(item.bid)), F(str(item.ask))
             if b > a or any(
                 type(s) is not int or s < 0 for s in (item.bid_size, item.ask_size)
             ):
                 raise ValueError("bad quote")
             books[item.market] = (now, (b, a), (item.bid_size, item.ask_size))
-        else:
-            raise ValueError("unknown event")
-        last = now
         if not legs:
             continue
         missing = tuple(
@@ -85,7 +102,7 @@ def replay(stream, max_age_ns):
             yield Basket(now, legs, missing=missing)
             continue
 
-        def price(buy):
+        def price(buy, legs=legs):
             px = F(0)
             caps = []
             for m, w in legs:
