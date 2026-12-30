@@ -541,7 +541,7 @@ impl Queue {
                 return 0;
             }
             if self.ahead > 0 {
-                self.owed += match pool {
+                let deferred = match pool {
                     None => traded,
                     Some(ref mut p) => {
                         let r = traded
@@ -551,6 +551,9 @@ impl Queue {
                         r
                     }
                 };
+                // One block can turn over more than a level can hold at once.
+                // Settlement can never consume more than the remaining u64 lots.
+                self.owed = self.owed.saturating_add(deferred);
                 return 0;
             }
             return self.take_from(traded, &mut pool);
@@ -2816,6 +2819,25 @@ mod tests {
         let filled = q.on_event(book, e);
         book.apply(e).unwrap();
         filled
+    }
+
+    #[test]
+    fn audit_deferred_flow_across_batches_does_not_wrap() {
+        let mut book = Book::default();
+        book.add(1, BID, Px(100), Sz(1), None).unwrap();
+        let mut q = Queue::join_back(&book, BID, Px(100), Sz(3));
+        let mut events = Ev(Vec::new());
+        // Each batch fits the level. Total turnover in the block exceeds u64.
+        for (oid, size) in [(2, u64::MAX - 1), (3, 2)] {
+            events.add(20, oid, BID, 100, size);
+            events.gone(20, oid, BID, 100, RemoveReason::Fill);
+        }
+        for e in &events.0 {
+            assert_eq!(feed(&mut q, &mut book, e), 0);
+        }
+        events.gone(20, 1, BID, 100, RemoveReason::SystemCancel(12));
+        assert_eq!(feed(&mut q, &mut book, events.0.last().unwrap()), 3);
+        assert_eq!(q.remaining(), Sz(0));
     }
 
     /// Size that traded behind our order stays owed until every order ahead
