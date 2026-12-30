@@ -124,10 +124,14 @@ pub struct QueueIndex<'a> {
 impl QueueIndex<'_> {
     /// Lots ahead of a resting order, including any priority insertions.
     pub fn ahead(&mut self, oid: u64) -> Option<Sz> {
+        if self.book.len() < 64 {
+            return self.book.queue_ahead(oid);
+        }
         if let Some(&size) = self.sums.get(&oid) {
             return Some(size);
         }
-        let (side, px, _) = self.book.order(oid)?;
+        let node = &self.book.nodes[*self.book.index.get(&oid)? as usize];
+        let (side, px) = (node.side, node.px);
         if self.book.level(side, px)?.count >= 64 {
             let hits = self.hits.entry((side, px)).or_default();
             *hits += 1;
@@ -140,7 +144,7 @@ impl QueueIndex<'_> {
                 return self.sums.get(&oid).copied();
             }
         }
-        self.book.queue_ahead(oid)
+        Some(self.book.sum_before(node.prev))
     }
 }
 
@@ -567,13 +571,16 @@ impl Book {
 
     /// Total size resting ahead of `oid` in its level.
     pub fn queue_ahead(&self, oid: u64) -> Option<Sz> {
-        let mut s = self.nodes[*self.index.get(&oid)? as usize].prev;
+        Some(self.sum_before(self.nodes[*self.index.get(&oid)? as usize].prev))
+    }
+
+    fn sum_before(&self, mut s: u32) -> Sz {
         let mut ahead = 0;
         while s != NIL {
             ahead += self.nodes[s as usize].sz.0;
             s = self.nodes[s as usize].prev;
         }
-        Some(Sz(ahead))
+        Sz(ahead)
     }
 
     /// Full L4 snapshot.

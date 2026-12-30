@@ -309,7 +309,7 @@ pub struct Server {
 /// Messages built once per service and shared by every client.
 #[derive(Default)]
 struct Cache<'a> {
-    queues: FxHashMap<String, crate::book::QueueIndex<'a>>,
+    queues: FxHashMap<usize, crate::book::QueueIndex<'a>>,
     l2: FxHashMap<(String, usize), Option<Utf8Bytes>>,
     snapshot: FxHashMap<String, Option<Utf8Bytes>>,
     updates: FxHashMap<(String, u64), Option<Vec<Utf8Bytes>>>,
@@ -484,7 +484,8 @@ fn queue_value<'a>(live: &'a Live, coin: &str, oid: u64, cache: &mut Cache<'a>) 
     let book = live.book(coin)?;
     let (head, _) = live.head()?;
     let (verified, since) = verification(live, head);
-    let scale = scale_of(live, coin)?;
+    let market = live.market(coin)?;
+    let scale = live.markets()[market].1;
     let mut d = json!({"coin": coin, "oid": oid, "height": head,
         "verified": verified, "blocksSinceVerified": since});
     if let Some((side, px, sz)) = book.order(oid) {
@@ -495,7 +496,7 @@ fn queue_value<'a>(live: &'a Live, coin: &str, oid: u64, cache: &mut Cache<'a>) 
         d["ahead"] = json!(
             cache
                 .queues
-                .entry(coin.to_owned())
+                .entry(market)
                 .or_insert_with(|| book.queue_index())
                 .ahead(oid)
                 .map(|a| decimal(i128::from(a.0), scale.sz_decimals))
