@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
-from hyperghost.account import Order, Reconciliation, Snapshot
+from hyperghost.account import Fill, Order, Reconciliation, Snapshot
 from hyperghost.exposure import ShadowLimits
 
 
@@ -132,3 +133,65 @@ def test_reservations_match_recomputation_across_cuts():
         guard.invalidate()
         with pytest.raises(RuntimeError):
             guard.reserve("stale", "s", 1, cut=cut)
+
+
+@pytest.mark.parametrize("remote_only", [False, True])
+def test_disputed_order_requires_explicit_resolution_before_more_risk(remote_only):
+    guard = ShadowLimits("desk", "SOL", 10, 10)
+    guard.refresh(report(1))
+    bid = Order("b", "v", "mm", 6)
+    if remote_only:
+        disputed = SimpleNamespace(
+            ready=False, observed=report(2).observed, disputed_orders=(bid,)
+        )
+    else:
+        disputed = replace(report(2, bid), issues=("gap",))
+    guard.refresh(disputed)
+    with pytest.raises(ValueError, match="disappeared"):
+        guard.refresh(report(3))
+    with pytest.raises(RuntimeError, match="unknown"):
+        guard.reserve("more", "mm", 6, cut=3)
+    done = replace(bid, remaining=0, state="canceled")
+    guard.refresh(report(4, done))
+    assert guard.reserve("more", "mm", 6, cut=4)
+
+
+def test_disputed_identity_cannot_replace_another_working_order():
+    guard = ShadowLimits("desk", "SOL", 10, 10)
+    bid = Order("b", "v", "mm", 6)
+    guard.refresh(report(1, bid))
+    guard.refresh(
+        SimpleNamespace(
+            ready=False,
+            observed=report(2, bid).observed,
+            disputed_orders=(replace(bid, oid="other"),),
+        )
+    )
+    with pytest.raises(ValueError, match="identity"):
+        guard.refresh(report(3, replace(bid, remaining=0, state="canceled")))
+    with pytest.raises(RuntimeError, match="unknown"):
+        guard.exposure()
+
+
+@pytest.mark.parametrize("remote_only", [False, True])
+def test_disputed_execution_cannot_disappear_from_position(remote_only):
+    guard = ShadowLimits("desk", "SOL", 10, 10)
+    bid = Order("b", "v", "mm", 6)
+    guard.refresh(report(1, bid))
+    hit = Fill("trade", "v", 6)
+    done = replace(bid, remaining=0, state="filled")
+    filled = replace(report(2, done).observed, position=10, fills=(hit,))
+    if remote_only:
+        disputed = SimpleNamespace(
+            ready=False, observed=report(2, bid).observed, disputed_fills=(hit,)
+        )
+    else:
+        disputed = Reconciliation(filled, ("gap",))
+    guard.refresh(disputed)
+    with pytest.raises(ValueError, match="execution"):
+        guard.refresh(report(3, done))
+    with pytest.raises(RuntimeError, match="unknown"):
+        guard.exposure()
+    guard.refresh(Reconciliation(replace(filled, cut=4), ()))
+    assert guard.exposure().confirmed == 10
+    assert not guard.reserve("more", "mm", 1, cut=4)

@@ -47,6 +47,8 @@ class ShadowLimits:
         self._lock = Lock()
         self._pending = {}
         self._working = {}
+        self._disputed_orders = {}
+        self._disputed_fills = set()
         self._cut = -1
         self._clear_cut()
 
@@ -69,10 +71,21 @@ class ShadowLimits:
                 raise ValueError("wrong scope or stale watermark")
             self._cut = view.cut
             if not report.ready:
+                # A disputed cut can reveal risk but cannot retire it. Keep
+                # one example per identity even across many partial fills.
+                remote = getattr(report, "disputed_orders", ())
+                for o in chain(view.orders, remote):
+                    if o.remaining:
+                        identity = o.client, o.oid, o.strategy, o.remaining > 0
+                        self._disputed_orders[identity] = o
+                self._disputed_fills.update(view.fills)
+                self._disputed_fills.update(getattr(report, "disputed_fills", ()))
                 return
+            if self._disputed_fills and not self._disputed_fills.issubset(view.fills):
+                raise ValueError("disputed execution disappeared or changed")
             indexed = {o.client: o for o in view.orders}
-            for key, old in self._working.items():
-                new = indexed.get(key)
+            for old in chain(self._working.values(), self._disputed_orders.values()):
+                new = indexed.get(old.client)
                 if (
                     new is None
                     or new.strategy != old.strategy
@@ -92,6 +105,8 @@ class ShadowLimits:
             self._working = {k: o for k, o in indexed.items() if o.remaining}
             # Terminal IDs still block reuse, even though they carry no risk.
             self._known = indexed.keys()
+            self._disputed_orders.clear()
+            self._disputed_fills.clear()
             self._current = view
 
     def _measure(self):
