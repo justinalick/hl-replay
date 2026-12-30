@@ -14,7 +14,9 @@ rounded down. The separate in-flight ceiling is a configurable desk bound.
 See [venue limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits).
 
 The queue favors waiting cancels, then FIFO. At equal times existing
-replies precede arrivals. This scenario charges submitted batches at send,
+replies precede arrivals. Replies due in the same millisecond take effect
+in send order. Results are still returned in input order.
+This scenario charges submitted batches at send,
 including malformed payloads, without fabricating individual replies.
 The account gate refuses over-budget submissions locally and uses the
 larger cumulative cancellation ceiling. It does not assume emergency

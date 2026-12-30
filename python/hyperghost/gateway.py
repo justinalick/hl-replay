@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 from collections import deque
 from dataclasses import dataclass
+from itertools import count
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ def simulate(budget: Budget, accounts, batches, until):
             raise ValueError("invalid batch")
     arrivals = deque(sorted(enumerate(todo), key=lambda pair: pair[1].at))
     replies = []
+    dispatch = count()
     waiting = []
     spend = deque()
     weight = 0
@@ -108,7 +110,7 @@ def simulate(budget: Budget, accounts, batches, until):
         while spend and spend[0][0] <= now:
             weight -= spend.popleft()[1]
         while replies and replies[0][0] <= now:
-            _, i = heapq.heappop(replies)
+            _, _, i = heapq.heappop(replies)
             b = todo[i]
             live = opened[b.account]
             outcomes = []
@@ -172,7 +174,9 @@ def simulate(budget: Budget, accounts, batches, until):
             used[b.account] += size
             weight += cost
             spend.append((now + budget.window, cost))
-            heapq.heappush(replies, (now + b.latency, i))
+            # Batch indices put results back in caller order. A tie at
+            # reply time follows the gateway's actual dispatch order.
+            heapq.heappush(replies, (now + b.latency, next(dispatch), i))
             results[i] = Result(b, now, None, "inflight", (), cost, size)
             if not b.latency:
                 break
