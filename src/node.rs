@@ -1516,6 +1516,15 @@ fn block_fills(
 ) -> Result<Vec<Vec<MakerFill>>, NodeError> {
     let fl: Line<(IgnoredAny, FillEv)> =
         serde_json::from_str(fline).map_err(|e| rec("fills", line, e))?;
+    split_fills(states, index, &fl, line)
+}
+
+fn split_fills(
+    states: &mut [State<'_>],
+    index: &FxHashMap<String, usize>,
+    fl: &Line<'_, (IgnoredAny, FillEv<'_>)>,
+    line: usize,
+) -> Result<Vec<Vec<MakerFill>>, NodeError> {
     let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); states.len()];
     for (_, f) in &fl.events {
         if let Some(&k) = index.get(f.coin) {
@@ -1570,6 +1579,7 @@ pub(crate) struct DecodedBlock {
 /// in memory bounded by the books. A status and the diff it explains are
 /// always in the same block.
 pub(crate) struct LiveDecoder {
+    pub(crate) parallel_threshold: Option<usize>,
     index: FxHashMap<String, usize>,
     states: Vec<State<'static>>,
 }
@@ -1578,6 +1588,7 @@ impl LiveDecoder {
     /// A decoder for the coins of `reader` (its block range is ignored).
     pub(crate) fn new(reader: &NodeReader, has_statuses: bool) -> Self {
         Self {
+            parallel_threshold: None,
             index: reader.index.clone(),
             states: reader
                 .coins
@@ -1606,11 +1617,52 @@ impl LiveDecoder {
     /// Decode one block from its diffs line and its fills line, which must
     /// be for the same block.
     pub(crate) fn block(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
-        let decoded = self.decode(diffs, fills);
+        let decoded = if self
+            .parallel_threshold
+            .is_some_and(|limit| diffs.len().min(fills.len()) >= limit)
+        {
+            self.decode_parallel(diffs, fills)
+        } else {
+            self.decode(diffs, fills)
+        };
         for st in &mut self.states {
             st.forget_off_book();
         }
         decoded
+    }
+
+    // Never mutate either state while parsing. On failure preserve the serial
+    // error order, including an invalid diff timestamp before a fill error.
+    fn decode_parallel(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("fill-json".into())
+                .spawn_scoped(scope, || {
+                    let f = std::str::from_utf8(fills).map_err(|e| rec("fills", 0, e))?;
+                    serde_json::from_str::<Line<(IgnoredAny, FillEv)>>(f)
+                        .map_err(|e| rec("fills", 0, e))
+                });
+            let Ok(handle) = worker else {
+                return self.decode(diffs, fills);
+            };
+            let s = std::str::from_utf8(diffs).map_err(|e| rec("diffs", 0, e))?;
+            let Ok(l) = serde_json::from_str::<Line<DiffEv>>(s) else {
+                // Preserve the serial decoder's compatibility path.
+                let _ = handle.join();
+                return self.decode(diffs, fills);
+            };
+            let b = l.block_number;
+            let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
+            let fl = handle
+                .join()
+                .map_err(|_| rec("fills", 0, "fill decoder panicked"))??;
+            let makers = split_fills(&mut self.states, &self.index, &fl, 0)?;
+            block_diffs(&mut self.states, &self.index, &l, b, ts, makers, 0)?;
+            Ok(DecodedBlock {
+                block: b,
+                ts_ns: ts,
+            })
+        })
     }
 
     /// Bytes reserved for what the statuses said of the orders in the
@@ -2803,6 +2855,24 @@ mod tests {
         assert_eq!(off_book, 0, "of {} orders held", held.len());
         assert!(live.states[0].noted.is_empty());
         assert!(!held.is_empty() && live.status_bytes() > 0);
+    }
+
+    #[test]
+    fn parallel_decode_matches_serial_and_prioritizes_diff_errors() {
+        let reader = NodeReader::new("SOL", Scale::perp(2));
+        let mut serial = LiveDecoder::new(&reader, false);
+        let mut parallel = LiveDecoder::new(&reader, false);
+        parallel.parallel_threshold = Some(1);
+        let d=br#"{"block_time":"2026-12-16T19:16:30.966113088","block_number":2,"events":[{"oid":1,"coin":"SOL","side":"B","px":"1","raw_book_diff":{"new":{"sz":"2"}}}]}"#;
+        let f = br#"{"block_time":"2026-12-16T19:16:30.966113088","block_number":2,"events":[]}"#;
+        assert_eq!(serial.block(d, f).unwrap(), parallel.block(d, f).unwrap());
+        assert_eq!(serial.states[0].events, parallel.states[0].events);
+        for (diff, fill) in [(d.as_slice(), b"!".as_slice()), (b"!", b"!")] {
+            assert_eq!(
+                serial.block(diff, fill).unwrap_err().to_string(),
+                parallel.block(diff, fill).unwrap_err().to_string()
+            );
+        }
     }
 
     #[test]
