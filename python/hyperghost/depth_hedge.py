@@ -38,6 +38,10 @@ class Depth:
     complete: bool = True
 
     def __post_init__(self):
+        # Capture adapters may refill their level buffers before the tape
+        # runs. Both arrival and receipt must retain this exact observation.
+        object.__setattr__(self, "bids", dict(self.bids))
+        object.__setattr__(self, "asks", dict(self.asks))
         for side in (self.bids, self.asks):
             for price, count in side.items():
                 _number(price, 1)

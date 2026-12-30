@@ -30,6 +30,8 @@
   - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
   - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
 
+- **Changed results** — `depth_hedge.Depth` copies the bid and ask maps at capture. Reusing an adapter’s buffers could let later liquidity fill an earlier hedge.
+
 - **Now refused**, each because it could give a wrong answer without a word:
   - `kit.sweep`: two windows of one market that share blocks, within `train` or within `test`. The shared blocks counted twice, which could change the variant chosen or make the held-out sample look larger. Windows may still meet at a checkpoint.
   - `outside.Feed.from_replay`: windows of more than one market. A hedge on one coin could be priced from another coin's book.
