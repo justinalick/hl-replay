@@ -21,6 +21,9 @@ A historical order depleted by a hypothetical taker could still lock a paid make
 
 - **Fixed: Rust's `strategy::Runner::pnl` left out the priority fee of IOC orders** (since 0.13.0, when `Simulator::with_taker_priority` was added). `Pnl::fees` held the trading fees and the post-only priority fees alone, so a Rust strategy whose IOC orders paid for priority read a net profit too high by the whole of that fee, up to 8 bp of what those orders filled at the rates worth paying. Python's `simulate` and `simulate_segments` always charged it, so nothing changes there. No command and no published figure uses the Rust sum with a paid IOC.
 
+- **Breaking**
+  - `outside.Feed.from_replay` rejects a sequence of windows that changes market. Previously it could price a hedge on one coin using another coin's book. Use a separate feed per market.
+
 - `odds`, `forecast` and `holdout` say what failed when a recording does not pass its checkpoint: the check, the block and the first difference. They said only "node recording failed checkpoint verification". `matching` with an unknown option names all five it takes, not two.
 
 - **Fixed: four checks that could pass, or lose data, when they should not.**
