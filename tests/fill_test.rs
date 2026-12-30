@@ -196,6 +196,27 @@ const ORDERS: &str = r#"{"id":1,"side":"bid","px":"10","sz":"4","place":[0,1],"c
 "#;
 
 #[test]
+fn an_empty_block_cannot_add_liquidity_at_the_smallest_price() {
+    // Only the listed order arrives in block 0. At one millionth, even
+    // a bid of one tick would reject the ask or stand ahead of the bid.
+    let market = r#"{"bids":[],"asks":[]}
+{"i":0,"height":null,"time_ns":1,"events":[]}
+{"i":1,"height":null,"time_ns":2,"events":[]}
+{"i":2,"height":null,"time_ns":3,"events":[["take","ask","0.000001","2"]]}
+"#;
+    let order = r#"{"id":1,"side":"ask","px":"0.000001","sz":"2","place":[0,0],"cancel":null}"#;
+    for side in ["ask", "bid"] {
+        let market = market.replace("\"ask\"", &format!("\"{side}\""));
+        let order = order.replace("ask", side);
+        let expected = solve(&market, &order).unwrap();
+        assert_eq!(expected, "{\"fills\":[[2,\"2\"]],\"id\":1}\n");
+        for first in [false, true] {
+            assert_eq!(simulate(&market, &order, first).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
 fn a_small_market_worked_out_by_hand() {
     let want = "{\"fills\":[[2,\"1\"],[3,\"3\"]],\"id\":1}\n{\"fills\":[[5,\"2\"]],\"id\":2}\n";
     assert_eq!(solve(MARKET, ORDERS).unwrap(), want);
