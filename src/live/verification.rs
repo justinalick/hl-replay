@@ -152,7 +152,7 @@ impl Live {
                 let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 let _ = tx.send((result, ns));
                 if let Some(w) = wake {
-                    let _ = w.send(());
+                    let _ = w.try_send(());
                 }
             });
         if let Err(e) = worker {
