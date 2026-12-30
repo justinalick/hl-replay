@@ -79,6 +79,12 @@ class Snapshot:
         _key(self.account)
         _key(self.market)
         _integer(self.position)
+        # Validation and consumers must see the same cut, even when an
+        # adapter supplies iterators or reuses mutable input buffers.
+        balances = tuple((asset, units) for asset, units in self.balances)
+        object.__setattr__(self, "balances", balances)
+        object.__setattr__(self, "orders", tuple(self.orders))
+        object.__setattr__(self, "fills", tuple(self.fills))
         if _integer(self.cut) < 0 or not self.balances:
             raise ValueError("missing watermark or balances")
         for asset, units in self.balances:
