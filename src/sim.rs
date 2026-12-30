@@ -2015,7 +2015,12 @@ impl State {
         match e.kind {
             EventKind::Add { .. } => (0, 0),
             EventKind::Fill { before, after } | EventKind::Resize { before, after } => {
-                let eff_before = before.0 - t;
+                // The observer runs before Book::apply checks the event.
+                // A stale size below what our taker took is a bad fill,
+                // not an unsigned size to subtract from.
+                let Some(eff_before) = before.0.checked_sub(t) else {
+                    return (0, 0);
+                };
                 let eff_after = eff_before.saturating_sub(before.0.saturating_sub(after.0));
                 let t = after.0 - eff_after;
                 if t == 0 {
@@ -3744,6 +3749,44 @@ mod tests {
             ..SimConfig::default()
         };
         Simulator::unverified(r, cfg)
+    }
+
+    #[test]
+    fn impact_mode_reports_a_bad_before_instead_of_underflowing() {
+        for kind in [
+            EventKind::Fill {
+                before: Sz(2),
+                after: Sz(1),
+            },
+            EventKind::Resize {
+                before: Sz(2),
+                after: Sz(1),
+            },
+        ] {
+            let mut e = Ev(Vec::new());
+            e.add(10, 1, ASK, 100, 5);
+            e.add(20, 2, BID, 90, 1);
+            e.push(30, 1, ASK, 100, kind, Class::Taker);
+            let mut s = impact_sim(&e.0);
+            step(&mut s);
+            let ioc = s.submit(BID, Px(100), Sz(4), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(ioc).filled, Sz(4));
+            assert_eq!(
+                s.step(),
+                Some(Err(ReplayError::Book {
+                    seq: 2,
+                    err: BookError::BadFill {
+                        oid: 1,
+                        tracked: Sz(5),
+                        before: Sz(2),
+                        after: Sz(1),
+                    },
+                }))
+            );
+            assert!(s.step().is_none());
+            assert!(s.suspend().is_none());
+        }
     }
 
     #[test]
