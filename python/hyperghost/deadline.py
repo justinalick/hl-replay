@@ -43,17 +43,33 @@ class DecisionGate:
         self.serial = 0
         self._signal("startup")
 
+    def _request(self, event):
+        try:
+            return self.sink(event.copy()) is True
+        except Exception:
+            return False
+
     def _signal(self, reason):
+        if self.failed and self.reason == "record_failed":
+            return
         self.reason = reason
         self.serial += 1
         event = dict(id=self.serial, kind="inhibit" if reason else "recover",
                      reason=reason, key=self.last, at_ns=self.clock.monotonic_ns())
-        self.record(event.copy())
         try:
-            ok = self.sink(event.copy()) is True
+            self.record(event.copy())
+            ok = self._request(event)
+            self.record(dict(id=self.serial, kind="ack", ok=ok, at_ns=self.clock.monotonic_ns()))
         except Exception:
-            ok = False
-        self.record(dict(id=self.serial, kind="ack", ok=ok, at_ns=self.clock.monotonic_ns()))
+            # An acknowledgment can fail to persist after a recovery reached
+            # the supervisor. Stop it even when the journal is unavailable.
+            self.failed = True
+            self.deadline = None
+            self.reason = "record_failed"
+            self.serial += 1
+            self._request(dict(id=self.serial, kind="inhibit", reason=self.reason,
+                               key=self.last, at_ns=self.clock.monotonic_ns()))
+            return
         if not ok:
             self.failed = True
             self.reason = "unacknowledged"
