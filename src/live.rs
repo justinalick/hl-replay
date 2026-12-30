@@ -2457,10 +2457,10 @@ impl Live {
         let t0 = Instant::now();
         let b = got[0].block;
         if self.has_statuses {
-            if !self.cloids.is_empty() {
-                self.note_cloids(&got[2].line);
-            }
-            if let Err(e) = self.decoder.statuses(&got[2].line) {
+            if let Err(e) = self
+                .decoder
+                .statuses_tracking(&got[2].line, &mut self.cloids)
+            {
                 self.stop(format!("block {b}: {e}"), b, notes);
             }
         }
@@ -2936,42 +2936,6 @@ impl Live {
         v.queue = Some(q);
         v.state = VirtualState::Resting;
         self.by_price[v.market].insert(v.side, v.px, id);
-    }
-
-    fn note_cloids(&mut self, line: &[u8]) {
-        #[derive(Deserialize)]
-        struct L<'a> {
-            #[serde(borrow)]
-            events: Vec<&'a RawValue>,
-        }
-        #[derive(Deserialize)]
-        struct S {
-            status: String,
-            order: O,
-        }
-        #[derive(Deserialize)]
-        struct O {
-            oid: u64,
-            #[serde(default)]
-            cloid: Option<String>,
-        }
-        let Ok(l) = serde_json::from_slice::<L<'_>>(line) else {
-            return;
-        };
-        for raw in l.events {
-            let s = serde_json::from_str::<(serde::de::IgnoredAny, S)>(raw.get())
-                .map(|x| x.1)
-                .or_else(|_| serde_json::from_str::<S>(raw.get()));
-            if let Ok(s) = s {
-                if let Some(c) = s.order.cloid {
-                    if let Some(slot) = self.cloids.get_mut(&c.to_ascii_lowercase()) {
-                        if s.status == "open" || slot.is_none() {
-                            *slot = Some(s.order.oid);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     fn trim_waiting_log(&mut self, b: u64) {
