@@ -849,7 +849,7 @@ struct Line<'a, T> {
 }
 
 #[derive(Deserialize)]
-struct DiffEv<'a> {
+struct DiffEv<'a, B = Payload<'a>> {
     oid: u64,
     #[serde(borrow, default)]
     user: Option<Cow<'a, str>>,
@@ -859,11 +859,10 @@ struct DiffEv<'a> {
     side: &'a str,
     #[serde(borrow)]
     px: &'a str,
-    #[serde(borrow)]
-    raw_book_diff: &'a RawValue,
+    raw_book_diff: B,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct NewBody<'a> {
     #[serde(borrow)]
     sz: &'a str,
@@ -871,7 +870,7 @@ struct NewBody<'a> {
     insert_before: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct UpdateBody<'a> {
     #[serde(rename = "origSz", borrow)]
     orig_sz: &'a str,
@@ -879,7 +878,7 @@ struct UpdateBody<'a> {
     new_sz: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 enum DiffBody<'a> {
     #[serde(rename = "new", borrow)]
     New(NewBody<'a>),
@@ -907,6 +906,76 @@ struct FillEv<'a> {
     twap_id: Option<IgnoredAny>,
     #[serde(rename = "priorityGas", default, borrow)]
     priority_gas: Option<&'a RawValue>,
+}
+
+// Parse new/update bodies directly with their parent. The fallback keeps
+// the old policy for unsupported bodies on markets we do not subscribe to.
+#[derive(Clone, Copy)]
+enum Payload<'a> {
+    Remove,
+    Parsed(DiffBody<'a>),
+    Raw(&'a RawValue),
+}
+
+impl<'de> Deserialize<'de> for Payload<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Payload<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("remove or a book diff object")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                if v == "remove" {
+                    Ok(Payload::Remove)
+                } else {
+                    Err(E::custom("unknown book diff"))
+                }
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                use serde::de::Error;
+                let body = match map.next_key::<&str>()? {
+                    Some("new") => DiffBody::New(map.next_value()?),
+                    Some("update") => DiffBody::Update(map.next_value()?),
+                    _ => return Err(M::Error::custom("unknown book diff")),
+                };
+                if map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(M::Error::custom("multiple book diffs"));
+                }
+                Ok(Payload::Parsed(body))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+fn live_diffs(s: &str) -> serde_json::Result<Line<'_, DiffEv<'_>>> {
+    if let Ok(fast) = serde_json::from_str(s) {
+        return Ok(fast);
+    }
+    let l: Line<DiffEv<&RawValue>> = serde_json::from_str(s)?;
+    Ok(Line {
+        block_number: l.block_number,
+        block_time: l.block_time,
+        events: l
+            .events
+            .into_iter()
+            .map(|e| DiffEv {
+                oid: e.oid,
+                user: e.user,
+                coin: e.coin,
+                side: e.side,
+                px: e.px,
+                raw_book_diff: Payload::Raw(e.raw_book_diff),
+            })
+            .collect(),
+    })
 }
 
 /// Whether a fill's `dir` is one no order book trade has: the position
@@ -994,6 +1063,8 @@ struct StatusEv<'a> {
 
 #[derive(Deserialize)]
 struct StatusOrder<'a> {
+    #[serde(default, borrow)]
+    cloid: Option<&'a RawValue>,
     #[serde(borrow)]
     coin: &'a str,
     oid: u64,
@@ -1295,8 +1366,7 @@ impl NodeReader {
             if line.trim().is_empty() {
                 continue;
             }
-            let l: Line<DiffEv> =
-                serde_json::from_str(&line).map_err(|e| rec("diffs", i + 1, e))?;
+            let l: Line<DiffEv> = live_diffs(&line).map_err(|e| rec("diffs", i + 1, e))?;
             let b = l.block_number;
             if let Some(prev) = prev_block {
                 if prev.checked_add(1) != Some(b) {
@@ -1588,10 +1658,32 @@ impl LiveDecoder {
     }
 
     /// Note one block's order statuses; give them before its diffs.
+    #[cfg(test)]
     pub(crate) fn statuses(&mut self, line: &[u8]) -> Result<(), NodeError> {
+        self.statuses_tracking(line, &mut FxHashMap::default())
+    }
+
+    pub(crate) fn statuses_tracking(
+        &mut self,
+        line: &[u8],
+        tracked: &mut FxHashMap<String, Option<u64>>,
+    ) -> Result<(), NodeError> {
         let l: Line<&RawValue> = serde_json::from_slice(line).map_err(|e| rec("statuses", 0, e))?;
         for raw in l.events {
             let st = status_event(raw, 0)?;
+            if !tracked.is_empty() {
+                if let Some(c) = st
+                    .order
+                    .cloid
+                    .and_then(|c| serde_json::from_str::<Cow<str>>(c.get()).ok())
+                {
+                    if let Some(slot) = tracked.get_mut(&c.to_ascii_lowercase()) {
+                        if st.status == "open" || slot.is_none() {
+                            *slot = Some(st.order.oid);
+                        }
+                    }
+                }
+            }
             let Some(&k) = self.index.get(st.order.coin) else {
                 continue;
             };
@@ -1631,7 +1723,7 @@ impl LiveDecoder {
 
     fn decode(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
         let s = std::str::from_utf8(diffs).map_err(|e| rec("diffs", 0, e))?;
-        let l: Line<DiffEv> = serde_json::from_str(s).map_err(|e| rec("diffs", 0, e))?;
+        let l: Line<DiffEv> = live_diffs(s).map_err(|e| rec("diffs", 0, e))?;
         let b = l.block_number;
         let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
         let f = std::str::from_utf8(fills).map_err(|e| rec("fills", 0, e))?;
@@ -1852,11 +1944,17 @@ impl<'r> State<'r> {
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
             let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
-            let raw = e.raw_book_diff.get();
-            let (kind, class, by) = if raw == "\"remove\"" {
+            let (kind, class, by) = if matches!(e.raw_book_diff, Payload::Remove)
+                || matches!(e.raw_book_diff,Payload::Raw(r) if r.get()==r#""remove""#)
+            {
                 self.remove_kind(e.oid)
             } else {
-                match serde_json::from_str(raw).map_err(|err| bad(&err))? {
+                let body = match e.raw_book_diff {
+                    Payload::Parsed(b) => b,
+                    Payload::Raw(r) => serde_json::from_str(r.get()).map_err(|err| bad(&err))?,
+                    Payload::Remove => unreachable!(),
+                };
+                match body {
                     DiffBody::New(n) => {
                         let (kind, class) = self.new_kind(e.oid, &n).map_err(|err| bad(&err))?;
                         (kind, class, None)
@@ -2812,6 +2910,25 @@ mod tests {
         };
         let msg = e.to_string();
         assert!(msg.contains("19.gz"), "{msg}");
+    }
+
+    #[test]
+    fn typed_diffs_and_status_tracking_keep_wire_semantics() {
+        let d = r#"{"block_time":"t","block_number":1,"events":[{"oid":2,"coin":"SOL","side":"B","px":"1","raw_book_diff":{"new":{"sz":"1"}}}]}"#;
+        assert!(matches!(
+            live_diffs(d).unwrap().events[0].raw_book_diff,
+            Payload::Parsed(DiffBody::New(_))
+        ));
+        let future = d.replace("new", "unsupported");
+        assert!(matches!(
+            live_diffs(&future).unwrap().events[0].raw_book_diff,
+            Payload::Raw(_)
+        ));
+        let mut decoder = LiveDecoder::new(&NodeReader::new("SOL", Scale::perp(2)), true);
+        let mut tracked = FxHashMap::default();
+        tracked.insert("abc".to_owned(), None);
+        decoder.statuses_tracking(br#"{"block_number":1,"block_time":"t","events":[{"status":"canceled","order":{"coin":"SOL","oid":2,"cloid":"ABC"}},["u",{"status":"open","order":{"coin":"ETH","oid":3,"cloid":"AbC"}}]]}"#,&mut tracked).unwrap();
+        assert_eq!(tracked["abc"], Some(3));
     }
 
     #[test]
