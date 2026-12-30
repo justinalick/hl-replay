@@ -752,7 +752,8 @@ pub(crate) fn lots_offered(e: &Event, traded: u64) -> u64 {
 /// `arrival` is the order's place in time at its price.
 pub(crate) fn priority_key(side: Side, px: Px, arrival: u64) -> (bool, i64, u64) {
     match side {
-        Side::Bid => (false, -px.0, arrival),
+        // Complement reverses signed order even at i64::MIN.
+        Side::Bid => (false, !px.0, arrival),
         Side::Ask => (true, px.0, arrival),
     }
 }
@@ -3893,6 +3894,24 @@ mod tests {
     }
 
     #[test]
+    fn a_minimum_signed_bid_keeps_last_price_priority() {
+        // The unrestricted Rust API accepts every signed tick. One
+        // historical lot crosses both bids, so only the higher one fills.
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 1);
+        e.rests(20, 2, ASK, i64::MIN, 1);
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        let low = s.submit(BID, Px(i64::MIN), Sz(1), Tif::Alo);
+        let high = s.submit(BID, Px(i64::MIN + 1), Sz(1), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.order(low).status, Status::Resting);
+        assert_eq!(s.order(high).status, Status::Resting);
+        step(&mut s);
+        assert_eq!(s.order(high).filled, Sz(1));
+        assert_eq!(s.order(low).filled, Sz(0));
+    }
+
+    #[test]
     fn an_ask_taker_walks_the_bids_down_to_its_limit() {
         let mut e = Ev(Vec::new());
         e.add(10, 1, BID, 100, 2);
@@ -4171,7 +4190,8 @@ mod tests {
                 let mut order = st.resting.clone();
                 order.sort_unstable_by_key(|id| {
                     let o = &st.orders[id.0 as usize];
-                    let px = if o.side == BID { -o.px.0 } else { o.px.0 };
+                    let px = i128::from(o.px.0);
+                    let px = if o.side == BID { -px } else { px };
                     (o.side == ASK, px, st.rested_at[id.0 as usize])
                 });
                 for id in order {
