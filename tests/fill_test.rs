@@ -276,6 +276,25 @@ fn no_credit_for_fills_before_placement() {
 }
 
 #[test]
+fn the_scorer_cannot_round_an_overfill_into_a_perfect_answer() {
+    let right = "{\"id\":1,\"fills\":[[2,\"4.0000000\"]]}\n{\"id\":2,\"fills\":[]}";
+    assert!(score(ANSWERS, ORDERS, right).unwrap().perfect());
+    let over = right.replace("4.0000000", "4.000000000000001");
+    assert!(score(ANSWERS, ORDERS, &over).is_err());
+    let key = ANSWERS.replace("\"3\"", "\"3.0000000000000004\"");
+    assert!(score(&key, ORDERS, right).is_err());
+    let orders = ORDERS.replace("\"4\"", "\"4.000000000000001\"");
+    assert!(score(ANSWERS, &orders, right).is_err());
+    for bad in [
+        MARKET.replace("\"5\"", "\"5.000000000000001\""),
+        MARKET.replace("\"4\"", "\"4.000000000000001\""),
+    ] {
+        assert!(solve(&bad, ORDERS).is_err());
+        assert!(simulate(&bad, ORDERS, false).is_err());
+    }
+}
+
+#[test]
 fn incomplete_or_impossible_answers_are_errors() {
     let rest = "{\"id\":2,\"fills\":[]}\n";
     for (line, why) in [

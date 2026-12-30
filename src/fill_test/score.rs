@@ -109,7 +109,7 @@ impl Score {
 fn parse(fills: &[(usize, String)], blocks: usize) -> Option<Vec<(usize, u64)>> {
     let mut out: Vec<(usize, u64)> = Vec::new();
     for (block, sz) in fills {
-        let sz = UNITS.parse_sz(sz).ok()?.0;
+        let sz = UNITS.parse_sz_exact(sz).ok()?.0;
         if *block >= blocks || sz == 0 || out.last().is_some_and(|&(b, _)| b > *block) {
             return None;
         }
