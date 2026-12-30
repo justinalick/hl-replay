@@ -128,3 +128,28 @@ def test_markouts_do_not_bridge_one_sided_book():
     rows = m._markout_rows([(0, 1, "bid", 10, 1)], top, [1, 1.5, 2])
     assert rows["mid_after"].to_list() == [None, None, 12]
     assert rows["markout_bps"].to_list() == [None, None, 2000]
+
+
+def test_decimal_horizon_includes_the_last_nanosecond():
+    # 0.000249 * 1e6 in binary floating point is just under 249.
+    t = 1_780_000_000_000_000_001
+    events = tape([
+        (0, "add", 1, "bid", 100, None, 2, None),
+        (0, "fill", 1, "bid", 100, 2, 1, None),
+        (0, "add", 2, "ask", 102, None, 1, None),
+    ]).with_columns(ts_ns=pl.Series([t, t + 249, t + 498]))
+
+    class Tape:
+        def events(self):
+            return events
+
+        def book_at(self, *, time_ns):
+            return EMPTY
+
+        def top_of_book(self):
+            return pl.DataFrame({"ts_ns": [t + 249, t + 498], "bid_px_0": [100, 100], "ask_px_0": [104, 102]})
+
+    result = m.markouts(Tape(), horizons_ms=[0.000248, 0.000249, 0.000250])
+    assert result["mid_after"].to_list() == [102, 101, None]
+    assert m.queue_fill_curve(Tape(), horizon_ms=0.000249)["filled"].to_list() == [1]
+    assert m.queue_fill_curve(Tape(), horizon_ms=0.0002489)["filled"].to_list() == [0]
