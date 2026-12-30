@@ -13,7 +13,7 @@ mod tools;
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use hyperghost::check::WindowReader;
 use hyperghost::delays::{Action, Delays, Sample};
@@ -1142,7 +1142,7 @@ enum PyAction {
 /// still shows what that call saw and refuses actions. On Oxford data the
 /// book it shows includes seed orders chosen by later events (see
 /// `Session::simulate`).
-#[pyclass(unsendable)]
+#[pyclass(frozen)]
 struct Context {
     /// Running count of the block just applied; None before the first block.
     #[pyo3(get)]
@@ -1177,6 +1177,13 @@ struct Context {
     open: std::collections::BTreeMap<u32, &'static str>,
     px_div: f64,
     sz_div: f64,
+    // A saved snapshot can be collected on any Python thread. Only the
+    // callback thread may enqueue actions, and only until it returns.
+    owner: std::thread::ThreadId,
+    commands: Mutex<Commands>,
+}
+
+struct Commands {
     next_id: u32,
     known: u32,
     actions: Vec<PyAction>,
@@ -1186,16 +1193,24 @@ struct Context {
 }
 
 impl Context {
-    fn still_open(&self) -> PyResult<()> {
-        if self.returned {
+    fn commands(&self) -> PyResult<MutexGuard<'_, Commands>> {
+        if self.owner != std::thread::current().id() {
+            return Err(PyValueError::new_err(
+                "actions must run on the strategy callback thread",
+            ));
+        }
+        let commands = self.commands.lock().map_err(err)?;
+        if commands.returned {
             return Err(PyValueError::new_err(
                 "this Context is from a call that has returned: \
                  act on the one passed to the current call",
             ));
         }
-        Ok(())
+        Ok(commands)
     }
+}
 
+impl Commands {
     fn known(&self, id: u32) -> PyResult<OrderId> {
         if id < self.known {
             Ok(OrderId(id))
@@ -1221,8 +1236,8 @@ impl Context {
     /// Submit an order: side "bid" or "ask", price and size in coin units,
     /// tif "alo", "gtc" or "ioc". Returns its order id.
     #[pyo3(signature = (side, px, sz, tif = "alo"))]
-    fn submit(&mut self, side: &str, px: f64, sz: f64, tif: &str) -> PyResult<u32> {
-        self.still_open()?;
+    fn submit(&self, side: &str, px: f64, sz: f64, tif: &str) -> PyResult<u32> {
+        let mut commands = self.commands()?;
         let side = match side {
             "bid" => Side::Bid,
             "ask" => Side::Ask,
@@ -1236,29 +1251,29 @@ impl Context {
         };
         let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
         let sz = Sz(units(sz, self.sz_div, "size")?);
-        let id = self.new_id()?;
-        self.actions.push(PyAction::Submit(side, px, sz, tif));
+        let id = commands.new_id()?;
+        commands.actions.push(PyAction::Submit(side, px, sz, tif));
         Ok(id)
     }
 
     /// Cancel an order.
-    fn cancel(&mut self, order_id: u32) -> PyResult<()> {
-        self.still_open()?;
-        let id = self.known(order_id)?;
-        self.actions.push(PyAction::Cancel(id));
+    fn cancel(&self, order_id: u32) -> PyResult<()> {
+        let mut commands = self.commands()?;
+        let id = commands.known(order_id)?;
+        commands.actions.push(PyAction::Cancel(id));
         Ok(())
     }
 
     /// Modify an order: cancel it and place a replacement of the same side
     /// and tif at `px` for `sz`, which goes to the back of its level.
     /// Returns the replacement's order id.
-    fn modify(&mut self, order_id: u32, px: f64, sz: f64) -> PyResult<u32> {
-        self.still_open()?;
-        let old = self.known(order_id)?;
+    fn modify(&self, order_id: u32, px: f64, sz: f64) -> PyResult<u32> {
+        let mut commands = self.commands()?;
+        let old = commands.known(order_id)?;
         let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
         let sz = Sz(units(sz, self.sz_div, "size")?);
-        let id = self.new_id()?;
-        self.actions.push(PyAction::Modify(old, px, sz));
+        let id = commands.new_id()?;
+        commands.actions.push(PyAction::Modify(old, px, sz));
         Ok(id)
     }
 }
@@ -1323,17 +1338,20 @@ impl PyStrategy<'_> {
             open,
             px_div: self.px_div,
             sz_div: self.sz_div,
-            next_id: n,
-            known: n,
-            actions: Vec::new(),
-            returned: false,
+            owner: std::thread::current().id(),
+            commands: Mutex::new(Commands {
+                next_id: n,
+                known: n,
+                actions: Vec::new(),
+                returned: false,
+            }),
         };
         let view = Bound::new(py, view)?;
         let outcome = self.obj.call_method1(method, (&view,));
         let actions = {
-            let mut view = view.borrow_mut();
-            view.returned = true;
-            std::mem::take(&mut view.actions)
+            let mut commands = view.get().commands.lock().map_err(err)?;
+            commands.returned = true;
+            std::mem::take(&mut commands.actions)
         };
         outcome?;
         for a in actions {

@@ -201,6 +201,39 @@ def test_simulate_modifies_and_validates(replay):
         replay.simulate(Boom())
 
 
+def test_a_worker_can_release_a_saved_context(replay, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    errors = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda e: errors.append(str(e.exc_value)))
+    saved = []
+
+    class Save:
+        def on_start(self, ctx):
+            saved.append(ctx)
+
+    replay.simulate(Save())
+    # The final reference may go away on another thread, including when
+    # Python collects a reference cycle left by an earlier callback.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(saved.clear).result()
+    assert errors == []
+
+
+def test_only_the_callback_thread_can_queue_actions(replay):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        class Submit:
+            def on_start(self, ctx):
+                with pytest.raises(ValueError, match="callback thread"):
+                    pool.submit(ctx.submit, "bid", ctx.best_bid, 0.001).result()
+                assert ctx.submit("bid", ctx.best_bid, 0.001) == 0
+
+        replay.simulate(Submit())
+
+
 def test_a_context_kept_after_its_call_takes_no_action(replay):
     # Every call gets a Context of its own, and the actions taken on it run
     # when the call returns. One kept and used in a later call took the
