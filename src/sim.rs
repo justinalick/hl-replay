@@ -625,7 +625,9 @@ impl Queue {
                 }
             }
         } else if self.tracks_behind(e.ts_ns) {
-            if insert_before.is_some() || self.all_paid {
+            // Even an unknown payer cannot sort past an expired order
+            // behind us. Its anchor may be farther back in the young tail.
+            if (insert_before.is_some() || self.all_paid) && !self.locked_in(e.ts_ns) {
                 let skipped = insert_before
                     .and_then(|a| self.behind.iter().position(|&(o, _)| o == a))
                     .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
