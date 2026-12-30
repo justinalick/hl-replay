@@ -1,0 +1,118 @@
+"""Lead-lag and executable reaction windows on receipt-time ladders.
+
+Quote timestamps must be synchronized local receipts in nanoseconds.
+Use prices and sizes in common units. Positive lag compares leader
+changes to later follower changes. Edges require simultaneous displayed
+size on both venues net of the supplied round-trip cost per unit. This
+is descriptive and does not simulate queue consumption or in-flight risk.
+"""
+
+from bisect import bisect_right
+from dataclasses import dataclass
+from math import isfinite, sqrt
+
+
+@dataclass(frozen=True)
+class Quote:
+    ts: int
+    bid: float
+    ask: float
+    bid_size: float
+    ask_size: float
+
+
+class Tape:
+    def __init__(self, quotes):
+        self.rows = tuple(quotes)
+        self.times = tuple(r.ts for r in self.rows)
+        if any(
+            type(q.ts) is not int
+            or q.ts < 0
+            or not all(
+                isfinite(x) and x > 0 for x in (q.bid, q.ask, q.bid_size, q.ask_size)
+            )
+            or q.bid > q.ask
+            for q in self.rows
+        ) or any(x >= y for x, y in zip(self.times, self.times[1:])):
+            raise ValueError("invalid quotes or timestamps")
+
+    def at(self, t, age):
+        i = bisect_right(self.times, t) - 1
+        return (
+            self.rows[i]
+            if i >= 0 and t - self.times[i] <= age and t <= self.times[-1]
+            else None
+        )
+
+    def change(self, t, width, age):
+        a, b = self.at(t - width, age), self.at(t, age)
+        if a and b:
+            return (b.bid + b.ask) / (a.bid + a.ask) - 1
+
+
+def lead_lag(leader, follower, lags, *, step, max_age):
+    if type(step) is not int or step <= 0 or type(max_age) is not int or max_age < 0:
+        raise ValueError("invalid time grid")
+    out = {}
+    for lag in lags:
+        if type(lag) is not int:
+            raise ValueError("integer lag required")
+        pairs = []
+        if leader.rows and follower.rows:
+            begin = max(leader.times[0], follower.times[0] - lag)
+            end = min(leader.times[-1], follower.times[-1] - lag)
+            for t in range((begin // step + 1) * step, end + 1, step):
+                x = leader.change(t, step, max_age)
+                y = follower.change(t + lag, step, max_age)
+                if x is not None and y is not None:
+                    pairs.append((x, y))
+        n = len(pairs)
+        corr = None
+        if n >= 2:
+            a = sum(x for x, y in pairs) / n
+            b = sum(y for x, y in pairs) / n
+            scale = sqrt(
+                sum((x - a) ** 2 for x, y in pairs)
+                * sum((y - b) ** 2 for x, y in pairs)
+            )
+            if scale:
+                corr = sum((x - a) * (y - b) for x, y in pairs) / scale
+        out[lag] = (n, corr)
+    return out
+
+
+def windows(buy, sell, *, size, cost, max_age, latency=0):
+    """Half-open intervals (first feasible send, first infeasible send)."""
+    if (
+        not isfinite(size)
+        or size <= 0
+        or not isfinite(cost)
+        or type(max_age) is not int
+        or type(latency) is not int
+        or min(latency, max_age) < 0
+    ):
+        raise ValueError("invalid execution parameters")
+    if not buy.rows or not sell.rows:
+        return []
+    end = min(buy.times[-1], sell.times[-1])
+    cuts = {end}
+    for t in buy.times + sell.times:
+        cuts.update((t, t + max_age + 1))
+    result = []
+    start = None
+    for t in sorted(x for x in cuts if x <= end):
+        b, s = buy.at(t, max_age), sell.at(t, max_age)
+        if (
+            t < end
+            and b
+            and s
+            and min(b.ask_size, s.bid_size) >= size
+            and s.bid - b.ask > cost
+        ):
+            if start is None:
+                start = t
+        elif start is not None:
+            if t - latency > start:
+                result.append((start, t - latency))
+            start = None
+    return result
