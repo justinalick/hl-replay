@@ -12,7 +12,10 @@ A book keyed by oid alone would merge two coins' orders. So
 looks an order up by `(coin, oid)`. Each coin's book is matched on its own,
 so replaying them together gives every book exactly the states a one-coin
 replay gives. `MultiReplay` only adds the order: lowest block height first,
-then block time, then the order you listed the markets in. The step is
+then block time, then the order you listed the markets in. If any market
+lacks heights (as Oxford does), all markets use block time and then the
+order you listed them in from the first missing height onward. Align the
+recordings and their starting books before comparing prices. The step is
 allocation-free (`tests/alloc.rs` replays three books with the same oids).
 
 ## Market rules come from Hyperliquid, not from constants

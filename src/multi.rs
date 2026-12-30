@@ -4,9 +4,9 @@
 //! books. So a multi-market replay is one [`Replay`] per market, each with
 //! its own [`Book`], and an order is found by `(coin, oid)`. Hyperliquid
 //! matches each coin's book on its own, so replaying them one block at a
-//! time in height order gives every book exactly the states a one-coin
-//! replay gives; [`MultiReplay`] adds the ordering, never a cross-coin
-//! effect.
+//! time in height order (time order when heights are unavailable) gives
+//! each book the same states as a one-coin replay. [`MultiReplay`] adds
+//! the ordering, never a cross-coin effect.
 //!
 //! Each [`Replay`] should come from a verified source
 //! ([`node::verified_replay`](crate::node::verified_replay),
@@ -77,8 +77,8 @@ impl fmt::Display for MarketError {
 
 impl std::error::Error for MarketError {}
 
-/// Order key in the heap: block height (`u64::MAX` when the source has
-/// none, so time decides), block time, market index.
+/// Order key in the heap: block height (zero for *all* markets when
+/// heights are unavailable), block time, market index.
 type Key = Reverse<(u64, u64, usize)>;
 
 /// One replay per market, stepped together in block order.
@@ -88,6 +88,7 @@ pub struct MultiReplay<'a> {
     replays: Vec<Replay<'a>>,
     by_coin: FxHashMap<String, usize>,
     heap: BinaryHeap<Key>,
+    by_time: bool,
     failed: bool,
 }
 
@@ -111,19 +112,42 @@ impl<'a> MultiReplay<'a> {
             markets.push(m);
             replays.push(r);
         }
-        let mut heap = BinaryHeap::with_capacity(replays.len());
-        for (i, r) in replays.iter().enumerate() {
-            if let Some(k) = key(r, i) {
-                heap.push(k);
-            }
-        }
-        Ok(Self {
+        let mut multi = Self {
             markets,
+            heap: BinaryHeap::with_capacity(replays.len()),
+            by_time: false,
             replays,
             by_coin,
-            heap,
             failed: false,
-        })
+        };
+        for i in 0..multi.replays.len() {
+            multi.queue_next(i);
+        }
+        Ok(multi)
+    }
+
+    fn queue_next(&mut self, i: usize) {
+        let r = &self.replays[i];
+        let Some(e) = r.events().get(r.position()) else {
+            return;
+        };
+        // A heightless source (e.g. Oxford) shares only the block clock
+        // with a node recording. Switch *all* keys together, once, reusing
+        // the heap storage even if the first missing height comes mid-run.
+        if !self.by_time && e.block.is_none() {
+            self.by_time = true;
+            let mut queued = std::mem::take(&mut self.heap).into_vec();
+            for Reverse((height, _, _)) in &mut queued {
+                *height = 0;
+            }
+            self.heap = BinaryHeap::from(queued);
+        }
+        let height = if self.by_time {
+            0
+        } else {
+            e.block.unwrap_or_default()
+        };
+        self.heap.push(Reverse((height, e.ts_ns, i)));
     }
 
     /// The markets, in the order given.
@@ -165,8 +189,9 @@ impl<'a> MultiReplay<'a> {
     }
 
     /// Apply the next block of whichever market comes first: lowest block
-    /// height, then lowest block time, then the market given first. `None`
-    /// when every market is done.
+    /// height, then lowest block time, then the market given first. From
+    /// the first missing height onward all markets use block time, then
+    /// input order. `None` when every market is done.
     ///
     /// An error ends the replay: every call after the first `Some(Err(_))`
     /// returns `None`.
@@ -178,9 +203,7 @@ impl<'a> MultiReplay<'a> {
         let r = &mut self.replays[i];
         match r.step()? {
             Ok(block) => {
-                if let Some(k) = key(r, i) {
-                    self.heap.push(k);
-                }
+                self.queue_next(i);
                 Some(Ok(MarketBlock { market: i, block }))
             }
             Err(error) => {
@@ -217,11 +240,6 @@ impl<'a> MultiReplay<'a> {
     pub fn into_parts(self) -> Vec<(Market, Replay<'a>)> {
         self.markets.into_iter().zip(self.replays).collect()
     }
-}
-
-fn key(r: &Replay<'_>, i: usize) -> Option<Key> {
-    let e = r.events().get(r.position())?;
-    Some(Reverse((e.block.unwrap_or(u64::MAX), e.ts_ns, i)))
 }
 
 #[cfg(test)]
@@ -287,6 +305,65 @@ mod tests {
         assert_eq!(m.order("xyz:T", 8), None);
         assert_eq!(m.order("BTC", 7), None);
         assert!(m.step().is_none());
+    }
+
+    #[test]
+    fn a_heightless_market_never_sees_a_future_book() {
+        let node = [add(2, 1, 100), add(4, 2, 110)];
+        let mut timed = [add(1, 3, 50), add(2, 4, 51), add(3, 5, 52)];
+        for e in &mut timed {
+            e.block = None;
+        }
+        let mut m = MultiReplay::new(vec![
+            (
+                Market::perp("SOL", 2),
+                Replay::new(Book::default(), &node, cfg()),
+            ),
+            (
+                Market::perp("BTC", 5),
+                Replay::new(Book::default(), &timed, cfg()),
+            ),
+        ])
+        .unwrap();
+        let mut observed = Vec::new();
+        while let Some(b) = m.step() {
+            let b = b.unwrap();
+            observed.push((b.block.ts_ns, b.market, m.book_at(0).best_bid()));
+        }
+        assert_eq!(
+            observed,
+            [
+                (1_000, 1, None),
+                (2_000, 0, Some(Px(100))),
+                (2_000, 1, Some(Px(100))),
+                (3_000, 1, Some(Px(100))),
+                (4_000, 0, Some(Px(110))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_missing_height_switches_the_whole_heap_to_time() {
+        // Height wins first. After the switch both waiting markets need
+        // fresh keys, including the one whose time was earlier.
+        let mut a = [add(1, 1, 100), add(4, 2, 100)];
+        a[1].block = None;
+        let b = [add(2, 1, 200)];
+        let mut c = [add(3, 1, 300)];
+        c[0].ts_ns = 1_500;
+        let parts = [("A", &a[..]), ("B", &b), ("C", &c)]
+            .into_iter()
+            .map(|(coin, events)| {
+                (
+                    Market::perp(coin, 2),
+                    Replay::new(Book::default(), events, cfg()),
+                )
+            })
+            .collect();
+        let mut m = MultiReplay::new(parts).unwrap();
+        let mut order = Vec::new();
+        m.run(|_, _, b| order.push(b.market)).unwrap();
+        assert_eq!(order, [0, 2, 1, 0]);
     }
 
     #[test]
