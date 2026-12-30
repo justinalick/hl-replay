@@ -4396,6 +4396,17 @@ mod tests {
                         st.record_fill(slot, filled, e);
                     }
                 }
+                // In the full scan, remove maker executions from the
+                // incoming remainder across every surviving queue.
+                if let (true, EventKind::Add { sz, .. }) = (st.cfg.impact, e.kind) {
+                    if pool < sz.0 {
+                        st.taken.insert(e.oid, sz.0 - pool);
+                        for id in &st.resting {
+                            let q = st.queues[id.0 as usize].as_mut().unwrap();
+                            q.deplete(e.oid, sz.0 - pool);
+                        }
+                    }
+                }
                 return;
             }
             let mut slot = 0;
