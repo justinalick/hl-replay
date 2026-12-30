@@ -7,10 +7,14 @@ import statistics
 import time
 from collections import deque
 from contextlib import closing
+from decimal import Decimal
 from itertools import pairwise
 from pathlib import Path
 
 from .store import open_db, read
+from .timing import MS, stamp
+
+BUCKET = 30_000 * MS
 
 OPS = {">": operator.gt, "<": operator.lt, ">=": operator.ge, "<=": operator.le}
 METRICS = {
@@ -137,7 +141,7 @@ class Market:
         self.start = None
 
     def expire(self, t):
-        while self.trades and self.trades[0][0] <= t - 30000:
+        while self.trades and self.trades[0][0] <= t - BUCKET:
             _, v, s = self.trades.popleft()
             self.vol -= v
             self.delta -= s
@@ -147,12 +151,13 @@ class Market:
             stamp, values = self.latest["trade"]
             # Preserve the original freshness time and previously emitted alerts.
             updated = {**values, "volume_30s": self.vol, "delta_30s": self.delta}
-            if stamp // 30000 != t // 30000:
+            if stamp // BUCKET != t // BUCKET:
                 updated.pop("volume_multiple", None)
             self.latest["trade"] = (stamp, updated)
 
     def update(self, e):
-        t, k, d = e["recv"], e["kind"], e["data"]
+        t = e.get("time_ns", e["recv"] * MS)
+        k, d = e["kind"], e["data"]
         self.expire(t)
         if self.start is None:
             self.start = t
@@ -162,14 +167,14 @@ class Market:
             prev = self.latest.pop(k, None)
             if not m:
                 return {}
-            if prev and t - prev[0] <= 30000:
+            if prev and t - prev[0] <= BUCKET:
                 old = prev[1]
                 for side in ("bid", "ask"):
                     key = side + "_usd"
                     if old[key]:
                         m[side + "_drop_pct"] = 100 * (1 - m[key] / old[key])
                 m["move_bps"] = 10000 * (m["mid"] / old["mid"] - 1)
-                m["interval_ms"] = t - prev[0]
+                m["interval_ms"] = (t - prev[0]) / MS
         elif k == "trade":
             amount = float(d["px"]) * float(d["sz"])
             signed = amount if d["side"] == "B" else -amount
@@ -177,12 +182,12 @@ class Market:
             self.vol += amount
             self.delta += signed
             m = {"trade_usd": amount, "volume_30s": self.vol, "delta_30s": self.delta}
-            slot = t // 30000
+            slot = t // BUCKET
             last = self.buckets[-1][0] if self.buckets else slot - 1
             for i in range(max(last + 1, slot - 20), slot + 1):
                 self.buckets.append([i, 0])
             self.buckets[-1][1] += amount
-            if len(self.buckets) == 21 and t - self.start >= 630000:
+            if len(self.buckets) == 21 and t - self.start >= 21 * BUCKET:
                 base = statistics.median(v for _, v in list(self.buckets)[:-1])
                 if base > 0:
                     m["volume_multiple"] = self.buckets[-1][1] / base
@@ -190,10 +195,10 @@ class Market:
             if d.get("openInterest") is not None:
                 value = float(d["openInterest"])
                 self.oi.append((t, value))
-                while len(self.oi) > 1 and self.oi[1][0] <= t - 60000:
+                while len(self.oi) > 1 and self.oi[1][0] <= t - 60_000 * MS:
                     self.oi.popleft()
                 then, old = self.oi[0]
-                if old and 60000 <= t - then <= 65000:
+                if old and 60_000 * MS <= t - then <= 65_000 * MS:
                     m["oi_change_pct"] = 100 * (value / old - 1)
             if d.get("funding") is not None:
                 m["funding_bps"] = float(d["funding"]) * 10000
@@ -213,7 +218,7 @@ class Scanner:
         self.markets = {}
 
     def step(self, e):
-        c, k, t = e["coin"], e["kind"], e["recv"]
+        c, k = e["coin"], e["kind"]
         if k == "gap":
             self.markets.pop(c, None)
             return []
@@ -224,16 +229,15 @@ class Scanner:
             self.clock == "auto" and source in ("node-live", "node", "oxford")
         )
         observed = e.get("exchange_ms")
-        if exchange:
-            if observed is None:
-                return []
-            t = observed
+        if exchange and observed is None:
+            return []
+        t = stamp(e, "exchange_ms" if exchange else "recv")
         state = self.markets.setdefault(c, Market())
         if state.start is not None and t < state.last:
             # Late public packets cannot be applied to an already evaluated window.
             return []
         state.last = t
-        changed = state.update({**e, "recv": t})
+        changed = state.update({**e, "time_ns": t})
         catching = (
             source == "node-live"
             and observed is not None
@@ -244,7 +248,7 @@ class Scanner:
         values = {
             key: v
             for timestamp, m in state.latest.values()
-            if t - timestamp <= 5000
+            if t - timestamp <= 5000 * MS
             for key, v in m.items()
         }
         alerts = []
@@ -259,13 +263,15 @@ class Scanner:
                 key in values and OPS[op](values[key], threshold)
                 for key, op, threshold in r["all"]
             ):
-                state.cool[r["name"]] = t + 1000 * r.get("cooldown", 60)
+                cooldown = Decimal(str(r.get("cooldown", 60))) * (1000 * MS)
+                state.cool[r["name"]] = t + math.ceil(cooldown)
                 alerts.append(
                     {
                         "seq": e["seq"],
                         "recv": e["recv"],
                         "clock": "exchange" if exchange else "receipt",
-                        "time_ms": t,
+                        "time_ms": t // MS,
+                        "time_ns": str(t),
                         "catchup": catching,
                         "coin": c,
                         "rule": r["name"],
@@ -300,27 +306,32 @@ def markout(db, alert, horizon):
     mid = alert["values"].get("mid")
     if not mid:
         return None
-    target = alert.get("time_ms", alert["recv"]) + horizon * 1000
+    start = (
+        int(alert["time_ns"])
+        if "time_ns" in alert
+        else alert.get("time_ms", alert["recv"]) * MS
+    )
+    target = start + horizon * 1000 * MS
     field = "exchange_ms" if alert.get("clock") == "exchange" else "recv"
     # Match Scanner.step's per-market clock, including intervening trades.
-    watermark = alert.get("time_ms", alert["recv"])
+    watermark = start
     for kind, t, payload in db.execute(
         f"SELECT kind,{field},payload FROM events WHERE coin=? AND seq>? ORDER BY seq",
         (alert["coin"], alert["seq"]),
     ):
         if kind == "gap":
             return None
-        if (
-            t is None
-            or t < watermark
-            or (kind == "trade" and json.loads(payload).get("bootstrap"))
-        ):
+        if t is None:
+            continue
+        data = json.loads(payload)
+        t = stamp({field: t, "data": data}, field)
+        if t < watermark or data.get("bootstrap"):
             continue
         watermark = t
-        if t > target + 5000:
+        if t > target + 5000 * MS:
             return None
         if kind == "book" and t >= target:
-            future = book_values(json.loads(payload))
+            future = book_values(data)
             return 10000 * (future["mid"] / mid - 1) if future else None
     return None
 
