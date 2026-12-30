@@ -99,6 +99,11 @@ impl Scale {
             .map_err(|_| NumError::Overflow(s.to_owned()))
     }
 
+    /// Parse user-specified lots without the noise tolerance for node diffs.
+    pub(crate) fn parse_sz_exact(self, s: &str) -> Result<Sz, NumError> {
+        parse_decimal(s, self.sz_decimals).map(Sz)
+    }
+
     /// Parse a decimal size string exactly.
     ///
     /// One slip in the source is undone: node book diffs print a few large
