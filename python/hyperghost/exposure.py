@@ -62,6 +62,41 @@ class ShadowLimits:
         with self._lock:
             self._clear_cut()
 
+    def _remember_dispute(self, report):
+        view = report.observed
+        # A disputed cut can reveal risk but cannot retire it. Keep
+        # one example per identity even across many partial fills.
+        remote = getattr(report, "disputed_orders", ())
+        for o in chain(view.orders, remote):
+            if o.remaining:
+                identity = o.client, o.oid, o.strategy, o.remaining > 0
+                self._disputed_orders[identity] = o
+        self._disputed_fills.update(view.fills)
+        self._disputed_fills.update(getattr(report, "disputed_fills", ()))
+
+    def _validate(self, view):
+        if self._disputed_fills and not self._disputed_fills.issubset(view.fills):
+            raise ValueError("disputed execution disappeared or changed")
+        indexed = {o.client: o for o in view.orders}
+        for old in chain(self._working.values(), self._disputed_orders.values()):
+            new = indexed.get(old.client)
+            if (
+                new is None
+                or new.strategy != old.strategy
+                or (old.oid is not None and old.oid != new.oid)
+                or old.remaining * new.remaining < 0
+            ):
+                raise ValueError("working order disappeared or changed identity")
+        for key, intent in self._pending.items():
+            if key in indexed:
+                order = indexed[key]
+                if (
+                    order.strategy != intent.strategy
+                    or order.remaining * intent.remaining < 0
+                ):
+                    raise ValueError("reservation identity conflict")
+        return indexed
+
     def refresh(self, report: Reconciliation):
         """Consume strictly advancing snapshots. Never release by absence."""
         with self._lock:
@@ -71,36 +106,15 @@ class ShadowLimits:
                 raise ValueError("wrong scope or stale watermark")
             self._cut = view.cut
             if not report.ready:
-                # A disputed cut can reveal risk but cannot retire it. Keep
-                # one example per identity even across many partial fills.
-                remote = getattr(report, "disputed_orders", ())
-                for o in chain(view.orders, remote):
-                    if o.remaining:
-                        identity = o.client, o.oid, o.strategy, o.remaining > 0
-                        self._disputed_orders[identity] = o
-                self._disputed_fills.update(view.fills)
-                self._disputed_fills.update(getattr(report, "disputed_fills", ()))
+                self._remember_dispute(report)
                 return
-            if self._disputed_fills and not self._disputed_fills.issubset(view.fills):
-                raise ValueError("disputed execution disappeared or changed")
-            indexed = {o.client: o for o in view.orders}
-            for old in chain(self._working.values(), self._disputed_orders.values()):
-                new = indexed.get(old.client)
-                if (
-                    new is None
-                    or new.strategy != old.strategy
-                    or (old.oid is not None and old.oid != new.oid)
-                    or old.remaining * new.remaining < 0
-                ):
-                    raise ValueError("working order disappeared or changed identity")
-            for key, intent in self._pending.items():
-                if key in indexed:
-                    order = indexed[key]
-                    if (
-                        order.strategy != intent.strategy
-                        or order.remaining * intent.remaining < 0
-                    ):
-                        raise ValueError("reservation identity conflict")
+            try:
+                indexed = self._validate(view)
+            except ValueError:
+                # A cut may agree across all sources but still contradict
+                # our own history. Its new orders and fills count as evidence.
+                self._remember_dispute(report)
+                raise
             self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
             self._working = {k: o for k, o in indexed.items() if o.remaining}
             # Never recycle a client ID, even if a later cut omits terminal

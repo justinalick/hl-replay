@@ -207,3 +207,36 @@ def test_disputed_execution_cannot_disappear_from_position(remote_only):
     guard.refresh(Reconciliation(replace(filled, cut=4), ()))
     assert guard.exposure().confirmed == 10
     assert not guard.reserve("more", "mm", 1, cut=4)
+
+
+def test_failed_refresh_cannot_forget_another_new_working_order():
+    guard = ShadowLimits("desk", "SOL", 10, 10)
+    first = Order("a", "a1", "mm", 1)
+    second = Order("b", "b1", "mm", 6)
+    guard.refresh(report(1, first))
+    with pytest.raises(ValueError, match="disappeared"):
+        guard.refresh(report(2, second))
+    closed = replace(first, remaining=0, state="canceled")
+    with pytest.raises(ValueError, match="disappeared"):
+        guard.refresh(report(3, closed))
+    with pytest.raises(RuntimeError, match="unknown"):
+        guard.reserve("more", "mm", 6, cut=3)
+    guard.refresh(report(4, closed, second))
+    assert not guard.reserve("more", "mm", 6, cut=4)
+
+
+def test_failed_reservation_match_cannot_forget_a_fill():
+    guard = ShadowLimits("desk", "SOL", 10, 10)
+    guard.refresh(report(1))
+    assert guard.reserve("a", "mm", 1, cut=1)
+    wrong = Order("a", "a1", "other", 0, "rejected")
+    done = Order("b", "b1", "mm", 0, "filled")
+    hit = Fill("trade", "b1", 6)
+    evidence = replace(report(2, wrong, done).observed, position=10, fills=(hit,))
+    with pytest.raises(ValueError, match="reservation"):
+        guard.refresh(Reconciliation(evidence, ()))
+    fixed = replace(wrong, strategy="mm")
+    with pytest.raises(ValueError, match="execution"):
+        guard.refresh(report(3, fixed, done))
+    guard.refresh(Reconciliation(replace(evidence, cut=4, orders=(fixed, done)), ()))
+    assert guard.exposure().confirmed == 10

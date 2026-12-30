@@ -10,7 +10,9 @@ reservations. Enforce these freshness transitions in the supervisor.
 Pass disputed reports to `refresh` too. Working identities and executions
 seen on those cuts, including any supplied in `disputed_orders` and
 `disputed_fills`, must appear in a later reconciled history before new
-reservations are allowed. A terminal order can resolve a working identity.
+reservations are allowed. The same applies to a fresh in-scope report that
+passes reconciliation but fails the guard’s own checks against past cuts
+or reservations. A terminal order can resolve a working identity.
 Conflicting venue IDs require rebuilding from verified records. So does an
 execution that one source reported with the wrong size: the limits stay
 blocked even after every source agrees on the corrected one.
