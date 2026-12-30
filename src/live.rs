@@ -3065,6 +3065,10 @@ impl Live {
     // Notifications can only schedule a candidate. The ordinary reader and
     // comparison still have to succeed before the verified height advances.
     fn consider_checkpoint(&mut self, p: PathBuf) {
+        self.consider_checkpoint_with(p, Path::is_file);
+    }
+
+    fn consider_checkpoint_with(&mut self, p: PathBuf, is_file: impl FnOnce(&Path) -> bool) {
         if self
             .unreadable
             .get(&p)
@@ -3073,11 +3077,12 @@ impl Live {
             self.unreadable.remove(&p);
             self.tried.remove(&p);
         }
-        let name = p.to_string_lossy();
-        if !p.is_file()
-            || name.ends_with(".tmp")
+        // Retry changed unreadable files above, but avoid a filesystem
+        // metadata lookup for each checkpoint already considered.
+        if self.tried.contains(&p)
+            || p.to_string_lossy().ends_with(".tmp")
             || crate::priority::is_replica_cmds(&p)
-            || self.tried.contains(&p)
+            || !is_file(&p)
         {
             return;
         }
@@ -3683,6 +3688,39 @@ mod tests {
             live.scan_checkpoints(false).unwrap();
         }
         assert_eq!(live.pending.get(&123_456), Some(&target));
+        assert!(live.base_height.is_none());
+    }
+
+    #[test]
+    fn checkpoint_rescans_skip_known_paths_and_retry_changed_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let file = dir.join("123456.json");
+        // An early hint can arrive before publication. A missing file must
+        // remain eligible for the next scan.
+        live.consider_checkpoint(file.clone());
+        assert!(!live.tried.contains(&file));
+        std::fs::write(&file, "partial").unwrap();
+        live.consider_checkpoint(file.clone());
+        assert_eq!(live.pending.remove(&123_456), Some(file.clone()));
+        let unexpected = |p: &Path| panic!("unnecessary metadata probe for {}", p.display());
+        live.consider_checkpoint_with(file.clone(), unexpected);
+        live.consider_checkpoint_with(dir.join("123457.tmp"), unexpected);
+        live.consider_checkpoint_with(dir.join("replica_cmds.123458"), unexpected);
+        live.unreadable.insert(file.clone(), stamp(&file).unwrap());
+        live.consider_checkpoint_with(file.clone(), unexpected);
+        assert!(live.pending.is_empty());
+        std::fs::write(&file, "replacement").unwrap();
+        live.consider_checkpoint(file.clone());
+        assert_eq!(live.pending.get(&123_456), Some(&file));
+        assert!(!live.unreadable.contains_key(&file));
         assert!(live.base_height.is_none());
     }
 
