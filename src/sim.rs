@@ -1030,7 +1030,14 @@ impl State {
     /// historical takers: from the fees' launch, in a block where a taker
     /// paid one, or in every block when the data does not say.
     fn takers_go_last(&self, b: &Batch) -> bool {
-        b.ts_ns >= PRIORITY_FEES_LIVE_NS && self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+        // Ranked arrivals also establish payment, even when a resumed
+        // window only supplied detailed ranks and no block summary.
+        b.ts_ns >= PRIORITY_FEES_LIVE_NS
+            && (self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+                || self
+                    .ranked
+                    .as_ref()
+                    .is_some_and(|r| r.contains_key(&b.ts_ns)))
     }
 
     /// Take the paying IOC orders due in this batch, at the start of its
@@ -3780,6 +3787,36 @@ mod tests {
         run(5, r, 3);
         run(0, r, 3); // pays nothing: after a block's takers when one paid
         run(1_000, [Some(50), None, Some(5)], 5); // behind the unknown one
+    }
+
+    #[test]
+    fn ranked_taker_in_next_window_keeps_unpaid_ioc_last() {
+        let ts_ns = PRIORITY_FEES_LIVE_NS + 20;
+        let mut e = Ev(Vec::new());
+        e.add(ts_ns - 10, 1, ASK, 100, 5);
+        e.fill(ts_ns, 1, ASK, 100, 5, 3);
+        let r = Replay::new(Book::default(), &e.0[..1], ReplayConfig::default());
+        let cfg = SimConfig {
+            impact: true,
+            ..SimConfig::default()
+        };
+        let mut s = Simulator::unverified(r, cfg)
+            .with_paid_takers([])
+            .with_taker_priority(10, []);
+        step(&mut s);
+        let paid = s.submit(BID, Px(100), Sz(3), Tif::Ioc);
+        s.set_taker_rate(0);
+        let unpaid = s.submit(BID, Px(100), Sz(3), Tif::Ioc);
+        let mut carry = s.suspend().unwrap();
+        carry.add_ranked_takers([RankedTaker {
+            ts_ns,
+            last_seq: e.0[1].seq,
+            rate: Some(20),
+        }]);
+        let mut s = Simulator::resume(carry, &e.0[1..]);
+        step(&mut s);
+        assert_eq!(s.order(paid).filled, Sz(3));
+        assert_eq!(s.order(unpaid).filled, Sz(0));
     }
 
     /// Of two hypothetical IOCs, the one that pays more takes first.
