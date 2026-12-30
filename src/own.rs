@@ -183,9 +183,10 @@ pub(crate) fn without_mark(i: usize, line: &str) -> &str {
 }
 
 /// Read send times: CSV lines `oid,sent_ns` or `oid,sent_ns,cancel_sent_ns`
-/// (the last field may be empty). A first line that does not start with a
-/// digit is a header; `#` starts a comment line. A byte-order mark before
-/// the first line is passed over.
+/// (the last field may be empty). With a header, these columns are
+/// read by name in any order. Other columns, such as `ack_ns`, are
+/// ignored. Blank lines, `#` comments and a leading byte-order mark
+/// are skipped.
 ///
 /// # Errors
 ///
@@ -193,26 +194,38 @@ pub(crate) fn without_mark(i: usize, line: &str) -> &str {
 /// the two times would be dropped without a word.
 pub fn read_sent(r: impl BufRead) -> Result<FxHashMap<u64, Sent>, String> {
     let mut out = FxHashMap::default();
+    let mut cols = [Some(0), Some(1), Some(2)];
+    let mut first = true;
     for (i, line) in r.lines().enumerate() {
         let line = line.map_err(|e| e.to_string())?;
         let t = without_mark(i, &line).trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        if i == 0 && !t.starts_with(|c: char| c.is_ascii_digit()) {
+        let bad = |what: &str| format!("send times line {}: {what}: {t:?}", i + 1);
+        let fields: Vec<_> = t.split(',').map(str::trim).collect();
+        if std::mem::take(&mut first) && !t.starts_with(|c: char| c.is_ascii_digit()) {
+            for (col, name) in cols.iter_mut().zip(["oid", "sent_ns", "cancel_sent_ns"]) {
+                let mut matches = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.eq_ignore_ascii_case(name));
+                *col = matches.next().map(|(j, _)| j);
+                if matches.next().is_some() {
+                    return Err(bad(&format!("duplicate {name} column")));
+                }
+            }
+            if cols[0].is_none() || cols[1].is_none() {
+                return Err(bad("expected oid and sent_ns columns"));
+            }
             continue;
         }
-        let bad = |what: &str| format!("send times line {}: {what}: {t:?}", i + 1);
-        let mut f = t.split(',').map(str::trim);
-        let oid = f
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| bad("oid"))?;
-        let place_ns = f
-            .next()
+        let [oid, place, cancel] = cols.map(|c| c.and_then(|j| fields.get(j).copied()));
+        let oid = oid.and_then(|s| s.parse().ok()).ok_or_else(|| bad("oid"))?;
+        let place_ns = place
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| bad("sent_ns"))?;
-        let cancel_ns = match f.next() {
+        let cancel_ns = match cancel {
             None | Some("") => None,
             Some(s) => Some(s.parse().map_err(|_| bad("cancel_sent_ns"))?),
         };
@@ -1250,6 +1263,19 @@ mod tests {
             }
         );
         assert!(read_sent("x\n7,abc\n".as_bytes()).is_err());
+    }
+
+    #[test]
+    fn send_times_distinguish_acknowledgments_from_cancels() {
+        let log = "oid,sent_ns,ack_ns,cancel_sent_ns\n5,100,120,250\n6,200,210,\n";
+        let sent = read_sent(log.as_bytes()).unwrap();
+        assert_eq!(sent[&5].cancel_ns, Some(250));
+        assert_eq!(sent[&6].cancel_ns, None);
+        let log = "# strategy\n\nsent_ns,oid,ack_ns\n100,5,120\n";
+        let sent = read_sent(log.as_bytes()).unwrap();
+        assert_eq!(sent[&5].place_ns, 100);
+        assert_eq!(sent[&5].cancel_ns, None);
+        assert!(read_sent("oid,sent_ns,SENT_NS\n5,100,200\n".as_bytes()).is_err());
     }
 
     /// A spreadsheet saves "CSV UTF-8" with a byte-order mark before the
