@@ -437,12 +437,15 @@ fn snapshot_message(live: &Live, coin: &str) -> Option<Utf8Bytes> {
 /// (a snapshot is due).
 fn update_messages(live: &Live, coin: &str, upto: u64) -> Option<Vec<Utf8Bytes>> {
     let scale = scale_of(live, coin)?;
-    let (from, events) = live.events_after(coin, upto)?;
+    let (from, segments) = live.event_segments_after(coin, upto)?;
     if from > upto + 1 {
         return None;
     }
     let mut out = Vec::new();
-    for block in events.chunk_by(|x, y| x.block == y.block) {
+    for block in segments
+        .into_iter()
+        .flat_map(|events| events.chunk_by(|x, y| x.block == y.block))
+    {
         let height = block[0].block.unwrap_or(0);
         let (verified, since) = verification(live, height);
         let diffs: Vec<Value> = block

@@ -2303,6 +2303,23 @@ impl Live {
         Some((from, &log[i..]))
     }
 
+    /// Like [`Self::events_after`], yielding the frozen prefix and the live
+    /// tail separately. A block never straddles segments. Either may be empty.
+    /// Check the returned log floor and reset on reseeds as for the slice API.
+    #[must_use]
+    pub fn event_segments_after(&self, coin: &str, after: u64) -> Option<(u64, [&[Event]; 2])> {
+        let k = self.market(coin)?;
+        if !matches!(self.health, Health::Serving { .. }) {
+            return None;
+        }
+        let prefix = self.verifying.as_ref().map_or(&[][..], |v| v.frozen(k));
+        let segments = [prefix, self.log[k].as_slice()].map(|part| {
+            let i = part.partition_point(|e| e.block.is_some_and(|b| b <= after));
+            &part[i..]
+        });
+        Some((self.log_from?, segments))
+    }
+
     /// Wait until something may be new: while watching, until a watched
     /// directory changes or a background checkpoint job finishes, at most
     /// `timeout` and [`LiveConfig::rescan_every`]; otherwise sleep
