@@ -3,6 +3,7 @@ use super::*;
 use hyperghost::sim::SimCarry;
 
 #[pyclass]
+#[derive(Clone)]
 pub(super) struct MarketCursor {
     carry: Option<SimCarry>,
     events: Arc<Vec<Event>>,
@@ -29,6 +30,10 @@ impl MarketCursor {
 
 #[pymethods]
 impl MarketCursor {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyDict>) -> Self {
+        self.clone()
+    }
+
     #[new]
     #[pyo3(signature=(session,latency,impact,alo_rates=None,alo_rate=0,taker_rate=0,hype_px=None))]
     fn new(

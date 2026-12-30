@@ -207,6 +207,18 @@ class Portfolio:
         finally:
             self._busy = False
 
+    def fork(self):
+        """Copy mutable books, hooks, pending actions, queues and history.
+
+        Native event buffers stay shared. External state captured in callbacks
+        remains caller-owned. Fork between steps, before or after submitting.
+        """
+        from copy import deepcopy
+
+        if self._busy or self.stopped:
+            raise RuntimeError("fork requires a healthy block boundary")
+        return deepcopy(self)
+
     def run(self, strategy):
         """Invoke strategy(self) once per timestamp."""
         while self.step():

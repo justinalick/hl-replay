@@ -950,7 +950,7 @@ enum Action {
     },
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct State {
     cfg: SimConfig,
     orders: Vec<SimOrder>,
@@ -1108,7 +1108,7 @@ impl State {
 /// A [`Simulator`] between two windows of events ([`Simulator::suspend`]):
 /// the book and every hypothetical order, queue position, pending action
 /// and fill. It borrows no events.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SimCarry {
     replay: crate::replay::ReplayCarry,
     st: State,
@@ -1148,7 +1148,7 @@ impl State {
 }
 
 /// A replay with hypothetical orders.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Simulator<'a> {
     replay: Replay<'a>,
     st: State,
