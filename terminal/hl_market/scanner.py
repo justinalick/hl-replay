@@ -161,6 +161,8 @@ class Market:
         self.expire(t)
         if self.start is None:
             self.start = t
+            # Include observed empty buckets before the first print.
+            self.buckets.append([t // BUCKET, 0])
         m = {}
         if k == "book":
             m = book_values(d)
@@ -187,7 +189,8 @@ class Market:
             for i in range(max(last + 1, slot - 20), slot + 1):
                 self.buckets.append([i, 0])
             self.buckets[-1][1] += amount
-            if len(self.buckets) == 21 and t - self.start >= 21 * BUCKET:
+            # The oldest baseline bucket must be observed from its UTC boundary.
+            if (slot - 20) * BUCKET >= self.start:
                 base = statistics.median(v for _, v in list(self.buckets)[:-1])
                 if base > 0:
                     m["volume_multiple"] = self.buckets[-1][1] / base
