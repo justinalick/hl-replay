@@ -56,12 +56,16 @@ impl Tags {
 #[allow(clippy::cast_precision_loss)]
 pub fn tag_trades(trades: &[Trade], scale: Scale) -> Vec<Tags> {
     let div = 10f64.powi(i32::try_from(scale.px_decimals + scale.sz_decimals).unwrap_or(0));
-    let mut notional: FxHashMap<(u64, u64), f64> = FxHashMap::default();
+    // Keep tick-lots until the whole execution has been summed. On a perp
+    // all the bucket edges are at most 10^11 tick-lots, well within the
+    // exact integer range of f64. Dividing each fill first can put a sum
+    // just below its edge, and even change its bucket with fill order.
+    let mut tick_lots: FxHashMap<(u64, u64), f64> = FxHashMap::default();
     let mut prices: FxHashSet<(u64, u64, i64)> = FxHashSet::default();
     let mut levels: FxHashMap<(u64, u64), u32> = FxHashMap::default();
     for t in trades {
         let key = (t.taker_oid, t.ts_ns);
-        *notional.entry(key).or_default() += t.px.0 as f64 * t.sz.0 as f64 / div;
+        *tick_lots.entry(key).or_default() += t.px.0 as f64 * t.sz.0 as f64;
         if prices.insert((t.taker_oid, t.ts_ns, t.px.0)) {
             *levels.entry(key).or_default() += 1;
         }
@@ -72,7 +76,7 @@ pub fn tag_trades(trades: &[Trade], scale: Scale) -> Vec<Tags> {
             let key = (t.taker_oid, t.ts_ns);
             Tags {
                 twap: t.taker_twap,
-                notional_usd: notional[&key],
+                notional_usd: tick_lots[&key] / div,
                 levels: levels[&key],
             }
         })
@@ -259,6 +263,27 @@ mod tests {
         assert_eq!(tags[3].levels, 1);
         assert_eq!(tags[3].level_bucket(), 0);
         assert_eq!(tags[3].size_bucket(), 1);
+    }
+
+    #[test]
+    fn an_execution_split_across_makers_stays_on_the_size_boundary() {
+        // $10.02 + $128.17 + $861.81 is exactly $1,000. Scaling each
+        // fill before summing used to place all three below that edge.
+        for (i, factor) in [1, 10, 100].into_iter().enumerate() {
+            for (lots, bucket) in [
+                (86_181 * factor - 1, i),
+                (86_181 * factor, i + 1),
+                (86_181 * factor + 1, i + 1),
+            ] {
+                let mut fills = [1_002 * factor, 12_817 * factor, lots]
+                    .map(|sz| trade(1, 10_000, sz, 7, false));
+                for _ in 0..fills.len() {
+                    let tags = tag_trades(&fills, Scale::perp(2));
+                    assert!(tags.iter().all(|t| t.size_bucket() == bucket));
+                    fills.rotate_left(1);
+                }
+            }
+        }
     }
 
     #[test]
