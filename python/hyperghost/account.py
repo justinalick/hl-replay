@@ -7,7 +7,7 @@ watermark, never two rolling snapshots taken on opposite sides of a fill.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 
 def _integer(value):
@@ -98,6 +98,13 @@ class Snapshot:
 class Reconciliation:
     observed: Snapshot
     issues: tuple[str, ...]
+    # Preserve conflicting evidence separately from the journal's own cut.
+    disputed_orders: tuple[Order, ...] = field(default=(), repr=False)
+    disputed_fills: tuple[Fill, ...] = field(default=(), repr=False)
+
+    def __post_init__(self):
+        if not self.issues and (self.disputed_orders or self.disputed_fills):
+            raise ValueError("disputed evidence requires an issue")
 
     @property
     def ready(self):
@@ -190,6 +197,8 @@ class DropCopy:
         for f in observed.fills:
             if f.oid not in known:
                 issues.add(f"unmatched fill {f.oid}")
+        disputed_orders = []
+        disputed_fills = []
         for source, snap in (("oms", oms), ("venue", venue)):
             if (snap.account, snap.market) != self.scope or snap.cut != cut:
                 issues.add(f"{source} scope or watermark")
@@ -198,11 +207,21 @@ class DropCopy:
                 issues.add(f"{source} position")
             if dict(snap.balances) != dict(observed.balances):
                 issues.add(f"{source} balances")
-            for kind, local, remote in (
-                ("order", self._orders, {o.client: o for o in snap.orders}),
-                ("fill", self._fills, {(f.oid, f.trade): f for f in snap.fills}),
+            orders = {o.client: o for o in snap.orders}
+            fills = {(f.oid, f.trade): f for f in snap.fills}
+            for kind, local, remote, disputed in (
+                ("order", self._orders, orders, disputed_orders),
+                ("fill", self._fills, fills, disputed_fills),
             ):
-                for key in local.keys() | remote.keys():
-                    if local.get(key) != remote.get(key):
+                for key, event in remote.items():
+                    if local.get(key) != event:
                         issues.add(f"{source} {kind} {key}")
-        return Reconciliation(observed, tuple(sorted(issues)))
+                        disputed.append(event)
+                for key in local.keys() - remote.keys():
+                    issues.add(f"{source} {kind} {key}")
+        return Reconciliation(
+            observed,
+            tuple(sorted(issues)),
+            disputed_orders=tuple(disputed_orders),
+            disputed_fills=tuple(disputed_fills),
+        )

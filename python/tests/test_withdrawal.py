@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 import pytest
-from hyperghost.account import Fill, Order, Reconciliation, Snapshot
+from hyperghost.account import DropCopy, Fill, Order, Reconciliation, Snapshot
 from hyperghost.withdrawal import InhibitAudit
 
 bid = Order("bid", "v", "maker", 5)
@@ -102,3 +102,87 @@ def test_a_fill_seen_on_a_disputed_cut_cannot_vanish(remaining, state):
     assert gone.cleared_ns is None and gone.unresolved == ("late",)
     proof = audit.observe(5, Reconciliation(replace(seen, cut=5, orders=(done,)), ()))
     assert proof.cleared_ns == 5 and proof.post_inhibit_fills == (hit,)
+
+
+@pytest.mark.parametrize("source", ["venue", "oms"])
+def test_remote_only_order_cannot_disappear_from_drop_copy(source):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, start.position)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    remote = replace(start, cut=2)
+    local = replace(empty, cut=2)
+    cuts = (local, remote) if source == "venue" else (remote, local)
+    disputed = audit.observe(2, journal.reconcile(2, start.balances, *cuts))
+    assert disputed.unresolved == ("bid",)
+    absent = replace(empty, cut=3)
+    lost = audit.observe(3, journal.reconcile(3, start.balances, absent, absent))
+    assert lost.cleared_ns is None and "missing order history" in lost.issues
+
+    done = replace(bid, remaining=0, state="canceled")
+    journal.ingest(*scope, done)
+    proof = replace(start, cut=4, orders=(done,))
+    result = audit.observe(4, journal.reconcile(4, start.balances, proof, proof))
+    assert result.cleared_ns == 4 and result.post_inhibit_orders == (done,)
+
+
+@pytest.mark.parametrize("source", ["venue", "oms"])
+def test_remote_only_execution_must_be_recovered_before_clearance(source):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, start.position)
+    journal.ingest(*scope, bid)
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, start, start))
+    fill = Fill("trade", "v", 2)
+    remote = replace(
+        start, cut=2, orders=(replace(bid, remaining=3),), fills=(fill,), position=2
+    )
+    local = replace(start, cut=2)
+    cuts = (local, remote) if source == "venue" else (remote, local)
+    audit.observe(2, journal.reconcile(2, start.balances, *cuts))
+    done = replace(bid, remaining=0, state="canceled")
+    journal.ingest(*scope, done)
+    absent = replace(start, cut=3, orders=(done,))
+    lost = audit.observe(3, journal.reconcile(3, start.balances, absent, absent))
+    assert lost.cleared_ns is None and "missing execution history" in lost.issues
+
+    rebuilt = DropCopy(*scope, start.position)
+    for event in (bid, fill, done):
+        rebuilt.ingest(*scope, event)
+    proof = replace(remote, cut=4, orders=(done,))
+    result = audit.observe(4, rebuilt.reconcile(4, start.balances, proof, proof))
+    assert result.cleared_ns == 4 and result.post_inhibit_fills == (fill,)
+
+
+def test_unrelated_remote_snapshot_does_not_add_order_history():
+    journal = DropCopy(start.account, start.market, start.position)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    other = replace(start, cut=2, account="other")
+    local = replace(empty, cut=2)
+    assert audit.observe(2, journal.reconcile(2, start.balances, local, other)).issues
+    clean = replace(empty, cut=3)
+    proof = audit.observe(3, journal.reconcile(3, start.balances, clean, clean))
+    assert proof.cleared_ns == 3 and not proof.post_inhibit_orders
+
+
+def test_disputed_evidence_cannot_be_marked_ready_without_reconciliation():
+    with pytest.raises(ValueError, match="disputed"):
+        Reconciliation(start, (), disputed_orders=(bid,))
+
+
+@pytest.mark.parametrize("source", ["venue", "oms"])
+def test_same_client_two_venue_ids_require_verified_rebuild(source):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, start.position)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    done = replace(bid, remaining=0, state="canceled")
+    journal.ingest(*scope, done)
+    local = replace(start, cut=2, orders=(done,))
+    remote = replace(start, cut=2, orders=(replace(bid, oid="other"),))
+    cuts = (local, remote) if source == "venue" else (remote, local)
+    audit.observe(2, journal.reconcile(2, start.balances, *cuts))
+    clean = replace(local, cut=3)
+    lost = audit.observe(3, journal.reconcile(3, start.balances, clean, clean))
+    assert lost.cleared_ns is None and lost.unresolved == ("bid",)
+    assert "order identity or terminal conflict" in lost.issues

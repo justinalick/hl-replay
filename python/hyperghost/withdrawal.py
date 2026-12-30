@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import chain
 
 from .account import Reconciliation, _integer
 
@@ -41,6 +42,7 @@ class InhibitAudit:
         self._submissions = {}
         self._suspect = {}
         self._suspect_fills = set()
+        self._conflicts = set()
         self._dispositions = {}
         self._clear = None
 
@@ -84,9 +86,22 @@ class InhibitAudit:
         # the first known venue identity until a clean cut resolves them.
         if view.cut > prev.cut:
             self._suspect_fills.update(view.fills)
-            for key, order in orders.items():
+            self._suspect_fills.update(report.disputed_fills)
+            for order in chain(view.orders, report.disputed_orders):
+                key = order.client
                 if key not in self._suspect or self._suspect[key].oid is None:
                     self._suspect[key] = order
+            # A single client cannot close two different venue orders. A
+            # later snapshot containing just one cannot resolve the other.
+            for order in report.disputed_orders:
+                key = order.client
+                if order.oid is not None and any(
+                    other and other.oid is not None and other.oid != order.oid
+                    for other in (orders.get(key), self._suspect[key])
+                ):
+                    self._conflicts.add(key)
+        if self._conflicts:
+            issues.append("order identity or terminal conflict")
         missing = (
             {o.client for o in prev.orders} | self._submissions.keys() | self._suspect.keys()
         ) - orders.keys()
@@ -107,7 +122,7 @@ class InhibitAudit:
                 or (not o.remaining and o != current)
             ):
                 issues.append("order identity or terminal conflict")
-        unresolved = missing | {o.client for o in view.orders if o.remaining}
+        unresolved = missing | self._conflicts | {o.client for o in view.orders if o.remaining}
         if issues:
             unresolved.update(o.client for o in prev.orders if o.remaining)
         else:
