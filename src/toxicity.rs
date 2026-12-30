@@ -172,14 +172,18 @@ pub fn run(
     let mut k = 0;
     let mut marks = vec![None; horizons_ns.len()];
     for e in events {
-        if !matches!(e.kind, EventKind::Fill { .. }) {
+        let EventKind::Fill { before, after } = e.kind else {
             continue;
-        }
+        };
         let t = &trades[k];
         let tag = tags[k];
         k += 1;
         assert!(
-            t.maker_oid == e.oid && t.ts_ns == e.ts_ns && t.px == e.px,
+            t.maker_oid == e.oid
+                && t.ts_ns == e.ts_ns
+                && t.px == e.px
+                && t.maker_side == e.side
+                && before.0.checked_sub(after.0) == Some(t.sz.0),
             "trade {k} does not match its fill event"
         );
         let (px, size) = (t.px.0 as f64, t.sz.0 as f64 / sz_div);
@@ -298,5 +302,38 @@ mod tests {
         assert_eq!(at(10_000.0).size_bucket(), 2);
         assert_eq!(at(100_000.0).size_bucket(), 3);
         assert_eq!(at(5e6).size_bucket(), 3);
+    }
+
+    fn score_one(t: Trade) {
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(100), Sz(5), None).unwrap();
+        let event = Event {
+            ts_ns: 1,
+            block: Some(1),
+            seq: 1,
+            oid: 1,
+            side: Side::Bid,
+            px: Px(100),
+            kind: EventKind::Fill {
+                before: Sz(5),
+                after: Sz(3),
+            },
+            class: crate::event::Class::Taker,
+        };
+        run(book, &[event], &[t], Scale::perp(2), &[0]).unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match its fill event")]
+    fn audit_reject_wrong_maker_side() {
+        let mut t = trade(1, 100, 2, 8, false);
+        t.maker_side = Side::Ask;
+        score_one(t);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match its fill event")]
+    fn audit_reject_wrong_executed_quantity() {
+        score_one(trade(1, 100, 5, 8, false));
     }
 }
