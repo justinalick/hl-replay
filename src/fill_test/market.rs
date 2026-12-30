@@ -153,7 +153,7 @@ impl Row {
         let text = |i: usize| row.get(i).and_then(Value::as_str);
         let oid = |i: usize| row.get(i).and_then(Value::as_u64);
         let px = |i| UNITS.parse_px(text(i)?).ok();
-        let sz = |i| UNITS.parse_sz(text(i)?).ok();
+        let sz = |i| UNITS.parse_sz_exact(text(i)?).ok();
         Some(match (text(0)?, row.len()) {
             ("add", 5 | 6) => Self::Add {
                 oid: oid(1)?,
@@ -225,7 +225,7 @@ pub(super) fn read_market(text: &str) -> Result<Market> {
     for (side, orders) in [(Side::Bid, opening.bids), (Side::Ask, opening.asks)] {
         for (oid, px, sz) in orders {
             let px = UNITS.parse_px(&px).map_err(|_| bad(what, 0))?;
-            let sz = UNITS.parse_sz(&sz).map_err(|_| bad(what, 0))?;
+            let sz = UNITS.parse_sz_exact(&sz).map_err(|_| bad(what, 0))?;
             start
                 .add(oid, side, px, sz, None)
                 .map_err(|_| bad(what, 0))?;
@@ -261,7 +261,7 @@ pub(super) fn read_orders(text: &str) -> Result<Vec<Ask>> {
             id: a.id,
             side: side(&a.side).ok_or_else(|| bad(what, n))?,
             px: UNITS.parse_px(&a.px).map_err(|_| bad(what, n))?,
-            sz: UNITS.parse_sz(&a.sz).map_err(|_| bad(what, n))?,
+            sz: UNITS.parse_sz_exact(&a.sz).map_err(|_| bad(what, n))?,
             place: a.place,
             cancel: a.cancel,
         });

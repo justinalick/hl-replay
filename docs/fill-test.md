@@ -26,7 +26,7 @@ The answers are in the directory too, in `answers.json`. This is a check you run
 
 ## The files
 
-`market.jsonl` is one JSON array or object per line. Prices and sizes are decimal strings. The first line is the book before the first block, best price first and in queue order:
+`market.jsonl` is one JSON array or object per line. Prices and sizes in all four files are decimal strings in multiples of 0.000001. Extra trailing zeros are allowed. The first line is the book before the first block, best price first and in queue order:
 
 ```
 {"bids":[[oid,"px","sz"],...],"asks":[[oid,"px","sz"],...]}

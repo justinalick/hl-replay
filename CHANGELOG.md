@@ -21,6 +21,8 @@
   - `metrics.markouts` skipped blocks where the book had one side and used an older mid. Such a horizon now gives a null mid and markout. The bundled recordings give the same table as before.
   - `serve --native-socket` at its client limit refused a new reader while the place of one that had gone away was still held, until the next block was written. It now checks for closed readers first.
 
+- **Breaking** for `fill-test` files. Sizes in the market, orders, answers and simulator replies must be exact multiples of one millionth. Extra trailing zeros still work. Previously the scorer could round an overfill down and award full credit.
+
 - **Fixed: horizons in float milliseconds lost nanoseconds.** Added to a time of today, a float is good to 256 ns, so `selection` scores, `review(replay=...)` and `research.survival` could mark at the block next to the right one. They now count in whole nanoseconds. **Now refused:** a horizon or `tolerance_ms` that is not a whole number of nanoseconds, such as 1/3, and an infinite `tolerance_ms` in `review`. `survival` needs an integer `time_ns` and gives an integer `end_ns`.
 
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
