@@ -28,6 +28,15 @@ class Withdrawal:
         return None if self.position is None else self.position == 0
 
 
+def _conflicts(old, new):
+    return (
+        old.strategy != new.strategy
+        or old.remaining * new.remaining < 0
+        or (old.oid is not None and old.oid != new.oid)
+        or (not old.remaining and old != new)
+    )
+
+
 class InhibitAudit:
     """Ordered monotonic timestamps, one writer, complete cumulative account cuts."""
 
@@ -42,7 +51,6 @@ class InhibitAudit:
         self._submissions = {}
         self._suspect = {}
         self._suspect_fills = set()
-        self._conflicts = set()
         self._dispositions = {}
         self._clear = None
 
@@ -81,27 +89,19 @@ class InhibitAudit:
             issues.append("stale cut")
         self._watermark = max(self._watermark, view.cut)
         orders = {o.client: o for o in view.orders}
-        # A disputed cut cannot prove closure, but can reveal new risk, from an
-        # order already filled as well as a working one. Preserve its fills and
-        # the first known venue identity until a clean cut resolves them.
+        # Keep each disputed identity and terminal outcome. Partial fills
+        # on the same side need just one representative per identity.
         if view.cut > prev.cut:
             self._suspect_fills.update(view.fills)
             self._suspect_fills.update(report.disputed_fills)
             for order in chain(view.orders, report.disputed_orders):
-                key = order.client
-                if key not in self._suspect or self._suspect[key].oid is None:
-                    self._suspect[key] = order
-            # A single client cannot close two different venue orders. A
-            # later snapshot containing just one cannot resolve the other.
-            for order in report.disputed_orders:
-                key = order.client
-                if order.oid is not None and any(
-                    other and other.oid is not None and other.oid != order.oid
-                    for other in (orders.get(key), self._suspect[key])
-                ):
-                    self._conflicts.add(key)
-        if self._conflicts:
-            issues.append("order identity or terminal conflict")
+                history = self._suspect.setdefault(order.client, {})
+                # A proposed clean resolution must match the evidence. A bad
+                # proposal should still allow a later correction.
+                if report.ready and any(_conflicts(o, order) for o in history.values()):
+                    continue
+                side_or_final = order.remaining > 0 if order.remaining else order.state
+                history[order.oid, order.strategy, side_or_final] = order
         missing = (
             {o.client for o in prev.orders} | self._submissions.keys() | self._suspect.keys()
         ) - orders.keys()
@@ -113,16 +113,15 @@ class InhibitAudit:
             f.lots for f in set(view.fills) - set(prev.fills)
         ):
             issues.append("unexplained position change")
-        for o in (*prev.orders, *self._suspect.values()):
+        conflicts = set()
+        suspect = chain.from_iterable(rows.values() for rows in self._suspect.values())
+        for o in chain(prev.orders, suspect):
             current = orders.get(o.client)
-            if current and (
-                o.strategy != current.strategy
-                or o.remaining * current.remaining < 0
-                or (o.oid is not None and o.oid != current.oid)
-                or (not o.remaining and o != current)
-            ):
-                issues.append("order identity or terminal conflict")
-        unresolved = missing | self._conflicts | {o.client for o in view.orders if o.remaining}
+            if current and _conflicts(o, current):
+                conflicts.add(o.client)
+        if conflicts:
+            issues.append("order identity or terminal conflict")
+        unresolved = missing | conflicts | {o.client for o in view.orders if o.remaining}
         if issues:
             unresolved.update(o.client for o in prev.orders if o.remaining)
         else:
