@@ -112,7 +112,7 @@ With [random delays](random-delays.md) (`latency=Delays(...)`) no order knows it
 - It arrives `delay_ms` after `ctx.seen_ns` and fills at the best quote in force then, by `exch_ns`.
 - It gets at most the size shown, less what your earlier hedges took from the same message. The rest is not filled; send another.
 - The answer comes back `delay_ms` later. The strategy gets it in `ctx.hedge_fills` at the first block whose `ctx.prices_ns` is not before that, because a fill price is an outside price too. Until then the order is in `ctx.hedge_pending` and not yet in `ctx.hedge_position`, so count both before you hedge again.
-- Hedge with the `ctx` of the call you are in. One kept from an earlier call is refused, because its order would leave at that call's time.
+- Send hedges on the callback thread during `on_block`. A saved `ctx` cannot submit after the callback returns or raises.
 - If the last quote is older than `max_quote_age_ms` (5 s by default), the recording has a hole: the hedge does not fill, with status `no_quote`.
 - On a Hyperliquid market (`Feed.from_replay`) it fills at the worse of the quotes before and after the block it lands in, since the data does not say where in the block it would run. Its answer is not known before the node had written that block, however short `delay_ms` is.
 
