@@ -228,9 +228,13 @@ def paired(replay, windows, *, contrasts=False, **options):
 
     if not isinstance(contrasts, bool):
         raise ValueError("contrasts must be a boolean")
-    if not windows:
-        raise ValueError("no windows")
+    # Every decision must use the same arms, including duplicate rates.
+    # Otherwise zip below drops paid arms after a one-shot iterable runs out.
+    if "priority_bps" in options and options["priority_bps"] is not None:
+        options["priority_bps"] = tuple(options["priority_bps"])
     runs = [compare(replay, start=a, deadline=b, **options) for a, b in windows]
+    if not runs:
+        raise ValueError("no windows")
     summary = []
     for arm in zip(*(run["rows"] for run in runs)):
         worst = sorted(
