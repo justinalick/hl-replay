@@ -27,6 +27,10 @@
 
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).
 
+### Breaking
+
+- `kit.sweep` refuses overlapping windows of one market within training or within testing. Repeated training blocks could change which variant won, and repeated test blocks could make the held-out sample look larger.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.

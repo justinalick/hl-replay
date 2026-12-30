@@ -529,7 +529,8 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     ``blocks=`` fetch is used for the intervals it holds). Relative paths
     are read from the working directory. Test windows must start at or after
     the end of every training window, in any market (block heights are one
-    chain-wide clock). The result holds the config and its SHA-256, every
+    chain-wide clock). Within training and within testing, two windows of
+    one market must not repeat blocks. The result holds the config and its SHA-256, every
     training row, the chosen parameters, the held-out rows of the chosen
     variant only, ``windows`` (the market and blocks each window read and,
     for archives, a SHA-256 of the files used), and ``variants_tried``: report it with any result, since
@@ -586,6 +587,13 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
                 raise ValueError(f"test window {w.get('label')!r} starts at block {lo}, before "
                                  f"training window {lab!r} ends at {hi2}: test windows must come "
                                  "after every training window, in any market")
+    # Scores sum all training rows, so overlapping windows would silently
+    # give the same blocks extra weight. Check the held-out rows too.
+    for role, group in (("train", training), ("test", held_out)):
+        ordered = sorted(w["bounds"] for w in group)
+        for (market, _, end), (coin, start, stop) in zip(ordered, ordered[1:]):
+            if market == coin and start < end:
+                raise ValueError(f"{role} windows for {market} overlap at blocks {start + 1}..{min(end, stop)}")
     jobs = [{**w, "strategy": cfg["strategy"], "params": p, "simulate": sim_opts,
              "horizon_blocks": horizon} for w in training for p in variants]
     train = _map(jobs, workers)
