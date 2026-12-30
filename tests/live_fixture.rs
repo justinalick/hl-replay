@@ -6,7 +6,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use hyperghost::check::Stream;
 use hyperghost::live::{Health, Live, LiveConfig, Note, VirtualState};
@@ -42,26 +43,79 @@ fn test_deadline() -> Duration {
     })
 }
 
+// Phase reports must never extend the original deadline. A disconnected
+// sender means that the fixture, including its cleanup, has finished.
+fn stalled_at(rx: &Receiver<&'static str>, limit: Duration) -> Option<&'static str> {
+    let start = Instant::now();
+    let mut phase = "running fixture";
+    loop {
+        match rx.recv_timeout(limit.saturating_sub(start.elapsed())) {
+            Ok(next) => phase = next,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => return Some(phase),
+        }
+    }
+}
+
+fn report_hang(name: &str, phase: &str, limit: Duration) {
+    // abort() prevents libtest from printing anything it captured.
+    let _ = writeln!(
+        std::io::stderr(),
+        "the live test {name:?} hung: still running after {limit:?} during {phase}"
+    );
+}
+
 /// Ends the test process if a test is still running after 15 deadlines (5
 /// minutes). The deadlines above bound the tests' own loops; this bounds
 /// what they cannot, a call or a thread join that never returns.
-fn watchdog(name: &str) -> std::sync::mpsc::Sender<()> {
-    let (alive, done) = std::sync::mpsc::channel::<()>();
+fn watchdog(name: &str) -> Sender<&'static str> {
+    let (alive, done) = mpsc::channel();
     let (name, limit) = (name.to_owned(), 15 * test_deadline());
     std::thread::spawn(move || {
-        if done.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("the live test {name:?} hung: still running after {limit:?}");
+        if let Some(phase) = stalled_at(&done, limit) {
+            report_hang(&name, phase, limit);
             std::process::abort();
         }
     });
     alive
 }
 
+#[test]
+fn watchdog_reports_the_last_phase_even_under_test_capture() {
+    const PROBE: &str = "HYPERGHOST_LIVE_WATCHDOG_PROBE";
+    if std::env::var_os(PROBE).is_some() {
+        let (tx, rx) = mpsc::channel();
+        tx.send("opening").unwrap();
+        tx.send("waiting for stop").unwrap();
+        let phase = stalled_at(&rx, Duration::ZERO).unwrap();
+        report_hang("probe", phase, Duration::ZERO);
+        drop(tx);
+        assert_eq!(stalled_at(&rx, Duration::ZERO), None);
+        return;
+    }
+    // A passing subprocess discards libtest's captured output, just as a
+    // watchdog abort would. The diagnostic must reach the real stderr.
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "watchdog_reports_the_last_phase_even_under_test_capture",
+        ])
+        .env(PROBE, "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        message.contains("probe") && message.contains("waiting for stop"),
+        "{result:?}"
+    );
+}
+
 /// A node data directory being written.
 struct Writer {
     /// Dropped with the writer, which every test makes first and so drops
     /// last: after its `Live`, whose file watch has a thread to stop.
-    _watchdog: std::sync::mpsc::Sender<()>,
+    watchdog: Sender<&'static str>,
     root: PathBuf,
     ck: PathBuf,
     diffs: Vec<String>,
@@ -79,7 +133,7 @@ impl Writer {
             fs::create_dir_all(root.join(format!("node_{s}_by_block/hourly/20260206"))).unwrap();
         }
         Self {
-            _watchdog: watchdog(name),
+            watchdog: watchdog(name),
             root,
             ck,
             diffs: lines("raw_book_diffs"),
@@ -128,6 +182,7 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
+        let _ = self.watchdog.send("removing the fixture directory");
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -315,10 +370,14 @@ fn a_gap_stops_serving_until_a_later_checkpoint() {
 #[test]
 fn a_conflicting_copy_stops_serving() {
     let w = Writer::new("conflict");
+    let _ = w.watchdog.send("copying the checkpoint");
     w.checkpoint(SEED);
+    let _ = w.watchdog.send("opening the live reader");
     let mut live = Live::open(w.cfg()).unwrap();
     let mut notes = Vec::new();
+    let _ = w.watchdog.send("feeding the first 300 blocks");
     feed(&w, &mut live, SEED + 1, SEED + 300, 8_192, &mut notes);
+    let _ = w.watchdog.send("waiting for the seed");
     poll_until(&mut live, &mut notes, |n| {
         n.iter().any(|x| matches!(x, Note::Seeded { .. }))
     });
@@ -328,7 +387,9 @@ fn a_conflicting_copy_stops_serving() {
         "\"block_time\":\"2027",
         1,
     );
+    let _ = w.watchdog.send("appending the conflicting copy");
     w.append("raw_book_diffs", 16, format!("{bad}\n").as_bytes());
+    let _ = w.watchdog.send("waiting for the conflict stop");
     poll_until(&mut live, &mut notes, |n| {
         n.iter().any(|x| matches!(x, Note::Stopped { .. }))
     });
@@ -339,6 +400,7 @@ fn a_conflicting_copy_stops_serving() {
         "{notes:?}"
     );
     assert!(live.book("SOL").is_none());
+    let _ = w.watchdog.send("dropping the live reader");
 }
 
 /// One stream stops while the other goes on: a stall is reported and the
