@@ -23,6 +23,7 @@ class Inventory:
         self.visible = []
         self.residual = False
         self.last = 0
+        self.queues = l4.QueueReader(db) if source == "node-live" else None
 
     def archive(self, seq):
         # Old archives store changes, not checkpoint queues. Replay only the prefix.
@@ -63,7 +64,7 @@ class Inventory:
         source = self.source
         if source == "node-live":
             self.levels.clear()
-            for e in l4.unpack(self.db, row["seq"]):
+            for e in self.queues.read(row["seq"]):
                 if e["side"] == self.side:
                     self.levels[dec(e["px"])][e["oid"]] = dec(e["sz"])
         elif source in ("node", "oxford"):
