@@ -8,6 +8,7 @@ mod depth;
 mod live;
 mod multi;
 mod outside;
+mod portfolio;
 mod risk;
 mod tools;
 
@@ -2341,6 +2342,7 @@ fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::lot_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(outside::block_clock, m)?)?;
     m.add_class::<NativeDelays>()?;
+    m.add_class::<portfolio::MarketCursor>()?;
     m.add_function(wrap_pyfunction!(_cli, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_segments, m)?)?;
     m.add_class::<OxfordHours>()?;

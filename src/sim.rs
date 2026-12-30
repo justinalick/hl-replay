@@ -1435,6 +1435,22 @@ impl<'a> Simulator<'a> {
             .ok_or("raw ALO placement fees exceed u128::MAX")
     }
 
+    /// Apply a venue-wide withdrawal on this market between blocks.
+    /// Pending arrivals are voided too, including the replacement leg
+    /// of a modify. The historical book and prior fills are unchanged.
+    pub fn withdraw_all(&mut self) {
+        while let Some(&id) = self.st.resting.last() {
+            self.st.apply_cancel(id);
+        }
+        for order in &mut self.st.orders {
+            if order.status == Status::Pending {
+                order.status = Status::Canceled;
+            }
+        }
+        self.st.pending.clear();
+        self.st.blind.clear();
+    }
+
     /// Give every action its delay from `delays` instead of
     /// [`SimConfig::latency`]: a constant per kind of action, or a draw from
     /// measured delays ([`crate::delays`]). `seed` numbers the run: one seed
