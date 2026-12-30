@@ -411,6 +411,10 @@ impl<'a> Replay<'a> {
         self.events
     }
 
+    pub(crate) fn is_failed(&self) -> bool {
+        self.failed
+    }
+
     /// Whether the replay failed or still has events to apply.
     #[must_use]
     pub fn failed_or_left(&self) -> bool {
