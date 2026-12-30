@@ -2983,7 +2983,13 @@ impl Live {
         let cut = b - keep;
         for l in &mut self.log {
             let i = l.partition_point(|e| e.block.is_some_and(|x| x < cut));
-            drop_front(l, i);
+            // The logical cutoff advances every block. While resyncing the
+            // log is private, and seed() trims through the chosen checkpoint
+            // before replay. Move the suffix only when at least 1/32 of the
+            // buffer has expired, so each removed event pays for <=31 moves.
+            if i > 0 && i >= l.len().div_ceil(32) {
+                drop_front(l, i);
+            }
         }
         self.log_from = Some(cut);
         self.pending.retain(|&h, _| h + 1 >= cut);
