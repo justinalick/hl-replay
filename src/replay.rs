@@ -458,9 +458,6 @@ impl<'a> Replay<'a> {
         }
         let (mut at, mut nth) = (self.pos, 0);
         while let Some(b) = next_batch(self.events, at, self.next_index, nth) {
-            if b.ts_ns != first.ts_ns || self.events[b.start].block != first.block {
-                break; // the next block
-            }
             for phase in Class::ORDER {
                 obs.on_phase(&self.book, &b, phase);
                 for e in &self.events[b.phase(phase)] {
@@ -473,6 +470,11 @@ impl<'a> Replay<'a> {
             obs.on_batch_end(&self.book, &b);
             at = b.end;
             nth += 1;
+            // next_batch already checked the boundary. Asking it again
+            // would scan the next block's first batch twice.
+            if b.last {
+                break;
+            }
         }
         let block = Block {
             index: self.next_index,
@@ -845,6 +847,35 @@ mod tests {
         fn on_block_end(&mut self, _: &Book, b: &Block) {
             self.0.push(('#', b.index));
         }
+    }
+
+    #[test]
+    fn a_step_stops_at_the_last_batch_before_a_same_time_height_gap() {
+        // The first two events form two batches at height 5. The third
+        // starts another block at the same time, after a missing height.
+        let mut events = [
+            add(0, 10, Class::Taker),
+            add(1, 10, Class::Maker),
+            add(2, 10, Class::Maker),
+        ];
+        for (e, height) in events.iter_mut().zip([5, 5, 7]) {
+            e.block = Some(height);
+        }
+        let mut r = Replay::new(Book::default(), &events, ReplayConfig::default());
+        let mut trace = Trace::default();
+        let block = r.step_observed(&mut trace).unwrap().unwrap();
+        assert_eq!((block.end, block.batches, r.book().len()), (2, 2, 2));
+        let calls = trace.0.len();
+        assert_eq!(
+            r.step_observed(&mut trace),
+            Some(Err(ReplayError::Gap(Gap::MissingBlocks {
+                seq: 2,
+                prev: 5,
+                next: 7,
+            })))
+        );
+        assert_eq!(trace.0.len(), calls);
+        assert_eq!(r.position(), 2);
     }
 
     #[test]
