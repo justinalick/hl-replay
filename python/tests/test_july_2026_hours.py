@@ -308,3 +308,13 @@ def test_bad_ranges(tmp_path, args, match):
         data.fetch_july_2026_hours(*args, dest=tmp_path)
     with pytest.raises(ValueError, match="parallel"):
         data.fetch_july_2026_hours("BTC", FIRST, dest=tmp_path, parallel=9)
+
+
+@pytest.mark.parametrize("label", [None, "BTC"])
+def test_later_gap_is_reported_once_when_windows_share_a_label(tmp_path, pieces, label):
+    dest = write(tmp_path, pieces, 6, skip=(3,))
+    windows = [window(dest, 0, 2, label=label), window(dest, 2, 4, label=label)]
+    got = backtest.break_even({**QUOTER, "latencies": [1, 4], "windows": windows}, workers=1)
+    text = " ".join(got["caveats"])
+    assert text.count("lacks 1 of its hours") == text.count("2 separate stretches") == 1
+    assert "03:00Z is missing: lost blocks" in text
