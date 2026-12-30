@@ -1738,7 +1738,7 @@ impl Live {
         live.pending.retain(|&h, _| h + 1 >= from);
         let wake = live.waker();
         for t in &mut live.tails {
-            t.archive_wake = wake.clone();
+            t.archive_wake.clone_from(&wake);
             t.cpus = live.helper_cpus;
             t.seek(from)?;
         }
@@ -2146,8 +2146,8 @@ impl Live {
 
     /// Read what the node wrote since the last call, apply every complete
     /// block, and check any new checkpoint. Never waits for the node, but
-    /// a finished compressed hour it reaches is decoded to its end first,
-    /// which blocks for seconds (see the module doc).
+    /// compressed hours become readable only after background validation.
+    /// Allow temporary storage for one unpacked hour per input stream.
     ///
     /// # Errors
     ///
