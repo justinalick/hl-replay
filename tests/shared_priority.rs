@@ -85,6 +85,28 @@ fn finish(s: &mut Simulator<'_>) {
     }
 }
 
+#[test]
+fn a_known_insert_keeps_its_position_for_later_unpriced_adds() {
+    let mut e = Ev::default();
+    e.tick(T, 1);
+    e.add(T + 10 * MS, 2, BID, 100, 5, None);
+    e.add(T + 20 * MS, 3, BID, 100, 5, Some(2));
+    e.add(T + 30 * MS, 4, BID, 100, 5, Some(3));
+    e.cancel(T + 40 * MS, 4, 100);
+    e.fill(T + 50 * MS, 3, 100, 5, 3);
+    let mut s = simulator(&e, Flow::Shared, false, &[(3, 3)]);
+    s.set_alo_rate(5);
+    let x = s.submit(BID, Px(100), Sz(5), Tif::Alo);
+    for _ in 0..4 {
+        s.step().unwrap().unwrap();
+    }
+    // Historical order is 4, 3, 2. The unknown payer 4 skipped neither 3 nor 2.
+    assert_eq!(s.queue_position(x).unwrap().ahead, Sz(5));
+    finish(&mut s);
+    assert_eq!(s.order(x).filled, Sz(2));
+    assert_eq!(s.anomalies(), 0);
+}
+
 /// Our unpaid bid X (2 lots) rests alone at 100. A historical bid H (5
 /// lots, paid 3) arrives 300 ms later, inside X's window, and goes ahead of
 /// it. Our paying bid N (2 lots, rate 5) rests `n_ms` after X, then 3 lots

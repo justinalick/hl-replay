@@ -569,6 +569,16 @@ impl Queue {
         }
     }
 
+    /// A priced add can jump another historical order without passing us.
+    /// Keep the recorded order for a later add whose rate is missing.
+    fn insert_behind(&mut self, oid: u64, sz: u64, anchor: Option<u64>) {
+        if let Some(i) = anchor.and_then(|a| self.behind.iter().position(|&(o, _)| o == a)) {
+            self.behind.insert(i, (oid, sz));
+        } else {
+            self.behind.push((oid, sz));
+        }
+    }
+
     /// A same-level add (see [`Self::on_flow`]).
     fn on_add(&mut self, e: &Event, sz: u64, insert_before: Option<u64>) {
         // A post-only order placed by priority directly in front of an
@@ -621,7 +631,7 @@ impl Queue {
                     self.go_ahead(e.oid, sz);
                     self.passed += sz;
                 } else {
-                    self.behind.push((e.oid, sz));
+                    self.insert_behind(e.oid, sz, insert_before);
                 }
             }
         } else if self.tracks_behind(e.ts_ns) {
@@ -639,7 +649,7 @@ impl Queue {
                 self.go_ahead(e.oid, sz);
                 self.passed += sz;
             } else {
-                self.behind.push((e.oid, sz));
+                self.insert_behind(e.oid, sz, insert_before);
             }
         }
     }
