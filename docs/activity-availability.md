@@ -10,6 +10,9 @@ Use --market, --diffs and --fills with local raw node streams, or add
 --trace decisions.jsonl --reader rust to score decision age and eligibility
 from the first generation of a decision trace. Provide --first and --last
 for the exact inclusive scheduled heights with any external input.
+Supply UTC node timestamps such as `2026-12-16T19:16:30` or
+`2026-12-16T19:16:30.12Z`. Fractions take one to nine digits and may
+end in `Z`. Block times must agree to the nanosecond across streams.
 Trace rejection and crossed books count as ineligible. Missing decisions
 remain in the denominator. Reasons overlap. Unavailable counts their union.
 The longest episode is measured in consecutive heights, earliest on ties.
