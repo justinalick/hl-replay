@@ -13,7 +13,7 @@ The sample and inference are the cancel-first study's: 681 coin-hours (BTC, ETH,
 
 The size and level splits use non-TWAP fills only.
 
-**Correction to the size calculation.** The published run converted each fill to dollars before summing. Rounding can put an execution exactly at $1,000, $10,000 or $100,000 into the next smaller bucket. New runs sum price ticks times lots before converting to dollars. The stored per-hour sums do not identify individual executions, so the effect on the size split across all 681 hours is unknown. The TWAP and level splits are independent of this calculation.
+**Rounding in the size split: checked, no figure changes.** The first run converted each fill to dollars before summing, so rounding could put an execution at exactly $1,000, $10,000 or $100,000 one bucket too low. The code now sums price ticks times lots and converts once. On 2026-12-30 all 681 hours were run again with the code before and after this fix: both give the committed per-hour sums byte for byte, so no fill changed bucket.
 
 ## Headline
 
