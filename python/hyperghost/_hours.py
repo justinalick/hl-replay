@@ -178,13 +178,16 @@ def caveats(rows) -> list[str]:
     seen = {}
     for r in rows:
         if "stretches" in r:
-            seen.setdefault((r["window"], r["market"]), r)
+            # Labels are optional and may repeat. Variants of the same
+            # window share its first replayed hour, unlike disjoint windows.
+            seen.setdefault((r["market"], r["stretches"][0]["from"]), r)
     if not seen:
         return []
     out = ["The July 2026 data has no snapshots of the book. Hours were run as one only where the orders and queues "
            "on both sides of the seam agreed. An order that nothing touches in a stretch is not seen, so the size "
            "ahead of a simulated order is a lower bound."]
-    for (label, market), r in seen.items():
+    for r in seen.values():
+        label, market = r["window"], r["market"]
         name = f"Window {label!r}" if label else f"A {market} window"
         if len(r["stretches"]) > 1:
             parts = "; ".join(f"{x['from']}, {x['hours']} h" for x in r["stretches"])
