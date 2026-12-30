@@ -220,3 +220,63 @@ fn an_order_our_taker_cut_goes_ahead_with_what_it_has_left() {
     // B's cancel leaves nothing ahead.
     assert_eq!(taker_took_from_an_order_behind(5), (0, 3, 0));
 }
+
+/// A's 400 ms window closes while our higher-rate X is still young.
+/// An IOC that takes the last lot of A, before or after X rests, leaves
+/// nothing to lock X's priority against the late, even higher-rate P.
+#[test]
+fn only_an_outbid_order_with_size_left_locks_priority_in_impact_mode() {
+    for ioc_first in [true, false] {
+        for (taken, resize, ahead, filled) in [(4, false, 0, 2), (5, false, 5, 0), (4, true, 5, 0)]
+        {
+            let mut e = Ev::default();
+            e.add(T, 1, BID, 100, 5, None); // A
+            e.tick(T + 100 * MS, 2);
+            e.tick(T + 200 * MS, 3);
+            if resize {
+                e.push(
+                    T + 300 * MS,
+                    1,
+                    BID,
+                    100,
+                    EventKind::Resize {
+                        before: Sz(5),
+                        after: Sz(4),
+                    },
+                    Class::Maker,
+                );
+            }
+            e.add(T + 420 * MS, 4, BID, 100, 5, None); // P
+            e.cancel(T + 430 * MS, 1, 100);
+            e.fill(T + 440 * MS, 4, 100, 5, 2);
+            let mut s = simulator(&e, Flow::Shared, true, &[(4, 7)]);
+            s.step().unwrap().unwrap();
+            s.set_alo_rate(5);
+            let place = |s: &mut Simulator<'_>, ioc| {
+                if ioc {
+                    s.submit(ASK, Px(100), Sz(taken), Tif::Ioc)
+                } else {
+                    s.submit(BID, Px(100), Sz(2), Tif::Alo)
+                }
+            };
+            let first = place(&mut s, ioc_first);
+            s.step().unwrap().unwrap();
+            let second = place(&mut s, !ioc_first);
+            let (x, ioc) = if ioc_first {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            s.step().unwrap().unwrap();
+            assert_eq!(s.order(ioc).filled, Sz(taken));
+            if resize {
+                s.step().unwrap().unwrap();
+            }
+            s.step().unwrap().unwrap();
+            assert_eq!(s.queue_position(x).unwrap().ahead, Sz(ahead));
+            finish(&mut s);
+            assert_eq!(s.order(x).filled, Sz(filled));
+            assert_eq!(s.anomalies(), 0);
+        }
+    }
+}
