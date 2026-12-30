@@ -49,8 +49,18 @@ class DecisionGate:
         except Exception:
             return False
 
+    def _emergency(self, reason):
+        """Send an inhibit past a recorder that has failed."""
+        self.serial += 1
+        self._request(dict(id=self.serial, kind="inhibit", reason=reason,
+                           key=self.last, at_ns=self.clock.monotonic_ns()))
+
     def _signal(self, reason):
         if self.failed and self.reason == "record_failed":
+            # Nothing more can be recorded. Closing the gate is still told to
+            # the supervisor, which may have missed the emergency inhibit.
+            if reason == "closed":
+                self._emergency(reason)
             return
         self.reason = reason
         self.serial += 1
@@ -66,9 +76,7 @@ class DecisionGate:
             self.failed = True
             self.deadline = None
             self.reason = "record_failed"
-            self.serial += 1
-            self._request(dict(id=self.serial, kind="inhibit", reason=self.reason,
-                               key=self.last, at_ns=self.clock.monotonic_ns()))
+            self._emergency(self.reason)
             return
         if not ok:
             self.failed = True

@@ -144,6 +144,28 @@ def test_recording_failure_stops_recovery_and_inhibits_supervisor(failure):
     assert len(sent) == count and gate.eligible() is None
 
 
+def test_closing_after_a_recording_failure_inhibits_again():
+    sent = []
+
+    def sink(event):
+        sent.append((event["id"], event["kind"], event["reason"]))
+        return event["reason"] != "record_failed"
+
+    def record(entry):
+        if entry["kind"] == "recover":
+            raise OSError("journal full")
+
+    # The supervisor misses the emergency inhibit too.
+    with DecisionGate(["SOL"], sink, record, clock=Clock(), max_age_ns=10,
+                      max_silence_ns=5, max_unverified=3, interval_ns=1) as gate:
+        gate.observe(snapshot())
+        gate.observe(end())
+        assert sent[-1][1:] == ("inhibit", "record_failed")
+    assert sent[-1][1:] == ("inhibit", "closed")
+    assert gate.eligible() is None and gate.reason == "record_failed"
+    assert [i for i, _, _ in sent] == sorted({i for i, _, _ in sent})
+
+
 def test_no_ack_latches():
     gate, log = make(lambda event: event["kind"] != "recover")
     assert gate.eligible() is None

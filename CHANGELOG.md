@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-### Changed results in impact mode
-
-A historical order depleted by a hypothetical taker could still lock a paid maker's place after 400 ms. A later, higher-rate add can now pass the maker once the last lot of that older order is gone. Partial depletion still leaves the lock in place. The historical replay digest is unchanged.
-
-### Other changes
-
 - **Rerun: the two in-block studies with corrected labels, with the fix of 0.15.0. No headline figure moved.** 0.15.0 fixed the studies so that a post-only order relabeled to taker no longer fills a canceled quote, and gave a bound in place of new figures. All 681 hours are now run again. The fix takes 12 fills worth $2,757 from canceled quotes in the cancel-first study, of $43.2 bn of maker notional, and the share stays 11.30% [10.10, 12.49], 0.000004 points lower. The cancel-first tables are the same in every digit they print. One row of the priority-rule tables changes in its last digit: SOL with windows of eight blocks, +73.717% [+65.104, +82.330] to +73.716% [+65.104, +82.329]. The post-only figures are the same in every hour. Not run again: the page's two rows with the node's own labels, on two hours outside the 681. `study/m9/m9_sums_sorted.tar.gz` and `study/m16/m16_sums_sorted.tar.gz` now hold the second run; the first run's files for the 9 and 50 hours that changed are kept in `m9_sums_sorted_before_fix.tar.gz` and `m16_sums_sorted_before_fix.tar.gz`, and a test holds the page's figures to both ([sorted-labels](docs/sorted-labels.md#a-fix-after-the-run), [corrections](docs/corrections.md)).
 
 - **Fixed: the browser viewer counted a TWAP slice's fills as cancels.** The counts under the [one-minute BTC replay](https://justinalick.github.io/hyperghost/viewer/) added everything the exchange runs at the head of a block to "Cancels". In the bundled minute that is 134 fills from TWAP slices, in 16 of the 611 blocks: eight of those blocks read "Takers and fills 0" beside new rows on the tape, and block 423, which holds 35 such fills and nothing else, read "Cancels 35". A fill at the head of a block now counts with "Takers and fills" and a scheduled cancel with "Cancels". Three smaller faults of the page go with it:
@@ -17,12 +11,7 @@ A historical order depleted by a hypothetical taker could still lock a paid make
 
   The page shows a recording; no replay result, clip or library function changes.
 
-- **Changed results for mixed recordings.** `MultiReplay` now interleaves markets by block time when a source lacks block heights. Previously every node block ran before the first Oxford block, exposing future node prices to earlier observations. Replays with heights throughout keep their height ordering. The individual books and the single-market replay digest are unchanged.
-
 - **Fixed: Rust's `strategy::Runner::pnl` left out the priority fee of IOC orders** (since 0.13.0, when `Simulator::with_taker_priority` was added). `Pnl::fees` held the trading fees and the post-only priority fees alone, so a Rust strategy whose IOC orders paid for priority read a net profit too high by the whole of that fee, up to 8 bp of what those orders filled at the rates worth paying. Python's `simulate` and `simulate_segments` always charged it, so nothing changes there. No command and no published figure uses the Rust sum with a paid IOC.
-
-- **Breaking**
-  - `outside.Feed.from_replay` rejects a sequence of windows that changes market. Previously it could price a hedge on one coin using another coin's book. Use a separate feed per market.
 
 - `odds`, `forecast` and `holdout` say what failed when a recording does not pass its checkpoint: the check, the block and the first difference. They said only "node recording failed checkpoint verification". `matching` with an unknown option names all five it takes, not two.
 
@@ -32,18 +21,35 @@ A historical order depleted by a hypothetical taker could still lock a paid make
   - `metrics.markouts` skipped blocks where the book had one side and used an older mid. Such a horizon now gives a null mid and markout. The bundled recordings give the same table as before.
   - `serve --native-socket` at its client limit refused a new reader while the place of one that had gone away was still held, until the next block was written. It now checks for closed readers first.
 
-- **Breaking**
-  - `cost` and `cost_series` reject off-grid sizes and budgets even within one floating-point step of the grid. Local depth sizes use the same check. A near-grid budget could previously round up to afford one more lot. Node feed parsing is unchanged.
-
 - **Fixed: horizons in float milliseconds lost nanoseconds.** Added to a time of today, a float is good to 256 ns, so `selection` scores, `review(replay=...)` and `research.survival` could mark at the block next to the right one. They now count in whole nanoseconds. **Now refused:** a horizon or `tolerance_ms` that is not a whole number of nanoseconds, such as 1/3, and an infinite `tolerance_ms` in `review`. `survival` needs an integer `time_ns` and gives an integer `end_ns`.
 
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
 
+- **Your results can change in three places.** No published figure uses any of them, and the replay itself gives the same books as before.
+  - **Impact mode with paid post-only orders.** An order that your own taker had used up could still lock your maker's place in the queue after 400 ms. A later order that paid more now passes your maker once the older order has nothing left. One with size left still locks the place.
+  - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
+  - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
+
+- **Now refused**, each because it could give a wrong answer without a word:
+  - `kit.sweep`: two windows of one market that share blocks, within `train` or within `test`. The shared blocks counted twice, which could change the variant chosen or make the held-out sample look larger. Windows may still meet at a checkpoint.
+  - `outside.Feed.from_replay`: windows of more than one market. A hedge on one coin could be priced from another coin's book.
+  - `cost` and `cost_series`: a size, a budget or a local book's size that is off the grid by float noise. A budget of 10000.999999999999 bought a lot that costs 10001. Pass decimal strings: `0.1 + 0.2` as a float is refused. Node files are read as before.
+  - `ServerConfig::max_buffer` of zero (Rust), when the server binds.
+
+- **Fixed: safety checks for a live desk that could open when they should stay shut.**
+  - `deadline.DecisionGate` could tell the supervisor to recover in the same call in which the supervisor had failed to confirm a stop. It also took an update no newer than the opening snapshot as current. When its recorder raised, the stop could fail to reach the supervisor, or the watchdog could die: the gate now stays shut with the reason `record_failed` and tells the supervisor directly, once at the failure and once on closing.
+  - `withdrawal.InhibitAudit` and `exposure.ShadowLimits` forgot an order or a fill that only the venue or the order system had shown on a disputed cut. Both now wait until a later clean cut accounts for it. `account.Reconciliation` carries the evidence in two new fields, `disputed_orders` and `disputed_fills`.
+  - `account.Snapshot` read iterators once to check them and then found them empty, so a difference could go unseen. It now keeps its own copy.
+
+- **Fixed: `hedged_ledger.Ledger` could post half a trade or transfer** when a later part of it failed, and post the first half again on a retry. A failed posting now changes nothing.
+
+- **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
+
+- **Fixed: a strategy `Context` that Python freed on another thread** printed an error, and using one there could panic. A saved one can now be read and freed on any thread. Actions from another thread raise `ValueError`.
+
+- **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first.
+
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).
-
-### Breaking
-
-- `kit.sweep` refuses overlapping windows of one market within training or within testing. Repeated training blocks could change which variant won, and repeated test blocks could make the held-out sample look larger.
 
 ## 0.15.0 (2026-12-28)
 

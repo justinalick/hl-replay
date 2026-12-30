@@ -16,7 +16,9 @@ Pass the original `DropCopy` report through unchanged. Its optional
 in the OMS or venue at the same account, market and watermark. A later
 clean cut must account for these too. If the sources assign two different
 venue IDs to one client, rebuild the audit from verified records. One
-terminal order cannot account for both IDs.
+terminal order cannot account for both IDs. The same holds for an execution
+whose size, or a finished order whose final state, a source later corrects:
+the audit does not clear on the corrected record.
 Keep these private, as with the journal itself.
 Expire old evidence on feed silence in the external supervisor.
 

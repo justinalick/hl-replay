@@ -253,7 +253,7 @@ the check interval and scheduling. Both callbacks must be fast, bounded
 and non-reentrant. An unacknowledged request latches the gate closed.
 If the recorder raises, the gate latches closed with reason `record_failed`
 and sends an emergency inhibit directly to the supervisor. This request
-bypasses the failed recorder. Monitor the gate's failure flag and rebuild
+bypasses the failed recorder, as does the one sent on closing. Monitor the gate's failure flag and rebuild
 with a new connection after restoring the journal.
 A true acknowledgment means the supervisor accepted that transition.
 It says nothing about outstanding orders. The supervisor must independently
