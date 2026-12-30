@@ -515,8 +515,14 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// When the address cannot be bound.
+    /// When the address cannot be bound or the write budget is zero.
     pub fn bind(cfg: ServerConfig) -> io::Result<Self> {
+        if cfg.max_buffer == 0 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "websocket max_buffer must be positive",
+            ));
+        }
         let listener = TcpListener::bind(&cfg.listen)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -766,7 +772,12 @@ impl Server {
     }
 
     fn handshake(&mut self, start: Result<Stream, Pending>, peer: SocketAddr, since: Instant) {
-        let config = WebSocketConfig::default()
+        // Tungstenite requires its batching threshold to be strictly below
+        // the hard limit, including for budgets smaller than its default.
+        let config = WebSocketConfig::default();
+        let batch = config.write_buffer_size.min(self.cfg.max_buffer / 2);
+        let config = config
+            .write_buffer_size(batch)
             .max_write_buffer_size(self.cfg.max_buffer)
             .max_message_size(Some(MAX_REQUEST))
             .max_frame_size(Some(MAX_REQUEST));
