@@ -30,7 +30,9 @@ changes to each cash category and inventory at closing FX. Internal
 transfers net to zero. Inspect Point.accounts for native balances.
 from_simulation(sim, ccys, market, reporting, fx, end_ns=...) imports
 outside.simulate terminal results in one common underlying. Use a horizon
-including every hedge answer. Total fees already include placement charges.
+at or after both the final block receipt (`sim.assumptions["outside"]["last_seen_ns"]`)
+and the latest hedge answer (`sim.hedges["known_ns"].max()` when present).
+The adapter rejects earlier timestamps. Total fees already include placement charges.
 Terminal snapshots cannot capture intraperiod drawdown.
 
 For aligned scenario series, pass {delay: ledger.series} to break_even
