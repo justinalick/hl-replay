@@ -160,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // Exact fixture parity is the assertion here.
     fn placement_flow_expires_and_cancel_ends_identity() {
         let events = [
             event(1, 1, ADD),
