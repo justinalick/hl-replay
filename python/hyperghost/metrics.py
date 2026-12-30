@@ -24,6 +24,7 @@ touch the coin.
 from __future__ import annotations
 
 from bisect import bisect_left
+from fractions import Fraction
 
 import polars as pl
 
@@ -239,6 +240,12 @@ def _survival_frame(out):
                            .alias("share"))
 
 
+def _horizon_ns(ms):
+    # Compare integer timestamps against the requested decimal horizon.
+    # Round down only a genuine fraction of a nanosecond.
+    return int((ms if isinstance(ms, int) else Fraction(str(ms))) * 1_000_000)
+
+
 def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.DataFrame:
     """Share of orders that trade within ``horizon_ms``, by the size queued
     ahead of them when they were added.
@@ -264,7 +271,7 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
         raise ValueError("horizon_ms must be positive and bins at least 1")
     from . import NodeReplay, OxfordReplay
 
-    h = int(horizon_ms * 1e6)
+    h = _horizon_ns(horizon_ms)
     if type(replay) in (NodeReplay, OxfordReplay) and h < 2**64:
         ahead, filled = replay._session.queue_observations(h)
         return _queue_bins(ahead, filled, bins)
@@ -344,11 +351,12 @@ def _markout_rows(fills, tob, hs):
     mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid"))
     ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
     last = ts[-1] if ts else None
+    horizons = [(h, _horizon_ns(h)) for h in hs]
     rows = []
     for t, oid, side, px, sz in fills:
         s = 1.0 if side == "bid" else -1.0
-        for h in hs:
-            at = t + int(h * 1e6)
+        for h, ns in horizons:
+            at = t + ns
             m = None
             if last is not None and at <= last:
                 k = bisect_left(ts, at + 1) - 1
