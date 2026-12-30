@@ -571,6 +571,47 @@ fn silent_clients_are_dropped_and_status_repeats() {
     );
 }
 
+/// Embedded users can give the server less than tungstenite's default
+/// 128 KiB batching threshold. A small status message should still fit.
+#[test]
+fn small_write_budget_still_serves_status() {
+    let w = Writer::new("small-write-budget");
+    let live = idle_view(&w);
+    let cfg = ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        max_buffer: 4096,
+        ..ServerConfig::default()
+    };
+    let mut server = Server::bind(cfg).unwrap();
+    let addr = server.local_addr().unwrap();
+    let reader = std::thread::spawn(move || {
+        let (mut ws, _) = tungstenite::connect(format!("ws://{addr}")).unwrap();
+        let m = json!({"method":"subscribe","subscription":{"type":"status"}});
+        ws.send(Message::text(m.to_string())).unwrap();
+        for channel in ["subscriptionResponse", "status"] {
+            let msg = ws.read().unwrap();
+            let reply: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            assert_eq!(reply["channel"], channel);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !reader.is_finished() {
+        assert!(Instant::now() < deadline);
+        server.service(&live, &[]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    reader.join().unwrap();
+    assert_eq!(server.counts().dropped, 0);
+    assert!(matches!(
+        Server::bind(ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            max_buffer: 0,
+            ..ServerConfig::default()
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
 /// A client that stops reading is dropped once it is `max_buffer` behind,
 /// long before it would be for silence.
 #[test]
