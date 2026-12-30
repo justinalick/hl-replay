@@ -251,6 +251,10 @@ discard the connection and rebuild. It does not validate order quantities.
 The watchdog runs on a separate thread. The detection delay includes
 the check interval and scheduling. Both callbacks must be fast, bounded
 and non-reentrant. An unacknowledged request latches the gate closed.
+If the recorder raises, the gate latches closed with reason `record_failed`
+and sends an emergency inhibit directly to the supervisor. This request
+bypasses the failed recorder. Monitor the gate's failure flag and rebuild
+with a new connection after restoring the journal.
 A true acknowledgment means the supervisor accepted that transition.
 It says nothing about outstanding orders. The supervisor must independently
 expire its own lease if the process, callbacks or interpreter stop.

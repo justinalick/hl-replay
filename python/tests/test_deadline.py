@@ -103,6 +103,33 @@ def test_wall_step():
     assert gate.eligible() is None
 
 
+@pytest.mark.parametrize("failure", ["recover", "ack", "expired"])
+def test_recording_failure_stops_recovery_and_inhibits_supervisor(failure):
+    sent = []
+
+    def record(entry):
+        if ((failure == "recover" and entry["kind"] == "recover")
+                or (failure == "ack" and entry["kind"] == "ack" and sent[-1]["kind"] == "recover")
+                or (failure == "expired" and entry.get("reason") == "expired")):
+            raise OSError("journal full")
+
+    gate = DecisionGate(["SOL"], lambda e: sent.append(e) is None, record, clock=Clock(),
+                        max_age_ns=10, max_silence_ns=5, max_unverified=3, interval_ns=1)
+    gate.observe(snapshot())
+    gate.observe(end())
+    if failure == "expired":
+        assert gate.eligible() is not None
+        gate.clock.mono += 5
+    assert gate.eligible() is None
+    assert sent[-1]["kind"] == "inhibit" and sent[-1]["reason"] == "record_failed"
+    assert gate.failed
+    if failure == "recover":
+        assert all(e["kind"] != "recover" for e in sent)
+    count = len(sent)
+    gate.observe(end(2, 1, 2, reset=False))
+    assert len(sent) == count and gate.eligible() is None
+
+
 def test_no_ack_latches():
     gate, log = make(lambda event: event["kind"] != "recover")
     assert gate.eligible() is None
