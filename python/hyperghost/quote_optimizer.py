@@ -1,0 +1,109 @@
+"""Exact search over a bounded set of discrete quotes, sizes and fees.
+
+Each option has one signed lot quantity and net trading edge per filled
+lot per joint scenario. Use one group per side and price, listing size
+and priority alternatives. Include fees and executable hedge costs in
+edge. Priority cost is paid on placement in every scenario. The empty
+book is feasible. Inventory checks cover every partial fill combination.
+The optimizer does not estimate fills. Reprice interacting queues together
+before interpreting the additive edge assumption.
+"""
+
+from dataclasses import dataclass
+from fractions import Fraction as F
+from itertools import product
+from math import prod
+
+
+@dataclass(frozen=True)
+class Quote:
+    price: int
+    quantity: int
+    priority: int
+    fills: tuple
+    edges: tuple
+
+
+@dataclass(frozen=True)
+class Plan:
+    quotes: tuple
+    utility: F
+    net: tuple
+    inventories: tuple
+    spent: int
+
+
+def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=100000):
+    weights = tuple(F(str(w)) for w in weights)
+    penalty = F(str(penalty))
+    if (
+        any(type(v) is not int for v in (position, limit, budget, max_plans))
+        or abs(position) > limit
+        or budget < 0
+        or penalty < 0
+        or not weights
+        or min(weights) < 0
+        or sum(weights) <= 0
+    ):
+        raise ValueError("invalid risk or weights")
+    options = [(None, *g) for g in groups]
+    if prod(map(len, options)) > max_plans:
+        raise ValueError("search space exceeds max_plans")
+    levels = set()
+    for group in options:
+        level = None
+        for q in group[1:]:
+            if (
+                any(type(v) is not int for v in (q.price, q.quantity, q.priority))
+                or q.price <= 0
+                or not q.quantity
+                or q.priority < 0
+                or len(q.fills) != len(weights)
+                or len(q.edges) != len(weights)
+                or any(
+                    type(x) is not int or not 0 <= x <= abs(q.quantity) for x in q.fills
+                )
+                or any(type(x) is not int for x in q.edges)
+            ):
+                raise ValueError("invalid scenario")
+            key = (q.price, q.quantity > 0)
+            if (level and level != key) or key in levels:
+                raise ValueError("group by unique side and price")
+            level = key
+        levels.add(level)
+    best = None
+    for row in product(*options):
+        quotes = tuple(q for q in row if q is not None)
+        spent = sum(q.priority for q in quotes)
+        bids = [q for q in quotes if q.quantity > 0]
+        asks = [q for q in quotes if q.quantity < 0]
+        if (
+            spent > budget
+            or position + sum(q.quantity for q in bids) > limit
+            or position + sum(q.quantity for q in asks) < -limit
+            or (
+                bids
+                and asks
+                and max(x.price for x in bids) >= min(x.price for x in asks)
+            )
+        ):
+            continue
+        net = []
+        inventory = []
+        for i in range(len(weights)):
+            net.append(sum(q.fills[i] * q.edges[i] for q in quotes) - spent)
+            inventory.append(
+                position
+                + sum(q.fills[i] * (1 if q.quantity > 0 else -1) for q in quotes)
+            )
+        score = sum(
+            w * (p - penalty * k * k) for w, p, k in zip(weights, net, inventory)
+        ) / sum(weights)
+        plan = Plan(quotes, score, tuple(net), tuple(inventory), spent)
+        if best is None or (score, -spent, -len(quotes)) > (
+            best.utility,
+            -best.spent,
+            -len(best.quotes),
+        ):
+            best = plan
+    return best
