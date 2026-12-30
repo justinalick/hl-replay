@@ -1,8 +1,9 @@
 from types import SimpleNamespace as NS
+
 import pytest
+from hyperghost.liquidation import Liquidator, bankruptcy
 from hyperghost.portfolio import Key
 from hyperghost.portfolio_margin import Margin
-from hyperghost.liquidation import Liquidator, bankruptcy
 
 
 def test_partial_then_cooldown_sweep_and_slippage():
@@ -35,3 +36,30 @@ def test_healthy_pool_unchanged():
     l = Liquidator(a, {"X": (1, 200)})
     l.on_clock(NS(positions={"X": 0}, open={}, new_fills=[], ts_ns=1))
     assert not l.attempts
+
+
+def test_recovered_margin_stays_fenced_until_pending_reduction_resolves():
+    a = Margin({"c": 0}, {"X": "c"}, {"X": [(0, 10)]}, {"X": 100})
+    a.post("X", -9800)
+    l = Liquidator(a, {"X": (80, 120)})
+    k = Key("X", 1)
+    d = NS(
+        positions={"X": 100},
+        open={},
+        ts_ns=1,
+        new_fills=[],
+        withdraw_all=lambda m: None,
+        submit=lambda *args, **kw: k,
+    )
+    l.on_clock(d)
+    d.open[k] = NS(lots=100, side="ask", price=80)
+    d.states = {k: NS(filled=0)}
+    a.post("X", 1000)
+    d.ts_ns = 2
+    l.on_clock(d)
+    with pytest.raises(ValueError, match="liquidation"):
+        l.before_submit(d, NS(market="X"))
+    d.open.clear()
+    d.ts_ns = 3
+    l.on_clock(d)
+    l.before_submit(d, NS(market="X"))
