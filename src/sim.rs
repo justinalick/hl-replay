@@ -56,7 +56,8 @@
 //!
 //! **Impact mode** ([`SimConfig::impact`], DESIGN.md section 7). A
 //! hypothetical taker takes size from the historical orders it hits, in
-//! queue order, and every later event sees what is left: later
+//! queue order. When a historical taker crosses a hypothetical maker,
+//! only its unfilled remainder rests. Every later event sees what is left: later
 //! hypothetical takers, post-only cross checks, queue places, and
 //! historical fills, which trade only what is left of their order (what
 //! they cannot take is lost, not passed deeper: the taker's limit is not in
@@ -2186,6 +2187,23 @@ impl State {
                 self.record_fill(self.slots[id.0 as usize], filled, e);
             }
         }
+        // The historical taker would have traded with our makers before
+        // resting. Only the unused pool joins its level in the impact book.
+        if let (true, EventKind::Add { sz, .. }) = (self.cfg.impact, e.kind) {
+            let used = sz.0 - pool;
+            if used > 0 {
+                self.taken.insert(e.oid, used);
+                // Same-price queues on the incoming side just observed
+                // the full add, regardless of the order of visits.
+                for id in &order {
+                    if let Some(q) = &mut self.queues[id.0 as usize] {
+                        if q.side == e.side {
+                            q.deplete(e.oid, used);
+                        }
+                    }
+                }
+            }
+        }
         self.share_order = order;
     }
 
@@ -3969,6 +3987,39 @@ mod tests {
         assert_eq!(s.order(alo).status, Status::Resting);
         // The historical book is unchanged.
         assert_eq!(s.book().best_ask(), Some(Px(100)));
+    }
+
+    #[test]
+    fn crossing_remainder_cannot_trade_twice_in_impact_mode() {
+        for impact in [false, true] {
+            let mut e = Ev(Vec::new());
+            e.add(1, 1, BID, 90, 1);
+            e.rests(2, 2, ASK, 100, 5);
+            e.add(3, 3, BID, 89, 1);
+            e.gone(4, 2, ASK, 100, RemoveReason::Cancel);
+            let r = Replay::new(Book::default(), &e.0, ReplayConfig::default());
+            let mut s = Simulator::unverified(
+                r,
+                SimConfig {
+                    impact,
+                    ..SimConfig::default()
+                },
+            );
+            step(&mut s);
+            let maker = s.submit(BID, Px(100), Sz(3), Tif::Alo);
+            step(&mut s);
+            assert_eq!(s.order(maker).filled, Sz(3));
+            let ask = s.submit(ASK, Px(100), Sz(1), Tif::Alo);
+            let buyer = s.submit(BID, Px(100), Sz(1), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(buyer).filled, Sz(1));
+            assert_eq!(
+                s.queue_position(ask).unwrap().ahead,
+                Sz(if impact { 1 } else { 5 })
+            );
+            step(&mut s);
+            assert_eq!(s.queue_position(ask).unwrap().ahead, Sz(0));
+        }
     }
 
     #[test]
