@@ -13,6 +13,8 @@ The sample and inference are the cancel-first study's: 681 coin-hours (BTC, ETH,
 
 The size and level splits use non-TWAP fills only.
 
+**Correction to the size calculation.** The published run converted each fill to dollars before summing. Rounding can put an execution exactly at $1,000, $10,000 or $100,000 into the next smaller bucket. New runs sum price ticks times lots before converting to dollars. The stored per-hour sums do not identify individual executions, so the effect on the size split across all 681 hours is unknown. The TWAP and level splits are independent of this calculation.
+
 ## Headline
 
 **TWAP slices are the cheap flow.** Makers do better against TWAP slices than against other takers, at every coin and horizon (point estimates). The difference is significant after Holm for 5 of 9 tests:
