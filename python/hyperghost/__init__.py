@@ -633,10 +633,11 @@ class Strategy:
     ``latency`` blocks later, so a strategy never acts inside the block it
     reacted to.
 
-    A Context serves the one call it is passed to, and its actions run when
-    that call returns. Keep the ids it gives, not the Context: used in a
-    later call it still shows what its own call saw, and ``submit``,
-    ``cancel`` and ``modify`` raise ``ValueError``.
+    Queue actions on the callback thread while that call is running.
+    They take effect after the call returns. A saved Context can be read
+    or released on another thread. It still shows what its own call saw.
+    Calling ``submit``, ``cancel`` or ``modify`` from another thread or
+    after the callback returns raises ``ValueError``.
     """
 
     def on_start(self, ctx: Context) -> None:
