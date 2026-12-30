@@ -693,8 +693,11 @@ mod tests {
         );
         let changed = rows(&Book::default(), &events, SCALE, 1).unwrap();
         assert_eq!(changed.hits.len(), original.hits.len());
-        assert_eq!(changed.hits[2].x, original.hits[2].x);
-        assert_eq!(changed.hits[2].usd, 500.0);
+        assert_eq!(
+            changed.hits[2].x.map(f32::to_bits),
+            original.hits[2].x.map(f32::to_bits)
+        );
+        assert_eq!(changed.hits[2].usd.to_bits(), 500.0_f64.to_bits());
         assert_eq!((changed.block_fills, changed.filled_in_block), (4, 1));
     }
 }
