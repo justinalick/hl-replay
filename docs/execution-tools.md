@@ -144,7 +144,7 @@ python -m hyperghost priority --fixture xyz:GOLD --options '{"side":"buy","size"
 python -m hyperghost quality --fixture xyz:GOLD --options '{"budget":50000,"samples":5}'
 ```
 
-**10 • Quality.** `research.quality` reports time-weighted spread, stale and invalid durations and fixed-clock buy walks. Supply an ordered reference list with ts_ns, px and optional closed. Basis uses the latest eligible past price times multiplier. Closed, stale or missing reference disables basis. Normalize currency before comparison. Check capacity and residuals alongside cost.
+**10 • Quality.** `research.quality` reports time-weighted spread, stale and invalid durations and fixed-clock buy walks. Supply ordered reference rows with integer `ts_ns`, `px` and optional `closed`. Give `max_age_ms` in whole nanoseconds (for example, 0.000249 ms is 249 ns). Basis uses the latest eligible past price times multiplier. Closed, stale or missing reference disables basis. Normalize currency before comparison. Check capacity and residuals alongside cost.
 
 **11 • Shadow.** Use a dedicated reader thread for polling and capture. This records unsigned, hypothetical orders with zero priority and no impact. Never supply keys. The local journal uses exclusive creation and mode 0600 on Unix.
 

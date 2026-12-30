@@ -164,3 +164,30 @@ def test_survival_keeps_one_nanosecond_at_epoch():
     tape = LabelTape()
     result = survival(tape, time_ns=tape.start + 1, side="buy", limit=2, horizon_ms=0.000001)
     assert result["end_ns"] == tape.start + 2 and not result["censored"]
+
+
+def test_exact_quote_age_counts_as_fresh_for_both_clocks():
+    class TwoQuotes(Tape):
+        def top_of_book(self):
+            return super().top_of_book().with_columns(ts_ns=pl.Series([250, 500]))
+
+    result = quality(
+        TwoQuotes(), budget=10, samples=1, max_age_ms=0.000249,
+        reference=[{"ts_ns": 1, "px": 1.5}],
+    )
+    assert result["observations"][0]["reference_state"] == "valid"
+    assert result["coverage_ns"] == {"valid": 249, "stale": 1}
+
+
+def test_quality_can_reuse_reference_times_from_a_single_pass():
+    result = quality(
+        Tape(), budget=10, samples=2, reference=iter([{"ts_ns": 1, "px": 1.5}])
+    )
+    assert [r["basis_bps"] for r in result["observations"]] == [0, 0]
+
+
+def test_quality_refuses_fractional_nanoseconds_and_float_epoch_clocks():
+    with pytest.raises(ValueError, match="reference age"):
+        quality(Tape(), budget=10, max_age_ms=0.0001234)
+    with pytest.raises(ValueError, match="reference times"):
+        quality(LabelTape(), budget=10, reference=[{"ts_ns": float(LabelTape.start + 2), "px": 2}])

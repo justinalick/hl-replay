@@ -282,12 +282,22 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         _finite(v) and v > 0 for v in (budget, multiplier, max_age_ms)
     ):
         raise ValueError("bad quality options")
-    max_age_ns = max_age_ms * 1_000_000
-    if not _finite(max_age_ns):
-        raise ValueError("bad reference age")
-    ref_times = [r["ts_ns"] for r in reference]
-    if not all(map(_finite, ref_times)) or ref_times != sorted(set(ref_times)):
-        raise ValueError("reference times must be finite and strictly ordered")
+    max_age_ns = _duration_ns(max_age_ms, "reference age")
+    # Hold each price alongside its integer clock so as-of lookups cannot
+    # round a later quote down to the observation time at epoch scale.
+    reference = tuple(reference)
+    ref_times = []
+    for r in reference:
+        t = r["ts_ns"]
+        if not _finite(t):
+            raise ValueError("reference times must be integer nanoseconds")
+        try:
+            t = index(t)
+        except TypeError as exc:
+            raise ValueError("reference times must be integer nanoseconds") from exc
+        if ref_times and t <= ref_times[-1]:
+            raise ValueError("reference times must be strictly ordered")
+        ref_times.append(t)
     rows = replay.top_of_book().to_dicts()
     if len(rows) < 2:
         raise ValueError("insufficient history")
