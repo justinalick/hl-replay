@@ -296,3 +296,37 @@ def test_cooldown_does_not_round_away_native_nanoseconds():
             )
         )
     assert [a["seq"] for a in alerts] == [1, 250]
+
+
+def test_volume_baseline_reused_until_bucket_rollover(monkeypatch):
+    import statistics
+
+    from hl_market.scanner import Market
+
+    calls = []
+    median = statistics.median
+
+    def counted(values):
+        calls.append(1)
+        return median(values)
+
+    monkeypatch.setattr(statistics, "median", counted)
+    market = Market()
+
+    def trade(slot):
+        return market.update(
+            {
+                "kind": "trade",
+                "recv": slot * 30000,
+                "data": {"px": 1, "sz": slot + 1, "side": "B"},
+            }
+        )
+
+    for i in range(21):
+        trade(i)
+    calls.clear()
+    assert trade(21)["volume_multiple"] == 22 / 11.5
+    assert trade(21)["volume_multiple"] == 44 / 11.5
+    assert len(calls) == 1
+    assert trade(22)["volume_multiple"] == 23 / 12.5
+    assert "volume_multiple" not in trade(50)
