@@ -436,10 +436,13 @@ BREAK = {"strategy": "join_touch", "params": {"size": 0.3}, "latencies": [1, 2, 
 def test_break_even_runs_each_delay(sol, tmp_path):
     out = tmp_path / "b.json"
     got = backtest.break_even(BREAK, workers=1, out=out)
+    times = sol.top_of_book()["ts_ns"].to_list()
+    mean_gap_ms = (times[-1] - times[0]) / (len(times) - 1) / 1e6
     for row in got["rows"]:
         sim = sol.simulate(kit.JoinTouch(size=0.3), latency=row["latency"], maker_fee=0.00015)
         assert row["net"] == pytest.approx(sim.pnl["net"]) and row["fills"] == sim.fills.height
-        assert row["delay_ms"] == pytest.approx(85.8 * row["latency"], rel=0.01)
+        assert row["delay_ms"] == pytest.approx(mean_gap_ms * row["latency"])
+        assert "_intervals" not in row["windows"][0]
     # On these 12 minutes the fastest delay loses and a slower one makes money: noise.
     assert got["break_even"] is None and got["clear_to"] is None and got["profitable_again"] == [2]
     assert any("mostly noise" in c for c in got["caveats"])
@@ -480,13 +483,25 @@ def _made_up(monkeypatch, pnl):
             at = bounds(w)[1] // 100 * 40
             b = {at + i: x + pnl(w["label"], j["params"], k) for i, x in noise(40, seed=at).items()}
             rows.append({"window": w["label"], "market": bounds(w)[0], "params": j["params"], "fills": 1,
-                         "blocks": 10, "seconds": 1.0, "unpaid_funding_hours": 0, "_buckets": b})
+                         "blocks": 10, "_intervals": 9, "seconds": 1.0, "unpaid_funding_hours": 0, "_buckets": b})
         return rows
 
     monkeypatch.setattr(kit, "_bounds", bounds)
     monkeypatch.setattr(kit, "_map", run)
     monkeypatch.setattr(kit, "_resolved", lambda w, role: {"label": w["label"], "role": role})
     return asked
+
+
+def test_break_even_latency_needs_two_observations_in_one_stretch(monkeypatch):
+    _made_up(monkeypatch, lambda w, p, k: 0)
+    original = kit._map
+
+    def singletons(*args):
+        return [{**r, "blocks": 1, "_intervals": 0, "seconds": 0} for r in original(*args)]
+
+    monkeypatch.setattr(kit, "_map", singletons)
+    cfg = {"strategy": "x", "latencies": [1], "windows": [{"label": "a"}, {"label": "b"}]}
+    assert backtest.break_even(cfg)["rows"][0]["delay_ms"] is None
 
 
 def test_break_even_is_the_last_delay_before_the_first_loss(monkeypatch):
@@ -509,6 +524,8 @@ def test_break_even_names_drawn_delays_without_their_samples(sol):
     assert got["config"]["latencies"][1] == drawn.to_dict()
     assert [r["latency"] for r in got["rows"]] == [1, drawn.describe(), 2]
     assert got["rows"][1]["delay_ms"] is None
+    assert got["rows"][0]["delay_ms"] > 0
+    assert got["rows"][2]["delay_ms"] == pytest.approx(2 * got["rows"][0]["delay_ms"])
     assert got["profitable_again"] == [drawn.describe(), 2]
     assert max(map(len, got["caveats"])) < 1_000
     # Nothing says which of these is slower than which.

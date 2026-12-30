@@ -36,7 +36,7 @@ Read alone, the net column says to be slower. The intervals say this window cann
 - **`clear_to`** is the same, counting only delays whose whole interval is above zero. Rely on this one.
 - **`profitable_again`** lists slower delays that make money after a faster one did not. That is usually noise, and a caveat says so.
 
-A window is what [`kit.sweep`](kit.md#sweeps) takes: a fixture, `paths`, an archive, which is streamed, or hours of the free [July 2026 dataset](data.md#many-hours-of-july-2026). `data.july_2026_days` lists one window per day, and [ten days of SOL](july-days.md) shows the result. Several windows are added up, and each starts flat with a fresh strategy. A delay counts blocks that touch the coin, so `delay_ms` is an average, longer when the coin is quiet ([limits](limits.md#latency_in_blocks)). To find your own delay, use [`order_latency`](order-latency.md).
+A window is what [`kit.sweep`](kit.md#sweeps) takes: a fixture, `paths`, an archive, which is streamed, or hours of the free [July 2026 dataset](data.md#many-hours-of-july-2026). `data.july_2026_days` lists one window per day, and [ten days of SOL](july-days.md) shows the result. Several windows are added up, and each starts flat with a fresh strategy. For a fixed delay, `delay_ms` multiplies the block count by the average time between consecutive blocks that touch the coin. A stretch of N blocks contributes N − 1 intervals. Gaps between stretches are excluded. With no observed interval, or for a delay distribution, the estimate is null. Delays are longer when the coin is quiet ([limits](limits.md#latency_in_blocks)). To find your own delay, use [`order_latency`](order-latency.md).
 
 ## Is it luck?
 
