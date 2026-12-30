@@ -63,6 +63,10 @@ class Day:
     exit_ask: object
 
     def __post_init__(self):
+        # Validate the same tape every scenario will replay, even if a
+        # loader supplied a generator or reuses its pool dictionary.
+        object.__setattr__(self, "intents", tuple(self.intents))
+        object.__setattr__(self, "pools", dict(self.pools))
         _units(self.actions)
         _units(self.position_limit)
         if not self.session or not 0 < _money(self.exit_bid) <= _money(self.exit_ask):
@@ -95,6 +99,7 @@ def replay(day, scale, *, omit=(), retained_ppm=1000000):
     if isinstance(omit, str):
         # `in` on a string matches pieces of it: "ab" would also drop "a".
         raise ValueError("omit takes a collection of strategy names")
+    omit = frozenset(omit)
     left = {k: p.units * retained_ppm // 1000000 for k, p in day.pools.items()}
     cash = Decimal(0)
     position = peak = used = 0
