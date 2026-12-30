@@ -7,6 +7,12 @@ on every complete cut. Call invalidate() immediately on an update,
 disconnect, stale cut or uncertainty. Unknown exposure raises and blocks
 reservations. Enforce these freshness transitions in the supervisor.
 
+Pass disputed reports to `refresh` too. Working identities and executions
+seen on those cuts, including any supplied in `disputed_orders` and
+`disputed_fills`, must appear in a later reconciled history before new
+reservations are allowed. A terminal order can resolve a working identity.
+Conflicting venue IDs require rebuilding from verified records.
+
 Call reserve("unique-client", "maker", 5, cut=42) before accepting a
 shadow intent. True reserves five buy lots atomically across threads.
 Negative lots sell. False means a limit would be breached. A buy is checked
