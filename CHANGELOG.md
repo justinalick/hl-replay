@@ -45,6 +45,8 @@
 
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
 
+- **Changed results** for Rust's `Simulator::submit_replacing` when switching sides. A post-only replacement could be rejected against the very order it hid. A taker could trade with that order. Both now see only the other liquidity on the level, including in impact mode. Same-side twins are unchanged.
+
 - **Fixed: a strategy `Context` that Python freed on another thread** printed an error, and using one there could panic. A saved one can now be read and freed on any thread. Actions from another thread raise `ValueError`.
 
 - **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first.

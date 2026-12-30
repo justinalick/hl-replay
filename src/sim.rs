@@ -1496,7 +1496,8 @@ impl<'a> Simulator<'a> {
 
     /// Submit an order that stands in for the historical order `oid`, as
     /// [`Self::submit`] does, except that `oid` is hidden from it: never
-    /// counted in its queue, and none of `oid`'s events (its fills, resizes
+    /// counted in its queue or as opposing liquidity at placement,
+    /// and none of `oid`'s events (its fills, resizes
     /// and removal) move or fill it. Everything else sees `oid` as history
     /// shows it.
     ///
@@ -1901,12 +1902,20 @@ impl State {
         sz.0 - self.taken.get(&oid).copied().unwrap_or(0)
     }
 
-    /// Best price on `side` with size left after hypothetical takers.
-    fn effective_best(&self, book: &Book, side: Side) -> Option<Px> {
+    /// Only a replacement on the other side can cross the hidden order.
+    fn hidden_opposite(&self, book: &Book, id: OrderId) -> Option<(u64, Px, Sz)> {
+        let i = id.0 as usize;
+        let oid = self.hidden[i]?;
+        let (side, px, sz) = book.order(oid)?;
+        (side != self.orders[i].side).then_some((oid, px, sz))
+    }
+
+    /// Best visible price with size left after hypothetical takers.
+    fn effective_best(&self, book: &Book, side: Side, hidden: Option<u64>) -> Option<Px> {
         book.levels_best_first(side)
             .find(|&(px, _)| {
                 book.iter_level_orders(side, px)
-                    .any(|(oid, s)| self.effective(oid, s) > 0)
+                    .any(|(oid, s)| Some(oid) != hidden && self.effective(oid, s) > 0)
             })
             .map(|(px, _)| px)
     }
@@ -1918,8 +1927,9 @@ impl State {
             Side::Bid => Side::Ask,
             Side::Ask => Side::Bid,
         };
-        let best = if self.cfg.impact {
-            self.effective_best(book, opp(o.side))
+        let hidden = self.hidden_opposite(book, id);
+        let best = if self.cfg.impact || hidden.is_some() {
+            self.effective_best(book, opp(o.side), hidden.map(|h| h.0))
         } else {
             match o.side {
                 Side::Bid => book.best_ask(),
@@ -1949,6 +1959,7 @@ impl State {
             Side::Bid => Side::Ask,
             Side::Ask => Side::Bid,
         };
+        let hidden = self.hidden_opposite(book, id);
         let mut left = o.sz.0;
         for (px, l) in book.levels_best_first(opp) {
             let crosses = match o.side {
@@ -1959,9 +1970,12 @@ impl State {
                 break;
             }
             let f = if self.cfg.impact {
-                self.take_level(book, opp, px, left)
+                self.take_level(book, opp, px, left, hidden.map(|h| h.0))
             } else {
-                left.min(l.total)
+                let skip = hidden
+                    .filter(|&(_, p, _)| p == px)
+                    .map_or(0, |(_, _, s)| s.0);
+                left.min(l.total - skip)
             };
             if f == 0 {
                 continue; // a level emptied by fills, not yet removed
@@ -1995,9 +2009,19 @@ impl State {
     /// Impact mode: take up to `want` from the level at `px` on `side`, in
     /// queue order, from what hypothetical takers have left. Returns the
     /// size taken.
-    fn take_level(&mut self, book: &Book, side: Side, px: Px, want: u64) -> u64 {
+    fn take_level(
+        &mut self,
+        book: &Book,
+        side: Side,
+        px: Px,
+        want: u64,
+        hidden: Option<u64>,
+    ) -> u64 {
         let mut got = 0;
         for (oid, s) in book.iter_level_orders(side, px) {
+            if Some(oid) == hidden {
+                continue;
+            }
             let f = (want - got).min(self.effective(oid, s));
             if f == 0 {
                 continue;
@@ -2723,6 +2747,46 @@ mod tests {
         let id = s.submit(BID, Px(100), Sz(3), Tif::Alo);
         step(&mut s);
         assert_eq!(s.queue_position(id).unwrap().ahead, Sz(5));
+    }
+
+    #[test]
+    fn a_replacement_cannot_cross_or_take_its_hidden_order() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 4);
+        e.add(10, 2, ASK, 101, 2);
+        e.add(10, 3, ASK, 101, 3);
+        for impact in [false, true] {
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            s.st.cfg.impact = impact;
+            let rests = s.submit_replacing(1, BID, Px(100), Sz(1), Tif::Alo);
+            let rejects = s.submit_replacing(2, BID, Px(101), Sz(1), Tif::Alo);
+            let ioc = s.submit_replacing(1, BID, Px(101), Sz(6), Tif::Ioc);
+            let plain = s.submit(BID, Px(100), Sz(4), Tif::Ioc);
+            step(&mut s);
+            assert_eq!(s.order(rests).status, Status::Resting);
+            assert_eq!(s.order(rejects).status, Status::Rejected);
+            assert_eq!(s.order(ioc).filled, Sz(5));
+            assert_eq!(s.fills()[0].px, Px(101));
+            assert_eq!(s.order(plain).filled, Sz(4));
+            assert_eq!(s.book().size_of(1), Some(Sz(4)));
+        }
+    }
+
+    #[test]
+    fn hiding_one_order_preserves_the_rest_of_its_level() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 4);
+        e.add(10, 2, BID, 100, 2);
+        for impact in [false, true] {
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+            s.st.cfg.impact = impact;
+            let alo = s.submit_replacing(1, ASK, Px(100), Sz(1), Tif::Alo);
+            let gtc = s.submit_replacing(1, ASK, Px(100), Sz(6), Tif::Gtc);
+            step(&mut s);
+            assert_eq!(s.order(alo).status, Status::Rejected);
+            assert_eq!(s.order(gtc).filled, Sz(2));
+            assert_eq!(s.queue_position(gtc).unwrap().remaining, Sz(4));
+        }
     }
 
     #[test]
