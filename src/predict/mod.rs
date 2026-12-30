@@ -578,6 +578,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // Exact fixture parity is the assertion here.
     fn rows_match_a_tape_worked_out_by_hand() {
         let r = rows(&Book::with_capacity(8, 8), &tape(), SCALE, 1).unwrap();
         assert_eq!(
@@ -618,6 +619,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // Exact fixture parity is the assertion here.
     fn later_events_never_change_a_feature() {
         let base = tape();
         let full = rows(&Book::with_capacity(8, 8), &base, SCALE, 1).unwrap();
@@ -639,6 +641,7 @@ mod tests {
     /// wrapped around to nothing when the order's own size was added, which
     /// put the whole level behind the order.
     #[test]
+    #[allow(clippy::float_cmp)] // Exact fixture parity is the assertion here.
     fn a_queue_ahead_too_large_to_add_to_leaves_nothing_behind() {
         let mut book = Book::with_capacity(8, 8);
         for e in [add(0, 1, Side::Bid, 100, 10), add(0, 2, Side::Ask, 102, 30)] {

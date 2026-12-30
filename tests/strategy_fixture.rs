@@ -117,7 +117,7 @@ struct Quoter(Vec<(u64, OrderId)>);
 impl Strategy for Quoter {
     fn on_block(&mut self, ctx: &mut Ctx<'_, '_>) {
         let index = ctx.block().unwrap().index;
-        if index % 50 == 0 {
+        if index.is_multiple_of(50) {
             let (bid, ask) = (
                 ctx.book().best_bid().unwrap(),
                 ctx.book().best_ask().unwrap(),

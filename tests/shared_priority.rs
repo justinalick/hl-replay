@@ -9,7 +9,6 @@ use std::num::NonZeroU64;
 use hyperghost::replay::{Replay, ReplayConfig};
 use hyperghost::sim::{Flow, PRIORITY_FEES_LIVE_NS, SimConfig, Simulator, Status, Tif};
 use hyperghost::{Book, Class, Event, EventKind, Px, RemoveReason, Side, Sz};
-use rustc_hash::FxHashMap;
 
 const T: u64 = PRIORITY_FEES_LIVE_NS;
 const MS: u64 = 1_000_000;
@@ -76,7 +75,7 @@ fn simulator<'a>(e: &'a Ev, flow: Flow, impact: bool, rates: &[(u64, u64)]) -> S
     if rates.is_empty() {
         s
     } else {
-        s.with_alo_priority(0, FxHashMap::from_iter(rates.iter().copied()))
+        s.with_alo_priority(0, rates.iter().copied().collect())
     }
 }
 

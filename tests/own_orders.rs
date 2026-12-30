@@ -95,6 +95,7 @@ fn a_traders_own_orders_replay_and_k1_is_the_real_timing() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // Exact fixture parity is the assertion here.
 fn send_times_measure_the_lag_and_fit_k() {
     let sol = Market::perp("SOL", 2);
     let loaded = files().load(&sol, Window::default()).unwrap();
