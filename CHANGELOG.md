@@ -29,6 +29,8 @@
 
 - **Your results can change in these places.** The replay itself gives the same books as before, and no published figure uses any of them except the size split of the toxicity study, which stays the same.
   - **Impact mode with paid post-only orders.** An order that your own taker had used up could still lock your maker's place in the queue after 400 ms. A later order that paid more now passes your maker once the older order has nothing left. One with size left still locks the place.
+  - **Impact mode when a recorded taker crosses your resting order.** Your order filled, but the taker's whole size still went on the book, so the same lots stood ahead of your next order and could trade again. Only what your order left of it rests now.
+  - **IOC orders with priority fees over several windows.** In a resumed window where the data gave the takers' ranks but no summary of which blocks had paid takers, your unpaid IOC could go before one of yours that paid.
   - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
   - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
   - **`Simulator::submit_replacing` on the other side** (Rust). A replacement could be rejected against the very order it stands in for, or trade with it. It now sees only the rest of that level, in impact mode too. A replacement on the same side, which the fill tests and `own-orders` use, gives the same result as before.
@@ -76,7 +78,7 @@
 
 - **Fixed: `live` and `serve`.** A server at its client limit refused a reconnect in the same turn in which a place came free. A reader that polls and never waits kept one wake-up in memory for every file change.
 
-- **Faster, with the same output.** Live mode looks for the next hourly file in the current and later days only: with 90 days of old files a poll takes 0.26 ms, was 3.8 ms (`examples/live_retention`). While it waits for a checkpoint it no longer moves its whole log at every block. The terminal records a node feed in about 30% less time, and an execution simulation in slices reads recorded queues 10 to 40 times faster; on 2,500 blocks each of SOL and xyz:GOLD the recorded queues are the same byte for byte.
+- **Faster, with the same output.** Live mode looks for the next hourly file in the current and later days only: with 90 days of old files a poll takes 0.26 ms, was 3.8 ms (`examples/live_retention`). It looks up only checkpoint and fee files it has not seen. While it waits for a checkpoint it no longer moves its whole log at every block. The terminal records a node feed in about 30% less time, and an execution simulation in slices reads recorded queues 10 to 40 times faster; on 2,500 blocks each of SOL and xyz:GOLD the recorded queues are the same byte for byte.
 
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
 
