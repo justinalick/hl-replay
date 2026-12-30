@@ -78,6 +78,19 @@ def _sent_5_blocks_back(paths) -> dict[int, int]:
     return sent
 
 
+def test_csv_send_times_preserve_bom_first_row_and_use_named_cancels(tmp_path):
+    path = tmp_path / "sent.csv"
+    path.write_text("5,100\n6,200,300\n", encoding="utf-8-sig")
+    assert sorted(hyperghost._sent_rows(path)) == [(5, 100, None), (6, 200, 300)]
+    path.write_text("# strategy\nsent_ns,oid,ack_ns,cancel_sent_ns\n100,5,120,250\n200,6,220,\n")
+    assert sorted(hyperghost._sent_rows(path)) == [(5, 100, 250), (6, 200, None)]
+    path.write_text("oid,sent_ns,ack_ns\n5,100,120\n")
+    assert hyperghost._sent_rows(path) == [(5, 100, None)]
+    path.write_text("oid,sent_ns,SENT_NS\n5,100,200\n")
+    with pytest.raises(ValueError):
+        hyperghost._sent_rows(path)
+
+
 def test_send_times_measure_lag(replay, paths):
     """The lag is counted from the last chain block the node had written
     when the order was sent (until 0.11.0: the last block stamped by then

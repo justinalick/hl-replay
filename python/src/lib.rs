@@ -1790,6 +1790,16 @@ fn order_latency_json(
     })
 }
 
+/// Use the same send log as the own-orders command.
+#[pyfunction]
+fn read_sent_csv(text: &str) -> PyResult<Vec<(u64, u64, Option<u64>)>> {
+    let rows = hyperghost::own::read_sent(text.as_bytes()).map_err(PyValueError::new_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(oid, s)| (oid, s.place_ns, s.cancel_ns))
+        .collect())
+}
+
 /// Native module.
 /// The files a node data directory holds for a block range: hourly diffs,
 /// fills and statuses, and the checkpoints from the seed (the last one
@@ -2340,6 +2350,7 @@ fn _hyperghost(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(node_dir_segments, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_function(wrap_pyfunction!(order_latency_json, m)?)?;
+    m.add_function(wrap_pyfunction!(read_sent_csv, m)?)?;
     m.add_function(wrap_pyfunction!(oids_in_export, m)?)?;
     m.add_function(wrap_pyfunction!(export_hftbacktest_node, m)?)?;
     m.add_function(wrap_pyfunction!(extract_json, m)?)?;

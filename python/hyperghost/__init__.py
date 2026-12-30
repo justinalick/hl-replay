@@ -1226,14 +1226,8 @@ def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
     if sent is None:
         return []
     if isinstance(sent, (str, PathLike)):
-        out = []
-        for i, line in enumerate(Path(sent).read_text().splitlines()):
-            t = line.strip()
-            if not t or t.startswith("#") or (i == 0 and not t[0].isdigit()):
-                continue
-            f = [x.strip() for x in t.split(",")]
-            out.append((int(f[0]), int(f[1]), int(f[2]) if len(f) > 2 and f[2] else None))
-        return out
+        from ._hyperghost import read_sent_csv
+        return read_sent_csv(Path(sent).read_text(encoding="utf-8"))
     if isinstance(sent, pl.DataFrame):
         c = sent["cancel_sent_ns"] if "cancel_sent_ns" in sent.columns else [None] * len(sent)
         return [(int(o), int(n), None if x is None else int(x))
@@ -1476,7 +1470,8 @@ class NodeReplay(_Replay):
         the real ones (``docs/own-orders.md``).
 
         ``sent`` gives your send times (ns since the epoch, your clock): a
-        CSV path with ``oid,sent_ns[,cancel_sent_ns]``, a dict
+        CSV path with ``oid,sent_ns[,cancel_sent_ns]`` (read by name when a
+        header is present), a dict
         ``{oid: sent_ns}`` or ``{oid: (sent_ns, cancel_sent_ns)}``, or a
         frame with those columns. With it, ``k`` is a latency fitted to
         your fills and your real lag is measured; without it, ``k = 1`` is
