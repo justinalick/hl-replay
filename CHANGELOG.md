@@ -47,6 +47,8 @@
 
 - **Fixed: a strategy `Context` that Python freed on another thread** printed an error, and using one there could panic. A saved one can now be read and freed on any thread. Actions from another thread raise `ValueError`.
 
+- **Breaking** — A strategy can call `ctx.hedge` only on the callback thread and during the current `on_block` call. A saved final context could return a hedge ID after the run had ended, without the hedge appearing in its results.
+
 - **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first.
 
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).

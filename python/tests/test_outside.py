@@ -564,3 +564,40 @@ def test_one_replay_feed_cannot_change_hedge_market(sol):
     gold = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
     with pytest.raises(ValueError, match="one market.*SOL.*xyz:GOLD"):
         outside.Feed.from_replay(iter([sol, gold]), block_seen=100)
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_a_kept_final_context_cannot_submit_a_phantom_hedge(sol, clock, fail):
+    last = []
+
+    def act(ctx):
+        last[:] = [ctx]
+        if fail:
+            raise RuntimeError("stopped")
+
+    def run():
+        return outside.simulate(sol, Call(act), {"x": _feed(clock[0])},
+                                hedges={"x": outside.Hedge(0, 0)}, latency=4)
+
+    if fail:
+        with pytest.raises(RuntimeError, match="stopped"):
+            run()
+    else:
+        assert run().hedges.is_empty()
+    with pytest.raises(ValueError, match="earlier call"):
+        last[0].hedge("x", "buy", 1)
+    assert not last[0].hedge_pending
+
+
+def test_only_the_callback_thread_can_submit_a_hedge(sol, clock):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        def act(ctx):
+            with pytest.raises(ValueError, match="callback thread"):
+                worker.submit(ctx.hedge, "x", "buy", 1).result()
+            assert ctx.hedge("x", "buy", 1) == 0
+
+        sim = outside.simulate(sol, _at(100, act, []), {"x": _feed(clock[0])},
+                               hedges={"x": outside.Hedge(0, 0)}, latency=4)
+        assert sim.hedges["id"].to_list() == [0]

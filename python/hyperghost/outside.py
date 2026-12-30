@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 import numbers
 import operator
+import threading
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
@@ -269,7 +270,9 @@ class Context:
         if self._run.live is not self:
             # Sent now, it would leave at that call's time and price.
             raise ValueError("this Context is from an earlier call: hedge with the one on_block was just given")
-        h = self._run.send(name, side, sz, self.seen_ns)
+        if threading.get_ident() != self._run.owner:
+            raise ValueError("hedge from the callback thread")
+        h = self._run.send(name, side, sz, self._run.seen[self._base.block])
         self.hedge_pending[h["id"]] = (name, side, h["sz"])
         return h["id"]
 
@@ -295,6 +298,7 @@ class _Run(hyperghost.Strategy):
         self.position = dict.fromkeys(hedges, 0.0)
         self.used: dict[tuple, float] = {}
         self.live: Context | None = None
+        self.owner = threading.get_ident()
         self.moved = 0
 
     def add_window(self, replay) -> None:
@@ -326,7 +330,10 @@ class _Run(hyperghost.Strategy):
     def on_block(self, ctx):
         if hasattr(self.inner, "on_block"):
             self.live = Context(ctx, self, ctx.block)
-            self.inner.on_block(self.live)
+            try:
+                self.inner.on_block(self.live)
+            finally:
+                self.live = None
 
     def answers(self, now: int) -> list[dict]:
         out = [h for h in self.pending if h["known_ns"] <= now]
