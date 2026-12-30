@@ -47,7 +47,7 @@ mod model;
 
 pub use model::{FirstOdds, Models};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::book::{Book, BookError};
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
@@ -386,14 +386,16 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
         let in_use = usable.contains(&ts);
         // Fills first, from the book as the last block left it.
         let mut adds = Vec::new();
-        let new: FxHashSet<u64> = block
-            .iter()
-            .filter(|e| matches!(e.kind, EventKind::Add { .. }))
-            .map(|e| e.oid)
-            .collect();
         let mut hit: FxHashMap<u64, usize> = FxHashMap::default();
         if in_use {
+            // An ID can return after removal. Only adds already encountered
+            // can make a fill an intra-block fill. Count each new lifetime once.
+            let mut added = FxHashMap::default();
             for e in block {
+                if matches!(e.kind, EventKind::Add { .. }) {
+                    added.insert(e.oid, false);
+                    continue;
+                }
                 let is_fill = matches!(
                     e.kind,
                     EventKind::Fill { .. }
@@ -401,15 +403,22 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
                             reason: RemoveReason::Fill
                         }
                 );
-                if !is_fill || hit.contains_key(&e.oid) {
+                if !is_fill {
+                    continue;
+                }
+                if let Some(counted) = added.get_mut(&e.oid) {
+                    if !*counted {
+                        out.block_fills += 1;
+                        out.filled_in_block += 1;
+                        *counted = true;
+                    }
+                    continue;
+                }
+                if hit.contains_key(&e.oid) {
                     continue;
                 }
                 hit.insert(e.oid, usize::MAX);
                 out.block_fills += 1;
-                if new.contains(&e.oid) {
-                    out.filled_in_block += 1;
-                    continue;
-                }
                 let x = book.order(e.oid).and_then(|(side, px, sz)| {
                     let ahead = book.queue_ahead(e.oid)?;
                     features(&book, &tape, scale, (side, px, sz, ahead))
@@ -440,6 +449,7 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
                 }
                 EventKind::Remove { .. } => {
                     born.remove(&e.oid);
+                    hit.remove(&e.oid);
                 }
                 _ => {}
             }
@@ -667,5 +677,24 @@ mod tests {
         let total: u32 = r.placed.iter().map(|p| p.weight).sum();
         assert_eq!(fills, 1);
         assert!((3400..4600).contains(&total), "{total}");
+    }
+
+    #[test]
+    fn audit_later_reuse_cannot_hide_a_resting_fill() {
+        let mut events = tape();
+        let original = rows(&Book::default(), &events, SCALE, 1).unwrap();
+        // After the old bid has traded and left, reuse its ID at a different price.
+        events.splice(
+            13..13,
+            [
+                add(80, 3, Side::Bid, 98, 7),
+                hit(80, 3, Side::Bid, 98, 7, 5),
+            ],
+        );
+        let changed = rows(&Book::default(), &events, SCALE, 1).unwrap();
+        assert_eq!(changed.hits.len(), original.hits.len());
+        assert_eq!(changed.hits[2].x, original.hits[2].x);
+        assert_eq!(changed.hits[2].usd, 500.0);
+        assert_eq!((changed.block_fills, changed.filled_in_block), (4, 1));
     }
 }
