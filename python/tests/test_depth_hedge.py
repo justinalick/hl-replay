@@ -87,3 +87,21 @@ def test_rejection_and_expiry_in_transit():
     assert e(orders[0])[0].data.status == "stale"
     with pytest.raises(ValueError):
         e(orders[0])
+
+
+def test_reusing_capture_buffers_cannot_change_a_past_fill():
+    bids, asks = {99: 2}, {100: 1}
+    tape = list(Depth(bids, asks).events("A", 1, 2))
+    bids.clear()
+    asks[100] = 5
+    tape.extend(Depth(bids, asks).events("A", 8, 9))
+
+    class Buyer:
+        def on_tick(self, tick):
+            if tick.recv_ns == 2:
+                return route("one", 2, 5, 100, 100, v, {"A": tick})[0]
+
+    exchange = Exchange(v)
+    run(tape, Buyer(), exchange=exchange)
+    assert [(f.at, f.units) for f in exchange.executions] == [(3, 1)]
+    assert tape[0].data.bids == {99: 2}
