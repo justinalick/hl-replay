@@ -112,6 +112,38 @@ impl fmt::Display for BookError {
 
 impl std::error::Error for BookError {}
 
+/// Batch lookup bound to an immutable book. For deep levels, build a
+/// prefix sum index on the fourth query, amortizing the scan across
+/// subscribers. Dropping the borrow before mutation prevents stale ranks.
+pub struct QueueIndex<'a> {
+    book: &'a Book,
+    hits: FxHashMap<(Side, Px), u8>,
+    sums: FxHashMap<u64, Sz>,
+}
+
+impl QueueIndex<'_> {
+    /// Lots ahead of a resting order, including any priority insertions.
+    pub fn ahead(&mut self, oid: u64) -> Option<Sz> {
+        if let Some(&size) = self.sums.get(&oid) {
+            return Some(size);
+        }
+        let (side, px, _) = self.book.order(oid)?;
+        if self.book.level(side, px)?.count >= 64 {
+            let hits = self.hits.entry((side, px)).or_default();
+            *hits += 1;
+            if *hits == 4 {
+                let mut sum = 0;
+                for (id, size) in self.book.iter_level_orders(side, px) {
+                    self.sums.insert(id, Sz(sum));
+                    sum += size.0;
+                }
+                return self.sums.get(&oid).copied();
+            }
+        }
+        self.book.queue_ahead(oid)
+    }
+}
+
 /// One coin's L4 book.
 #[derive(Debug)]
 pub struct Book {
@@ -523,6 +555,16 @@ impl Book {
         })
     }
 
+    /// Start a group of queue queries against this book state.
+    #[must_use]
+    pub fn queue_index(&self) -> QueueIndex<'_> {
+        QueueIndex {
+            book: self,
+            hits: FxHashMap::default(),
+            sums: FxHashMap::default(),
+        }
+    }
+
     /// Total size resting ahead of `oid` in its level.
     pub fn queue_ahead(&self, oid: u64) -> Option<Sz> {
         let mut s = self.nodes[*self.index.get(&oid)? as usize].prev;
@@ -731,6 +773,28 @@ mod tests {
         b.remove(3).unwrap();
         assert!(b.is_empty() && b.best_bid().is_none());
         b.check_structure().unwrap();
+    }
+
+    #[test]
+    fn deep_rank_index_tracks_priority_fills_and_reuse() {
+        let mut b = Book::default();
+        for oid in 1..=100 {
+            b.add(oid, Side::Bid, Px(50), Sz(oid), None).unwrap();
+        }
+        b.add(101, Side::Bid, Px(50), Sz(3), Some(4)).unwrap();
+        for round in 0..2 {
+            let mut index = b.queue_index();
+            for id in (1..=101).rev() {
+                assert_eq!(index.ahead(id), b.queue_ahead(id));
+            }
+            assert_eq!(index.sums.len(), 101);
+            assert_eq!(index.ahead(999), None);
+            if round == 0 {
+                b.fill(1, Sz(1), Sz(0)).unwrap();
+                b.remove(2).unwrap();
+                b.add(2, Side::Bid, Px(50), Sz(1), Some(90)).unwrap();
+            }
+        }
     }
 
     #[test]

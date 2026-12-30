@@ -308,7 +308,8 @@ pub struct Server {
 
 /// Messages built once per service and shared by every client.
 #[derive(Default)]
-struct Cache {
+struct Cache<'a> {
+    queues: FxHashMap<String, crate::book::QueueIndex<'a>>,
     l2: FxHashMap<(String, usize), Option<Utf8Bytes>>,
     snapshot: FxHashMap<String, Option<Utf8Bytes>>,
     updates: FxHashMap<(String, u64), Option<Vec<Utf8Bytes>>>,
@@ -482,7 +483,7 @@ fn update_messages(live: &Live, coin: &str, upto: u64) -> Option<Vec<Utf8Bytes>>
     Some(out)
 }
 
-fn queue_value(live: &Live, coin: &str, oid: u64) -> Option<Value> {
+fn queue_value<'a>(live: &'a Live, coin: &str, oid: u64, cache: &mut Cache<'a>) -> Option<Value> {
     let book = live.book(coin)?;
     let (head, _) = live.head()?;
     let (verified, since) = verification(live, head);
@@ -495,7 +496,11 @@ fn queue_value(live: &Live, coin: &str, oid: u64) -> Option<Value> {
         d["px"] = json!(decimal(i128::from(px.0), scale.px_decimals));
         d["sz"] = json!(decimal(i128::from(sz.0), scale.sz_decimals));
         d["ahead"] = json!(
-            book.queue_ahead(oid)
+            cache
+                .queues
+                .entry(coin.to_owned())
+                .or_insert_with(|| book.queue_index())
+                .ahead(oid)
                 .map(|a| decimal(i128::from(a.0), scale.sz_decimals))
         );
     } else {
@@ -855,7 +860,7 @@ fn block_end(
 }
 
 /// Append to `out` what subscription `s` should be sent now.
-fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8Bytes>) {
+fn due<'a>(s: &mut Sub, live: &'a Live, cache: &mut Cache<'a>, t: &Tick, out: &mut Vec<Utf8Bytes>) {
     if let Topic::Status = s.topic {
         out.extend(t.status.clone());
         return;
@@ -900,7 +905,7 @@ fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8
             s.upto = live.head().map(|h| h.0);
         }
         Topic::Queue { coin, oid } => {
-            if let Some(d) = queue_value(live, coin, *oid) {
+            if let Some(d) = queue_value(live, coin, *oid, cache) {
                 let key = queue_key(&d);
                 if s.last.as_ref() != Some(&key) {
                     s.last = Some(key);
@@ -917,7 +922,12 @@ fn due(s: &mut Sub, live: &Live, cache: &mut Cache, t: &Tick, out: &mut Vec<Utf8
 
 /// Answer what `c` has sent, up to its share of this turn. Returns whether
 /// there was anything, so that the rest is read soon.
-fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache, max_subs: usize) -> bool {
+fn read_requests<'a>(
+    c: &mut Client,
+    live: &'a Live,
+    cache: &mut Cache<'a>,
+    max_subs: usize,
+) -> bool {
     let mut busy = false;
     for _ in 0..REQUESTS_PER_TURN {
         match c.ws.read() {
@@ -944,7 +954,7 @@ fn read_requests(c: &mut Client, live: &Live, cache: &mut Cache, max_subs: usize
     busy
 }
 
-fn request(c: &mut Client, live: &Live, cache: &mut Cache, text: &str, max_subs: usize) {
+fn request<'a>(c: &mut Client, live: &'a Live, cache: &mut Cache<'a>, text: &str, max_subs: usize) {
     let Ok(req) = serde_json::from_str::<Request>(text) else {
         c.send_value(&error_value(&format!(
             "Error parsing JSON into valid websocket request: {text}"
