@@ -698,7 +698,11 @@ impl Queue {
         match pool {
             None => self.take(traded),
             Some(p) => {
-                let f = self.take(traded.min(**p));
+                // Earlier trades behind a skipped order already reserved
+                // part of this order. A sweep can continue before the
+                // matching engine publishes the cancel that releases them.
+                let available = self.remaining.saturating_sub(self.owed);
+                let f = self.take(traded.min(**p).min(available));
                 **p -= f;
                 f
             }

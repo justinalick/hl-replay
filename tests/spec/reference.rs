@@ -527,7 +527,13 @@ impl Reference {
         let mut released = Vec::new();
         for id in order {
             let o = self.orders[id.0 as usize];
-            let avail = if self.share { pool } else { u64::MAX };
+            // Shared lots already assigned to a deferred fill are committed.
+            let avail = if self.share {
+                let i = id.0 as usize;
+                pool.min(self.remaining[i].saturating_sub(self.owed[i]))
+            } else {
+                u64::MAX
+            };
             if e.side != o.side {
                 // A taker that rests at a price crossing ours would have
                 // traded with us first. A post-only one would be rejected.
