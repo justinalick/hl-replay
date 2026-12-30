@@ -85,3 +85,37 @@ def test_holdout_and_latency_prefix():
     assert walk_forward(paths, 1, 1)[0] == folds[0]
     with pytest.raises(ValueError):
         walk_forward({1: paths[1], 2: paths[2][:-1]}, 1, 1)
+
+
+def test_failed_execution_does_not_post_cash_or_consume_key():
+    instrument = ("X", "USD", "SOL")
+    ledger = Ledger("USD", {instrument[:2]: 1000})
+    # A JSON array passed through without conversion fails as a position key.
+    with pytest.raises(TypeError):
+        ledger.trade("entry", 1, list(instrument), 5, 100, fee=2)
+    assert ledger.trade("entry", 1, instrument, 5, 100, fee=2)
+    assert not ledger.trade("entry", 1, instrument, 5, 100, fee=2)
+    assert ledger.snapshot(1, {instrument: 100}, {}).equity == 998
+
+
+def test_decimal_failure_on_fee_rolls_back_all_trade_legs():
+    from decimal import Inexact, localcontext
+
+    instrument = ("X", "USD", "SOL")
+    ledger = Ledger("USD", {instrument[:2]: 1000})
+    ledger.trade("first", 1, instrument, 1, 100, fee=1)
+    with localcontext() as context:
+        context.prec = 4
+        context.traps[Inexact] = True
+        with pytest.raises(Inexact):
+            ledger.trade("next", 2, instrument, 1, 100, fee="0.0001")
+    assert ledger.trade("next", 2, instrument, 1, 100, fee="0.0001")
+    assert ledger.snapshot(2, {instrument: 100}, {}).equity == Decimal("998.9999")
+
+
+def test_failed_transfer_cannot_debit_source_and_same_account_nets_to_zero():
+    ledger = Ledger("USD", {("X", "USD"): 1000})
+    with pytest.raises(TypeError):
+        ledger.transfer("move", 1, "X", ["Y"], "USD", 50)
+    assert ledger.transfer("move", 1, "X", "X", "USD", 50)
+    assert ledger.snapshot(1, {}, {}).equity == 1000
