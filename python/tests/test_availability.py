@@ -58,3 +58,38 @@ def test_unknown_coverage_and_zero():
         assert result["total"]["unknown_blocks"] == 2 - len(tape)
     with pytest.raises(ValueError):
         score(1, 2, 5, {}, {1: [("a", 1, 1)], 2: [("a", 2, 1)]})
+
+
+def test_node_ages_compare_nanoseconds_across_timestamp_spellings():
+    second = "2026-12-16T19:16:30"
+    diff = {
+        "block_number": 1,
+        "block_time": second + ".1",
+        "local_time": second + ".12Z",
+    }
+    fill = dict(
+        diff,
+        block_time=second + ".100000000Z",
+        local_time=second + ".120000001",
+        events=[],
+    )
+    ages, _ = node_activity([diff], [fill], "SOL")
+    assert ages == {1: 20_000_001}
+    with pytest.raises(ValueError, match="mismatched"):
+        node_activity([diff], [dict(fill, block_time=second + ".100000001")], "SOL")
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "1970-01-01T00:00:00.1234567890Z",
+        "1970-01-01T00:00:00.123456789x",
+        "1970-01-01T00:00:00+01:00",
+        "1969-12-31T23:59:59.999999999",
+        "2554-07-21T23:34:33.709551616",
+    ],
+)
+def test_unrepresentable_node_time_cannot_be_truncated_or_shifted(stamp):
+    row = {"block_number": 1, "block_time": stamp, "local_time": stamp, "events": []}
+    with pytest.raises(ValueError):
+        node_activity([row], [row], "SOL")

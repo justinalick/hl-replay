@@ -4,15 +4,26 @@ import argparse
 import calendar
 import gzip
 import json
+import re
 from datetime import datetime
 from decimal import Decimal
 
+# Match node::parse_time_ns. A trailing Z belongs to fractional timestamps.
+_NODE_TIME = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9})Z?)?"
+)
+
 
 def _ns(stamp):
-    date, _, fraction = stamp.partition(".")
-    return calendar.timegm(datetime.fromisoformat(date).timetuple()) * 10**9 + int(
-        fraction.ljust(9, "0")[:9]
-    )
+    match = _NODE_TIME.fullmatch(stamp)
+    if not match:
+        raise ValueError("invalid node timestamp")
+    whole, fraction = match.groups("")
+    seconds = calendar.timegm(datetime.fromisoformat(whole).timetuple())
+    value = seconds * 10**9 + int(fraction.ljust(9, "0"))
+    if not 0 <= value < (1 << 64):
+        raise ValueError("node timestamp outside unsigned nanosecond range")
+    return value
 
 
 def records(path):
@@ -28,7 +39,7 @@ def node_activity(diffs, fills, market):
         h = row["block_number"]
         if h in writes:
             raise ValueError("duplicate diff height")
-        writes[h] = (row["block_time"], _ns(row["local_time"]))
+        writes[h] = (_ns(row["block_time"]), _ns(row["local_time"]))
     tape = {}
     ages = {}
     for row in fills:
@@ -42,9 +53,9 @@ def node_activity(diffs, fills, market):
         ]
         if h in writes:
             stamp, write = writes[h]
-            if stamp != row["block_time"]:
+            if stamp != _ns(row["block_time"]):
                 raise ValueError("mismatched block timestamps")
-            ages[h] = max(write, _ns(row["local_time"])) - _ns(stamp)
+            ages[h] = max(write, _ns(row["local_time"])) - stamp
     return ages, tape
 
 
