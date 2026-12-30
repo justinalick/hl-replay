@@ -186,3 +186,49 @@ def test_same_client_two_venue_ids_require_verified_rebuild(source):
     lost = audit.observe(3, journal.reconcile(3, start.balances, clean, clean))
     assert lost.cleared_ns is None and lost.unresolved == ("bid",)
     assert "order identity or terminal conflict" in lost.issues
+
+
+@pytest.mark.parametrize("remote_only", [False, True])
+def test_disputed_terminal_after_working_order_must_be_honored(remote_only):
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    audit.observe(2, Reconciliation(replace(start, cut=2), ("gap",)))
+    final = replace(bid, remaining=0, state="canceled")
+    if remote_only:
+        dispute = Reconciliation(replace(start, cut=3), ("venue order bid",), (final,))
+    else:
+        dispute = Reconciliation(replace(start, cut=3, orders=(final,)), ("gap",))
+    audit.observe(3, dispute)
+    changed = replace(final, state="rejected")
+    lost = audit.observe(4, Reconciliation(replace(start, cut=4, orders=(changed,)), ()))
+    assert lost.cleared_ns is None
+    assert "order identity or terminal conflict" in lost.issues
+    proof = audit.observe(5, Reconciliation(replace(start, cut=5, orders=(final,)), ()))
+    assert proof.cleared_ns == 5
+
+
+def test_disputed_local_order_cannot_change_venue_id_across_gaps():
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    audit.observe(2, Reconciliation(replace(start, cut=2), ("gap",)))
+    changed = replace(start, cut=3, orders=(replace(bid, oid="other"),))
+    audit.observe(3, Reconciliation(changed, ("gap",)))
+    final = replace(bid, remaining=0, state="canceled")
+    lost = audit.observe(4, Reconciliation(replace(start, cut=4, orders=(final,)), ()))
+    assert lost.cleared_ns is None and lost.unresolved == ("bid",)
+    assert "order identity or terminal conflict" in lost.issues
+
+
+def test_pending_ack_survives_another_order_going_missing():
+    audit = InhibitAudit(0, Reconciliation(start, ()))
+    pending = Order("late", None, "maker", 1, "pending")
+    audit.observe(2, Reconciliation(replace(start, cut=2, orders=(bid, pending)), ("gap",)))
+    acknowledged = replace(pending, oid="first", state="open")
+    incomplete = replace(start, cut=3, orders=(acknowledged,))
+    assert audit.observe(3, Reconciliation(incomplete, ())).issues
+    wrong = replace(acknowledged, oid="other", remaining=0, state="canceled")
+    done = replace(bid, remaining=0, state="canceled")
+    changed = replace(start, cut=4, orders=(done, wrong))
+    lost = audit.observe(4, Reconciliation(changed, ()))
+    assert lost.cleared_ns is None
+    assert "order identity or terminal conflict" in lost.issues
