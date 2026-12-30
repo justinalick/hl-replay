@@ -68,6 +68,7 @@ class ShadowLimits:
         # one example per identity even across many partial fills.
         remote = getattr(report, "disputed_orders", ())
         for o in chain(view.orders, remote):
+            self._known.add(o.client)
             if o.remaining:
                 identity = o.client, o.oid, o.strategy, o.remaining > 0
                 self._disputed_orders[identity] = o

@@ -240,3 +240,17 @@ def test_failed_reservation_match_cannot_forget_a_fill():
         guard.refresh(report(3, fixed, done))
     guard.refresh(Reconciliation(replace(evidence, cut=4, orders=(fixed, done)), ()))
     assert guard.exposure().confirmed == 10
+
+
+@pytest.mark.parametrize("remote_only", [False, True])
+def test_a_finished_order_seen_only_on_a_disputed_cut_retires_its_id(remote_only):
+    guard = ShadowLimits("desk", "SOL", 10, 30)
+    done = Order("id", None, "s", 0, "rejected")
+    if remote_only:
+        disputed = Reconciliation(report(1).observed, ("oms order id",), (done,))
+    else:
+        disputed = Reconciliation(report(1, done).observed, ("gap",))
+    guard.refresh(disputed)
+    guard.refresh(report(2))
+    with pytest.raises(ValueError, match="duplicate"):
+        guard.reserve("id", "s", 1, cut=2)
