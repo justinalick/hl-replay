@@ -280,3 +280,25 @@ fn only_an_outbid_order_with_size_left_locks_priority_in_impact_mode() {
         }
     }
 }
+
+#[test]
+fn missing_rate_cannot_bypass_a_partly_filled_lock() {
+    let mut e = Ev::default();
+    e.add(T, 1, BID, 100, 5, None);
+    e.fill(T + 100 * MS, 1, 100, 5, 4);
+    e.add(T + 300 * MS, 2, BID, 100, 5, None);
+    e.add(T + 420 * MS, 3, BID, 100, 5, Some(2));
+    e.fill(T + 450 * MS, 1, 100, 4, 2);
+    let mut s = simulator(&e, Flow::Shared, false, &[(1, 0)]);
+    s.step().unwrap().unwrap();
+    s.set_alo_rate(5);
+    let x = s.submit(BID, Px(100), Sz(5), Tif::Alo);
+    for _ in 0..3 {
+        s.step().unwrap().unwrap();
+    }
+    // X passed order 1 at 100 ms. At 420 ms only the tail after 1 can reorder.
+    assert_eq!(s.queue_position(x).unwrap().ahead, Sz(0));
+    assert_eq!(s.priority_effect(x), Some((Sz(5), Sz(0))));
+    finish(&mut s);
+    assert_eq!(s.order(x).filled, Sz(3));
+}
