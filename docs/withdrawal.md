@@ -11,6 +11,13 @@ post-request reconciliation. Map the optional scheduled cancel deadline
 to the same clock. A negative remaining duration means the deadline has
 passed. It never proves that any order was removed. During a disconnect
 report an incomplete cut with issues and withhold clearance until recovery.
+Pass the original `DropCopy` report through unchanged. Its optional
+`disputed_orders` and `disputed_fills` fields include records seen only
+in the OMS or venue at the same account, market and watermark. A later
+clean cut must account for these too. If the sources assign two different
+venue IDs to one client, rebuild the audit from verified records. One
+terminal order cannot account for both IDs.
+Keep these private, as with the journal itself.
 Expire old evidence on feed silence in the external supervisor.
 
 The output separates elapsed time to acknowledgment, submissions and replies,
