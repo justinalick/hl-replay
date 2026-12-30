@@ -695,14 +695,15 @@ impl Queue {
     }
 
     fn take_from(&mut self, traded: u64, pool: &mut Option<&mut u64>) -> u64 {
+        // An earlier trade behind a skipped order already reserved part of
+        // this order. The sweep may continue before the system cancel arrives.
+        // Respect that reservation even when replaying the order alone.
+        let available = self.remaining.saturating_sub(self.owed);
+        let traded = traded.min(available);
         match pool {
             None => self.take(traded),
             Some(p) => {
-                // Earlier trades behind a skipped order already reserved
-                // part of this order. A sweep can continue before the
-                // matching engine publishes the cancel that releases them.
-                let available = self.remaining.saturating_sub(self.owed);
-                let f = self.take(traded.min(**p).min(available));
+                let f = self.take(traded.min(**p));
                 **p -= f;
                 f
             }

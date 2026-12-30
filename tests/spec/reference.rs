@@ -527,12 +527,13 @@ impl Reference {
         let mut released = Vec::new();
         for id in order {
             let o = self.orders[id.0 as usize];
-            // Shared lots already assigned to a deferred fill are committed.
+            // Deferred lots count against the order in either flow model.
+            let i = id.0 as usize;
+            let unreserved = self.remaining[i].saturating_sub(self.owed[i]);
             let avail = if self.share {
-                let i = id.0 as usize;
-                pool.min(self.remaining[i].saturating_sub(self.owed[i]))
+                pool.min(unreserved)
             } else {
-                u64::MAX
+                unreserved
             };
             if e.side != o.side {
                 // A taker that rests at a price crossing ours would have
