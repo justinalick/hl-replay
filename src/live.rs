@@ -697,6 +697,7 @@ struct Tail {
     queued: usize,
     last_line: Instant,
     last_list: Option<Instant>,
+    drained: bool,
     caught_up: bool,
     /// Inside a run of repeated blocks (one note per run).
     repeating: bool,
@@ -724,6 +725,7 @@ impl Tail {
             queued: 0,
             last_line: Instant::now(),
             last_list: None,
+            drained: false,
             caught_up: false,
             repeating: false,
         }
@@ -807,6 +809,7 @@ impl Tail {
         notes: &mut Vec<Note>,
         trouble: &mut Vec<Trouble>,
     ) -> io::Result<()> {
+        self.drained = false;
         let now = Instant::now();
         for _ in 0..64 {
             if self.queued >= cap && !self.out.is_empty() {
@@ -837,6 +840,7 @@ impl Tail {
             self.caught_up = true;
             if self.growing {
                 let Some(next) = self.next_file(now)? else {
+                    self.drained = true;
                     return Ok(());
                 };
                 // Read once more: the node may have finished the line.
@@ -1279,9 +1283,20 @@ fn published_checkpoint<'a>(dir: &Path, event: &'a notify::Event) -> Option<&'a 
     .then_some(path)
 }
 
+fn stream_mask(roots: &[PathBuf], path: &Path) -> usize {
+    let mut mask = 0;
+    for (i, root) in roots.iter().enumerate() {
+        if path.starts_with(root) {
+            mask |= 1 << i;
+        }
+    }
+    if mask == 0 { usize::MAX } else { mask }
+}
+
 /// A watch on the directories live mode reads: every change, and every
 /// finished background job, sends a wake-up.
 struct Watch {
+    dirty: Arc<std::sync::atomic::AtomicUsize>,
     checkpoints: Receiver<PathBuf>,
     _watcher: notify::RecommendedWatcher,
     wake: SyncSender<()>,
@@ -1298,6 +1313,12 @@ impl Watch {
         let tx = wake.clone();
         let (publish, published) = std::sync::mpsc::sync_channel(CHECKPOINT_HINTS);
         let dir = std::path::absolute(checkpoints)?;
+        let roots = streams
+            .iter()
+            .map(std::path::absolute)
+            .collect::<io::Result<Vec<_>>>()?;
+        let dirty = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        let changed = Arc::clone(&dirty);
         let mut watcher = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
             if let Ok(e) = &r {
                 if let Some(path) = published_checkpoint(&dir, e) {
@@ -1306,6 +1327,15 @@ impl Watch {
                     return;
                 }
             }
+            let mask = r.as_ref().map_or(usize::MAX, |e| {
+                if e.need_rescan() || e.paths.is_empty() {
+                    return usize::MAX;
+                }
+                e.paths
+                    .iter()
+                    .fold(0, |mask, p| mask | stream_mask(&roots, p))
+            });
+            changed.fetch_or(mask, std::sync::atomic::Ordering::Release);
             let _ = tx.try_send(());
         })?;
         for d in streams {
@@ -1314,6 +1344,7 @@ impl Watch {
         watcher.watch(checkpoints, RecursiveMode::NonRecursive)?;
         Ok(Self {
             checkpoints: published,
+            dirty,
             _watcher: watcher,
             wake,
             woken: Arc::new(Mutex::new(woken)),
@@ -1477,6 +1508,8 @@ pub struct Live {
     loading: Option<Receiver<Loaded>>,
     verifying: Option<verification::Verification>,
     watch: Option<Watch>,
+    selective: bool,
+    last_full: Option<Instant>,
     watch_error: Option<String>,
     /// Notes found outside a poll, handed out by the next one.
     queued: Vec<Note>,
@@ -1632,6 +1665,8 @@ impl Live {
             times: VecDeque::new(),
             helper_cpus: placement::asked(),
             watch: None,
+            selective: false,
+            last_full: None,
             watch_error: None,
             queued: Vec::new(),
             own_snapshots: BTreeMap::new(),
@@ -2241,7 +2276,32 @@ impl Live {
         let mut trouble = Vec::new();
         let t0 = Instant::now();
         let before: usize = self.tails.iter().map(|t| t.out.len()).sum();
-        for t in &mut self.tails {
+        // A direct poll always probes everything. Only a notification-driven
+        // turn can omit a growing file already drained to EOF. A timeout,
+        // missed hint, or a due rollover still forces a full probe.
+        let selective = std::mem::take(&mut self.selective);
+        let dirty = self.watch.as_ref().map_or(usize::MAX, |w| {
+            w.dirty.swap(0, std::sync::atomic::Ordering::AcqRel)
+        });
+        let all = !selective
+            || dirty == 0
+            || dirty == usize::MAX
+            || self
+                .last_full
+                .is_none_or(|last| t0.duration_since(last) >= self.cfg.rescan_every);
+        if all {
+            self.last_full = Some(t0);
+        }
+        for (i, t) in self.tails.iter_mut().enumerate() {
+            if !all
+                && dirty & (1 << i) == 0
+                && t.drained
+                && t.growing
+                && t.last_list
+                    .is_some_and(|last| t0.duration_since(last) < Duration::from_millis(50))
+            {
+                continue;
+            }
             t.poll(self.cfg.max_read_ahead, &mut p.notes, &mut trouble)?;
         }
         // Count reading time only for polls that found lines.
@@ -2343,7 +2403,9 @@ impl Live {
     /// by a change. Changes seen during a [`Self::poll`] are kept, so a
     /// write between a poll and this call is never slept through.
     pub fn wait(&mut self, timeout: Duration) -> bool {
-        self.waiter().wait(timeout)
+        let woke = self.waiter().wait(timeout);
+        self.selective = woke;
+        woke
     }
 
     /// A handle that does what [`Self::wait`] does and can be sent to
@@ -3644,6 +3706,17 @@ fn snapshot_height(p: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_masks_handle_nested_paths_and_unknown_notifications() {
+        let roots = [PathBuf::from("a"), PathBuf::from("aa"), PathBuf::from("b")];
+        assert_eq!(stream_mask(&roots, Path::new("aa/date/1")), 2);
+        assert_eq!(
+            stream_mask(&roots, Path::new("a/9")) | stream_mask(&roots, Path::new("b/10")),
+            5
+        );
+        assert_eq!(stream_mask(&roots, Path::new("checkpoint")), usize::MAX);
+    }
 
     #[test]
     fn polling_without_waiting_keeps_only_one_wakeup() {
