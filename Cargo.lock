@@ -825,6 +825,7 @@ dependencies = [
  "dhat",
  "flate2",
  "hftbacktest",
+ "memchr",
  "notify",
  "proptest",
  "rust_decimal",

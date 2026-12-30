@@ -19,6 +19,7 @@ members = [".", "python"]
 # default. The dev-dependencies turn it on in any case (hftbacktest, through
 # zip), so without it here the benches would time a build nobody installs.
 flate2 = { version = "1", features = ["zlib-rs"] }
+memchr = "2"
 notify = "8.2"
 tempfile = "3.27"
 rustc-hash = "2"

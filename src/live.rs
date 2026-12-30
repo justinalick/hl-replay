@@ -893,7 +893,7 @@ impl Tail {
 
     fn split(&mut self, chunk: &[u8], _notes: &mut [Note], trouble: &mut Vec<Trouble>) {
         let mut rest = chunk;
-        while let Some(i) = rest.iter().position(|&c| c == b'\n') {
+        while let Some(i) = memchr::memchr(b'\n', rest) {
             let mut line = std::mem::take(&mut self.partial);
             line.extend_from_slice(&rest[..i]);
             rest = &rest[i + 1..];
@@ -1132,7 +1132,7 @@ fn next_line_start(f: &mut File, from_byte: u64, end: u64) -> io::Result<Option<
         if n == 0 {
             return Ok(None);
         }
-        if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+        if let Some(i) = memchr::memchr(b'\n', &buf[..n]) {
             let s = pos + i as u64 + 1;
             return Ok((s < end).then_some(s));
         }
@@ -3888,6 +3888,29 @@ mod arrival_tests {
 #[cfg(test)]
 mod seek_tests {
     use super::*;
+
+    #[test]
+    fn split_preserves_partial_records_across_vector_and_chunk_boundaries() {
+        let first = br#"{"block_time":"t","block_number":1,"events":[]}"#;
+        let second = br#"{"block_time":"t","block_number":2,"events":[]}"#;
+        let mut input = vec![b' '; 65_536 - first.len()];
+        input.extend_from_slice(first);
+        input.extend_from_slice(b"\n\r\n \t\n");
+        input.extend_from_slice(second);
+        input.extend_from_slice(b"\npartial");
+        for width in [1, 15, 16, 31, 32, 63, 64, 65_536, 65_537, READ_CHUNK] {
+            let mut tail = Tail::new(Stream::Diffs, PathBuf::new());
+            let mut trouble = vec![];
+            for part in input.chunks(width) {
+                tail.split(part, &mut [], &mut trouble);
+            }
+            assert!(trouble.is_empty());
+            assert_eq!(tail.out.len(), 2);
+            assert_eq!(tail.out[0].line, input[..65_536]);
+            assert_eq!(tail.out[1].line, second);
+            assert_eq!(tail.partial, b"partial");
+        }
+    }
 
     #[test]
     fn line_before_lands_just_before_the_block() {
