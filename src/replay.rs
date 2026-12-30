@@ -294,7 +294,7 @@ impl Default for ReplayConfig {
 /// A finished [`Replay`] between two windows of events
 /// ([`Replay::suspend`], [`Replay::resume`]). It owns the book, so the
 /// events of the window before can be dropped.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ReplayCarry {
     book: Book,
     next_index: u64,
@@ -318,7 +318,7 @@ impl ReplayCarry {
 }
 
 /// Replay state over a slice of events.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Replay<'a> {
     book: Book,
     events: &'a [Event],
