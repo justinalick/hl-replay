@@ -1276,6 +1276,11 @@ mod tests {
         assert_eq!(sent[&5].place_ns, 100);
         assert_eq!(sent[&5].cancel_ns, None);
         assert!(read_sent("oid,sent_ns,SENT_NS\n5,100,200\n".as_bytes()).is_err());
+        // Without either column the header is the error, even with no rows.
+        for header in ["oid,ack_ns\n", "sent_ns,ack_ns\n"] {
+            let e = read_sent(header.as_bytes()).unwrap_err();
+            assert!(e.contains("expected oid and sent_ns columns"), "{e}");
+        }
     }
 
     /// A spreadsheet saves "CSV UTF-8" with a byte-order mark before the

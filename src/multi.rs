@@ -308,6 +308,28 @@ mod tests {
     }
 
     #[test]
+    fn blocks_of_one_time_go_in_height_order() {
+        // Times cannot tell the two blocks apart; heights can. By time
+        // alone the market listed first would go first.
+        let a = [add(2, 1, 100)];
+        let mut b = [add(1, 1, 200)];
+        b[0].ts_ns = a[0].ts_ns;
+        let parts = [("A", &a), ("B", &b)]
+            .into_iter()
+            .map(|(coin, events)| {
+                (
+                    Market::perp(coin, 2),
+                    Replay::new(Book::default(), events, cfg()),
+                )
+            })
+            .collect();
+        let mut m = MultiReplay::new(parts).unwrap();
+        let mut order = Vec::new();
+        m.run(|_, _, b| order.push(b.block.height)).unwrap();
+        assert_eq!(order, [Some(1), Some(2)]);
+    }
+
+    #[test]
     fn a_heightless_market_never_sees_a_future_book() {
         let node = [add(2, 1, 100), add(4, 2, 110)];
         let mut timed = [add(1, 3, 50), add(2, 4, 51), add(3, 5, 52)];
