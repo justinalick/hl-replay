@@ -49,6 +49,8 @@
 
 - **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first.
 
+- **Breaking** — `outside.Feed.from_replay` rejects node windows without a shared checkpoint and windows that run backward in block time. It now preserves node receipt order across file boundaries so a late write cannot expose a later quote early.
+
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).
 
 ## 0.15.0 (2026-12-28)

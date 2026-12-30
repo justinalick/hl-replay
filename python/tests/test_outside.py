@@ -435,6 +435,41 @@ def test_bad_feeds_are_refused(cols, kw, match):
         outside.Feed(pl.DataFrame(cols), **kw)
 
 
+def test_replay_feed_preserves_block_receipt_order_over_window_boundaries(monkeypatch):
+    from types import SimpleNamespace
+
+    def window(seed, stamp, written, bid):
+        def top_of_book():
+            return pl.DataFrame({
+                "bid_px_0": [bid], "ask_px_0": [bid + 1],
+                "bid_sz_0": [1], "ask_sz_0": [1],
+            })
+
+        return SimpleNamespace(
+            _coin="SOL", _session=SimpleNamespace(node_bounds=(seed, seed + 1)),
+            top_of_book=top_of_book, clocks=([stamp], [written]),
+        )
+
+    monkeypatch.setattr(outside, "_clock", lambda r, _: r.clocks)
+    # A block at the end of the first file arrives later than the recorded
+    # write time on its successor. Neither is usable until the first arrives.
+    first = window(1, T, T + 50, 100)
+    second = window(2, T + 10, T + 20, 101)
+    feed = outside.Feed.from_replay([first, second])
+    assert feed._recv.to_list() == [T + 50, T + 50]
+    assert feed._by_recv["bid"].to_list() == [100, 101]
+    assert feed._venue["recv_ns"].to_list() == [T + 50, T + 50]
+    with pytest.raises(ValueError, match="consecutive"):
+        outside.Feed.from_replay([first, window(3, T + 70, T + 90, 103)])
+    with pytest.raises(ValueError, match="block time"):
+        outside.Feed.from_replay([first, window(2, T - 1, T + 90, 103)])
+
+
+def test_replay_feed_rejects_repeated_or_skipped_node_windows(sol):
+    with pytest.raises(ValueError, match="consecutive"):
+        outside.Feed.from_replay([sol, sol], block_seen=10)
+
+
 def test_bad_runs_are_refused(sol, clock):
     good = _feed(clock[0])
     h = outside.Hedge(1, 0)
