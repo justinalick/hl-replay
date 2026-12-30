@@ -43,6 +43,8 @@
 
 - **Fixed: `hedged_ledger.Ledger` could post half a trade or transfer** when a later part of it failed, and post the first half again on a retry. A failed posting now changes nothing.
 
+- **Breaking** — `hedged_ledger.from_simulation` rejects an `end_ns` earlier than the final block receipt or latest hedge answer. Otherwise a snapshot could include fills or marks that were still in the future.
+
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
 
 - **Fixed: a strategy `Context` that Python freed on another thread** printed an error, and using one there could panic. A saved one can now be read and freed on any thread. Actions from another thread raise `ValueError`.

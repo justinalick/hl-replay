@@ -504,6 +504,7 @@ def simulate(replay, strategy, feeds: dict[str, Feed], *, hedges: dict[str, Hedg
     a["outside"] = {
         "block_seen": block_seen if block_seen == "node" else float(block_seen),
         "block_seen_p50_ms": lag[n // 2] / _MS if n else None,
+        "last_seen_ns": run.seen[-1] if run.seen else None,
         "order_ms": float(order_ms),
         "blocks_capped": sum(p < s for p, s in zip(run.prices, run.seen)),
         "blocks_moved": run.moved,

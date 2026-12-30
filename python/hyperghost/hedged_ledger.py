@@ -185,6 +185,16 @@ def from_simulation(sim, ccys, market, reporting, fx, *, primary="HL", end_ns):
     """End-of-run adapter for one outside.simulate window starting flat."""
     if primary in sim.hedge_pnl:
         raise ValueError("ambiguous venue")
+    # Terminal marks use the last block receipt or a later hedge answer.
+    # Posting earlier would leak those results into a preceding period.
+    assumptions = getattr(sim, "assumptions", {})
+    last_block = assumptions.get("window", {}).get("last_ts_ns")
+    last_seen = assumptions.get("outside", {}).get("last_seen_ns")
+    last_answer = sim.hedges["known_ns"].max() if hasattr(sim, "hedges") else None
+    if type(end_ns) is not int or any(
+        t is not None and end_ns < t for t in (last_block, last_seen, last_answer)
+    ):
+        raise ValueError("end_ns precedes the last block receipt or hedge answer")
     ledger = Ledger(reporting, {})
     ledger.snapshot(0, {}, {})
     marks = {}

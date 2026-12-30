@@ -119,3 +119,35 @@ def test_failed_transfer_cannot_debit_source_and_same_account_nets_to_zero():
         ledger.transfer("move", 1, "X", ["Y"], "USD", 50)
     assert ledger.transfer("move", 1, "X", "X", "USD", 50)
     assert ledger.snapshot(1, {}, {}).equity == 1000
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_import_cannot_backdate_terminal_marks_or_answers(late):
+    import hyperghost
+    import polars as pl
+    from hyperghost import outside
+
+    replay = hyperghost.OxfordReplay(*hyperghost.fixture_paths())
+    stamps = replay.top_of_book()["ts_ns"]
+    ms = 1_000_000
+    end = stamps[-1]
+    feed = outside.Feed(pl.DataFrame({
+        "exch_ns": [stamps[0], end, end + ms],
+        "bid": [100, 101, 102], "ask": [101, 102, 103],
+    }), delay_ms=0)
+
+    class Hedge:
+        def on_block(self, ctx):
+            if ctx.block == len(stamps) - (1 if late else 20):
+                ctx.hedge("X", "buy", 1)
+
+    sim = outside.simulate(
+        replay, Hedge(), {"X": feed}, hedges={"X": outside.Hedge(1, 0, 200_000)},
+        block_seen=1,
+    )
+    cutoff = max(end + ms, sim.hedges["known_ns"].max())
+    args = (sim, {"HL": "USD", "X": "USD"}, "BTC", "USD", {})
+    with pytest.raises(ValueError, match="end_ns"):
+        from_simulation(*args, end_ns=cutoff - 1)
+    ledger = from_simulation(*args, end_ns=cutoff)
+    assert ledger.series[-1].equity == sim.total["net"]
