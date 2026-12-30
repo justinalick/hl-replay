@@ -697,7 +697,7 @@ struct Tail {
     queued: usize,
     last_line: Instant,
     last_list: Option<Instant>,
-    drained: bool,
+    read_state: ReadState,
     caught_up: bool,
     /// Inside a run of repeated blocks (one note per run).
     repeating: bool,
@@ -725,7 +725,7 @@ impl Tail {
             queued: 0,
             last_line: Instant::now(),
             last_list: None,
-            drained: false,
+            read_state: ReadState::Probe,
             caught_up: false,
             repeating: false,
         }
@@ -809,7 +809,7 @@ impl Tail {
         notes: &mut Vec<Note>,
         trouble: &mut Vec<Trouble>,
     ) -> io::Result<()> {
-        self.drained = false;
+        self.read_state = ReadState::Probe;
         let now = Instant::now();
         for _ in 0..64 {
             if self.queued >= cap && !self.out.is_empty() {
@@ -840,7 +840,7 @@ impl Tail {
             self.caught_up = true;
             if self.growing {
                 let Some(next) = self.next_file(now)? else {
-                    self.drained = true;
+                    self.read_state = ReadState::Drained;
                     return Ok(());
                 };
                 // Read once more: the node may have finished the line.
@@ -1484,6 +1484,18 @@ impl LiveCounts {
 // The crossover depends on event mix. Keep small quoting ladders linear.
 const LINEAR_ORDERS: usize = 16;
 
+#[derive(Default)]
+struct PollHints {
+    selective: bool,
+    last_full: Option<Instant>,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReadState {
+    Probe,
+    Drained,
+}
+
 /// A live view of a running node's books.
 pub struct Live {
     cfg: LiveConfig,
@@ -1508,8 +1520,7 @@ pub struct Live {
     loading: Option<Receiver<Loaded>>,
     verifying: Option<verification::Verification>,
     watch: Option<Watch>,
-    selective: bool,
-    last_full: Option<Instant>,
+    hints: PollHints,
     watch_error: Option<String>,
     /// Notes found outside a poll, handed out by the next one.
     queued: Vec<Note>,
@@ -1665,8 +1676,7 @@ impl Live {
             times: VecDeque::new(),
             helper_cpus: placement::asked(),
             watch: None,
-            selective: false,
-            last_full: None,
+            hints: PollHints::default(),
             watch_error: None,
             queued: Vec::new(),
             own_snapshots: BTreeMap::new(),
@@ -2279,7 +2289,7 @@ impl Live {
         // A direct poll always probes everything. Only a notification-driven
         // turn can omit a growing file already drained to EOF. A timeout,
         // missed hint, or a due rollover still forces a full probe.
-        let selective = std::mem::take(&mut self.selective);
+        let selective = std::mem::take(&mut self.hints.selective);
         let dirty = self.watch.as_ref().map_or(usize::MAX, |w| {
             w.dirty.swap(0, std::sync::atomic::Ordering::AcqRel)
         });
@@ -2287,15 +2297,16 @@ impl Live {
             || dirty == 0
             || dirty == usize::MAX
             || self
+                .hints
                 .last_full
                 .is_none_or(|last| t0.duration_since(last) >= self.cfg.rescan_every);
         if all {
-            self.last_full = Some(t0);
+            self.hints.last_full = Some(t0);
         }
         for (i, t) in self.tails.iter_mut().enumerate() {
             if !all
                 && dirty & (1 << i) == 0
-                && t.drained
+                && t.read_state == ReadState::Drained
                 && t.growing
                 && t.last_list
                     .is_some_and(|last| t0.duration_since(last) < Duration::from_millis(50))
@@ -2404,7 +2415,7 @@ impl Live {
     /// write between a poll and this call is never slept through.
     pub fn wait(&mut self, timeout: Duration) -> bool {
         let woke = self.waiter().wait(timeout);
-        self.selective = woke;
+        self.hints.selective = woke;
         woke
     }
 
