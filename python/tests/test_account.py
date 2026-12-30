@@ -88,3 +88,26 @@ def test_early_fill_checked_against_pending_side_at_terminal_ack():
         journal.ingest(*scope, event)
     snap = replace(cut, position=-6, orders=(done,), fills=(wrong,))
     assert not journal.reconcile(10, cash, snap, snap).ready
+
+
+def test_iterator_evidence_survives_validation_and_reconciliation():
+    journal = DropCopy(*scope, 4)
+    clean = replace(cut, position=4, orders=(), fills=())
+    venue = replace(clean, orders=iter([bid]), fills=iter([fill]))
+    result = journal.reconcile(10, cash, clean, venue)
+    assert not result.ready
+    assert "venue order c" in result.issues
+    assert "venue fill ('v', 't')" in result.issues
+    with pytest.raises(ValueError, match="duplicate"):
+        replace(clean, orders=iter([bid, replace(bid, client="other")]))
+    with pytest.raises(ValueError, match="balances"):
+        replace(clean, balances=iter(()))
+
+
+def test_snapshot_keeps_its_own_immutable_copy():
+    assets, orders, fills = [["USDC", 1000]], list(cut.orders), [fill]
+    snap = replace(cut, balances=assets, orders=orders, fills=fills)
+    assets[0][1] = 0
+    orders.clear()
+    fills.clear()
+    assert snap == cut
