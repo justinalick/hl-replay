@@ -151,3 +151,33 @@ def test_last_block_fill_counts_toward_deadline(btc):
 def test_non_integer_slices_rejected(slices):
     with pytest.raises(ValueError, match="positive integer"):
         compare(None, side="buy", size=0.002, limit=90500, start=30, deadline=60, slices=slices)
+
+
+def test_paired_reuses_the_same_priority_iterable_on_every_window():
+    from pathlib import Path
+
+    from hyperghost.policies import paired
+
+    args = h.node_fixture_paths("xyz:GOLD")
+    rates = h.read_replica(next(Path(args["diffs"]).parent.glob("*replica*")), 110003)
+    result = paired(
+        h.NodeReplay(**args),
+        iter([(20, 60), (70, 110)]),
+        side="buy",
+        size=0.02,
+        limit=6000,
+        rates=rates,
+        priority_bps=iter([0.1, 1, 1]),
+    )
+    labels = [(r["policy"], r["rate_bps"]) for r in result["summary"]]
+    assert labels[5:] == [("passive", 0.1), ("passive", 1), ("passive", 1)]
+    assert len(result["runs"]) == 2
+    for run in result["runs"]:
+        assert [(r["policy"], r["rate_bps"]) for r in run["rows"]] == labels
+
+
+def test_paired_rejects_an_empty_window_iterator():
+    from hyperghost.policies import paired
+
+    with pytest.raises(ValueError, match="no windows"):
+        paired(None, iter(()))
