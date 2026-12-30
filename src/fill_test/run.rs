@@ -359,15 +359,19 @@ fn without_orders(
             }
         }
         if events.len() == first {
-            // The simulator counts blocks by their events, so a block with
-            // none gets a bid too low to matter.
-            let kind = EventKind::Add {
-                sz: Sz(1),
+            // Keep the block clock without leaving synthetic liquidity.
+            // A bid at even one millionth can reject a listed ask or
+            // stand ahead of a listed bid. Both events run before makers.
+            let add = EventKind::Add {
+                sz: Sz(0),
                 insert_before: None,
             };
-            book.add(spare, Side::Bid, Px(1), Sz(1), None)
-                .map_err(|e| wrong(&e))?;
-            events.push(event(spare, Side::Bid, Px(1), kind, Class::Maker));
+            let remove = EventKind::Remove {
+                reason: RemoveReason::Cancel,
+            };
+            for kind in [add, remove] {
+                events.push(event(spare, Side::Bid, Px(0), kind, Class::Lead));
+            }
             spare -= 1;
         }
         for (seq, e) in (first..).zip(&mut events[first..]) {

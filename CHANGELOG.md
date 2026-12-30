@@ -11,6 +11,8 @@
 
   The page shows a recording; no replay result, clip or library function changes.
 
+- **Changed results** for `fill-test run` at a price of 0.000001. A block left empty after holding out an order could reject an ask or put extra size ahead of a bid. The marker for that block now leaves the book unchanged.
+
 - **Fixed: Rust's `strategy::Runner::pnl` left out the priority fee of IOC orders** (since 0.13.0, when `Simulator::with_taker_priority` was added). `Pnl::fees` held the trading fees and the post-only priority fees alone, so a Rust strategy whose IOC orders paid for priority read a net profit too high by the whole of that fee, up to 8 bp of what those orders filled at the rates worth paying. Python's `simulate` and `simulate_segments` always charged it, so nothing changes there. No command and no published figure uses the Rust sum with a paid IOC.
 
 - `odds`, `forecast` and `holdout` say what failed when a recording does not pass its checkpoint: the check, the block and the first difference. They said only "node recording failed checkpoint verification". `matching` with an unknown option names all five it takes, not two.
