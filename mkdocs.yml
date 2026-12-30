@@ -29,6 +29,13 @@ plugins:
             members_order: source
             show_root_heading: true
             heading_level: 2
+# Draws the ```mermaid charts, as GitHub does.
+markdown_extensions:
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 not_in_nav: |
   /*.md
   /*.json
@@ -84,5 +91,6 @@ nav:
       - Execution tools: execution-tools.md
       - Test your own simulator: fill-test.md
       - Corrections: corrections.md
+  - Architecture: architecture.md
   - API reference: api.md
   - How to cite: cite.md
