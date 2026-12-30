@@ -60,12 +60,32 @@ KEYFRAME = 128
 class Queues:
     def __init__(self):
         self.previous = {}
+        self.raw = {}
+
+    def reset(self):
+        self.previous.clear()
+        self.raw.clear()
+
+    def prepare(self, coin, frame):
+        # Compare complete ordered queues. Equal totals and counts can hide
+        # replacements, priority changes and offsetting size changes.
+        book, raw = group(frame)
+        old = self.raw.get(coin, {})
+        levels = {}
+        for key, queue in raw.items():
+            prior = old.get(key)
+            levels[key] = prior[1] if prior and prior[0] == queue else describe(queue)
+        self.raw[coin] = {key: (queue, levels[key]) for key, queue in raw.items()}
+        return book, levels
 
     def pack(self, coin, seq, orders):
         levels = {}
         for order in orders:
             key = (order["side"], order["px"])
             levels.setdefault(key, []).append(order)
+        return self.pack_levels(coin, seq, levels)
+
+    def pack_levels(self, coin, seq, levels):
         old, parent, distance = self.previous.get(coin, ({}, None, 0))
         if distance >= KEYFRAME:
             old, parent, distance = {}, None, 0
@@ -104,16 +124,20 @@ def unpack(db, seq):
     return [order for rows in levels.values() for order in rows]
 
 
-def write(db, coin, kind, t, exchange, data, orders=None, queues=None):
+def write(db, coin, kind, t, exchange, data, orders=None, queues=None, *, levels=None):
     cursor = db.execute(
         "INSERT INTO events(coin,kind,recv,exchange_ms,payload,trade_key) VALUES(?,?,?,?,?,?)",
         (coin, kind, t, exchange, encode(data), data.get("tid")),
     )
-    if orders is not None:
+    if levels is not None:
+        payload = queues.pack_levels(coin, cursor.lastrowid, levels)
+    elif orders is not None:
         payload = (
             queues.pack(coin, cursor.lastrowid, orders) if queues else encode(orders)
         )
-        db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, payload))
+    else:
+        return
+    db.execute("INSERT INTO orders VALUES(?,?)", (cursor.lastrowid, payload))
 
 
 def details(tape, q):
@@ -248,12 +272,38 @@ def import_tape(args):
     print(encode({"books": blocks, "native": session.report}))
 
 
-def snapshot(frame):
+def visible(frame):
     book = {"bids": [], "asks": []}
     selected = set()
     for side, px, sz, _ in frame["l2"]:
         book[side + "s"].append([px, sz])
         selected.add((side, px))
+    return book, selected
+
+
+def group(frame):
+    book, selected = visible(frame)
+    raw = {}
+    for order in frame["l4"]:
+        key = order[0], order[1]
+        if key in selected:
+            raw.setdefault(key, []).append(tuple(order))
+    return book, raw
+
+
+def describe(queue):
+    rows = []
+    total = Decimal(0)
+    for side, px, oid, sz in queue:
+        rows.append(
+            {"side": side, "px": px, "oid": str(oid), "sz": sz, "ahead": str(total)}
+        )
+        total += Decimal(str(sz))
+    return rows
+
+
+def snapshot(frame):
+    book, selected = visible(frame)
     orders = []
     ahead = {}
     for side, px, oid, sz in frame["l4"]:
@@ -279,7 +329,7 @@ def follow(db, live, markets, depth, seconds=None):
     integrity = {}
 
     def gap(reason, t):
-        queues.previous.clear()
+        queues.reset()
         with db:
             for c in markets:
                 write(
@@ -354,7 +404,7 @@ def follow(db, live, markets, depth, seconds=None):
             with db:
                 for coin in markets:
                     frame = u["markets"][coin]
-                    book, orders = snapshot(frame)
+                    book, levels = queues.prepare(coin, frame)
                     for fill in frame["executions"]:
                         trade = {
                             **tag,
@@ -367,11 +417,20 @@ def follow(db, live, markets, depth, seconds=None):
                         write(db, coin, "trade", last, exchange, trade)
                     book.update(
                         tag,
-                        orders=len(orders),
+                        orders=sum(map(len, levels.values())),
                         executions=len(frame["executions"]),
                         integrity=integrity,
                     )
-                    write(db, coin, "book", last, exchange, book, orders, queues)
+                    write(
+                        db,
+                        coin,
+                        "book",
+                        last,
+                        exchange,
+                        book,
+                        queues=queues,
+                        levels=levels,
+                    )
             published = head = block
             if timed:
                 published_ns = ns
