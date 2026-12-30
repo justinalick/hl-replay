@@ -534,8 +534,10 @@ impl Reference {
                 if let EventKind::Add { sz, .. } = e.kind {
                     if e.class == Class::Taker && better_or_equal(o.side, o.px, e.px) {
                         self.cov.crossing_taker_fills += 1;
+                        let held = self.owed[id.0 as usize];
                         let f = self.fill(id, block, e.ts_ns, sz.0.min(avail));
                         self.spend(&mut pool, f, sz.0);
+                        self.give_back(id, held, &mut pool);
                     }
                 }
                 continue;
@@ -544,8 +546,10 @@ impl Reference {
                 // A trade through our price on our side.
                 if traded > 0 && better_or_equal(o.side, o.px, e.px) {
                     self.cov.through_fills += 1;
+                    let held = self.owed[id.0 as usize];
                     let f = self.fill(id, block, e.ts_ns, traded.min(avail));
                     self.spend(&mut pool, f, traded);
+                    self.give_back(id, held, &mut pool);
                 }
                 continue;
             }
@@ -629,6 +633,16 @@ impl Reference {
                 self.book.remove(at.unwrap());
                 self.eff.remove(&e.oid);
             }
+        }
+    }
+
+    /// Shared flow: of the `held` lots owed to an order before it filled,
+    /// those that no longer fit it go back to the flow.
+    fn give_back(&mut self, id: OrderId, held: u64, pool: &mut u64) {
+        if self.share {
+            let i = id.0 as usize;
+            self.owed[i] = held.min(self.remaining[i]);
+            *pool += held - self.owed[i];
         }
     }
 

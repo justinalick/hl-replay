@@ -698,8 +698,13 @@ impl Queue {
         match pool {
             None => self.take(traded),
             Some(p) => {
+                let owed = self.owed;
                 let f = self.take(traded.min(**p));
-                **p -= f;
+                // Size owed since earlier trades holds lots for this order.
+                // Those it has no room for any more go to the next one. The
+                // fill itself stays: the size owed may never be released.
+                self.owed = owed.min(self.remaining);
+                **p = **p - f + (owed - self.owed);
                 f
             }
         }
