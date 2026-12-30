@@ -1065,7 +1065,7 @@ fn list(r: io::Result<std::fs::ReadDir>) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Find the successor even when retention unlinks the open file. Use the
-/// same day, numeric hour and path tie-break as hourly(), without opening
+/// same day, numeric hour and path tie-break as `hourly()`, without opening
 /// older directories or enumerating any day after a successor is found.
 fn next_hour(dir: &Path, current: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let key = current.and_then(hour_key);
