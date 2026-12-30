@@ -55,10 +55,22 @@ class Ledger:
             return False
         if ns < self._last or (self.series and ns <= self.series[-1].ns):
             raise ValueError("closed accounting period")
+        # Resolve keys and decimal arithmetic for every leg before publishing
+        # any of them. A failed posting can then be retried under the same key.
+        cash = {}
+        inventory = {}
         for account, category, value in entries:
-            self.cash[account][category] += value
+            item = account, category
+            if item not in cash:
+                cash[item] = self.cash.get(account, {}).get(category, Decimal(0))
+            cash[item] += value
         for instrument, size in positions:
-            self.positions[instrument] += size
+            if instrument not in inventory:
+                inventory[instrument] = self.positions.get(instrument, Decimal(0))
+            inventory[instrument] += size
+        for (account, category), balance in cash.items():
+            self.cash[account][category] = balance
+        self.positions.update(inventory)
         self._posted[key] = record
         self._last = ns
         return True
