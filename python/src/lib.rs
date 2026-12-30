@@ -306,7 +306,7 @@ fn height_from_name(path: &std::path::Path) -> Option<u64> {
 /// checkpoints. Raises on any difference.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
-#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None, to_block = None))]
+#[pyo3(signature = (diffs, fills, checkpoints, coin, sz_decimals, statuses = None, heights = None, to_block = None, *, spot = false))]
 fn load_node(
     diffs: Vec<PathBuf>,
     fills: Vec<PathBuf>,
@@ -316,9 +316,13 @@ fn load_node(
     statuses: Option<Vec<PathBuf>>,
     heights: Option<Vec<u64>>,
     to_block: Option<u64>,
+    spot: bool,
 ) -> PyResult<Session> {
-    if sz_decimals > 6 {
-        return Err(PyValueError::new_err("sz_decimals must be 0 to 6 (perps)"));
+    let precision = if spot { 8 } else { 6 };
+    if sz_decimals > precision {
+        return Err(PyValueError::new_err(
+            "sz_decimals must be 0 to 6 (perps) or 0 to 8 (spot)",
+        ));
     }
     if checkpoints.is_empty() {
         return Err(PyValueError::new_err(
@@ -331,7 +335,10 @@ fn load_node(
     {
         return Err(PyValueError::new_err("give one height per checkpoint"));
     }
-    let scale = Scale::perp(sz_decimals);
+    let scale = Scale {
+        px_decimals: precision - sz_decimals,
+        sz_decimals,
+    };
     let mut cks = Vec::with_capacity(checkpoints.len());
     for (i, path) in checkpoints.iter().enumerate() {
         let h = heights
