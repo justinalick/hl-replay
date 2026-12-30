@@ -62,7 +62,7 @@ pub fn snapshot(input: &str, request: &Request) -> Result<Value, String> {
     for (side, levels) in [(Side::Bid, d.bids), (Side::Ask, d.asks)] {
         for (p, q) in levels {
             let px = scale.parse_px(&p).map_err(|_| "invalid depth price")?;
-            let sz = scale.parse_sz(&q).map_err(|_| "invalid depth size")?;
+            let sz = scale.parse_sz_exact(&q).map_err(|_| "invalid depth size")?;
             if px.0 <= 0 || sz.0 == 0 || book.level(side, px).is_some() {
                 return Err("nonpositive or duplicate depth level".into());
             }
@@ -113,7 +113,7 @@ fn constraints(scale: Scale, r: &Request) -> Result<Constraints, String> {
     let (lots, budget) = match (&r.size, &r.quote_budget) {
         (Some(v), None) => (
             Some(i128::from(
-                scale.parse_sz(v).map_err(|_| "invalid base size")?.0,
+                scale.parse_sz_exact(v).map_err(|_| "invalid base size")?.0,
             )),
             None,
         ),
@@ -121,7 +121,7 @@ fn constraints(scale: Scale, r: &Request) -> Result<Constraints, String> {
             None,
             Some(i128::from(
                 Scale::perp(6)
-                    .parse_sz(v)
+                    .parse_sz_exact(v)
                     .map_err(|_| "invalid quote budget")?
                     .0,
             )),

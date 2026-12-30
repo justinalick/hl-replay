@@ -114,3 +114,22 @@ fn nonpositive_opposite_best_price_cannot_set_the_midpoint() {
         assert!(report.is_err(), "accepted bid {bid}: {report:?}");
     }
 }
+
+#[test]
+fn off_grid_cost_inputs_never_round_up_to_a_whole_lot() {
+    // The node stream can print noisy sizes. A budget, order or displayed
+    // depth supplied to the calculator must retain its exact decimal cap.
+    let mut r = request("buy", None, None);
+    r.quote_budget = Some("10000.999999999999".into());
+    assert_eq!(snapshot(DEPTH, &r).unwrap_err(), "invalid quote budget");
+    r.quote_budget = Some("10001.0000000".into());
+    assert_eq!(snapshot(DEPTH, &r).unwrap()["quote"], "10001");
+
+    r.quote_budget = None;
+    r.size = Some("0.9999999999999999".into());
+    assert_eq!(snapshot(DEPTH, &r).unwrap_err(), "invalid base size");
+    r.size = Some("1.00".into());
+    let noise = DEPTH.replace("\"10001\",\"2\"", "\"10001\",\"1.9999999999999998\"");
+    assert_eq!(snapshot(&noise, &r).unwrap_err(), "invalid depth size");
+    assert_eq!(snapshot(DEPTH, &r).unwrap()["filled"], "1");
+}
