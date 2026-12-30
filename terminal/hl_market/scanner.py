@@ -109,22 +109,25 @@ def book_values(book):
             for (a, _), (b, _) in pairwise(levels)
         ):
             return None
-    bid = float(book["bids"][0][0])
-    ask = float(book["asks"][0][0])
+    bid = Decimal(str(book["bids"][0][0]))
+    ask = Decimal(str(book["asks"][0][0]))
     if bid >= ask:
         return None
     mid = (ask + bid) / 2
+
+    # Compare decimal quotes before rounding the reported metrics to floats.
+    band = mid / 1000
 
     def depth(side):
         return sum(
             float(p) * float(q)
             for p, q in book[side]
-            if abs(float(p) - mid) <= mid * 0.001
+            if abs(Decimal(str(p)) - mid) <= band
         )
 
     return {
-        "mid": mid,
-        "spread_bps": 10000 * (ask - bid) / mid,
+        "mid": float(mid),
+        "spread_bps": float(10000 * (ask - bid) / mid),
         "bid_usd": depth("bids"),
         "ask_usd": depth("asks"),
     }
