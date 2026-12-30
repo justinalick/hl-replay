@@ -23,6 +23,8 @@
 
 - **Fixed: horizons in float milliseconds lost nanoseconds.** Added to a time of today, a float is good to 256 ns, so `selection` scores, `review(replay=...)` and `research.survival` could mark at the block next to the right one. They now count in whole nanoseconds. **Now refused:** a horizon or `tolerance_ms` that is not a whole number of nanoseconds, such as 1/3, and an infinite `tolerance_ms` in `review`. `survival` needs an integer `time_ns` and gives an integer `end_ns`.
 
+- **Breaking** — `research.quality` requires integer reference timestamps and a `max_age_ms` of whole nanoseconds. Float timestamps can pull future prices into a sample. The exact age limit now applies to both reference prices and spread coverage.
+
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
 
 - **Your results can change in three places.** No published figure uses any of them, and the replay itself gives the same books as before.
