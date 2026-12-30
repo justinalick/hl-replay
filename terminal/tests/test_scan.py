@@ -4,6 +4,20 @@ from hl_market.scanner import Scanner, scan
 from hl_market.store import append, open_db, read
 
 
+def test_depth_includes_exact_ten_bp_edges():
+    from hl_market.scanner import book_values
+
+    values = book_values(
+        {
+            "bids": [["2.997", "10"], ["2.99699", "100"]],
+            "asks": [["3.003", "10"], ["3.00301", "100"]],
+        }
+    )
+    assert values["bid_usd"] == 2.997 * 10
+    assert values["ask_usd"] == 3.003 * 10
+    assert values["spread_bps"] == 20
+
+
 def test_scan(tmp_path):
     events = [
         ("BTC", "book", t, t, {"bids": [["99.99", str(q)]], "asks": [["100.01", "1"]]})
@@ -296,17 +310,3 @@ def test_cooldown_does_not_round_away_native_nanoseconds():
             )
         )
     assert [a["seq"] for a in alerts] == [1, 250]
-
-
-def test_depth_includes_exact_ten_bp_edges():
-    from hl_market.scanner import book_values
-
-    values = book_values(
-        {
-            "bids": [["2.997", "10"], ["2.99699", "100"]],
-            "asks": [["3.003", "10"], ["3.00301", "100"]],
-        }
-    )
-    assert values["bid_usd"] == 2.997 * 10
-    assert values["ask_usd"] == 3.003 * 10
-    assert values["spread_bps"] == 20
