@@ -36,11 +36,14 @@ pub enum MultiError {
     Empty,
     /// Two replays for the same coin.
     Duplicate(String),
+    /// A replay already stopped on a gap or a book error.
+    Failed(String),
 }
 
 impl fmt::Display for MultiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Failed(c) => write!(f, "market {c:?} already failed replay"),
             Self::Empty => f.write_str("a multi-market replay needs at least one market"),
             Self::Duplicate(c) => write!(f, "market {c:?} given twice"),
         }
@@ -97,7 +100,9 @@ impl<'a> MultiReplay<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`MultiError`] if `parts` is empty or names a coin twice.
+    /// Returns [`MultiError`] if `parts` is empty, names a coin twice, or
+    /// contains a replay that already failed. Restart that market from a
+    /// trusted checkpoint before rebuilding the merge.
     pub fn new(parts: Vec<(Market, Replay<'a>)>) -> Result<Self, MultiError> {
         if parts.is_empty() {
             return Err(MultiError::Empty);
@@ -108,6 +113,9 @@ impl<'a> MultiReplay<'a> {
         for (i, (m, r)) in parts.into_iter().enumerate() {
             if by_coin.insert(m.coin.clone(), i).is_some() {
                 return Err(MultiError::Duplicate(m.coin));
+            }
+            if r.is_failed() {
+                return Err(MultiError::Failed(m.coin));
             }
             markets.push(m);
             replays.push(r);
@@ -419,5 +427,22 @@ mod tests {
         let e = m.step().unwrap().unwrap_err();
         assert_eq!((e.market, e.coin.as_str()), (0, "xyz:T"));
         assert!(m.step().is_none());
+    }
+
+    #[test]
+    fn audit_failed_market_cannot_truncate_healthy_replay() {
+        let a = [add(1, 1, 100), add(3, 2, 101)];
+        let b = [add(4, 3, 200)];
+        let mut failed = Replay::new(Book::default(), &a, ReplayConfig::default());
+        failed.step().unwrap().unwrap();
+        assert!(matches!(failed.step(), Some(Err(ReplayError::Gap(_)))));
+        let healthy = Replay::new(Book::default(), &b, cfg());
+        assert!(
+            MultiReplay::new(vec![
+                (Market::perp("A", 2), failed),
+                (Market::perp("B", 2), healthy),
+            ])
+            .is_err()
+        );
     }
 }
