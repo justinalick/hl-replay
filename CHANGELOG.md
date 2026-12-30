@@ -36,6 +36,10 @@
   - **The size split of `toxicity`** summed dollars, so an execution of exactly $1,000, $10,000 or $100,000 could land one bucket too low. It now sums in whole units. The [published size split](docs/toxicity.md) does not change: all 681 hours, run again before and after the fix, give the same sums byte for byte. The TWAP and level splits do not use this sum.
   - **`outside.Feed.from_replay` over several windows** could show the first block of a window before the last block of the window ahead of it, if the node wrote that one late.
   - **`gateway.simulate`**: replies due in the same millisecond take effect in the order they were sent. They went by the order of your input rows.
+  - **Post-only priority when an order that jumped the queue has no recorded rate.** Your order's place could be wrong in three ways, each needing at least one such order. One that jumped after your place was locked still went ahead of you. An order with a known rate that jumped others behind you was put at the back of them, so a later jump counted the wrong ones as ahead of you. And an order you had outbid went on locking your place after it had gone back ahead of you.
+  - **`predict::rows`** (Rust) dropped a fill of a resting order when its ID was used again later in the same block. The bundled node recordings have no such ID.
+  - **Terminal volume alerts** start at the first moment 20 full 30-second buckets have been seen: up to 30 seconds sooner, and never on a first bucket seen in part.
+  - **Terminal depth within a band** left out a level exactly on the edge, such as 2.997 and 3.003 around 3, in alerts and in the liquidity report. Both now compare decimal prices, and `spread_bps` moves in its last digits.
   - **`fill-test run`** with an order at 0.000001, the lowest price: a stand-in for an empty block could reject the order or stand ahead of it.
   - **Terminal alerts on node tapes** keep nanoseconds in their windows, cooldowns and `--forward` marks. A book one nanosecond early could set the mark. Alerts carry `time_ns`, a string, beside `time_ms`, and `interval_ms` can have a fraction.
 
@@ -53,6 +57,8 @@
   - `availability.node_activity`: times with an offset or more than nine decimals, and a `Z` after a time without a fraction, as in the node reader. Two spellings of the same block time now match.
   - `fill-test`: sizes finer than 0.000001, which the scorer rounded, and an answer key that contradicts its orders. Either could give a wrong answer full marks.
   - `withdrawal.InhibitAudit.cancel`: a client ID that is not a nonblank string.
+  - `MultiReplay::new` (Rust): a replay that already failed. Its market looked finished and the rest ran on without it. The error is a new variant, `MultiError::Failed`.
+  - `toxicity::run` (Rust): trades whose side or size is not that of their fill event. The Oxford reader already checks both, so no published figure is touched.
 
 - **Fixed: safety checks for a live desk that could open when they should stay shut.**
   - `deadline.DecisionGate` could tell the supervisor to recover in the same call in which the supervisor had failed to confirm a stop. It also took an update no newer than the opening snapshot as current. When its recorder raised, the stop could fail to reach the supervisor, or the watchdog could die: the gate now stays shut with the reason `record_failed` and tells the supervisor directly, once at the failure and once on closing.
@@ -70,11 +76,13 @@
 
 - **Fixed: `live` and `serve`.** A server at its client limit refused a reconnect in the same turn in which a place came free. A reader that polls and never waits kept one wake-up in memory for every file change.
 
+- **Faster, with the same output.** Live mode looks for the next hourly file in the current and later days only: with 90 days of old files a poll takes 0.26 ms, was 3.8 ms (`examples/live_retention`). While it waits for a checkpoint it no longer moves its whole log at every block. The terminal records a node feed in about 30% less time, and an execution simulation in slices reads recorded queues 10 to 40 times faster; on 2,500 blocks each of SOL and xyz:GOLD the recorded queues are the same byte for byte.
+
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
 
 - **Fixed: a strategy `Context` that Python freed on another thread** printed an error, and using one there could panic. A saved one can now be read and freed on any thread. Actions from another thread raise `ValueError`.
 
-- **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first.
+- **Fixed, for Rust users:** the websocket server panicked at the first client when `max_buffer` was at most 128 KiB; a bad size in a recording could panic in impact mode instead of giving the replay error; a bid at the lowest possible `i64` price panicked or sorted first. With `Flow::Independent`, more than `u64::MAX` lots traded at one price in one block panicked or wrapped to zero.
 
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).
 
