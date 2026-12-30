@@ -917,6 +917,17 @@ enum Payload<'a> {
     Raw(&'a RawValue),
 }
 
+impl<'a> Payload<'a> {
+    fn body(self) -> serde_json::Result<Option<DiffBody<'a>>> {
+        match self {
+            Self::Remove => Ok(None),
+            Self::Parsed(body) => Ok(Some(body)),
+            Self::Raw(r) if r.get() == r#""remove""# => Ok(None),
+            Self::Raw(r) => serde_json::from_str(r.get()).map(Some),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Payload<'de> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Visitor;
@@ -1944,25 +1955,15 @@ impl<'r> State<'r> {
             let bad = |err: &dyn fmt::Display| rec(F, line, format!("oid {}: {err}", e.oid));
             let side = parse_side(e.side).ok_or_else(|| bad(&format!("side {:?}", e.side)))?;
             let px = self.r.scale.parse_px(e.px).map_err(|err| bad(&err))?;
-            let (kind, class, by) = if matches!(e.raw_book_diff, Payload::Remove)
-                || matches!(e.raw_book_diff,Payload::Raw(r) if r.get()==r#""remove""#)
-            {
-                self.remove_kind(e.oid)
-            } else {
-                let body = match e.raw_book_diff {
-                    Payload::Parsed(b) => b,
-                    Payload::Raw(r) => serde_json::from_str(r.get()).map_err(|err| bad(&err))?,
-                    Payload::Remove => unreachable!(),
-                };
-                match body {
-                    DiffBody::New(n) => {
-                        let (kind, class) = self.new_kind(e.oid, &n).map_err(|err| bad(&err))?;
-                        (kind, class, None)
-                    }
-                    DiffBody::Update(u) => self
-                        .update_kind(e.oid, side, px, &u, &mut maker)
-                        .map_err(|err| bad(&err))?,
+            let (kind, class, by) = match e.raw_book_diff.body().map_err(|err| bad(&err))? {
+                None => self.remove_kind(e.oid),
+                Some(DiffBody::New(n)) => {
+                    let (kind, class) = self.new_kind(e.oid, &n).map_err(|err| bad(&err))?;
+                    (kind, class, None)
                 }
+                Some(DiffBody::Update(u)) => self
+                    .update_kind(e.oid, side, px, &u, &mut maker)
+                    .map_err(|err| bad(&err))?,
             };
             // A side effect has no category of its own: an order the
             // matching engine cancels or clips takes the class of the event
