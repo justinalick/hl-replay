@@ -127,7 +127,8 @@ fn total(fills: &[(usize, u64)]) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// If a text can't be read, or `reply` leaves an order out, repeats one,
+/// If a text can't be read, the key contradicts the order's lifetime,
+/// size or fill group, or `reply` leaves an order out, repeats one,
 /// names one that was not asked, fills more than an order's size, or names
 /// a block before placement or outside the test.
 pub fn score(answers: &str, orders: &str, reply: &str) -> Result<Score> {
@@ -171,18 +172,36 @@ pub fn score(answers: &str, orders: &str, reply: &str) -> Result<Score> {
         replies[at] = Some(fills);
     }
     let mut out = Score::default();
-    for (a, reply) in key.orders.iter().zip(replies) {
+    for ((a, order), reply) in key.orders.iter().zip(&orders).zip(replies) {
         let reply =
             reply.ok_or_else(|| FillTestError::new(format!("order {} has no answer", a.id)))?;
         let broken = || FillTestError::new("answers.json can't be read");
         let real = parse(&a.fills, key.blocks).ok_or_else(broken)?;
+        // The generator records the cancel as the end, and assigns the
+        // filled group exactly when this order traded. A damaged key
+        // must not turn a real fill into a correct no-fill answer.
+        let want = total(&real).ok_or_else(broken)?;
         let end = a.end.unwrap_or(usize::MAX);
+        let start = order.place.0;
+        if start >= key.blocks
+            || a.end.is_some_and(|b| b < start || b >= key.blocks)
+            || order.cancel.is_some_and(|c| c <= start || Some(c) != a.end)
+            || real.first().is_some_and(|f| f.0 < start)
+            || real.last().is_some_and(|f| f.0 > end)
+            || want > order.sz.0
+            || (a.group == GROUPS[0]) != (want > 0)
+        {
+            return Err(FillTestError::new(format!(
+                "answers.json contradicts order {}",
+                a.id
+            )));
+        }
         let in_time = reply.partition_point(|f| f.0 <= end);
         out.late += usize::from(in_time < reply.len());
         let got = total(&reply[..in_time]).ok_or_else(broken)?;
         match GROUPS.iter().position(|g| *g == a.group) {
             Some(0) => {
-                let (f, want) = (&mut out.filled, total(&real).ok_or_else(broken)?);
+                let f = &mut out.filled;
                 f.orders += 1;
                 f.found += usize::from(got > 0);
                 f.exact_size += usize::from(got == want);
