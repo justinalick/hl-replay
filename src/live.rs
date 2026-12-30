@@ -2168,6 +2168,21 @@ impl Live {
         ))
     }
 
+    /// Poll once and run a local strategy synchronously with a borrowed block.
+    /// The callback also receives idle polls and any stop/reseed notes. Process
+    /// these before trading on the block. A slow callback delays future polls.
+    /// No transport, serialization, or additional book copy is involved.
+    ///
+    /// # Errors
+    /// Propagates [`Self::poll_block`] errors before invoking the callback.
+    pub fn poll_with<R>(
+        &mut self,
+        strategy: impl FnOnce(&Progress, Option<&LiveBlock<'_>>) -> R,
+    ) -> Result<R, LiveError> {
+        let (progress, block) = self.poll_block()?;
+        Ok(strategy(&progress, block.as_ref()))
+    }
+
     fn poll_inner(&mut self, single: bool) -> Result<Progress, LiveError> {
         let p = self.poll_once(single)?;
         self.counts.add(&p.notes);

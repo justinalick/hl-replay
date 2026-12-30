@@ -1743,3 +1743,42 @@ fn a_reseed_never_serves_a_block_earlier_than_one_served() {
     });
     assert_eq!(got.last().unwrap().0, outlier);
 }
+
+#[test]
+fn inline_strategy_observes_idle_and_only_complete_heights() {
+    let w = Writer::new("inline-strategy");
+    w.checkpoint(SEED);
+    let mut live = Live::open(w.cfg()).unwrap();
+    assert!(live.poll_with(|_, b| b.is_none()).unwrap());
+    for stream in ["raw_book_diffs", "fills"] {
+        let text = (SEED + 1..=SEED + 8)
+            .map(|h| format!("{}\n", w.line(stream, h)))
+            .collect::<String>();
+        w.append(stream, 16, text.as_bytes());
+    }
+    let limit = Instant::now() + test_deadline();
+    for next in SEED + 1..=SEED + 8 {
+        loop {
+            assert!(Instant::now() < limit);
+            let seen = live
+                .poll_with(|_, block| {
+                    block.map(|b| {
+                        assert!(
+                            b.markets[0]
+                                .events
+                                .iter()
+                                .all(|e| e.block == Some(b.height))
+                        );
+                        (b.height, b.markets[0].book.len())
+                    })
+                })
+                .unwrap();
+            if let Some((height, n)) = seen {
+                assert_eq!(height, next);
+                assert!(n > 0);
+                break;
+            }
+            live.wait(Duration::from_millis(1));
+        }
+    }
+}
