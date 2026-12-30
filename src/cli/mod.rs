@@ -1781,8 +1781,21 @@ fn start_workers<T>(
 }
 
 #[cfg(feature = "server")]
+fn bind_websocket(
+    scfg: &hyperghost::server::ServerConfig,
+) -> Result<hyperghost::server::Server, LiveEnd> {
+    let server = hyperghost::server::Server::bind(scfg.clone())
+        .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
+    eprintln!(
+        "serving on ws://{}",
+        server.local_addr().map_err(|e| e.to_string())?
+    );
+    Ok(server)
+}
+
+#[cfg(feature = "server")]
 fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
-    use hyperghost::server::{Server, ServerConfig};
+    use hyperghost::server::ServerConfig;
     let mut scfg = ServerConfig::default();
     #[cfg(unix)]
     let mut native_only = false;
@@ -1870,13 +1883,7 @@ fn serve_run(args: &[String]) -> Result<(), LiveEnd> {
     let server = if native_only {
         None
     } else {
-        let server = Server::bind(scfg.clone())
-            .map_err(|e| LiveEnd::Failed(format!("serve: listen on {}: {e}", scfg.listen)))?;
-        eprintln!(
-            "serving on ws://{}",
-            server.local_addr().map_err(|e| e.to_string())?
-        );
-        Some(server)
+        Some(bind_websocket(&scfg)?)
     };
     serve_loop(
         live,
