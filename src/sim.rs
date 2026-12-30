@@ -643,6 +643,9 @@ impl Queue {
                     .unwrap_or(if self.all_paid { self.behind.len() } else { 0 });
                 let moved: Vec<_> = self.behind.drain(..skipped).collect();
                 for (o, s) in moved {
+                    // One we had outbid no longer stands behind us, so the
+                    // end of its window does not lock our place.
+                    self.outbid.retain(|&(b, _)| b != o);
                     self.go_ahead(o, s);
                     self.passed += s;
                 }
