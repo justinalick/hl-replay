@@ -25,23 +25,48 @@
 
 - **Fixed: `review(replay=...)` read a CSV a second time with other rules**, and failed on a header with spaces after a name or on a row with no time. Both parts now use the same rows. Rust has `review::review_with_marks`.
 
-- **Your results can change in three places.** No published figure uses any of them, and the replay itself gives the same books as before.
+- **Your results can change in these places.** The replay itself gives the same books as before, and no published figure uses any of them, with one possible exception: the size split of the toxicity study, below.
   - **Impact mode with paid post-only orders.** An order that your own taker had used up could still lock your maker's place in the queue after 400 ms. A later order that paid more now passes your maker once the older order has nothing left. One with size left still locks the place.
   - **`MultiReplay` over recordings with and without block heights** (Rust). Every block with a height ran before the first one without, so a strategy could see prices from the future. Now, from the first block without a height, all markets go by block time. Recordings that all have heights keep their order.
   - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
+  - **`Simulator::submit_replacing` on the other side** (Rust). A replacement could be rejected against the very order it stands in for, or trade with it. It now sees only the rest of that level, in impact mode too. A replacement on the same side, which the fill tests and `own-orders` use, gives the same result as before.
+  - **`own-orders --sent` and `own_orders(sent=...)`** took the third column of a CSV as the cancel time whatever its name, so a log with `ack_ns` there canceled each order at its acknowledgment. Columns now go by name when the file has a header. Python also skipped the first order of a file with a byte-order mark and no header.
+  - **The size split of `toxicity`** summed dollars, so an execution of exactly $1,000, $10,000 or $100,000 could land one bucket too low. It now sums in whole units. The [published size split](docs/toxicity.md) has not been run again and the effect on it is not known. The TWAP and level splits do not use this sum.
+  - **`outside.Feed.from_replay` over several windows** could show the first block of a window before the last block of the window ahead of it, if the node wrote that one late.
+  - **`gateway.simulate`**: replies due in the same millisecond take effect in the order they were sent. They went by the order of your input rows.
+  - **`fill-test run`** with an order at 0.000001, the lowest price: a stand-in for an empty block could reject the order or stand ahead of it.
+  - **Terminal alerts on node tapes** keep nanoseconds in their windows, cooldowns and `--forward` marks. A book one nanosecond early could set the mark. Alerts carry `time_ns`, a string, beside `time_ms`, and `interval_ms` can have a fraction.
 
 - **Now refused**, each because it could give a wrong answer without a word:
   - `kit.sweep`: two windows of one market that share blocks, within `train` or within `test`. The shared blocks counted twice, which could change the variant chosen or make the held-out sample look larger. Windows may still meet at a checkpoint.
   - `outside.Feed.from_replay`: windows of more than one market. A hedge on one coin could be priced from another coin's book.
   - `cost` and `cost_series`: a size, a budget or a local book's size that is off the grid by float noise. A budget of 10000.999999999999 bought a lot that costs 10001. Pass decimal strings: `0.1 + 0.2` as a float is refused. Node files are read as before.
   - `ServerConfig::max_buffer` of zero (Rust), when the server binds.
+  - `own-orders --sent`: a CSV header without `oid` and `sent_ns`. Any first line that was not a number used to be skipped.
+  - `outside.Feed.from_replay`: node windows that do not meet at a checkpoint, or that go back in time.
+  - `ctx.hedge` with outside prices, once `on_block` has returned or from another thread. After the last block it gave an id for a hedge that was in no result.
+  - `hedged_ledger.from_simulation`: an `end_ns` before the last block was seen or the last hedge answered. `sim.assumptions["outside"]["last_seen_ns"]` gives the first of the two.
+  - `research.quality`: reference times that are not integers, and a `max_age_ms` that is not a whole number of nanoseconds. A quote exactly at the age limit now counts as fresh.
+  - `repair.RepairLog`: block heights that are not integers. A row at a fractional height was never rebuilt, and its incident closed all the same. A replay that leaves any row pending now fails and keeps the incident open.
+  - `availability.node_activity`: times with an offset or more than nine decimals, and a `Z` after a time without a fraction, as in the node reader. Two spellings of the same block time now match.
+  - `fill-test`: sizes finer than 0.000001, which the scorer rounded, and an answer key that contradicts its orders. Either could give a wrong answer full marks.
+  - `withdrawal.InhibitAudit.cancel`: a client ID that is not a nonblank string.
 
 - **Fixed: safety checks for a live desk that could open when they should stay shut.**
   - `deadline.DecisionGate` could tell the supervisor to recover in the same call in which the supervisor had failed to confirm a stop. It also took an update no newer than the opening snapshot as current. When its recorder raised, the stop could fail to reach the supervisor, or the watchdog could die: the gate now stays shut with the reason `record_failed` and tells the supervisor directly, once at the failure and once on closing.
   - `withdrawal.InhibitAudit` and `exposure.ShadowLimits` forgot an order or a fill that only the venue or the order system had shown on a disputed cut. Both now wait until a later clean cut accounts for it. `account.Reconciliation` carries the evidence in two new fields, `disputed_orders` and `disputed_fills`.
   - `account.Snapshot` read iterators once to check them and then found them empty, so a difference could go unseen. It now keeps its own copy.
+  - `account.Reconciliation` now keeps its own copy too. Clearing the list of issues it was given made a disputed report read as ready.
+  - `InhibitAudit` remembers every version of an order that the disputed cuts showed. A working copy could hide a later cancel or a second venue ID. An event it refuses no longer moves its clock or leaves a record.
+  - `ShadowLimits` never accepts a client ID twice, even when its finished order has dropped out of the history or was only on a disputed cut. It keeps every ID for its lifetime. A clean cut that it refuses because it contradicts an earlier one now counts as evidence: what it showed must be accounted for before the limits open again.
 
 - **Fixed: `hedged_ledger.Ledger` could post half a trade or transfer** when a later part of it failed, and post the first half again on a retry. A failed posting now changes nothing.
+
+- **Fixed: inputs that a tool read twice or did not copy.** `policies.paired` given its rates as an iterator dropped every paid variant from the summary. `capacity` replayed an empty day after the first run of a generator. `depth_hedge.Depth` and `basis.Book` kept your lists, so refilling a buffer changed an earlier quote.
+
+- **Fixed: the warnings on July 2026 backtests** about missing hours and separate stretches showed one window only when several shared a label or had none.
+
+- **Fixed: `live` and `serve`.** A server at its client limit refused a reconnect in the same turn in which a place came free. A reader that polls and never waits kept one wake-up in memory for every file change.
 
 - **Fixed: `delay_ms` in `backtest.break_even`** divided by the number of blocks, not by the gaps between them. On the 12-minute SOL recording a delay of one block reads 85.790 ms, was 85.780. It is now given for fixed delays in a list that also has drawn ones. The saved [ten days of SOL](docs/july-days.md) keep the old count, which moves them by less than one part in 100,000. No PnL changes.
 
