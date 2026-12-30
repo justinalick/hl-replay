@@ -36,6 +36,8 @@
   - `cost` and `cost_series`: a size, a budget or a local book's size that is off the grid by float noise. A budget of 10000.999999999999 bought a lot that costs 10001. Pass decimal strings: `0.1 + 0.2` as a float is refused. Node files are read as before.
   - `ServerConfig::max_buffer` of zero (Rust), when the server binds.
 
+- **Breaking** — If `ShadowLimits.refresh` rejects a fresh in-scope report because it contradicts a reservation or earlier cut, later reports must still account for any working orders and fills it showed. A rejected cut could previously be forgotten on the very next refresh.
+
 - **Fixed: safety checks for a live desk that could open when they should stay shut.**
   - `deadline.DecisionGate` could tell the supervisor to recover in the same call in which the supervisor had failed to confirm a stop. It also took an update no newer than the opening snapshot as current. When its recorder raised, the stop could fail to reach the supervisor, or the watchdog could die: the gate now stays shut with the reason `record_failed` and tells the supervisor directly, once at the failure and once on closing.
   - `withdrawal.InhibitAudit` and `exposure.ShadowLimits` forgot an order or a fill that only the venue or the order system had shown on a disputed cut. Both now wait until a later clean cut accounts for it. `account.Reconciliation` carries the evidence in two new fields, `disputed_orders` and `disputed_fills`.
