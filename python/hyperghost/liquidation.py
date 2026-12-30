@@ -11,6 +11,7 @@ reported without fabricating fills. The caller supplies marks and tiers.
 """
 
 from fractions import Fraction
+
 from .portfolio import positive
 
 NS = 10**9
@@ -57,7 +58,10 @@ class Liquidator:
         for pool in self.margin.cash:
             health = self.margin.health(d, pool)
             if health.equity >= health.maintenance:
-                self.blocked.discard(pool)
+                # Other markets can mark this pool healthy before a slow IOC
+                # reaches the venue. Keep that exposure fenced until terminal.
+                if not any(self.margin.pools[k.market] == pool for k in self.pending):
+                    self.blocked.discard(pool)
                 continue
             if pool not in self.blocked:
                 for m, a in self.margin.pools.items():
