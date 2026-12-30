@@ -309,6 +309,42 @@ mod tests {
     }
 
     #[test]
+    fn waiting_log_batches_eviction_but_reseeds_at_the_exact_boundary() {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        live.stop("waiting".into(), 11, &mut vec![]);
+        live.cfg.max_unverified = 63;
+        live.pending.insert(11, "11.json".into());
+        live.pending.insert(12, "12.json".into());
+        for h in 13..=76 {
+            live.log[0].push(event(h));
+            live.trim_waiting_log(h);
+        }
+        assert_eq!(live.log_from, Some(13));
+        assert!(!live.pending.contains_key(&11));
+        assert!(live.pending.contains_key(&12));
+        assert_eq!(live.log[0][0], event(12));
+        assert!(live.events_after("SOL", 11).is_none());
+        for h in 77..=79 {
+            live.log[0].push(event(h));
+            live.trim_waiting_log(h);
+        }
+        // Three expired events were compacted together. One is still buffered.
+        assert_eq!(live.log[0][0], event(15));
+        assert_eq!(live.log_from, Some(16));
+        live.head = Some(79);
+        live.seed(15, &[checkpoint(15)], &mut vec![]);
+        assert_eq!(
+            live.book("SOL").unwrap().snapshot(),
+            checkpoint(79).snapshot()
+        );
+        assert_eq!(
+            live.events_after("SOL", 0).unwrap().1,
+            (16..=79).map(event).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn delayed_match_retains_later_events_and_the_followers_contiguous_slice() {
         let (_dir, mut live) = setup();
         assert_eq!(live.health(), &Health::Serving { verified: 10 });
