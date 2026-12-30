@@ -254,3 +254,21 @@ def test_pending_ack_survives_another_order_going_missing():
     lost = audit.observe(4, Reconciliation(changed, ()))
     assert lost.cleared_ns is None
     assert "order identity or terminal conflict" in lost.issues
+
+
+@pytest.mark.parametrize("state", ["canceled", "rejected"])
+def test_a_finished_order_that_later_gets_its_venue_id_is_no_conflict(state):
+    # The OMS cancels an order before it has the venue's ID, then learns it.
+    scope = ("a", "SOL")
+    empty = replace(start, orders=())
+    journal = DropCopy(*scope, 0)
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    done = replace(bid, remaining=0, state=state)
+    journal.ingest(*scope, done)
+    venue = replace(empty, cut=2, orders=(done,))
+    oms = replace(venue, orders=(replace(done, oid=None),))
+    lost = audit.observe(2, journal.reconcile(2, start.balances, oms, venue))
+    assert lost.cleared_ns is None
+    agreed = replace(venue, cut=3)
+    proof = audit.observe(3, journal.reconcile(3, start.balances, agreed, agreed))
+    assert proof.cleared_ns == 3 and not proof.issues

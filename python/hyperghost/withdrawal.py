@@ -29,11 +29,13 @@ class Withdrawal:
 
 
 def _conflicts(old, new):
+    # A source can finish an order before it learns the venue ID. Learning
+    # the ID later is not a second identity, on a finished order either.
     return (
         old.strategy != new.strategy
         or old.remaining * new.remaining < 0
         or (old.oid is not None and old.oid != new.oid)
-        or (not old.remaining and old != new)
+        or (not old.remaining and old.state != new.state)
     )
 
 
