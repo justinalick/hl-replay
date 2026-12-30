@@ -152,3 +152,15 @@ def test_bad_taker_rates_raise(windows):
             whole.simulate(Taker(), **kw)
     with pytest.raises(ValueError, match="before the fees"):
         hyperghost.OxfordReplay(*hyperghost.fixture_paths(), "BTC").simulate(Taker(), taker_rate_bps=1)
+
+
+def test_a_feed_from_two_windows_is_the_feed_from_the_whole(windows):
+    """Real windows that meet at a checkpoint pass from_replay's seam checks
+    and give each block the same receipt time and quote as one window."""
+    from hyperghost import outside
+
+    whole, first, second = windows
+    a, b = outside.Feed.from_replay(whole), outside.Feed.from_replay([first, second])
+    assert a._by_recv.equals(b._by_recv) and a._venue.equals(b._venue)
+    with pytest.raises(ValueError, match="consecutive"):
+        outside.Feed.from_replay([second, first])
