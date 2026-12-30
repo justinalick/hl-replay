@@ -75,33 +75,62 @@ class Queues:
         return zlib.compress(encode(patch).encode(), 1)
 
 
+class QueueReader:
+    """One tape, one previous close. Consumers treat returned rows as read-only."""
+
+    def __init__(self, db):
+        self.db = db
+        self.previous = None
+
+    def read(self, seq):
+        # A writer may have pruned a parent or the same connection may have
+        # edited the tape. Never use a cached prefix across such changes.
+        version = (
+            self.db.total_changes,
+            self.db.execute("PRAGMA data_version").fetchone()[0],
+        )
+        target = seq
+        patches = []
+        levels = {}
+        depth = 0
+        for _ in range(KEYFRAME):
+            row = self.db.execute(
+                "SELECT payload FROM orders WHERE seq=?", (seq,)
+            ).fetchone()
+            if not row:
+                raise ValueError("unknown or incomplete order snapshot")
+            if isinstance(row[0], str):
+                # Historical block changes and tapes created before compression.
+                self.previous = None
+                return json.loads(row[0])
+            try:
+                parent, keys, changed = json.loads(zlib.decompress(row[0]))
+            except zlib.error as exc:
+                raise ValueError("corrupt queue snapshot") from exc
+            patches.append((keys, changed))
+            if parent is None:
+                break
+            if parent >= seq:
+                raise ValueError("invalid queue ancestry")
+            if self.previous and self.previous[:2] == (version, parent):
+                depth, prior = self.previous[2:]
+                if depth + len(patches) > KEYFRAME:
+                    raise ValueError("missing queue keyframe")
+                levels = prior.copy()
+                break
+            seq = parent
+        else:
+            raise ValueError("missing queue keyframe")
+        for keys, changed in reversed(patches):
+            for rows in changed:
+                levels[(rows[0]["side"], rows[0]["px"])] = rows
+            levels = {tuple(key): levels[tuple(key)] for key in keys}
+        self.previous = version, target, depth + len(patches), levels
+        return [order for rows in levels.values() for order in rows]
+
+
 def unpack(db, seq):
-    patches = []
-    for _ in range(KEYFRAME):
-        row = db.execute("SELECT payload FROM orders WHERE seq=?", (seq,)).fetchone()
-        if not row:
-            raise ValueError("unknown or incomplete order snapshot")
-        if isinstance(row[0], str):
-            # Historical block changes and tapes created before compression.
-            return json.loads(row[0])
-        try:
-            parent, keys, changed = json.loads(zlib.decompress(row[0]))
-        except zlib.error as exc:
-            raise ValueError("corrupt queue snapshot") from exc
-        patches.append((keys, changed))
-        if parent is None:
-            break
-        if parent >= seq:
-            raise ValueError("invalid queue ancestry")
-        seq = parent
-    else:
-        raise ValueError("missing queue keyframe")
-    levels = {}
-    for keys, changed in reversed(patches):
-        for rows in changed:
-            levels[(rows[0]["side"], rows[0]["px"])] = rows
-        levels = {tuple(key): levels[tuple(key)] for key in keys}
-    return [order for rows in levels.values() for order in rows]
+    return QueueReader(db).read(seq)
 
 
 def write(db, coin, kind, t, exchange, data, orders=None, queues=None):
