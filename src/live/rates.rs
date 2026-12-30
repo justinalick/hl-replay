@@ -359,7 +359,7 @@ impl ReplicaTail {
         assets: &[u32],
         tx: &SyncSender<Result<BlockRates, String>>,
     ) -> Result<bool, String> {
-        while let Some(i) = b.iter().position(|&c| c == b'\n') {
+        while let Some(i) = memchr::memchr(b'\n', b) {
             self.part.extend_from_slice(&b[..i]);
             b = &b[i + 1..];
             let line = std::mem::take(&mut self.part);
