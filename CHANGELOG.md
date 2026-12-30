@@ -31,6 +31,7 @@
   - **Millisecond horizons in `metrics.markouts` and `queue_fill_curve`** could come out one nanosecond short: 0.000249 ms counted as 248 ns. The mid at the next block, or a fill exactly at the horizon, was then missed.
 
 - **Now refused**, each because it could give a wrong answer without a word:
+  - **Breaking** for `fill-test score`. The scorer rejects an answer key whose fills contradict an order's group, size or lifetime. A real fill in the passed-over group could otherwise earn full credit for a simulator reporting no fill.
   - `kit.sweep`: two windows of one market that share blocks, within `train` or within `test`. The shared blocks counted twice, which could change the variant chosen or make the held-out sample look larger. Windows may still meet at a checkpoint.
   - `outside.Feed.from_replay`: windows of more than one market. A hedge on one coin could be priced from another coin's book.
   - `cost` and `cost_series`: a size, a budget or a local book's size that is off the grid by float noise. A budget of 10000.999999999999 bought a lot that costs 10001. Pass decimal strings: `0.1 + 0.2` as a float is refused. Node files are read as before.

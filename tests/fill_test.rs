@@ -284,6 +284,25 @@ fn incomplete_or_impossible_answers_are_errors() {
 }
 
 #[test]
+fn contradictory_real_fills_cannot_earn_a_perfect_score() {
+    let reply = "{\"id\":1,\"fills\":[[2,\"4\"]]}\n{\"id\":2,\"fills\":[]}";
+    assert!(score(ANSWERS, ORDERS, reply).unwrap().perfect());
+    for key in [
+        ANSWERS.replace("\"fills\":[]", "\"fills\":[[4,\"1\"]]"),
+        ANSWERS.replace("passed_over", "filled"),
+        ANSWERS.replace("[3,\"3\"]", "[3,\"4\"]"),
+        ANSWERS.replace("[3,\"3\"]", "[4,\"3\"]"),
+        ANSWERS.replace("\"end\":3", "\"end\":6"),
+        ANSWERS.replace("\"end\":5", "\"end\":4"),
+    ] {
+        assert!(score(&key, ORDERS, reply).is_err(), "{key}");
+    }
+    let later = ORDERS.replace("[0,1]", "[3,0]");
+    let on_time = reply.replace("[2,", "[3,");
+    assert!(score(ANSWERS, &later, &on_time).is_err());
+}
+
+#[test]
 fn damaged_texts_are_errors() {
     let short = MARKET.replace("\"10\",\"3\"]", "\"10\",\"30\"]");
     let gap = MARKET.replace("\"i\":3", "\"i\":4");
