@@ -575,6 +575,10 @@ impl Reference {
             }
         }
         self.apply(e);
+        if self.impact && matches!(e.kind, EventKind::Add { .. }) {
+            // A crossing taker rests only the quantity our makers left.
+            self.eff.insert(e.oid, pool);
+        }
         for id in released {
             if self.ahead(id) == Some(0) && self.owed[id.0 as usize] > 0 {
                 let owed = std::mem::take(&mut self.owed[id.0 as usize]);
