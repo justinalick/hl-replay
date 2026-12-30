@@ -558,3 +558,9 @@ def test_the_caveat_gives_a_long_move_in_plain_numbers():
     text = next(c["text"] for c in hyperghost.caveats.caveats({"options": {}, "outside": {"feeds": {"x": feed}}})
                 if c["code"] == "outside_prices")
     assert "up to 1,234 ms" in text
+
+
+def test_one_replay_feed_cannot_change_hedge_market(sol):
+    gold = hyperghost.NodeReplay(**hyperghost.node_fixture_paths("xyz:GOLD"))
+    with pytest.raises(ValueError, match="one market.*SOL.*xyz:GOLD"):
+        outside.Feed.from_replay(iter([sol, gold]), block_seen=100)

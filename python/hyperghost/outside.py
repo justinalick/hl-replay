@@ -160,7 +160,11 @@ class Feed:
         after the last block stamped before it arrives and after the next
         one, since the data does not say where in a block it would land."""
         frames = []
+        market = None
         for r in ([replay] if hasattr(replay, "simulate") else replay):
+            if frames and r._coin != market:
+                raise ValueError(f"a replay feed must cover one market: {market} then {r._coin}")
+            market = r._coin
             stamps, seen = _clock(r, block_seen)
             top = r.top_of_book()
             frames.append(pl.DataFrame({

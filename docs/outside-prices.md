@@ -88,7 +88,7 @@ feed = outside.Feed(q.select(
     bid="bid_price", ask="ask_price", bid_sz="bid_amount", ask_sz="ask_amount"))
 ```
 
-Another Hyperliquid market needs no conversion: `outside.Feed.from_replay(other)` takes its best bid and ask at every block, received when the node wrote the block.
+Another Hyperliquid market needs no conversion: `outside.Feed.from_replay(other)` takes its best bid and ask at every block, received when the node wrote the block. When passing consecutive windows, use a single market per feed. Give different markets separate feed names.
 
 Bad input raises: times not in ns, a bid above its ask, a median message received before it was sent, a feed whose first message came after the replay's last block. A feed that ended before the replay began is not refused: every block gets its last message, and `ctx.feeds[name].age_ms` and the caveat's longest silence say how old that is.
 
