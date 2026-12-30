@@ -469,6 +469,7 @@ name = "hyperghost"
 version = "0.15.0"
 dependencies = [
  "flate2",
+ "memchr",
  "notify",
  "rustc-hash",
  "ruzstd",
