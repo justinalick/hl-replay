@@ -1751,9 +1751,11 @@ fn inline_strategy_observes_idle_and_only_complete_heights() {
     let mut live = Live::open(w.cfg()).unwrap();
     assert!(live.poll_with(|_, b| b.is_none()).unwrap());
     for stream in ["raw_book_diffs", "fills"] {
-        let text = (SEED + 1..=SEED + 8)
-            .map(|h| format!("{}\n", w.line(stream, h)))
-            .collect::<String>();
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for h in SEED + 1..=SEED + 8 {
+            writeln!(text, "{}", w.line(stream, h)).unwrap();
+        }
         w.append(stream, 16, text.as_bytes());
     }
     let limit = Instant::now() + test_deadline();
