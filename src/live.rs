@@ -784,16 +784,9 @@ impl Tail {
             return Ok(None);
         }
         self.last_list = Some(now);
-        let files = hourly(&self.dir)?;
-        Ok(match &self.path {
-            // Retention may unlink the file we still have open. Compare
-            // date and numeric hour so 10 follows 9 even in that case.
-            Some(cur) => {
-                let key = hour_key(cur);
-                files.into_iter().find(|p| hour_key(p) > key)
-            }
-            None => files.first().cloned(),
-        })
+        // At the live edge this runs at EOF on almost every block. Seeking
+        // needs the archive, but rollover needs only the first later hour.
+        next_hour(&self.dir, self.path.as_deref())
     }
 
     /// Take the oldest line read.
@@ -1069,6 +1062,29 @@ fn list(r: io::Result<std::fs::ReadDir>) -> io::Result<Vec<PathBuf>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// Find the successor even when retention unlinks the open file. Use the
+/// same day, numeric hour and path tie-break as hourly(), without opening
+/// older directories or enumerating any day after a successor is found.
+fn next_hour(dir: &Path, current: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    let key = current.and_then(hour_key);
+    let mut days = list(std::fs::read_dir(dir))?;
+    days.retain(|day| key.is_none_or(|(d, _)| day.as_path() >= d) && day.is_dir());
+    days.sort();
+    for day in days {
+        let next = list(std::fs::read_dir(day))?
+            .into_iter()
+            .filter_map(|path| {
+                let (date, hour) = hour_key(&path)?;
+                (Some((date, hour)) > key).then_some((hour, path))
+            })
+            .min();
+        if let Some((_, path)) = next {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 /// `hourly/{date}/{hour}[.ext]` under `dir`, in time order, one file per
@@ -3951,5 +3967,39 @@ mod seek_tests {
             );
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn live_successors_match_full_seek_order_even_after_retention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for day in ["20261229", "20261230", "20261231", "20270101"] {
+            std::fs::create_dir(root.join(day)).unwrap();
+        }
+        for name in [
+            "20261229/23",
+            "20261230/9.gz",
+            "20261230/9",
+            "20261230/10",
+            "20261230/10.gz",
+            "20261231/partial",
+            "20270101/0.gz",
+        ] {
+            std::fs::write(root.join(name), []).unwrap();
+        }
+        let files = hourly(root).unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(next_hour(root, None).unwrap().as_ref(), files.first());
+        for (i, current) in files.iter().enumerate() {
+            assert_eq!(
+                next_hour(root, Some(current)).unwrap().as_ref(),
+                files.get(i + 1)
+            );
+            std::fs::remove_file(current).unwrap();
+            assert_eq!(
+                next_hour(root, Some(current)).unwrap().as_ref(),
+                files.get(i + 1)
+            );
+        }
     }
 }
