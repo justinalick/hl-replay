@@ -9,6 +9,7 @@ Quantities are fixed, without an implied reduce-only guarantee.
 """
 
 from dataclasses import dataclass
+
 from .portfolio import positive
 
 
@@ -29,6 +30,7 @@ class Triggers:
         self.tape = tape
         self.age = positive(max_age_ns)
         self.waiting = {}
+        self.activation = {}
         self.results = {}
         self.next_id = 0
 
@@ -49,14 +51,17 @@ class Triggers:
             raise ValueError("invalid parent")
         self.next_id += 1
         self.waiting[self.next_id] = (t, d.ts_ns)
+        if t.parent is None or d.states[t.parent].status == "filled":
+            self.activation[self.next_id] = d.ts_ns + 1
         return self.next_id
 
     def cancel(self, i):
         self.waiting.pop(i)
+        self.activation.pop(i, None)
         self.results[i] = "canceled"
 
     def on_clock(self, d):
-        for i, (t, _) in list(self.waiting.items()):
+        for i, (t, since) in list(self.waiting.items()):
             if t.parent is not None and d.states[t.parent].status in (
                 "expired",
                 "rejected",
@@ -64,21 +69,20 @@ class Triggers:
                 "not_modified",
             ):
                 self.cancel(i)
+            elif t.parent is not None and d.states[t.parent].status == "filled":
+                # A late report may describe a mark from before the parent fill.
+                self.activation.setdefault(i, max(since + 1, d.ts_ns))
         for u in self.tape.batch:
             if u.kind != "mark" or d.ts_ns - u.effective > self.age:
                 continue
-            for i, (t, since) in list(self.waiting.items()):
+            for i, (t, _) in list(self.waiting.items()):
                 if (
                     i not in self.waiting
                     or u.market != t.market
-                    or u.effective <= since
+                    or i not in self.activation
+                    or u.effective < self.activation[i]
                 ):
                     continue
-                if t.parent is not None:
-                    if d.states[t.parent].status != "filled" or any(
-                        f.key == t.parent and f.ts_ns > u.effective for f in d.new_fills
-                    ):
-                        continue
                 up = (t.side == "bid") == (t.kind == "stop")
                 if u.value < t.target if up else u.value > t.target:
                     continue
@@ -100,6 +104,7 @@ class Triggers:
                 )
                 self.results[i] = key
                 del self.waiting[i]
+                del self.activation[i]
                 if t.group is not None:
                     for j, (other, _) in list(self.waiting.items()):
                         if other.group == t.group and other.market == t.market:
