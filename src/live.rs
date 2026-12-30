@@ -683,6 +683,8 @@ struct Tail {
     growing: bool,
     buf: Vec<u8>,
     partial: Vec<u8>,
+    // One buffer per stream is enough when the writer appends one line.
+    spare: Vec<u8>,
     /// Blocks before this are skipped.
     start: u64,
     /// Next block expected, once the first is read.
@@ -713,6 +715,7 @@ impl Tail {
             growing: false,
             buf: vec![0; READ_CHUNK],
             partial: Vec::new(),
+            spare: Vec::new(),
             start: 0,
             next: None,
             hashes: VecDeque::new(),
@@ -887,7 +890,11 @@ impl Tail {
     fn split(&mut self, chunk: &[u8], _notes: &mut [Note], trouble: &mut Vec<Trouble>) {
         let mut rest = chunk;
         while let Some(i) = memchr::memchr(b'\n', rest) {
-            let mut line = std::mem::take(&mut self.partial);
+            let mut line = if self.partial.is_empty() {
+                std::mem::take(&mut self.spare)
+            } else {
+                std::mem::take(&mut self.partial)
+            };
             line.extend_from_slice(&rest[..i]);
             rest = &rest[i + 1..];
             if !line.iter().all(u8::is_ascii_whitespace) {
@@ -1733,6 +1740,7 @@ impl Live {
         let lines = |t: &Tail| {
             t.buf.capacity()
                 + t.partial.capacity()
+                + t.spare.capacity()
                 + t.out.capacity() * size_of::<Got>()
                 + t.out.iter().map(|g| g.line.capacity()).sum::<usize>()
         };
@@ -2461,16 +2469,15 @@ impl Live {
                 let (_, faults) = self.faults.pop_first().expect("pending fault");
                 self.troubles(faults, &mut p.notes);
             }
-            let fronts: Option<Vec<u64>> = self
+            if !ready {
+                return Ok(());
+            }
+            let hi = through;
+            if self
                 .tails
                 .iter()
-                .map(|t| t.out.front().map(|g| g.block))
-                .collect();
-            let Some(fronts) = fronts else {
-                return Ok(());
-            };
-            let hi = *fronts.iter().max().expect("streams");
-            if fronts.iter().any(|&b| b != hi) {
+                .any(|t| t.out.front().is_none_or(|g| g.block != hi))
+            {
                 // A gap in one stream: the others' lines before it cannot
                 // be decoded.
                 for t in &mut self.tails {
@@ -2485,18 +2492,32 @@ impl Live {
                 );
                 continue;
             }
-            let got: Vec<Got> = self
-                .tails
-                .iter_mut()
-                .map(|t| {
-                    t.repeating = false;
-                    t.pop().expect("front")
-                })
-                .collect();
-            self.block(&got, &mut p.notes);
+            let mut take = |i: usize| {
+                let t = &mut self.tails[i];
+                t.repeating = false;
+                t.pop().expect("front")
+            };
+            let a = take(0);
+            let b = take(1);
+            if self.has_statuses {
+                let c = take(2);
+                self.apply_lines([a, b, c], &mut p.notes);
+            } else {
+                self.apply_lines([a, b], &mut p.notes);
+            }
             p.blocks += 1;
             if single {
                 return Ok(());
+            }
+        }
+    }
+
+    fn apply_lines<const N: usize>(&mut self, got: [Got; N], notes: &mut Vec<Note>) {
+        self.block(&got, notes);
+        for (t, mut g) in self.tails.iter_mut().zip(got) {
+            if g.line.capacity() <= READ_CHUNK && g.line.capacity() > t.spare.capacity() {
+                g.line.clear();
+                t.spare = g.line;
             }
         }
     }
@@ -3837,6 +3858,21 @@ mod tests {
     }
 
     /// A long run reports its recent blocks, not its first million.
+    #[test]
+    fn reused_record_buffer_keeps_partial_lines_separate() {
+        let mut t = Tail::new(Stream::Fills, PathBuf::new());
+        t.spare = Vec::with_capacity(2048);
+        let ptr = t.spare.as_ptr();
+        let line = br#"{"block_time":"2026-12-10T12:12:12","block_number":1,"events":[]}"#;
+        let mut faults = vec![];
+        t.split(&[line.as_slice(), b"\n{\""].concat(), &mut [], &mut faults);
+        assert!(faults.is_empty());
+        assert_eq!(t.partial, b"{\"");
+        let got = t.pop().unwrap();
+        assert_eq!(got.line.as_ptr(), ptr);
+        assert_eq!(got.line, line);
+    }
+
     #[test]
     fn samples_keep_the_last_ones() {
         let mut v = Vec::new();

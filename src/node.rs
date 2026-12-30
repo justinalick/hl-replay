@@ -845,7 +845,7 @@ struct Line<'a, T> {
     #[serde(borrow)]
     block_time: &'a str,
     block_number: u64,
-    events: Vec<T>,
+    events: smallvec::SmallVec<[T; 8]>,
 }
 
 #[derive(Deserialize)]
@@ -1627,7 +1627,7 @@ fn block_diffs(
         }
     }
     for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
-        st.block(b, ts, e, m, line)?;
+        st.block(b, ts, e.iter().copied(), m, line)?;
     }
     Ok(())
 }
@@ -1738,6 +1738,22 @@ impl LiveDecoder {
         let b = l.block_number;
         let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
         let f = std::str::from_utf8(fills).map_err(|e| rec("fills", 0, e))?;
+        if let [state] = self.states.as_mut_slice() {
+            let fl: Line<(IgnoredAny, FillEv)> =
+                serde_json::from_str(f).map_err(|e| rec("fills", 0, e))?;
+            let fills: smallvec::SmallVec<[_; 8]> = fl
+                .events
+                .iter()
+                .filter_map(|(_, e)| self.index.contains_key(e.coin).then_some(e))
+                .collect();
+            let makers = state.block_fills(&fills, 0)?;
+            let diffs = l.events.iter().filter(|e| self.index.contains_key(e.coin));
+            state.block(b, ts, diffs, makers, 0)?;
+            return Ok(DecodedBlock {
+                block: b,
+                ts_ns: ts,
+            });
+        }
         let makers = block_fills(&mut self.states, &self.index, f, 0)?;
         block_diffs(&mut self.states, &self.index, &l, b, ts, makers, 0)?;
         Ok(DecodedBlock {
@@ -1926,11 +1942,11 @@ impl<'r> State<'r> {
         Ok(out)
     }
 
-    fn block(
+    fn block<'a, 'b: 'a>(
         &mut self,
         height: u64,
         ts: u64,
-        evs: &[&DiffEv],
+        evs: impl Iterator<Item = &'a DiffEv<'b>>,
         maker: Vec<MakerFill>,
         line: usize,
     ) -> Result<(), NodeError> {
