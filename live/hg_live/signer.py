@@ -124,7 +124,7 @@ class Signer:
         self.j, self.instrument = journal, instrument
         self.ceiling = integer(ceiling, 1)
         self.lock = Lock()
-        journal.db.executescript("""
+        journal.initialize("""
         CREATE TABLE IF NOT EXISTS nonces(signer TEXT PRIMARY KEY, last INTEGER, retired INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS one_key ON nonces(retired) WHERE retired=0;
         CREATE TABLE IF NOT EXISTS signing_session(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER, subaccount INTEGER);

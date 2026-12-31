@@ -77,7 +77,7 @@ def execution_summary(fills):
 class Ledger:
     def __init__(self, journal, position=0, cash=0):
         self.j = journal
-        journal.db.executescript("""
+        journal.initialize("""
         CREATE TABLE IF NOT EXISTS orders(
           client TEXT PRIMARY KEY, strategy TEXT, oid INTEGER UNIQUE,
           qty INTEGER, price INTEGER, filled INTEGER, leaves INTEGER,

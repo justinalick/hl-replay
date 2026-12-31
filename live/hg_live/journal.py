@@ -57,6 +57,14 @@ class Journal:
             db.close()
             raise ValueError("journal scope or schema")
 
+    def initialize(self, schema):
+        # sqlite3.executescript implicitly commits a pending transaction.
+        # Serialize with other writers and refuse same-thread reentry.
+        with self.lock:
+            if self.db.in_transaction:
+                raise RuntimeError("service initialization inside journal transaction")
+            self.db.executescript(schema)
+
     @contextmanager
     def tx(self):
         with self.lock:
