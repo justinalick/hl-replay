@@ -36,6 +36,9 @@ class Account:
     capacity: int = 1000
     resting: tuple[str, ...] = ()
 
+    def __post_init__(self):
+        object.__setattr__(self, "resting", tuple(self.resting))
+
 
 @dataclass(frozen=True)
 class Batch:
@@ -48,6 +51,11 @@ class Batch:
     payload_error: bool = False
     errors: tuple[str, ...] = ()
     restricted: tuple[str, ...] = ()  # reduce-only or trigger
+
+    def __post_init__(self):
+        # Adapters may reuse their buffers before the replay sorts arrivals.
+        for name in ("clients", "errors", "restricted"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
 @dataclass(frozen=True)

@@ -64,3 +64,28 @@ def test_simultaneous_replies_respect_cancel_priority_at_send():
     report = simulate(Budget("test"), desk, [orders, stop], 1)
     assert report["open"]["desk"] == {"a"}
     assert report["results"][0].outcomes == (("a", "open"),)
+
+
+def test_reused_adapter_buffer_cannot_rewrite_an_earlier_batch():
+    clients = ["early"]
+
+    def capture():
+        yield replace(orders, clients=clients)
+        clients[0] = "late"
+        yield replace(orders, clients=clients, at=2)
+
+    report = simulate(Budget("test"), a, capture(), 5)
+    clients.clear()
+    assert report["open"]["desk"] == {"old", "early", "late"}
+    assert [r.batch.clients for r in report["results"]] == [("early",), ("late",)]
+
+
+def test_captured_resting_orders_and_rejections_survive_buffer_reuse():
+    resting, errors = ["old"], ["a"]
+    desk = {"desk": Account(resting=resting)}
+    batch = replace(orders, errors=errors, restricted=[])
+    resting.clear()
+    errors.clear()
+    report = simulate(Budget("test"), desk, [batch], 5)
+    assert report["open"]["desk"] == {"old"}
+    assert report["results"][0].outcomes == (("a", "rejected"),)
