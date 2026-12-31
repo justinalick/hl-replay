@@ -1,12 +1,13 @@
 //! Portable multi-order checks. Only embedded and locally generated cases are executed.
 mod trace;
-use std::{collections::BTreeMap, fmt, fs, marker::PhantomData};
+use std::{collections::BTreeMap, fs};
 
+use crate::unique_map::unique_map;
 use hyperghost::book::Book;
 use hyperghost::replay::{Replay, ReplayConfig};
 use hyperghost::sim::{CancelTiming, Flow, SimConfig, Simulator, Tif};
 use hyperghost::{Class, Event, EventKind, Px, RemoveReason, Side, Sz};
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const VECTORS: &str = include_str!("../../public_data/matching-v2.json");
@@ -169,33 +170,6 @@ fn frames(schema: u32, case: &Case) -> Result<Vec<Vec<Row>>, String> {
         );
     }
     Ok(history)
-}
-
-// A normal JSON map would silently keep the last copy of a conflicting
-// result. Refuse repeats at both levels, including escaped spellings.
-fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    input: D,
-) -> Result<BTreeMap<String, T>, D::Error> {
-    struct Unique<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Unique<T> {
-        type Value = BTreeMap<String, T>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an object with unique keys")
-        }
-
-        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut out = BTreeMap::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if out.contains_key(&key) {
-                    return Err(de::Error::custom(format!("duplicate key {key:?}")));
-                }
-                out.insert(key, map.next_value()?);
-            }
-            Ok(out)
-        }
-    }
-    input.deserialize_map(Unique(PhantomData))
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
