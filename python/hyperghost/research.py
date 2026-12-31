@@ -105,8 +105,13 @@ def survival(replay, *, time_ns, side, limit, horizon_ms=1000, size=None):
 
 def explain_order(replay, oid, *, cancel_ns=None):
     """Trace one exchange ID. cancel_ns must already be mapped onto exchange time."""
-    if cancel_ns is not None and not _finite(cancel_ns):
-        raise ValueError("bad cancellation time")
+    if cancel_ns is not None:
+        if isinstance(cancel_ns, bool):
+            raise ValueError("bad cancellation time")
+        try:
+            cancel_ns = index(cancel_ns)
+        except TypeError as exc:
+            raise ValueError("cancellation time must be integer nanoseconds") from exc
     events = replay.events()
     rows = events.filter(pl.col("oid") == oid).to_dicts()
     if not rows:
