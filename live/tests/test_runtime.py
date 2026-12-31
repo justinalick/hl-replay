@@ -42,7 +42,11 @@ def test_shadow_only(tmp_path, stale):
         c = Clocks(now, now, 1, now)
         h.observe(f, c, ref)
         times = iter(
-            [(c, ref), (Clocks(2 * now, 2 * now, 1, now), ref) if stale else (c, ref)]
+            [
+                (c, ref),
+                (c, ref),
+                (Clocks(2 * now, 2 * now, 1, now), ref) if stale else (c, ref),
+            ]
         )
         desk = Shadow(
             b,
@@ -112,7 +116,7 @@ def test_failed_cancel_rehearsals_release_only_their_slots(tmp_path):
     def fail(*args):
         raise TimeoutError("signing worker")
 
-    signer = SimpleNamespace(j=j, rehearse=fail)
+    signer = SimpleNamespace(j=j, rehearse=fail, generation=1)
     for stamp in (11, 12, 13):
         with pytest.raises(TimeoutError):
             emergency(b, w, signer, t, stamp, stamp)

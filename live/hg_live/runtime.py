@@ -7,6 +7,15 @@ from .risk import reserve
 from .strategy import State, decide
 
 
+def _check_session(db, generation, receipt):
+    if not db.execute(
+        """SELECT 1 FROM signing_session, nonces
+        WHERE generation=? AND signer=? AND retired=0""",
+        (generation, receipt["signer"]),
+    ).fetchone():
+        raise PermissionError("signing session retired")
+
+
 class Shadow:
     def __init__(self, book, health, limits, signer, throttle, epoch, clock):
         self.book, self.j = book, book.j
@@ -23,6 +32,7 @@ class Shadow:
         try:
             return self._run(policy, budget)
         except Exception as exc:
+            self.health.frame = None
             self.j.stop(type(exc).__name__)
             raise
 
@@ -50,24 +60,38 @@ class Shadow:
             return None
         wire = self.signer.instrument.batch(batch)
         cancel = wire["type"] == "cancelByCloid"
+        with self.j.tx() as db:
+            clock, ref = self.clock()
+            if self.health._validate(clock, ref) != frame:
+                raise PermissionError("superseded frame")
+            p = db.execute("SELECT * FROM protection").fetchone()
+            wall = clock.wall // 1000000
+            expiry = min(
+                p["cancel_at"] - 1000,
+                wall + 5000,
+                wall + (min(a.deadline_ns for a in batch) - clock.mono) // 1000000,
+            )
+            if (
+                clock.mono >= p["heartbeat_until"]
+                or (clock.wall + clock.uncertainty) // 1000000 >= expiry
+            ):
+                raise PermissionError("expired protection")
         if not cancel:
             if budget.version != version:
                 raise PermissionError("wrong account cut")
             reserve(self.book, self.limits, budget, batch, clock.mono, self.epoch)
             version += len(batch)
         key = uuid4().hex
-        wall = clock.wall // 1000000
+        generation = self.signer.generation
         with self.throttle.rehearsal(
             self.j.account, key, wall, wire["type"], len(batch)
         ):
-            expiry = wall + min(
-                5000, (min(a.deadline_ns for a in batch) - clock.mono) // 1000000
-            )
             receipt = self.signer.rehearse(batch, self.epoch, wall, expiry, clock.mono)
-            now, ref = self.clock()
-            if self.health.check(now, ref) != frame:
-                raise PermissionError("superseded frame")
             with self.j.tx() as db:
+                _check_session(db, generation, receipt)
+                now, ref = self.clock()
+                if self.health._validate(now, ref) != frame:
+                    raise PermissionError("superseded frame")
                 c = db.execute("SELECT * FROM control").fetchone()
                 p = db.execute("SELECT * FROM protection").fetchone()
                 if (
@@ -75,7 +99,7 @@ class Shadow:
                     or c["stopped"]
                     or c["version"] != version
                     or now.mono >= p["heartbeat_until"]
-                    or now.wall // 1000000 + 1000 >= p["cancel_at"]
+                    or expiry + 1000 > p["cancel_at"]
                     or (now.wall + now.uncertainty) // 1000000 >= expiry
                     or not 0 <= now.mono - budget.observed_ns < self.limits.age_ns
                     or (
@@ -95,9 +119,14 @@ def emergency(book, watchdog, signer, throttle, mono, wall_ms):
     strategy are unavailable. No successful attempt clears outstanding risk."""
     from .strategy import Intent
 
-    if watchdog.j.account != book.j.account or signer.j is not book.j:
-        raise ValueError("wrong supervisor scope")
     book.j.stop("external inhibit")
+    if (
+        watchdog.j.account != book.j.account
+        or watchdog.j.market != book.j.market
+        or signer.j is not book.j
+        or watchdog.j.database != book.j.database
+    ):
+        raise ValueError("wrong supervisor scope")
     clients = watchdog.tick(mono, wall_ms)
     if not clients:
         return None
@@ -110,8 +139,10 @@ def emergency(book, watchdog, signer, throttle, mono, wall_ms):
     with throttle.rehearsal(
         book.j.account, key, wall_ms, "cancelByCloid", len(requests)
     ):
+        generation = signer.generation
         receipt = signer.rehearse(requests, epoch, wall_ms, wall_ms + 1000, mono)
         with book.j.tx() as db:
+            _check_session(db, generation, receipt)
             if not db.execute(
                 "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
             ).fetchone():
