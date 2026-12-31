@@ -28,3 +28,9 @@ def test_completed_days_priority_and_rebates():
 def test_reject_forward_volume():
     with pytest.raises(ValueError):
         RollingFees([(0, 1, 2)], history={2: 10}).advance(DAY)
+
+
+@pytest.mark.parametrize("tiers", [[()], [(), (10, 1, 2)], [(0, 1, 2), ()]])
+def test_empty_tier_is_an_invalid_schedule(tiers):
+    with pytest.raises(ValueError, match="invalid fee schedule"):
+        RollingFees(tiers)
