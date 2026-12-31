@@ -122,13 +122,21 @@ class Recovery:
     def __init__(self, book):
         self.book = book
         self.j = book.j
-        self.j.stop("restart")
+        # The stop must commit even if replay fails. Capture its epoch in
+        # that same transaction, before another owner can start recovery.
+        with self.j.tx() as db:
+            self.j.fence(db, "restart")
+            epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
         Watchdog(self.j)
         with self.j.tx() as db:
+            if not db.execute(
+                "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
+            ).fetchone():
+                raise PermissionError("restart superseded")
             db.execute("UPDATE totals SET verified_ns=0")
             db.execute("UPDATE protection SET heartbeat_until=0,cancel_at=0")
             replay(book, db)
-            self.epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
+            self.epoch = epoch
 
     def queries(self):
         with self.j.tx() as db:
