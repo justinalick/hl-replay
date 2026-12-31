@@ -70,6 +70,7 @@ class Lifecycle:
                     self.ledger.post(m, proceeds)
                 self.settled[m] = (e.ts_ns, q, proceeds)
                 d.positions[m] = 0
+                d.settled_markets.add(m)
             self.cursor += 1
 
     def before_submit(self, d, r):

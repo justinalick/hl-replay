@@ -5,7 +5,7 @@ from hyperghost.lifecycle import Change, Lifecycle
 
 def test_no_post_halt_orders_and_once_only_settlement():
     called = []
-    p = NS(ts_ns=1, positions={"A": -3}, withdraw_all=called.append)
+    p = NS(ts_ns=1, settled_markets=set(), positions={"A": -3}, withdraw_all=called.append)
     s = Lifecycle(
         [
             Change(2, "A", "halt"),

@@ -91,6 +91,7 @@ class Portfolio:
         self.fills = []
         self.new_fills = ()
         self.positions = {}
+        self.settled_markets = set()
         self.stopped = False
         self._busy = False
         for r in windows:
