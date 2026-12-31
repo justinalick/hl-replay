@@ -63,14 +63,18 @@ def order_lifetimes(replay) -> pl.DataFrame:
 
 
 def _lifetimes(ev: pl.DataFrame) -> pl.DataFrame:
-    adds = ev.filter(pl.col("kind") == "add").group_by("oid").agg(
+    # Generation zero belongs to the seed. Every add begins a new lifetime,
+    # even when it shares a timestamp with the preceding removal.
+    ev = ev.with_columns((pl.col("kind") == "add").cast(pl.UInt64).cum_sum().over("oid").alias("_generation"))
+    keys = ["oid", "_generation"]
+    adds = ev.filter(pl.col("kind") == "add").group_by(*keys).agg(
         pl.col("side").first(), pl.col("px").first(), pl.col("size_after").first().alias("size"),
         pl.col("ts_ns").first().alias("added_ns"), pl.col("seq").first().alias("_seq"))
-    rem = ev.filter(pl.col("kind") == "remove").group_by("oid").agg(
+    rem = ev.filter(pl.col("kind") == "remove").group_by(*keys).agg(
         pl.col("ts_ns").last().alias("ended_ns"), pl.col("remove_reason").last().alias("end"))
-    filled = ev.filter(pl.col("kind") == "fill").group_by("oid").agg(
+    filled = ev.filter(pl.col("kind") == "fill").group_by(*keys).agg(
         (pl.col("size_before") - pl.col("size_after")).sum().alias("filled"))
-    out = (adds.join(rem, on="oid", how="left").join(filled, on="oid", how="left")
+    out = (adds.join(rem, on=keys, how="left").join(filled, on=keys, how="left")
            .with_columns(pl.col("end").fill_null("open"), pl.col("filled").fill_null(0.0),
                          ((pl.col("ended_ns") - pl.col("added_ns")) / 1e6).alias("lifetime_ms"))
            .sort("_seq").drop("_seq"))

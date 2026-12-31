@@ -153,3 +153,18 @@ def test_decimal_horizon_includes_the_last_nanosecond():
     assert result["mid_after"].to_list() == [102, 101, None]
     assert m.queue_fill_curve(Tape(), horizon_ms=0.000249)["filled"].to_list() == [1]
     assert m.queue_fill_curve(Tape(), horizon_ms=0.0002489)["filled"].to_list() == [0]
+
+
+def test_lifetimes_split_reused_ids_and_exclude_seed_fills():
+    events = tape([
+        (1, "fill", 7, "bid", 10, 5, 0, None),
+        (1, "remove", 7, "bid", 10, None, None, "fill"),
+        (2, "add", 7, "bid", 10, None, 2, None),
+        (3, "fill", 7, "bid", 10, 2, 1, None),
+        (3, "remove", 7, "bid", 10, None, None, "cancel"),
+        (3, "add", 7, "ask", 11, None, 4, None),
+    ])
+    assert m._lifetimes(events).rows() == [
+        (7, "bid", 10, 2, 2 * MS, 3 * MS, 1, "cancel", 1),
+        (7, "ask", 11, 4, 3 * MS, None, None, "open", 0),
+    ]
