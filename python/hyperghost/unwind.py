@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from fractions import Fraction
 from math import ceil
 
 from .depth_hedge import Depth, Exchange, exposure, route
@@ -187,7 +188,7 @@ def tails(observations, *, quantile=0.95, minimum=100):
     for key, group in groups.items():
         costs = sorted(r.cost for r in group.values() if r.flat_ns is not None)
         n = len(costs)
-        rank = ceil(quantile * n)
+        rank = ceil(Fraction(str(quantile)) * n)
         result[key] = {
             "completed": n,
             "censored": len(group) - n,
