@@ -313,6 +313,54 @@ mod tests {
     }
 
     #[test]
+    fn delayed_seed_cannot_skip_an_evicted_block() {
+        check_delayed_seed(15);
+    }
+
+    #[test]
+    fn delayed_seed_cannot_exceed_the_verification_budget() {
+        check_delayed_seed(14);
+    }
+
+    fn check_delayed_seed(head: u64) {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        live.stop("waiting".into(), 11, &mut vec![]);
+        live.cfg.max_unverified = 2;
+        let (tx, rx) = std::sync::mpsc::channel();
+        live.loading = Some(rx);
+        // At dispatch the checkpoint at 11 was only one block behind.
+        for h in 13..=head {
+            live.head = Some(h);
+            live.log[0].push(event(h));
+            live.trim_waiting_log(h);
+        }
+        // At 14 the budget is exceeded. At 15 block 12 is gone too.
+        tx.send((11, "11.json".into(), None, Ok(vec![checkpoint(11)])))
+            .unwrap();
+        let mut notes = vec![];
+        live.receive_checkpoint(&mut notes);
+        assert!(live.book("SOL").is_none(), "head {head}: {notes:?}");
+        assert!(notes.is_empty());
+        let current = head - 2;
+        let (tx, rx) = std::sync::mpsc::channel();
+        live.loading = Some(rx);
+        tx.send((
+            current,
+            "current.json".into(),
+            None,
+            Ok(vec![checkpoint(current)]),
+        ))
+        .unwrap();
+        live.receive_checkpoint(&mut notes);
+        assert_eq!(live.blocks_since_verified(), Some(2));
+        assert_eq!(
+            live.book("SOL").unwrap().snapshot(),
+            checkpoint(head).snapshot()
+        );
+    }
+
+    #[test]
     fn waiting_log_batches_eviction_but_reseeds_at_the_exact_boundary() {
         let (_dir, mut live) = setup();
         finish(&mut live);

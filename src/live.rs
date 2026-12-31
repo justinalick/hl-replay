@@ -3280,6 +3280,16 @@ impl Live {
         }
     }
 
+    // The reader can advance and trim its log while a checkpoint loads.
+    // Check both limits at dispatch and again before publishing a seed.
+    fn covers_head(&self, height: u64) -> bool {
+        self.head
+            .is_some_and(|head| head.saturating_sub(height) <= self.cfg.max_unverified)
+            && self
+                .log_from
+                .is_some_and(|from| height.saturating_add(1) >= from)
+    }
+
     /// Start reading the next usable checkpoint, if any.
     fn try_checkpoint(&mut self, notes: &mut Vec<Note>) {
         if self.loading.is_some() || self.verifying.is_some() {
@@ -3293,13 +3303,12 @@ impl Live {
         if need > head {
             return;
         }
-        let from = self.log_from.unwrap_or(u64::MAX);
         // The lowest checkpoint that is due: at or past `need`, reached by
         // the head, and whose next block is in the log.
         let pick = self
             .pending
             .range(need..=head)
-            .find(|&(&h, _)| h + 1 >= from)
+            .find(|&(&h, _)| self.covers_head(h))
             .map(|(&h, p)| (h, p.clone()));
         // Checkpoints that can never be used again.
         let stale: Vec<u64> = self.pending.range(..need).map(|(&h, _)| h).collect();
@@ -3368,7 +3377,7 @@ impl Live {
         match self.health.clone() {
             Health::Serving { .. } => self.start_verification(h, path, cks, notes),
             Health::Resyncing { need, .. } => {
-                if h >= need {
+                if h >= need && self.covers_head(h) {
                     self.seed(h, &cks, notes);
                 }
             }
