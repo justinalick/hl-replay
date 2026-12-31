@@ -497,6 +497,11 @@ impl Queue {
         left: u64,
         mut pool: Option<&mut u64>,
     ) -> u64 {
+        // The twin keeps its place after the original leaves. An insert
+        // before a later reuse of the ID no longer refers to this place.
+        if self.own == Some(e.oid) && matches!(e.kind, EventKind::Remove { .. }) {
+            self.own = None;
+        }
         if self.remaining == 0 || self.hidden == Some(e.oid) {
             return 0;
         }
