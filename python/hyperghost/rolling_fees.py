@@ -45,6 +45,8 @@ class RollingFees:
         self.rows = []
 
     def advance(self, t):
+        if type(t) is not int or t < 0:
+            raise ValueError("fee clock requires nonnegative integer nanoseconds")
         day = t // DAY
         if self.day is None and any(k >= day for k in self.volume):
             raise ValueError("history includes current or future day")
