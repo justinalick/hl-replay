@@ -61,24 +61,38 @@ class RollingFees:
         return self.tier
 
     def on_block(self, d):
-        _, maker, taker = self.advance(d.ts_ns)
+        # Validate the whole cut before rolling the UTC day or publishing
+        # any charges. A reset can occur in the last updated market.
+        counters = {}
+        charges = []
         for m in d.updated:
             placement, taking = d.priority(m)
-            old_placement, old_taking = self._priority_counters.get(m, (0, 0))
+            old_placement, old_taking = counters.get(
+                m, self._priority_counters.get(m, (0, 0))
+            )
             if placement < old_placement or taking < old_taking:
                 raise ValueError("priority counter reset")
             value = placement + taking
             delta = value - old_placement - old_taking
-            self._priority_counters[m] = (placement, taking)
-            self.raw[m] = value
+            counters[m] = (placement, taking)
             if delta:
                 paid = Fraction(delta, 100 * 10 ** sum(d.decimals(m)))
-                self.priority += paid
-                self.rows.append((d.ts_ns, m, "priority", paid))
+                charges.append((m, paid))
+        fills = []
         for f in d.new_fills:
             m = f.key.market
             usd = Fraction(f.price * f.lots, 10 ** sum(d.decimals(m)))
+            fills.append((f, usd, usd * 1000000 * self.weights.get(m, 1)))
+
+        _, maker, taker = self.advance(d.ts_ns)
+        self._priority_counters.update(counters)
+        for m, pair in counters.items():
+            self.raw[m] = sum(pair)
+        for m, paid in charges:
+            self.priority += paid
+            self.rows.append((d.ts_ns, m, "priority", paid))
+        for f, usd, volume in fills:
             charge = usd * (maker if f.liquidity == "maker" else taker)
             self.trading += charge
-            self.volume[self.day] += usd * 1000000 * self.weights.get(m, 1)
+            self.volume[self.day] += volume
             self.rows.append((d.ts_ns, f.key, f.liquidity, charge))
