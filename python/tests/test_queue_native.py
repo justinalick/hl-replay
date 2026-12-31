@@ -31,3 +31,39 @@ def test_queue_fill_empty_session_and_public_arguments():
     for args in [{"horizon_ms": 0}, {"bins": 0}]:
         with pytest.raises(ValueError, match="horizon_ms"):
             metrics.queue_fill_curve(replay, **args)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_only_the_replacement_trades(tmp_path, native):
+    import json
+
+    def write(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return path
+
+    def block(i, events):
+        return dict(block_number=i, block_time=f"2026-01-01T00:00:0{i}.0",
+                    local_time="x", events=events)
+
+    def diff(change):
+        return dict(user="u", coin="X", side="B", oid=7, px="10", raw_book_diff=change)
+
+    add = diff({"new": {"sz": "1"}})
+    remove = diff("remove")
+    trade = diff({"update": {"origSz": "1", "newSz": "0"}})
+    fill = dict(coin="X", side="B", px="10", sz="1", oid=7, tid=1, crossed=False)
+    diffs = [block(1, [add]), block(2, [remove]), block(3, [add]),
+             block(4, [trade, remove]), block(5, [add]), block(6, [remove])]
+    fills = [block(i, [["u", fill]] if i == 4 else []) for i in range(1, 7)]
+    snapshots = [write(name, [[["X", [[], []]]]]) for name in ("start", "end")]
+    replay = hg.NodeReplay(write("d", diffs), write("f", fills), snapshots,
+                           "X", 2, heights=[0, 6])
+
+    class Wrapper:
+        events = replay.events
+        book_at = replay.book_at
+
+    # The first two adds both have a complete three-second horizon.
+    result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=3000)
+    assert result.select("orders", "filled").rows() == [(2, 1)]
