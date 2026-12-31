@@ -920,6 +920,29 @@ mod native {
     }
 
     #[test]
+    fn ladders_must_be_best_first_with_one_row_per_price() {
+        use hyperghost::native::InlineReader;
+
+        for bid in [true, false] {
+            let mut f = sample(1);
+            f.bids.push((99, 1, 1));
+            f.asks.push((102, 1, 1));
+            let good = wire(&f);
+            assert_eq!(InlineReader::default().read(&good).unwrap(), &f);
+            let start = 56 + f.coin.len() + if bid { 0 } else { 40 };
+            for px in if bid { [100_i64, 101] } else { [101_i64, 100] } {
+                let mut invalid = good.clone();
+                invalid[start + 20..start + 28].copy_from_slice(&px.to_le_bytes());
+                assert!(InlineReader::default().read(&invalid).is_err());
+                assert!(Reader::new(&invalid[..]).read().is_err());
+                let side = if bid { &mut f.bids } else { &mut f.asks };
+                side[1].0 = px;
+                assert!(f.encode(&mut vec![]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn inline_reader_requires_one_complete_contiguous_packet() {
         use hyperghost::native::InlineReader;
         let mut reader = InlineReader::default();

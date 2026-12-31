@@ -84,6 +84,11 @@ impl Frame {
         self.size().map(|_| ())
     }
 
+    fn best_first(&self) -> bool {
+        self.bids.windows(2).all(|pair| pair[0].0 > pair[1].0)
+            && self.asks.windows(2).all(|pair| pair[0].0 < pair[1].0)
+    }
+
     fn size(&self) -> io::Result<usize> {
         if self.revision == 0
             || self.verified > self.height
@@ -92,6 +97,7 @@ impl Frame {
             || self.coin.len() > 255
             || self.bids.len() > DEPTH
             || self.asks.len() > DEPTH
+            || !self.best_first()
             || self.fills.len() > LIMIT / 25
         {
             return Err(invalid());
@@ -198,6 +204,9 @@ impl Frame {
                     u32::from_le_bytes(take(&mut bytes)?),
                 ));
             }
+        }
+        if !self.best_first() {
+            return Err(invalid());
         }
         self.fills.clear();
         for _ in 0..fills {
