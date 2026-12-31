@@ -129,6 +129,7 @@ class DropCopy:
         self.scope = (_key(account), _key(market))
         self.opening = _integer(opening_position)
         self._orders = {}
+        self._unbound_side = {}
         self._clients = {}
         self._directions = {}
         self._executed = set()
@@ -152,10 +153,19 @@ class DropCopy:
             raise ValueError("wrong drop-copy scope")
         if isinstance(event, Order):
             old = self._orders.get(event.client)
+            # A terminal update can zero leaves before a venue ID arrives.
+            # Keep the original side through that intermediate update.
+            if event.oid is None:
+                if event.remaining:
+                    self._unbound_side.setdefault(event.client, event.remaining)
+            else:
+                side = self._unbound_side.pop(event.client, 0)
+                if side:
+                    self._direction(event.oid, side)
             if old and (
                 (old.oid is not None and old.oid != event.oid)
                 or old.strategy != event.strategy
-                or (not old.remaining and old != event)
+                or (not old.remaining and old.state != event.state)
                 or old.remaining * event.remaining < 0
             ):
                 self._issues.add(f"order conflict {event.client}")
