@@ -28,3 +28,19 @@ def test_cannot_cancel_foreign_order():
     k = d.submit("BTC", "bid", 500000, 100, owner="a")
     with pytest.raises(ValueError, match="foreign"):
         Competition({"b": lambda v: [Cancel(k)]})(d)
+
+
+def test_competition_propagates_configuration_errors_but_records_refusals():
+    from hyperghost.portfolio_margin import Margin
+
+    def play(market):
+        margin = Margin({"a": 0}, {market: "a"}, {market: [(0, 10)]}, {market: 900000})
+        p = Portfolio([hg.OxfordReplay(*hg.fixture_paths()), hg.NodeReplay(**hg.node_fixture_paths())], hooks=[margin])
+        assert p.step()
+        c = Competition({"a": lambda v: [Quote("BTC", "bid", 800000, 100)]})
+        c(p)
+        return c.results[0][-1]
+
+    with pytest.raises(ValueError, match="unmapped perp"):
+        play("SOL")
+    assert play("BTC") == "insufficient free margin"
