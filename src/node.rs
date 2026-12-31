@@ -1049,8 +1049,8 @@ fn compact_diffs(mut s: &str) -> Option<Line<'_, DiffEv<'_>>> {
         });
     }
     Some(Line {
-        block_number,
         block_time,
+        block_number,
         events,
     })
 }
