@@ -3,7 +3,8 @@
 All callbacks get isolated immutable views of the same market cut.
 Intents are collected before dispatch. Participant order breaks ties,
 rotating each timestamp by default. Shared native liquidity and margin
-hooks arbitrate competition. No participant can cancel a rival's orders.
+hooks arbitrate competition. Participants never trade with each other:
+one's taker does not fill another's resting order. No participant can cancel a rival's orders.
 """
 
 from dataclasses import dataclass
