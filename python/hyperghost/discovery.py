@@ -38,6 +38,8 @@ class Tape:
             raise ValueError("invalid quotes or timestamps")
 
     def at(self, t, age):
+        if type(t) is not int or type(age) is not int or age < 0:
+            raise ValueError("expected integer receipt time and nonnegative integer age")
         i = bisect_right(self.times, t) - 1
         return (
             self.rows[i]
@@ -46,6 +48,8 @@ class Tape:
         )
 
     def change(self, t, width, age):
+        if type(width) is not int or width <= 0:
+            raise ValueError("expected positive integer trailing width")
         a, b = self.at(t - width, age), self.at(t, age)
         if a and b:
             return (b.bid + b.ask) / (a.bid + a.ask) - 1

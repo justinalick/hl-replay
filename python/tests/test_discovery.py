@@ -6,6 +6,24 @@ def series(values, delay=0):
     return Tape(Quote(i + delay, px, px + 1, 2, 3) for i, px in enumerate(values))
 
 
+def test_direct_queries_must_not_round_into_the_next_receipt():
+    t = 1_800_000_000_000_000_000
+    tape = series([100, 120, 115], t - 1)
+    assert tape.at(t - 1, 0).bid == 100
+    with pytest.raises(ValueError):
+        tape.at(float(t - 1), 0)
+    with pytest.raises(ValueError):
+        tape.change(t, 1.0, 1)
+
+
+def test_trailing_change_cannot_read_the_next_quote():
+    tape = series([100, 120, 115])
+    with pytest.raises(ValueError):
+        tape.change(1, -1, 1)
+    assert tape.change(0, 1, 1) is None
+    assert tape.change(1, 1, 1) > 0
+
+
 def test_recovers_one_tick_delay_without_future_quotes():
     x = [100, 103, 99, 101, 115]
     a, b = series(x), series(x, 1)
