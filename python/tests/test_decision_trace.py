@@ -50,3 +50,10 @@ def test_calibration(trace):
                 dict(outbound_ns=101), dict(receipt_gaps_ns=[0])):
         with pytest.raises(ValueError):
             trace.calibrate({**plan, **bad}, "SOL", 100)
+
+
+def test_trace_keeps_last_reliable_decision_across_clock_reversals(trace):
+    rows = [frame(100, 40), frame(110, 10), frame(120, 10), frame(130, 15)]
+    report = trace.score(rows, 100, 100)
+    assert [r["accepted"] for r in rows] == [True, False, False, True]
+    assert report["clock_reversals"] == 2

@@ -79,7 +79,9 @@ def score(rows, age_ns, silence_ns):
                      decision - r["decode"], decision - r["chain"]]
         silence = decision - previous
         blackout = max(blackout, silence)
-        previous = decision
+        # Rejected decisions count for silence too, but one reversed
+        # timestamp must not move the reader's observed clock backwards.
+        previous = max(previous, decision)
         if min(*intervals, silence) < 0:
             reversed_clocks += 1
             continue
