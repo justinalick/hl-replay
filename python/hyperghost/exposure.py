@@ -111,7 +111,11 @@ class ShadowLimits:
                 limit = self._reserved_lots.get(order.client)
                 if limit is None:
                     continue
-                left = limit - abs(order.remaining)
+                # A canceled reservation can bind to a venue ID later.
+                # Its sign must survive removal from the pending map.
+                if order.remaining * limit < 0 or (order.oid, limit < 0) in sides:
+                    raise ValueError("reservation identity conflict")
+                left = abs(limit) - abs(order.remaining)
                 if left < 0:
                     raise ValueError("order exceeds reservation")
                 if order.oid is not None:
@@ -192,7 +196,7 @@ class ShadowLimits:
             breach = high > self._absolute if lots > 0 else low < -self._absolute
             if breach or gross > self._gross:
                 return False
-            self._reserved_lots[client] = abs(lots)
+            self._reserved_lots[client] = lots
             self._pending[client] = intent
             self._totals = low, high, gross
             return True
