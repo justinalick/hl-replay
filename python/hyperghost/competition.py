@@ -47,8 +47,15 @@ class Competition:
         self.results = []
         self.positions = {k: {} for k, _ in self.players}
         self._last = None
+        # An owner label can also belong to a hook or another dispatcher.
+        # Only keys issued by this competition grant access.
+        self._owners = {}
+        self._desk = None
 
     def __call__(self, d):
+        if self._desk is not None and self._desk is not d:
+            raise ValueError("competition belongs to another portfolio")
+        self._desk = d
         if self._last is not None and self._last >= d.ts_ns:
             raise ValueError("duplicate or reversed cut")
         self._last = d.ts_ns
@@ -61,9 +68,9 @@ class Competition:
         self.round += 1
         for name, fn in self.players[offset:] + self.players[:offset]:
             own = tuple(
-                (k, r, d.states[k]) for k, r in d.open.items() if r.owner == name
+                (k, r, d.states[k]) for k, r in d.open.items() if self._owners.get(k) == name
             )
-            fills = tuple(f for f in d.new_fills if d.orders[f.key].owner == name)
+            fills = tuple(f for f in d.new_fills if self._owners.get(f.key) == name)
             pos = self.positions[name]
             # Settlement has no fill. Even offsetting participant positions
             # must be flattened before building the next strategy view.
@@ -76,11 +83,13 @@ class Competition:
             view = View(d.ts_ns, books, own, fills, tuple(sorted(pos.items())))
             for a in fn(view):
                 if isinstance(a, Cancel):
-                    if a.key not in d.open or d.open[a.key].owner != name:
+                    if a.key not in d.open or self._owners.get(a.key) != name:
                         raise ValueError("foreign or inactive order")
                 elif not isinstance(a, Quote):
                     raise ValueError("unknown intent")
                 actions.append((name, a))
+        # Retire keys only after delivering their terminal fills.
+        self._owners = {k: owner for k, owner in self._owners.items() if k in d.open}
         for name, a in actions:
             try:
                 result = (
@@ -92,4 +101,7 @@ class Competition:
                 if d.stopped:
                     raise
                 result = str(exc)
+            else:
+                if isinstance(a, Quote) and result in d.open:
+                    self._owners[result] = name
             self.results.append((d.ts_ns, name, a, result))
