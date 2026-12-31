@@ -96,6 +96,8 @@
 
 - **Live mode does less work per block**, with fewer allocations, no second copy of the verification log and larger records parsed in parallel. On the small SOL recording that makes no measurable difference: write to book is 0.39 ms at the median, was 0.41, within the spread between runs. The check of a finished compressed hour now runs on its own thread, so `poll` returns without new blocks while it runs. A damaged hour is still never used in part, and a repaired one is picked up.
 
+- **Fixed: `OxfordReplay` read a trade whose counterparties were lists instead of objects**, as in `"side_info": [[1], [2]]`. That is not the dataset's format and is now an error.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.

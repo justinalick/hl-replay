@@ -57,12 +57,31 @@ struct Line<'a> {
 
 /// One counterparty. `side_info` lists the buyer first, then the seller.
 #[derive(Deserialize)]
+#[serde(remote = "Self")]
 struct Party<'a> {
     oid: u64,
     #[serde(default)]
     twap_id: Option<u64>,
     #[serde(default, borrow)]
     dir: Option<Cow<'a, str>>,
+}
+
+/// Objects only. A derived struct also reads a list of its fields in order,
+/// so `[7]` would pass for an order ID.
+impl<'de: 'a, 'a> Deserialize<'de> for Party<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = Party<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with an order ID")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, m: A) -> Result<Party<'de>, A::Error> {
+                Party::deserialize(serde::de::value::MapAccessDeserializer::new(m))
+            }
+        }
+        d.deserialize_map(Object)
+    }
 }
 
 /// Parse JSON lines, keeping only `coin`. Lines for other coins are skipped.

@@ -203,3 +203,11 @@ fn the_well_formed_records_used_above_parse() {
         1
     );
 }
+
+#[test]
+fn a_counterparty_given_as_a_list_is_an_error() {
+    let mut v = good_trade();
+    assert!(parse_trades(&line(&v), "BTC", BTC).is_ok());
+    set(&mut v, &["side_info"], json!([[1], [2]]));
+    assert!(parse_trades(&line(&v), "BTC", BTC).is_err());
+}
