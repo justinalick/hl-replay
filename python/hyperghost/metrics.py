@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from fractions import Fraction
+from math import ceil
 
 import polars as pl
 
@@ -328,7 +329,7 @@ def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
     has already moved, so short horizons include the trade's own impact.
     Fills are maker-side only: the taker's markout is the negative.
     """
-    hs = [float(h) for h in horizons_ms]
+    hs = [Fraction(str(h)) for h in horizons_ms]
     if not hs or any(h <= 0 for h in hs):
         raise ValueError("horizons_ms must be positive")
     from . import NodeReplay, OxfordReplay
@@ -351,14 +352,19 @@ def _markout_rows(fills, tob, hs):
     mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid"))
     ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
     last = ts[-1] if ts else None
-    horizons = [(h, _horizon_ns(h)) for h in hs]
+    # A fractional target can use the preceding tick, but the observation
+    # window must still cover the entire horizon, including the fraction.
+    horizons = []
+    for h in hs:
+        ns = Fraction(str(h)) * 1_000_000
+        horizons.append((float(h), int(ns), ceil(ns)))
     rows = []
     for t, oid, side, px, sz in fills:
         s = 1.0 if side == "bid" else -1.0
-        for h, ns in horizons:
+        for h, ns, required_ns in horizons:
             at = t + ns
             m = None
-            if last is not None and at <= last:
+            if last is not None and t + required_ns <= last:
                 k = bisect_left(ts, at + 1) - 1
                 m = mid[k] if k >= 0 else None
             rows.append({"ts_ns": t, "oid": oid, "side": side, "px": px, "sz": sz, "horizon_ms": h,
