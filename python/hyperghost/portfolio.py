@@ -86,6 +86,7 @@ class Portfolio:
         self._books = {}
         self.hooks = tuple(hooks)
         self.ts_ns = None
+        self._cut_complete = False
         self.observed = {}
         self.updated = ()
         self.orders = {}
@@ -222,6 +223,7 @@ class Portfolio:
             t = min(times)
             if self.ts_ns is not None and t <= self.ts_ns:
                 raise ValueError("market clock reversed")
+            self._cut_complete = False
             self.ts_ns = t
             self.updated = self.new_fills = ()
             self._notify("before_match")
@@ -256,6 +258,7 @@ class Portfolio:
                 self._notify("on_block")
             finally:
                 self._accounting = False
+            self._cut_complete = True
             self._notify("on_clock")
             return True
         except Exception:

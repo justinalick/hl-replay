@@ -48,3 +48,39 @@ def test_offline_markets_stay_offline_across_repeated_stress_runs():
         assert stress(desk, margin, shock)["exits"]["X"] == {
             "cost": 0, "remaining": 4, "exited": 0
         }
+
+
+def test_stress_waits_for_matching_and_all_accounting_hooks():
+    import hyperghost as hg
+    from hyperghost.portfolio import Portfolio
+
+    account = Margin({"c": 10**10}, {"BTC": "c"}, {"BTC": [(0, 10)]}, {"BTC": 1000000})
+    observed = []
+
+    class Observe:
+        def check(self, p, phase):
+            try:
+                equity = stress(p, account, Shock())["pools"]["c"]["reporting_equity"]
+            except ValueError as exc:
+                assert "completed cut" in str(exc)
+                equity = None
+            observed.append((phase, equity))
+
+        def before_match(self, p):
+            self.check(p, "matching")
+
+        def on_block(self, p):
+            self.check(p, "accounting")
+
+        def on_clock(self, p):
+            self.check(p, "decision")
+
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    desk = Portfolio([replay], hooks=[Observe(), account])
+    assert desk.step()
+    ask = desk.depth("BTC")[1][0][0]
+    desk.submit("BTC", "bid", (ask // 10 + 100) * 10, 100, "ioc")
+    assert desk.step() and desk.positions["BTC"] == 100
+    final = account.health(desk, "c").equity
+    assert observed[-3:] == [("matching", None), ("accounting", None), ("decision", final)]
+    assert stress(desk, account, Shock())["pools"]["c"]["reporting_equity"] == final
