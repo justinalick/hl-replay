@@ -85,6 +85,7 @@ def outcomes(reply, n):
         if not isinstance(rows, list) or len(rows) != n:
             raise ValueError
         result = []
+        seen = set()
         for row in rows:
             if row == "success":
                 result.append(("ack", None))
@@ -93,7 +94,11 @@ def outcomes(reply, n):
                 if kind == "error" and type(data) is str and data:
                     result.append(("error", data))
                 elif kind in ("resting", "filled"):
-                    result.append((kind, integer(data["oid"], 1)))
+                    oid = integer(data["oid"], 1)
+                    if oid in seen:
+                        raise ValueError
+                    seen.add(oid)
+                    result.append((kind, oid))
                 else:
                     raise ValueError
             else:
