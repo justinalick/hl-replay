@@ -9,7 +9,7 @@ def test_parity():
             return (Intent("0x" + "1" * 32, 100, f.bid, 100, "mm"),)
 
     class Context:
-        best_bid, best_ask = 100, 101
+        best_bid, best_ask, ts_ns = 100, 101, 70
 
         def submit(self, *args):
             assert args == ("bid", 100, 1, "alo")

@@ -140,7 +140,7 @@ class Replay:
         if not ctx.best_bid or not ctx.best_ask:
             return
         frame, state = self.observe(ctx)
-        if (frame.bid, frame.ask) != (
+        if frame.exchange_ns != ctx.ts_ns or (frame.bid, frame.ask) != (
             units(ctx.best_bid, 6 - self.decimals),
             units(ctx.best_ask, 6 - self.decimals),
         ):
