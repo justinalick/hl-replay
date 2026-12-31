@@ -30,10 +30,10 @@ def subscriptions(account, dex=""):
         yield {"method": "subscribe", "subscription": sub}
 
 
-def lots(row, places):
+def lots(row, places, field="sz"):
     if row["side"] not in ("B", "A"):
         raise ValueError("side")
-    return integer(units(row["sz"], places)) * (1 if row["side"] == "B" else -1)
+    return integer(units(row[field], places)) * (1 if row["side"] == "B" else -1)
 
 
 def normalize(message, account, instrument):
@@ -85,6 +85,8 @@ def normalize(message, account, instrument):
                 oid=integer(row["oid"], 1),
                 status=event["status"],
                 leaves=lots(row, d),
+                original=lots(row, d, "origSz"),
+                limit=integer(units(row["limitPx"], 6 - d), 1),
                 time=integer(event["statusTimestamp"]),
             )
         elif ch == "userFills":

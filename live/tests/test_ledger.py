@@ -100,3 +100,51 @@ def test_side_reversal_and_rejected_fill(book):
     assert book.ingest(dict(status, leaves=10))
     assert not book.ingest(dict(fill, qty=-3))
     assert book.snapshot(book.j.db)["position"] == 0
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("improved", [False, True])
+def test_limit_on_fill_before_and_after_binding(tmp_path, side, early, improved):
+    j = Journal(tmp_path / "j", "0x" + "b" * 40, "SOL")
+    b = Ledger(j)
+    with j.tx() as db:
+        b.reserve(db, Intent(client, side * 10, order.price, 900, "maker"))
+    execution = dict(
+        fill, qty=side * 3, price=order.price + side * (-1 if improved else 1)
+    )
+    if early:
+        assert b.ingest(execution)
+        result = b.ingest(dict(status, leaves=side * 7))
+    else:
+        assert b.ingest(dict(status, leaves=side * 10))
+        result = b.ingest(execution)
+    assert result is improved
+    assert b.snapshot(j.db)["working"][0][2] == side * (7 if improved else 10)
+    if not improved:
+        assert j.db.execute("SELECT reason FROM control").fetchone()[0] == "dispute"
+        assert j.db.execute("SELECT COUNT(*) FROM trades WHERE applied=0").fetchone()[
+            0
+        ] == int(early)
+        assert b.snapshot(j.db)["position"] == (side * 3 if early else 0)
+    j.close()
+
+
+@pytest.mark.parametrize(
+    "change", [dict(origSz="0.11"), dict(limitPx="101"), dict(side="A"), {}]
+)
+def test_status_checks_terms_even_on_zero_leaves(book, change):
+    from hg_live.feed import normalize
+    from hg_live.gateway import Instrument
+
+    row = dict(
+        coin="SOL", cloid=client, oid=1, sz="0", side="B", origSz="0.10", limitPx="100"
+    )
+    row.update(change)
+    msg = dict(
+        channel="orderUpdates",
+        data=[dict(order=row, status="canceled", statusTimestamp=1)],
+    )
+    (event,) = normalize(msg, book.j.account, Instrument("SOL", 2, 2, 1))
+    assert book.ingest(event) is (not change)
+    assert bool(book.snapshot(book.j.db)["working"]) == bool(change)
