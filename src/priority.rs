@@ -510,7 +510,7 @@ impl Bucket {
             return None;
         }
         // Nearest rank: the smallest k with k / n >= q.
-        let k = (1..=n).find(|&k| k as f64 >= q * n as f64).unwrap_or(n);
+        let k = crate::delays::nearest_rank(q, n);
         Some(self.paid_bps[k - 1])
     }
 }
@@ -933,6 +933,15 @@ mod tests {
             read_replica(bad.as_bytes(), &[5]).is_err(),
             "responses out of line"
         );
+    }
+
+    #[test]
+    fn paid_rate_quantile_respects_the_exact_share() {
+        let mut bucket = Bucket::default();
+        bucket.paid_bps.extend([1.0; 55]);
+        bucket.paid_bps.extend([9.0; 45]);
+        assert_eq!(bucket.quantile_bps(0.55), Some(1.0));
+        assert_eq!(bucket.quantile_bps(0.550_001), Some(9.0));
     }
 
     #[test]
