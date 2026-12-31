@@ -4,7 +4,7 @@ Optional Hyperghost tools for read-only Hyperliquid account capture and offline 
 
 ## Build and verify
 
-Use Linux, Python 3.11+, stable Rust with edition 2024 support, and a clean virtual environment. Run the following from the repository root.
+Use Linux, Python 3.11+, stable Rust with Clippy and edition 2024 support, and a clean virtual environment. Run the following from the repository root.
 
 ```sh
 python -m pip install ./python './live[test]'
