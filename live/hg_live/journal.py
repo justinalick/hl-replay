@@ -1,0 +1,105 @@
+"""Single-account event store. Never put raw private journals in a checkout."""
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from hashlib import sha256
+from threading import RLock
+
+from .feed import address
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(prev, seq, kind, body):
+    return sha256(encode([prev, seq, kind, body]).encode()).hexdigest()
+
+
+class Journal:
+    def __init__(self, path, account, market):
+        self.lock = RLock()
+        self.account, self.market = address(account), market
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                raise PermissionError("journal must be owner-only")
+        finally:
+            os.close(fd)
+        db = self.db = sqlite3.connect(
+            path, isolation_level=None, check_same_thread=False, timeout=3
+        )
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),
+          account TEXT, market TEXT, schema_version INTEGER);
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,
+          kind TEXT NOT NULL, body TEXT NOT NULL, hash TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS disputes ON events(kind) WHERE kind='dispute';
+        CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
+          epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
+        INSERT OR IGNORE INTO control VALUES(1,0,1,'boot',0);
+        """)
+        db.execute(
+            "INSERT OR IGNORE INTO binding VALUES(1,?,?,1)", (self.account, market)
+        )
+        if tuple(db.execute("SELECT * FROM binding").fetchone()) != (
+            1,
+            self.account,
+            market,
+            1,
+        ):
+            db.close()
+            raise ValueError("journal scope or schema")
+
+    @contextmanager
+    def tx(self):
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.db
+                self.db.execute("COMMIT")
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def write(db, kind, event):
+        if not db.in_transaction:
+            raise RuntimeError("write outside transaction")
+        last = db.execute(
+            "SELECT seq,hash FROM events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        seq, prev = (last[0] + 1, last[1]) if last else (1, "")
+        body = encode(event)
+        db.execute(
+            "INSERT INTO events VALUES(?,?,?,?)",
+            (seq, kind, body, digest(prev, seq, kind, body)),
+        )
+        return seq
+
+    def append(self, kind, event):
+        with self.tx() as db:
+            return self.write(db, kind, event)
+
+    def stop(self, reason):
+        with self.tx() as db:
+            db.execute("UPDATE control SET stopped=1,reason=?,epoch=epoch+1", (reason,))
+            self.write(db, "stop", {"reason": reason})
+
+    @staticmethod
+    def verify(db, seq=0, prev=""):
+        for row in db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (seq,)):
+            seq += 1
+            prev = digest(prev, seq, row["kind"], row["body"])
+            if row["seq"] != seq or prev != row["hash"]:
+                raise ValueError("damaged event chain")
+        return seq, prev
+
+    def close(self):
+        self.db.close()
