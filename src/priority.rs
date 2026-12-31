@@ -112,6 +112,29 @@ pub struct AloRates {
 }
 
 impl AloRates {
+    // The simulator indexes these rates by order ID alone. Overlapping
+    // files may repeat an observation but must not change its meaning.
+    fn record_alo(&mut self, oid: u64, order: AloOrder) -> Result<(), String> {
+        if self.ioc.contains_key(&oid)
+            || self
+                .orders
+                .insert(oid, order)
+                .is_some_and(|old| old != order)
+        {
+            return Err(format!("conflicting priority records for oid {oid}"));
+        }
+        Ok(())
+    }
+
+    fn record_ioc(&mut self, oid: u64, rate: u64) -> Result<(), String> {
+        if self.orders.contains_key(&oid)
+            || self.ioc.insert(oid, rate).is_some_and(|old| old != rate)
+        {
+            return Err(format!("conflicting priority records for oid {oid}"));
+        }
+        Ok(())
+    }
+
     /// The rate an order paid, in 10^-8, or `None` if `oid` is not a
     /// post-only order read here.
     pub fn rate(&self, oid: u64) -> Option<u64> {
@@ -360,13 +383,11 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     // An IOC order's status is `filled` or an error.
                     if orders.iter().all(|o| o.tif() == Some("Ioc")) {
                         let oids = status_oids(resp, orders.len(), "filled");
-                        out.ioc.extend(
-                            orders
-                                .iter()
-                                .zip(oids)
-                                .filter(|(o, _)| assets.contains(&o.a))
-                                .filter_map(|(_, oid)| Some((oid?, rate))),
-                        );
+                        for (order, oid) in orders.iter().zip(oids) {
+                            if let Some(oid) = oid.filter(|_| assets.contains(&order.a)) {
+                                out.record_ioc(oid, rate)?;
+                            }
+                        }
                     }
                 }
                 continue;
@@ -380,7 +401,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.not_rested += 1;
                     continue;
                 };
-                out.orders.insert(
+                out.record_alo(
                     oid,
                     AloOrder {
                         ts_ns: ts,
@@ -391,7 +412,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                         rate,
                         modify,
                     },
-                );
+                )?;
             }
         }
     }
