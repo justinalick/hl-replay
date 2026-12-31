@@ -147,9 +147,13 @@ class Recovery:
     def queries(self):
         with self.j.tx() as db:
             return [
-                dict(type="orderStatus", user=self.j.account, oid=oid or client)
-                for client, oid in db.execute(
-                    "SELECT client,oid FROM orders WHERE leaves!=0"
+                dict(type="orderStatus", user=self.j.account, oid=key)
+                # A fill can be durable before any status binds its venue
+                # ID. Several such trades need just one lookup per order.
+                for (key,) in db.execute(
+                    """SELECT coalesce(oid, client) FROM orders WHERE leaves!=0
+                    UNION SELECT oid FROM trades WHERE applied=0
+                    ORDER BY 1"""
                 )
             ]
 

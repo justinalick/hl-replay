@@ -95,3 +95,30 @@ def test_recovery_checks_comparison_watermark(tmp_path, checkpoint_first, damage
         assert j.db.execute("SELECT stopped FROM control").fetchone()[0]
     finally:
         j.close()
+
+
+@pytest.mark.parametrize("with_checkpoint", [False, True])
+def test_recovery_queries_unbound_executions_once_per_venue_order(tmp_path, with_checkpoint):
+    account = "0x" + "1" * 40
+    path = tmp_path / "j"
+    j = Journal(path, account, "SOL")
+    try:
+        b = Ledger(j)
+        for oid, trade in [(9, 1), (9, 2), (10, 3)]:
+            assert b.ingest(dict(
+                kind="fill", oid=oid, trade=trade, price=1000000, qty=1,
+                token="USDC", pnl=0, fee=1,
+            ))
+        if with_checkpoint:
+            checkpoint(b)
+    finally:
+        j.close()
+    j = Journal(path, account, "SOL")
+    try:
+        after = Recovery(Ledger(j))
+        assert after.queries() == [
+            dict(type="orderStatus", user=account, oid=oid) for oid in (9, 10)
+        ]
+        assert j.db.execute("SELECT stopped FROM control").fetchone()[0]
+    finally:
+        j.close()
