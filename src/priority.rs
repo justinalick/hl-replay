@@ -380,18 +380,25 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.not_rested += 1;
                     continue;
                 };
-                out.orders.insert(
-                    oid,
-                    AloOrder {
-                        ts_ns: ts,
-                        asset: o.a,
-                        side: if o.b { Side::Bid } else { Side::Ask },
-                        px: o.p.parse().unwrap_or(f64::NAN),
-                        sz: o.s.parse().unwrap_or(f64::NAN),
-                        rate,
-                        modify,
-                    },
-                );
+                let order = AloOrder {
+                    ts_ns: ts,
+                    asset: o.a,
+                    side: if o.b { Side::Bid } else { Side::Ask },
+                    px: o.p.parse().map_err(|_| format!("oid {oid}: bad price"))?,
+                    sz: o.s.parse().map_err(|_| format!("oid {oid}: bad size"))?,
+                    rate,
+                    modify,
+                };
+                let notional = order.px * order.sz;
+                if order.px <= 0.0
+                    || order.sz <= 0.0
+                    || notional <= 0.0
+                    || !notional.is_finite()
+                    || !order.fee_usdc().is_finite()
+                {
+                    return Err(format!("oid {oid}: invalid resting notional or fee"));
+                }
+                out.orders.insert(oid, order);
             }
         }
     }
@@ -900,6 +907,19 @@ mod tests {
 
     fn one_line() -> String {
         LINE.lines().map(str::trim).collect()
+    }
+
+    #[test]
+    fn resting_terms_cannot_poison_priority_notional() {
+        for (wire, bad) in [
+            (r#""p":"100.5""#, r#""p":"bad""#),
+            (r#""s":"2""#, r#""s":"-2""#),
+            (r#""p":"100.5""#, r#""p":"1e308""#),
+            (r#""s":"2""#, r#""s":"NaN""#),
+        ] {
+            let line = one_line().replacen(wire, bad, 1);
+            assert!(read_replica(line.as_bytes(), &[5]).is_err(), "{bad}");
+        }
     }
 
     #[test]
