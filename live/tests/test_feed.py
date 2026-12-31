@@ -32,8 +32,7 @@ def test_normalize():
     assert len(list(subscriptions(acct))) == 5
 
 
-def test_capture_order_and_disconnect():
-    trace = []
+def capture_one(wire, trace):
 
     class Socket:
         async def __aenter__(self):
@@ -46,21 +45,41 @@ def test_capture_order_and_disconnect():
             assert json.loads(payload)["method"] == "subscribe"
 
         async def recv(self):
-            if "raw" in trace:
+            if any(k == "raw" for k, _ in trace):
                 raise ConnectionError
-            return json.dumps(msg)
+            return wire
 
-    with pytest.raises(ConnectionError):
-        asyncio.run(
-            capture(
-                acct,
-                m,
-                lambda k, v: trace.append(k),
-                trace.append,
-                connect=lambda *a, **kw: Socket(),
-            )
+    asyncio.run(
+        capture(
+            acct,
+            m,
+            lambda k, v: trace.append((k, v)),
+            lambda reason: trace.append((reason, None)),
+            connect=lambda *a, **kw: Socket(),
         )
-    assert trace == ["connecting", "raw", "private", "disconnected"]
+    )
+
+
+def test_capture_order_and_disconnect():
+    trace = []
+    with pytest.raises(ConnectionError):
+        capture_one(json.dumps(msg), trace)
+    assert [k for k, _ in trace] == ["connecting", "raw", "private", "disconnected"]
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        json.dumps(msg).replace('"sz": "1.25"', '"sz": "1.25", "sz": "0.01"'),
+        json.dumps(msg).replace('"user":', '"user": "other", "user":'),
+    ],
+)
+def test_capture_retains_ambiguous_wire_without_projecting_it(wire):
+    trace = []
+    with pytest.raises(ValueError, match="duplicate"):
+        capture_one(wire, trace)
+    assert [k for k, _ in trace] == ["connecting", "raw", "disconnected"]
+    assert trace[1][1]["wire"] == wire
 
 
 def test_account_events():
