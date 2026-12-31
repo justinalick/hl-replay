@@ -272,3 +272,20 @@ def test_a_finished_order_that_later_gets_its_venue_id_is_no_conflict(state):
     agreed = replace(venue, cut=3)
     proof = audit.observe(3, journal.reconcile(3, start.balances, agreed, agreed))
     assert proof.cleared_ns == 3 and not proof.issues
+
+
+@pytest.mark.parametrize("lots", [5, -5])
+@pytest.mark.parametrize("disputed", [True, False])
+def test_terminal_execution_cannot_reverse_earlier_side(lots, disputed):
+    order = replace(bid, remaining=lots)
+    base = replace(start, orders=() if disputed else (order,))
+    audit = InhibitAudit(0, Reconciliation(base, ()))
+    if disputed:
+        audit.observe(1, Reconciliation(replace(base, cut=2), ("oms order",), (order,)))
+    done = replace(order, remaining=0, state="filled")
+    final = replace(start, cut=3, position=-lots, orders=(done,), fills=(Fill("t", "v", -lots),))
+    for cut in (3, 4):
+        proof = audit.observe(cut, Reconciliation(replace(final, cut=cut), ()))
+        assert proof.cleared_ns is None
+        assert proof.unresolved == ("bid",)
+        assert proof.working_lots is None
