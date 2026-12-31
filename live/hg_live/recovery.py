@@ -1,0 +1,161 @@
+"""Recover from a persisted projection and verify it by independently
+folding a checkpoint plus its event tail. A disagreement fences the account."""
+
+import json
+import sqlite3
+from hashlib import sha256
+
+from .journal import Journal, encode
+from .ledger import Ledger
+from .strategy import Intent, integer
+from .watchdog import Watchdog
+
+TABLES = {
+    "orders": "client",
+    "trades": "oid,tid",
+    "movements": "tx",
+    "funds": "time",
+    "totals": "id",
+}
+
+
+def state(db):
+    values = {
+        k: [list(r) for r in db.execute(f"SELECT * FROM {k} ORDER BY {sort}")]
+        for k, sort in TABLES.items()
+    }
+    values["totals"][0] = values["totals"][0][:3] + [-1, 0]
+    return values
+
+
+def checkpoint(book):
+    with book.j.tx() as db:
+        raw = encode(state(db))
+        replay(book, db)
+        db.execute("""CREATE TABLE IF NOT EXISTS checkpoint(
+            id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER, hash TEXT, payload TEXT)""")
+        seq = book.j.write(db, "checkpoint", dict(sha=sha256(raw.encode()).hexdigest()))
+        digest = db.execute("SELECT hash FROM events WHERE seq=?", (seq,)).fetchone()[0]
+        db.execute(
+            "INSERT OR REPLACE INTO checkpoint VALUES(1,?,?,?)", (seq, digest, raw)
+        )
+        return seq
+
+
+def replay(book, db):
+    Journal.verify(db)
+    copy = sqlite3.connect(":memory:", isolation_level=None)
+    copy.row_factory = sqlite3.Row
+    scratch = object.__new__(Journal)
+    from threading import RLock
+
+    scratch.db, scratch.lock, scratch.account = copy, RLock(), book.j.account
+    copy.executescript("""CREATE TABLE control(version,stopped,reason,epoch);
+        INSERT INTO control VALUES(0,1,'scratch',0);
+        CREATE TABLE events(seq INTEGER PRIMARY KEY,kind,body,hash);""")
+    shadow = Ledger(scratch)
+    start = 0
+    try:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='checkpoint'").fetchone():
+            cp = db.execute("SELECT * FROM checkpoint").fetchone()
+            start = cp["seq"] if cp else 0
+            if not cp:
+                raise ValueError("missing checkpoint")
+            e = db.execute("SELECT * FROM events WHERE seq=?", (start,)).fetchone()
+            if (
+                not e
+                or e["kind"] != "checkpoint"
+                or cp["hash"] != e["hash"]
+                or sha256(cp["payload"].encode()).hexdigest()
+                != json.loads(e["body"])["sha"]
+            ):
+                raise ValueError("checkpoint integrity")
+            for table, rows in json.loads(cp["payload"]).items():
+                if table not in TABLES:
+                    raise ValueError("checkpoint schema")
+                copy.execute(f"DELETE FROM {table}")
+                if rows:
+                    markers = ",".join("?" for _ in rows[0])
+                    copy.executemany(f"INSERT INTO {table} VALUES({markers})", rows)
+        for event in db.execute(
+            "SELECT kind,body FROM events WHERE seq>? ORDER BY seq", (start,)
+        ):
+            kind, p = event[0], json.loads(event[1])
+            if kind == "opening":
+                copy.execute(
+                    "UPDATE totals SET position=?,cash=?", (p["position"], p["cash"])
+                )
+            elif kind == "reserved":
+                with scratch.tx() as work:
+                    shadow.reserve(
+                        work,
+                        Intent(
+                            p["client"],
+                            p["qty"],
+                            p["price"],
+                            p["deadline"],
+                            p["strategy"],
+                        ),
+                    )
+            elif kind == "evidence":
+                if not shadow.ingest(p):
+                    raise ValueError("disputed history")
+            elif kind == "transition" and p["kind"] in (
+                "attempt",
+                "cancel",
+                "cancel_ack",
+                "cancel_failed",
+            ):
+                with scratch.tx() as work:
+                    shadow.step(work, p["client"], p["kind"], p["value"])
+        if state(db) != state(copy):
+            raise ValueError("projection differs from journal")
+    finally:
+        copy.close()
+
+
+class Recovery:
+    def __init__(self, book):
+        self.book = book
+        self.j = book.j
+        self.j.stop("restart")
+        Watchdog(self.j)
+        with self.j.tx() as db:
+            db.execute("UPDATE totals SET verified_ns=0")
+            db.execute("UPDATE protection SET heartbeat_until=0,cancel_at=0")
+            replay(book, db)
+            self.epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
+
+    def queries(self):
+        with self.j.tx() as db:
+            return [
+                dict(type="orderStatus", user=self.j.account, oid=oid or client)
+                for client, oid in db.execute(
+                    "SELECT client,oid FROM orders WHERE leaves!=0"
+                )
+            ]
+
+    def arm_shadow(self, now, wall_ms, max_age, ttl):
+        """Caller must reauthorize a fresh, quiescent account after a full cut."""
+        for x in (now, wall_ms, max_age, ttl):
+            integer(x, 1)
+        with self.j.tx() as db:
+            c = db.execute("SELECT * FROM control").fetchone()
+            t = db.execute("SELECT * FROM totals").fetchone()
+            p = db.execute("SELECT * FROM protection").fetchone()
+            if (
+                c["epoch"] != self.epoch
+                or not c["stopped"]
+                or not t["verified_ns"]
+                or not 0 <= now - t["verified_ns"] < max_age
+                or db.execute("SELECT 1 FROM orders WHERE leaves!=0 LIMIT 1").fetchone()
+                or db.execute(
+                    "SELECT 1 FROM events WHERE kind='dispute' LIMIT 1"
+                ).fetchone()
+                or p["cancel_at"] <= wall_ms + 1000
+            ):
+                raise PermissionError("recovery incomplete")
+            db.execute("UPDATE control SET stopped=0,reason='shadow'")
+            db.execute("UPDATE protection SET heartbeat_until=?", (integer(now + ttl),))
+            self.j.write(db, "shadow_authorized", dict(epoch=self.epoch))
+            return self.epoch

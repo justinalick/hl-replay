@@ -1,0 +1,59 @@
+import pytest
+
+from hg_live.journal import Journal
+from hg_live.ledger import Ledger
+from hg_live.recovery import Recovery, checkpoint
+from hg_live.strategy import Intent
+from hg_live.watchdog import Watchdog
+
+
+def test_crash_tail_and_epoch(tmp_path):
+    path = tmp_path / "j"
+    acct = "0x" + "1" * 40
+    j = Journal(path, acct, "SOL")
+    b = Ledger(j)
+    r = Recovery(b)
+    snap = dict(
+        account=acct, market="SOL", position=0, cash=0, working=[], cut=1, complete=True
+    )
+    assert b.reconcile(1, 10, snap, snap)
+    Watchdog(j).scheduled(1000, 7000, 0, True)
+    r.arm_shadow(11, 1000, 10, 1000)
+    checkpoint(b)
+    a = Intent("0x" + "2" * 32, 10, 1000000, 100, "maker")
+    with j.tx() as db:
+        b.reserve(db, a)
+        b.step(db, a.client, "attempt")
+    j.close()
+    j = Journal(path, acct, "SOL")
+    b = Ledger(j)
+    after = Recovery(b)
+    assert after.queries()[0]["oid"] == a.client
+    with pytest.raises(PermissionError):
+        after.arm_shadow(20, 1000, 10, 10)
+    with pytest.raises(PermissionError):
+        Watchdog(j).beat(r.epoch, 10, 10)
+    j.db.execute("UPDATE orders SET leaves=0")
+    with pytest.raises(ValueError, match="projection"):
+        Recovery(b)
+    j.close()
+
+
+def test_tampered_checkpoint(tmp_path):
+    book = Ledger(Journal(tmp_path / "j", "0x" + "1" * 40, "SOL"))
+    checkpoint(book)
+    book.j.db.execute("UPDATE checkpoint SET payload='{}'")
+    with pytest.raises(ValueError, match="integrity"):
+        Recovery(book)
+    book.j.close()
+
+
+def test_reconstruct_without_checkpoint_and_detect_false_baseline(tmp_path):
+    b = Ledger(Journal(tmp_path / "j", "0x" + "a" * 40, "SOL"), position=5, cash=10)
+    assert b.ingest(dict(kind="ledger", tx="1", delta=dict(type="deposit", usdc="1")))
+    assert b.ingest(dict(kind="funding", time=1, amount=123))
+    Recovery(b)
+    b.j.db.execute("UPDATE totals SET cash=0")
+    with pytest.raises(ValueError, match="projection"):
+        checkpoint(b)
+    b.j.close()
