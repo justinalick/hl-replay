@@ -191,3 +191,26 @@ def test_quality_refuses_fractional_nanoseconds_and_float_epoch_clocks():
         quality(Tape(), budget=10, max_age_ms=0.0001234)
     with pytest.raises(ValueError, match="reference times"):
         quality(LabelTape(), budget=10, reference=[{"ts_ns": float(LabelTape.start + 2), "px": 2}])
+
+
+@pytest.mark.parametrize("replacement_time", [1, 2])
+def test_explain_order_rejects_reuse_after_checkpoint_cancel(replacement_time):
+    class Reused(Tape):
+        def events(self):
+            return pl.DataFrame({
+                "ts_ns": [1, replacement_time],
+                "oid": [1, 1],
+                "kind": ["remove", "add"],
+                "remove_reason": ["cancel", None],
+                "size_after": [None, 3],
+            })
+
+        def book_at(self, *, time_ns):
+            return pl.DataFrame({
+                "oid": [1], "sz": [1 if time_ns == 0 else 3], "size_ahead": [0],
+            }) if time_ns == 0 or time_ns >= replacement_time else pl.DataFrame(
+                schema={"oid": pl.Int64, "sz": pl.Int64, "size_ahead": pl.Int64}
+            )
+
+    with pytest.raises(ValueError, match="ambiguous order generation"):
+        explain_order(Reused(), 1)
