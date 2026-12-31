@@ -111,7 +111,8 @@ def explain_order(replay, oid, *, cancel_ns=None):
     rows = events.filter(pl.col("oid") == oid).to_dicts()
     if not rows:
         return {"market": replay._coin, "matched": False}
-    if sum(r["kind"] == "add" for r in rows) > 1:
+    # A trace can begin with a checkpoint order, without an add on tape.
+    if any(r["kind"] == "add" for r in rows[1:]):
         raise ValueError("ambiguous order generation")
     first = rows[0]
     prior = replay.book_at(time_ns=first["ts_ns"] - 1)
