@@ -1,0 +1,97 @@
+import asyncio
+import json
+
+import pytest
+
+from hg_live.feed import capture, normalize, subscriptions
+from hg_live.gateway import Instrument
+
+acct = "0x" + "1" * 40
+m = Instrument("SOL", 2, 2, 1)
+fill = dict(
+    side="A",
+    coin="SOL",
+    sz="1.25",
+    px="100",
+    oid=9,
+    tid=55,
+    fee="-0.01",
+    feeToken="USDC",
+    crossed=False,
+    closedPnl="1",
+    time=100,
+)
+msg = {"channel": "userFills", "data": dict(user=acct, fills=[fill], isSnapshot=True)}
+
+
+def test_normalize():
+    (f,) = normalize(msg, acct, m)
+    assert (f["qty"], f["fee"], f["pnl"]) == (-125, -1000000, 100000000)
+    with pytest.raises(ValueError):
+        list(normalize(msg, "0x" + "0" * 40, m))
+    assert len(list(subscriptions(acct))) == 5
+
+
+def test_capture_order_and_disconnect():
+    trace = []
+
+    class Socket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, payload):
+            assert json.loads(payload)["method"] == "subscribe"
+
+        async def recv(self):
+            if "raw" in trace:
+                raise ConnectionError
+            return json.dumps(msg)
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(
+            capture(
+                acct,
+                m,
+                lambda k, v: trace.append(k),
+                trace.append,
+                connect=lambda *a, **kw: Socket(),
+            )
+        )
+    assert trace == ["connecting", "raw", "private", "disconnected"]
+
+
+def test_account_events():
+    def read(channel, **data):
+        return list(
+            normalize(dict(channel=channel, data=dict(user=acct, **data)), acct, m)
+        )[0]
+
+    assert (
+        read(
+            "clearinghouseState",
+            clearinghouseState=dict(
+                assetPositions=[dict(position=dict(coin="SOL", szi="-1.2"))],
+                marginSummary=dict(accountValue="100"),
+                time=1,
+            ),
+        )["position"]
+        == -120
+    )
+    assert (
+        read(
+            "userNonFundingLedgerUpdates",
+            nonFundingLedgerUpdates=[
+                dict(hash="abc", delta=dict(type="deposit", usdc="1.0"), time=1)
+            ],
+        )["tx"]
+        == "abc"
+    )
+    assert (
+        read("userFundings", fundings=[dict(time=1, coin="SOL", usdc="-0.01")])[
+            "amount"
+        ]
+        == -1000000
+    )
