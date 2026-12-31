@@ -6,7 +6,8 @@
 
 The Rust and Python charts are generated. The data-flow chart is drawn by hand:
 this script only checks that every file it names exists and that every Rust
-module is named in it or listed below the chart. Standard library only.
+module and top-level Python project is named in it or listed below the
+chart. Standard library only.
 
 Rust: every `crate::`, `hyperghost::` and (in a file of the crate root)
 `super::` path outside tests and comments counts as an import, whether in a
@@ -252,8 +253,12 @@ def check_flow(page, modules):
     for name in re.findall(r"[\w./-]+\.rs\b|[\w-]+(?:/[\w-]+)*/(?![\w>])", section):
         if not any((ROOT / base / name).exists() for base in ("src", "", "python")):
             bad.append(f"names {name}, which does not exist")
-        named.add(name.removeprefix("src/").removesuffix(".rs").strip("/"))
-    bad += [f"does not place the module {m}" for m in sorted(modules - named)]
+        named.add(name.removeprefix("src/"))
+    # live/ is a project and live.rs a module, so compare names as written.
+    projects = {p.parent.name + "/" for p in ROOT.glob("*/pyproject.toml")}
+    placed = {n.removesuffix(".rs").strip("/") for n in named - projects}
+    bad += [f"does not place the module {m}" for m in sorted(modules - placed)]
+    bad += [f"does not place the project {p}" for p in sorted(projects - named)]
     return [f"the data-flow section {b}" for b in bad]
 
 

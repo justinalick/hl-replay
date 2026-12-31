@@ -14,7 +14,7 @@ flowchart TB
     NODE["Node output files<br/>and checkpoints"]
     OXF["Public L4 datasets<br/>December 2025, July 2026"]
     RUN["Running node<br/>files still growing"]
-    WS["Hyperliquid's<br/>public websocket"]
+    WS["Hyperliquid's<br/>websocket"]
   end
   subgraph CORE["Rust core, src/"]
     READ["<b>Read</b><br/>source.rs, node.rs, oxford/"]
@@ -37,6 +37,7 @@ flowchart TB
     PY(["Python package<br/>python/"])
     MCP(["MCP server, plugin<br/>mcp/, plugin/"])
     TERM(["Market terminal<br/>terminal/"])
+    REHEARSE(["Order rehearsal<br/>live/<br/>cannot send an order"])
     VIEW(["Browser viewer<br/>viewer/, clip.rs"])
   end
 
@@ -44,6 +45,7 @@ flowchart TB
   OXF --> READ
   RUN --> LIVE
   WS --> TERM
+  WS --> REHEARSE
   READ --> GATE --> REPLAY --> SIM --> STRAT
   READ --> INSPECT
   REPLAY --> STUDY
@@ -65,6 +67,7 @@ flowchart TB
   LIVE --> PY
   PY --> MCP
   PY -. "node books" .-> TERM
+  PY -. "live blocks" .-> REHEARSE
 
   classDef data fill:#e8eef7,stroke:#4a6fa5,color:#111
   classDef core fill:#fff4dc,stroke:#c08a1e,color:#111
@@ -75,13 +78,13 @@ flowchart TB
   class READ,REPLAY,SIM,STRAT,LIVE core
   class GATE gate
   class INSPECT,STUDY,TEST,EXPORT,FEED use
-  class EX,CLI,PY,MCP,TERM,VIEW door
+  class EX,CLI,PY,MCP,TERM,REHEARSE,VIEW door
 ```
 
 Not in the chart:
 
 - **Building blocks** of the core: `num.rs` (prices and sizes), `event.rs`, `levels.rs` and `price_index.rs` (levels by price), `oidmap.rs` (orders by id), `unpack.rs` (a limit on how far a file may unpack).
-- **Several markets in one replay**, for Rust programs: `multi.rs`.
+- **Several markets in one run**: `multi.rs` for Rust programs, `portfolio.py` and the modules that import it for Python.
 - **Offline tools of the command**: `execution_cost.rs` (what a size costs on a book snapshot), `review.rs` (your own fills export), `benchmark.rs` (checks the published benchmark).
 
 <!-- end flow -->
@@ -385,4 +388,4 @@ flowchart TB
 
 ## Keeping it current
 
-`python3 -I scripts/make_architecture.py` redraws the two module charts from the code. The data-flow chart is drawn by hand; the script fails if it names a file that is gone or leaves out a Rust module.
+`python3 -I scripts/make_architecture.py` redraws the two module charts from the code. The data-flow chart is drawn by hand; the script fails if it names a file that is gone or leaves out a Rust module or a top-level Python project.
