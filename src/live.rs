@@ -1828,10 +1828,10 @@ impl Live {
 
     /// Opt into concurrent parsing of diff and fill records when both reach
     /// this many bytes. None (default) keeps all work on the calling thread.
-    /// One scoped helper is started per qualifying block. Use only for large
+    /// One lazy fill parser is reused until disabled. Use only for large
     /// bursts with spare CPUs. Both parses finish before book mutation.
     pub fn set_parallel_decode_threshold(&mut self, bytes: Option<usize>) {
-        self.decoder.parallel_threshold = bytes;
+        self.decoder.set_parallel(bytes);
     }
 
     /// Notes counted since [`Self::open`].

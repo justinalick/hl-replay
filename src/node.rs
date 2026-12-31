@@ -1650,6 +1650,81 @@ pub(crate) struct DecodedBlock {
     pub(crate) ts_ns: u64,
 }
 
+// Only the parser crosses threads. Keep the original borrowed deserializer
+// (including its treatment of escapes and raw JSON), then own its result for
+// the handoff. No state, market selection or sequencing leaves the caller.
+struct ParsedFill {
+    coin: String,
+    px: Option<String>,
+    side: Option<String>,
+    sz: String,
+    oid: u64,
+    crossed: bool,
+    dir: Option<Box<RawValue>>,
+    tid: u64,
+    twap_id: Option<IgnoredAny>,
+    priority_gas: Option<Box<RawValue>>,
+}
+impl ParsedFill {
+    fn view(&self) -> FillEv<'_> {
+        FillEv {
+            coin: &self.coin,
+            px: self.px.as_deref(),
+            side: self.side.as_deref(),
+            sz: &self.sz,
+            oid: self.oid,
+            crossed: self.crossed,
+            dir: self.dir.as_deref(),
+            tid: self.tid,
+            twap_id: self.twap_id,
+            priority_gas: self.priority_gas.as_deref(),
+        }
+    }
+}
+fn parse_fills(bytes: &[u8]) -> Result<Vec<ParsedFill>, NodeError> {
+    let f = std::str::from_utf8(bytes).map_err(|e| rec("fills", 0, e))?;
+    let line: Line<(IgnoredAny, FillEv)> =
+        serde_json::from_str(f).map_err(|e| rec("fills", 0, e))?;
+    Ok(line
+        .events
+        .into_iter()
+        .map(|(_, e)| ParsedFill {
+            coin: e.coin.to_owned(),
+            px: e.px.map(str::to_owned),
+            side: e.side.map(str::to_owned),
+            sz: e.sz.to_owned(),
+            oid: e.oid,
+            crossed: e.crossed,
+            dir: e.dir.map(ToOwned::to_owned),
+            tid: e.tid,
+            twap_id: e.twap_id,
+            priority_gas: e.priority_gas.map(ToOwned::to_owned),
+        })
+        .collect())
+}
+struct FillWorker {
+    send: std::sync::mpsc::SyncSender<Vec<u8>>,
+    recv: std::sync::mpsc::Receiver<Result<Vec<ParsedFill>, NodeError>>,
+}
+impl FillWorker {
+    fn start() -> Option<Self> {
+        let (send, requests) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let (responses, recv) = std::sync::mpsc::sync_channel(1);
+        // Dropping the decoder closes the request channel and ends this loop.
+        std::thread::Builder::new()
+            .name("fill-json".into())
+            .spawn(move || {
+                while let Ok(bytes) = requests.recv() {
+                    if responses.send(parse_fills(&bytes)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { send, recv })
+    }
+}
+
 /// A [`NodeReader`] that takes one block at a time, for a live tail of a
 /// running node ([`crate::live`]). It reads the same lines the same way;
 /// it owns its statuses, adds them block by block, and keeps an order's
@@ -1660,6 +1735,7 @@ pub(crate) struct DecodedBlock {
 /// in memory bounded by the books. A status and the diff it explains are
 /// always in the same block.
 pub(crate) struct LiveDecoder {
+    worker: Option<FillWorker>,
     pub(crate) parallel_threshold: Option<usize>,
     index: FxHashMap<String, usize>,
     states: Vec<State<'static>>,
@@ -1669,6 +1745,7 @@ impl LiveDecoder {
     /// A decoder for the coins of `reader` (its block range is ignored).
     pub(crate) fn new(reader: &NodeReader, has_statuses: bool) -> Self {
         Self {
+            worker: None,
             parallel_threshold: None,
             index: reader.index.clone(),
             states: reader
@@ -1676,6 +1753,13 @@ impl LiveDecoder {
                 .iter()
                 .map(|c| State::new(Cow::Owned(c.clone()), has_statuses))
                 .collect(),
+        }
+    }
+
+    pub(crate) fn set_parallel(&mut self, threshold: Option<usize>) {
+        self.parallel_threshold = threshold;
+        if threshold.is_none() {
+            self.worker = None;
         }
     }
 
@@ -1737,34 +1821,41 @@ impl LiveDecoder {
     // Never mutate either state while parsing. On failure preserve the serial
     // error order, including an invalid diff timestamp before a fill error.
     fn decode_parallel(&mut self, diffs: &[u8], fills: &[u8]) -> Result<DecodedBlock, NodeError> {
-        std::thread::scope(|scope| {
-            let worker = std::thread::Builder::new()
-                .name("fill-json".into())
-                .spawn_scoped(scope, || {
-                    let f = std::str::from_utf8(fills).map_err(|e| rec("fills", 0, e))?;
-                    serde_json::from_str::<Line<(IgnoredAny, FillEv)>>(f)
-                        .map_err(|e| rec("fills", 0, e))
-                });
-            let Ok(handle) = worker else {
-                return self.decode(diffs, fills);
-            };
-            let s = std::str::from_utf8(diffs).map_err(|e| rec("diffs", 0, e))?;
-            let Ok(l) = serde_json::from_str::<Line<DiffEv>>(s) else {
-                // Preserve the serial decoder's compatibility path.
-                let _ = handle.join();
-                return self.decode(diffs, fills);
-            };
-            let b = l.block_number;
-            let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
-            let fl = handle
-                .join()
-                .map_err(|_| rec("fills", 0, "fill decoder panicked"))??;
-            let makers = split_fills(&mut self.states, &self.index, &fl, 0)?;
-            block_diffs(&mut self.states, &self.index, &l, b, ts, makers, 0)?;
-            Ok(DecodedBlock {
-                block: b,
-                ts_ns: ts,
-            })
+        if self.worker.is_none() {
+            self.worker = FillWorker::start();
+        }
+        let Some(worker) = &self.worker else {
+            return self.decode(diffs, fills);
+        };
+        if worker.send.send(fills.to_vec()).is_err() {
+            self.worker = None;
+            return self.decode(diffs, fills);
+        }
+        let parsed = std::str::from_utf8(diffs)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Line<DiffEv>>(s).ok());
+        // Always consume the response, even on a bad diff. A reply must
+        // never leak into the next block. Fall back before mutating state.
+        let Ok(result) = worker.recv.recv() else {
+            self.worker = None;
+            return self.decode(diffs, fills);
+        };
+        let Some(l) = parsed else {
+            return self.decode(diffs, fills);
+        };
+        let b = l.block_number;
+        let ts = parse_time_ns(l.block_time).map_err(|e| rec("diffs", 0, e))?;
+        let owned = result?;
+        let fl = Line {
+            block_number: b,
+            block_time: l.block_time,
+            events: owned.iter().map(|x| (IgnoredAny, x.view())).collect(),
+        };
+        let makers = split_fills(&mut self.states, &self.index, &fl, 0)?;
+        block_diffs(&mut self.states, &self.index, &l, b, ts, makers, 0)?;
+        Ok(DecodedBlock {
+            block: b,
+            ts_ns: ts,
         })
     }
 
@@ -2988,6 +3079,27 @@ mod tests {
                 parallel.block(diff, fill).unwrap_err().to_string()
             );
         }
+    }
+
+    #[test]
+    fn fill_worker_drains_errors_and_handles_disconnect() {
+        let mut decoder = LiveDecoder::new(&NodeReader::new("SOL", Scale::perp(2)), false);
+        decoder.set_parallel(Some(1));
+        let good =
+            br#"{"block_time":"2026-12-16T19:16:30.966113088","block_number":2,"events":[]}"#;
+        assert!(decoder.block(b"!", b"!").is_err());
+        assert!(decoder.worker.is_some());
+        assert!(decoder.block(good, good).is_ok());
+        assert!(decoder.block(good, b"!").is_err());
+        assert!(decoder.block(good, good).is_ok());
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(rx);
+        decoder.worker.as_mut().unwrap().send = tx;
+        assert!(decoder.block(good, good).is_ok());
+        assert!(decoder.worker.is_none());
+        assert!(decoder.block(good, good).is_ok());
+        decoder.set_parallel(None);
+        assert!(decoder.worker.is_none());
     }
 
     #[test]
