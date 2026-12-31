@@ -53,9 +53,12 @@
 //! (every gzip CRC, every zstd frame and its checksum) before any of its
 //! blocks is used, so a damaged hour is an
 //! error ([`LiveError::Io`]) with none of its blocks applied. The check
-//! runs on one worker per stream. A worker stages the validated bytes in
-//! an anonymous temporary file. Allow temporary storage for one unpacked
-//! hour per stream. A worker error stops that stream before publication. A
+//! and the read use one open file, rewound between them, so the bytes
+//! served are the bytes checked (audit R4b). The check runs on a thread of
+//! its own, one per stream: [`Live::poll`] returns without new blocks until
+//! it is done. A damaged hour is an error from `poll` once every block
+//! before it is served, and is checked again by later polls. The hour is
+//! decoded twice in all, the second time as it is read. A
 //! reseed from a checkpoint reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
@@ -676,7 +679,10 @@ struct Tail {
     path: Option<PathBuf>,
     src: Option<Box<dyn Read>>,
     archive: Option<Receiver<io::Result<File>>>,
-    archive_error: Option<(io::ErrorKind, String)>,
+    /// A damaged hour, reported once every line before it was taken.
+    archive_error: Option<io::Error>,
+    /// The hour to check again after that report: it may be repaired.
+    retry: Option<PathBuf>,
     archive_wake: Option<SyncSender<()>>,
     cpus: placement::Cpus,
     /// Plain files grow; compressed ones are finished hours.
@@ -715,6 +721,7 @@ impl Tail {
             src: None,
             archive: None,
             archive_error: None,
+            retry: None,
             archive_wake: None,
             cpus: placement::asked(),
             growing: false,
@@ -754,6 +761,9 @@ impl Tail {
         self.queued = 0;
         self.partial.clear();
         self.caught_up = false;
+        self.archive = None;
+        self.archive_error = None;
+        self.retry = None;
         if let Some(p) = files.get(pick) {
             self.open(p.clone())?;
             if self.growing {
@@ -785,7 +795,7 @@ impl Tail {
                 .name("validate-hour".into())
                 .spawn(move || {
                     placement::keep_to(cpus);
-                    let result = stage_hour(file, &name, || {});
+                    let result = check_hour(file, &name, || {});
                     let _ = tx.send(result);
                     if let Some(w) = wake {
                         let _ = w.try_send(());
@@ -837,30 +847,38 @@ impl Tail {
                 self.last_line = now;
                 return Ok(());
             }
-            if let Some((kind, message)) = &self.archive_error {
-                return Err(io::Error::new(*kind, message.clone()));
-            }
             if let Some(rx) = &self.archive {
-                let result = match rx.try_recv() {
-                    Ok(r) => r,
+                match rx.try_recv() {
                     Err(TryRecvError::Empty) => {
                         self.last_line = now;
                         return Ok(());
                     }
-                    Err(TryRecvError::Disconnected) => {
-                        Err(io::Error::other("archive validator exited"))
+                    Ok(Ok(file)) => {
+                        let path = self.path.as_deref().expect("the hour checked");
+                        self.src = Some(decode_hour(file, path)?);
                     }
-                };
-                self.archive = None;
-                match result {
-                    Ok(file) => self.src = Some(Box::new(file)),
-                    Err(e) => {
-                        self.archive_error = Some((e.kind(), e.to_string()));
-                        return Err(e);
+                    Ok(Err(e)) => self.archive_error = Some(e),
+                    Err(TryRecvError::Disconnected) => {
+                        self.archive_error = Some(io::Error::other("hour check stopped"));
                     }
                 }
+                self.archive = None;
+            }
+            if self.archive_error.is_some() {
+                if !self.out.is_empty() {
+                    // Serve the good hours before this one first.
+                    self.last_line = now;
+                    return Ok(());
+                }
+                self.retry.clone_from(&self.path);
+                return Err(self.archive_error.take().expect("checked"));
             }
             let Some(src) = self.src.as_mut() else {
+                if let Some(p) = self.retry.clone() {
+                    self.open(p)?;
+                    self.retry = None;
+                    continue;
+                }
                 if let Some(p) = self.next_file(now)? {
                     self.open(p)?;
                     continue;
@@ -1014,8 +1032,15 @@ impl Tail {
     }
 }
 
-/// Stage one complete validated hour. Never expose a partial file.
-fn stage_hour(f: File, p: &Path, between: impl FnOnce()) -> io::Result<File> {
+/// Decode a finished compressed hour to its end ([`node::open`] checks every
+/// gzip CRC and every zstd frame and its checksum), then hand it back
+/// rewound, to be decoded again as it is read. Nothing is unpacked to disk.
+///
+/// The check and the read use one open file (audit R4b), so the bytes served
+/// are the bytes checked even if the path is replaced meanwhile. A file
+/// changed in place under us is not guarded. `between` runs after the check
+/// (tests).
+fn check_hour(mut f: File, p: &Path, between: impl FnOnce()) -> io::Result<File> {
     let context = |e: io::Error| {
         let msg = e.to_string();
         let shown = p.display().to_string();
@@ -1029,18 +1054,22 @@ fn stage_hour(f: File, p: &Path, between: impl FnOnce()) -> io::Result<File> {
             format!("{msg} (found checking the hour before serving any of its blocks)"),
         )
     };
-    let decode = |f: File| {
-        node::open_file(f, p).map_err(|e| match e {
-            node::NodeError::Io(e) => e,
-            e @ node::NodeError::Record { .. } => io::Error::other(e.to_string()),
-        })
-    };
-    let mut staged = tempfile::tempfile().map_err(context)?;
-    let mut r = decode(f).map_err(context)?;
-    io::copy(&mut r, &mut staged).map_err(context)?;
+    {
+        // A clone shares the file offset: finish with it before rewinding.
+        let mut r = decode_hour(f.try_clone()?, p).map_err(context)?;
+        io::copy(&mut r, &mut io::sink()).map_err(context)?;
+    }
     between();
-    staged.seek(io::SeekFrom::Start(0)).map_err(context)?;
-    Ok(staged)
+    f.seek(io::SeekFrom::Start(0))?;
+    Ok(f)
+}
+
+fn decode_hour(f: File, p: &Path) -> io::Result<Box<dyn Read>> {
+    match node::open_file(f, p) {
+        Ok(r) => Ok(Box::new(r)),
+        Err(node::NodeError::Io(e)) => Err(e),
+        Err(e @ node::NodeError::Record { .. }) => Err(io::Error::other(e.to_string())),
+    }
 }
 
 /// The other side.
@@ -2146,8 +2175,8 @@ impl Live {
 
     /// Read what the node wrote since the last call, apply every complete
     /// block, and check any new checkpoint. Never waits for the node, but
-    /// compressed hours become readable only after background validation.
-    /// Allow temporary storage for one unpacked hour per input stream.
+    /// a finished compressed hour is served only once a background check has
+    /// decoded it to its end (see the module doc).
     ///
     /// # Errors
     ///
@@ -4049,7 +4078,7 @@ mod tests {
         bytes.pop();
         std::fs::write(&file, bytes).unwrap();
         let mut t = Tail::new(Stream::Fills, d.path().to_owned());
-        t.open(file).unwrap();
+        t.open(file.clone()).unwrap();
         assert!(t.archive.is_some() && t.src.is_none());
         let end = Instant::now() + Duration::from_secs(10);
         while t.poll(1024, &mut vec![], &mut vec![]).is_ok() {
@@ -4057,7 +4086,15 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(t.out.is_empty() && t.src.is_none());
-        assert!(t.poll(1024, &mut vec![], &mut vec![]).is_err());
+        // Checked again by later polls: repair the hour and it is read.
+        let line = br#"{"block_time":"2026-12-10T12:12:12","block_number":1,"events":[]}"#;
+        std::fs::write(&file, gz(&[line.as_slice(), b"\n"].concat())).unwrap();
+        while t.out.is_empty() {
+            assert!(Instant::now() < end);
+            let _ = t.poll(1024, &mut vec![], &mut vec![]);
+            std::thread::yield_now();
+        }
+        assert_eq!(t.pop().unwrap().line, line);
     }
 
     #[test]
@@ -4071,15 +4108,16 @@ mod tests {
         bad[n - 8] ^= 0xff; // the CRC
         let swap = dir.path().join("swap.gz");
         std::fs::write(&swap, &bad).unwrap();
-        let mut r = stage_hour(File::open(&p).unwrap(), &p, || {
-            std::fs::rename(&swap, &p).unwrap()
+        let f = check_hour(File::open(&p).unwrap(), &p, || {
+            std::fs::rename(&swap, &p).unwrap();
         })
         .unwrap();
+        let mut r = decode_hour(f, &p).unwrap();
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, good);
         // And a damaged hour is refused before any of it is read.
-        assert!(stage_hour(File::open(&p).unwrap(), &p, || {}).is_err());
+        assert!(check_hour(File::open(&p).unwrap(), &p, || {}).is_err());
     }
 }
 
