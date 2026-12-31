@@ -98,6 +98,10 @@
 
 - **Fixed: `OxfordReplay` read a trade whose counterparties were lists instead of objects**, as in `"side_info": [[1], [2]]`. That is not the dataset's format and is now an error.
 
+### Breaking
+
+- `RollingFees` rejects a drop in either cumulative priority counter even when the other counter grows enough to hide the reset.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
