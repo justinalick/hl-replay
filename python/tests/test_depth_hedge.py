@@ -125,3 +125,22 @@ def test_execution_and_exposure_keep_exact_ppm_fees(ppm):
         Decimal(px * ppm) / 1_000_000 for px in (12345, 12346)
     ]
     assert result["fees"] == Decimal(24691 * ppm) / 1_000_000
+
+
+def test_ambiguous_snapshot_cannot_replenish_consumed_depth():
+    def traded(complete):
+        venues = {"A": Venue(1, 0, 0, 0, 100)}
+        engine = Exchange(venues)
+        for t, book in enumerate(
+            (Depth({}, {100: 1}), Depth({}, {}, complete), Depth({}, {100: 1}))
+        ):
+            update, tick = book.events("A", t, t)
+            engine(update)
+            for arrival in route(str(t), t, 1, 100, 100, venues, {"A": tick})[0]:
+                engine(arrival)
+        return sum(f.units for f in engine.executions)
+
+    assert traded(False) == 1
+    assert traded(True) == 2
+    with pytest.raises(ValueError, match="complete"):
+        traded("false")

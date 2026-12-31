@@ -44,6 +44,8 @@ class Depth:
     complete: bool = True
 
     def __post_init__(self):
+        if type(self.complete) is not bool:
+            raise ValueError("complete must be a boolean")
         # Capture adapters may refill their level buffers before the tape
         # runs. Both arrival and receipt must retain this exact observation.
         object.__setattr__(self, "bids", dict(self.bids))
