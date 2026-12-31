@@ -114,3 +114,42 @@ def test_a_refusal_inside_on_submit_is_not_taken_for_the_placed_order():
     with pytest.raises(RuntimeError, match="on_submit"):
         t.start(p)
     assert p.stopped and not t.refused
+
+
+@pytest.mark.parametrize("callback", ["on_submit", "on_cancel"])
+def test_all_order_hooks_see_the_same_market_cut(callback):
+    observed = []
+
+    class Advance:
+        def try_advance(self, d, key):
+            try:
+                d.step()
+            except RuntimeError:
+                pass
+
+    class Record:
+        def record(self, d, key):
+            observed.append(d.ts_ns)
+
+    setattr(Advance, callback, Advance.try_advance)
+    setattr(Record, callback, Record.record)
+    p = desk(Advance(), Record())
+    cut = p.ts_ns
+    key = p.submit("BTC", "bid", 800_000, 100)
+    if callback == "on_cancel":
+        p.cancel(key)
+    assert observed == [cut]
+    assert p.step() and p.ts_ns > cut
+
+
+def test_nested_submission_preserves_outer_hook_boundary():
+    class Nested:
+        def on_submit(self, d, key):
+            if d.orders[key].owner == "parent":
+                d.submit("BTC", "bid", 810_000, 100, owner="child")
+                with pytest.raises(RuntimeError, match="recursive"):
+                    d.step()
+
+    p = desk(Nested())
+    p.submit("BTC", "bid", 800_000, 100, owner="parent")
+    assert len(p.open) == 2 and p.step()
