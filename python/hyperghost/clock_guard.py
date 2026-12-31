@@ -66,6 +66,7 @@ class ClockGuard:
         self.drift = _ns(drift_ppb)
         self.blocked = "no_frame"
         self.window = None
+        self.last = 0
 
     def observe(self, poll, wall_ns, mono_ns, sample):
         if poll.get("reset"):
@@ -80,6 +81,10 @@ class ClockGuard:
                 max_sync_age_ns=self.sync,
                 drift_ppb=self.drift,
             )
+            # A new frame must not erase the previous monotonic check.
+            # A stream reset does not reset the host clock.
+            if mono_ns < self.last:
+                self.window = None
             if self.window:
                 self.blocked = None
                 self.last = mono_ns
