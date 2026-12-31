@@ -949,3 +949,19 @@ fn archive_intervals_must_cover_the_declared_checkpoints_once() {
         }
     }
 }
+
+#[test]
+fn archive_refuses_conflicting_copies_of_a_selected_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("copy.json");
+    let out = tmp.path().join("archive");
+    let input = fixture_input(&[(SEED, other.clone())]);
+    std::fs::write(&other, r#"[["SOL",[[],[]]]]"#).unwrap();
+    let result = extract::extract(&input, &opts(&["SOL"]), &out);
+    assert!(result.is_err_and(|e| e.to_string().contains("conflicting checkpoints")));
+    assert!(!out.join(extract::MANIFEST).exists());
+
+    // Compression and path are not part of the checkpoint.
+    std::fs::write(&other, text(&ck(SEED))).unwrap();
+    extract::extract(&input, &opts(&["SOL"]), tmp.path().join("ok")).unwrap();
+}

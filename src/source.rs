@@ -214,10 +214,22 @@ fn pick(mut cks: Vec<Checkpoint>, w: Window) -> Result<Vec<Checkpoint>, SourceEr
     if cks.is_empty() {
         return Err(missing("no checkpoint: node data needs one to start from"));
     }
-    let mut out = cks.split_off(seed_at);
+    // rposition picks the last copy. Include all copies of the seed
+    // so file ordering cannot hide a different starting queue.
+    let seed_height = cks[seed_at].height;
+    let mut out = cks.split_off(cks.partition_point(|c| c.height < seed_height));
     if let Some(t) = w.to_block {
         out.retain(|c| c.height <= t);
     }
+    for pair in out.windows(2) {
+        if pair[0].height == pair[1].height && pair[0] != pair[1] {
+            return Err(missing(format!(
+                "conflicting checkpoints at height {}",
+                pair[0].height
+            )));
+        }
+    }
+    out.dedup();
     let seed = out
         .first()
         .ok_or_else(|| missing("no checkpoint in the requested range"))?;
