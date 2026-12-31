@@ -799,25 +799,33 @@ impl Session {
     /// equal sizes stay in the same rank bin.
     fn queue_observations(&self, py: Python<'_>, horizon: u64) -> PyResult<(Vec<f64>, Vec<bool>)> {
         py.detach(|| {
-            let mut first_fill = std::collections::HashMap::new();
-            let mut end = 0;
-            if self.events.is_empty() {
-                return Err(PyValueError::new_err("the replay has no events"));
-            }
-            for event in self.events.iter() {
-                end = end.max(event.ts_ns);
-                if matches!(event.kind, EventKind::Fill { .. }) {
-                    first_fill.entry(event.oid).or_insert(event.ts_ns);
-                }
-            }
-
+            let end = self
+                .events
+                .iter()
+                .map(|e| e.ts_ns)
+                .max()
+                .ok_or_else(|| PyValueError::new_err("the replay has no events"))?;
+            // Only a live add can own a fill. Removal retires the observation
+            // even if the same ID returns within the horizon.
+            let mut pending = std::collections::HashMap::<u64, (usize, u64)>::new();
             let mut book = self.seed.clone();
             let mut ahead = Vec::new();
             let mut filled = Vec::new();
             for e in self.events.iter() {
                 book.apply(e).map_err(err)?;
-                if !matches!(e.kind, EventKind::Add { .. }) || end - e.ts_ns < horizon {
-                    continue;
+                match e.kind {
+                    EventKind::Fill { .. } => {
+                        if let Some((i, start)) = pending.remove(&e.oid) {
+                            filled[i] = (start..=start + horizon).contains(&e.ts_ns);
+                        }
+                        continue;
+                    }
+                    EventKind::Remove { .. } => {
+                        pending.remove(&e.oid);
+                        continue;
+                    }
+                    EventKind::Add { .. } if end - e.ts_ns >= horizon => {}
+                    _ => continue,
                 }
                 let mut size = 0.0;
                 for (oid, sz) in book.iter_level_orders(e.side, e.px) {
@@ -827,11 +835,8 @@ impl Session {
                     size += sz.0 as f64 / self.sz_div;
                 }
                 ahead.push(size);
-                filled.push(
-                    first_fill
-                        .get(&e.oid)
-                        .is_some_and(|&t| t >= e.ts_ns && t - e.ts_ns <= horizon),
-                );
+                pending.insert(e.oid, (filled.len(), e.ts_ns));
+                filled.push(false);
             }
             Ok((ahead, filled))
         })

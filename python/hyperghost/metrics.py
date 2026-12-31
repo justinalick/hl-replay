@@ -289,17 +289,20 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
 def _curve(ev, seed, h, bins):
     book = _Book(seed)
     end = int(ev["ts_ns"].max())
-    first_fill = {}
-    for oid, ts in ev.filter(pl.col("kind") == "fill").select("oid", "ts_ns").iter_rows():
-        first_fill.setdefault(oid, ts)
+    pending = {}
     ahead, filled = [], []
     for ts, kind, oid, side, px, after, ib in ev.select("ts_ns", "kind", "oid", "side", "px", "size_after",
                                                         _ib(ev)).iter_rows():
         book.apply(kind, oid, side, px, after, ib)
         if kind == "add" and ts + h <= end:
-            f = first_fill.get(oid)
+            pending[oid] = (len(filled), ts)
             ahead.append(book.ahead(oid))
-            filled.append(f is not None and ts <= f <= ts + h)
+            filled.append(False)
+        elif kind == "remove":
+            pending.pop(oid, None)
+        elif kind == "fill" and oid in pending:
+            i, start = pending.pop(oid)
+            filled[i] = start <= ts <= start + h
     return _queue_bins(ahead, filled, bins)
 
 
