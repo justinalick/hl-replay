@@ -60,10 +60,11 @@ class FrameGuard:
         self._height = height
         self._received = time.monotonic_ns()
         self._stamp = stamp
-        self._initial_age = time.time_ns() - stamp
+        self._age_bound = time.time_ns() - stamp
+        self._checked = self._received
         if distance > self._distance:
             self._blocked = "unverified"
-        elif self._initial_age < 0:
+        elif self._age_bound < 0:
             self._blocked = "future"
         else:
             self._blocked = None
@@ -72,12 +73,16 @@ class FrameGuard:
     def reason(self):
         """Recheck even during silence. An expired frame stays expired."""
         if self._blocked is None:
-            elapsed = time.monotonic_ns() - self._received
+            now = time.monotonic_ns()
             age = time.time_ns() - self._stamp
-            if age < 0 or elapsed < 0:
+            if age < 0 or now < self._checked:
                 self._blocked = "clock"
-            elif elapsed > self._silence:
+            elif now - self._received > self._silence:
                 self._blocked = "silent"
-            elif max(age, self._initial_age + elapsed) > self._age:
-                self._blocked = "stale"
+            else:
+                # A rollback cannot undo age observed on an earlier timer tick.
+                self._age_bound = max(age, self._age_bound + now - self._checked)
+                self._checked = now
+                if self._age_bound > self._age:
+                    self._blocked = "stale"
         return self._blocked
