@@ -89,6 +89,7 @@ class Portfolio:
         self.states = {}
         self.open = {}
         self._pending_cancels = {}
+        self._competition_cuts = set()
         self.fills = []
         self.new_fills = ()
         self.positions = {}
