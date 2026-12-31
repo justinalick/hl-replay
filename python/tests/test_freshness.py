@@ -31,7 +31,10 @@ def test_silence(clock, guard):
     assert guard.reason() is None
     clock.mono += 1
     assert guard.reason() == "silent"
+    # Receipt restarts silence. The unchanged timestamp is now 11 ns old.
     guard.observe(frame(2))
+    assert guard.reason() == "stale"
+    guard.observe(frame(3, stamp=100))
     assert guard.reason() is None
 
 
@@ -90,4 +93,30 @@ def test_rollback_after_timer_check_does_not_extend_lifetime(clock, guard):
     guard.observe(frame(None))
     assert guard.reason() == "stale"
     guard.observe(frame(2, stamp=103))
+    assert guard.reason() is None
+
+
+def test_new_height_cannot_rejuvenate_old_exchange_time(clock, guard):
+    guard.observe(frame(stamp=95))
+    clock.now, clock.mono = 105, 11
+    assert guard.reason() is None
+    # Two more ns passed, but exchange time advanced by only one. A wall
+    # rollback at the exact arrival of the new block cannot hide this.
+    clock.now, clock.mono = 103, 13
+    guard.observe(frame(2, stamp=96))
+    assert guard.reason() == "stale"
+    guard.observe(frame(3, stamp=103))
+    assert guard.reason() is None
+    # The conservative upper bound does not validate a future timestamp.
+    guard.observe(frame(4, stamp=104))
+    assert guard.reason() == "future"
+
+
+def test_receipt_cannot_move_the_elapsed_time_anchor_backwards(clock, guard):
+    guard.observe(frame())
+    clock.mono = 9
+    guard.observe(frame(2, stamp=99))
+    assert guard.reason() == "clock"
+    clock.mono = 11
+    guard.observe(frame(3, stamp=99))
     assert guard.reason() is None

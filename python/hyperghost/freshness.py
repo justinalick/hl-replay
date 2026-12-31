@@ -22,6 +22,7 @@ class FrameGuard:
         self._silence = max_silence_ns
         self._distance = max_unverified
         self._height = None
+        self._upper = None
         self._blocked = "no_frame"
         self._gap = False
 
@@ -60,11 +61,20 @@ class FrameGuard:
         self._height = height
         self._received = time.monotonic_ns()
         self._stamp = stamp
-        self._age_bound = time.time_ns() - stamp
+        wall = time.time_ns()
+        # A new receipt restarts silence, but the host clock is shared
+        # across frames. Preserve elapsed time across a wall rollback.
+        if self._upper is not None and self._received < self._checked:
+            self._blocked = "clock"
+            return
+        if self._upper is None:
+            self._upper = wall
+        else:
+            self._upper = max(wall, self._upper + self._received - self._checked)
         self._checked = self._received
         if distance > self._distance:
             self._blocked = "unverified"
-        elif self._age_bound < 0:
+        elif wall < stamp:
             self._blocked = "future"
         else:
             self._blocked = None
@@ -74,15 +84,15 @@ class FrameGuard:
         """Recheck even during silence. An expired frame stays expired."""
         if self._blocked is None:
             now = time.monotonic_ns()
-            age = time.time_ns() - self._stamp
-            if age < 0 or now < self._checked:
+            wall = time.time_ns()
+            if wall < self._stamp or now < self._checked:
                 self._blocked = "clock"
             elif now - self._received > self._silence:
                 self._blocked = "silent"
             else:
                 # A rollback cannot undo age observed on an earlier timer tick.
-                self._age_bound = max(age, self._age_bound + now - self._checked)
+                self._upper = max(wall, self._upper + now - self._checked)
                 self._checked = now
-                if self._age_bound > self._age:
+                if self._upper - self._stamp > self._age:
                     self._blocked = "stale"
         return self._blocked
