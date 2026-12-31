@@ -133,3 +133,33 @@ def test_reconciliation_validates_and_replays_iterator_evidence():
         assert tuple(report.issues) == ("gap",)
         assert tuple(report.disputed_orders) == (bid,)
         assert tuple(report.disputed_fills) == (fill,)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("pending", [True, False])
+def test_filled_update_cannot_erase_unexecuted_leaves(partial, pending):
+    journal = DropCopy(*scope, 4)
+    initial = replace(bid, oid=None, state="pending") if pending else bid
+    journal.ingest(*scope, initial)
+    if partial:
+        journal.ingest(*scope, fill)
+    done = replace(bid, remaining=0, state="filled")
+    snapshot = replace(cut, orders=(done,)) if partial else replace(
+        cut, position=4, orders=(done,), fills=()
+    )
+    for n in (10, 11):
+        journal.ingest(*scope, done)
+        view = replace(snapshot, cut=n)
+        assert "unexecuted leaves v" in journal.reconcile(n, cash, view, view).issues
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_full_execution_allows_terminal_confirmation(early):
+    journal = DropCopy(*scope, 4)
+    initial = replace(bid, oid=None, state="pending") if early else bid
+    done = replace(bid, remaining=0, state="filled")
+    trade = replace(fill, lots=10)
+    for event in (initial, trade, done):
+        journal.ingest(*scope, event)
+    view = replace(cut, orders=(done,), fills=(trade,), position=14)
+    assert journal.reconcile(10, cash, view, view).ready

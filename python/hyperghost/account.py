@@ -133,6 +133,7 @@ class DropCopy:
         self._directions = {}
         self._fills = {}
         self._issues = set()
+        self._early_lots = {}
         self._last = -1
         self._resume_after = -1
 
@@ -166,6 +167,13 @@ class DropCopy:
                 return
             if event.oid is not None:
                 self._direction(event.oid, event.remaining or (old.remaining if old else 0))
+            # Once bound, each execution decrements leaves in the fill
+            # handler. A status alone cannot consume the outstanding lots.
+            # Before binding, fills instead accumulate by venue ID. A
+            # working acknowledgement already includes these executions.
+            early = self._early_lots.pop(event.oid, 0)
+            if event.state == "filled" and old and old.remaining != early:
+                self._issues.add(f"unexecuted leaves {event.oid}")
             self._orders[event.client] = event
         elif isinstance(event, Fill):
             key = (event.oid, event.trade)
@@ -187,6 +195,8 @@ class DropCopy:
                         remaining=leaves,
                         state=order.state if leaves else "filled",
                     )
+            else:
+                self._early_lots[event.oid] = self._early_lots.get(event.oid, 0) + event.lots
         else:
             raise TypeError("expected Order or Fill")
 
