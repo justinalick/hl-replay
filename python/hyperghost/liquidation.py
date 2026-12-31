@@ -7,12 +7,14 @@ breach cancels outstanding instructions and freezes discretionary orders.
 The first eligible pass can reduce large positions by 20%. Subsequent
 passes during cooldown attempt the balance. All legs in a distressed
 pool are attempted together, a scenario policy. Backstop eligibility is
-reported without fabricating fills. The caller supplies marks and tiers.
+reported without fabricating fills. A leg the venue refuses, as in a
+halted market, is tried again at the next cut. The simulator rejects an
+order worth under $10 at its limit, so keep limits near the market. The caller supplies marks and tiers.
 """
 
 from fractions import Fraction
 
-from .portfolio import positive
+from .portfolio import Refused, positive
 
 NS = 10**9
 
@@ -45,7 +47,7 @@ class Liquidator:
 
     def before_submit(self, d, r):
         if not self._sending and self.margin.pools.get(r.market) in self.blocked:
-            raise ValueError("pool in liquidation")
+            raise Refused("pool in liquidation")
 
     def on_clock(self, d):
         for f in d.new_fills:
@@ -90,6 +92,8 @@ class Liquidator:
                         "ioc",
                         owner="liquidator",
                     )
+                except Refused:
+                    continue  # a halted market: try again at the next cut
                 finally:
                     self._sending = False
                 self.pending[k] = mark

@@ -5,10 +5,11 @@ each scheduled instant issues one bounded IOC. A delay skips missed slots.
 While a child is pending no further quantity is committed. Missed volume
 can catch up at up to three times the normal slice. This models fixed
 intervals using initial midpoint, with no random jitter or private venue
-scheduler. Cancel stops future slices, in-flight fills still count.
+scheduler. A slice that another hook refuses (margin, a halt) is listed in
+refused and counts as missed volume. Cancel stops future slices, in-flight fills still count.
 """
 
-from .portfolio import positive
+from .portfolio import Refused, positive
 
 NS = 10**9
 
@@ -22,6 +23,7 @@ class Twap:
         self.limit = None if limit is None else positive(limit)
         self.start_ns = None
         self.children = []
+        self.refused = []
         self.canceled = False
         self.filled = self.slot = 0
 
@@ -40,7 +42,12 @@ class Twap:
         )
         if value < 100:
             raise ValueError("minimum parent value is 100")
-        self.count = min(1 + self.duration // (30 * NS), value // 10, self.lots)
+        # Every slice must be worth $10 at its own limit, which is 3% under
+        # the midpoint when selling.
+        unit = 10 ** sum(d.decimals(self.market))
+        low = (b[0][0] + a[0][0]) * (100 if self.side == "bid" else 97)
+        least = -(-10 * unit * 200 // low)
+        self.count = min(1 + self.duration // (30 * NS), self.lots // least)
         if self.count < 2:
             raise ValueError("insufficient lots")
         self.start_ns = d.ts_ns
@@ -81,6 +88,9 @@ class Twap:
             3 * self.lots // self.count,
         )
         if size > 0 and price > 0:
-            self.children.append(
-                d.submit(self.market, self.side, price, size, "ioc", owner="twap")
-            )
+            try:
+                key = d.submit(self.market, self.side, price, size, "ioc", owner="twap")
+            except Refused as exc:
+                self.refused.append((d.ts_ns, size, str(exc)))
+            else:
+                self.children.append(key)

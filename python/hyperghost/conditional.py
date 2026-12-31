@@ -5,12 +5,13 @@ strategy clock that sees the crossing, then ordinary simulated latency.
 Market legs are IOC within 10% of trigger, rounded inward. Limit legs are
 GTC. Optional group names link alternatives (first trigger wins). Children
 wait for full parent execution. Canceling a partial parent kills its children.
-Quantities are fixed, without an implied reduce-only guarantee.
+A triggered order that another hook refuses (margin, a halt) is gone, and
+results holds the reason. Quantities are fixed, without an implied reduce-only guarantee.
 """
 
 from dataclasses import dataclass
 
-from .portfolio import positive
+from .portfolio import Refused, positive
 
 
 @dataclass(frozen=True)
@@ -94,15 +95,17 @@ class Triggers:
                     unit = 10 ** d.decimals(t.market)[0]
                     step = min(unit, 10 ** max(0, len(str(px)) - 5))
                     price = px // step * step if buy else (px + step - 1) // step * step
-                key = d.submit(
-                    t.market,
-                    t.side,
-                    price,
-                    t.lots,
-                    "gtc" if t.limit else "ioc",
-                    owner="trigger",
-                )
-                self.results[i] = key
+                try:
+                    self.results[i] = d.submit(
+                        t.market,
+                        t.side,
+                        price,
+                        t.lots,
+                        "gtc" if t.limit else "ioc",
+                        owner="trigger",
+                    )
+                except Refused as exc:
+                    self.results[i] = f"refused: {exc}"
                 del self.waiting[i]
                 del self.activation[i]
                 if t.group is not None:

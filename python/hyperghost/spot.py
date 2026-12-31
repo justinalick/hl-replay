@@ -7,7 +7,7 @@ Balances in base lots and quote atoms (1e-8), before token fees.
 """
 
 from . import _Replay, _paths, load_node
-from .portfolio import positive
+from .portfolio import Refused, positive
 
 
 class SpotReplay(_Replay):
@@ -66,7 +66,7 @@ class CashAccount:
         if reserved + hold(r, positive(r.lots)) > (
             self.quote if r.side == "bid" else self.base
         ):
-            raise ValueError("insufficient spot balance")
+            raise Refused("insufficient spot balance")
 
     def on_block(self, p):
         for f in p.new_fills:

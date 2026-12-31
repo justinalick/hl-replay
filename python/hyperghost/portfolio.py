@@ -15,6 +15,7 @@ Extensions can implement before_submit(desk, request), on_submit(desk,
 key), on_cancel(desk, key), before_match(desk), on_block(desk), or
 on_clock(desk). before_match is reserved for venue interventions. on_block
 runs after fills, on_clock after all accounting. Hooks run in input order.
+before_submit raises Refused to turn an order down.
 An error in accounting stops the run. Use a fresh instance for each run.
 """
 
@@ -55,6 +56,14 @@ class Fill:
     lots: int
     liquidity: str
     signed: int
+
+
+class Refused(ValueError):
+    """The venue would refuse this order. The run goes on without it.
+
+    Raise it from before_submit. Any other error there means the setup is
+    wrong, and stops the run if a hook sent the order.
+    """
 
 
 def positive(x):

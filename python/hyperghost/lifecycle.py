@@ -9,7 +9,7 @@ Start a new recording for a new listing of a settled symbol.
 """
 
 from dataclasses import dataclass
-from .portfolio import positive
+from .portfolio import Refused, positive
 
 
 @dataclass(frozen=True)
@@ -79,4 +79,4 @@ class Lifecycle:
             or r.price % tick
             or r.lots % step
         ):
-            raise ValueError("closed market or incompatible grid")
+            raise Refused("closed market or incompatible grid")
