@@ -125,3 +125,35 @@ def test_process_fields(service):
     info = service.process(os.getpid())
     assert info["peak"] >= info["rss"] > 0
     assert info["start"] > 0
+
+
+def test_only_published_checkpoint_candidates_count_as_writes(service, logs, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    plan = logs[0][0]["limits"]
+    args = SimpleNamespace(directory=tmp_path / "run", checkpoints=tmp_path / "ck",
+                           node=10, server=11, port=8000, metrics_port=9184, device="disk")
+    args.checkpoints.mkdir()
+    monkeypatch.setattr(service, "client_limits", lambda pid: (2, 500))
+    monkeypatch.setattr(service, "process", lambda pid: {})
+    monkeypatch.setattr(service, "peers", lambda pid: 1)
+    monkeypatch.setattr(service, "disk", lambda device: {"ops": 1, "ms": 1})
+    child = MagicMock(pid=12, returncode=0)
+    child.__enter__.return_value = child
+    child.poll.side_effect = [None, None, None, None, None, 0, 0]
+    monkeypatch.setattr(service.subprocess, "Popen", lambda cmd: child)
+    pending = args.checkpoints / "123456.l4_snapshot.json.tmp"
+
+    def between_samples(_):
+        if pending.exists():
+            pending.rename(args.checkpoints / "123456.l4_snapshot.json")
+        else:
+            for name in (pending.name, "watch.log", "replica_cmds_123456", "123457.json"):
+                (args.checkpoints / name).write_bytes(b"" if name == "123457.json" else b"[1]")
+
+    monkeypatch.setattr(service.time, "sleep", between_samples)
+    service.capture(args, plan)
+    rows = [json.loads(line) for line in (args.directory / "host.jsonl").read_text().splitlines()]
+    assert [len(r["checkpoint_writes"]) for r in rows if r["kind"] == "sample"] == [0, 0, 1]
