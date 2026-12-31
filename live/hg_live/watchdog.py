@@ -1,0 +1,111 @@
+"""Standalone supervisor. Cancel requests are journaled locally, never sent."""
+
+import argparse
+import time
+
+from .journal import Journal
+from .strategy import integer
+
+
+class Watchdog:
+    def __init__(self, journal):
+        self.j = journal
+        journal.db.executescript("""
+        CREATE TABLE IF NOT EXISTS protection(id INTEGER PRIMARY KEY CHECK(id=1),
+          heartbeat_until INTEGER, cancel_at INTEGER, confirmed_day INTEGER, triggers INTEGER);
+        INSERT OR IGNORE INTO protection VALUES(1,0,0,0,0);
+        CREATE TABLE IF NOT EXISTS sweep(client TEXT, oid INTEGER, epoch INTEGER,
+          PRIMARY KEY(client,epoch));
+        """)
+
+    def scheduled(self, now_ms, due_ms, used, accepted):
+        integer(now_ms, 1)
+        integer(due_ms, 1)
+        if due_ms - now_ms < 5000 or integer(used) >= 10:
+            raise ValueError("dead man protection unavailable")
+        request = dict(type="scheduleCancel", time=due_ms)
+        with self.j.tx() as db:
+            self.j.write(db, "schedule", dict(action=request, accepted=accepted))
+            if accepted is True:
+                db.execute(
+                    "UPDATE protection SET cancel_at=?,confirmed_day=?,triggers=?",
+                    (due_ms, due_ms // 86400000, used),
+                )
+        return request
+
+    def beat(self, epoch, mono_ns, ttl_ns):
+        deadline = integer(integer(mono_ns, 1) + integer(ttl_ns, 1))
+        with self.j.tx() as db:
+            if not db.execute(
+                "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (epoch,)
+            ).fetchone():
+                raise PermissionError("fenced writer")
+            db.execute("UPDATE protection SET heartbeat_until=?", (deadline,))
+
+    def tick(self, now_ns, wall_ms, guard_ms=1000):
+        integer(guard_ms, 1)
+        with self.j.tx() as db:
+            c = db.execute("SELECT * FROM control").fetchone()
+            p = db.execute("SELECT * FROM protection").fetchone()
+            if not c["stopped"]:
+                if (
+                    0 < now_ns < p["heartbeat_until"]
+                    and 0 < wall_ms
+                    and wall_ms + guard_ms < p["cancel_at"]
+                    and p["triggers"] < 10
+                ):
+                    return ()
+                db.execute(
+                    "UPDATE control SET stopped=1,reason='watchdog',epoch=epoch+1"
+                )
+                self.j.write(db, "stop", dict(reason="watchdog", at=now_ns))
+            epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
+            outstanding = []
+            for client, oid in db.execute(
+                "SELECT client,oid FROM orders WHERE leaves!=0"
+            ):
+                row = db.execute(
+                    "SELECT oid FROM sweep WHERE client=? AND epoch=?", (client, epoch)
+                ).fetchone()
+                if row is None or row[0] != oid:
+                    self.j.write(
+                        db,
+                        "cancel_requested",
+                        dict(client=client, oid=oid, epoch=epoch),
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO sweep VALUES(?,?,?)",
+                        (client, oid, epoch),
+                    )
+                outstanding.append(client)
+            return tuple(outstanding)
+
+    def report(self, now_ns, max_age):
+        with self.j.tx() as db:
+            t = db.execute("SELECT * FROM totals").fetchone()
+            if not t["verified_ns"] or not 0 <= now_ns - t["verified_ns"] < max_age:
+                return None, None
+            return (
+                not db.execute("SELECT 1 FROM orders WHERE leaves!=0").fetchone(),
+                t["position"] == 0,
+            )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("path", "account", "market"):
+        parser.add_argument(name)
+    args = parser.parse_args()
+    j = Journal(args.path, args.account, args.market)
+    guard = Watchdog(j)
+    try:
+        while True:
+            guard.tick(time.monotonic_ns(), time.time_ns() // 1000000)
+            time.sleep(0.05)
+    finally:
+        j.stop("watchdog exited")
+        j.close()
+
+
+if __name__ == "__main__":
+    main()
