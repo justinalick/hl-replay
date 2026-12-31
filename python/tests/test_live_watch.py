@@ -65,3 +65,30 @@ def test_readding_a_live_order_cannot_leave_an_orphan_level(watch):
     assert book.levels["B"] == {"100": {1: "3"}}
     book.apply(dict(height=2, book_diffs=[dict(oid=1, raw_book_diff="remove"), add]))
     assert book.levels["B"] == {"99": {1: "2"}}
+
+
+@pytest.mark.parametrize("first, late", [("update", 12), ("update", 11), ("status", 11)])
+def test_watcher_refuses_changes_to_a_completed_height(watch, first, late):
+    import json
+
+    class Stream(list):
+        def send(self, *args):
+            pass
+
+    def update(h):
+        changes = dict(coin="SOL", height=h, book_diffs=[])
+        return json.dumps(dict(channel="l4Book", data=dict(Updates=changes)))
+
+    snapshot = dict(coin="SOL", height=10, levels=[[], []])
+    start = json.dumps(dict(channel="l4Book", data=dict(Snapshot=snapshot)))
+    status = json.dumps(dict(channel="status", data=dict(head=12)))
+    initial = [start, status if first == "status" else update(12)]
+    marks = []
+    with pytest.raises(ValueError, match="height"):
+        watch.books_of(Stream(initial + [update(late)]), ["SOL"],
+                       mark=lambda c, book, h: marks.append(h))
+    assert len(marks) == 1
+    # Quiet blocks need no update, and status can repeat the same head.
+    watch.books_of(Stream(initial + [status, status, update(20)]), ["SOL"])
+    with pytest.raises(ValueError, match="height"):
+        watch.books_of(Stream(initial + [update(20), status]), ["SOL"])
