@@ -341,7 +341,7 @@ mod tests {
         let mut notes = vec![];
         live.receive_checkpoint(&mut notes);
         assert!(live.book("SOL").is_none(), "head {head}: {notes:?}");
-        assert!(notes.is_empty());
+        assert_eq!(notes, [] as [Note; 0]);
         let current = head - 2;
         let (tx, rx) = std::sync::mpsc::channel();
         live.loading = Some(rx);
