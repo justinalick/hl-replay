@@ -34,3 +34,22 @@ def test_reject_forward_volume():
 def test_empty_tier_is_an_invalid_schedule(tiers):
     with pytest.raises(ValueError, match="invalid fee schedule"):
         RollingFees(tiers)
+
+
+@pytest.mark.parametrize("invalid", [float(21000 * DAY - 1), float("nan")])
+def test_fee_clock_rejects_inexact_instants_before_pruning_history(invalid):
+    fees = RollingFees([(0, 100, 200), (100, -5, 100)], days=1, history={20998: 100})
+    with pytest.raises(ValueError, match="clock"):
+        fees.advance(invalid)
+    assert fees.day is None
+    assert fees.volume == {20998: 100}
+    assert fees.advance(21000 * DAY - 1)[1] == -5
+    assert fees.advance(21000 * DAY)[1] == 100
+
+
+@pytest.mark.parametrize("invalid", [True, -1])
+def test_fee_clock_requires_nonnegative_nanoseconds(invalid):
+    fees = RollingFees([(0, 100, 200)])
+    with pytest.raises(ValueError, match="clock"):
+        fees.advance(invalid)
+    assert fees.day is None
