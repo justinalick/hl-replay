@@ -609,6 +609,8 @@ impl Checkpoint {
 
 #[derive(Deserialize)]
 struct CkOrder<'a> {
+    #[serde(default, borrow)]
+    coin: Option<&'a str>,
     #[serde(borrow)]
     side: &'a str,
     #[serde(rename = "limitPx", borrow)]
@@ -790,6 +792,9 @@ pub fn read_checkpoint(
         for o in v {
             let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
             if let Some(c) = ck_order(o, scale)? {
+                if let Some(other) = o.coin.filter(|&name| name != coin) {
+                    return Err(format!("oid {} belongs to {other}, expected {coin}", o.oid));
+                }
                 out.push(c);
             }
         }
