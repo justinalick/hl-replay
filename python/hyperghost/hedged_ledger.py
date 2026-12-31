@@ -14,6 +14,12 @@ def _d(value):
     return result
 
 
+def _account(key):
+    if not isinstance(key, tuple) or len(key) != 2:
+        raise TypeError("expected a (venue, currency) tuple")
+    return key
+
+
 def _price(value):
     result = _d(value)
     if result <= 0:
@@ -42,8 +48,8 @@ class Ledger:
         self._posted = {}
         self.series = []
         self._last = -1
-        for (venue, ccy), value in opening.items():
-            self.cash[venue, ccy]["capital"] = _d(value)
+        for account, value in opening.items():
+            self.cash[_account(account)]["capital"] = _d(value)
 
     def _post(self, key, ns, entries, positions=()):
         record = ns, entries, positions
@@ -76,6 +82,8 @@ class Ledger:
         return True
 
     def trade(self, key, ns, instrument, units, price, *, fee=0, priority=0):
+        if not isinstance(instrument, tuple):
+            raise TypeError("expected a (venue, currency, market) tuple")
         venue, ccy, market = instrument
         qty = _d(units)
         if not qty or not all((venue, ccy, market)):
@@ -104,7 +112,7 @@ class Ledger:
         )
 
     def funding(self, key, ns, account, amount):
-        return self._post(key, ns, ((account, "funding", _d(amount)),))
+        return self._post(key, ns, ((_account(account), "funding", _d(amount)),))
 
     def transfer(self, key, ns, source, destination, ccy, amount):
         amount = _price(amount)
