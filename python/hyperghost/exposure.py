@@ -50,6 +50,7 @@ class ShadowLimits:
         self._disputed_orders = {}
         self._disputed_fills = set()
         self._known = set()
+        self._reserved_lots = {}
         self._cut = -1
         self._clear_cut()
 
@@ -96,6 +97,24 @@ class ShadowLimits:
                     or order.remaining * intent.remaining < 0
                 ):
                     raise ValueError("reservation identity conflict")
+        # The journal may never have seen the original reservation. Charge
+        # cumulative executions and live leaves against it even after ack.
+        if self._reserved_lots:
+            available = {}
+            for order in view.orders:
+                limit = self._reserved_lots.get(order.client)
+                if limit is None:
+                    continue
+                left = limit - abs(order.remaining)
+                if left < 0:
+                    raise ValueError("order exceeds reservation")
+                if order.oid is not None:
+                    available[order.oid] = left
+            for fill in view.fills:
+                if fill.oid in available:
+                    available[fill.oid] -= abs(fill.lots)
+                    if available[fill.oid] < 0:
+                        raise ValueError("execution exceeds reservation")
         return indexed
 
     def refresh(self, report: Reconciliation):
@@ -160,6 +179,7 @@ class ShadowLimits:
             breach = high > self._absolute if lots > 0 else low < -self._absolute
             if breach or gross > self._gross:
                 return False
+            self._reserved_lots[client] = abs(lots)
             self._pending[client] = intent
             self._totals = low, high, gross
             return True
