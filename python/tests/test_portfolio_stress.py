@@ -32,3 +32,19 @@ def test_joint_scenario_leaves_actual_account_intact():
     assert a.cash["pool"] == 200 and a.marks["X"] == 100
     with pytest.raises(ValueError):
         stress(d, a, Shock(depth={"X": 10001}))
+
+
+def test_offline_markets_stay_offline_across_repeated_stress_runs():
+    margin = Margin({"c": 100}, {"X": "c"}, {"X": [(0, 2)]}, {"X": 100})
+    desk = NS(
+        positions={"X": 4},
+        ts_ns=1,
+        open={},
+        stopped=False,
+        depth=lambda m, n: ([(99, 4)], []),
+    )
+    shock = Shock(offline=iter(["X"]))
+    for _ in range(2):
+        assert stress(desk, margin, shock)["exits"]["X"] == {
+            "cost": 0, "remaining": 4, "exited": 0
+        }
