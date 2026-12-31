@@ -80,3 +80,14 @@ def test_resync(guard):
 def test_limits(bad):
     with pytest.raises(ValueError):
         freshness.FrameGuard(max_age_ns=bad, max_silence_ns=1, max_unverified=1)
+
+
+def test_rollback_after_timer_check_does_not_extend_lifetime(clock, guard):
+    guard.observe(frame(stamp=95))
+    clock.now, clock.mono = 105, 11
+    assert guard.reason() is None  # Age is exactly the allowed 10 ns.
+    clock.now, clock.mono = 103, 12
+    guard.observe(frame(None))
+    assert guard.reason() == "stale"
+    guard.observe(frame(2, stamp=103))
+    assert guard.reason() is None
