@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hyperghost-live"
+version = "0.1.0"
+description = "Offline execution rehearsals and read-only account capture for Hyperghost"
+dependencies = ["websockets>=14,<17"]
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.11"
+
+[project.optional-dependencies]
+signing = ["eth-account==0.13.7", "msgpack>=1.1,<2", "eth-utils>=5,<7"]
+test = ["pytest>=8", "eth-account==0.13.7", "msgpack>=1.1,<2", "eth-utils>=5,<7"]
+
+[tool.maturin]
+module-name = "hg_live._oms"
+features = ["extension"]
+python-source = "."
