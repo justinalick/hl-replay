@@ -87,6 +87,17 @@ def test_missing_peer_and_restart(service, logs):
     assert {"server_restart", "host_gap_or_clock_step", "no_peers"} <= set(errors)
 
 
+def test_optional_memory_series_cannot_mask_missing_base_gauge(service, logs):
+    host, watch = logs
+    for row in watch:
+        if row["kind"] == "metrics":
+            values = row["values"]
+            values['hyperghost_memory_bytes{part="order_statuses"}'] = 21
+    assert service.evaluate(host, watch, True)["passed"]
+    del watch[0]["values"]['hyperghost_memory_bytes{part="books_at_checkpoint"}']
+    assert "missing_telemetry" in service.evaluate(host, watch, True)["failures"]
+
+
 def test_growth_and_incomplete_coverage(service, logs):
     host, watch = logs
     for row in watch[-350:]:
