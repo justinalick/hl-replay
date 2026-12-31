@@ -3251,7 +3251,12 @@ impl Live {
         if let Some(h) = height_in_name(&p).filter(|&h| h < u64::MAX) {
             let floor = self.base_height.unwrap_or(0);
             if self.base_height.is_none() || h > floor {
-                self.pending.entry(h).or_insert_with(|| p.clone());
+                // A different path lost this turn, but may be the only
+                // readable copy. Leave it eligible for the next scan.
+                let std::collections::btree_map::Entry::Vacant(slot) = self.pending.entry(h) else {
+                    return;
+                };
+                slot.insert(p.clone());
             }
             self.tried.insert(p);
         } else if p
@@ -3860,6 +3865,40 @@ mod tests {
         }
         assert_eq!(live.pending.get(&123_456), Some(&target));
         assert!(live.base_height.is_none());
+    }
+
+    #[test]
+    fn a_failed_checkpoint_does_not_hide_an_alternate_at_the_same_height() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let bad = dir.join("123456.json");
+        let good = dir.join("backup-123456.json");
+        std::fs::write(&bad, "incomplete").unwrap();
+        std::fs::write(&good, r#"[["SOL",[[],[]]]]"#).unwrap();
+        live.consider_checkpoint(bad.clone());
+        live.consider_checkpoint(good.clone());
+        live.head = Some(123_457);
+        live.log_from = Some(123_457);
+        let mut notes = vec![];
+        for _ in 0..2 {
+            live.try_checkpoint(&mut notes);
+            let start = Instant::now();
+            while live.loading.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                live.receive_checkpoint(&mut notes);
+                std::thread::yield_now();
+            }
+            live.scan_checkpoints(true).unwrap();
+        }
+        assert!(matches!(&notes[0], Note::BadCheckpoint { file, .. } if file == &bad));
+        assert_eq!(live.health(), &Health::Serving { verified: 123_456 });
     }
 
     #[test]
