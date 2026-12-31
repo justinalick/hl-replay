@@ -43,13 +43,17 @@ def checkpoint(book):
 
 
 def replay(book, db):
+    replay_account(book.j.account, db)
+
+
+def replay_account(account, db):
     Journal.verify(db)
     copy = sqlite3.connect(":memory:", isolation_level=None)
     copy.row_factory = sqlite3.Row
     scratch = object.__new__(Journal)
     from threading import RLock
 
-    scratch.db, scratch.lock, scratch.account = copy, RLock(), book.j.account
+    scratch.db, scratch.lock, scratch.account = copy, RLock(), account
     copy.executescript("""CREATE TABLE control(version,stopped,reason,epoch);
         INSERT INTO control VALUES(0,1,'scratch',0);
         CREATE TABLE events(seq INTEGER PRIMARY KEY,kind,body,hash);""")
