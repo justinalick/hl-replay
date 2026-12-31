@@ -98,9 +98,24 @@
 
 - **Fixed: `OxfordReplay` read a trade whose counterparties were lists instead of objects**, as in `"side_info": [[1], [2]]`. That is not the dataset's format and is now an error.
 
-### Breaking
+- **New, not in any package: an offline rehearsal of sending orders** ([`live/`](https://github.com/justinalick/hyperghost/tree/main/live)). It records an account's private streams, reserves risk before an order, signs with a throwaway or testnet key, keeps a journal, compares the account with the venue and recovers after a crash. It cannot send an order: the send function always raises. Every status Hyperliquid documents for the end of an order is handled, and 3,051 recorded post-only orders of the public xyz:GOLD window went through its ledger with no dispute. **Still can't do:** trade, sign for mainnet, or clear by itself an order that was reserved and never signed. It has not met a real account.
 
-- `RollingFees` rejects a drop in either cumulative priority counter even when the other counter grows enough to hide the reset.
+- **Fixed: more ways the account checks of 0.15.0 could open, or accept a contradiction.**
+  - `withdrawal.InhibitAudit` starts its count of clean cuts again when anything traded or changed in between, keeps what a revised cut at the same height showed, and does not clear on an execution on the wrong side.
+  - `exposure.ShadowLimits` stays shut after an execution on the wrong side, a revised cut, or an acknowledgment or fill beyond the size reserved. Evidence from a refresh that failed is kept.
+  - `account.DropCopy` refuses a fill on a rejected order in whichever order the two arrive, a `filled` status that its fills do not add up to, and more fills than the order's size even when a cancel hides them. It remembers an order's side after it ends, and a finished order can still learn its venue ID once.
+  - `deadline.DecisionGate` looks at the age of its data again just before it tells the supervisor to recover.
+  - `freshness` keeps the greatest age a frame reached at any timer check, so a system clock set back cannot make it fresh again.
+
+- **Fixed: `metrics` when an order ID comes back after it was removed.** `order_lifetimes`, `cancel_to_fill`, `queue_fill_curve` and `depth_survival` mixed the two orders. The bundled SOL and BTC recordings hold no such ID, and their tables are the same as before.
+
+- **Fixed: live mode after trouble.** A verification load that came back late could count for blocks it did not cover. If the first copy of a checkpoint was damaged, a good second copy was not tried. A record that contradicted an earlier one was forgotten when the next read failed. A block time that fell back to 1970 did not stop delivery. With `poll_block`, a poll no longer reads a whole backlog ahead of the block it returns.
+
+- **Fixed: a cloned simulator shared queue state with its source** in the priority-fee model, so a cancel in one copy could move your place in the other. A queue that is passed by more than `u64::MAX` lots no longer panics or wraps.
+
+- **Fixed:** `spot` recordings say which checkpoints they were checked against. `unwind` cost quantiles could come from the next rank because of float rounding. The terminal could reuse a queue it had cached from a database transaction that was then rolled back.
+
+- Live mode reads the node's compact book-diff lines with a parser of its own and falls back to the general one for anything else. On 10 million damaged lines the two never disagreed. Any gain in speed is within the noise of our runs.
 
 ## 0.15.0 (2026-12-28)
 

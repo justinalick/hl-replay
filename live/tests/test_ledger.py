@@ -1,5 +1,12 @@
+import gzip
+import json
+from collections import defaultdict
+from pathlib import Path
+
 import pytest
 
+from hg_live.feed import normalize
+from hg_live.gateway import Instrument
 from hg_live.journal import Journal
 from hg_live.ledger import DISPOSITIONS, Ledger, execution_summary
 from hg_live.strategy import Intent
@@ -87,6 +94,65 @@ def test_cancel_with_unexplained_size_keeps_the_risk(book, left):
 def test_unknown_disposition_keeps_the_risk(book, name):
     assert not book.ingest(dict(status, status=name, leaves=0))
     assert book.snapshot(book.j.db)["working"][0][2] == 10
+
+
+def test_recorded_post_only_orders_end_with_no_dispute(tmp_path):
+    """Real xyz:GOLD orders from the public fixture, each run as our own."""
+    folder = Path(__file__).parents[2] / "tests/fixtures/node_hip3"
+    name = "xyzGOLD_1260580001_1260590000_node_{}.jsonl.gz"
+    account, gold = "0x" + "b" * 40, Instrument("xyz:GOLD", 1, 4, 1)
+    seen = defaultdict(list)
+    with gzip.open(folder / name.format("fills"), "rt") as f:
+        for block in map(json.loads, f):
+            for _, row in block["events"]:
+                seen[row["oid"]].append((block["block_number"], 0, row))
+    traded = set(seen)
+    with gzip.open(folder / name.format("order_statuses"), "rt") as f:
+        for block in map(json.loads, f):
+            for row in block["events"]:
+                oid = row["order"]["oid"]
+                seen[oid].append((block["block_number"], 1, row))
+
+    def update(row, client):
+        order = dict(row["order"], cloid=client)
+        data = [dict(order=order, status=row["status"], statusTimestamp=1)]
+        return dict(channel="orderUpdates", data=data)
+
+    j = Journal(tmp_path / "gold", account, gold.symbol)
+    b = Ledger(j)
+    ends = defaultdict(int)
+    for oid, rows in seen.items():
+        rows.sort(key=lambda x: x[:2])
+        updates = [row for _, is_status, row in rows if is_status]
+        if not updates or updates[0]["order"]["tif"] != "Alo":
+            continue
+        start, end = updates[0]["status"], updates[-1]["status"]
+        if start not in ("open", "badAloPxRejected") or end == "open":
+            continue
+        # Every one that traded, and some of each of the others.
+        if oid not in traded and ends[end, False] >= 30:
+            continue
+        ends[end, oid in traded] += 1
+        client = f"0x{oid:032x}"
+        (first,) = normalize(update(updates[0], client), account, gold)
+        with j.tx() as db:
+            b.reserve(db, Intent(client, first["original"], first["limit"], 1, "maker"))
+        for _, is_status, row in rows:
+            message = (
+                update(row, client)
+                if is_status
+                else dict(channel="userFills", data=dict(user=account, fills=[row]))
+            )
+            for event in normalize(message, account, gold):
+                assert b.ingest(event), (end, event)
+    assert b.snapshot(j.db)["working"] == []
+    assert set(ends) == {
+        ("filled", True),
+        ("canceled", True),
+        ("canceled", False),
+        ("badAloPxRejected", False),
+    }
+    j.close()
 
 
 def test_contradiction_before_binding(book):

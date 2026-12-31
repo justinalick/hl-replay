@@ -2,6 +2,8 @@
 
 Install with `pip install hyperghost` (its `hyperghost` command includes every tool), or `cargo install --locked hyperghost --features tools` for access to `review` and `benchmark` from a Rust build. The default build includes `cost` and `matching`. Examples that read files under `tests/` or `scripts/` need a clone of the repository. The examples below work offline after installation. No wallet address, signing key or running node is required for the examples. Reports are experimental schema 1 except for multi-order matching (schemas 2 and 3). Keep account files and traces private.
 
+The repository also holds [`live/`](https://github.com/justinalick/hyperghost/tree/main/live), a separate package that rehearses sending orders offline: risk, signing, journal and recovery. It cannot send an order, and it is not part of `pip install hyperghost`.
+
 ## P0 • 01 • How much can I trade?
 
 ```sh
