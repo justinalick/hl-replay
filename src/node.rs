@@ -966,7 +966,99 @@ impl<'de> Deserialize<'de> for Payload<'de> {
     }
 }
 
+// The node emits a stable compact field order. Accept only that exact JSON
+// subset here. Reordered keys, escapes, unknown bodies and malformed input
+// all go through the compatibility decoder, including its error reporting.
+fn compact_diffs(mut s: &str) -> Option<Line<'_, DiffEv<'_>>> {
+    fn eat(s: &mut &str, prefix: &str) -> Option<()> {
+        *s = s.strip_prefix(prefix)?;
+        Some(())
+    }
+    fn string<'a>(s: &mut &'a str) -> Option<&'a str> {
+        eat(s, "\"")?;
+        let (v, rest) = s.split_once('"')?;
+        if v.bytes().any(|b| b < 32 || b == b'\\') {
+            return None;
+        }
+        *s = rest;
+        Some(v)
+    }
+    fn uint(s: &mut &str) -> Option<u64> {
+        let n = s
+            .as_bytes()
+            .iter()
+            .take_while(|x| x.is_ascii_digit())
+            .count();
+        if n == 0 || (n > 1 && s.starts_with('0')) {
+            return None;
+        }
+        let value = s[..n].parse().ok()?;
+        *s = &s[n..];
+        Some(value)
+    }
+    eat(&mut s, r#"{"local_time":"#)?;
+    string(&mut s)?;
+    eat(&mut s, r#","block_time":"#)?;
+    let block_time = string(&mut s)?;
+    eat(&mut s, r#","block_number":"#)?;
+    let block_number = uint(&mut s)?;
+    eat(&mut s, r#","events":["#)?;
+    let mut events = smallvec::SmallVec::new();
+    while s != "]}" {
+        if !events.is_empty() {
+            eat(&mut s, ",")?;
+        }
+        eat(&mut s, r#"{"user":"#)?;
+        let user = Some(Cow::Borrowed(string(&mut s)?));
+        eat(&mut s, r#","oid":"#)?;
+        let oid = uint(&mut s)?;
+        eat(&mut s, r#","coin":"#)?;
+        let coin = string(&mut s)?;
+        eat(&mut s, r#","side":"#)?;
+        let side = string(&mut s)?;
+        eat(&mut s, r#","px":"#)?;
+        let px = string(&mut s)?;
+        eat(&mut s, r#","raw_book_diff":"#)?;
+        let raw_book_diff = if eat(&mut s, r#""remove""#).is_some() {
+            Payload::Remove
+        } else if eat(&mut s, r#"{"new":{"sz":"#).is_some() {
+            let sz = string(&mut s)?;
+            let insert_before = if eat(&mut s, r#","insertBefore":"#).is_some() {
+                Some(uint(&mut s)?)
+            } else {
+                None
+            };
+            eat(&mut s, "}}")?;
+            Payload::Parsed(DiffBody::New(NewBody { sz, insert_before }))
+        } else {
+            eat(&mut s, r#"{"update":{"origSz":"#)?;
+            let orig_sz = string(&mut s)?;
+            eat(&mut s, r#","newSz":"#)?;
+            let new_sz = string(&mut s)?;
+            eat(&mut s, "}}")?;
+            Payload::Parsed(DiffBody::Update(UpdateBody { orig_sz, new_sz }))
+        };
+        eat(&mut s, "}")?;
+        events.push(DiffEv {
+            oid,
+            user,
+            coin,
+            side,
+            px,
+            raw_book_diff,
+        });
+    }
+    Some(Line {
+        block_number,
+        block_time,
+        events,
+    })
+}
+
 fn live_diffs(s: &str) -> serde_json::Result<Line<'_, DiffEv<'_>>> {
+    if let Some(fast) = compact_diffs(s) {
+        return Ok(fast);
+    }
     if let Ok(fast) = serde_json::from_str(s) {
         return Ok(fast);
     }
@@ -2997,6 +3089,33 @@ mod tests {
         };
         let msg = e.to_string();
         assert!(msg.contains("19.gz"), "{msg}");
+    }
+
+    #[test]
+    fn compact_wire_format_falls_back_on_any_deviation() {
+        let s = r#"{"local_time":"x","block_time":"t","block_number":2,"events":[{"user":"u","oid":3,"coin":"SOL","side":"B","px":"1","raw_book_diff":{"new":{"sz":"2","insertBefore":4}}}]}"#;
+        let d = compact_diffs(s).unwrap();
+        assert_eq!(d.events[0].oid, 3);
+        assert!(matches!(
+            d.events[0].raw_book_diff,
+            Payload::Parsed(DiffBody::New(NewBody {
+                insert_before: Some(4),
+                ..
+            }))
+        ));
+        for bad in [
+            s.replace(":3", ":03"),
+            s.replace(":3", ":18446744073709551616"),
+            s.replace("SOL", "S\nOL"),
+            s.replace("}]", "},]"),
+            format!("{s}x"),
+        ] {
+            assert!(compact_diffs(&bad).is_none());
+            assert!(live_diffs(&bad).is_err());
+        }
+        let extra = s.replace("\"oid\"", "\"future\":true,\"oid\"");
+        assert!(compact_diffs(&extra).is_none());
+        assert_eq!(live_diffs(&extra).unwrap().events[0].oid, 3);
     }
 
     #[test]
