@@ -2,8 +2,10 @@
 //! and deduplicates trades before applying a transition.
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "extension"))]
 type Step = Result<(&'static str, i64, i64), &'static str>;
 
+#[cfg(any(test, feature = "extension"))]
 fn reduce(state: &str, qty: i64, filled: i64, kind: &str, value: i64) -> Step {
     let total = qty.checked_abs().ok_or("size overflow")?;
     let used = filled.checked_abs().ok_or("fill overflow")?;
