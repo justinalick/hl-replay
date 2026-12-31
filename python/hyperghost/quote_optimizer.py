@@ -23,6 +23,11 @@ class Quote:
     fills: tuple
     edges: tuple
 
+    def __post_init__(self):
+        # Scenario generators may refill both buffers for the next quote.
+        object.__setattr__(self, "fills", tuple(self.fills))
+        object.__setattr__(self, "edges", tuple(self.edges))
+
 
 @dataclass(frozen=True)
 class Plan:

@@ -18,3 +18,20 @@ def test_no_crossed_quotes():
     b = Quote(102, 1, 0, (1,), (6,))
     a = Quote(101, -1, 0, (1,), (3,))
     assert optimize([[a], [b]], [1], position=0, limit=2, budget=0).quotes == (b,)
+
+
+def test_reused_scenario_buffers_cannot_change_the_winning_quote():
+    fills, edges = [1, 0], [12, 0]
+
+    def alternatives():
+        yield Quote(100, 1, 0, fills, edges)
+        fills[:] = [0, 1]
+        edges[:] = [0, 2]
+        yield Quote(100, 2, 0, fills, edges)
+
+    plan = optimize([alternatives()], [1, 1], position=0, limit=2, budget=0)
+    assert plan.net == (12, 0)
+    assert plan.inventories == (1, 0)
+    fills.clear()
+    edges.clear()
+    assert plan.quotes == (Quote(100, 1, 0, (1, 0), (12, 0)),)
