@@ -76,3 +76,40 @@ def test_day_retains_the_validated_opportunities():
 def test_omit_applies_to_every_intent_in_the_session():
     tape = replace(day, intents=(b, replace(a, at_ns=1), replace(b, at_ns=2)))
     assert replay(tape, 1, omit=iter(["b", "a"])) == replay(tape, 1, omit={"a", "b"})
+
+
+@pytest.mark.parametrize("hedged", [True, False])
+def test_small_edges_survive_large_offsetting_cash_flows(hedged):
+    from decimal import Decimal, localcontext
+
+    tape = replace(
+        day,
+        pools={
+            "maker": Pool("maker", "buy", 1, "101.12"),
+            "h": Pool("hedge", "sell", 1, "101.14"),
+        },
+        intents=(replace(a, hedge="h" if hedged else None,
+                         fee_per_lot="0.009", action_cost="0.012"),),
+        exit_bid="101.14",
+    )
+    with localcontext() as ctx:
+        ctx.prec = 4
+        result = replay(tape, 1)
+        report = frontier([tape, replace(tape, session="two")], [1], minimum=2, draws=100)
+    loss = Decimal("-0.001")
+    assert result["net"] == loss
+    assert report[0]["contribution"]["a"] == {"mean": loss, "interval": (loss, loss)}
+
+
+def test_contributions_are_paired_before_rounding():
+    from decimal import Decimal, localcontext
+
+    tape = replace(
+        day,
+        actions=4,
+        intents=(a, replace(b, action_cost="0.0001")),
+    )
+    with localcontext() as ctx:
+        ctx.prec = 4
+        summary = frontier([tape], [1])[0]
+    assert summary["contribution"]["b"]["mean"] == Decimal("-0.0001")
