@@ -354,12 +354,12 @@ mod tests {
         finish(&mut live);
         let mut notes = vec![];
         for (block, second) in [(13, 1), (14, 0)] {
-            let line = format!(
+            let record = format!(
                 r#"{{"block_number":{block},"block_time":"1970-01-01T00:00:0{second}","events":[]}}"#
             );
             let got = || super::super::Got {
                 block,
-                line: line.as_bytes().to_vec(),
+                line: record.as_bytes().to_vec(),
                 written_ns: 0,
                 fresh: false,
             };
