@@ -387,6 +387,7 @@ fn conflicting_manifest_keys_cannot_compare_equal() {
         (r#""diffs":{"#, r#""diffs":null,"diffs":{"#),
         (r#""events":2"#, r#""events":0,"events":2"#),
         (r#""orders":5"#, r#""orders":1,"orders":5"#),
+        (r#""version":1"#, r#""note":1,"note":2,"version":1"#),
     ] {
         let changed = file.replacen(key, duplicate, 1);
         assert_ne!(file, changed);
@@ -395,6 +396,24 @@ fn conflicting_manifest_keys_cannot_compare_equal() {
         assert_eq!(code, Some(2), "{duplicate}: {said}");
         assert!(said.contains("duplicate"), "{said}");
     }
+}
+
+/// A later version may name other fields in its header. The reader still
+/// says which version it met.
+#[test]
+fn a_later_manifest_version_is_named() {
+    let good = Path::new(VECTOR).join("manifest.jsonl");
+    let tmp = tempfile::tempdir().unwrap();
+    let later = tmp.path().join("later.jsonl");
+    let format = "l4 block manifest";
+    std::fs::write(
+        &later,
+        format!("{{\"format\":\"{format}\",\"version\":99,\"coins\":[\"TEST\"]}}\n"),
+    )
+    .unwrap();
+    let (code, said) = compare(&good, &later);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("version 99, not"), "{said}");
 }
 
 #[test]
