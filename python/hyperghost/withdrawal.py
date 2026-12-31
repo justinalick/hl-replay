@@ -39,6 +39,13 @@ def _conflicts(old, new):
     )
 
 
+def _executions(fills):
+    totals = {}
+    for fill in fills:
+        totals[fill.oid] = totals.get(fill.oid, 0) + abs(fill.lots)
+    return totals
+
+
 class InhibitAudit:
     """Ordered monotonic timestamps, one writer, complete cumulative account cuts."""
 
@@ -53,8 +60,11 @@ class InhibitAudit:
         self._submissions = {}
         self._suspect = {}
         self._terminal_sides = {}
+        # Bound pending orders report leaves after earlier executions.
+        prior = _executions(self._baseline.fills)
         self._pending_limits = {
-            o.client: abs(o.remaining) for o in self._baseline.orders if o.state == "pending"
+            o.client: abs(o.remaining) + prior.get(o.oid, 0)
+            for o in self._baseline.orders if o.state == "pending"
         }
         self._suspect_fills = set()
         self._dispositions = {}
@@ -102,12 +112,17 @@ class InhibitAudit:
         # on the same side need just one representative per identity.
         # A revision at the accepted watermark can add evidence. The
         # stale-cut issue above still prevents it from proving clearance.
+        executed = None
         if view.cut >= prev.cut:
             self._suspect_fills.update(view.fills)
             self._suspect_fills.update(report.disputed_fills)
             for order in chain(view.orders, report.disputed_orders):
-                if order.state == "pending":
-                    self._pending_limits.setdefault(order.client, abs(order.remaining))
+                if order.state == "pending" and order.client not in self._pending_limits:
+                    if executed is None:
+                        executed = _executions(view.fills)
+                    self._pending_limits[order.client] = (
+                        abs(order.remaining) + executed.get(order.oid, 0)
+                    )
                 history = self._suspect.setdefault(order.client, {})
                 # A proposed clean resolution must match the evidence. A bad
                 # proposal should still allow a later correction.
@@ -150,9 +165,8 @@ class InhibitAudit:
         # A pending quantity can be known only to the OMS. Retain it
         # through partial acknowledgments and compare cumulative fills once.
         if self._pending_limits:
-            executed = {}
-            for fill in view.fills:
-                executed[fill.oid] = executed.get(fill.oid, 0) + abs(fill.lots)
+            if executed is None:
+                executed = _executions(view.fills)
             for client, limit in self._pending_limits.items():
                 order = orders.get(client)
                 if order and abs(order.remaining) + executed.get(order.oid, 0) > limit:

@@ -33,3 +33,19 @@ def test_disputed_pending_size_limits_execution(sign, size):
         assert proof.cleared_ns == 2
     else:
         assert proof.cleared_ns is None and proof.unresolved == ("c",)
+
+
+def test_baseline_pending_leaves_already_exclude_prior_executions():
+    j = DropCopy(*scope, 0)
+    bound = replace(pending, oid="v")
+    first = Fill("a", "v", 2)
+    for event in (bound, first):
+        j.ingest(*scope, event)
+    partial = replace(bound, remaining=3)
+    snap = replace(base, orders=(partial,), fills=(first,), position=2)
+    audit = InhibitAudit(0, agree(j, snap))
+    last = Fill("b", "v", 3)
+    j.ingest(*scope, last)
+    done = replace(bound, state="filled", remaining=0)
+    final = replace(base, cut=2, orders=(done,), fills=(first, last), position=5)
+    assert audit.observe(1, agree(j, final)).cleared_ns == 1
