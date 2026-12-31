@@ -789,13 +789,48 @@ pub struct Archive {
 }
 
 impl Archive {
+    // Verification walks the listed segments. It cannot detect an omitted
+    // interval by replaying only the remaining ones.
+    fn check_intervals(&self) -> Result<(), ExtractError> {
+        let m = &self.manifest;
+        if m.segments.is_empty()
+            || m.checkpoints.len() != m.segments.len() + 1
+            || m.segments.first().map(|s| s.from) != Some(m.from_block)
+            || m.segments.last().map(|s| s.to) != Some(m.to_block)
+        {
+            return Err(invalid("archive segments do not cover its declared range"));
+        }
+        for (s, pair) in m.segments.iter().zip(m.checkpoints.windows(2)) {
+            if pair[0].height.checked_add(1) != Some(s.from)
+                || s.to != pair[1].height
+                || s.from > s.to
+            {
+                return Err(invalid(format!(
+                    "archive segment {}..={} does not match its checkpoints",
+                    s.from, s.to
+                )));
+            }
+            let blocks = s.to - pair[0].height;
+            if s.diffs.blocks != blocks
+                || s.fills.blocks != blocks
+                || s.statuses.as_ref().is_some_and(|f| f.blocks != blocks)
+            {
+                return Err(invalid(format!(
+                    "archive segment {}..={} needs {blocks} blocks per stream",
+                    s.from, s.to
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Open an archive and check its manifest.
     ///
     /// # Errors
     ///
     /// [`ExtractError::Invalid`] when the manifest is missing (an extract
     /// that did not finish), is not a hyperghost archive, or has a version
-    /// this build does not read, or names a file outside the archive;
+    /// this build does not read, has inconsistent checkpoint intervals, or names a file outside the archive;
     /// [`ExtractError::Io`] when a file listed
     /// in it is missing.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ExtractError> {
@@ -839,6 +874,7 @@ impl Archive {
         let manifest: Manifest =
             serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
         let a = Self { dir, manifest };
+        a.check_intervals()?;
         for p in a.paths() {
             // A name inside the directory: not absolute, no `..`.
             if !Path::new(p)
