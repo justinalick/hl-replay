@@ -78,6 +78,9 @@ class ShadowLimits:
     def _validate(self, view):
         if self._disputed_fills and not self._disputed_fills.issubset(view.fills):
             raise ValueError("disputed execution disappeared or changed")
+        # Terminal leaves have no sign. Compare each execution rather than
+        # netting trades, even when the venue ID was learned at completion.
+        sides = {(f.oid, f.lots > 0) for f in view.fills}
         indexed = {o.client: o for o in view.orders}
         for old in chain(self._working.values(), self._disputed_orders.values()):
             new = indexed.get(old.client)
@@ -86,6 +89,7 @@ class ShadowLimits:
                 or new.strategy != old.strategy
                 or (old.oid is not None and old.oid != new.oid)
                 or old.remaining * new.remaining < 0
+                or (new.oid, old.remaining < 0) in sides
             ):
                 raise ValueError("working order disappeared or changed identity")
         for key, intent in self._pending.items():
@@ -94,6 +98,7 @@ class ShadowLimits:
                 if (
                     order.strategy != intent.strategy
                     or order.remaining * intent.remaining < 0
+                    or (order.oid, intent.remaining < 0) in sides
                 ):
                     raise ValueError("reservation identity conflict")
         return indexed
