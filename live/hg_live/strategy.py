@@ -13,14 +13,21 @@ def integer(x, lo=0):
 
 
 def units(value, places):
+    # Native book prices are floats. Their shortest decimal representation
+    # may use an exponent even for exact grid prices such as 0.000009.
+    if type(value) is float:
+        value = format(Decimal(str(value)), "f")
     if type(value) not in (str, int, float) or not re.fullmatch(
         r"-?[0-9]{1,19}(?:[.][0-9]{1,9})?", str(value)
     ):
         raise ValueError("decimal")
-    x = Decimal(str(value)) * 10**places
-    if not x.is_finite() or x != int(x):
+    # Multiplying Decimals can silently round quantities at the caller's
+    # precision, even turning an off-grid fill into a valid number of lots.
+    numerator, denominator = Decimal(str(value)).as_integer_ratio()
+    x, remainder = divmod(numerator * 10**integer(places), denominator)
+    if remainder:
         raise ValueError("off grid")
-    return integer(int(x), -(2**63 - 1))
+    return integer(x, -(2**63 - 1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +144,7 @@ class Replay:
         if not ctx.best_bid or not ctx.best_ask:
             return
         frame, state = self.observe(ctx)
-        if (frame.bid, frame.ask) != (
+        if frame.exchange_ns != ctx.ts_ns or (frame.bid, frame.ask) != (
             units(ctx.best_bid, 6 - self.decimals),
             units(ctx.best_ask, 6 - self.decimals),
         ):

@@ -48,3 +48,20 @@ def test_unhealthy_reason(watch):
     error = urllib.error.HTTPError("base", 503, "busy", {}, io.BytesIO(b"stale"))
     with patch("urllib.request.urlopen", side_effect=error):
         assert watch.get("base") == (503, "stale")
+
+
+def test_duplicate_snapshot_order_cannot_collapse_into_a_valid_book(watch):
+    order = dict(side="B", limitPx="100", oid=1, sz="3")
+    with pytest.raises(ValueError, match="duplicate"):
+        watch.Book(dict(height=1, levels=[[order, order], []]))
+
+
+def test_readding_a_live_order_cannot_leave_an_orphan_level(watch):
+    order = dict(side="B", limitPx="100", oid=1, sz="3")
+    book = watch.Book(dict(height=1, levels=[[order], []]))
+    add = dict(side="B", px="99", oid=1, raw_book_diff={"new": {"sz": "2"}})
+    with pytest.raises(ValueError, match="duplicate"):
+        book.apply(dict(height=2, book_diffs=[add]))
+    assert book.levels["B"] == {"100": {1: "3"}}
+    book.apply(dict(height=2, book_diffs=[dict(oid=1, raw_book_diff="remove"), add]))
+    assert book.levels["B"] == {"99": {1: "2"}}

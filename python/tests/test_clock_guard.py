@@ -21,3 +21,14 @@ def test_clock_comparison_and_sync_expiration():
     assert at(100).order(at(107)) == "before"
     assert at(109).order(at(100)) == "after"
     assert at(110, 11) is None
+
+
+def test_new_frame_cannot_hide_a_monotonic_clock_reversal():
+    g = ClockGuard(max_age_ns=100, max_sync_age_ns=1000, drift_ppb=0)
+    sample = Sync(0, 0, 0)
+    assert g.observe({"block": 1, "block_time_ns": 90}, 100, 10, sample) is None
+    assert g.reason(105, 15, sample) is None
+    frame = {"block": 2, "block_time_ns": 100}
+    assert g.observe(frame, 106, 14, sample) == "clock_unknown"
+    assert g.reason(107, 16, sample) == "clock_unknown"
+    assert g.observe({"block": 3, "block_time_ns": 106}, 108, 18, sample) is None

@@ -151,3 +151,24 @@ def test_import_cannot_backdate_terminal_marks_or_answers(late):
         from_simulation(*args, end_ns=cutoff - 1)
     ledger = from_simulation(*args, end_ns=cutoff)
     assert ledger.series[-1].equity == sim.total["net"]
+
+
+def test_market_symbol_alone_cannot_post_cash_without_inventory():
+    ledger = Ledger("T", {})
+    # A three-character symbol unpacks, but its slice never equals ("B", "T").
+    with pytest.raises(TypeError):
+        ledger.trade("entry", 1, "BTC", 1, 100)
+    assert not ledger.cash and not ledger.positions
+    instrument = ("B", "T", "C")
+    assert ledger.trade("entry", 1, instrument, 1, 100)
+    assert ledger.snapshot(1, {instrument: 100}, {}).equity == 0
+
+
+def test_accounts_must_be_venue_currency_pairs_before_posting():
+    with pytest.raises(TypeError):
+        Ledger("USD", {"AB": 100})
+    ledger = Ledger("USD", {})
+    with pytest.raises(TypeError):
+        ledger.funding("fund", 1, "AB", 100)
+    assert ledger.funding("fund", 1, ("A", "USD"), 100)
+    assert ledger.snapshot(1, {}, {}).equity == 100

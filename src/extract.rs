@@ -458,8 +458,7 @@ fn cut_stream(
             events: 0,
             bytes: 0,
         };
-        let mut want = seg_from;
-        while want <= end {
+        for want in seg_from..=end {
             line.clear();
             let n = match reader.read_line(&mut line) {
                 Ok(n) => n,
@@ -497,7 +496,6 @@ fn cut_stream(
             out.totals.events_read += read;
             entry.events += kept;
             entry.blocks += 1;
-            want += 1;
         }
         finish(enc)?;
         entry.bytes = fs::metadata(&path)?.len();
@@ -505,7 +503,7 @@ fn cut_stream(
         out.totals.events_kept += entry.events;
         out.totals.bytes_written += entry.bytes;
         out.segments.push(entry);
-        seg_from = end + 1;
+        seg_from = end.saturating_add(1);
     }
     Ok(out)
 }
@@ -659,8 +657,15 @@ pub fn extract(
              --write-fills --batch-by-block)",
         ));
     }
-    let mut coins = o.coins.clone();
-    coins.dedup();
+    // Preserve request order without writing a second checkpoint book
+    // when a name recurs after another market.
+    let mut unique_coins = std::collections::BTreeSet::new();
+    let coins: Vec<_> = o
+        .coins
+        .iter()
+        .filter(|c| unique_coins.insert(*c))
+        .cloned()
+        .collect();
     let mut cks = input.checkpoints.clone();
     cks.sort();
     cks.dedup_by_key(|c| c.0);
@@ -712,7 +717,7 @@ pub fn extract(
             fills: outs[1].segments[k].clone(),
             statuses: outs.get(2).map(|o| o.segments[k].clone()),
         });
-        seg_from = end + 1;
+        seg_from = end.saturating_add(1);
     }
     let totals = streams
         .iter()
@@ -789,13 +794,48 @@ pub struct Archive {
 }
 
 impl Archive {
+    // Verification walks the listed segments. It cannot detect an omitted
+    // interval by replaying only the remaining ones.
+    fn check_intervals(&self) -> Result<(), ExtractError> {
+        let m = &self.manifest;
+        if m.segments.is_empty()
+            || m.checkpoints.len() != m.segments.len() + 1
+            || m.segments.first().map(|s| s.from) != Some(m.from_block)
+            || m.segments.last().map(|s| s.to) != Some(m.to_block)
+        {
+            return Err(invalid("archive segments do not cover its declared range"));
+        }
+        for (s, pair) in m.segments.iter().zip(m.checkpoints.windows(2)) {
+            if pair[0].height.checked_add(1) != Some(s.from)
+                || s.to != pair[1].height
+                || s.from > s.to
+            {
+                return Err(invalid(format!(
+                    "archive segment {}..={} does not match its checkpoints",
+                    s.from, s.to
+                )));
+            }
+            let blocks = s.to - pair[0].height;
+            if s.diffs.blocks != blocks
+                || s.fills.blocks != blocks
+                || s.statuses.as_ref().is_some_and(|f| f.blocks != blocks)
+            {
+                return Err(invalid(format!(
+                    "archive segment {}..={} needs {blocks} blocks per stream",
+                    s.from, s.to
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Open an archive and check its manifest.
     ///
     /// # Errors
     ///
     /// [`ExtractError::Invalid`] when the manifest is missing (an extract
     /// that did not finish), is not a hyperghost archive, or has a version
-    /// this build does not read, or names a file outside the archive;
+    /// this build does not read, has inconsistent checkpoint intervals, or names a file outside the archive;
     /// [`ExtractError::Io`] when a file listed
     /// in it is missing.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, ExtractError> {
@@ -839,6 +879,7 @@ impl Archive {
         let manifest: Manifest =
             serde_json::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
         let a = Self { dir, manifest };
+        a.check_intervals()?;
         for p in a.paths() {
             // A name inside the directory: not absolute, no `..`.
             if !Path::new(p)

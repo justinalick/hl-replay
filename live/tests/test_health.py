@@ -32,3 +32,18 @@ def test_fresh_at_decision_but_stale_at_dispatch(fault):
     assert stops and h.frame is None
     with pytest.raises(PermissionError):
         h.observe(f, c, r)
+
+
+def test_waiting_to_observe_cannot_legitimize_a_future_frame():
+    stopped = []
+    h = Health(Instrument("SOL", 2, 2, 1), 100, 50, 1, 1, 30, stopped.append)
+    # At monotonic 100 the wall clock was at most 1,001. The frame's
+    # timestamp is already in the past when the reader gets around to it.
+    c = Clocks(wall=1020, mono=120, uncertainty=1, synced=119)
+    ref = Reference(10, 12, 120, 0)
+    frame = Frame("SOL", 1, 8, 1002, 100, 1, 10, 12, 8)
+    with pytest.raises(PermissionError):
+        h.observe(frame, c, ref)
+    assert stopped and h.frame is None
+    next_frame = replace(frame, epoch=2, exchange_ns=1001)
+    assert h.observe(next_frame, c, ref) == next_frame

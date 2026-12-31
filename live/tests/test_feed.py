@@ -95,3 +95,23 @@ def test_account_events():
         ]
         == -1000000
     )
+
+
+@pytest.mark.parametrize("coins", [("BTC",), ("SOL", "BTC"), ("SOL", "SOL")])
+def test_balance_cannot_hide_another_position(coins):
+    state = {
+        "assetPositions": [
+            {"position": {"coin": coin, "szi": str(i + 1)}}
+            for i, coin in enumerate(coins)
+        ],
+        "marginSummary": {"accountValue": "100"},
+        "time": 1,
+    }
+    message = {
+        "channel": "clearinghouseState",
+        "data": {"user": acct, "clearinghouseState": state},
+    }
+    with pytest.raises(ValueError, match="position"):
+        list(normalize(message, acct, m))
+    state["assetPositions"] = []
+    assert next(normalize(message, acct, m))["position"] == 0

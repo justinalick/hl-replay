@@ -77,7 +77,7 @@ def execution_summary(fills):
 class Ledger:
     def __init__(self, journal, position=0, cash=0):
         self.j = journal
-        journal.db.executescript("""
+        journal.initialize("""
         CREATE TABLE IF NOT EXISTS orders(
           client TEXT PRIMARY KEY, strategy TEXT, oid INTEGER UNIQUE,
           qty INTEGER, price INTEGER, filled INTEGER, leaves INTEGER,
@@ -351,6 +351,9 @@ class Ledger:
                 version == current
                 and not db.execute(
                     "SELECT 1 FROM events WHERE kind='dispute' LIMIT 1"
+                ).fetchone()
+                and not db.execute(
+                    "SELECT 1 FROM events WHERE kind='private' LIMIT 1"
                 ).fetchone()
                 and cut > t[0]
                 and matches

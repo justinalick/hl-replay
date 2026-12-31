@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal
 
 from .event_replay import Event
+
+
+def _fee(millionths):
+    # Construct directly at the ppm scale. Division can round or trap
+    # after the exchange has already consumed the price level.
+    return Decimal(f"{millionths}e-6")
 
 
 def _number(x, minimum=0):
@@ -214,7 +220,7 @@ class Exchange:
                 available[px] = (shown, unused - take)
                 units = sign * take * v.lot
                 left -= units
-                fee = Decimal(abs(units) * px * v.fee_ppm) / 1000000
+                fee = _fee(abs(units) * px * v.fee_ppm)
                 fills.append(
                     Execution(
                         r.client, name, now, units, px, fee, units * (px - r.benchmark)
@@ -244,13 +250,14 @@ def exposure(primary, replies, until_ns):
             raise ValueError("expected signed units")
         changes.append((t, 0, units, units))
     fees = Decimal(0)
+    exact = Context(prec=MAX_PREC)
     slippage = 0
     for ack in replies:
         if ack.exch_ns <= until_ns:
             for f in ack.data.fills:
                 changes.append((f.at, 1, f.units, 0))
                 changes.append((ack.recv_ns, 2, 0, f.units))
-                fees += f.fee
+                fees = exact.add(fees, f.fee)
                 slippage += f.slippage
     actual = known = peak = peak_known = area = last = 0
     timeline = []

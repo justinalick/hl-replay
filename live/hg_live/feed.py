@@ -50,13 +50,19 @@ def normalize(message, account, instrument):
     d = instrument.sz_decimals
     if ch == "clearinghouseState":
         state = data["clearinghouseState"]
-        positions = {
-            x["position"]["coin"]: x["position"]["szi"] for x in state["assetPositions"]
-        }
+        positions = state["assetPositions"]
+        if type(positions) is not list or len(positions) > 1:
+            raise ValueError("invalid positions on dedicated account")
+        size = "0"
+        if positions:
+            position = positions[0]["position"]
+            if position["coin"] != instrument.symbol:
+                raise ValueError("unexpected position on dedicated account")
+            size = position["szi"]
         yield dict(
             kind="balance",
             equity=units(state["marginSummary"]["accountValue"], 8),
-            position=units(positions.get(instrument.symbol, "0"), d),
+            position=units(size, d),
             time=integer(state["time"]),
         )
         return

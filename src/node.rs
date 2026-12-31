@@ -609,6 +609,8 @@ impl Checkpoint {
 
 #[derive(Deserialize)]
 struct CkOrder<'a> {
+    #[serde(default, borrow)]
+    coin: Option<&'a str>,
     #[serde(borrow)]
     side: &'a str,
     #[serde(rename = "limitPx", borrow)]
@@ -684,7 +686,7 @@ pub(crate) fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
         .strip_prefix('[')
         .and_then(|t| t.trim_start().bytes().next())
         .is_some_and(|c| c.is_ascii_digit());
-    Ok(if body.starts_with('{') {
+    let (height, books): RawBooks<'_> = if body.starts_with('{') {
         let snap: InfoSnapshot = serde_json::from_str(text)?;
         (Some(snap.height), snap.books)
     } else if height_first {
@@ -692,7 +694,17 @@ pub(crate) fn checkpoint_books(text: &str) -> serde_json::Result<RawBooks<'_>> {
         (Some(h), books)
     } else {
         (None, serde_json::from_str(text)?)
-    })
+    };
+    // Replay, extraction and inventory must agree on a unique book per market.
+    let mut seen = FxHashSet::default();
+    for &(coin, _) in &books {
+        if !seen.insert(coin) {
+            return Err(serde::de::Error::custom(format!(
+                "duplicate checkpoint book for {coin}"
+            )));
+        }
+    }
+    Ok((height, books))
 }
 
 pub(crate) type RawBooks<'a> = (Option<u64>, Vec<(&'a str, &'a RawValue)>);
@@ -790,6 +802,9 @@ pub fn read_checkpoint(
         for o in v {
             let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
             if let Some(c) = ck_order(o, scale)? {
+                if let Some(other) = o.coin.filter(|&name| name != coin) {
+                    return Err(format!("oid {} belongs to {other}, expected {coin}", o.oid));
+                }
                 out.push(c);
             }
         }

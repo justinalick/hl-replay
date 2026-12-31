@@ -52,6 +52,10 @@ print(float(margin.health(desk, "cross").equity) / 1e6)
   orders. A hook refuses an order by raising `portfolio.Refused`; the TWAP, the
   stops and the liquidator note the refusal and go on. Any other error stops
   the run, and the instance can't be used again.
+- **Send orders from `on_clock`, not `on_block`.** While `on_block` books the
+  fills, some hooks still hold cash that those fills spent, so orders are
+  refused there. An order sent from inside `before_submit` is refused too. One
+  sent from `on_submit` is allowed, but that hook must catch its own `Refused`.
 
 `desk.fork()` copies the whole run between two steps, hooks and queue positions
 included, so two choices can be compared from one moment.

@@ -15,7 +15,10 @@ Extensions can implement before_submit(desk, request), on_submit(desk,
 key), on_cancel(desk, key), before_match(desk), on_block(desk), or
 on_clock(desk). before_match is reserved for venue interventions. on_block
 runs after fills, on_clock after all accounting. Hooks run in input order.
-before_submit raises Refused to turn an order down.
+Use on_clock to place orders. Admission is suspended during on_block
+because some accounts may still hold cash spent by this cut's fills.
+before_submit raises Refused to turn an order down. An on_submit hook that
+sends orders must catch Refused itself: the order it was told of is placed.
 An error in accounting stops the run. Use a fresh instance for each run.
 """
 
@@ -88,13 +91,16 @@ class Portfolio:
         self.orders = {}
         self.states = {}
         self.open = {}
+        self._accounting = False
         self._pending_cancels = {}
+        self._competition_cuts = set()
         self.fills = []
         self.new_fills = ()
         self.positions = {}
         self.settled_markets = set()
         self.stopped = False
         self._busy = False
+        self._admitting = False
         for r in windows:
             m = r._coin
             if not m or m in self._books:
@@ -145,13 +151,27 @@ class Portfolio:
             or not owner
         ):
             raise ValueError("invalid order")
+        if self._accounting:
+            raise Refused("fill accounting incomplete, submit from on_clock")
         req = Request(market, side, positive(price), positive(lots), tif, owner)
-        self._notify("before_submit", req)
+        # A nested order could spend the same free cash after an earlier
+        # hook approved this request but before it became a reservation.
+        if self._admitting:
+            raise Refused("recursive order admission")
+        self._admitting = True
+        try:
+            self._notify("before_submit", req)
+        finally:
+            self._admitting = False
         key = Key(market, self._books[market].submit(side, price, lots, tif))
         self.orders[key] = self.open[key] = req
         self._refresh(key)
         try:
             self._notify("on_submit", key)
+        except Refused as exc:
+            # The caller would read this as its own order turned down.
+            self.stopped = True
+            raise RuntimeError("on_submit let a refusal of another order out") from exc
         except Exception:
             self.stopped = True
             raise
@@ -184,7 +204,7 @@ class Portfolio:
 
     def step(self):
         """Apply one timestamp and return True, or False at end of input."""
-        if self.stopped or self._busy:
+        if self.stopped or self._busy or self._admitting:
             raise RuntimeError("stopped or recursive step")
         self._busy = True
         try:
@@ -224,7 +244,11 @@ class Portfolio:
                     self._refresh(k)
             self.fills.extend(fills)
             self.new_fills = tuple(fills)
-            self._notify("on_block")
+            self._accounting = True
+            try:
+                self._notify("on_block")
+            finally:
+                self._accounting = False
             self._notify("on_clock")
             return True
         except Exception:
@@ -241,7 +265,7 @@ class Portfolio:
         """
         from copy import deepcopy
 
-        if self._busy or self.stopped:
+        if self._busy or self.stopped or self._admitting:
             raise RuntimeError("fork requires a healthy block boundary")
         return deepcopy(self)
 

@@ -99,3 +99,18 @@ def test_a_ring_without_its_header_yet_is_a_clear_error(tmp_path):
     path.touch()
     with pytest.raises(ValueError, match="not ready"):
         Ring.attach(path)
+
+
+def test_a_refusal_inside_on_submit_is_not_taken_for_the_placed_order():
+    class Hedge:
+        def on_submit(self, d, key):
+            if d.orders[key].owner == "twap":
+                d.submit("BTC", "ask", 800_000, 5000, owner="hedge")
+
+    m = Margin({"c": 60_000_000}, {"BTC": "c"}, TIERS, {"BTC": 903_000})
+    t = Twap("BTC", "bid", 300, 300)
+    p = desk(m, t, Hedge())
+    # The slice is already on its way, so the TWAP must not note it as refused.
+    with pytest.raises(RuntimeError, match="on_submit"):
+        t.start(p)
+    assert p.stopped and not t.refused

@@ -405,11 +405,15 @@ class _Run(hyperghost.Strategy):
             return None, 0.0, done, written
         px = max(pxs) if side == "buy" else min(pxs)
         if f"{col}_sz" in q.columns:
-            shown = min(q[f"{col}_sz"][r] or 0.0 for r in rows)
-            key = (name, side, rows[-1])
-            took = self.used.get(key, 0.0)
-            sz = min(sz, max(shown - took, 0.0))
-            self.used[key] = took + sz
+            # A between-block fill depends on both quotes. Limit it by
+            # each one's remaining size and charge the same fill to both.
+            for r in rows:
+                shown = q[f"{col}_sz"][r] or 0.0
+                took = self.used.get((name, side, r), 0.0)
+                sz = min(sz, max(shown - took, 0.0))
+            for r in rows:
+                key = (name, side, r)
+                self.used[key] = self.used.get(key, 0.0) + sz
         return px, sz, done, written
 
     def results(self):

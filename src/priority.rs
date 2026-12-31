@@ -39,7 +39,6 @@ use std::io::BufRead;
 
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
 use crate::book::Book;
@@ -112,6 +111,29 @@ pub struct AloRates {
 }
 
 impl AloRates {
+    // The simulator indexes these rates by order ID alone. Overlapping
+    // files may repeat an observation but must not change its meaning.
+    fn record_alo(&mut self, oid: u64, order: AloOrder) -> Result<(), String> {
+        if self.ioc.contains_key(&oid)
+            || self
+                .orders
+                .insert(oid, order)
+                .is_some_and(|old| old != order)
+        {
+            return Err(format!("conflicting priority records for oid {oid}"));
+        }
+        Ok(())
+    }
+
+    fn record_ioc(&mut self, oid: u64, rate: u64) -> Result<(), String> {
+        if self.orders.contains_key(&oid)
+            || self.ioc.insert(oid, rate).is_some_and(|old| old != rate)
+        {
+            return Err(format!("conflicting priority records for oid {oid}"));
+        }
+        Ok(())
+    }
+
     /// The rate an order paid, in 10^-8, or `None` if `oid` is not a
     /// post-only order read here.
     pub fn rate(&self, oid: u64) -> Option<u64> {
@@ -178,7 +200,7 @@ struct Line<'a> {
 struct Abci<'a> {
     time: &'a str,
     #[serde(borrow)]
-    signed_action_bundles: Vec<(IgnoredAny, Bundle<'a>)>,
+    signed_action_bundles: Vec<(&'a str, Bundle<'a>)>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +271,7 @@ impl OrderReq {
 #[derive(Deserialize)]
 struct Resps<'a> {
     #[serde(rename = "Full", borrow)]
-    full: Vec<(IgnoredAny, Vec<&'a RawValue>)>,
+    full: Vec<(&'a str, Vec<&'a RawValue>)>,
 }
 
 /// `p` of a grouping `{"p": N}`; 0 for `"na"` and anything else.
@@ -261,13 +283,19 @@ fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
 
 /// Oids of the order statuses in an action response, one per order, `None`
 /// where the order's status is not `kind` (`resting` or `filled`).
-fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
+fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Result<Vec<Option<u64>>, String> {
     let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
     let statuses = v
         .pointer("/res/response/data/statuses")
         .and_then(serde_json::Value::as_array);
     let mut out = vec![None; n];
     if let Some(sts) = statuses {
+        // An action-wide rejection may have one error for the entire batch.
+        // Successful statuses need a one-to-one positional match before
+        // filtering the requested assets.
+        if sts.len() != n && sts.iter().any(|st| st.get(kind).is_some()) {
+            return Err(format!("{} statuses for {n} orders", sts.len()));
+        }
         for (slot, st) in out.iter_mut().zip(sts) {
             *slot = st
                 .get(kind)
@@ -275,7 +303,7 @@ fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
                 .and_then(serde_json::Value::as_u64);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Block time `2026-12-16T19:00:00.123456789` (UTC) to ns, read as every
@@ -321,7 +349,12 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
     if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
         return Err("bundles and responses differ in number".into());
     }
-    for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
+    for ((request_id, b), (response_id, rs)) in
+        l.abci_block.signed_action_bundles.iter().zip(&l.resps.full)
+    {
+        if request_id != response_id {
+            return Err("action and response bundle IDs differ".into());
+        }
         if b.signed_actions.len() != rs.len() {
             return Err("actions and responses differ in number".into());
         }
@@ -359,19 +392,17 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.non_alo_priced += 1;
                     // An IOC order's status is `filled` or an error.
                     if orders.iter().all(|o| o.tif() == Some("Ioc")) {
-                        let oids = status_oids(resp, orders.len(), "filled");
-                        out.ioc.extend(
-                            orders
-                                .iter()
-                                .zip(oids)
-                                .filter(|(o, _)| assets.contains(&o.a))
-                                .filter_map(|(_, oid)| Some((oid?, rate))),
-                        );
+                        let oids = status_oids(resp, orders.len(), "filled")?;
+                        for (order, oid) in orders.iter().zip(oids) {
+                            if let Some(oid) = oid.filter(|_| assets.contains(&order.a)) {
+                                out.record_ioc(oid, rate)?;
+                            }
+                        }
                     }
                 }
                 continue;
             }
-            let oids = status_oids(resp, orders.len(), "resting");
+            let oids = status_oids(resp, orders.len(), "resting")?;
             for (o, oid) in orders.iter().zip(oids) {
                 if !assets.contains(&o.a) || !o.is_alo() {
                     continue;
@@ -380,18 +411,25 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.not_rested += 1;
                     continue;
                 };
-                out.orders.insert(
-                    oid,
-                    AloOrder {
-                        ts_ns: ts,
-                        asset: o.a,
-                        side: if o.b { Side::Bid } else { Side::Ask },
-                        px: o.p.parse().unwrap_or(f64::NAN),
-                        sz: o.s.parse().unwrap_or(f64::NAN),
-                        rate,
-                        modify,
-                    },
-                );
+                let order = AloOrder {
+                    ts_ns: ts,
+                    asset: o.a,
+                    side: if o.b { Side::Bid } else { Side::Ask },
+                    px: o.p.parse().map_err(|_| format!("oid {oid}: bad price"))?,
+                    sz: o.s.parse().map_err(|_| format!("oid {oid}: bad size"))?,
+                    rate,
+                    modify,
+                };
+                let notional = order.px * order.sz;
+                if order.px <= 0.0
+                    || order.sz <= 0.0
+                    || notional <= 0.0
+                    || !notional.is_finite()
+                    || !order.fee_usdc().is_finite()
+                {
+                    return Err(format!("oid {oid}: invalid resting notional or fee"));
+                }
+                out.record_alo(oid, order)?;
             }
         }
     }
@@ -510,7 +548,7 @@ impl Bucket {
             return None;
         }
         // Nearest rank: the smallest k with k / n >= q.
-        let k = (1..=n).find(|&k| k as f64 >= q * n as f64).unwrap_or(n);
+        let k = crate::delays::nearest_rank(q, n);
         Some(self.paid_bps[k - 1])
     }
 }
@@ -903,6 +941,25 @@ mod tests {
     }
 
     #[test]
+    fn mismatched_response_bundle_cannot_supply_order_ids() {
+        let bad = one_line().replace(r#""Full":[["h0""#, r#""Full":[["h1""#);
+        assert!(read_replica(bad.as_bytes(), &[5]).is_err());
+    }
+
+    #[test]
+    fn resting_terms_cannot_poison_priority_notional() {
+        for (wire, bad) in [
+            (r#""p":"100.5""#, r#""p":"bad""#),
+            (r#""s":"2""#, r#""s":"-2""#),
+            (r#""p":"100.5""#, r#""p":"1e308""#),
+            (r#""s":"2""#, r#""s":"NaN""#),
+        ] {
+            let line = one_line().replacen(wire, bad, 1);
+            assert!(read_replica(line.as_bytes(), &[5]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn replica_rates_are_read_by_oid() {
         let r = read_replica(one_line().as_bytes(), &[5]).unwrap();
         assert_eq!(r.blocks, 1);
@@ -933,6 +990,15 @@ mod tests {
             read_replica(bad.as_bytes(), &[5]).is_err(),
             "responses out of line"
         );
+    }
+
+    #[test]
+    fn paid_rate_quantile_respects_the_exact_share() {
+        let mut bucket = Bucket::default();
+        bucket.paid_bps.extend([1.0; 55]);
+        bucket.paid_bps.extend([9.0; 45]);
+        assert_eq!(bucket.quantile_bps(0.55), Some(1.0));
+        assert_eq!(bucket.quantile_bps(0.550_001), Some(9.0));
     }
 
     #[test]

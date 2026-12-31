@@ -451,9 +451,17 @@ def write_file(path, data):
 
 def load(path):
     """Read a manifest, refusing one that is cut short or malformed."""
+
+    def unique_fields(pairs):
+        obj = {}
+        for key, value in pairs:
+            need(key not in obj, f"{path}: duplicate manifest key {key!r}")
+            obj[key] = value
+        return obj
+
     try:
         with opened(path) as fh:
-            header, *records = [json.loads(x) for x in fh]
+            header, *records = [json.loads(x, object_pairs_hook=unique_fields) for x in fh]
         need(header["format"] == FORMAT, f"{path}: not a block manifest")
         need(
             header["version"] == VERSION,

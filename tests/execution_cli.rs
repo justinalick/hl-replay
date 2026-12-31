@@ -69,3 +69,12 @@ fn review_csv_crossed_cells() {
     let bad = "coin,side,oid,tid,px,sz,fee,feeToken,crossed\nX,B,1,1,101,1,0,USDC,yes\n";
     assert!(hyperghost::review::review(bad, None).is_err());
 }
+
+#[test]
+fn review_rejects_repeated_fields_in_fills_and_intents() {
+    use hyperghost::review::review;
+    let fills = r#"[{"coin":"BTC","side":"B","oid":1,"tid":2,"px":"100","sz":"5","sz":"1","fee":"0","feeToken":"USDC"}]"#;
+    let intent = r#"[{"coin":"BTC","side":"B","parent":"a","target":"5","target":"1","decision_px":"100","quote":"USDC"}]"#;
+    assert!(review(fills, None).is_err());
+    assert!(review("[]", Some(intent)).is_err());
+}

@@ -636,3 +636,21 @@ def test_only_the_callback_thread_can_submit_a_hedge(sol, clock):
         sim = outside.simulate(sol, _at(100, act, []), {"x": _feed(clock[0])},
                                hedges={"x": outside.Hedge(0, 0)}, latency=4)
         assert sim.hedges["id"].to_list() == [0]
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_replay_hedges_share_both_quotes_around_arrival(sol, clock, side):
+    stamps, _ = clock
+    assert stamps[100] < stamps[101] < stamps[102]
+    feed = _feed([stamps[100], stamps[102]], sz=[3, 5])
+    feed._discrete = True
+
+    def send(ctx):
+        if 100 <= ctx.block <= 102:
+            ctx.hedge("x", side, [2, 3, 5][ctx.block - 100])
+
+    sim = outside.simulate(sol, Call(send), {"x": feed}, block_seen=0,
+                           hedges={"x": outside.Hedge(0, 0)}, latency=4)
+    # The middle hedge can rely on just one lot left before the block.
+    # It also spends one of the five lots after it.
+    assert sim.hedges["filled"].to_list() == [2.0, 1.0, 4.0]

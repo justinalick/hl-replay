@@ -43,3 +43,45 @@ def test_pagination_and_gap(tmp_path):
     checkpoint(b)
     Recovery(b)
     j.close()
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed", "empty", "partial"])
+def test_refetch_must_preserve_every_boundary_fill(tmp_path, fault):
+    j = Journal(tmp_path / "j", "0x" + "a" * 40, "SOL")
+    b = Ledger(j)
+    market = Instrument("SOL", 2, 2, 1)
+    anchor = dict(
+        side="A",
+        coin="SOL",
+        sz="1",
+        px="100",
+        oid=9,
+        tid=1,
+        time=1,
+        fee="0",
+        feeToken="USDC",
+        crossed=False,
+        closedPnl="0",
+    )
+    first = dict(anchor, time=2, tid=2)
+    other = dict(first, tid=3)
+    retry = {
+        "missing": [dict(first, time=3, tid=4)],
+        "changed": [dict(first, sz="2"), other],
+        "empty": [],
+        "partial": [first],
+    }[fault]
+    pages = iter([[anchor, first, other], retry])
+    try:
+        with pytest.raises(ValueError, match="overlap"):
+            recover_fills(b, market, lambda _: next(pages), anchor, 3, page_size=3)
+        assert b.snapshot(j.db)["position"] == -100
+        assert j.db.execute("SELECT stopped FROM control").fetchone()[0]
+        assert (
+            j.db.execute(
+                "SELECT count(*) FROM events WHERE kind='backfill'"
+            ).fetchone()[0]
+            == 2
+        )
+    finally:
+        j.close()

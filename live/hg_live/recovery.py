@@ -48,6 +48,12 @@ def replay(book, db):
 
 def replay_account(account, db):
     Journal.verify(db)
+    # Checkpoints omit comparison metadata. Freshness expires on restart,
+    # but the highest cut (including failed comparisons) must survive it.
+    cuts = db.execute("SELECT body FROM events WHERE kind='comparison'")
+    watermark = max((integer(json.loads(row[0])["cut"]) for row in cuts), default=-1)
+    if db.execute("SELECT watermark FROM totals").fetchone()[0] != watermark:
+        raise ValueError("comparison watermark differs from journal")
     copy = sqlite3.connect(":memory:", isolation_level=None)
     copy.row_factory = sqlite3.Row
     scratch = object.__new__(Journal)
@@ -122,13 +128,21 @@ class Recovery:
     def __init__(self, book):
         self.book = book
         self.j = book.j
-        self.j.stop("restart")
+        # The stop must commit even if replay fails. Capture its epoch in
+        # that same transaction, before another owner can start recovery.
+        with self.j.tx() as db:
+            self.j.fence(db, "restart")
+            epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
         Watchdog(self.j)
         with self.j.tx() as db:
+            if not db.execute(
+                "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
+            ).fetchone():
+                raise PermissionError("restart superseded")
             db.execute("UPDATE totals SET verified_ns=0")
             db.execute("UPDATE protection SET heartbeat_until=0,cancel_at=0")
             replay(book, db)
-            self.epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
+            self.epoch = epoch
 
     def queries(self):
         with self.j.tx() as db:

@@ -519,3 +519,22 @@ def test_the_command_agrees_with_the_reference(gold, tmp_path, monkeypatch, capf
             args = ["manifest", "show", str(block), "--market", "TEST=2", *split, *more]
             assert cli.run(args) == 0
             assert capfd.readouterr().out == text
+
+
+@pytest.mark.parametrize("reader", [bm.main, cli.run])
+@pytest.mark.parametrize(
+    "key, duplicate",
+    [
+        ('"coin":"TEST"', '"coin":"OTHER","coin":"TEST"'),
+        ('"block":101', r'"bl\u006fck":104,"block":101'),
+        ('"diffs":{', '"diffs":null,"diffs":{'),
+        ('"events":2', '"events":0,"events":2'),
+        ('"orders":5', '"orders":1,"orders":5'),
+    ],
+)
+def test_duplicate_manifest_fields_are_refused(tmp_path, reader, key, duplicate):
+    good = VECTOR / "manifest.jsonl"
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(good.read_text().replace(key, duplicate, 1))
+    prefix = ["manifest"] if reader is cli.run else []
+    assert reader([*prefix, "compare", str(good), str(bad)]) == 2

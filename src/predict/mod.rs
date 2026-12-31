@@ -373,7 +373,6 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
     let (Some(first), Some(last)) = (events.first(), events.last()) else {
         return Ok(out);
     };
-    let usable = first.ts_ns + LONGEST_NS..=last.ts_ns.saturating_sub(LONGEST_NS);
     let div = 10f64.powi(i32::try_from(scale.px_decimals + scale.sz_decimals).unwrap_or(0));
     let ends = outcomes(events);
     let mut book = start.clone();
@@ -383,7 +382,8 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
     let mut at = 0;
     for block in events.chunk_by(same_block) {
         let ts = block[0].ts_ns;
-        let in_use = usable.contains(&ts);
+        let in_use = ts.saturating_sub(first.ts_ns) >= LONGEST_NS
+            && last.ts_ns.saturating_sub(ts) >= LONGEST_NS;
         // Fills first, from the book as the last block left it.
         let mut adds = Vec::new();
         let mut hit: FxHashMap<u64, usize> = FxHashMap::default();
@@ -558,6 +558,14 @@ mod tests {
     #[allow(clippy::cast_possible_truncation)]
     fn ln1p(v: f64) -> f32 {
         v.ln_1p() as f32
+    }
+
+    #[test]
+    fn short_recording_near_clock_limit_has_no_usable_rows() {
+        let mut event = add(0, 1, Side::Bid, 100, 10);
+        event.ts_ns = u64::MAX;
+        let r = rows(&Book::default(), &[event], SCALE, 1).unwrap();
+        assert_eq!((r.adds, r.placed.len()), (0, 0));
     }
 
     /// A 100/102 market. Bid 3 joins 100 at 70 s behind bid 1, bid 4 rests at
