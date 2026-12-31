@@ -22,6 +22,10 @@ class Shock:
     depth: dict = field(default_factory=dict)
     offline: tuple = ()
 
+    def __post_init__(self):
+        # Validation and every exit simulation must see the same outages.
+        object.__setattr__(self, "offline", tuple(self.offline))
+
 
 def stress(d, account, shock, *, levels=20):
     positive(levels)
