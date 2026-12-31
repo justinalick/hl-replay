@@ -163,6 +163,7 @@ class DecisionGate:
         stamp = data["timeNs"]
         if not isinstance(stamp, str) or not stamp.isascii() or not stamp.isdecimal():
             raise ValueError
+        chain_ns = int(stamp)
         distance = _uint(data["blocksSinceVerified"])
         # Blocks can pass between the book subscriptions and the first marker.
         # The server sends every update after a snapshot, so earlier heights
@@ -180,10 +181,12 @@ class DecisionGate:
                 raise ValueError
         elif data["reset"] is not False or not self.last or self.last[:3] != (g, seq-1, h-1):
             raise ValueError
+        elif chain_ns < self.stamp:
+            raise ValueError
         self.rebuilding = False
         self.pending.clear()
         self.last = g, seq, h
-        self.stamp = int(stamp)
+        self.stamp = chain_ns
         self.received = self.clock.monotonic_ns()
         age = self.clock.time_ns() - self.stamp
         if not 0 <= age < self.age:
