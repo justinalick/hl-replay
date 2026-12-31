@@ -14,6 +14,9 @@ target/release/hyperghost serve ~/hl/data --checkpoints ~/hl/l4 --market SOL=2 \
   --max-clients 8 --max-buffer-mb 1
 ```
 
+Add `--native-only` to run without the WebSocket server. The socket and the
+revision are then required, and no port is opened.
+
 Supply exactly one market. Assign a positive revision in your instrument
 registry and bump it whenever the definition changes. Validate the first
 frame against that registry, including the symbol and both scales. Start

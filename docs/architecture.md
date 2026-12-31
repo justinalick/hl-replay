@@ -92,7 +92,7 @@ An arrow means "relies on". Modules that import each other share a red box. An a
 
 <!-- rust: written by scripts/make_architecture.py -->
 
-42 modules with 204 direct imports between them, drawn as 46 arrows.
+42 modules with 205 direct imports between them, drawn as 46 arrows.
 
 ```mermaid
 flowchart TB
@@ -225,7 +225,7 @@ An arrow means "imports". A dashed import runs only when a function needs it, or
 
 <!-- python: written by scripts/make_architecture.py -->
 
-Not drawn, because they import no other module of the package and none imports them: `basis`, `capacity`, `clock_guard`, `deadline`, `feed_veto`, `freshness`, `gateway`, `hedged_ledger`, `own_book`, `queue_decision`, `repair`.
+Not drawn, because they import no other module of the package and none imports them: `capacity`, `clock_guard`, `competition`, `deadline`, `deadman`, `discovery`, `execution_trace`, `feed_veto`, `frame_ring`, `freshness`, `gateway`, `hedged_ledger`, `order_flow`, `own_book`, `queue_decision`, `queue_survival`, `quote_optimizer`, `reference_tape`, `repair`, `rolling_fees`.
 
 ```mermaid
 flowchart TB
@@ -237,8 +237,10 @@ flowchart TB
   p_admission["admission"]
   p_availability["availability"]
   p_backtest["backtest"]
+  p_basis["basis"]
   p_caveats["caveats"]
   p_cli["cli"]
+  p_conditional["conditional"]
   p_congestion["congestion"]
   p_data["data"]
   p_delays["delays"]
@@ -248,13 +250,21 @@ flowchart TB
   p_exposure["exposure"]
   package["<b>hyperghost</b><br/>python/hyperghost/__init__.py"]
   p_kit["kit"]
+  p_lifecycle["lifecycle"]
+  p_liquidation["liquidation"]
   p_market_history["market_history"]
   p_metrics["metrics"]
   p_outside["outside"]
   p_policies["policies"]
+  p_portfolio["portfolio"]
+  p_portfolio_margin["portfolio_margin"]
+  p_portfolio_stress["portfolio_stress"]
   p_research["research"]
   p_selection["selection"]
   p_shadow["shadow"]
+  p_spot["spot"]
+  p_synthetic["synthetic"]
+  p_twap["twap"]
   p_unwind["unwind"]
   p_withdrawal["withdrawal"]
   p_mcp["mcp/"]
@@ -280,6 +290,7 @@ flowchart TB
   p_backtest --> package
   p_backtest --> p_kit
   p_cli --> native
+  p_conditional --> p_portfolio
   p_congestion --> p_delays
   p_data -.-> p__hours
   p_data --> p__july2026
@@ -298,14 +309,23 @@ flowchart TB
   p_kit --> p__hours
   p_kit -.-> p_data
   p_kit --> package
+  p_lifecycle --> p_portfolio
+  p_liquidation --> p_portfolio
   p_metrics -.-> package
   p_outside --> native
   p_outside --> p_delays
   p_outside --> package
   p_policies -.-> p__contrasts
+  p_portfolio --> native
+  p_portfolio_margin --> p_portfolio
+  p_portfolio_stress --> p_portfolio
   p_selection --> p_execution
   p_selection -.-> package
   p_selection --> p_research
+  p_spot --> package
+  p_spot --> p_portfolio
+  p_synthetic --> p_basis
+  p_twap --> p_portfolio
   p_unwind --> p_depth_hedge
   p_unwind --> p_event_replay
   p_withdrawal --> p_account
@@ -323,8 +343,10 @@ flowchart TB
   class p_admission plain
   class p_availability plain
   class p_backtest plain
+  class p_basis plain
   class p_caveats plain
   class p_cli plain
+  class p_conditional plain
   class p_congestion plain
   class p_data plain
   class p_delays plain
@@ -333,13 +355,21 @@ flowchart TB
   class p_execution plain
   class p_exposure plain
   class p_kit plain
+  class p_lifecycle plain
+  class p_liquidation plain
   class p_market_history plain
   class p_metrics plain
   class p_outside plain
   class p_policies plain
+  class p_portfolio plain
+  class p_portfolio_margin plain
+  class p_portfolio_stress plain
   class p_research plain
   class p_selection plain
   class p_shadow plain
+  class p_spot plain
+  class p_synthetic plain
+  class p_twap plain
   class p_unwind plain
   class p_withdrawal plain
   class p_mcp plain

@@ -58,6 +58,7 @@ nav:
       - "Example: ten days of SOL": july-days.md
       - Metrics: metrics.md
       - Outside prices and hedging: outside-prices.md
+      - "Several markets in one account": portfolio.md
       - Limits: limits.md
       - Adding a data source or strategy: extending.md
   - Your node:

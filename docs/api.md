@@ -94,3 +94,41 @@ one module. `Context`, the object a strategy receives, is described in
         - simulate
 
 ::: hyperghost.policies
+
+::: hyperghost.portfolio
+
+::: hyperghost.portfolio_margin
+
+::: hyperghost.portfolio_stress
+
+::: hyperghost.reference_tape
+
+::: hyperghost.competition
+
+::: hyperghost.spot
+
+::: hyperghost.twap
+
+::: hyperghost.deadman
+
+::: hyperghost.lifecycle
+
+::: hyperghost.conditional
+
+::: hyperghost.liquidation
+
+::: hyperghost.rolling_fees
+
+::: hyperghost.execution_trace
+
+::: hyperghost.synthetic
+
+::: hyperghost.quote_optimizer
+
+::: hyperghost.queue_survival
+
+::: hyperghost.order_flow
+
+::: hyperghost.discovery
+
+::: hyperghost.frame_ring

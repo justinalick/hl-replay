@@ -88,6 +88,14 @@
 
 - **New: `shadow.Journal(delta=True)`** writes only the new fills with each capture, so a long session's file no longer grows with every fill it has seen. `parity` reads both formats and refuses a file with a row missing or out of order. The default does not change. `Live.virtual_order` takes `maker_start` and `taker_start` to skip fills already read ([shadow](docs/execution-tools.md)).
 
+- **New: several markets in one account** ([guide](docs/portfolio.md)). `portfolio.Portfolio` runs one strategy over several recordings in one pass, with the engine of `simulate`: 24 random runs of BTC and SOL gave the same 31,059 fills. Hooks add margin with cross and isolated pools, oracle, mark and funding prices by receipt time, competing strategies, funded spot legs, an exchange-style TWAP, the scheduled cancel, halts and settlement, stops, liquidation, fee tiers by day and a trace of each order. `fork` copies a run between two blocks, and `portfolio_stress` shocks it. An order a hook refuses is reported, and the run goes on. The hooks follow the exchange's documentation and are tested on made-up inputs, not against a real account.
+
+- **New: six modules that stand alone.** `synthetic` (baskets, spreads, constant maturity), `quote_optimizer`, `queue_survival`, `order_flow`, `discovery` (lead-lag and tradable gaps) and `frame_ring`, which passes the native block feed to several local processes. Tested on made-up inputs; `order_flow` and `frame_ring` also ran on the bundled recordings.
+
+- **New: `serve --native-only`** writes the [native feed](docs/native-feed.md) without opening a WebSocket port. For Rust users, `Live::poll_with` hands each block to a callback without a copy, and `Book::queue_index` answers many queue-position questions about one level: asking for every order of a level with 4,096 orders takes 5.6 ms, was 1.07 s (`examples/queue_index`). At 32 orders it makes no difference.
+
+- **Live mode does less work per block**, with fewer allocations, no second copy of the verification log and larger records parsed in parallel. On the small SOL recording that makes no measurable difference: write to book is 0.39 ms at the median, was 0.41, within the spread between runs. The check of a finished compressed hour now runs on its own thread, so `poll` returns without new blocks while it runs. A damaged hour is still never used in part, and a repaired one is picked up.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
