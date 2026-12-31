@@ -709,6 +709,9 @@ struct Tail {
     repeating: bool,
 }
 
+// Single-block delivery should not scan megabytes of future JSON before
+// handing the next block to the strategy. Bulk polling keeps the large reads.
+const DELIVERY_CHUNK: usize = 64 << 10;
 const READ_CHUNK: usize = 4 << 20;
 
 impl Tail {
@@ -835,9 +838,12 @@ impl Tail {
     fn poll(
         &mut self,
         cap: usize,
+        single: bool,
         notes: &mut Vec<Note>,
         trouble: &mut Vec<Trouble>,
     ) -> io::Result<()> {
+        let limit = if single { DELIVERY_CHUNK } else { READ_CHUNK };
+        let cap = if single { cap.min(limit) } else { cap };
         self.read_state = ReadState::Probe;
         let now = Instant::now();
         for _ in 0..64 {
@@ -885,7 +891,7 @@ impl Tail {
                 }
                 return Ok(());
             };
-            let n = match src.read(&mut self.buf) {
+            let n = match src.read(&mut self.buf[..limit]) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
@@ -905,7 +911,7 @@ impl Tail {
                 };
                 // Read once more: the node may have finished the line.
                 let src = self.src.as_mut().expect("open");
-                let n = src.read(&mut self.buf)?;
+                let n = src.read(&mut self.buf[..limit])?;
                 if n > 0 {
                     let mut chunk = std::mem::take(&mut self.buf);
                     self.split(&chunk[..n], notes, trouble);
@@ -2375,7 +2381,12 @@ impl Live {
             {
                 continue;
             }
-            t.poll(self.cfg.max_read_ahead, &mut p.notes, &mut trouble)?;
+            t.poll(
+                self.cfg.max_read_ahead,
+                single && matches!(self.health, Health::Serving { .. }),
+                &mut p.notes,
+                &mut trouble,
+            )?;
         }
         // Count reading time only for polls that found lines.
         if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
@@ -4012,6 +4023,31 @@ mod tests {
     }
 
     #[test]
+    fn delivery_bounds_read_ahead_without_losing_split_lines() {
+        let mut t = Tail::new(Stream::Fills, PathBuf::new());
+        let mut data = Vec::new();
+        for i in 1..=3000 {
+            writeln!(
+                data,
+                r#"{{"block_time":"2026-12-10T12:12:12","block_number":{i},"events":[]}}"#
+            )
+            .unwrap();
+        }
+        t.src = Some(Box::new(io::Cursor::new(data)));
+        t.growing = true;
+        let mut trouble = vec![];
+        t.poll(usize::MAX, true, &mut vec![], &mut trouble).unwrap();
+        assert!(t.queued < 2 * DELIVERY_CHUNK && !t.out.is_empty());
+        for height in 1..=3000 {
+            if t.out.is_empty() {
+                t.poll(usize::MAX, true, &mut vec![], &mut trouble).unwrap();
+            }
+            assert_eq!(t.pop().unwrap().block, height);
+        }
+        assert!(trouble.is_empty() && t.partial.is_empty());
+    }
+
+    #[test]
     fn reused_record_buffer_keeps_partial_lines_separate() {
         let mut t = Tail::new(Stream::Fills, PathBuf::new());
         t.spare = Vec::with_capacity(2048);
@@ -4081,7 +4117,7 @@ mod tests {
         t.open(file.clone()).unwrap();
         assert!(t.archive.is_some() && t.src.is_none());
         let end = Instant::now() + Duration::from_secs(10);
-        while t.poll(1024, &mut vec![], &mut vec![]).is_ok() {
+        while t.poll(1024, false, &mut vec![], &mut vec![]).is_ok() {
             assert!(Instant::now() < end);
             std::thread::yield_now();
         }
@@ -4091,7 +4127,7 @@ mod tests {
         std::fs::write(&file, gz(&[line.as_slice(), b"\n"].concat())).unwrap();
         while t.out.is_empty() {
             assert!(Instant::now() < end);
-            let _ = t.poll(1024, &mut vec![], &mut vec![]);
+            let _ = t.poll(1024, false, &mut vec![], &mut vec![]);
             std::thread::yield_now();
         }
         assert_eq!(t.pop().unwrap().line, line);
