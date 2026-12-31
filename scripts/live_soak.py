@@ -87,6 +87,8 @@ def insert(level, oid, sz, before):
     if before is None:
         level[oid] = sz
         return level
+    if before not in level:
+        raise ValueError(f"order {oid}: insertBefore {before} is not at this level")
     out = {}
     for o, s in level.items():
         if o == before:
@@ -443,7 +445,7 @@ def client(port, out):
                                     del book[side][px]
                             elif "new" in what:
                                 side, px = x["side"], tick(x["px"])
-                                level = book[side].setdefault(px, {})
+                                level = book[side].get(px, {})
                                 book[side][px] = insert(level, oid, lot(what["new"]["sz"]), what["new"].get("insertBefore"))
                                 where[oid] = (side, px)
                             else:

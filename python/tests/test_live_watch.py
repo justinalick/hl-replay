@@ -36,6 +36,27 @@ def test_failure_then_recovery(watch, response):
                            values={"hyperghost_serving": 1, 'x{part="a b"}': 1000})
 
 
+def test_missing_priority_target_cannot_create_a_phantom_order(watch):
+    orders = [dict(side="B", limitPx="100", oid=1, sz="3"),
+              dict(side="B", limitPx="99", oid=2, sz="2")]
+    book = watch.Book(dict(height=1, levels=[orders, []]))
+
+    def insert_at(px, target):
+        add = dict(side="B", px=px, oid=3, raw_book_diff={"new": {"sz": "1", "insertBefore": target}})
+        book.apply(dict(height=2, book_diffs=[add]))
+
+    # A target at another price is just as unusable as an unknown ID.
+    for px, target in [("100", 2), ("100", 7), ("98", 1)]:
+        with pytest.raises(ValueError, match="insertBefore"):
+            insert_at(px, target)
+        assert book.levels["B"] == {"100": {1: "3"}, "99": {2: "2"}}
+        assert 3 not in book.where
+        assert book.at == 1
+    insert_at("100", 1)
+    assert list(book.levels["B"]["100"]) == [3, 1]
+    assert book.where[3] == ("B", "100")
+
+
 def test_short_response(watch):
     with patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"partial")):
         assert watch.get("base")[0] == 0

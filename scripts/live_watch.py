@@ -56,7 +56,7 @@ class Book:
                 if oid in self.where:
                     raise ValueError(f"duplicate live order {oid}")
                 side, px, new = x["side"], x["px"], what["new"]
-                level = self.levels[side].setdefault(px, {})
+                level = self.levels[side].get(px, {})
                 self.levels[side][px] = insert(level, oid, new["sz"], new.get("insertBefore"))
                 self.where[oid] = (side, px)
             else:
