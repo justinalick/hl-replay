@@ -15,6 +15,8 @@ Extensions can implement before_submit(desk, request), on_submit(desk,
 key), on_cancel(desk, key), before_match(desk), on_block(desk), or
 on_clock(desk). before_match is reserved for venue interventions. on_block
 runs after fills, on_clock after all accounting. Hooks run in input order.
+Use on_clock to place orders. Admission is suspended during on_block
+because some accounts may still hold cash spent by this cut's fills.
 before_submit raises Refused to turn an order down.
 An error in accounting stops the run. Use a fresh instance for each run.
 """
@@ -88,6 +90,7 @@ class Portfolio:
         self.orders = {}
         self.states = {}
         self.open = {}
+        self._accounting = False
         self._pending_cancels = {}
         self.fills = []
         self.new_fills = ()
@@ -145,6 +148,8 @@ class Portfolio:
             or not owner
         ):
             raise ValueError("invalid order")
+        if self._accounting:
+            raise Refused("fill accounting incomplete, submit from on_clock")
         req = Request(market, side, positive(price), positive(lots), tif, owner)
         self._notify("before_submit", req)
         key = Key(market, self._books[market].submit(side, price, lots, tif))
@@ -224,7 +229,11 @@ class Portfolio:
                     self._refresh(k)
             self.fills.extend(fills)
             self.new_fills = tuple(fills)
-            self._notify("on_block")
+            self._accounting = True
+            try:
+                self._notify("on_block")
+            finally:
+                self._accounting = False
             self._notify("on_clock")
             return True
         except Exception:
