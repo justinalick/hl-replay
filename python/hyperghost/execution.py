@@ -37,6 +37,16 @@ def _read(value):
     return Path(value).read_text(encoding="utf-8")
 
 
+def _exchange_ns(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 0:
+        raise ValueError("fill time must be a nonnegative integer in milliseconds")
+    return value * 1_000_000
+
+
 def review(
     fills, *, intent=None, replay=None, horizon_ms=1000, tolerance_ms=500
 ) -> dict:
@@ -74,7 +84,7 @@ def review(
             fill = records[index - 1]
             px = float(fill["px"])
             # Exchange userFills time has only millisecond precision. Exclude the whole tick.
-            t = int(fill["time"]) * 1000000 if fill["time"] not in (None, "") else None
+            t = _exchange_ns(fill["time"])
             before = after = None
             if t is not None and times and times[0] <= t <= times[-1]:
                 before = mark(bisect_left(times, t) - 1, t)
