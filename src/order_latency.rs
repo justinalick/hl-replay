@@ -325,7 +325,16 @@ pub fn scan<S: BuildHasher>(
         let at = s.heights.len();
         s.heights.push(l.block_number);
         s.sigs.push(sig);
-        s.block_ns.push(parse_time_ns(l.block_time).map_err(rec)?);
+        // ChainClock and the lag calculations binary-search these stamps.
+        // A later height cannot make an earlier block visible sooner.
+        let ts = parse_time_ns(l.block_time).map_err(rec)?;
+        if s.block_ns.last().is_some_and(|&prev| ts < prev) {
+            return Err(rec(format!(
+                "block time went backwards at height {}",
+                l.block_number
+            )));
+        }
+        s.block_ns.push(ts);
         match l.local_time.and_then(|t| parse_time_ns(t).ok()) {
             Some(t) if local_ok => {
                 local_max = local_max.max(t);
