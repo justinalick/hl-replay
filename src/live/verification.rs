@@ -396,6 +396,66 @@ mod tests {
         );
     }
 
+    fn tick(live: &mut Live, block: u64, time: &str) {
+        let record = format!(
+            r#"{{"block_number":{block},"block_time":"1970-01-01T00:00:{time}","events":[]}}"#
+        );
+        let got = || super::super::Got {
+            block,
+            line: record.as_bytes().to_vec(),
+            written_ns: 0,
+            fresh: false,
+        };
+        live.block(&[got(), got()], &mut vec![]);
+    }
+
+    fn paying_arrival(live: &mut Live) -> super::super::VirtualState {
+        // 40,000 rate units buy 180 ms: one block on a 100 ms cadence.
+        let id = live
+            .place_order_paying(
+                "SOL",
+                Side::Bid,
+                Px(400_000),
+                Sz(100),
+                crate::sim::Tif::Ioc,
+                4,
+                40_000,
+            )
+            .unwrap();
+        live.virtual_order(id).unwrap().state.clone()
+    }
+
+    #[test]
+    fn paid_ioc_cadence_does_not_span_a_writer_gap() {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        tick(&mut live, 13, "01.000");
+        tick(&mut live, 14, "01.100");
+        live.troubles(
+            vec![super::super::Trouble::Gap { from: 15, to: 23 }],
+            &mut vec![],
+        );
+        tick(&mut live, 24, "02.100");
+        live.seed(24, &[checkpoint(24)], &mut vec![]);
+        tick(&mut live, 25, "02.200");
+        assert_eq!(
+            paying_arrival(&mut live),
+            super::super::VirtualState::Pending { at: 28 }
+        );
+    }
+
+    #[test]
+    fn epoch_zero_counts_as_a_decoded_ioc_cadence_sample() {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        tick(&mut live, 13, "00.000");
+        tick(&mut live, 14, "00.100");
+        assert_eq!(
+            paying_arrival(&mut live),
+            super::super::VirtualState::Pending { at: 17 }
+        );
+    }
+
     #[test]
     fn a_valid_epoch_timestamp_cannot_bypass_the_live_clock() {
         let (_dir, mut live) = setup();
