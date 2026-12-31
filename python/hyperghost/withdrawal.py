@@ -52,6 +52,7 @@ class InhibitAudit:
         self._ack = None
         self._submissions = {}
         self._suspect = {}
+        self._terminal_sides = {}
         self._suspect_fills = set()
         self._dispositions = {}
         self._clear = None
@@ -124,9 +125,18 @@ class InhibitAudit:
         # earlier working sides, including those seen only during a dispute.
         sides = {(f.oid, f.lots > 0) for f in view.fills}
         conflicts = set()
+        # A terminal acknowledgment may precede its venue ID. Keep the
+        # earlier side across clean cuts so a later fill must still agree.
+        for client, positive in self._terminal_sides.items():
+            current = orders.get(client)
+            if current and (current.oid, not positive) in sides:
+                conflicts.add(client)
+        terminal_sides = {}
         suspect = chain.from_iterable(rows.values() for rows in self._suspect.values())
         for o in chain(prev.orders, suspect):
             current = orders.get(o.client)
+            if current and not current.remaining and o.remaining:
+                terminal_sides[o.client] = o.remaining > 0
             if current and (
                 _conflicts(o, current)
                 or (o.remaining and (current.oid, o.remaining < 0) in sides)
@@ -138,6 +148,7 @@ class InhibitAudit:
         if issues:
             unresolved.update(o.client for o in prev.orders if o.remaining)
         else:
+            self._terminal_sides.update(terminal_sides)
             self._previous = view
             self._suspect.clear()
             self._suspect_fills.clear()
