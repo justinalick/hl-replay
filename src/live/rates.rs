@@ -71,8 +71,36 @@ impl Rates {
     }
 
     fn take(&mut self, r: Result<BlockRates, String>) {
+        if self.error.is_some() {
+            return;
+        }
         match r {
             Ok(b) => {
+                // Each line is decoded separately, but both queue lookups
+                // and IOC ranking combine all blocks with this timestamp.
+                if self.last >= Some(b.ts_ns) {
+                    for old in self.recent.iter().rev().filter(|old| old.ts_ns == b.ts_ns) {
+                        let conflict = b
+                            .alo
+                            .iter()
+                            .find(|&(oid, rate)| {
+                                old.ioc.contains_key(oid)
+                                    || old.alo.get(oid).is_some_and(|v| v != rate)
+                            })
+                            .or_else(|| {
+                                b.ioc.iter().find(|&(oid, rate)| {
+                                    old.alo.contains_key(oid)
+                                        || old.ioc.get(oid).is_some_and(|v| v != rate)
+                                })
+                            });
+                        if let Some((&oid, _)) = conflict {
+                            self.error =
+                                Some(format!("conflicting live priority records for oid {oid}"));
+                            self.recent.retain(|old| old.ts_ns != b.ts_ns);
+                            return;
+                        }
+                    }
+                }
                 self.last = self.last.max(Some(b.ts_ns));
                 self.recent.push_back(b);
             }
@@ -389,13 +417,7 @@ impl ReplicaTail {
                 })?;
             let rates = BlockRates {
                 ts_ns: r.last_ts_ns.unwrap_or(0),
-                alo: Arc::new(
-                    r.orders
-                        .iter()
-                        .filter(|(_, o)| o.rate > 0)
-                        .map(|(&o, a)| (o, a.rate))
-                        .collect(),
-                ),
+                alo: Arc::new(r.orders.iter().map(|(&o, a)| (o, a.rate)).collect()),
                 ioc: r.ioc,
             };
             if tx.send(Ok(rates)).is_err() {
@@ -435,6 +457,46 @@ mod tests {
             alo: Arc::default(),
             ioc: FxHashMap::default(),
         }
+    }
+
+    #[test]
+    fn conflicting_live_rates_cannot_reprice_one_oid_at_the_same_time() {
+        for (first_ioc, second_ioc) in [(false, false), (true, true), (true, false), (false, true)]
+        {
+            let (tx, mut r) = rates(Duration::ZERO);
+            let send = |ioc, rate| {
+                let mut b = block(STEP);
+                if ioc {
+                    b.ioc.insert(7, rate);
+                } else {
+                    Arc::make_mut(&mut b.alo).insert(7, rate);
+                }
+                tx.send(Ok(b)).unwrap();
+            };
+            send(first_ioc, 10);
+            send(first_ioc, 10);
+            r.advance(STEP, true);
+            assert!(r.error().is_none());
+            send(second_ioc, 5000);
+            r.advance(STEP, true);
+            assert!(r.error().is_some_and(|e| e.contains("oid 7")));
+            assert!(r.alo(STEP).is_none());
+            assert_eq!(r.alo_rate(STEP, 7), None);
+            assert!(r.ioc(STEP).is_empty());
+        }
+    }
+
+    #[test]
+    fn distinct_live_orders_can_share_a_timestamp() {
+        let (tx, mut r) = rates(Duration::ZERO);
+        for oid in [7, 9] {
+            let mut b = block(STEP);
+            Arc::make_mut(&mut b.alo).insert(oid, 10);
+            tx.send(Ok(b)).unwrap();
+        }
+        r.advance(STEP, true);
+        assert_eq!(r.alo(STEP).unwrap().len(), 2);
+        assert!(r.error().is_none());
     }
 
     #[test]
