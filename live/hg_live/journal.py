@@ -41,6 +41,7 @@ class Journal:
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,
           kind TEXT NOT NULL, body TEXT NOT NULL, hash TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS disputes ON events(kind) WHERE kind='dispute';
+        CREATE INDEX IF NOT EXISTS unprojected ON events(kind) WHERE kind='private';
         CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
           epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
         INSERT OR IGNORE INTO control VALUES(1,0,1,'boot',0);
@@ -82,6 +83,18 @@ class Journal:
             "INSERT INTO events VALUES(?,?,?,?)",
             (seq, kind, body, digest(prev, seq, kind, body)),
         )
+        # The standalone recorder stores these observations without
+        # projecting them. Revoke an existing clearance in the same commit.
+        if kind == "private" and (
+            db.execute("SELECT 1 FROM control WHERE stopped=0").fetchone()
+            or (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='totals'"
+                ).fetchone()
+                and db.execute("SELECT 1 FROM totals WHERE verified_ns!=0").fetchone()
+            )
+        ):
+            Journal.fence(db, "unprojected private evidence")
         return seq
 
     def append(self, kind, event):

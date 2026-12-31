@@ -352,6 +352,9 @@ class Ledger:
                 and not db.execute(
                     "SELECT 1 FROM events WHERE kind='dispute' LIMIT 1"
                 ).fetchone()
+                and not db.execute(
+                    "SELECT 1 FROM events WHERE kind='private' LIMIT 1"
+                ).fetchone()
                 and cut > t[0]
                 and matches
                 and not db.execute(
