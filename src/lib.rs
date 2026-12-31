@@ -113,6 +113,8 @@ pub mod source;
 pub mod strategy;
 pub mod study;
 pub mod toxicity;
+#[cfg(any(feature = "cli", feature = "tools"))]
+mod unique_map;
 mod unpack;
 
 pub use book::{Book, BookError, Snapshot};
