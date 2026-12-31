@@ -387,6 +387,15 @@ class WebSocket:
                 raise ValueError(f"unexpected frame {op:#x}")
 
 
+def resting_level(where, change, price):
+    """Check supplied routing fields before removing or resizing an order."""
+    oid = change["oid"]
+    side, px = where[oid]
+    if change.get("side", side) != side or ("px" in change and price(change["px"]) != px):
+        raise ValueError(f"order {oid}: diff disagrees with resting level")
+    return side, px
+
+
 def client(port, out):
     """Rebuild the book from the stream; report digests, stops, snapshots."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -427,7 +436,8 @@ def client(port, out):
                         for x in u["book_diffs"]:
                             oid, what = x["oid"], x["raw_book_diff"]
                             if what == "remove":
-                                side, px = where.pop(oid)
+                                side, px = resting_level(where, x, tick)
+                                del where[oid]
                                 del book[side][px][oid]
                                 if not book[side][px]:
                                     del book[side][px]
@@ -437,7 +447,7 @@ def client(port, out):
                                 book[side][px] = insert(level, oid, lot(what["new"]["sz"]), what["new"].get("insertBefore"))
                                 where[oid] = (side, px)
                             else:
-                                side, px = where[oid]
+                                side, px = resting_level(where, x, tick)
                                 assert book[side][px][oid] == lot(what["update"]["origSz"])
                                 book[side][px][oid] = lot(what["update"]["newSz"])
         except OSError:
