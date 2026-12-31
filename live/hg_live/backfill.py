@@ -2,6 +2,7 @@
 cut from fill history alone. The caller supplies a throttled info client."""
 
 from .feed import normalize
+from .journal import encode
 from .strategy import integer
 
 
@@ -14,6 +15,7 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
         raise ValueError("incorrect market or page size")
     cursor = integer(anchor["time"])
     integer(until, cursor)
+    overlap = {encode(anchor)}
     seen_anchor = False
     count = 0
     while cursor <= until:
@@ -31,10 +33,13 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
         rows = sorted(rows, key=lambda x: integer(x["time"]))
         if any(not cursor <= row["time"] <= until for row in rows):
             raise ValueError("out-of-window evidence")
-        if not seen_anchor:
-            if anchor not in rows:
-                raise ValueError("lost recovery anchor")
-            seen_anchor = True
+        # Freeze the raw boundary before the next query. A short page alone
+        # cannot prove completeness if previously seen fills have disappeared.
+        if not overlap.issubset(encode(row) for row in rows if row["time"] == cursor):
+            raise ValueError(
+                "lost recovery overlap" if seen_anchor else "lost recovery anchor"
+            )
+        seen_anchor = True
         last = rows[-1]["time"] if rows else cursor
         if len(rows) == page_size and last == cursor:
             raise ValueError("ambiguous page boundary")
@@ -49,5 +54,6 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
             count += 1
         if len(rows) < page_size:
             return count
+        overlap = {encode(row) for row in rows if row["time"] == last}
         cursor = last
     raise ValueError("history unavailable")
