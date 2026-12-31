@@ -29,3 +29,25 @@ def test_no_makers_keeps_schema_and_needs_no_top_of_book(monkeypatch):
     for invalid in [[], [0], [-1]]:
         with pytest.raises(ValueError, match="horizons_ms"):
             metrics.markouts(replay, horizons_ms=invalid)
+
+
+def test_markouts_preserve_decimal_cutoffs_around_last_quote():
+    from decimal import Decimal
+
+    import polars as pl
+
+    class Tape:
+        def events(self):
+            return pl.DataFrame({
+                "ts_ns": [0], "oid": [1], "kind": ["fill"], "side": ["bid"],
+                "px": [100], "size_before": [2], "size_after": [1],
+            })
+
+        def top_of_book(self):
+            return pl.DataFrame({
+                "ts_ns": [0, 1_000_000], "bid_px_0": [99, 101], "ask_px_0": [101, 103],
+            })
+
+    horizons = [Decimal("0.99999999999999999"), 1, 1.0000001]
+    result = metrics.markouts(Tape(), horizons_ms=horizons)
+    assert result["mid_after"].to_list() == [100, 102, None]
