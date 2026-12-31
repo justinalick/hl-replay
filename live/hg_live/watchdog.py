@@ -10,7 +10,7 @@ from .strategy import integer
 class Watchdog:
     def __init__(self, journal):
         self.j = journal
-        journal.db.executescript("""
+        journal.initialize("""
         CREATE TABLE IF NOT EXISTS protection(id INTEGER PRIMARY KEY CHECK(id=1),
           heartbeat_until INTEGER, cancel_at INTEGER, confirmed_day INTEGER, triggers INTEGER);
         INSERT OR IGNORE INTO protection VALUES(1,0,0,0,0);
