@@ -96,6 +96,7 @@ class Portfolio:
         self.settled_markets = set()
         self.stopped = False
         self._busy = False
+        self._admitting = False
         for r in windows:
             m = r._coin
             if not m or m in self._books:
@@ -147,7 +148,15 @@ class Portfolio:
         ):
             raise ValueError("invalid order")
         req = Request(market, side, positive(price), positive(lots), tif, owner)
-        self._notify("before_submit", req)
+        # A nested order could spend the same free cash after an earlier
+        # hook approved this request but before it became a reservation.
+        if self._admitting:
+            raise Refused("recursive order admission")
+        self._admitting = True
+        try:
+            self._notify("before_submit", req)
+        finally:
+            self._admitting = False
         key = Key(market, self._books[market].submit(side, price, lots, tif))
         self.orders[key] = self.open[key] = req
         self._refresh(key)
@@ -185,7 +194,7 @@ class Portfolio:
 
     def step(self):
         """Apply one timestamp and return True, or False at end of input."""
-        if self.stopped or self._busy:
+        if self.stopped or self._busy or self._admitting:
             raise RuntimeError("stopped or recursive step")
         self._busy = True
         try:
@@ -242,7 +251,7 @@ class Portfolio:
         """
         from copy import deepcopy
 
-        if self._busy or self.stopped:
+        if self._busy or self.stopped or self._admitting:
             raise RuntimeError("fork requires a healthy block boundary")
         return deepcopy(self)
 
