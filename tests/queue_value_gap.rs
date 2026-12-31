@@ -253,3 +253,35 @@ fn each_horizon_uses_the_first_eligible_block_even_after_the_last_placement() {
         }
     }
 }
+
+#[test]
+fn a_reused_anchor_does_not_move_a_twin_that_stayed() {
+    let bid = add(100, Side::Bid);
+    let cancel = Event {
+        ts_ns: 101,
+        seq: 101,
+        class: Class::Cancel,
+        kind: EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        },
+        ..bid
+    };
+    for oid in [102, bid.oid] {
+        let replacement = Event {
+            oid,
+            ..add(102, Side::Bid)
+        };
+        let jump = Event {
+            kind: EventKind::Add {
+                sz: Sz(2),
+                insert_before: Some(oid),
+            },
+            ..add(103, Side::Bid)
+        };
+        let events = [bid, cancel, replacement, jump, fill(jump, 104)];
+        let twins = run(Book::default(), &events, &config()).unwrap();
+        // The jump passes only the replacement. The original front twin
+        // stayed, so a trade on the jumper would first fill that twin.
+        assert_eq!(twins[0].fill_ns, Some(4), "replacement {oid}");
+    }
+}
