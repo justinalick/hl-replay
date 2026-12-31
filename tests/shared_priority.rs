@@ -456,3 +456,43 @@ fn random_priority_adds_match_a_plain_list() {
     }
     assert!(unknown > 300 && behind > 300, "{unknown} {behind}");
 }
+
+#[test]
+fn cancelling_in_a_fork_does_not_unlock_the_original_queue() {
+    let mut e = Ev::default();
+    e.add(T, 1, BID, 90, 9, None);
+    let t = T + 1_000 * MS;
+    e.tick(t, 2);
+    e.tick(t + 100 * MS, 3);
+    e.tick(t + 200 * MS, 4);
+    e.add(t + 420 * MS, 10, BID, 100, 5, None);
+    e.fill(t + 430 * MS, 10, 100, 5, 2);
+
+    let start = Ev(e.0[..3].to_vec());
+    let mut original = simulator(&start, Flow::Shared, false, &[(10, 7)]);
+    original.step().unwrap().unwrap();
+    original.set_alo_rate(0);
+    let x = original.submit(BID, Px(100), Sz(2), Tif::Alo);
+    original.step().unwrap().unwrap();
+    original.set_alo_rate(5);
+    let y = original.submit(BID, Px(100), Sz(2), Tif::Alo);
+    original.step().unwrap().unwrap();
+
+    let mut fork = Simulator::resume(original.clone().suspend().unwrap(), &e.0[3..]);
+    let carry = original.clone().suspend().unwrap();
+    let mut original = Simulator::resume(original.suspend().unwrap(), &e.0[3..]);
+    let mut other = Simulator::resume(carry.clone(), &e.0[3..]);
+    let mut kept = Simulator::resume(carry, &e.0[3..]);
+    for s in [&mut fork, &mut other] {
+        s.cancel(x);
+        finish(s);
+        assert_eq!(s.order(y).filled, Sz(0));
+    }
+    // X remains behind Y in the untouched branches. After 400 ms it
+    // protects Y from the higher payer, so Y gets two lots and X one.
+    for s in [&mut original, &mut kept] {
+        finish(s);
+        assert_eq!(s.order(y).filled, Sz(2));
+        assert_eq!(s.order(x).filled, Sz(1));
+    }
+}

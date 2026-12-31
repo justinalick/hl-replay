@@ -1027,6 +1027,29 @@ struct State {
 }
 
 impl State {
+    // A higher-paying queue observes retirement of the orders it jumped.
+    // Preserve those links inside a fork without sharing mutable flags
+    // with the source, including links to orders that already retired.
+    fn fork(&self) -> Self {
+        let mut copy = self.clone();
+        let mut flags = FxHashMap::default();
+        let mut detach = |flag: &mut Arc<AtomicBool>| {
+            let local = flags
+                .entry(Arc::as_ptr(flag))
+                .or_insert_with(|| Arc::new(AtomicBool::new(flag.load(Ordering::Relaxed))));
+            *flag = Arc::clone(local);
+        };
+        for q in copy.queues.iter_mut().flatten() {
+            if let Some(flag) = &mut q.gone {
+                detach(flag);
+            }
+            for (flag, _) in &mut q.outbid_own {
+                detach(flag);
+            }
+        }
+        copy
+    }
+
     /// Whether this batch's hypothetical GTC and IOC orders run after its
     /// historical takers: from the fees' launch, in a block where a taker
     /// paid one, or in every block when the data does not say.
@@ -1108,10 +1131,19 @@ impl State {
 /// A [`Simulator`] between two windows of events ([`Simulator::suspend`]):
 /// the book and every hypothetical order, queue position, pending action
 /// and fill. It borrows no events.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SimCarry {
     replay: crate::replay::ReplayCarry,
     st: State,
+}
+
+impl Clone for SimCarry {
+    fn clone(&self) -> Self {
+        Self {
+            replay: self.replay.clone(),
+            st: self.st.fork(),
+        }
+    }
 }
 
 impl SimCarry {
@@ -1148,10 +1180,19 @@ impl State {
 }
 
 /// A replay with hypothetical orders.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Simulator<'a> {
     replay: Replay<'a>,
     st: State,
+}
+
+impl Clone for Simulator<'_> {
+    fn clone(&self) -> Self {
+        Self {
+            replay: self.replay.clone(),
+            st: self.st.fork(),
+        }
+    }
 }
 
 impl<'a> Simulator<'a> {
