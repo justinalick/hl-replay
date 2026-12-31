@@ -63,3 +63,25 @@ def test_fill_cursor_and_first_mismatch(tmp_path, delta):
     assert report["state"] == "fill_divergence" and report["row"] == 3
     assert report["recorded"] == [[2, 99, 1], [3, 100, 1]]
     assert report["simulated"] == [[2, 99, 1], [3, 100, 2]]
+
+
+@pytest.mark.parametrize("delta", [False, True])
+@pytest.mark.parametrize("last", [1, 3])
+def test_dropped_probe_precedes_pending_or_inactive_arrival(tmp_path, delta, last):
+    path = tmp_path / "probe"
+    reader = Reader()
+    replay = Replay()
+    replay._session = SimpleNamespace(
+        _active_heights=lambda: [1, 3],
+        _first_book_mismatch=Replay._session._first_book_mismatch,
+    )
+    with Journal(reader, path, coin="SOL", side="bid", px=100, sz=4,
+                 delta=delta) as journal:
+        reader.height = last
+        reader.virtual_order = lambda *a, **kw: dict(
+            state="dropped", fills=[], taker_fills=[], reason="reset"
+        )
+        journal.capture()
+    result = parity(replay, path)
+    assert result["state"] == "invalid"
+    assert result["row"] == 1

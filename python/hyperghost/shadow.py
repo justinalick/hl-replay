@@ -160,10 +160,14 @@ def parity(replay, path):
         "active_arrival": heights[active] if active < len(heights) else None,
         "observations": len(outcomes),
     }
-    if prev < arrival:
-        return dict(state="pending", **info)
-    if arrival not in heights:
-        return dict(state="inactive_arrival", **info)
+    if prev < arrival or arrival not in heights:
+        # No exact simulation is possible, but the journal can already
+        # contain a terminal rejection or a probe dropped on reset.
+        for i, (_, outcome) in enumerate(outcomes):
+            if outcome["state"] == "dropped":
+                return dict(state="invalid", row=i, **info)
+        state = "pending" if prev < arrival else "inactive_arrival"
+        return dict(state=state, **info)
 
     class Probe:
         def on_start(self, ctx):
