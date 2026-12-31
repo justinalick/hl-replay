@@ -66,8 +66,17 @@ class DecisionGate:
         self.serial += 1
         event = dict(id=self.serial, kind="inhibit" if reason else "recover",
                      reason=reason, key=self.last, at_ns=self.clock.monotonic_ns())
+        if reason is None:
+            event.update(deadline_ns=self.deadline, expires_wall_ns=self.stamp + self.age)
         try:
             self.record(event.copy())
+            # Durable logging can take longer than the whole freshness budget.
+            # Pair the suppressed intent with its own negative acknowledgment.
+            if reason is None and (expired := self._expiry()):
+                self.record(dict(id=self.serial, kind="ack", ok=False, skipped=expired,
+                                 at_ns=self.clock.monotonic_ns()))
+                self._inhibit(expired)
+                return
             ok = self._request(event)
             self.record(dict(id=self.serial, kind="ack", ok=ok, at_ns=self.clock.monotonic_ns()))
         except Exception:
@@ -93,13 +102,17 @@ class DecisionGate:
         if self.reason != reason:
             self._signal(reason)
 
+    def _expiry(self):
+        wall, mono = self.clock.time_ns(), self.clock.monotonic_ns()
+        if wall < self.stamp or mono < self.received:
+            return "clock"
+        if mono >= self.deadline or wall - self.stamp >= self.age:
+            return "expired"
+        return None
+
     def _check(self):
-        if self.deadline is not None:
-            wall, mono = self.clock.time_ns(), self.clock.monotonic_ns()
-            if wall < self.stamp or mono < self.received:
-                self._inhibit("clock")
-            elif mono >= self.deadline or wall - self.stamp >= self.age:
-                self._inhibit("expired")
+        if self.deadline is not None and (reason := self._expiry()):
+            self._inhibit(reason)
         return self.last if self.deadline is not None and not (
             self.reason or self.failed or self.pending or self.closed) else None
 

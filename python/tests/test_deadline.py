@@ -217,3 +217,23 @@ def test_expiry_without_ack_cannot_recover_in_same_observation(raises):
     assert requests == ["inhibit", "inhibit", "recover", "inhibit"]
     assert log[-2]["reason"] == "expired" and not log[-1]["ok"]
     assert gate.reason == "unacknowledged"
+
+
+@pytest.mark.parametrize("field,delta", [("mono", 5), ("now", 9), ("mono", -1), ("now", -2)])
+def test_recovery_rechecks_clock_after_record(field, delta):
+    sent, log = [], []
+    clock = Clock()
+
+    def record(event):
+        log.append(event)
+        if event["kind"] == "recover":
+            setattr(clock, field, getattr(clock, field) + delta)
+
+    gate = DecisionGate(["SOL"], lambda e: sent.append(e) is None, record, clock=clock,
+                        max_age_ns=10, max_silence_ns=5, max_unverified=3, interval_ns=1)
+    gate.observe(snapshot())
+    gate.observe(end())
+    assert all(e["kind"] == "inhibit" for e in sent)
+    assert gate.eligible() is None and not gate.failed
+    assert log[-3]["skipped"] == sent[-1]["reason"]
+    assert log[-4]["deadline_ns"] == 15 and log[-4]["expires_wall_ns"] == 109
