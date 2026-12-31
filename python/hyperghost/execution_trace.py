@@ -75,7 +75,7 @@ class Trace:
         for k, old in list(self.seen.items()):
             if old != d.states[k] or k in fills:
                 self.record(d, k, "transition", fills.get(k, ()))
-            if k not in d.open:
+            if k not in d.open and k not in d._cancel_due:
                 del self.seen[k]
 
     def write(self, stream):
