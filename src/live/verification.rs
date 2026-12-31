@@ -433,14 +433,14 @@ mod tests {
 
         let (_dir, mut live) = setup();
         finish(&mut live);
-        let line = r#"{"block_number":13,"block_time":"1970-01-01T00:00:01","events":[]}"#;
-        let conflict = line.replace("00:00:01", "00:00:02");
-        live.tails[0].src = Some(Box::new(Cursor::new(format!("{line}\n{conflict}\n"))));
+        let record = r#"{"block_number":13,"block_time":"1970-01-01T00:00:01","events":[]}"#;
+        let conflict = record.replace("00:00:01", "00:00:02");
+        live.tails[0].src = Some(Box::new(Cursor::new(format!("{record}\n{conflict}\n"))));
         // Diffs have advanced past the conflicting copy before the other
         // tail reports an error. Only the first copy remains buffered.
         live.tails[1].archive_error = Some(Error::other("damaged fills hour"));
         assert!(live.poll().is_err());
-        live.tails[1].src = Some(Box::new(Cursor::new(format!("{line}\n"))));
+        live.tails[1].src = Some(Box::new(Cursor::new(format!("{record}\n"))));
         let progress = live.poll().unwrap();
         assert!(live.book("SOL").is_none());
         assert!(matches!(live.health(), Health::Resyncing { need: 13, .. }));
