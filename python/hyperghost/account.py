@@ -131,6 +131,7 @@ class DropCopy:
         self._orders = {}
         self._clients = {}
         self._directions = {}
+        self._executed = set()
         self._fills = {}
         self._issues = set()
         self._last = -1
@@ -165,6 +166,10 @@ class DropCopy:
                 self._issues.add(f"venue id reused {event.oid}")
                 return
             if event.oid is not None:
+                # Zero leaves do not distinguish a rejected order from a
+                # partially executed cancellation. Only the latter can trade.
+                if event.state == "rejected" and event.oid in self._executed:
+                    self._issues.add(f"execution on rejected order {event.oid}")
                 self._direction(event.oid, event.remaining or (old.remaining if old else 0))
             self._orders[event.client] = event
         elif isinstance(event, Fill):
@@ -174,10 +179,14 @@ class DropCopy:
                     self._issues.add(f"fill conflict {key}")
                 return
             self._fills[key] = event
+            self._executed.add(event.oid)
             self._direction(event.oid, event.lots)
             client = self._clients.get(event.oid)
             if client is not None:
                 order = self._orders[client]
+                if order.state == "rejected":
+                    self._issues.add(f"execution on rejected order {event.oid}")
+                    return
                 leaves = order.remaining - event.lots
                 if order.remaining * event.lots <= 0 or leaves * order.remaining < 0:
                     self._issues.add(f"invalid fill {key}")
