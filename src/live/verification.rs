@@ -397,6 +397,28 @@ mod tests {
     }
 
     #[test]
+    fn a_valid_epoch_timestamp_cannot_bypass_the_live_clock() {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        let mut notes = vec![];
+        for (block, second) in [(13, 1), (14, 0)] {
+            let line = format!(
+                r#"{{"block_number":{block},"block_time":"1970-01-01T00:00:0{second}","events":[]}}"#
+            );
+            let got = || super::super::Got {
+                block,
+                line: line.as_bytes().to_vec(),
+                written_ns: 0,
+                fresh: false,
+            };
+            live.block(&[got(), got()], &mut notes);
+            assert_eq!(live.head(), Some((block, 1_000_000_000)));
+            assert_eq!(live.book("SOL").is_some(), block == 13);
+        }
+        assert!(matches!(live.health(), Health::Resyncing { need: 14, .. }));
+    }
+
+    #[test]
     fn split_follower_preserves_boundaries_without_materializing() {
         let (_dir, mut live) = setup();
         append(&mut live, 13);
