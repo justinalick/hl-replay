@@ -1,7 +1,7 @@
 import pytest
 
 from hg_live.journal import Journal
-from hg_live.ledger import Ledger
+from hg_live.ledger import Ledger, execution_summary
 from hg_live.strategy import Intent
 from hg_live.watchdog import Watchdog
 
@@ -50,6 +50,7 @@ def test_expired_heartbeat_and_clear_vs_flat(tmp_path):
         cash=0,
         working=[],
         complete=True,
+        executions=execution_summary([]),
         cut=1,
     )
     assert b.reconcile(1, 121, snap, snap)
@@ -70,6 +71,7 @@ def test_stop_requires_post_fence_verification(tmp_path, trigger):
         account=j.account,
         market="SOL",
         complete=True,
+        executions=execution_summary([]),
         position=0,
         cash=0,
         working=[],

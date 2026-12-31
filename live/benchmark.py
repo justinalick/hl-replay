@@ -10,8 +10,8 @@ from hg_live._oms import transition
 
 from hg_live.gateway import Instrument
 from hg_live.health import Clocks, Health, Reference
-from hg_live.journal import Journal
-from hg_live.ledger import Ledger
+from hg_live.journal import Journal, encode
+from hg_live.ledger import Ledger, _manifest, execution_summary
 from hg_live.strategy import Frame
 
 
@@ -67,6 +67,38 @@ def run():
                     raise RuntimeError("active order")
 
             result[f"working_set_read_after_{n}_terminal_orders"] = bench(active, 500)
+        fills = [
+            dict(
+                kind="fill",
+                oid=i,
+                trade=i,
+                qty=10,
+                price=1000000,
+                token="USDC",
+                fee=1,
+                pnl=0,
+                crossed=False,
+                time=i,
+            )
+            for i in range(1, 10001)
+        ]
+        expected = execution_summary(fills)
+        with j.tx() as db:
+            db.executemany(
+                "INSERT INTO trades VALUES(?,?,?,1)",
+                ((f["oid"], f["trade"], encode(f)) for f in fills),
+            )
+
+        def scan():
+            if (
+                _manifest(
+                    j.db.execute("SELECT oid,tid,body FROM trades ORDER BY oid,tid")
+                )
+                != expected
+            ):
+                raise RuntimeError("execution mismatch")
+
+        result["execution_scan_10000_fills"] = bench(scan, 100)
         j.close()
     print(json.dumps(result, indent=2))
 

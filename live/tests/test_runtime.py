@@ -3,7 +3,7 @@ import pytest
 from hg_live.gateway import Instrument
 from hg_live.health import Clocks, Health, Reference
 from hg_live.journal import Journal
-from hg_live.ledger import Ledger
+from hg_live.ledger import Ledger, execution_summary
 from hg_live.recovery import Recovery
 from hg_live.risk import Budget, Limits
 from hg_live.runtime import Shadow, emergency
@@ -23,6 +23,7 @@ def test_shadow_only(tmp_path, stale):
         market="SOL",
         account=j.account,
         complete=True,
+        executions=execution_summary([]),
         working=[],
         cash=0,
         position=0,

@@ -1,7 +1,7 @@
 import pytest
 
 from hg_live.journal import Journal
-from hg_live.ledger import Ledger
+from hg_live.ledger import Ledger, execution_summary
 from hg_live.strategy import Intent
 
 client = "0x" + "a" * 32
@@ -33,6 +33,7 @@ def test_pre_ack_fill_idempotent(book):
         account=book.j.account,
         market="SOL",
         complete=True,
+        executions=execution_summary([fill]),
     )
     assert book.reconcile(1, 50, snap, snap.copy())
     assert not book.reconcile(1, 51, snap, snap)
@@ -89,6 +90,7 @@ def test_revised_cut_prevents_false_clearance(book):
         account=book.j.account,
         market="SOL",
         complete=True,
+        executions=execution_summary([]),
     )
     assert book.reconcile(1, 50, snap, snap)
     assert not book.reconcile(1, 51, snap, dict(snap, working=[]))
@@ -148,3 +150,90 @@ def test_status_checks_terms_even_on_zero_leaves(book, change):
     (event,) = normalize(msg, book.j.account, Instrument("SOL", 2, 2, 1))
     assert book.ingest(event) is (not change)
     assert bool(book.snapshot(book.j.db)["working"]) == bool(change)
+
+
+def test_missing_execution_history_cannot_clear_a_round_trip(tmp_path):
+    j = Journal(tmp_path / "j", "0x" + "b" * 40, "SOL")
+    b = Ledger(j)
+    for oid, side in [(1, 1), (2, -1)]:
+        key = "0x" + str(oid) * 32
+        with j.tx() as db:
+            b.reserve(db, Intent(key, side * 10, order.price, 900, "maker"))
+        assert b.ingest(dict(status, oid=oid, client=key, leaves=side * 10))
+        assert b.ingest(dict(fill, oid=oid, qty=side * 10, fee=0))
+    snap = dict(
+        account=j.account,
+        market=j.market,
+        position=0,
+        cash=0,
+        working=[],
+        complete=True,
+        cut=1,
+    )
+    assert not b.reconcile(1, 50, snap, snap)
+    empty = dict(snap, cut=2, executions=execution_summary([]))
+    assert not b.reconcile(2, 51, empty, empty)
+    buy, sell = dict(fill, qty=10, fee=0), dict(fill, oid=2, qty=-10, fee=0)
+    good = dict(snap, cut=3, executions=execution_summary([sell, buy]))
+    for cut, change in enumerate(
+        [dict(trade=9), dict(price=999999), dict(fee=1, pnl=1)], 3
+    ):
+        changed = dict(
+            good, cut=cut, executions=execution_summary([dict(buy, **change), sell])
+        )
+        assert not b.reconcile(cut, 52, dict(good, cut=cut), changed)
+    with pytest.raises(ValueError, match="duplicate"):
+        execution_summary([buy, buy])
+    assert b.reconcile(
+        6,
+        53,
+        dict(good, cut=6),
+        dict(good, cut=6, executions=execution_summary([buy, sell])),
+    )
+    j.close()
+
+
+def test_invalid_comparison_revokes_previous_verification(book):
+    j = book.j
+    assert book.ingest(dict(status, leaves=10))
+    snap = dict(
+        book.snapshot(j.db),
+        account=j.account,
+        market=j.market,
+        complete=True,
+        executions=execution_summary([]),
+        cut=1,
+    )
+    assert book.reconcile(1, 50, snap, snap)
+    j.db.execute("UPDATE control SET stopped=0")
+    with pytest.raises(ValueError):
+        book.reconcile(2, 51, dict(snap, cut=2), dict(snap, cut=2, cash=float("nan")))
+    assert tuple(
+        j.db.execute("SELECT stopped,verified_ns FROM control,totals").fetchone()
+    ) == (1, 0)
+
+
+def test_stop_during_execution_scan_invalidates_cut(book, tmp_path, monkeypatch):
+    from hg_live import ledger
+
+    j = book.j
+    other = Journal(tmp_path / "j", j.account, j.market)
+    assert book.ingest(dict(status, leaves=10))
+    snap = dict(
+        book.snapshot(j.db),
+        account=j.account,
+        market=j.market,
+        complete=True,
+        cut=1,
+        executions=execution_summary([]),
+    )
+    original = ledger._manifest
+
+    def interrupted(rows):
+        other.stop("independent watchdog")
+        return original(rows)
+
+    monkeypatch.setattr(ledger, "_manifest", interrupted)
+    assert not book.reconcile(1, 50, snap, snap)
+    assert j.db.execute("SELECT verified_ns FROM totals").fetchone()[0] == 0
+    other.close()
