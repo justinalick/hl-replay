@@ -724,7 +724,10 @@ impl Observer for Placed<'_> {
             if t.saturating_add(ALO_PRIORITY_WINDOW_NS) > e.ts_ns {
                 break;
             }
-            self.added.remove(&o);
+            // The id can have returned since this queue entry was made.
+            if self.added.get(&o) == Some(&t) {
+                self.added.remove(&o);
+            }
             self.young.pop_front();
         }
         let first = *self.first_ts_ns.get_or_insert(e.ts_ns);

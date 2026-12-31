@@ -247,3 +247,65 @@ fn first_in_block_with_real_rates_never_stands_behind_the_default() {
         last.len()
     );
 }
+
+#[test]
+fn expiring_a_canceled_order_does_not_age_its_replacement() {
+    use hyperghost::replay::Replay;
+    use hyperghost::{Book, Class, Event, Px, RemoveReason};
+
+    let bid = Event {
+        ts_ns: 1_000_000_000,
+        block: None,
+        seq: 1,
+        oid: 1,
+        side: Side::Bid,
+        px: Px(100),
+        class: Class::Maker,
+        kind: EventKind::Add {
+            sz: Sz(1),
+            insert_before: None,
+        },
+    };
+    let cancel = Event {
+        ts_ns: 1_050_000_000,
+        seq: 2,
+        class: Class::Cancel,
+        kind: EventKind::Remove {
+            reason: RemoveReason::Cancel,
+        },
+        ..bid
+    };
+    let replace = Event {
+        ts_ns: 1_300_000_000,
+        seq: 3,
+        ..bid
+    };
+    let paid = Event {
+        ts_ns: 1_500_000_000,
+        seq: 4,
+        oid: 2,
+        kind: EventKind::Add {
+            sz: Sz(1),
+            insert_before: Some(1),
+        },
+        ..bid
+    };
+    let events = [bid, cancel, replace, paid];
+    let mut rates = AloRates::default();
+    rates.orders.insert(
+        2,
+        priority::AloOrder {
+            asset: 5,
+            side: Side::Bid,
+            ts_ns: paid.ts_ns,
+            px: 100.0,
+            sz: 1.0,
+            rate: 100,
+            modify: false,
+        },
+    );
+    let replay = Replay::new(Book::default(), &events, ReplayConfig::default());
+    let p = priority::check_placements(replay, &rates).unwrap();
+    assert_eq!((p.paid, p.jumped, p.jumped_exact), (1, 1, 1));
+    assert_eq!((p.too_far_back, p.stopped_by_age), (0, 0));
+}
