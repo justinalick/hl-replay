@@ -5,14 +5,15 @@ import asyncio
 
 from .feed import capture
 from .gateway import Instrument
-from .journal import Journal
+from .journal import Journal, encode
 from .ledger import Ledger
 from .recovery import Recovery
+from .status import reader, status
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=["verify", "record"])
+    p.add_argument("command", choices=["verify", "status", "record"])
     p.add_argument("path")
     p.add_argument("--account", required=True)
     p.add_argument("--market", required=True)
@@ -21,16 +22,15 @@ def main():
     p.add_argument("--decimals", type=int)
     p.add_argument("--revision", type=int)
     args = p.parse_args()
-    from pathlib import Path
-
-    if args.command == "verify" and not Path(args.path).is_file():
-        p.error("missing journal")
+    if args.command in ("status", "verify"):
+        with reader(args.path, args.account, args.market) as db:
+            if args.command == "verify":
+                print("Verified journal events", Journal.verify(db)[0])
+            else:
+                print(encode(status(db)))
+        return
     j = Journal(args.path, args.account, args.market)
     try:
-        if args.command == "verify":
-            with j.tx() as db:
-                print("Verified journal events", j.verify(db)[0])
-            return
         instrument = Instrument(args.market, args.asset, args.decimals, args.revision)
         b = Ledger(j)
         Recovery(b)

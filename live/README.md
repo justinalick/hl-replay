@@ -39,9 +39,16 @@ Use a dedicated account or subaccount and a single perpetual settled in USDC. Al
 umask 077
 python -m hg_live record "$JOURNAL" --account "$ACCOUNT" --market SOL --asset 2 --decimals 2 --revision 1
 python -m hg_live verify "$JOURNAL" --account "$ACCOUNT" --market SOL
+python -m hg_live status "$JOURNAL" --account "$ACCOUNT" --market SOL
 ```
 
 The example values are illustrative. Confirm the instrument for the selected network. The default is testnet. Only the recorder accepts `--network mainnet`, for read-only subscriptions and ping. The recorder never auto-promotes raw history to reconciled trading state. A disconnect ends the process inhibited. Create an independent journal for a rehearsal. The verifier checks the event chain. Recovery also checks the materialized order and balance tables.
+
+## Inspect an incident
+
+Both `verify` and `status` open a single read-only SQLite snapshot including committed WAL records. Neither command starts recovery or changes the writer epoch. Run them against an existing owner-only journal. The JSON status report omits account, client and signer IDs, raw messages and stop text. Treat positions and counts as private.
+
+`local_range_lots` bounds the recorded position if every remaining sell or every remaining buy fills, including uncertain and cancel-pending orders. Disputes, unbound fills or private events held outside the projection suppress position and range. The report verifies the event chain and checks projection replay when undisputed. It can take time on long histories. `last_cut` includes failed comparisons. No field proves venue freshness, successful withdrawal or readiness to trade.
 
 ## Exercise recovery and shutdown
 
