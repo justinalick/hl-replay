@@ -1,6 +1,6 @@
 """All timing in ns. A failed check requires explicit reseeding."""
 
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 
 from .strategy import integer
 
@@ -72,8 +72,16 @@ class Health:
         if f is None or type(clock) is not Clocks or type(ref) is not Reference:
             raise PermissionError("unavailable")
         try:
-            for value in (*astuple(clock), *astuple(ref)):
-                integer(value)
+            # Validate the original scalars. astuple recursively copies malformed
+            # payloads and can raise before the caller gets to stop the feed.
+            integer(clock.wall)
+            integer(clock.mono)
+            integer(clock.uncertainty)
+            integer(clock.synced)
+            integer(ref.bid)
+            integer(ref.ask)
+            integer(ref.received)
+            integer(ref.upstream_age)
         except ValueError:
             raise PermissionError("invalid clock or reference")
         if c and (
