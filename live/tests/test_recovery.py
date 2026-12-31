@@ -64,3 +64,34 @@ def test_reconstruct_without_checkpoint_and_detect_false_baseline(tmp_path):
     with pytest.raises(ValueError, match="projection"):
         checkpoint(b)
     b.j.close()
+
+
+@pytest.mark.parametrize("checkpoint_first", [True, False])
+@pytest.mark.parametrize("damaged", [1, 50])
+def test_recovery_checks_comparison_watermark(tmp_path, checkpoint_first, damaged):
+    j = Journal(tmp_path / "j", "0x" + "b" * 40, "SOL")
+    try:
+        b = Ledger(j)
+        if checkpoint_first:
+            checkpoint(b)
+        snap = {
+            "account": j.account,
+            "market": "SOL",
+            "cut": 7,
+            "complete": True,
+            "executions": execution_summary([]),
+            **b.snapshot(j.db),
+        }
+        assert b.reconcile(7, 100, snap, snap)
+        # A stale comparison must not lower the recorded maximum.
+        older = {**snap, "cut": 3}
+        assert not b.reconcile(3, 101, older, older)
+        if not checkpoint_first:
+            checkpoint(b)
+        Recovery(b)
+        j.db.execute("UPDATE totals SET watermark=?", (damaged,))
+        with pytest.raises(ValueError, match="watermark"):
+            Recovery(b)
+        assert j.db.execute("SELECT stopped FROM control").fetchone()[0]
+    finally:
+        j.close()

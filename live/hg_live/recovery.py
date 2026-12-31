@@ -48,6 +48,12 @@ def replay(book, db):
 
 def replay_account(account, db):
     Journal.verify(db)
+    # Checkpoints omit comparison metadata. Freshness expires on restart,
+    # but the highest cut (including failed comparisons) must survive it.
+    cuts = db.execute("SELECT body FROM events WHERE kind='comparison'")
+    watermark = max((integer(json.loads(row[0])["cut"]) for row in cuts), default=-1)
+    if db.execute("SELECT watermark FROM totals").fetchone()[0] != watermark:
+        raise ValueError("comparison watermark differs from journal")
     copy = sqlite3.connect(":memory:", isolation_level=None)
     copy.row_factory = sqlite3.Row
     scratch = object.__new__(Journal)
