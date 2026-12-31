@@ -39,7 +39,6 @@ pub(super) struct Rates {
     /// Rates by block, oldest first, back to one priority window before
     /// the block being applied.
     recent: VecDeque<BlockRates>,
-    first: Option<u64>,
     last: Option<u64>,
     /// The time of the block before the one being applied.
     prev: Option<u64>,
@@ -64,7 +63,6 @@ impl Rates {
             _alive: alive,
             wait: cfg.wait,
             recent: VecDeque::new(),
-            first: None,
             last: None,
             prev: None,
             late: false,
@@ -75,7 +73,6 @@ impl Rates {
     fn take(&mut self, r: Result<BlockRates, String>) {
         match r {
             Ok(b) => {
-                self.first.get_or_insert(b.ts_ns);
                 self.last = self.last.max(Some(b.ts_ns));
                 self.recent.push_back(b);
             }
@@ -128,19 +125,11 @@ impl Rates {
             .is_some_and(|l| l.saturating_add(wait) >= self.prev.unwrap_or(ts_ns))
     }
 
-    /// Whether the block of time `ts_ns` was read.
-    pub fn covers(&self, ts_ns: u64) -> bool {
-        self.first.is_some_and(|f| f <= ts_ns) && self.last >= Some(ts_ns)
-    }
-
     /// The post-only rates of the block of time `ts_ns`, by oid, or `None`
     /// if it was not read. An oid missing from them paid nothing.
     pub fn alo(&self, ts_ns: u64) -> Option<Arc<FxHashMap<u64, u64>>> {
-        if !self.covers(ts_ns) {
-            return None;
-        }
         let mut at = self.recent.iter().filter(|b| b.ts_ns == ts_ns);
-        let first = at.next().map(|b| Arc::clone(&b.alo)).unwrap_or_default();
+        let first = Arc::clone(&at.next()?.alo);
         // Two blocks can share a time: their orders are looked up together.
         let mut rest = at.peekable();
         if rest.peek().is_none() {
@@ -155,13 +144,15 @@ impl Rates {
 
     /// What the order `oid` added at `ts_ns` paid, `None` if unknown.
     pub fn alo_rate(&self, ts_ns: u64, oid: u64) -> Option<u64> {
-        self.covers(ts_ns).then(|| {
-            self.recent
-                .iter()
-                .filter(|b| b.ts_ns == ts_ns)
-                .find_map(|b| b.alo.get(&oid).copied())
-                .unwrap_or(0)
-        })
+        // A gap between two observed blocks gives no evidence of payment.
+        let mut rate = None;
+        for b in self.recent.iter().filter(|b| b.ts_ns == ts_ns) {
+            if let Some(&paid) = b.alo.get(&oid) {
+                return Some(paid);
+            }
+            rate = Some(0);
+        }
+        rate
     }
 
     /// The rates the IOC orders of the block of time `ts_ns` paid.
@@ -430,7 +421,6 @@ mod tests {
             _alive: Arc::new(()),
             wait,
             recent: VecDeque::new(),
-            first: None,
             last: None,
             prev: None,
             late: false,
@@ -447,6 +437,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn skipped_replica_blocks_do_not_count_as_unpaid() {
+        let (tx, mut r) = rates(Duration::ZERO);
+        tx.send(Ok(block(STEP))).unwrap();
+        tx.send(Ok(block(3 * STEP))).unwrap();
+        r.advance(2 * STEP, true);
+        assert!(r.alo(2 * STEP).is_none());
+        assert_eq!(r.alo_rate(2 * STEP, 7), None);
+        assert_eq!(r.alo_rate(STEP, 7), Some(0));
+        let mut late = block(2 * STEP);
+        Arc::make_mut(&mut late.alo).insert(7, 42);
+        tx.send(Ok(late)).unwrap();
+        r.advance(3 * STEP, true);
+        assert_eq!(r.alo(2 * STEP).unwrap()[&7], 42);
+        assert_eq!(r.alo_rate(2 * STEP, 7), Some(42));
+    }
+
     /// A node may write a block's `replica_cmds` line a moment after its
     /// by-block lines, so the feed is never ahead of the view. After one
     /// block whose line came too late, such a feed is waited for again.
@@ -456,10 +463,10 @@ mod tests {
         let (tx, mut r) = rates(Duration::from_millis(20));
         tx.send(Ok(block(STEP))).unwrap();
         r.advance(STEP, true);
-        assert!(r.covers(STEP) && !r.late);
+        assert!(r.alo(STEP).is_some() && !r.late);
         // The line of block 2 does not come within the wait.
         r.advance(2 * STEP, true);
-        assert!(r.late && !r.covers(2 * STEP));
+        assert!(r.late && r.alo(2 * STEP).is_none());
         // It comes after that. Block 3 is applied before its own line is
         // there, as every block is with this node.
         tx.send(Ok(block(2 * STEP))).unwrap();
@@ -568,9 +575,7 @@ mod tests {
 
     /// The reader was held up at the end of a file while the node finished
     /// it and wrote two more. It reads all three in turn. Going straight to
-    /// the newest would leave the middle file unread, and its blocks, which
-    /// lie between the first and the last block read, would count as read
-    /// with nobody paying.
+    /// the newest would leave the middle file unread.
     #[test]
     fn a_file_that_is_no_longer_the_newest_is_still_read() {
         let root =

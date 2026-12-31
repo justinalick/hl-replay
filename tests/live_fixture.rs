@@ -814,8 +814,32 @@ fn paying_post_only_orders_live_match_the_simulator() {
             .collect()
     };
     let (diffs, fills) = (read("node_raw_book_diffs"), read("node_fills"));
-    let replica = read("replica_cmds");
-    assert_eq!(diffs.len(), replica.len());
+    // The published cut omits blocks with no relevant commands. Restore
+    // explicit empty responses so the mock node writes one line per block,
+    // without treating a real gap in the live feed as a known empty block.
+    let mut records = read("replica_cmds").into_iter().peekable();
+    let replica: Vec<_> = diffs
+        .iter()
+        .map(|line| {
+            let block: serde_json::Value = serde_json::from_str(line).unwrap();
+            let time = block["block_time"].as_str().unwrap();
+            if records.peek().is_some_and(|r| r.contains(time)) {
+                return records.next().unwrap();
+            }
+            assert!(
+                block["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|e| { e["raw_book_diff"].get("new").is_none() })
+            );
+            serde_json::json!({
+                "abci_block": {"time": time, "signed_action_bundles": []},
+                "resps": {"Full": []}
+            })
+            .to_string()
+        })
+        .collect();
     let rates = hyperghost::priority::read_replica(replica.join("\n").as_bytes(), &[110_003])
         .unwrap()
         .rate_map();
