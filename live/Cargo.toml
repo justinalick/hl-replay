@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "hyperghost-live-oms"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "_oms"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "=0.30.1", features = ["abi3-py311"], optional = true }
+
+[features]
+extension = ["dep:pyo3", "pyo3/extension-module"]
