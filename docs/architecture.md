@@ -225,7 +225,7 @@ An arrow means "imports". A dashed import runs only when a function needs it, or
 
 <!-- python: written by scripts/make_architecture.py -->
 
-Not drawn, because they import no other module of the package and none imports them: `capacity`, `clock_guard`, `competition`, `deadline`, `deadman`, `discovery`, `execution_trace`, `feed_veto`, `frame_ring`, `freshness`, `gateway`, `hedged_ledger`, `order_flow`, `own_book`, `queue_decision`, `queue_survival`, `quote_optimizer`, `reference_tape`, `repair`, `rolling_fees`.
+Not drawn, because they import no other module of the package and none imports them: `capacity`, `clock_guard`, `deadline`, `deadman`, `discovery`, `execution_trace`, `feed_veto`, `frame_ring`, `freshness`, `gateway`, `hedged_ledger`, `order_flow`, `own_book`, `queue_decision`, `queue_survival`, `quote_optimizer`, `reference_tape`, `repair`, `rolling_fees`.
 
 ```mermaid
 flowchart TB
@@ -240,6 +240,7 @@ flowchart TB
   p_basis["basis"]
   p_caveats["caveats"]
   p_cli["cli"]
+  p_competition["competition"]
   p_conditional["conditional"]
   p_congestion["congestion"]
   p_data["data"]
@@ -290,6 +291,7 @@ flowchart TB
   p_backtest --> package
   p_backtest --> p_kit
   p_cli --> native
+  p_competition --> p_portfolio
   p_conditional --> p_portfolio
   p_congestion --> p_delays
   p_data -.-> p__hours
@@ -346,6 +348,7 @@ flowchart TB
   class p_basis plain
   class p_caveats plain
   class p_cli plain
+  class p_competition plain
   class p_conditional plain
   class p_congestion plain
   class p_data plain

@@ -8,6 +8,7 @@ one's taker does not fill another's resting order. No participant can cancel a r
 """
 
 from dataclasses import dataclass
+from .portfolio import Refused
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,7 @@ class Competition:
                     if isinstance(a, Cancel)
                     else d.submit(a.market, a.side, a.price, a.lots, a.tif, owner=name)
                 )
-            except ValueError as exc:
+            except Refused as exc:
                 if d.stopped:
                     raise
                 result = str(exc)
