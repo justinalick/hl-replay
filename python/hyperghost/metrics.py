@@ -217,13 +217,19 @@ def _survival(ev, seed, n, levels, every):
     book = _Book(seed)
     rows_ev = ev.select("kind", "oid", "side", "px", "size_after", _ib(ev)).rows()
     bl = _blocks(ev)
+    births = {}  # current add block, absent for seed orders
     pending = {}  # block index -> [(row of output, side, {oid: size})]
     out = []
     for i, (ts, a, b) in enumerate(bl):
         for kind, oid, side, px, after, ib in rows_ev[a:b]:
             book.apply(kind, oid, side, px, after, ib)
+            if kind == "add":
+                births[oid] = i
+            elif kind == "remove":
+                births.pop(oid, None)
         for k, side, snap in pending.pop(i, []):
-            out[k]["surviving"] = sum(min(sz, book.size(o)) for o, sz in snap.items())
+            out[k]["surviving"] = sum(min(sz, book.size(o)) for o, sz in snap.items()
+                                      if births.get(o, -1) <= i - n)
         if i % every == 0 and i + n < len(bl):
             for side in ("bid", "ask"):
                 snap = book.best(side, levels)
