@@ -1,0 +1,262 @@
+"""Single instrument per account. Integer lots and 1e-8 USDC."""
+
+import json
+
+from ._oms import transition
+from .journal import encode
+from .strategy import integer, units
+
+
+class Ledger:
+    def __init__(self, journal, position=0, cash=0):
+        self.j = journal
+        journal.db.executescript("""
+        CREATE TABLE IF NOT EXISTS orders(
+          client TEXT PRIMARY KEY, strategy TEXT, oid INTEGER UNIQUE,
+          qty INTEGER, price INTEGER, filled INTEGER, leaves INTEGER,
+          state TEXT, deadline INTEGER);
+        CREATE INDEX IF NOT EXISTS active ON orders(client) WHERE leaves!=0;
+        CREATE TABLE IF NOT EXISTS trades(oid INTEGER, tid INTEGER, body TEXT,
+          applied INTEGER, PRIMARY KEY(oid,tid));
+        CREATE INDEX IF NOT EXISTS orphans ON trades(oid) WHERE applied=0;
+        CREATE TABLE IF NOT EXISTS movements(tx TEXT PRIMARY KEY, body TEXT);
+        CREATE TABLE IF NOT EXISTS funds(time INTEGER PRIMARY KEY, body TEXT);
+        CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK(id=1),
+          position INTEGER, cash INTEGER, watermark INTEGER, verified_ns INTEGER);
+        """)
+        with journal.tx() as db:
+            if db.execute("SELECT * FROM totals").fetchone() is None:
+                db.execute(
+                    "INSERT INTO totals VALUES(1,?,?,-1,0)",
+                    (integer(position, -(2**62)), integer(cash, -(2**62))),
+                )
+                journal.write(db, "opening", dict(position=position, cash=cash))
+
+    @staticmethod
+    def changed(db):
+        db.execute("UPDATE control SET version=version+1")
+        db.execute("UPDATE totals SET verified_ns=0")
+
+    def reserve(self, db, intent):
+        if intent.kind != "order":
+            raise ValueError("new order required")
+        db.execute(
+            "INSERT INTO orders VALUES(?,?,NULL,?,?,0,?,'reserved',?)",
+            (
+                intent.client,
+                intent.strategy,
+                intent.lots,
+                intent.price,
+                intent.lots,
+                intent.deadline_ns,
+            ),
+        )
+        self.j.write(
+            db,
+            "reserved",
+            dict(
+                client=intent.client,
+                strategy=intent.strategy,
+                qty=intent.lots,
+                price=intent.price,
+                deadline=intent.deadline_ns,
+            ),
+        )
+        self.changed(db)
+
+    def step(self, db, client, kind, value=0):
+        row = db.execute("SELECT * FROM orders WHERE client=?", (client,)).fetchone()
+        if row is None:
+            raise ValueError("unknown client")
+        stage, filled, remaining = transition(
+            row["state"], row["qty"], row["filled"], kind, integer(value, -(2**62))
+        )
+        db.execute(
+            "UPDATE orders SET state=?,filled=?,leaves=? WHERE client=?",
+            (stage, filled, remaining, client),
+        )
+        self.j.write(db, "transition", dict(client=client, kind=kind, value=value))
+        self.changed(db)
+
+    @staticmethod
+    def credit(db, qty, cash):
+        t = db.execute("SELECT * FROM totals").fetchone()
+        db.execute(
+            "UPDATE totals SET position=?,cash=?",
+            (
+                integer(t["position"] + qty, -(2**62)),
+                integer(t["cash"] + cash, -(2**62)),
+            ),
+        )
+
+    def _flush(self, db, oid):
+        row = db.execute("SELECT client FROM orders WHERE oid=?", (oid,)).fetchone()
+        if row is None:
+            return
+        for trade in db.execute(
+            "SELECT * FROM trades WHERE oid=? AND applied=0 ORDER BY tid", (oid,)
+        ).fetchall():
+            event = json.loads(trade["body"])
+            self.step(db, row[0], "fill", event["qty"])
+            db.execute(
+                "UPDATE trades SET applied=1 WHERE oid=? AND tid=?", (oid, trade["tid"])
+            )
+
+    def _event(self, db, e):
+        kind = e["kind"]
+        body = encode(e)
+        if kind == "ledger":
+            tx, delta = e["tx"], e["delta"]
+            if not isinstance(tx, str) or not tx:
+                raise ValueError("missing transaction")
+            old = db.execute("SELECT body FROM movements WHERE tx=?", (tx,)).fetchone()
+            if old:
+                if old[0] != body:
+                    raise ValueError("ledger correction")
+                return
+            amount = integer(units(delta["usdc"], 8), 1)
+            if delta["type"] == "subAccountTransfer":
+                source, dest = delta["user"].lower(), delta["destination"].lower()
+                if source == dest or self.j.account not in (source, dest):
+                    raise ValueError("out of scope transfer")
+                if source == self.j.account:
+                    amount = -amount
+            elif delta["type"] != "deposit":
+                raise ValueError("review nonstandard movement")
+            self.credit(db, 0, amount)
+            db.execute("INSERT INTO movements VALUES(?,?)", (tx, body))
+            self.changed(db)
+            return
+        if kind == "funding":
+            key = integer(e["time"])
+            old = db.execute("SELECT body FROM funds WHERE time=?", (key,)).fetchone()
+            if old and old[0] != body:
+                raise ValueError("funding correction")
+            if not old:
+                db.execute("INSERT INTO funds VALUES(?,?)", (key, body))
+                self.credit(db, 0, integer(e["amount"], -(2**62)))
+                self.changed(db)
+            return
+        if kind == "balance":
+            if e["position"] != db.execute("SELECT position FROM totals").fetchone()[0]:
+                raise ValueError("position divergence")
+            return
+        if kind not in ("status", "fill"):
+            raise ValueError("unclassified ledger change requires review")
+        oid = integer(e["oid"], 1)
+        if kind == "fill":
+            tid = integer(e["trade"])
+            old = db.execute(
+                "SELECT body FROM trades WHERE oid=? AND tid=?", (oid, tid)
+            ).fetchone()
+            if old:
+                if old[0] != body:
+                    raise ValueError("trade correction")
+                return
+            if e["token"] != "USDC" or not e["qty"]:
+                raise ValueError("invalid settlement")
+            integer(e["price"], 1)
+            db.execute("INSERT INTO trades VALUES(?,?,?,0)", (oid, tid, body))
+            self.credit(
+                db,
+                integer(e["qty"], -(2**62)),
+                integer(e["pnl"], -(2**62)) - integer(e["fee"], -(2**62)),
+            )
+            self.changed(db)
+            self._flush(db, oid)
+            return
+        client = e.get("client")
+        if client is None:
+            client = db.execute(
+                "SELECT client FROM orders WHERE oid=?", (oid,)
+            ).fetchone()
+            if client is None:
+                raise ValueError("unbound order")
+            client = client[0]
+        if (
+            db.execute(
+                "UPDATE orders SET oid=? WHERE client=? AND (oid IS NULL OR oid=?)",
+                (oid, client, oid),
+            ).rowcount
+            != 1
+        ):
+            raise ValueError("identity conflict")
+        self._flush(db, oid)
+        if e["status"] not in ("open", "filled", "canceled", "rejected"):
+            raise ValueError("unsupported venue disposition")
+        self.step(db, client, e["status"], e["leaves"])
+
+    def capture(self, kind, event):
+        if kind == "raw":
+            self.j.append(kind, event)
+        elif kind != "private" or not self.ingest(event):
+            raise ValueError("private stream dispute")
+
+    def ingest(self, event):
+        """Keep disputed evidence even if the entire projection update rolls back."""
+        with self.j.tx() as db:
+            self.j.write(db, "evidence", event)
+            db.execute("SAVEPOINT apply_event")
+            try:
+                self._event(db, event)
+            except Exception as err:
+                db.execute("ROLLBACK TO apply_event")
+                db.execute(
+                    "UPDATE control SET stopped=1,reason='dispute',epoch=epoch+1"
+                )
+                self.changed(db)
+                self.j.write(db, "dispute", dict(reason=type(err).__name__))
+                return False
+            return True
+
+    @staticmethod
+    def snapshot(db):
+        t = db.execute("SELECT * FROM totals").fetchone()
+        working = [
+            list(row)
+            for row in db.execute(
+                "SELECT client,oid,leaves,price FROM orders WHERE leaves!=0 ORDER BY client"
+            )
+        ]
+        return dict(position=t["position"], cash=t["cash"], working=working)
+
+    def reconcile(self, cut, now, oms, venue):
+        """Independent normalized snapshots include a verified complete watermark."""
+        integer(cut)
+        integer(now, 1)
+        with self.j.tx() as db:
+            expected = dict(
+                self.snapshot(db),
+                cut=cut,
+                account=self.j.account,
+                market=self.j.market,
+                complete=True,
+            )
+            t = db.execute("SELECT watermark FROM totals").fetchone()
+            ok = (
+                not db.execute(
+                    "SELECT 1 FROM events WHERE kind='dispute' LIMIT 1"
+                ).fetchone()
+                and cut > t[0]
+                and encode(oms) == encode(venue) == encode(expected)
+                and not db.execute(
+                    "SELECT 1 FROM trades WHERE applied=0 LIMIT 1"
+                ).fetchone()
+                and not db.execute(
+                    "SELECT 1 FROM orders WHERE leaves!=0 AND state!='open' LIMIT 1"
+                ).fetchone()
+            )
+            db.execute(
+                "UPDATE totals SET watermark=max(watermark,?),verified_ns=?",
+                (cut, now if ok else 0),
+            )
+            self.j.write(db, "comparison", dict(ok=ok, cut=cut, oms=oms, venue=venue))
+            if not ok:
+                if cut == t[0] and (
+                    encode(oms) != encode(expected) or encode(venue) != encode(expected)
+                ):
+                    self.j.write(db, "dispute", dict(reason="revised watermark"))
+                db.execute(
+                    "UPDATE control SET stopped=1,reason='mismatch',epoch=epoch+1"
+                )
+            return ok
