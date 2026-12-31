@@ -1,0 +1,150 @@
+"""One read-only WebSocket session per account. A disconnect ends the session."""
+
+import asyncio
+import json
+import re
+import time
+
+from .strategy import integer, units
+
+CHANNELS = (
+    "orderUpdates",
+    "userFills",
+    "userFundings",
+    "userNonFundingLedgerUpdates",
+    "clearinghouseState",
+)
+
+
+def address(account):
+    if not re.fullmatch("0x[0-9a-fA-F]{40}", account):
+        raise ValueError("account address")
+    return account.lower()
+
+
+def subscriptions(account, dex=""):
+    for name in CHANNELS:
+        sub = dict(type=name, user=address(account))
+        if name == "clearinghouseState":
+            sub["dex"] = dex
+        yield {"method": "subscribe", "subscription": sub}
+
+
+def lots(row, places):
+    if row["side"] not in ("B", "A"):
+        raise ValueError("side")
+    return integer(units(row["sz"], places)) * (1 if row["side"] == "B" else -1)
+
+
+def normalize(message, account, instrument):
+    """Scope orderUpdates to the dedicated connection. Keep uncommon ledger
+    events intact for independent review instead of guessing cash deltas."""
+    ch, data = message["channel"], message["data"]
+    account = address(account)
+    if ch in ("pong", "subscriptionResponse"):
+        return
+    if ch not in CHANNELS:
+        raise ValueError("unexpected message")
+    if ch != "orderUpdates" and address(data["user"]) != account:
+        raise ValueError("wrong account")
+    d = instrument.sz_decimals
+    if ch == "clearinghouseState":
+        state = data["clearinghouseState"]
+        positions = {
+            x["position"]["coin"]: x["position"]["szi"] for x in state["assetPositions"]
+        }
+        yield dict(
+            kind="balance",
+            equity=units(state["marginSummary"]["accountValue"], 8),
+            position=units(positions.get(instrument.symbol, "0"), d),
+            time=integer(state["time"]),
+        )
+        return
+    if ch == "userNonFundingLedgerUpdates":
+        for row in data["nonFundingLedgerUpdates"]:
+            yield dict(
+                kind="ledger",
+                tx=row["hash"],
+                delta=row["delta"],
+                time=integer(row["time"]),
+            )
+        return
+    rows = (
+        data
+        if ch == "orderUpdates"
+        else data["fills" if ch == "userFills" else "fundings"]
+    )
+    for event in rows:
+        row = event["order"] if ch == "orderUpdates" else event
+        if row["coin"] != instrument.symbol:
+            raise ValueError("unexpected market on dedicated account")
+        if ch == "orderUpdates":
+            yield dict(
+                kind="status",
+                client=row.get("cloid"),
+                oid=integer(row["oid"], 1),
+                status=event["status"],
+                leaves=lots(row, d),
+                time=integer(event["statusTimestamp"]),
+            )
+        elif ch == "userFills":
+            q = lots(row, d)
+            if not q or type(row["crossed"]) is not bool:
+                raise ValueError("fill")
+            yield dict(
+                kind="fill",
+                oid=integer(row["oid"], 1),
+                trade=integer(row["tid"]),
+                qty=q,
+                price=integer(units(row["px"], 6 - d), 1),
+                fee=units(row["fee"], 8),
+                token=row["feeToken"],
+                crossed=row["crossed"],
+                pnl=units(row["closedPnl"], 8),
+                time=integer(row["time"]),
+            )
+        else:
+            yield dict(
+                kind="funding", time=integer(row["time"]), amount=units(row["usdc"], 8)
+            )
+
+
+async def capture(
+    account,
+    instrument,
+    append,
+    invalidate,
+    *,
+    connect=None,
+    timeout=25,
+    network="testnet",
+):
+    """append must durably record the raw event before processing the next row."""
+    if connect is None:
+        from websockets.asyncio.client import connect
+    invalidate("connecting")
+    try:
+        endpoint = {
+            "testnet": "wss://api.hyperliquid-testnet.xyz/ws",
+            "mainnet": "wss://api.hyperliquid.xyz/ws",
+        }[network]
+        async with connect(
+            endpoint, max_queue=32, open_timeout=10, max_size=8 << 20
+        ) as ws:
+            dex = instrument.symbol.split(":")[0] if ":" in instrument.symbol else ""
+            for sub in subscriptions(account, dex):
+                await ws.send(json.dumps(sub))
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout)
+                except TimeoutError:
+                    await ws.send(json.dumps({"method": "ping"}))
+                    raw = await asyncio.wait_for(ws.recv(), min(5, timeout))
+                stamp = time.monotonic_ns()
+                if type(raw) is not str:
+                    raise ValueError("binary message")
+                append("raw", {"received": stamp, "wire": raw})
+                for event in normalize(json.loads(raw), account, instrument):
+                    append("private", event)
+    finally:
+        invalidate("disconnected")
