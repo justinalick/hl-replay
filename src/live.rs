@@ -2365,6 +2365,7 @@ impl Live {
         if all {
             self.hints.last_full = Some(t0);
         }
+        let mut read_result = Ok(());
         for (i, t) in self.tails.iter_mut().enumerate() {
             if !all
                 && dirty & (1 << i) == 0
@@ -2375,7 +2376,10 @@ impl Live {
             {
                 continue;
             }
-            t.poll(self.cfg.max_read_ahead, &mut p.notes, &mut trouble)?;
+            read_result = t.poll(self.cfg.max_read_ahead, &mut p.notes, &mut trouble);
+            if read_result.is_err() {
+                break;
+            }
         }
         // Count reading time only for polls that found lines.
         if self.tails.iter().map(|t| t.out.len()).sum::<usize>() > before {
@@ -2389,6 +2393,9 @@ impl Live {
             };
             self.faults.entry(at).or_default().push(fault);
         }
+        // Reads already consumed the offending records. Persist their
+        // barriers before returning an I/O error, even on the same tail.
+        read_result?;
         self.join(&mut p, single)?;
         self.check_stall(&mut p.notes);
         self.try_checkpoint(&mut p.notes);
