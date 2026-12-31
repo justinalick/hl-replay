@@ -32,6 +32,7 @@ class Journal:
             path, isolation_level=None, check_same_thread=False, timeout=3
         )
         db.row_factory = sqlite3.Row
+        self.database = db.execute("PRAGMA database_list").fetchone()[2]
         db.executescript("""
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
