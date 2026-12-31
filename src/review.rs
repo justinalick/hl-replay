@@ -1,11 +1,23 @@
 //! Local fills accounting. Export-only results make no claims about the book.
+use crate::unique_map::unique_map;
 use rust_decimal::Decimal as D;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Row(#[serde(deserialize_with = "unique_map")] BTreeMap<String, Value>);
+
 fn rows(input: &str) -> Result<Vec<Value>, String> {
     if input.trim_start().starts_with('[') {
-        return serde_json::from_str(input).map_err(|_| "invalid JSON array".into());
+        return serde_json::from_str::<Vec<Row>>(input)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|Row(row)| Value::Object(row.into_iter().collect()))
+                    .collect()
+            })
+            .map_err(|_| "expected a JSON array of objects with unique fields".into());
     }
     let mut reader = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
