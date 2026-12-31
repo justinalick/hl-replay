@@ -135,8 +135,14 @@ class InhibitAudit:
             self._suspect_fills.clear()
         if issues or unresolved:
             self._clear = None
-        elif self._clear is None:
+        elif self._clear is None or len(view.fills) > len(prev.fills):
             self._clear = elapsed
+        elif len(view.orders) > len(prev.orders):
+            # A new order may have opened and closed between clear cuts.
+            # A rejected submission alone never reached the book.
+            previous = {o.client for o in prev.orders}
+            if any(o.client not in previous and o.state != "rejected" for o in view.orders):
+                self._clear = elapsed
         initial = set(self._baseline.fills)
         known = {o.client for o in self._baseline.orders}
         return Withdrawal(
