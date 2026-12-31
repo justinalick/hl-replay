@@ -1,3 +1,4 @@
+import sqlite3
 import json
 import zlib
 
@@ -58,3 +59,20 @@ def test_cache_cannot_extend_ancestry_limit_or_bypass_invalid_parent(
             reader.read(4)
         db.execute("INSERT INTO orders VALUES (5,'[1]')")
         assert reader.read(5) == [1]
+
+
+def test_rollback_invalidates_cached_order_queue():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE orders(seq INTEGER PRIMARY KEY, payload BLOB)")
+    q = l4.Queues()
+    row = dict(side="bid", px="100", oid="1", sz="1", ahead="0")
+    for i in (1, 2):
+        db.execute("INSERT INTO orders VALUES (?,?)", (i, q.pack("A", i, [row])))
+    db.commit()
+    reader = l4.QueueReader(db)
+    temp = l4.Queues().pack("A", 1, [dict(row, sz="9")])
+    db.execute("UPDATE orders SET payload=? WHERE seq=1", (temp,))
+    assert reader.read(1)[0]["sz"] == "9"
+    db.rollback()
+    assert reader.read(2) == l4.QueueReader(db).read(2) == [row]
+    db.close()

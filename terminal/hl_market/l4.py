@@ -105,6 +105,11 @@ class QueueReader:
     def read(self, seq):
         # A writer may have pruned a parent or the same connection may have
         # edited the tape. Never use a cached prefix across such changes.
+        # Neither counter changes on ROLLBACK or ROLLBACK TO. Never
+        # consume or retain a potentially uncommitted parent.
+        cacheable = not self.db.in_transaction
+        if not cacheable:
+            self.previous = None
         version = (
             self.db.total_changes,
             self.db.execute("PRAGMA data_version").fetchone()[0],
@@ -145,7 +150,8 @@ class QueueReader:
             for rows in changed:
                 levels[(rows[0]["side"], rows[0]["px"])] = rows
             levels = {tuple(key): levels[tuple(key)] for key in keys}
-        self.previous = version, target, depth + len(patches), levels
+        if cacheable:
+            self.previous = version, target, depth + len(patches), levels
         return [order for rows in levels.values() for order in rows]
 
 
