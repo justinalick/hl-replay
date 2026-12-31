@@ -196,7 +196,9 @@ class DropCopy:
                         self._unbound_sizes[event.client] = abs(old.remaining)
                 else:
                     limit = self._unbound_sizes.pop(event.client, abs(old.remaining))
-                    if limit and abs(early) > limit:
+                    # The acknowledgement already excludes earlier fills.
+                    # Together they cannot exceed the pending instruction.
+                    if limit and abs(early) + abs(event.remaining) > limit:
                         self._issues.add(f"early overfill {event.oid}")
             if event.state == "filled" and old and old.remaining != early:
                 self._issues.add(f"unexecuted leaves {event.oid}")

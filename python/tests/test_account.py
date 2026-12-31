@@ -200,3 +200,22 @@ def test_full_execution_allows_terminal_confirmation(early):
         journal.ingest(*scope, event)
     view = replace(cut, orders=(done,), fills=(trade,), position=14)
     assert journal.reconcile(10, cash, view, view).ready
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_bound_leaves_cannot_reuse_already_executed_pending_lots(side):
+    journal = DropCopy(*scope, 4)
+    pending = replace(bid, remaining=5 * side, state="pending", oid=None)
+    early = replace(fill, lots=3 * side)
+    ack = replace(bid, remaining=4 * side)
+    for event in (pending, early, ack):
+        journal.ingest(*scope, event)
+    view = replace(cut, orders=(ack,), fills=(early,), position=4 + 3 * side)
+    assert not journal.reconcile(10, cash, view, view).ready
+
+    # Finishing the acknowledged leaves cannot legitimize seven fills on five lots.
+    late = Fill("later", "v", 4 * side)
+    journal.ingest(*scope, late)
+    done = replace(ack, state="filled", remaining=0)
+    view = replace(view, cut=11, orders=(done,), fills=(early, late), position=4 + 7 * side)
+    assert not journal.reconcile(11, cash, view, view).ready
