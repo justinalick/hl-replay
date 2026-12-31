@@ -53,6 +53,9 @@ class InhibitAudit:
         self._submissions = {}
         self._suspect = {}
         self._terminal_sides = {}
+        self._pending_limits = {
+            o.client: abs(o.remaining) for o in self._baseline.orders if o.state == "pending"
+        }
         self._suspect_fills = set()
         self._dispositions = {}
         self._clear = None
@@ -103,6 +106,8 @@ class InhibitAudit:
             self._suspect_fills.update(view.fills)
             self._suspect_fills.update(report.disputed_fills)
             for order in chain(view.orders, report.disputed_orders):
+                if order.state == "pending":
+                    self._pending_limits.setdefault(order.client, abs(order.remaining))
                 history = self._suspect.setdefault(order.client, {})
                 # A proposed clean resolution must match the evidence. A bad
                 # proposal should still allow a later correction.
@@ -142,6 +147,17 @@ class InhibitAudit:
                 or (o.remaining and (current.oid, o.remaining < 0) in sides)
             ):
                 conflicts.add(o.client)
+        # A pending quantity can be known only to the OMS. Retain it
+        # through partial acknowledgments and compare cumulative fills once.
+        if self._pending_limits:
+            executed = {}
+            for fill in view.fills:
+                executed[fill.oid] = executed.get(fill.oid, 0) + abs(fill.lots)
+            for client, limit in self._pending_limits.items():
+                order = orders.get(client)
+                if order and abs(order.remaining) + executed.get(order.oid, 0) > limit:
+                    conflicts.add(client)
+                    issues.append("pending quantity exceeded")
         if conflicts:
             issues.append("order identity or terminal conflict")
         unresolved = missing | conflicts | {o.client for o in view.orders if o.remaining}
