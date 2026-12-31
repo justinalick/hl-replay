@@ -2,7 +2,8 @@
 
 build:
 	cargo build --release --locked --features extension
-	cp target/release/lib_oms.so hg_live/_oms.abi3.so
+	target_dir=$$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])') && \
+		cp "$$target_dir/release/lib_oms.so" hg_live/_oms.abi3.so
 
 lint:
 	cargo clippy --locked --all-targets -- -D warnings
