@@ -39,7 +39,6 @@ use std::io::BufRead;
 
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
 use crate::book::Book;
@@ -178,7 +177,7 @@ struct Line<'a> {
 struct Abci<'a> {
     time: &'a str,
     #[serde(borrow)]
-    signed_action_bundles: Vec<(IgnoredAny, Bundle<'a>)>,
+    signed_action_bundles: Vec<(&'a str, Bundle<'a>)>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +248,7 @@ impl OrderReq {
 #[derive(Deserialize)]
 struct Resps<'a> {
     #[serde(rename = "Full", borrow)]
-    full: Vec<(IgnoredAny, Vec<&'a RawValue>)>,
+    full: Vec<(&'a str, Vec<&'a RawValue>)>,
 }
 
 /// `p` of a grouping `{"p": N}`; 0 for `"na"` and anything else.
@@ -321,7 +320,12 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
     if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
         return Err("bundles and responses differ in number".into());
     }
-    for ((_, b), (_, rs)) in l.abci_block.signed_action_bundles.iter().zip(&l.resps.full) {
+    for ((request_id, b), (response_id, rs)) in
+        l.abci_block.signed_action_bundles.iter().zip(&l.resps.full)
+    {
+        if request_id != response_id {
+            return Err("action and response bundle IDs differ".into());
+        }
         if b.signed_actions.len() != rs.len() {
             return Err("actions and responses differ in number".into());
         }
@@ -900,6 +904,12 @@ mod tests {
 
     fn one_line() -> String {
         LINE.lines().map(str::trim).collect()
+    }
+
+    #[test]
+    fn mismatched_response_bundle_cannot_supply_order_ids() {
+        let bad = one_line().replace(r#""Full":[["h0""#, r#""Full":[["h1""#);
+        assert!(read_replica(bad.as_bytes(), &[5]).is_err());
     }
 
     #[test]
