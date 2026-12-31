@@ -456,3 +456,21 @@ fn random_priority_adds_match_a_plain_list() {
     }
     assert!(unknown > 300 && behind > 300, "{unknown} {behind}");
 }
+
+#[test]
+fn priority_turnover_can_exceed_the_largest_live_level() {
+    let mut e = Ev::default();
+    e.tick(T, 1);
+    e.tick(T + 10 * MS, 2);
+    e.add(T + 20 * MS, 3, BID, 100, u64::MAX - 1, None);
+    e.cancel(T + 30 * MS, 3, 100);
+    e.add(T + 40 * MS, 4, BID, 100, 3, None);
+    e.fill(T + 50 * MS, 4, 100, 3, 1);
+    let mut s = simulator(&e, Flow::Shared, false, &[(3, 2), (4, 2)]);
+    s.step().unwrap().unwrap();
+    let x = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+    finish(&mut s);
+    assert_eq!(s.priority_effect(x), Some((Sz(0), Sz(u64::MAX))));
+    assert_eq!(s.queue_position(x).unwrap().ahead, Sz(1));
+    assert_eq!(s.order(x).filled, Sz(0));
+}

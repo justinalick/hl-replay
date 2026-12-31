@@ -9,5 +9,5 @@ index b99b783..8640cd1 100644
 -        if insert_before.is_some_and(ahead_of_us) {
 +        if insert_before.is_some_and(ahead_of_us) && false {
              self.go_ahead(e.oid, sz);
-             self.passed += sz;
+             self.passed = self.passed.saturating_add(sz);
          } else if let Some((own, rate)) = self

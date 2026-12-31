@@ -372,7 +372,7 @@ impl Queue {
 
     /// Historical size that went ahead of this order while it rested, by
     /// post-only priority (`insertBefore`, a higher rate, or the
-    /// pessimistic bound).
+    /// pessimistic bound). Saturates at `u64::MAX` across cancellations.
     pub fn passed(&self) -> Sz {
         Sz(self.passed)
     }
@@ -611,7 +611,7 @@ impl Queue {
         };
         if insert_before.is_some_and(ahead_of_us) {
             self.go_ahead(e.oid, sz);
-            self.passed += sz;
+            self.passed = self.passed.saturating_add(sz);
         } else if let Some((own, rate)) = self
             .prio
             .as_ref()
@@ -630,7 +630,7 @@ impl Queue {
             if self.tracks_behind(e.ts_ns) {
                 if rate > own && !self.locked_in(e.ts_ns) {
                     self.go_ahead(e.oid, sz);
-                    self.passed += sz;
+                    self.passed = self.passed.saturating_add(sz);
                 } else {
                     self.insert_behind(e.oid, sz, insert_before);
                 }
@@ -648,10 +648,10 @@ impl Queue {
                     // end of its window does not lock our place.
                     self.outbid.retain(|&(b, _)| b != o);
                     self.go_ahead(o, s);
-                    self.passed += s;
+                    self.passed = self.passed.saturating_add(s);
                 }
                 self.go_ahead(e.oid, sz);
-                self.passed += sz;
+                self.passed = self.passed.saturating_add(sz);
             } else {
                 self.insert_behind(e.oid, sz, insert_before);
             }

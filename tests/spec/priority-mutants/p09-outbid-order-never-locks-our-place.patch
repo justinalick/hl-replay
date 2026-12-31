@@ -9,5 +9,5 @@ index b99b783..41dbdb7 100644
 -                if rate > own && !self.locked_in(e.ts_ns) {
 +                if rate > own {
                      self.go_ahead(e.oid, sz);
-                     self.passed += sz;
+                     self.passed = self.passed.saturating_add(sz);
                  } else {
