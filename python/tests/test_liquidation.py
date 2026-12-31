@@ -63,3 +63,31 @@ def test_recovered_margin_stays_fenced_until_pending_reduction_resolves():
     d.ts_ns = 3
     l.on_clock(d)
     l.before_submit(d, NS(market="X"))
+
+
+def test_liquidation_submission_does_not_unfreeze_other_hooks():
+    import hyperghost as hg
+    from hyperghost.portfolio import Portfolio, Refused
+
+    class Reenter:
+        tried = False
+
+        def on_submit(self, desk, key):
+            if desk.orders[key].owner == "liquidator" and not self.tried:
+                self.tried = True
+                # This also reduces the position, so Margin alone allows it.
+                with pytest.raises(Refused, match="liquidation"):
+                    desk.submit("BTC", "ask", 850000, 20, "ioc", owner="liquidator")
+
+    mark = {"BTC": 900000}
+    ledger = Margin({"pool": 20000000}, {"BTC": "pool"}, {"BTC": [(0, 10)]}, mark)
+    liq = Liquidator(ledger, {"BTC": (850000, 950000)}, threshold=1)
+    other = Reenter()
+    desk = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], hooks=[ledger, liq, other])
+    assert desk.step()
+    desk.submit("BTC", "bid", 950000, 100, "ioc")
+    assert desk.step() and desk.positions["BTC"] == 100
+    mark["BTC"] = 650000
+    assert desk.step()
+    assert other.tried and len(liq.attempts) == 1
+    assert list(desk.open) == list(liq.pending)
