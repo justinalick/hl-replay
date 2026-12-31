@@ -1,7 +1,7 @@
 import pytest
 
 from hg_live.journal import Journal
-from hg_live.ledger import Ledger, execution_summary
+from hg_live.ledger import DISPOSITIONS, Ledger, execution_summary
 from hg_live.strategy import Intent
 
 client = "0x" + "a" * 32
@@ -53,6 +53,40 @@ def test_dispute_retains_risk(book, event):
     assert not book.ingest(event)
     assert book.snapshot(book.j.db)["working"][0][2] == 10
     assert book.j.db.execute("SELECT reason FROM control").fetchone()[0] == "dispute"
+
+
+ENDS = [k for k, v in DISPOSITIONS.items() if v in ("canceled", "rejected")]
+
+
+@pytest.mark.parametrize("left", [0, 10])
+@pytest.mark.parametrize("name", ENDS)
+def test_every_documented_end_releases_the_order(book, name, left):
+    # The venue keeps the size an order had left in its last update.
+    end = dict(status, status=name, leaves=left)
+    assert book.ingest(end) and book.ingest(end)
+    assert book.snapshot(book.j.db)["working"] == []
+    row = book.j.db.execute("SELECT state,filled,leaves FROM orders").fetchone()
+    assert tuple(row) == (DISPOSITIONS[name], 0, 0)
+    assert book.j.db.execute("SELECT reason FROM control").fetchone()[0] != "dispute"
+
+
+def test_cancel_after_a_partial_fill_needs_the_size_that_was_left(book):
+    assert book.ingest(fill)
+    assert book.ingest(dict(status, status="canceled", leaves=7))
+    assert book.snapshot(book.j.db)["working"] == []
+
+
+@pytest.mark.parametrize("left", [10, 6, -7])
+def test_cancel_with_unexplained_size_keeps_the_risk(book, left):
+    assert book.ingest(status | dict(leaves=10)) and book.ingest(fill)
+    assert not book.ingest(dict(status, status="canceled", leaves=left))
+    assert book.snapshot(book.j.db)["working"][0][2] == 7
+
+
+@pytest.mark.parametrize("name", ["triggered", "somethingNew", "Canceled", None])
+def test_unknown_disposition_keeps_the_risk(book, name):
+    assert not book.ingest(dict(status, status=name, leaves=0))
+    assert book.snapshot(book.j.db)["working"][0][2] == 10
 
 
 def test_contradiction_before_binding(book):

@@ -8,6 +8,47 @@ from .journal import encode
 from .strategy import integer, units
 
 
+# The dispositions Hyperliquid documents for an order status, by what they do
+# to the order. Anything else, "triggered" included, stops the account.
+DISPOSITIONS = {
+    **{k: k for k in ("open", "filled", "canceled", "rejected")},
+    **dict.fromkeys(
+        (
+            "marginCanceled",
+            "vaultWithdrawalCanceled",
+            "openInterestCapCanceled",
+            "selfTradeCanceled",
+            "reduceOnlyCanceled",
+            "siblingFilledCanceled",
+            "delistedCanceled",
+            "liquidatedCanceled",
+            "scheduledCancel",
+        ),
+        "canceled",
+    ),
+    **dict.fromkeys(
+        (
+            "tickRejected",
+            "minTradeNtlRejected",
+            "perpMarginRejected",
+            "reduceOnlyRejected",
+            "badAloPxRejected",
+            "iocCancelRejected",
+            "badTriggerPxRejected",
+            "marketOrderNoLiquidityRejected",
+            "positionIncreaseAtOpenInterestCapRejected",
+            "positionFlipAtOpenInterestCapRejected",
+            "tooAggressiveAtOpenInterestCapRejected",
+            "openInterestIncreaseRejected",
+            "insufficientSpotBalanceRejected",
+            "oracleRejected",
+            "perpMaxPositionRejected",
+        ),
+        "rejected",
+    ),
+}
+
+
 def _manifest(rows):
     digest = sha256(b"hg-live-executions-v1\n")
     count = 0
@@ -222,9 +263,20 @@ class Ledger:
             ):
                 raise ValueError("reservation terms conflict")
         self._flush(db, oid)
-        if e["status"] not in ("open", "filled", "canceled", "rejected"):
+        outcome = DISPOSITIONS.get(e["status"])
+        if outcome is None:
             raise ValueError("unsupported venue disposition")
-        self.step(db, client, e["status"], e["leaves"])
+        left = e["leaves"]
+        if outcome in ("canceled", "rejected") and left:
+            # The venue reports the size an order had left when it ended. It
+            # must agree with the fills seen so far, then nothing works on.
+            row = db.execute(
+                "SELECT qty,filled FROM orders WHERE client=?", (client,)
+            ).fetchone()
+            if left != row["qty"] - row["filled"]:
+                raise ValueError("unexplained size at the end of an order")
+            left = 0
+        self.step(db, client, outcome, left)
 
     def capture(self, kind, event):
         if kind == "raw":
