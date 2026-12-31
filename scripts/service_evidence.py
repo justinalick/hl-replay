@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -82,6 +83,17 @@ def client_limits(pid):
     return flag(b"--max-clients", 256), flag(b"--max-buffer-mb", 64) << 20
 
 
+def checkpoint_candidate(path):
+    # Match the live reader's height_in_name and checkpoint exclusions.
+    if path.name.endswith(".tmp") or "replica_cmds" in str(path):
+        return False
+    heights = re.findall(r"[0-9]{6,}", path.name)
+    if not heights:
+        return False
+    height = heights[-1].lstrip("0") or "0"
+    return len(height) <= 20 and int(height) < 2**64 - 1
+
+
 def capture(args, plan):
     validate(plan)
     if args.node == args.server or min(args.node, args.server) <= 0:
@@ -110,11 +122,13 @@ def capture(args, plan):
                         current = disk(args.device)
                         changed = {}
                         for path in args.checkpoints.iterdir():
+                            if not checkpoint_candidate(path):
+                                continue
                             try:
                                 stat = path.stat()
                             except FileNotFoundError:
                                 continue
-                            if path.is_file():
+                            if stat.st_size and path.is_file():
                                 changed[path.name] = (stat.st_mtime_ns, stat.st_size)
                         writes = [v for k, v in changed.items() if previous.get(k) != v]
                         latency = None
