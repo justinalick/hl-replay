@@ -20,6 +20,45 @@ const DIFFS: &str = "sol_1260150001_1260160000_node_raw_book_diffs.jsonl.gz";
 const FILLS: &str = "sol_1260150001_1260160000_node_fills.jsonl.gz";
 const USER: &str = "0x000000000000000000000000000000000000000f";
 
+#[test]
+fn unrelated_fill_clock_cannot_supply_a_taker_landing() {
+    let diffs = concat!(
+        r#"{"block_number":1,"block_time":"1970-01-01T00:00:01","events":[]}"#,
+        "\n",
+        r#"{"block_number":2,"block_time":"1970-01-01T00:00:02","events":[{"coin":"SOL","oid":1,"raw_book_diff":"remove"}]}"#,
+        "\n"
+    );
+    let oids = [7].into_iter().collect::<FxHashSet<_>>();
+    let join = |ts: &str| {
+        let line = r#"{"block_number":2,"block_time":"STAMP","events":[["0x01",{"coin":"SOL","oid":7,"crossed":true}]]}"#.replace("STAMP", ts);
+        scan(
+            diffs.as_bytes(),
+            Some(Box::new(std::io::Cursor::new(line))),
+            "SOL",
+            &oids,
+        )
+    };
+    let log = [LogRow {
+        oid: 7,
+        sent_ns: 1_500_000_000,
+        ..LogRow::default()
+    }];
+    let joined = join("1970-01-01T00:00:02.000Z").unwrap();
+    assert_eq!(
+        measure(&joined, &log, LatencyConfig::default())
+            .place
+            .measured,
+        1
+    );
+    let invalid = join("1970-01-01T00:00:05");
+    if let Ok(s) = invalid {
+        panic!(
+            "wrong-time fill yielded {} measured orders",
+            measure(&s, &log, LatencyConfig::default()).place.measured
+        );
+    }
+}
+
 /// One fixture block, read here with its own code.
 struct Block {
     stamp_ns: u64,
