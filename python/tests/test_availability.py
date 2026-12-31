@@ -93,3 +93,41 @@ def test_unrepresentable_node_time_cannot_be_truncated_or_shifted(stamp):
     row = {"block_number": 1, "block_time": stamp, "local_time": stamp, "events": []}
     with pytest.raises(ValueError):
         node_activity([row], [row], "SOL")
+
+
+@pytest.mark.parametrize("stream", ["diffs", "fills", "both"])
+def test_trace_matches_recorded_block_time_even_with_one_node_stream_missing(
+    stream, tmp_path, monkeypatch, capsys
+):
+    import json
+    import sys
+
+    from hyperghost.availability import main
+
+    node = {
+        "block_number": 7,
+        "block_time": "1970-01-01T00:00:01",
+        "local_time": "1970-01-01T00:00:01.02",
+        "events": [],
+    }
+    args = ["availability", "--first", "7", "--last", "7", "--ms", "1"]
+    for name in ("diffs", "fills"):
+        path = tmp_path / name
+        path.write_text(json.dumps(node) if stream in (name, "both") else "")
+        args.extend(["--" + name, str(path)])
+    trace = tmp_path / "trace"
+    args.extend(["--trace", str(trace), "--reader", "rust"])
+    monkeypatch.setattr(sys, "argv", args)
+    # The replay chain clock is synthetic. Only recorded_chain identifies the block.
+    row = dict(
+        market="SOL", generation=1, reader="rust", height=7,
+        chain=100, decision=110, accepted=True, uncrossed=True,
+        recorded_chain=1_000_000_000,
+    )
+    trace.write_text(json.dumps(row))
+    main()
+    assert json.loads(capsys.readouterr().out)["unavailable"]["blocks"] == 0
+    row["recorded_chain"] += 1
+    trace.write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="mismatched"):
+        main()

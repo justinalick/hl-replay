@@ -13,6 +13,9 @@ for the exact inclusive scheduled heights with any external input.
 Supply UTC node timestamps such as `2026-12-16T19:16:30` or
 `2026-12-16T19:16:30.12Z`. Fractions take one to nine digits and may
 end in `Z`. Block times must agree to the nanosecond across streams.
+When a trace supplies `recorded_chain`, it must match the node block time
+at that height. The replay clock `chain` is synthetic. Older traces without
+`recorded_chain` can only be matched by height.
 Trace rejection and crossed books count as ineligible. Missing decisions
 remain in the denominator. Reasons overlap. Unavailable counts their union.
 The longest episode is measured in consecutive heights, earliest on ties.
