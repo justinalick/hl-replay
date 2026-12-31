@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
-from live_soak import WebSocket, digest, insert
+from live_soak import WebSocket, digest, insert, resting_level
 
 LOCK = threading.Lock()
 AHEAD = 200  # blocks, about 16 s: time for a slow snapshot to arrive
@@ -47,7 +47,8 @@ class Book:
         for x in updates["book_diffs"]:
             oid, what = x["oid"], x["raw_book_diff"]
             if what == "remove":
-                side, px = self.where.pop(oid)
+                side, px = resting_level(self.where, x, str)
+                del self.where[oid]
                 del self.levels[side][px][oid]
                 if not self.levels[side][px]:
                     del self.levels[side][px]
@@ -59,7 +60,7 @@ class Book:
                 self.levels[side][px] = insert(level, oid, new["sz"], new.get("insertBefore"))
                 self.where[oid] = (side, px)
             else:
-                side, px = self.where[oid]
+                side, px = resting_level(self.where, x, str)
                 if self.levels[side][px][oid] != what["update"]["origSz"]:
                     raise ValueError(f"order {oid}: size differs from origSz")
                 self.levels[side][px][oid] = what["update"]["newSz"]

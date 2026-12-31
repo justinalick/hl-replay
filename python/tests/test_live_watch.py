@@ -50,6 +50,49 @@ def test_unhealthy_reason(watch):
         assert watch.get("base") == (503, "stale")
 
 
+@pytest.mark.parametrize("what", ["remove", {"update": {"origSz": "3", "newSz": "2"}}])
+@pytest.mark.parametrize("wrong", [dict(side="A"), dict(px="99")])
+def test_existing_order_diffs_must_match_the_resting_level(watch, what, wrong):
+    order = dict(side="B", limitPx="100", oid=1, sz="3")
+    book = watch.Book(dict(height=1, levels=[[order], []]))
+    change = dict(side="B", px="100", oid=1, raw_book_diff=what)
+    with pytest.raises(ValueError, match="resting"):
+        book.apply(dict(height=2, book_diffs=[dict(change, **wrong)]))
+    assert book.levels["B"] == {"100": {1: "3"}}
+    assert book.where == {1: ("B", "100")}
+    assert book.at == 1
+    book.apply(dict(height=2, book_diffs=[change]))
+    assert book.levels["B"] == ({} if what == "remove" else {"100": {1: "2"}})
+
+
+def test_soak_client_reports_an_inconsistent_removal(watch, monkeypatch):
+    import json
+    from contextlib import nullcontext
+    from queue import SimpleQueue
+
+    import live_soak
+
+    class Stream(list):
+        s = nullcontext()
+
+        def send(self, *args):
+            pass
+
+    order = dict(side="B", limitPx="100", oid=1, sz="3")
+    snapshot = dict(height=1, levels=[[order], []])
+    change = dict(side="A", px="100", oid=1, raw_book_diff="remove")
+    update = dict(height=2, book_diffs=[change])
+    ws = Stream([json.dumps(dict(channel="l4Book", data=d))
+                 for d in (dict(Snapshot=snapshot), dict(Updates=update))])
+    monkeypatch.setattr(live_soak.signal, "signal", lambda *args: None)
+    out = SimpleQueue()
+    # A second connection would mean the first one silently accepted the diff.
+    with patch.object(live_soak, "WebSocket", side_effect=[ws]), patch.object(live_soak.time, "sleep"):
+        with pytest.raises(ValueError, match="resting"):
+            live_soak.client(0, out)
+    assert [out.get_nowait()[0] for _ in range(3)] == ["snapshot", "digest", "broken"]
+
+
 def test_duplicate_snapshot_order_cannot_collapse_into_a_valid_book(watch):
     order = dict(side="B", limitPx="100", oid=1, sz="3")
     with pytest.raises(ValueError, match="duplicate"):
