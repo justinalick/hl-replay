@@ -14,7 +14,7 @@ order worth under $10 at its limit, so keep limits near the market. The caller s
 
 from fractions import Fraction
 
-from .portfolio import Refused, positive
+from .portfolio import Refused, Request, positive
 
 NS = 10**9
 
@@ -43,10 +43,15 @@ class Liquidator:
         self.attempts = []
         self.pending = {}
         self.executions = []
-        self._sending = False
+        self._sending = None
 
     def before_submit(self, d, r):
-        if not self._sending and self.margin.pools.get(r.market) in self.blocked:
+        # Consume the exemption during admission. Later on_submit hooks
+        # run before submit returns and can send orders of their own.
+        if self._sending is not None and r == self._sending:
+            self._sending = None
+            return
+        if self.margin.pools.get(r.market) in self.blocked:
             raise Refused("pool in liquidation")
 
     def on_clock(self, d):
@@ -82,20 +87,15 @@ class Liquidator:
                 lots = abs(q)
                 if lots * mark > self.threshold and d.ts_ns >= self.until:
                     lots = max(1, lots // 5)
-                self._sending = True
+                side = "ask" if q > 0 else "bid"
+                price = self.limits[m][int(q < 0)]
+                self._sending = Request(m, side, price, lots, "ioc", "liquidator")
                 try:
-                    k = d.submit(
-                        m,
-                        "ask" if q > 0 else "bid",
-                        self.limits[m][int(q < 0)],
-                        lots,
-                        "ioc",
-                        owner="liquidator",
-                    )
+                    k = d.submit(m, side, price, lots, "ioc", owner="liquidator")
                 except Refused:
                     continue  # a halted market: try again at the next cut
                 finally:
-                    self._sending = False
+                    self._sending = None
                 self.pending[k] = mark
                 self.attempts.append(
                     (
