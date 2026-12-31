@@ -48,6 +48,7 @@ class ShadowLimits:
         self._pending = {}
         self._working = {}
         self._disputed_orders = {}
+        self._terminal_ids = {}
         self._disputed_fills = set()
         self._known = set()
         self._reserved_lots = {}
@@ -74,6 +75,10 @@ class ShadowLimits:
             if o.remaining:
                 identity = o.client, o.oid, o.strategy, o.remaining > 0
                 self._disputed_orders[identity] = o
+            elif o.oid is not None:
+                # A compacted terminal row may disappear, but its client
+                # cannot subsequently resolve to another venue order.
+                self._terminal_ids.setdefault(o.client, set()).add(o.oid)
         self._disputed_fills.update(view.fills)
         self._disputed_fills.update(getattr(report, "disputed_fills", ()))
 
@@ -94,6 +99,10 @@ class ShadowLimits:
                 or (new.oid, old.remaining < 0) in sides
             ):
                 raise ValueError("working order disappeared or changed identity")
+        for client, ids in self._terminal_ids.items():
+            current = indexed.get(client)
+            if len(ids) != 1 or (current and current.oid not in ids):
+                raise ValueError("disputed terminal venue identity conflict")
         for key, intent in self._pending.items():
             if key in indexed:
                 order = indexed[key]
