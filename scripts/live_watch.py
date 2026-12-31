@@ -36,6 +36,7 @@ def subscribe(ws, kind, **more):
 class Book:
     def __init__(self, snapshot):
         self.levels, self.where, self.at = {"B": {}, "A": {}}, {}, snapshot["height"]
+        self.through = self.at
         for o in snapshot["levels"][0] + snapshot["levels"][1]:
             if o["oid"] in self.where:
                 raise ValueError(f"duplicate snapshot order {o['oid']}")
@@ -62,7 +63,7 @@ class Book:
                 if self.levels[side][px][oid] != what["update"]["origSz"]:
                     raise ValueError(f"order {oid}: size differs from origSz")
                 self.levels[side][px][oid] = what["update"]["newSz"]
-        self.at = updates["height"]
+        self.at = self.through = updates["height"]
 
 
 def books_of(ws, coins, on_error=lambda why: None, on_snapshot=lambda book, coin: None, mark=lambda *_: None):
@@ -82,15 +83,24 @@ def books_of(ws, coins, on_error=lambda why: None, on_snapshot=lambda book, coin
             on_error(d)
         elif m["channel"] == "status":
             for c, b in books.items():
-                mark(c, b, d["head"] + 1)
+                head = d["head"]
+                if type(head) is not int or head < b.through:
+                    raise ValueError(f"{c}: status height regressed from {b.through} to {head}")
+                mark(c, b, head + 1)
+                # Status follows all book updates, including for quiet markets.
+                b.through = head
         elif m["channel"] == "l4Book" and "Snapshot" in d:
             s = d["Snapshot"]
             books[s["coin"]] = b = Book(s)
             on_snapshot(b, s["coin"])
         elif m["channel"] == "l4Book":
             u = d["Updates"]
-            mark(u["coin"], books[u["coin"]], u["height"])
-            books[u["coin"]].apply(u)
+            coin, height = u["coin"], u["height"]
+            book = books[coin]
+            if type(height) is not int or height <= book.through:
+                raise ValueError(f"{coin}: update height {height} already complete through {book.through}")
+            mark(coin, book, height)
+            book.apply(u)
 
 
 def follow(a, write, target, reached):
