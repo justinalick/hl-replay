@@ -43,6 +43,7 @@ class DeadMan:
     def disconnect(self, d):
         if self.offline is None:
             self.offline = (d.ts_ns, dict(d.positions))
+            self.exposure = dict.fromkeys(d.positions, 0)
 
     def before_match(self, d):
         if d.ts_ns < self.now:

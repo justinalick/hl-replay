@@ -29,3 +29,22 @@ def test_daily_budget_and_disarm():
     assert s.deadline is None
     with pytest.raises(ValueError):
         s.schedule(2, 4 * NS)
+
+
+def test_disconnect_starts_a_fresh_exposure_interval():
+    from types import SimpleNamespace
+
+    s = DeadMan()
+    desk = SimpleNamespace(ts_ns=1, positions={"BTC": 10})
+    s.disconnect(desk)
+    desk.positions["BTC"] += 3
+    s.on_block(desk)
+    s.disconnect(desk)
+    assert s.exposure == {"BTC": 3}
+    s.reconnect()
+    desk.ts_ns = 2
+    s.disconnect(desk)
+    assert s.exposure == {"BTC": 0}
+    desk.positions["BTC"] -= 1
+    s.on_block(desk)
+    assert s.exposure == {"BTC": -1}
