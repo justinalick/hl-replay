@@ -22,3 +22,17 @@ def test_explain_rejections_fills_and_cancellation():
     assert rows[-1]["reason"] == "canceled" and rows[-1]["before"]["ahead"] is not None
     assert sum(f["lots"] for r in rows for f in r["fills"]) == 100
     assert any(r["reason"] == "cancel_requested" for r in rows)
+
+
+def test_terminal_cancel_matches_native():
+    trace = Trace()
+    p = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], latency=2, hooks=[trace])
+    assert p.step()
+    price = p.depth("BTC")[1][0][0] // 10 * 10 + 1000
+    k = p.submit("BTC", "bid", price, 100, "ioc")
+    assert p.step()
+    p.cancel(k)
+    assert p.step() and p.states[k].status == "filled"
+    assert p.step() and p._books["BTC"].state(k.id)[3]
+    assert p.states[k].cancel_missed
+    assert any(r["reason"] == "cancel_missed" for r in trace.rows)
