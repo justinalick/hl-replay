@@ -13,6 +13,34 @@ def report(cut, *orders):
     )
 
 
+@pytest.mark.parametrize("remote", [True, False])
+def test_revised_cut_retains_risk_until_explicit_resolution(remote):
+    guard = ShadowLimits("desk", "SOL", 10, 5)
+    guard.refresh(report(1))
+    bid = Order("b", "v", "mm", 5)
+    revised = report(1, bid)
+    if remote:
+        revised = Reconciliation(report(1).observed, ("venue order",), (bid,))
+    with pytest.raises(ValueError, match="stale"):
+        guard.refresh(revised)
+    with pytest.raises(ValueError, match="disappeared"):
+        guard.refresh(report(2))
+    with pytest.raises(RuntimeError):
+        guard.reserve("next", "mm", 5, cut=2)
+    guard.refresh(report(3, replace(bid, remaining=0, state="canceled")))
+    assert guard.reserve("next", "mm", 5, cut=3)
+
+
+def test_same_cut_execution_survives_rejected_refresh():
+    guard = ShadowLimits("desk", "SOL", 10, 5)
+    guard.refresh(report(1))
+    hit = Fill("t", "v", 2)
+    with pytest.raises(ValueError, match="stale"):
+        guard.refresh(Reconciliation(report(1).observed, ("gap",), (), (hit,)))
+    with pytest.raises(ValueError, match="execution"):
+        guard.refresh(report(2))
+
+
 def test_terminal_id_cannot_be_reserved_after_history_is_compacted():
     guard = ShadowLimits("desk", "SOL", 10, 30)
     guard.refresh(report(1))

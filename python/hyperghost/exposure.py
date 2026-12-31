@@ -108,6 +108,10 @@ class ShadowLimits:
         with self._lock:
             self._clear_cut()
             view = report.observed
+            # A revision cannot authorize risk, but can reveal an order
+            # or execution missing from the first report at this cut.
+            if (view.account, view.market) == self._scope and view.cut == self._cut:
+                self._remember_dispute(report)
             if (view.account, view.market) != self._scope or view.cut <= self._cut:
                 raise ValueError("wrong scope or stale watermark")
             self._cut = view.cut
