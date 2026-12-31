@@ -34,6 +34,15 @@ class View:
     positions: tuple
 
 
+class _Cut:
+    """A game and portfolio copied separately must share this exact cut."""
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 class Competition:
     def __init__(self, strategies, *, depth=5, rotate=True):
         self.players = tuple(strategies.items())
@@ -51,6 +60,7 @@ class Competition:
         # Only keys issued by this competition grant access.
         self._owners = {}
         self._desk = None
+        self._cut = None
 
     def __getstate__(self):
         # A copy goes on with a fork of the portfolio, so it binds to the next
@@ -60,9 +70,16 @@ class Competition:
     def __call__(self, d):
         if self._desk is not None and self._desk is not d:
             raise ValueError("competition belongs to another portfolio")
-        self._desk = d
+        if self._cut is not None and self._cut not in d._competition_cuts:
+            raise ValueError("competition belongs to another portfolio cut")
         if self._last is not None and self._last >= d.ts_ns:
             raise ValueError("duplicate or reversed cut")
+        # Only a fork taken after the same round inherits its order claims.
+        # Numeric keys and even the complete request can coincide elsewhere.
+        self._desk = d
+        d._competition_cuts.discard(self._cut)
+        self._cut = _Cut()
+        d._competition_cuts.add(self._cut)
         self._last = d.ts_ns
         books = tuple(
             (m, d.observed[m], tuple(map(tuple, d.depth(m, self.depth))))
