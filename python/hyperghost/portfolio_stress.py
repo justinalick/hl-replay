@@ -29,7 +29,9 @@ class Shock:
 
 def stress(d, account, shock, *, levels=20):
     positive(levels)
-    if d.stopped or d.ts_ns is None:
+    # The new timestamp precedes matching, and new positions precede
+    # cash postings by other on_block hooks. Wait for on_clock.
+    if d.stopped or d.ts_ns is None or not getattr(d, "_cut_complete", True):
         raise ValueError("healthy completed cut required")
     if (
         set(shock.moves) | set(shock.funding) | set(shock.depth) | set(shock.offline)
