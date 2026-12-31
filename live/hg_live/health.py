@@ -86,10 +86,13 @@ class Health:
         self.clock = clock
         if not 0 <= clock.mono - clock.synced < self.sync_age:
             raise PermissionError("clock sync")
+        # A delayed check must not let wall time catch up to a frame
+        # whose exchange timestamp was impossible at local receipt.
+        elapsed = clock.mono - f.received_ns
         if (
-            not 0 <= clock.mono - f.received_ns < self.silence
+            not 0 <= elapsed < self.silence
             or clock.wall + clock.uncertainty - f.exchange_ns >= self.age
-            or f.exchange_ns > clock.wall + clock.uncertainty
+            or f.exchange_ns > clock.wall + clock.uncertainty - elapsed
             or f.height - f.verified > self.max_blocks
         ):
             raise PermissionError("old book")
