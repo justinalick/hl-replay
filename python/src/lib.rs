@@ -797,7 +797,13 @@ impl Session {
     /// One observation per eligible add, measured immediately after priority
     /// insertion. Keep the frame implementation's FIFO float accumulation so
     /// equal sizes stay in the same rank bin.
-    fn queue_observations(&self, py: Python<'_>, horizon: u64) -> PyResult<(Vec<f64>, Vec<bool>)> {
+    #[pyo3(signature = (horizon, *, fractional=false))]
+    fn queue_observations(
+        &self,
+        py: Python<'_>,
+        horizon: u64,
+        fractional: bool,
+    ) -> PyResult<(Vec<f64>, Vec<bool>)> {
         py.detach(|| {
             let end = self
                 .events
@@ -805,6 +811,9 @@ impl Session {
                 .map(|e| e.ts_ns)
                 .max()
                 .ok_or_else(|| PyValueError::new_err("the replay has no events"))?;
+            // A fractional horizon extends beyond the last whole
+            // nanosecond on which a fill can count.
+            let covered = |elapsed| elapsed > horizon || (!fractional && elapsed == horizon);
             // Only a live add can own a fill. Removal retires the observation
             // even if the same ID returns within the horizon.
             let mut pending = std::collections::HashMap::<u64, (usize, u64)>::new();
@@ -824,7 +833,7 @@ impl Session {
                         pending.remove(&e.oid);
                         continue;
                     }
-                    EventKind::Add { .. } if end - e.ts_ns >= horizon => {}
+                    EventKind::Add { .. } if covered(end - e.ts_ns) => {}
                     _ => continue,
                 }
                 let mut size = 0.0;

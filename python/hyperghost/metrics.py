@@ -255,9 +255,9 @@ def _survival_frame(out):
 
 
 def _horizon_ns(ms):
-    # Compare integer timestamps against the requested decimal horizon.
-    # Round down only a genuine fraction of a nanosecond.
-    return int((ms if isinstance(ms, int) else Fraction(str(ms))) * 1_000_000)
+    # A fill must occur by the floor, but eligibility requires coverage
+    # through the ceiling of a fractional nanosecond.
+    return (ms if isinstance(ms, int) else Fraction(str(ms))) * 1_000_000
 
 
 def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.DataFrame:
@@ -286,8 +286,8 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
     from . import NodeReplay, OxfordReplay
 
     h = _horizon_ns(horizon_ms)
-    if type(replay) in (NodeReplay, OxfordReplay) and h < 2**64:
-        ahead, filled = replay._session.queue_observations(h)
+    if type(replay) in (NodeReplay, OxfordReplay) and ceil(h) < 2**64:
+        ahead, filled = replay._session.queue_observations(int(h), fractional=h != int(h))
         return _queue_bins(ahead, filled, bins)
     ev, seed = _frames(replay)
     return _curve(ev, seed, h, bins)
@@ -296,12 +296,13 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
 def _curve(ev, seed, h, bins):
     book = _Book(seed)
     end = int(ev["ts_ns"].max())
+    required, h = ceil(h), int(h)
     pending = {}
     ahead, filled = [], []
     for ts, kind, oid, side, px, after, ib in ev.select("ts_ns", "kind", "oid", "side", "px", "size_after",
                                                         _ib(ev)).iter_rows():
         book.apply(kind, oid, side, px, after, ib)
-        if kind == "add" and ts + h <= end:
+        if kind == "add" and ts + required <= end:
             pending[oid] = (len(filled), ts)
             ahead.append(book.ahead(oid))
             filled.append(False)

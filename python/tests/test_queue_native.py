@@ -1,5 +1,7 @@
 """Compare native observations with the FIFO frame implementation."""
 
+from fractions import Fraction
+
 import pytest
 from polars.testing import assert_frame_equal
 
@@ -16,7 +18,7 @@ def test_queue_fill_matches_priority_and_tied_ranks(market, monkeypatch):
         assert events["insert_before"].is_not_null().any()
     monkeypatch.setattr(replay, "events", lambda: pytest.fail("exported all events"))
     for ms, bins in [(5000, 10), (0.0000001, 17)]:
-        expected = metrics._curve(events, seed, int(ms * 1e6), bins)
+        expected = metrics._curve(events, seed, Fraction(str(ms)) * 1_000_000, bins)
         actual = metrics.queue_fill_curve(replay, horizon_ms=ms, bins=bins)
         assert_frame_equal(actual, expected, check_exact=True)
     truncated = metrics.queue_fill_curve(replay, horizon_ms=10**12)
@@ -67,3 +69,8 @@ def test_only_the_replacement_trades(tmp_path, native):
     # The first two adds both have a complete three-second horizon.
     result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=3000)
     assert result.select("orders", "filled").rows() == [(2, 1)]
+
+    # At three seconds plus a tenth of a nanosecond, the replacement
+    # no longer has a full observation window. Only the first add remains.
+    result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=3000.0000001)
+    assert result.select("orders", "filled").rows() == [(1, 0)]
