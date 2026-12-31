@@ -72,3 +72,18 @@ fn rebuilt_books_match_checkpoints_and_export_round_trips() {
     write_l2_csv(&mut csv, &mid, 5, scale()).unwrap();
     assert_eq!(String::from_utf8(csv).unwrap().lines().count(), 11);
 }
+
+#[test]
+fn duplicate_market_books_cannot_select_a_seed_by_file_order() {
+    let empty = r#"["SOL",[[],[]]]"#;
+    let bid = r#"["SOL",[[{"side":"B","limitPx":"10","sz":"1","oid":7}],[]]]"#;
+    for books in [format!("[{empty},{bid}]"), format!("[{bid},{empty}]")] {
+        for text in [
+            books.clone(),
+            format!("[42,{books}]"),
+            format!(r#"{{"height":42,"books":{books}}}"#),
+        ] {
+            assert!(read_checkpoint(text.as_bytes(), "SOL", scale(), Some(42)).is_err());
+        }
+    }
+}
