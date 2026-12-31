@@ -1,9 +1,10 @@
 //! Depth survival on two cursors over the same immutable recording.
 
-use super::{Book, Event, Session, Side, Sz, err};
+use super::{Book, Event, EventKind, Session, Side, Sz, err};
 use hyperghost::BookError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 // Keep per-order values only for one batch. Python sums them in FIFO order
@@ -13,6 +14,8 @@ type Sample = (u64, usize, &'static str, Vec<f64>, Vec<f64>);
 struct Cursor {
     book: Book,
     next: usize,
+    // Only the leading cursor needs birth offsets for currently live adds.
+    births: Option<HashMap<u64, usize>>,
 }
 
 impl Cursor {
@@ -26,6 +29,17 @@ impl Cursor {
                 break;
             }
             self.book.apply(e)?;
+            if let Some(births) = &mut self.births {
+                match e.kind {
+                    EventKind::Add { .. } => {
+                        births.insert(e.oid, self.next);
+                    }
+                    EventKind::Remove { .. } => {
+                        births.remove(&e.oid);
+                    }
+                    _ => {}
+                }
+            }
             self.next += 1;
         }
         Ok(Some(first.ts_ns))
@@ -56,8 +70,10 @@ impl Samples {
         let cursor = || Cursor {
             book: s.seed.clone(),
             next: 0,
+            births: None,
         };
         let mut end = cursor();
+        end.births = Some(HashMap::new());
         for _ in 0..blocks {
             if end.advance(&s.events).map_err(err)?.is_none() {
                 break;
@@ -94,7 +110,18 @@ impl Samples {
                 let mut remaining = Vec::new();
                 for (px, _) in self.start.book.levels_best_first(side).take(self.levels) {
                     for (id, sz) in self.start.book.level_orders(side, px) {
-                        let later = self.end.book.size_of(id).unwrap_or(Sz(0));
+                        // An ID added after the sampled cut is a replacement.
+                        let later = if self
+                            .end
+                            .births
+                            .as_ref()
+                            .and_then(|b| b.get(&id))
+                            .is_some_and(|&offset| offset >= self.start.next)
+                        {
+                            Sz(0)
+                        } else {
+                            self.end.book.size_of(id).unwrap_or(Sz(0))
+                        };
                         original.push(sz.0 as f64 / self.divisor);
                         remaining.push(later.min(sz).0 as f64 / self.divisor);
                     }
