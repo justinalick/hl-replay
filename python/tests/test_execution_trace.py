@@ -36,3 +36,19 @@ def test_terminal_cancel_matches_native():
     assert p.step() and p._books["BTC"].state(k.id)[3]
     assert p.states[k].cancel_missed
     assert any(r["reason"] == "cancel_missed" for r in trace.rows)
+
+
+def test_repeated_cancels_report_the_first_miss_without_waiting_for_the_last():
+    trace = Trace()
+    p = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], latency=3, hooks=[trace])
+    assert p.step()
+    k = p.submit("BTC", "bid", 2000000, 100, "ioc")
+    for _ in range(2):
+        assert p.step()
+        p.cancel(k)
+    assert p.step() and p.states[k].status == "filled"
+    assert not p.states[k].cancel_missed
+    assert p.step() and p.states[k].cancel_missed
+    assert trace.rows[-1]["reason"] == "cancel_missed"
+    assert p.step() and not p._pending_cancels
+    assert sum(r["reason"] == "cancel_missed" for r in trace.rows) == 1

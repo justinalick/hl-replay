@@ -88,9 +88,7 @@ class Portfolio:
         self.orders = {}
         self.states = {}
         self.open = {}
-        self._cancel_due = {}
-        self._blocks = {}
-        self._latency = {}
+        self._pending_cancels = {}
         self.fills = []
         self.new_fills = ()
         self.positions = {}
@@ -106,8 +104,6 @@ class Portfolio:
             if c.peek() is None:
                 raise ValueError("empty recording")
             self._books[m] = c
-            self._blocks[m] = 0
-            self._latency[m] = config["latency"]
             self.positions[m] = 0
         if not self._books or set(options or {}) - self._books.keys():
             raise ValueError("missing market")
@@ -135,6 +131,8 @@ class Portfolio:
         self.states[key] = s
         if s.status not in ("pending", "resting"):
             self.open.pop(key, None)
+            if s.cancel_missed or (s.status == "canceled" and not self._pending_cancels.get(key)):
+                self._pending_cancels.pop(key, None)
 
     def submit(self, market, side, price, lots, tif="alo", *, owner="default"):
         if market not in self.observed or self.stopped:
@@ -163,9 +161,9 @@ class Portfolio:
         if self.stopped:
             raise RuntimeError("stopped")
         self._books[market].withdraw_all()
-        for key in tuple(self._cancel_due):
+        for key in tuple(self._pending_cancels):
             if key.market == market:
-                del self._cancel_due[key]
+                del self._pending_cancels[key]
         for key in tuple(self.open):
             if key.market == market:
                 self._refresh(key)
@@ -174,9 +172,9 @@ class Portfolio:
         if self.stopped or key not in self.open:
             raise ValueError("order unavailable")
         self._books[key.market].cancel(key.id)
-        # The last cancel can arrive after the order fills or an earlier
-        # cancel succeeds. Keep tracking it without reserving open lots.
-        self._cancel_due[key] = self._blocks[key.market] + self._latency[key.market]
+        # A single successful cancel is final. With multiple requests
+        # the first success still leaves a miss to observe.
+        self._pending_cancels[key] = key in self._pending_cancels
         try:
             self._notify("on_cancel", key)
         except Exception:
@@ -212,16 +210,17 @@ class Portfolio:
                         self.positions[m] += signed
                         fills.append(Fill(key, t, px, q, kind, signed))
                     self.observed[m] = p
-                    self._blocks[m] += 1
             self.updated = tuple(updates)
+            # Retain terminal orders only while a response can change
+            # cancel_missed. Trust the native result even for repeated
+            # requests and multiple market blocks in a single clock cut.
+            if self._pending_cancels:
+                for k in tuple(self._pending_cancels):
+                    if k not in self.open and k.market in updates:
+                        self._refresh(k)
             for k in tuple(self.open):
                 if k.market in updates:
                     self._refresh(k)
-            for k, due in tuple(self._cancel_due.items()):
-                if self._blocks[k.market] >= due:
-                    if k not in self.open:
-                        self._refresh(k)
-                    del self._cancel_due[k]
             self.fills.extend(fills)
             self.new_fills = tuple(fills)
             self._notify("on_block")
