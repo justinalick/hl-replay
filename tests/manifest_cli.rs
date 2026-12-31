@@ -376,6 +376,28 @@ fn book_rows_are_rounded_like_event_lines() {
 }
 
 #[test]
+fn conflicting_manifest_keys_cannot_compare_equal() {
+    let good = Path::new(VECTOR).join("manifest.jsonl");
+    let file = std::fs::read_to_string(&good).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let bad = tmp.path().join("bad.jsonl");
+    for (key, duplicate) in [
+        (r#""coin":"TEST""#, r#""coin":"OTHER","coin":"TEST""#),
+        (r#""block":101"#, r#""bl\u006fck":104,"block":101"#),
+        (r#""diffs":{"#, r#""diffs":null,"diffs":{"#),
+        (r#""events":2"#, r#""events":0,"events":2"#),
+        (r#""orders":5"#, r#""orders":1,"orders":5"#),
+    ] {
+        let changed = file.replacen(key, duplicate, 1);
+        assert_ne!(file, changed);
+        std::fs::write(&bad, changed).unwrap();
+        let (code, said) = compare(&good, &bad);
+        assert_eq!(code, Some(2), "{duplicate}: {said}");
+        assert!(said.contains("duplicate"), "{said}");
+    }
+}
+
+#[test]
 fn damaged_manifests_are_not_compared() {
     let good = Path::new(VECTOR).join("manifest.jsonl");
     let file = std::fs::read_to_string(&good).unwrap();
