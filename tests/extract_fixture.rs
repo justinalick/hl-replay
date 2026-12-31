@@ -916,3 +916,36 @@ fn command_line_warns_of_checkpoints_beyond_the_data() {
     }
     let _ = std::fs::remove_dir_all(&cks);
 }
+
+#[test]
+fn archive_intervals_must_cover_the_declared_checkpoints_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mid = mid_checkpoint(dir.path());
+    let out = dir.path().join("archive");
+    let m = extract::extract(&fixture_input(&[(MID, mid)]), &opts(&["SOL"]), &out).unwrap();
+    let path = out.join(extract::MANIFEST);
+    for damage in [
+        "omitted", "repeated", "empty", "shifted", "seed", "end", "counts",
+    ] {
+        let mut broken = m.clone();
+        match damage {
+            "omitted" => {
+                broken.segments.pop();
+            }
+            "repeated" => broken.segments[1] = broken.segments[0].clone(),
+            "empty" => broken.segments.clear(),
+            "shifted" => broken.segments[1].from += 1,
+            "seed" => broken.from_block = 0,
+            "end" => broken.to_block -= 1,
+            "counts" => broken.segments[0].fills.blocks -= 1,
+            _ => unreachable!(),
+        }
+        std::fs::write(&path, serde_json::to_vec(&broken).unwrap()).unwrap();
+        if let Ok(a) = Archive::open(&out) {
+            panic!(
+                "{damage} interval accepted, verification returned {:?}",
+                a.verify(None)
+            );
+        }
+    }
+}
