@@ -40,3 +40,21 @@ def test_scheduled_rebalance_preserves_intervening_quotes():
         (10, 24),
         (11, 28),
     ]
+
+
+def test_scheduled_definition_snapshots_each_leg_on_receipt():
+    row = ["H", 1]
+
+    def stream():
+        yield Quote(1, "H", 100, 101, 8, 10)
+        yield Definition(2, 5, (row,))
+        # The adapter reuses its row while preparing a later update.
+        row[:] = ["M", -2]
+        yield Quote(6, "M", 45, 46, 5, 9)
+        yield Definition(7, 7, (row,))
+
+    assert [(b.ts_ns, b.bid, b.ask) for b in replay(stream(), 10)] == [
+        (5, 100, 101),
+        (6, 100, 101),
+        (7, -92, -90),
+    ]

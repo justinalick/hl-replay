@@ -21,6 +21,10 @@ class Definition:
     effective: int
     legs: tuple
 
+    def __post_init__(self):
+        # A scheduled definition can outlive the adapter's row buffers.
+        object.__setattr__(self, "legs", tuple(tuple(row) for row in self.legs))
+
 
 @dataclass(frozen=True)
 class Quote:
