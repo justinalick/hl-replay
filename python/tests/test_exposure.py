@@ -254,3 +254,32 @@ def test_a_finished_order_seen_only_on_a_disputed_cut_retires_its_id(remote_only
     guard.refresh(report(2))
     with pytest.raises(ValueError, match="duplicate"):
         guard.reserve("id", "s", 1, cut=2)
+
+
+@pytest.mark.parametrize("lots", [5, -5])
+@pytest.mark.parametrize("source", ["pending", "working", "disputed"])
+def test_terminal_fill_must_match_original_side(lots, source):
+    guard = ShadowLimits("desk", "SOL", 100, 100)
+    guard.refresh(report(1))
+    order = Order("c", "v", "mm", lots)
+    if source == "pending":
+        assert guard.reserve("c", "mm", lots, cut=1)
+    elif source == "working":
+        guard.refresh(report(2, order))
+    else:
+        guard.refresh(Reconciliation(report(2).observed, ("gap",), (order,)))
+    done = replace(order, remaining=0, state="filled")
+    view = replace(report(3, done).observed, position=4 - lots, fills=(Fill("t", "v", -lots),))
+    with pytest.raises(ValueError, match="identity"):
+        guard.refresh(Reconciliation(view, ()))
+    with pytest.raises(RuntimeError, match="unknown exposure"):
+        guard.reserve("next", "mm", 1, cut=3)
+
+
+def test_matching_partial_execution_can_retire_canceled_reservation():
+    guard = ShadowLimits("desk", "SOL", 100, 100)
+    guard.refresh(report(1))
+    assert guard.reserve("c", "mm", -5, cut=1)
+    view = report(2, Order("c", "v", "mm", 0, "canceled")).observed
+    guard.refresh(Reconciliation(replace(view, position=2, fills=(Fill("t", "v", -2),)), ()))
+    assert guard.exposure().gross_working == 0
