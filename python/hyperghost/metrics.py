@@ -97,15 +97,18 @@ def cancel_to_fill(replay) -> pl.DataFrame:
 
 
 def _ctf(ev: pl.DataFrame) -> pl.DataFrame:
+    # Count each add and removal once, but collapse repeated partial fills
+    # within one order. Seed orders trade under generation zero.
+    ev = ev.with_columns((pl.col("kind") == "add").cast(pl.UInt64).cum_sum().over("oid").alias("_generation"))
     rows = []
     for side in ("bid", "ask"):
         e = ev.filter(pl.col("side") == side)
         rem = e.filter(pl.col("kind") == "remove")
-        cancels = rem.filter(pl.col("remove_reason").is_in(["cancel", "unknown"]))["oid"].n_unique()
-        system = rem.filter(pl.col("remove_reason") == "system_cancel")["oid"].n_unique()
+        cancels = rem.filter(pl.col("remove_reason").is_in(["cancel", "unknown"])).height
+        system = rem.filter(pl.col("remove_reason") == "system_cancel").height
         fills = e.filter(pl.col("kind") == "fill")
-        traded = fills["oid"].n_unique()
-        rows.append({"side": side, "adds": e.filter(pl.col("kind") == "add")["oid"].n_unique(),
+        traded = fills.select("oid", "_generation").n_unique()
+        rows.append({"side": side, "adds": e.filter(pl.col("kind") == "add").height,
                      "cancels": cancels, "system_cancels": system, "traded": traded,
                      "fills": fills.height,
                      "cancel_to_fill": cancels / traded if traded else None})
