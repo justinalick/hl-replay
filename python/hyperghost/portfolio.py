@@ -17,7 +17,8 @@ on_clock(desk). before_match is reserved for venue interventions. on_block
 runs after fills, on_clock after all accounting. Hooks run in input order.
 Use on_clock to place orders. Admission is suspended during on_block
 because some accounts may still hold cash spent by this cut's fills.
-before_submit raises Refused to turn an order down.
+before_submit raises Refused to turn an order down. An on_submit hook that
+sends orders must catch Refused itself: the order it was told of is placed.
 An error in accounting stops the run. Use a fresh instance for each run.
 """
 
@@ -167,6 +168,10 @@ class Portfolio:
         self._refresh(key)
         try:
             self._notify("on_submit", key)
+        except Refused as exc:
+            # The caller would read this as its own order turned down.
+            self.stopped = True
+            raise RuntimeError("on_submit let a refusal of another order out") from exc
         except Exception:
             self.stopped = True
             raise
