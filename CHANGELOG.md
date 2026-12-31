@@ -122,6 +122,29 @@
   - Latency quantiles could take the next rank through float rounding: with 243 of 300 orders at one block, the 81% quantile read nine blocks. The same rule now serves measured delays, histograms and the millisecond summary. The 50%, 90%, 95% and 99% ranks were never affected.
   - `explain_order` missed a second order under the same ID when the first came from the opening checkpoint. It is now refused as ambiguous, like any other reused ID. **Now refused too:** a `cancel_ns` that is not an integer, because a float is good to 256 ns and could put a cancel before a print that it followed.
 
+- **Fixed: priority fees read from `replica_cmds`.**
+  - **Now refused:** a response that belongs to another request, a batch whose statuses do not match its orders one to one, a resting order with a price or size that is not a positive number, and two records that disagree about one order ID. Each could give an order a rate or a fee that was not its own. The bundled xyz:GOLD window has none of them.
+  - A rate quantile that falls exactly on a rank could come from the next one: with 55 of 100 orders at 1 bp, the 55% quantile read 9.
+  - Live mode took a block the feed skipped, between two it had read, as one where nobody paid. A paying order of yours could jump orders there and report no missing rate. Such orders now count as unknown.
+
+- **Fixed: checkpoints and archives that could pass when incomplete.**
+  - A checkpoint with two books for one market used whichever came first. It is now refused, and so is a resting order labeled with another coin than its book's.
+  - An archive from `extract` that had lost a whole checkpoint interval still opened and verified the rest. The intervals must now cover the range the manifest declares.
+  - `extract` asked for SOL, BTC, SOL wrote SOL twice.
+  - `manifest compare`, `review` and the Python manifest script kept the last value of a field given twice in JSON, so two values that disagree could compare or add up as one. They now refuse the file.
+
+- **Fixed: several markets in one account.**
+  - **Orders are refused while `on_block` books the fills**, and from inside `before_submit`. Either could spend the same cash twice. Send them from `on_clock`.
+  - Another hook could get an order into a pool under liquidation by sending it while the liquidator was sending its own.
+  - A copied `Competition` could see and cancel an unrelated order of a portfolio it was not copied with, if the IDs were the same.
+  - A refusal that an `on_submit` hook lets out now stops the run with its own message. The TWAP and the liquidator took it for a refusal of the order they had just placed.
+
+- **Fixed: outside prices.** A hedge that lands between two blocks is limited by the quotes on both sides, but only the later one was charged, so two hedges could take the same size from the earlier one. Results with several hedges at nearly the same time on a Hyperliquid market can fill less than before. `depth_hedge` fees stay exact at any decimal precision, and `hedged_ledger` refuses an instrument or account that is not a tuple: the string `"BTC"` moved cash and left no position.
+
+- **Fixed: clocks and horizons.** `deadline.DecisionGate` stops when block time runs backward, and `clock_guard.ClockGuard` when the machine's own clock does. `metrics.queue_fill_curve` counts an order only if the data covers the whole horizon, down to a fraction of a nanosecond. `review` refuses a fill time that is not whole milliseconds.
+
+- **Fixed: a stand-in for a front-of-queue order** kept a link to the original after that order left. If the same ID came back, a later order that jumped the new one also passed the stand-in. The held-out fill test leaves out an order whose ID was used by an order in the opening book. The bundled SOL and BTC recordings hold no reused ID.
+
 - Live mode reads the node's compact book-diff lines with a parser of its own and falls back to the general one for anything else. On 10 million damaged lines the two never disagreed. Any gain in speed is within the noise of our runs.
 
 ## 0.15.0 (2026-12-28)
