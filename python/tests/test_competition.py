@@ -44,3 +44,21 @@ def test_competition_propagates_configuration_errors_but_records_refusals():
     with pytest.raises(ValueError, match="unmapped perp"):
         play("SOL")
     assert play("BTC") == "insufficient free margin"
+
+
+def test_a_copy_goes_on_with_a_fork():
+    from copy import deepcopy
+
+    d = Portfolio([hg.OxfordReplay(*hg.fixture_paths())])
+    d.step()
+    c = Competition({"a": lambda v: [] if v.orders else [Quote("BTC", "bid", 500000, 100)], "b": lambda v: []})
+    c(d)
+    fork, twin = d.fork(), deepcopy(c)
+    for _ in range(3):
+        for desk, game in ((d, c), (fork, twin)):
+            desk.step()
+            game(desk)
+    assert twin.results == c.results and len(c.results) == 1
+    assert twin.positions == c.positions and fork.states == d.states
+    with pytest.raises(ValueError, match="another portfolio"):
+        twin(d)

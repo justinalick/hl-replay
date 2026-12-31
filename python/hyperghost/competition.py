@@ -52,6 +52,11 @@ class Competition:
         self._owners = {}
         self._desk = None
 
+    def __getstate__(self):
+        # A copy goes on with a fork of the portfolio, so it binds to the next
+        # one it is called with. Without this it would also copy the portfolio.
+        return self.__dict__ | {"_desk": None}
+
     def __call__(self, d):
         if self._desk is not None and self._desk is not d:
             raise ValueError("competition belongs to another portfolio")
