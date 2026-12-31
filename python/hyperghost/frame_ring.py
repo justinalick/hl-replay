@@ -44,7 +44,16 @@ def decode(packet):
     ):
         raise ValueError("invalid HGB1 header")
     name = packet[FRAME.size : FRAME.size + n].decode("utf8")
-    for offset in range(FRAME.size + n + 20 * (a + b), len(packet), 25):
+    offset = FRAME.size + n
+    for levels, direction in ((b, -1), (a, 1)):
+        previous = None
+        for _ in range(levels):
+            price = struct.unpack_from("<q", packet, offset)[0]
+            if previous is not None and direction * (price - previous) <= 0:
+                raise ValueError("HGB1 levels must be strictly best first")
+            previous = price
+            offset += 20
+    for offset in range(offset, len(packet), 25):
         if (
             packet[offset + 8] > 1
             or struct.unpack_from("<Q", packet, offset + 17)[0] == 0
