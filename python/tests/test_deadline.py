@@ -237,3 +237,19 @@ def test_recovery_rechecks_clock_after_record(field, delta):
     assert gate.eligible() is None and not gate.failed
     assert log[-3]["skipped"] == sent[-1]["reason"]
     assert log[-4]["deadline_ns"] == 15 and log[-4]["expires_wall_ns"] == 109
+
+
+def test_reversed_chain_time_invalidates_a_fresh_marker_sequence():
+    gate, log = make()
+    # Equal timestamps on consecutive heights are valid.
+    gate.observe(end(2, 1, 2, t=99, reset=False))
+    assert gate.eligible() == (1, 2, 2)
+    # Both timestamps fit the age budget, but the source clock went back.
+    gate.observe(end(3, 1, 3, t=98, reset=False))
+    assert gate.eligible() is None
+    assert log[-2]["reason"] == "invalid_stream"
+    gate.observe(end(4, 1, 4, t=100, reset=False))
+    assert gate.eligible() is None
+    gate.observe(snapshot(4))
+    gate.observe(end(4, 2, 0, t=100))
+    assert gate.eligible() == (2, 0, 4)
