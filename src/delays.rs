@@ -181,13 +181,7 @@ impl Delays {
             Source::Measured(v) => {
                 let mut ks: Vec<_> = v.iter().map(|s| s.1).collect();
                 ks.sort_unstable();
-                #[allow(
-                    clippy::cast_precision_loss,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss
-                )] // clamped to 1..=len
-                let rank = (p.clamp(0.0, 1.0) * ks.len() as f64).ceil() as usize;
-                ks[rank.clamp(1, ks.len()) - 1]
+                ks[nearest_rank(p, ks.len()) - 1]
             }
         }
     }
@@ -235,6 +229,20 @@ impl Delays {
     }
 }
 
+/// First rank whose observed share meets p, for a nonempty sample.
+/// Compare shares before rounding up: 0.81 * 300 is just above 243 in f64.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub(crate) fn nearest_rank(p: f64, n: usize) -> usize {
+    let p = p.clamp(0.0, 1.0);
+    let lower = (p * n as f64) as usize;
+    let round_up = lower as f64 / (n as f64) < p;
+    (lower + usize::from(round_up)).clamp(1, n)
+}
+
 /// `SplitMix64`'s output function: the same draws on every platform and in
 /// every version.
 fn mix(x: u64) -> u64 {
@@ -280,6 +288,14 @@ mod tests {
         let d = Delays::measured(log, n(S), [Some(n(9)), None, Some(n(7))]).unwrap();
         assert_eq!(d.draw(1, 0, Action::Cancel), n(9));
         assert_eq!(d.starts, [2 * S]);
+    }
+
+    #[test]
+    fn nearest_rank_boundary_for_measured_delays() {
+        let log = (1..=300).map(|i| s(i, Action::Taker, if i <= 243 { 1 } else { 9 }));
+        let d = Delays::measured(log, n(S), [Some(n(4)), Some(n(5)), None]).unwrap();
+        assert_eq!(d.quantile(Action::Taker, 0.81), n(1));
+        assert_eq!(d.quantile(Action::Taker, 0.810_001), n(9));
     }
 
     #[test]

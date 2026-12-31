@@ -36,7 +36,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::delays::{Action, Delays, Sample};
+use crate::delays::{Action, Delays, Sample, nearest_rank};
 use crate::node::{NodeError, parse_time_ns};
 use crate::sim::{SimConfig, Tif};
 
@@ -465,12 +465,7 @@ fn hist_quantile(hist: &BTreeMap<u64, usize>, p: f64) -> Option<u64> {
     if n == 0 {
         return None;
     }
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )] // counts far below 2^52; the rank is clamped to 1..=n
-    let rank = ((p.clamp(0.0, 1.0) * n as f64).ceil() as usize).clamp(1, n);
+    let rank = nearest_rank(p, n);
     let mut seen = 0;
     hist.iter()
         .find(|&(_, &c)| {
@@ -860,15 +855,11 @@ fn quantiles_ms(v: &mut [i128], ps: &[f64]) -> Option<Vec<f64>> {
         return None;
     }
     v.sort_unstable();
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )] // rank clamped; ns to ms for display
+    #[allow(clippy::cast_precision_loss)] // ns to ms for display
     Some(
         ps.iter()
             .map(|p| {
-                let rank = ((p * v.len() as f64).ceil() as usize).clamp(1, v.len());
+                let rank = nearest_rank(*p, v.len());
                 v[rank - 1] as f64 / 1e6
             })
             .collect(),
@@ -1433,6 +1424,13 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_rank_boundary_for_latency_histogram() {
+        let hist = std::collections::BTreeMap::from([(1, 243), (9, 57)]);
+        assert_eq!(super::hist_quantile(&hist, 0.81), Some(1));
+        assert_eq!(super::hist_quantile(&hist, 0.810_001), Some(9));
+    }
 
     const T0: u64 = 1_797_448_590_000_000_000; // 2026-12-16T19:16:30 UTC
 
