@@ -17,10 +17,13 @@ def units(value, places):
         r"-?[0-9]{1,19}(?:[.][0-9]{1,9})?", str(value)
     ):
         raise ValueError("decimal")
-    x = Decimal(str(value)) * 10**places
-    if not x.is_finite() or x != int(x):
+    # Multiplying Decimals can silently round quantities at the caller's
+    # precision, even turning an off-grid fill into a valid number of lots.
+    numerator, denominator = Decimal(str(value)).as_integer_ratio()
+    x, remainder = divmod(numerator * 10**integer(places), denominator)
+    if remainder:
         raise ValueError("off grid")
-    return integer(int(x), -(2**63 - 1))
+    return integer(x, -(2**63 - 1))
 
 
 @dataclass(frozen=True, slots=True)

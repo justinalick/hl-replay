@@ -35,3 +35,21 @@ def test_parity():
 def test_invalid_grid(v):
     with pytest.raises(ValueError):
         units(v, 2)
+
+
+def test_wire_units_ignore_the_callers_decimal_precision():
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 6
+        assert units("123.456789", 6) == 123456789
+        assert units("-12.34567891", 8) == -1234567891
+
+
+def test_low_precision_cannot_round_a_fill_onto_the_grid():
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 6
+        with pytest.raises(ValueError, match="off grid"):
+            units("123.00001", 2)
