@@ -458,8 +458,7 @@ fn cut_stream(
             events: 0,
             bytes: 0,
         };
-        let mut want = seg_from;
-        while want <= end {
+        for want in seg_from..=end {
             line.clear();
             let n = match reader.read_line(&mut line) {
                 Ok(n) => n,
@@ -497,7 +496,6 @@ fn cut_stream(
             out.totals.events_read += read;
             entry.events += kept;
             entry.blocks += 1;
-            want += 1;
         }
         finish(enc)?;
         entry.bytes = fs::metadata(&path)?.len();
@@ -505,7 +503,7 @@ fn cut_stream(
         out.totals.events_kept += entry.events;
         out.totals.bytes_written += entry.bytes;
         out.segments.push(entry);
-        seg_from = end + 1;
+        seg_from = end.saturating_add(1);
     }
     Ok(out)
 }
@@ -719,7 +717,7 @@ pub fn extract(
             fills: outs[1].segments[k].clone(),
             statuses: outs.get(2).map(|o| o.segments[k].clone()),
         });
-        seg_from = end + 1;
+        seg_from = end.saturating_add(1);
     }
     let totals = streams
         .iter()
