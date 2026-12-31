@@ -40,6 +40,7 @@ class RollingFees:
             raise ValueError("invalid fee schedule")
         self.trading = self.priority = Fraction()
         self.raw = {}
+        self._priority_counters = {}
         self.day = None
         self.rows = []
 
@@ -62,10 +63,13 @@ class RollingFees:
     def on_block(self, d):
         _, maker, taker = self.advance(d.ts_ns)
         for m in d.updated:
-            value = sum(d.priority(m))
-            delta = value - self.raw.get(m, 0)
-            if delta < 0:
+            placement, taking = d.priority(m)
+            old_placement, old_taking = self._priority_counters.get(m, (0, 0))
+            if placement < old_placement or taking < old_taking:
                 raise ValueError("priority counter reset")
+            value = placement + taking
+            delta = value - old_placement - old_taking
+            self._priority_counters[m] = (placement, taking)
             self.raw[m] = value
             if delta:
                 paid = Fraction(delta, 100 * 10 ** sum(d.decimals(m)))
