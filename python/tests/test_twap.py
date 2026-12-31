@@ -33,3 +33,21 @@ def test_late_slice_cap_and_cancel_reconciles_last_execution():
     assert len(orders) == 2 and s.remaining == 93
     with pytest.raises(ValueError):
         Twap("M", "bid", 1, 299)
+
+
+def test_limit_and_later_price_drop_keep_children_above_minimum():
+    orders = []
+    d = NS(ts_ns=0, depth=lambda m: ([(900000, 1)], [(900010, 1)]),
+           decimals=lambda m: (1, 5), states={}, updated=("BTC",), open={},
+           submit=lambda *args, **kw: orders.append(args) or len(orders))
+    s = Twap("BTC", "bid", 115, 300, limit=800000)
+    s.start(d)
+    assert orders == [("BTC", "bid", 800000, 14, "ioc")]
+    d.states[1] = NS(filled=14)
+    d.depth = lambda m: ([(600000, 1)], [(600010, 1)])
+    d.ts_ns = 45 * 10**9
+    s.on_clock(d)
+    assert len(orders) == 1
+    d.ts_ns *= 2
+    s.on_clock(d)
+    assert len(orders) == 2 and orders[-1][3] == 29

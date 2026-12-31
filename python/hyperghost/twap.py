@@ -42,16 +42,26 @@ class Twap:
         )
         if value < 100:
             raise ValueError("minimum parent value is 100")
-        # Every slice must be worth $10 at its own limit, which is 3% under
-        # the midpoint when selling.
-        unit = 10 ** sum(d.decimals(self.market))
-        low = (b[0][0] + a[0][0]) * (100 if self.side == "bid" else 97)
-        least = -(-10 * unit * 200 // low)
+        # Include the user limit and grid rounding in the minimum lot count.
+        self.minimum = 10 * 10 ** sum(d.decimals(self.market))
+        price = self._price(d, b, a)
+        if price <= 0:
+            raise ValueError("invalid child price")
+        least = -(-self.minimum // price)
         self.count = min(1 + self.duration // (30 * NS), self.lots // least)
         if self.count < 2:
             raise ValueError("insufficient lots")
         self.start_ns = d.ts_ns
         self.on_clock(d)
+
+    def _price(self, d, b, a):
+        buy = self.side == "bid"
+        num = (b[0][0] + a[0][0]) * (103 if buy else 97)
+        price = num // 200 if buy else (num + 199) // 200
+        if self.limit is not None:
+            price = (min if buy else max)(price, self.limit)
+        step = min(10 ** d.decimals(self.market)[0], 10 ** max(0, len(str(price)) - 5))
+        return price // step * step if buy else (price + step - 1) // step * step
 
     def cancel(self):
         self.canceled = True
@@ -76,18 +86,14 @@ class Twap:
         b, a = d.depth(self.market)
         if not b or not a:
             return
-        buy = self.side == "bid"
-        num = (b[0][0] + a[0][0]) * (103 if buy else 97)
-        price = num // 200 if buy else (num + 199) // 200
-        if self.limit is not None:
-            price = (min if buy else max)(price, self.limit)
-        step = min(10 ** d.decimals(self.market)[0], 10 ** max(0, len(str(price)) - 5))
-        price = price // step * step if buy else (price + step - 1) // step * step
+        price = self._price(d, b, a)
         size = min(
             self.slot * self.lots // self.count - self.filled,
             3 * self.lots // self.count,
         )
-        if size > 0 and price > 0:
+        # After a price move or partial fill, roll dust into the next
+        # slot without advancing the target or breaking the catch-up cap.
+        if size > 0 and price * size >= self.minimum:
             try:
                 key = d.submit(self.market, self.side, price, size, "ioc", owner="twap")
             except Refused as exc:
