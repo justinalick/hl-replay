@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal, getcontext
+from functools import reduce
 from random import Random
 
 
@@ -101,6 +102,7 @@ def replay(day, scale, *, omit=(), retained_ppm=1000000):
         raise ValueError("omit takes a collection of strategy names")
     omit = frozenset(omit)
     left = {k: p.units * retained_ppm // 1000000 for k, p in day.pools.items()}
+    exact = Context(prec=MAX_PREC)
     cash = Decimal(0)
     position = peak = used = 0
     fills = Counter()
@@ -116,7 +118,7 @@ def replay(day, scale, *, omit=(), retained_ppm=1000000):
             blocked["actions"] += requested
             continue
         used += messages
-        cash -= _money(i.action_cost)
+        cash = exact.subtract(cash, _money(i.action_cost))
         limits = {
             p.kind: left[i.pool],
             "inventory": day.position_limit - sign * position,
@@ -133,14 +135,18 @@ def replay(day, scale, *, omit=(), retained_ppm=1000000):
         fills[i.strategy] += count
         position += sign * count
         peak = max(peak, abs(position))
-        cash -= count * (sign * _money(p.price) + _money(i.fee_per_lot))
+        cash = exact.subtract(cash, exact.multiply(sign * count, _money(p.price)))
+        cash = exact.subtract(cash, exact.multiply(count, _money(i.fee_per_lot)))
         if i.hedge is not None:
             left[i.hedge] -= count
-            cash += count * sign * _money(day.pools[i.hedge].price)
+            hedge = exact.multiply(count * sign, _money(day.pools[i.hedge].price))
+            cash = exact.add(cash, hedge)
             position -= sign * count
-    exit_value = position * _money(day.exit_bid if position >= 0 else day.exit_ask)
+    exit_value = exact.multiply(
+        position, _money(day.exit_bid if position >= 0 else day.exit_ask)
+    )
     return {
-        "net": cash + exit_value,
+        "net": exact.add(cash, exit_value),
         "position": position,
         "exit_value": exit_value,
         "peak": peak,
@@ -169,12 +175,20 @@ def frontier(days, scales, *, retained_ppm=1000000, minimum=20, draws=1000, seed
         raise ValueError("empty strategy set")
     n = len(days)
 
+    # Subtract paired sessions and aggregate exactly. Only the final
+    # average can have a non-terminating decimal expansion.
+    exact = Context(prec=MAX_PREC)
+    reporting = Context(prec=max(28, getcontext().prec))
+
+    def average(values):
+        return reporting.divide(reduce(exact.add, values, Decimal(0)), n)
+
     def estimate(series):
-        mean = sum(series, Decimal(0)) / n
+        mean = average(series)
         interval = None
         if n >= minimum:
             rng = Random(seed)
-            values = sorted(sum(rng.choices(series, k=n)) / n for _ in range(draws))
+            values = sorted(average(rng.choices(series, k=n)) for _ in range(draws))
             interval = values[draws // 40], values[-1 - draws // 40]
         return {"mean": mean, "interval": interval}
 
@@ -187,15 +201,15 @@ def frontier(days, scales, *, retained_ppm=1000000, minimum=20, draws=1000, seed
 
         desk = scenario()
         total = [r["net"] for r in desk]
-        marginal = [a - b for a, b in zip(total, previous)]
+        marginal = [exact.subtract(a, b) for a, b in zip(total, previous)]
         alone = [Decimal(0)] * n
         contributions = {}
         for name in names:
             solo = scenario(set(names) - {name})
             removed = scenario({name})
-            alone = [x + r["net"] for x, r in zip(alone, solo)]
+            alone = [exact.add(x, r["net"]) for x, r in zip(alone, solo)]
             contributions[name] = estimate(
-                [x - r["net"] for x, r in zip(total, removed)]
+                [exact.subtract(x, r["net"]) for x, r in zip(total, removed)]
             )
         out.append(
             {
@@ -203,7 +217,9 @@ def frontier(days, scales, *, retained_ppm=1000000, minimum=20, draws=1000, seed
                 "net": estimate(total),
                 "increment": estimate(marginal),
                 "standalone": estimate(alone),
-                "crowding": estimate([a - b for a, b in zip(alone, total)]),
+                "crowding": estimate(
+                    [exact.subtract(a, b) for a, b in zip(alone, total)]
+                ),
                 "contribution": contributions,
                 "sessions": {d.session: r for d, r in zip(days, desk)},
             }
