@@ -795,3 +795,29 @@ fn a_running_nodes_cut_off_last_line_does_not_stop_either_command() {
     assert!(own["compared"].as_u64().unwrap() > 600);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_chain_clock_cannot_see_past_a_future_block() {
+    let line = |height: u64, seconds: u64| {
+        format!(
+            r#"{{"block_number":{height},"block_time":"1970-01-01T00:00:{seconds:02}","events":[]}}
+"#
+        )
+    };
+    let diffs = line(1, 1) + &line(2, 4) + &line(3, 2) + &line(4, 3);
+    let oids = FxHashSet::default();
+    if let Ok(s) = scan(diffs.as_bytes(), None, "SOL", &oids) {
+        let clock = s.chain_clock(Some(Basis::BlockTime));
+        panic!(
+            "accepted decreasing stamps: at 3s the clock reports {:?} before height 2 at 4s",
+            clock.seen_height(3_000_000_000)
+        );
+    }
+    let equal = line(1, 1) + &line(2, 1);
+    let s = scan(equal.as_bytes(), None, "SOL", &oids).unwrap();
+    assert_eq!(
+        s.chain_clock(Some(Basis::BlockTime))
+            .seen_height(1_000_000_000),
+        Some(2)
+    );
+}
