@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal, getcontext, localcontext
 from random import Random
 
 
@@ -33,6 +33,7 @@ def locate(rows, oid):
         )
     orders = {}
     totals = {}
+    exact = Context(prec=MAX_PREC)
     for side, price, key, size in rows:
         p, q = _d(price), _d(size)
         if key in orders or side not in ("bid", "ask") or min(p, q) <= 0:
@@ -40,11 +41,12 @@ def locate(rows, oid):
         level = (side, p)
         ahead = totals.get(level, Decimal(0))
         orders[key] = side, p, q, ahead
-        totals[level] = ahead + q
+        totals[level] = exact.add(ahead, q)
     if oid not in orders:
         raise ValueError("order no longer resting")
     side, p, q, ahead = orders[oid]
-    return Place(side, p, q, ahead, totals[side, p] - ahead - q)
+    behind = exact.subtract(exact.subtract(totals[side, p], ahead), q)
+    return Place(side, p, q, ahead, behind)
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,21 @@ def compare(
         if priority_ppm < 0 or any(p.priority_ahead is None for p in paths):
             raise ValueError("priority needs measured placement in every episode")
         policies.append("priority")
+    # Only divide after forming paired differences. A large common cash
+    # flow can otherwise hide a smaller queue or fee difference.
+    reporting = Context(prec=max(28, getcontext().prec))
+    with localcontext(Context(prec=MAX_PREC)):
+        return _score(
+            place, paths, policies, maker, hedge, penalty, priority_ppm,
+            tick, minimum, seed, draws, reporting,
+        )
+
+
+def _score(
+    place, paths, policies, maker, hedge, penalty, priority_ppm,
+    tick, minimum, seed, draws, reporting,
+):
+    ppm = Decimal("0.000001")
     sign = 1 if place.side == "bid" else -1
     zero = Decimal(0)
     scores = {name: [] for name in policies}
@@ -146,7 +163,7 @@ def compare(
                     ahead = _d(p.priority_ahead)
                     if not 0 <= ahead <= external:
                         raise ValueError("impossible priority placement")
-                    paid = remaining * place.price * priority_ppm / 1000000
+                    paid = remaining * place.price * priority_ppm * ppm
                 filled = early + min(remaining, max(zero, later - ahead))
             hedged = min(capacity, filled)
             residual = filled - hedged
@@ -154,7 +171,7 @@ def compare(
             adjustment = sign * hedged * (px - mark)
             costs = (
                 paid
-                + (filled * place.price * maker + hedged * px * hedge) / 1000000
+                + (filled * place.price * maker + hedged * px * hedge) * ppm
                 + residual * penalty
             )
             scores[name].append(
@@ -178,25 +195,28 @@ def compare(
     }
     if n < minimum:
         return result
-    means = {k: sum(x.net for x in rows) / n for k, rows in scores.items()}
-    best = max(means, key=means.get)
+    totals = {k: sum(x.net for x in rows) for k, rows in scores.items()}
+    best = max(totals, key=totals.get)
     rng = Random(seed)
     samples = {k: [] for k in policies}
     margins = []
     for _ in range(draws):
         ids = rng.choices(range(n), k=n)
-        values = {k: sum(out[i].net for i in ids) / n for k, out in scores.items()}
+        values = {k: sum(out[i].net for i in ids) for k, out in scores.items()}
         for k in policies:
             samples[k].append(values[k] - values["keep"])
         margins.append(values[best] - max(v for k, v in values.items() if k != best))
     for k in policies:
-        delta = means[k] - means["keep"]
+        delta = totals[k] - totals["keep"]
         ordered = sorted(samples[k])
         result["estimates"][k] = {
-            "net": means[k],
-            "delta": delta,
-            "ticks": delta / (tick * place.size),
-            "interval": (ordered[draws // 40], ordered[-1 - draws // 40]),
+            "net": reporting.divide(totals[k], n),
+            "delta": reporting.divide(delta, n),
+            "ticks": reporting.divide(delta, n * tick * place.size),
+            "interval": (
+                reporting.divide(ordered[draws // 40], n),
+                reporting.divide(ordered[-1 - draws // 40], n),
+            ),
         }
     if sorted(margins)[draws // 40] > 0:
         result["preferred"] = best

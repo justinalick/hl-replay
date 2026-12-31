@@ -55,3 +55,29 @@ def test_fixture_place():
     frame = hg.NodeReplay(**hg.node_fixture_paths()).book_at(block=1260150001)
     row = frame.filter(frame["place"] > 0).row(0, named=True)
     assert float(locate(frame, row["oid"]).ahead) == pytest.approx(row["size_ahead"])
+
+
+def test_small_queue_lots_and_paired_deltas_survive_rounding():
+    from decimal import localcontext
+
+    rows = [("bid", 100, 1, 1000), ("bid", 100, 2, "0.1"), ("bid", 100, 3, 1)]
+    paths = [replace(path, episode=str(i), later_flow=1001) for i in range(2)]
+    with localcontext() as ctx:
+        ctx.prec = 4
+        report = compare(rows, 3, paths, tick=1, minimum=2, draws=100)
+        assert report["place"].ahead == Decimal("1000.1")
+        assert report["place"].behind == 0
+        assert report["outcomes"]["keep"][0].filled == Decimal("0.9")
+        assert report["estimates"]["cancel"]["delta"] == Decimal("-0.9")
+        assert ctx.prec == 4
+
+
+def test_bootstrap_preserves_small_priority_cost_against_large_cashflows():
+    paths = [
+        replace(path, episode=str(i), hedge_price="1000000000000000000000000100")
+        for i in range(2)
+    ]
+    result = compare(orders[:1], 1, paths, tick=1, priority_ppm=1, minimum=2, draws=100)
+    cost = Decimal("-0.0003")
+    assert result["estimates"]["priority"]["interval"] == (cost, cost)
+    assert result["estimates"]["priority"]["delta"] == cost
