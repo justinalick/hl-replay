@@ -48,8 +48,6 @@ struct Start {
 
 #[derive(Debug, Deserialize)]
 struct Header {
-    format: String,
-    version: u64,
     coin: String,
     from: u64,
     to: u64,
@@ -80,16 +78,20 @@ impl Reader {
             .next()
             .ok_or_else(|| bad("not a block manifest: it is empty"))?
             .map_err(|e| node::io_at(path, e))?;
-        // Decode the typed fields directly. A Value would silently keep
-        // only the last spelling of a repeated key, including in start.
-        let header: Header =
+        // A Value would silently keep only the last copy of a repeated key.
+        // Check the keys, then the version, so that a manifest of a later
+        // version is named as one even if its header has other fields.
+        let Fields(mut keys) =
             serde_json::from_str(&head).map_err(|e| bad(&format!("not a block manifest: {e}")))?;
-        if header.format != FORMAT {
+        if field::<String>(&mut keys, "format").ok().as_deref() != Some(FORMAT) {
             return Err(bad("not a block manifest"));
         }
-        if header.version != VERSION {
-            return Err(bad(&format!("version {}, not {VERSION}", header.version)));
+        let version = keys.get("version").map_or("none", |v| v.get());
+        if version != VERSION.to_string() {
+            return Err(bad(&format!("version {version}, not {VERSION}")));
         }
+        let header: Header =
+            serde_json::from_str(&head).map_err(|e| bad(&format!("header: {e}")))?;
         let known = Stream::ALL.map(Stream::name);
         let places = header
             .streams
@@ -155,22 +157,24 @@ impl Reader {
     }
 }
 
-fn parse_block(line: &str, block: u64, streams: &[String]) -> std::result::Result<Block, String> {
-    // Keep each stream raw until its own typed decoder checks the fields.
-    #[derive(Deserialize)]
-    #[serde(transparent)]
-    struct Fields<'a>(
-        #[serde(borrow, deserialize_with = "crate::unique_map::unique_map")]
-        BTreeMap<String, &'a RawValue>,
-    );
+/// The fields of one line, none of them twice. Each stays raw until its
+/// own typed decoder checks it.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Fields<'a>(
+    #[serde(borrow, deserialize_with = "crate::unique_map::unique_map")]
+    BTreeMap<String, &'a RawValue>,
+);
 
-    fn field<T: for<'de> Deserialize<'de>>(
-        map: &mut BTreeMap<String, &RawValue>,
-        key: &str,
-    ) -> std::result::Result<T, String> {
-        let v = map.remove(key).ok_or_else(|| format!("no {key}"))?;
-        serde_json::from_str(v.get()).map_err(|e| format!("{key}: {e}"))
-    }
+fn field<T: for<'de> Deserialize<'de>>(
+    map: &mut BTreeMap<String, &RawValue>,
+    key: &str,
+) -> std::result::Result<T, String> {
+    let v = map.remove(key).ok_or_else(|| format!("no {key}"))?;
+    serde_json::from_str(v.get()).map_err(|e| format!("{key}: {e}"))
+}
+
+fn parse_block(line: &str, block: u64, streams: &[String]) -> std::result::Result<Block, String> {
     let Fields(mut map) = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let is: u64 = field(&mut map, "block")?;
     if is != block {
