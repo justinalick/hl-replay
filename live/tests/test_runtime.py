@@ -70,6 +70,7 @@ def test_shadow_only(tmp_path, stale):
             receipt = desk.run(Maker(), budget)
             assert receipt["submitted"] is False
             assert j.db.execute("SELECT state FROM orders").fetchone()[0] == "unknown"
+        assert t.db.execute("SELECT sum(pending) FROM requests").fetchone()[0] == 0
         assert emergency(b, Watchdog(j), s, t, 2 * now + 10, 2000)["submitted"] is False
         assert (
             j.db.execute("SELECT state FROM orders").fetchone()[0] == "cancel_pending"
@@ -94,3 +95,32 @@ def test_no_exchange_endpoint_or_live_override():
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 assert node.func.attr not in {"post", "put", "sendall", "getenv"}
+
+
+def test_failed_cancel_rehearsals_release_only_their_slots(tmp_path):
+    from types import SimpleNamespace
+
+    j = Journal(tmp_path / "j", "0x" + "a" * 40, "SOL")
+    b = Ledger(j)
+    w = Watchdog(j)
+    with j.tx() as db:
+        b.reserve(db, Intent("0x" + "1" * 32, 10, 1000000, 200, "mm"))
+    t = Throttle(tmp_path / "ip", slots=2, cancel_slots=1)
+    t.sync(j.account, 100, 0)
+    t.charge(j.account, "uncertain", 10, "order", 1)
+
+    def fail(*args):
+        raise TimeoutError("signing worker")
+
+    signer = SimpleNamespace(j=j, rehearse=fail)
+    for stamp in (11, 12, 13):
+        with pytest.raises(TimeoutError):
+            emergency(b, w, signer, t, stamp, stamp)
+        assert t.db.execute("SELECT id FROM requests WHERE pending=1").fetchall() == [
+            ("uncertain",)
+        ]
+    assert t.db.execute("SELECT used FROM quota").fetchone() == (4,)
+    assert t.db.execute("SELECT sum(weight) FROM requests").fetchone() == (4,)
+    assert b.snapshot(j.db)["working"][0][2] == 10
+    t.close()
+    j.close()

@@ -57,33 +57,36 @@ class Shadow:
             version += len(batch)
         key = uuid4().hex
         wall = clock.wall // 1000000
-        self.throttle.charge(self.j.account, key, wall, wire["type"], len(batch))
-        expiry = wall + min(
-            5000, (min(a.deadline_ns for a in batch) - clock.mono) // 1000000
-        )
-        receipt = self.signer.rehearse(batch, self.epoch, wall, expiry, clock.mono)
-        now, ref = self.clock()
-        if self.health.check(now, ref) != frame:
-            raise PermissionError("superseded frame")
-        with self.j.tx() as db:
-            c = db.execute("SELECT * FROM control").fetchone()
-            p = db.execute("SELECT * FROM protection").fetchone()
-            if (
-                c["epoch"] != self.epoch
-                or c["stopped"]
-                or c["version"] != version
-                or now.mono >= p["heartbeat_until"]
-                or now.wall // 1000000 + 1000 >= p["cancel_at"]
-                or (now.wall + now.uncertainty) // 1000000 >= expiry
-                or not 0 <= now.mono - budget.observed_ns < self.limits.age_ns
-                or (not cancel and not 0 <= now.mono - verified < self.limits.age_ns)
-                or any(a.deadline_ns <= now.mono for a in batch)
-            ):
-                raise PermissionError("expired dispatch")
-            for a in batch:
-                self.book.step(db, a.client, "cancel" if cancel else "attempt")
-            self.j.write(db, "simulated_attempt", dict(id=key, receipt=receipt))
-        self.throttle.completed(self.j.account, key)
+        with self.throttle.rehearsal(
+            self.j.account, key, wall, wire["type"], len(batch)
+        ):
+            expiry = wall + min(
+                5000, (min(a.deadline_ns for a in batch) - clock.mono) // 1000000
+            )
+            receipt = self.signer.rehearse(batch, self.epoch, wall, expiry, clock.mono)
+            now, ref = self.clock()
+            if self.health.check(now, ref) != frame:
+                raise PermissionError("superseded frame")
+            with self.j.tx() as db:
+                c = db.execute("SELECT * FROM control").fetchone()
+                p = db.execute("SELECT * FROM protection").fetchone()
+                if (
+                    c["epoch"] != self.epoch
+                    or c["stopped"]
+                    or c["version"] != version
+                    or now.mono >= p["heartbeat_until"]
+                    or now.wall // 1000000 + 1000 >= p["cancel_at"]
+                    or (now.wall + now.uncertainty) // 1000000 >= expiry
+                    or not 0 <= now.mono - budget.observed_ns < self.limits.age_ns
+                    or (
+                        not cancel and not 0 <= now.mono - verified < self.limits.age_ns
+                    )
+                    or any(a.deadline_ns <= now.mono for a in batch)
+                ):
+                    raise PermissionError("expired dispatch")
+                for a in batch:
+                    self.book.step(db, a.client, "cancel" if cancel else "attempt")
+                self.j.write(db, "simulated_attempt", dict(id=key, receipt=receipt))
         return {"submitted": False, "receipt": receipt, "request": key}
 
 
@@ -104,18 +107,19 @@ def emergency(book, watchdog, signer, throttle, mono, wall_ms):
             Intent(c, 0, 0, mono + 1000000000, "watchdog", "cancel") for c in clients
         )
     key = uuid4().hex
-    throttle.charge(book.j.account, key, wall_ms, "cancelByCloid", len(requests))
-    receipt = signer.rehearse(requests, epoch, wall_ms, wall_ms + 1000, mono)
-    with book.j.tx() as db:
-        if not db.execute(
-            "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
-        ).fetchone():
-            raise PermissionError("supervisor lost authority")
-        for c in clients:
-            if db.execute(
-                "SELECT 1 FROM orders WHERE client=? AND leaves!=0", (c,)
+    with throttle.rehearsal(
+        book.j.account, key, wall_ms, "cancelByCloid", len(requests)
+    ):
+        receipt = signer.rehearse(requests, epoch, wall_ms, wall_ms + 1000, mono)
+        with book.j.tx() as db:
+            if not db.execute(
+                "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
             ).fetchone():
-                book.step(db, c, "cancel")
-        book.j.write(db, "simulated_cancel", dict(id=key, receipt=receipt))
-    throttle.completed(book.j.account, key)
+                raise PermissionError("supervisor lost authority")
+            for c in clients:
+                if db.execute(
+                    "SELECT 1 FROM orders WHERE client=? AND leaves!=0", (c,)
+                ).fetchone():
+                    book.step(db, c, "cancel")
+            book.j.write(db, "simulated_cancel", dict(id=key, receipt=receipt))
     return {"submitted": False, "receipt": receipt, "request": key}
