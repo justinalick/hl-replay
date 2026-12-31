@@ -844,7 +844,7 @@ class _Replay:
         h0, t0, h1, t1 = self._first_last()
         report = {str(k): int(v) for k, v in self._session.report().items()}
         blocks, delays = _split_latency(latency)
-        node = self._source == "node"
+        node = self._source in ("node", "spot")
         if node:
             bounds = self._session.node_bounds
             verification = {

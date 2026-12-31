@@ -63,3 +63,17 @@ def test_spot_precision_and_cash_reservations(tmp_path):
         p.submit("@1", "bid", 1234, 1000000)
     p.step()
     assert (account.base, account.quote) == (1000000, 0)
+
+    class Idle:
+        def on_start(self, ctx):
+            pass
+
+        def on_block(self, ctx):
+            pass
+
+    assumptions = spot.simulate(Idle()).assumptions
+    assert assumptions["source"] == "spot"
+    v = assumptions["verification"]
+    assert v["kind"] == "node_checkpoints"
+    assert (v["seed_height"], v["verified_to"]) == (0, 2)
+    assert v["checkpoints_compared"] == 1 and not v["order_statuses"]
