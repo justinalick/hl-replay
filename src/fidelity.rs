@@ -99,7 +99,8 @@ pub struct HeldOut {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Candidates {
     /// Orders added inside the data as a post-only or a taker-class order
-    /// that came to rest, added once, never resized, never removed by the
+    /// that came to rest, added once, not reusing a seed order ID,
+    /// never resized, never removed by the
     /// matching engine or for an unknown reason, and still resting at the
     /// end of their add block. In order of their add.
     pub eligible: Vec<u64>,
@@ -175,7 +176,14 @@ fn candidates_where(
                 bad.insert(e.oid);
             }
             EventKind::Remove { .. } => {
-                if adds.get(&e.oid).is_some_and(|&(_, b)| b == blocks[i]) {
+                // A removal before any add belongs to a seed order. The
+                // ID-only visibility counts would mix its fills into a
+                // later placement with the same ID.
+                let Some(&(_, placed)) = adds.get(&e.oid) else {
+                    bad.insert(e.oid);
+                    continue;
+                };
+                if placed == blocks[i] {
                     same_block.insert(e.oid);
                 }
             }
@@ -830,6 +838,26 @@ mod tests {
             e.seq = i as u64;
         }
         v
+    }
+
+    #[test]
+    fn a_seed_fill_cannot_be_scored_against_a_later_add() {
+        let mut seed = Book::default();
+        seed.apply(&add(0, 7, 100, 3)).unwrap();
+        seed.apply(&add(0, 8, 100, 2)).unwrap();
+        let events = numbered(vec![
+            gone(10, 7, 100, RemoveReason::Fill),
+            fill(10, 8, 100, 2, 1),
+            add(20, 7, 99, 1),
+            add(20, 9, 98, 1),
+        ]);
+        // The only visible trade of 7 is the seed order's three lots.
+        // The later one-lot placement never trades.
+        assert_eq!(visible_fills(&seed, &events, &[7]).unwrap()[&7], 3);
+        assert_eq!(holdout(&seed, &events, &[7]).unwrap()[0].filled, Sz(0));
+        for c in [candidates(&events), candidates_with(&events, true)] {
+            assert_eq!(c.eligible, vec![9]);
+        }
     }
 
     #[test]
