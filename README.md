@@ -88,7 +88,7 @@ The `hyperghost` command checks data, extracts markets, follows a live node and 
 3. **Check** the book against the next checkpoint, and stop if they differ.
 4. **Simulate** your order: it fills when trades use up the queue ahead of it or cross its price ([`sim.rs`](https://github.com/justinalick/hyperghost/blob/main/src/sim.rs)).
 
-A Rust core with Python bindings. More in the [design notes](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md), [charts](https://justinalick.github.io/hyperghost/architecture/), [usage guide](https://justinalick.github.io/hyperghost/usage/) and [other studies and tools](https://justinalick.github.io/hyperghost/results/). In Rust: `cargo install --locked hyperghost` (1.87+).
+A Rust core with Python bindings. More in the [design notes](https://github.com/justinalick/hyperghost/blob/main/DESIGN.md), [charts](https://justinalick.github.io/hyperghost/architecture/), [usage guide](https://justinalick.github.io/hyperghost/usage/) and [other studies and tools](https://justinalick.github.io/hyperghost/results/). In Rust: `cargo install --locked hyperghost` (1.88+).
 
 ## Cite and license
 

@@ -125,8 +125,8 @@ pub fn parse_statuses(bytes: &[u8]) -> Result<Vec<StatusRecord>, IngestError> {
     }
     let mut out = Vec::with_capacity(bytes.len() / RECORD_LEN);
     let mut prev = 0;
-    for (index, chunk) in bytes.chunks_exact(RECORD_LEN).enumerate() {
-        let r = StatusRecord::decode(chunk.try_into().expect("exact chunk"));
+    for (index, chunk) in bytes.as_chunks::<RECORD_LEN>().0.iter().enumerate() {
+        let r = StatusRecord::decode(chunk);
         if r.ts < prev {
             return Err(IngestError::Record {
                 index,

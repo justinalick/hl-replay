@@ -740,7 +740,9 @@ pub fn read_npy(bytes: &[u8]) -> Result<Vec<HbtEvent>, String> {
     }
     let word = |r: &[u8], i: usize| -> [u8; 8] { r[i * 8..i * 8 + 8].try_into().unwrap() };
     Ok(data
-        .chunks_exact(RECORD_LEN)
+        .as_chunks::<RECORD_LEN>()
+        .0
+        .iter()
         .map(|r| HbtEvent {
             ev: u64::from_le_bytes(word(r, 0)),
             exch_ts: i64::from_le_bytes(word(r, 1)),

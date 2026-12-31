@@ -2,7 +2,7 @@
 name = "hyperghost"
 version = "0.15.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 description = "Execution simulator for Hyperliquid's order-by-order (L4) book: replay your own node's files or the Oxford L4 dataset, verified against L4 checkpoints, with exact queue position and simulated fills"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hyperghost"
@@ -21,7 +21,8 @@ smallvec = { version = "1", features = ["serde"] }
 # zip), so without it here the benches would time a build nobody installs.
 flate2 = { version = "1", features = ["zlib-rs"] }
 memchr = "2"
-notify = "8.2"
+# 8.2.2 fixes a deadlock on Windows when a watch is dropped (notify issue 1051).
+notify = "8.2.2"
 tempfile = "3.27"
 rustc-hash = "2"
 ruzstd = { version = "0.9.1", features = ["hash"] }
@@ -76,6 +77,8 @@ must_use_candidate = "allow"
 # Remaining panics are internal invariants (expect messages say which);
 # the two reachable ones are documented on Simulator::submit and npy_header.
 missing_panics_doc = "allow"
+# Asks for let-chains since `rust-version` 1.88. Nested ifs read as well.
+collapsible_if = "allow"
 
 [[bin]]
 name = "hyperghost"

@@ -1976,10 +1976,10 @@ fn extract_json(
         input.statuses.extend(f.statuses);
         input.checkpoints.extend(f.checkpoints);
     }
-    if inputs.is_empty() {
-        if let Some(d) = &checkpoints {
-            input.checkpoints = Input::find(d, Some(d)).map_err(err)?.checkpoints;
-        }
+    if inputs.is_empty()
+        && let Some(d) = &checkpoints
+    {
+        input.checkpoints = Input::find(d, Some(d)).map_err(err)?.checkpoints;
     }
     input.diffs.extend(diffs.unwrap_or_default());
     input.fills.extend(fills.unwrap_or_default());

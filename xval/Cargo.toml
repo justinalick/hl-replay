@@ -2,7 +2,7 @@
 name = "hyperghost-xval"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 description = "Cross-check of hyperghost's book against oxarchive's L4 reconstructor on Oxford diffs (M8)"
 license = "MIT OR Apache-2.0"
 publish = false

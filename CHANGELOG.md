@@ -111,6 +111,8 @@
 
 - **Fixed: live mode after trouble.** A verification load that came back late could count for blocks it did not cover. If the first copy of a checkpoint was damaged, a good second copy was not tried. A record that contradicted an earlier one was forgotten when the next read failed. A block time that fell back to 1970 did not stop delivery. With `poll_block`, a poll no longer reads a whole backlog ahead of the block it returns.
 
+- **Fixed: live mode on Windows could hang when a reader was closed.** The library that watches the node's files (`notify` 8.2.1) can deadlock as a watch ends ([its report](https://github.com/notify-rs/notify/issues/1051)). It is now 8.2.2. That version needs Rust 1.88, so **building from source now needs Rust 1.88, was 1.87**. The Python wheels need no Rust.
+
 - **Fixed: a cloned simulator shared queue state with its source** in the priority-fee model, so a cancel in one copy could move your place in the other. A queue that is passed by more than `u64::MAX` lots no longer panics or wraps.
 
 - **Fixed:** `spot` recordings say which checkpoints they were checked against. `unwind` cost quantiles could come from the next rank because of float rounding. The terminal could reuse a queue it had cached from a database transaction that was then rolled back.

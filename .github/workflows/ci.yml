@@ -64,6 +64,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -138,13 +139,13 @@ jobs:
     # need a newer compiler (CONTRIBUTING.md), so this job only checks those.
     # Without `--locked`, `cargo install` picks dependency versions that need
     # a newer Rust (issue 77).
-    name: MSRV (Rust 1.87, libraries and command)
+    name: MSRV (Rust 1.88, libraries and command)
     needs: scope
     if: needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.87.0
+      - uses: dtolnay/rust-toolchain@1.88.0
       - run: cargo check --workspace --lib --bins --all-features --locked
 
   python:

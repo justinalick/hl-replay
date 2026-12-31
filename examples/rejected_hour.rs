@@ -90,7 +90,9 @@ fn records(path: &Path) -> Result<Vec<(StatusRecord, u64)>, Box<dyn std::error::
         return Err(format!("{}: not whole 70-byte records", path.display()).into());
     }
     Ok(raw
-        .chunks_exact(RECORD)
+        .as_chunks::<RECORD>()
+        .0
+        .iter()
         .map(|r| {
             let head: &[u8; 54] = r[..54].try_into().expect("54 bytes");
             let block = u64::from_le_bytes(r[54..62].try_into().expect("8 bytes"));

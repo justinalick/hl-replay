@@ -2,7 +2,7 @@
 name = "hyperghost-py"
 version = "0.15.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 description = "Python bindings for hyperghost"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/justinalick/hyperghost"

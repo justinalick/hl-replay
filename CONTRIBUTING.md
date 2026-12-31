@@ -26,7 +26,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 CI on a pull request skips the Mac jobs unless the change touches something that differs on a Mac, and the Rust jobs when only documentation changed (`scripts/ci_scope.sh`). A push to `main` runs everything on Linux, macOS and Windows.
 
-The tests need Rust 1.91.1 or later; the libraries build on 1.87 (CI checks both).
+The tests need Rust 1.91.1 or later; the libraries build on 1.88 (CI checks both).
 
 The tests of live mode (`tests/live_fixture.rs`) give up after 20 seconds without progress. On a machine under heavy load, allow more: `HYPERGHOST_TEST_DEADLINE_S=60 cargo test --test live_fixture`.
 

@@ -302,7 +302,7 @@ mod tests {
 
     fn eights(bytes: &[u8]) -> impl Iterator<Item = [u8; 8]> + '_ {
         assert_eq!(bytes.len() % 8, 0);
-        bytes.chunks_exact(8).map(|b| b.try_into().unwrap())
+        bytes.as_chunks().0.iter().copied()
     }
 
     fn ints(bytes: &[u8]) -> Vec<i64> {
