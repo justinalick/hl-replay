@@ -117,6 +117,15 @@ def normalize(message, account, instrument):
             )
 
 
+def _unique_fields(pairs):
+    row = {}
+    for key, value in pairs:
+        if key in row:
+            raise ValueError(f"duplicate private feed field: {key}")
+        row[key] = value
+    return row
+
+
 async def capture(
     account,
     instrument,
@@ -152,7 +161,8 @@ async def capture(
                 if type(raw) is not str:
                     raise ValueError("binary message")
                 append("raw", {"received": stamp, "wire": raw})
-                for event in normalize(json.loads(raw), account, instrument):
+                message = json.loads(raw, object_pairs_hook=_unique_fields)
+                for event in normalize(message, account, instrument):
                     append("private", event)
     finally:
         invalidate("disconnected")
