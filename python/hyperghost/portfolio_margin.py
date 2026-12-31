@@ -90,12 +90,16 @@ class Margin:
             equity += q * px
             im, mm = requirements(abs(q) * px, self.tiers[m])
             maintenance += mm
+            # Both sides can execute. Bound the position by its two
+            # extremes and charge every adverse leg, including round trips.
+            # Favorable executions never finance another working order.
+            loss = 0
             for side, sign in (("bid", 1), ("ask", -1)):
                 legs = [(r.price, n) for r, n in orders if r.side == side]
                 position = q + sign * sum(n for _, n in legs)
-                loss = sum(max(0, sign * (limit - px)) * n for limit, n in legs)
-                im = max(im, requirements(abs(position) * px, self.tiers[m])[0] + loss)
-            initial += im
+                loss += sum(max(0, sign * (limit - px)) * n for limit, n in legs)
+                im = max(im, requirements(abs(position) * px, self.tiers[m])[0])
+            initial += im + loss
         return Health(equity, initial, maintenance)
 
     def before_submit(self, d, r):

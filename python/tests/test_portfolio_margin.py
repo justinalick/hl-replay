@@ -43,3 +43,20 @@ def test_invalid_floor_and_missing_mark():
     s = Margin({"x": 1}, {"A": "x"}, {"A": [(0, 2)]}, {})
     with pytest.raises(ValueError):
         s.price("A", 1)
+
+
+@pytest.mark.parametrize("first", ["bid", "ask"])
+def test_opposing_iocs_can_both_execute(first):
+    margin = Margin({"pool": 10_500_000}, {"X": "pool"}, {"X": [(0, 20)]}, {"X": 955000})
+    d = NS(positions={"X": 0}, open={}, states={}, ts_ns=1, decimals=lambda m: (4, 2))
+    bid = Request("X", "bid", 1010000, 100, "ioc", "a")
+    ask = Request("X", "ask", 900000, 100, "ioc", "b")
+    a, b = (bid, ask) if first == "bid" else (ask, bid)
+    margin.before_submit(d, a)
+    k = Key("X", 1)
+    d.open[k] = a
+    d.states[k] = NS(filled=0)
+    with pytest.raises(ValueError, match="insufficient free margin"):
+        margin.before_submit(d, b)
+    margin.post("X", 6_000_000)
+    margin.before_submit(d, b)
