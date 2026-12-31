@@ -37,6 +37,8 @@ class Book:
     def __init__(self, snapshot):
         self.levels, self.where, self.at = {"B": {}, "A": {}}, {}, snapshot["height"]
         for o in snapshot["levels"][0] + snapshot["levels"][1]:
+            if o["oid"] in self.where:
+                raise ValueError(f"duplicate snapshot order {o['oid']}")
             self.levels[o["side"]].setdefault(o["limitPx"], {})[o["oid"]] = o["sz"]
             self.where[o["oid"]] = (o["side"], o["limitPx"])
 
@@ -49,6 +51,8 @@ class Book:
                 if not self.levels[side][px]:
                     del self.levels[side][px]
             elif "new" in what:
+                if oid in self.where:
+                    raise ValueError(f"duplicate live order {oid}")
                 side, px, new = x["side"], x["px"], what["new"]
                 level = self.levels[side].setdefault(px, {})
                 self.levels[side][px] = insert(level, oid, new["sz"], new.get("insertBefore"))
