@@ -115,7 +115,7 @@ use std::hash::Hasher as _;
 use crate::book::Book;
 use crate::check::Stream;
 use crate::event::{Class, Event, EventKind, Side};
-use crate::node::{self, Checkpoint, DecodedBlock, LiveDecoder, NodeReader, PaidTaker};
+use crate::node::{self, Checkpoint, LiveDecoder, NodeReader, PaidTaker};
 use crate::num::{Px, Scale, Sz};
 use crate::sim::{
     Flow, PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_end, event_sizes,
@@ -2676,11 +2676,12 @@ impl Live {
                 self.stop(format!("block {b}: {e}"), b, notes);
             }
         }
-        let decoded = match self.decoder.block(&got[0].line, &got[1].line) {
-            Ok(d) => d,
+        let (ts, backwards) = match self.decoder.block(&got[0].line, &got[1].line) {
+            // Zero is a valid decoded Unix timestamp.
+            Ok(d) => (d.ts_ns, d.ts_ns < self.head_ts),
             Err(e) => {
                 self.stop(format!("block {b}: {e}"), b, notes);
-                DecodedBlock { block: b, ts_ns: 0 }
+                (0, false)
             }
         };
         // Block time never goes back (equal is fine). A block that is
@@ -2692,10 +2693,6 @@ impl Live {
         // after a time that is too high the blocks stay refused until
         // block time passes it, and no block is ever served earlier than
         // one served before.
-        let backwards = decoded.ts_ns > 0
-            && self.head.is_some()
-            && self.head_ts > 0
-            && decoded.ts_ns < self.head_ts;
         if backwards {
             self.stop(
                 format!(
@@ -2703,17 +2700,17 @@ impl Live {
                      time read (block time went backwards); blocks stay refused until \
                      block time reaches it again and a checkpoint at or after the last \
                      refused block reseeds",
-                    decoded.ts_ns, self.head_ts
+                    ts, self.head_ts
                 ),
                 b,
                 notes,
             );
         }
         self.head = Some(b);
-        self.head_ts = self.head_ts.max(decoded.ts_ns);
+        self.head_ts = self.head_ts.max(ts);
         self.log_from.get_or_insert(b);
-        if decoded.ts_ns > 0 && !backwards {
-            note_block_time(&mut self.times, decoded.ts_ns);
+        if ts > 0 && !backwards {
+            note_block_time(&mut self.times, ts);
         }
         self.read_rates(b);
         let serving = matches!(self.health, Health::Serving { .. });
