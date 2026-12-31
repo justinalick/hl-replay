@@ -34,18 +34,26 @@ def records(path):
 
 def node_activity(diffs, fills, market):
     """Return matched node write ages and public maker prints by height."""
+    ages, tape, _ = _activity(diffs, fills, market)
+    return ages, tape
+
+
+def _activity(diffs, fills, market):
     writes = {}
     for row in diffs:
         h = row["block_number"]
         if h in writes:
             raise ValueError("duplicate diff height")
         writes[h] = (_ns(row["block_time"]), _ns(row["local_time"]))
+    stamps = {h: times[0] for h, times in writes.items()}
     tape = {}
     ages = {}
     for row in fills:
         h = row["block_number"]
         if h in tape:
             raise ValueError("duplicate fill height")
+        block_time = _ns(row["block_time"])
+        stamps.setdefault(h, block_time)
         tape[h] = [
             (e["tid"], e["px"], e["sz"])
             for _, e in row["events"]
@@ -53,13 +61,13 @@ def node_activity(diffs, fills, market):
         ]
         if h in writes:
             stamp, write = writes[h]
-            if stamp != _ns(row["block_time"]):
+            if stamp != block_time:
                 raise ValueError("mismatched block timestamps")
             ages[h] = max(write, _ns(row["local_time"])) - stamp
-    return ages, tape
+    return ages, tape, stamps
 
 
-def trace_ages(rows, market, reader, generation=1):
+def trace_ages(rows, market, reader, generation=1, *, stamps=None):
     """Select one reader from decision_trace JSONL. Omitted decisions stay missing."""
     ages, rejected, seen = {}, set(), set()
     for row in rows:
@@ -73,6 +81,10 @@ def trace_ages(rows, market, reader, generation=1):
         if h in seen:
             raise ValueError("duplicate decision")
         seen.add(h)
+        if stamps is not None and h in stamps and "recorded_chain" in row:
+            recorded = row["recorded_chain"]
+            if type(recorded) is not int or recorded != stamps[h]:
+                raise ValueError(f"mismatched trace and node block timestamps at {h}")
         if row.get("decision") is not None:
             ages[h] = row["decision"] - row["chain"]
             if row.get("accepted") is not True or row.get("uncrossed") is not True:
@@ -174,12 +186,14 @@ def main():
         paths = vars(args)
     else:
         paths = node_fixture_paths(args.market)
-    ages, tape = node_activity(
+    ages, tape, stamps = _activity(
         records(paths["diffs"]), records(paths["fills"]), args.market
     )
     rejected = set()
     if args.trace:
-        ages, rejected = trace_ages(records(args.trace), args.market, args.reader)
+        ages, rejected = trace_ages(
+            records(args.trace), args.market, args.reader, stamps=stamps
+        )
     if (args.trace or args.diffs) and (args.first is None or args.last is None):
         p.error("specify the scheduled --first and --last heights")
     result = score(
