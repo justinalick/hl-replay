@@ -32,3 +32,12 @@ def test_batch_outcomes():
     assert outcomes(r, 2) == (("resting", 4), ("error", "margin"))
     assert outcomes(r, 1) == (("unknown", None),)
     assert outcomes(None, 1) == (("unknown", None),)
+
+
+@pytest.mark.parametrize("other", ["resting", "filled"])
+def test_one_venue_order_cannot_confirm_two_batch_slots(other):
+    rows = [{"resting": {"oid": 4}}, {other: {"oid": 4}}]
+    reply = {"status": "ok", "response": {"data": {"statuses": rows}}}
+    assert outcomes(reply, 2) == (("unknown", None),) * 2
+    rows[1][other]["oid"] = 5
+    assert outcomes(reply, 2) == (("resting", 4), (other, 5))
