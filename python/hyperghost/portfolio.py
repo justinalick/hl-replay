@@ -116,10 +116,17 @@ class Portfolio:
             raise ValueError("missing market")
 
     def _notify(self, event, *args):
-        for hook in self.hooks:
-            f = getattr(hook, event, None)
-            if f is not None:
-                f(self, *args)
+        # Orders can arrive between steps. Keep later hooks on the same
+        # market cut, even if a callback submits another order.
+        busy = self._busy
+        self._busy = True
+        try:
+            for hook in self.hooks:
+                f = getattr(hook, event, None)
+                if f is not None:
+                    f(self, *args)
+        finally:
+            self._busy = busy
 
     def decimals(self, market):
         return self._books[market].decimals()
