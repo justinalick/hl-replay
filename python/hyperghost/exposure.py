@@ -51,6 +51,7 @@ class ShadowLimits:
         self._disputed_fills = set()
         self._known = set()
         self._cut = -1
+        self._accepted = -1
         self._clear_cut()
 
     def _clear_cut(self):
@@ -103,11 +104,13 @@ class ShadowLimits:
         with self._lock:
             self._clear_cut()
             view = report.observed
-            # A revision cannot authorize risk, but can reveal an order
-            # or execution missing from the first report at this cut.
-            if (view.account, view.market) == self._scope and view.cut == self._cut:
-                self._remember_dispute(report)
-            if (view.account, view.market) != self._scope or view.cut <= self._cut:
+            if (view.account, view.market) != self._scope:
+                raise ValueError("wrong scope or stale watermark")
+            if view.cut <= self._cut:
+                # Failed reports advance the high watermark, but cannot
+                # supersede evidence since the last accepted snapshot.
+                if view.cut >= self._accepted:
+                    self._remember_dispute(report)
                 raise ValueError("wrong scope or stale watermark")
             self._cut = view.cut
             if not report.ready:
@@ -127,6 +130,7 @@ class ShadowLimits:
             self._known.update(indexed)
             self._disputed_orders.clear()
             self._disputed_fills.clear()
+            self._accepted = view.cut
             self._current = view
 
     def _measure(self):
