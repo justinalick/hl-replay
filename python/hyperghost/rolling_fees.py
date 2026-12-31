@@ -25,11 +25,11 @@ class RollingFees:
             type(days) is not int
             or days <= 0
             or not self.tiers
-            or self.tiers[0][0] != 0
             or any(
                 len(row) != 3 or any(type(v) is not int for v in row)
                 for row in self.tiers
             )
+            or self.tiers[0][0] != 0
             or any(a[0] >= b[0] for a, b in zip(self.tiers, self.tiers[1:]))
             or any(
                 type(k) is not int or type(v) is not int or v < 0
