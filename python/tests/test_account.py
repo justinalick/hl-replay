@@ -10,6 +10,43 @@ fill = Fill("t", "v", 3)
 cut = Snapshot(*scope, 10, 7, cash, (replace(bid, remaining=7),), (fill,))
 
 
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("leaves", [0, 1])
+def test_early_execution_cannot_exceed_pending_quantity(side, leaves):
+    journal = DropCopy(*scope, 4)
+    pending = replace(bid, remaining=5 * side, state="pending", oid=None)
+    first = replace(fill, lots=3 * side)
+    last = Fill("u", "v", 3 * side)
+    ack = replace(bid, remaining=leaves * side, state="open" if leaves else "canceled")
+    for event in (pending, first, last, ack):
+        journal.ingest(*scope, event)
+    view = replace(cut, orders=(ack,), fills=(first, last), position=4 + 6 * side)
+    assert "early overfill v" in journal.reconcile(10, cash, view, view).issues
+    journal.ingest(*scope, ack)
+    assert not journal.reconcile(10, cash, view, view).ready
+
+
+@pytest.mark.parametrize("leaves", [0, 2])
+def test_duplicate_early_trade_uses_capacity_once(leaves):
+    journal = DropCopy(*scope, 4)
+    pending = replace(bid, remaining=5, state="pending", oid=None)
+    ack = replace(bid, remaining=leaves, state="open" if leaves else "canceled")
+    for event in (pending, fill, fill, ack):
+        journal.ingest(*scope, event)
+    view = replace(cut, orders=(ack,))
+    assert journal.reconcile(10, cash, view, view).ready
+
+
+def test_cancel_before_venue_id_retains_early_execution_limit():
+    journal = DropCopy(*scope, 4)
+    pending = replace(bid, remaining=2, state="pending", oid=None)
+    done = replace(bid, remaining=0, state="canceled")
+    for event in (pending, replace(done, oid=None), fill, done):
+        journal.ingest(*scope, event)
+    view = replace(cut, orders=(done,))
+    assert "early overfill v" in journal.reconcile(10, cash, view, view).issues
+
+
 def test_fill_before_ack_reconnect_and_orphan():
     journal = DropCopy(*scope, 4)
     journal.ingest(*scope, fill)

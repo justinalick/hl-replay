@@ -134,6 +134,7 @@ class DropCopy:
         self._fills = {}
         self._issues = set()
         self._early_lots = {}
+        self._unbound_sizes = {}
         self._last = -1
         self._resume_after = -1
 
@@ -172,6 +173,16 @@ class DropCopy:
             # Before binding, fills instead accumulate by venue ID. A
             # working acknowledgement already includes these executions.
             early = self._early_lots.pop(event.oid, 0)
+            # A cancellation can remove unused leaves, but cannot undo
+            # executions. Keep the bound if cancellation precedes the ID.
+            if old and old.oid is None:
+                if event.oid is None:
+                    if old.remaining and not event.remaining:
+                        self._unbound_sizes[event.client] = abs(old.remaining)
+                else:
+                    limit = self._unbound_sizes.pop(event.client, abs(old.remaining))
+                    if limit and abs(early) > limit:
+                        self._issues.add(f"early overfill {event.oid}")
             if event.state == "filled" and old and old.remaining != early:
                 self._issues.add(f"unexecuted leaves {event.oid}")
             self._orders[event.client] = event
