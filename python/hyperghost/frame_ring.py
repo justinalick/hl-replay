@@ -82,9 +82,11 @@ class Ring:
                         self.file, HEADER.size + slots * (SLOT.size + capacity)
                     )
                     os.write(self.file, HEADER.pack(b"HGR1", slots, capacity, 0))
-                magic, slots, capacity, _ = HEADER.unpack(
-                    os.pread(self.file, HEADER.size, 0)
-                )
+                head = os.pread(self.file, HEADER.size, 0)
+                if len(head) != HEADER.size:
+                    # Opened between the writer's create and its header.
+                    raise ValueError("ring not ready")
+                magic, slots, capacity, _ = HEADER.unpack(head)
                 if (
                     magic != b"HGR1"
                     or not 2 <= slots <= 65536
