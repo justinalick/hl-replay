@@ -12,6 +12,12 @@ from pathlib import Path
 from watch_report import audit, count
 
 DAY = 86400
+# Live.memory always exports these, even at zero. Other parts are optional.
+BASE_MEMORY = {
+    f'hyperghost_memory_bytes{{part="{part}"}}'
+    for part in ("books", "books_at_checkpoint", "events_since_checkpoint",
+                 "lines", "copy_hashes", "timings")
+}
 LIMITS = ("max_age_ms", "max_unverified", "max_gap_seconds", "max_compare_seconds",
           "max_checkpoint_seconds", "memory_limit", "max_growth", "clients", "buffer_bytes")
 
@@ -213,7 +219,7 @@ def evaluate(host, watch, attested):
             parts = {k: count(x) for k, x in v.items() if k.startswith("hyperghost_memory_bytes{")}
             books = parts['hyperghost_memory_bytes{part="books"}']
             queued = [count(x) for k, x in v.items() if k.startswith("hyperghost_read_ahead_bytes{")]
-            if not queued or len(parts) < 6 or not rss:
+            if not queued or not BASE_MEMORY.issubset(parts) or not rss:
                 raise ValueError("incomplete memory telemetry")
         except (KeyError, ValueError, TypeError):
             fail("missing_telemetry")
