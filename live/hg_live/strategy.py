@@ -13,6 +13,10 @@ def integer(x, lo=0):
 
 
 def units(value, places):
+    # Native book prices are floats. Their shortest decimal representation
+    # may use an exponent even for exact grid prices such as 0.000009.
+    if type(value) is float:
+        value = format(Decimal(str(value)), "f")
     if type(value) not in (str, int, float) or not re.fullmatch(
         r"-?[0-9]{1,19}(?:[.][0-9]{1,9})?", str(value)
     ):
