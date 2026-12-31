@@ -205,6 +205,8 @@ struct DiffEv<'a> {
 #[derive(Deserialize)]
 struct FillLine<'a> {
     block_number: u64,
+    #[serde(borrow, default)]
+    block_time: Option<&'a str>,
     #[serde(borrow)]
     events: Vec<(IgnoredAny, FillEv<'a>)>,
 }
@@ -401,6 +403,19 @@ fn scan_fills<S: BuildHasher>(
         let Ok(at) = s.heights.binary_search(&l.block_number) else {
             continue;
         };
+        if let Some(time) = l.block_time {
+            let bad = |msg| NodeError::Record {
+                file: "fills",
+                line: i,
+                msg,
+            };
+            if parse_time_ns(time).map_err(bad)? != s.block_ns[at] {
+                return Err(bad(format!(
+                    "fill and diff times disagree at height {}",
+                    l.block_number
+                )));
+            }
+        }
         for (_, f) in l.events {
             if f.coin != coin || !oids.contains(&f.oid) {
                 continue;
@@ -1669,7 +1684,8 @@ mod tests {
         let d = diffs(&[&o, &o, &format!("{mine},{rest6}"), &o, &gone6, &gone5, &o]);
         let fill = |height: u64, oid: u64, crossed: bool| {
             format!(
-                "{{\"local_time\":\"x\",\"block_time\":\"x\",\"block_number\":{height},\"events\":[[\"0x01\",{{\"coin\":\"SOL\",\"oid\":{oid},\"crossed\":{crossed}}}]]}}\n"
+                "{{\"local_time\":\"x\",\"block_time\":\"{}\",\"block_number\":{height},\"events\":[[\"0x01\",{{\"coin\":\"SOL\",\"oid\":{oid},\"crossed\":{crossed}}}]]}}\n",
+                stamp(T0 + (height - 10) * 100_000_000)
             )
         };
         // Order 3 only took (block 13). Order 6 traded as a maker in the
