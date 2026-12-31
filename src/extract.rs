@@ -659,8 +659,15 @@ pub fn extract(
              --write-fills --batch-by-block)",
         ));
     }
-    let mut coins = o.coins.clone();
-    coins.dedup();
+    // Preserve request order without writing a second checkpoint book
+    // when a name recurs after another market.
+    let mut unique_coins = std::collections::BTreeSet::new();
+    let coins: Vec<_> = o
+        .coins
+        .iter()
+        .filter(|c| unique_coins.insert(*c))
+        .cloned()
+        .collect();
     let mut cks = input.checkpoints.clone();
     cks.sort();
     cks.dedup_by_key(|c| c.0);
