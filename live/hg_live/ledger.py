@@ -90,14 +90,18 @@ class Ledger:
         )
 
     def _flush(self, db, oid):
-        row = db.execute("SELECT client FROM orders WHERE oid=?", (oid,)).fetchone()
+        row = db.execute(
+            "SELECT client,qty,price FROM orders WHERE oid=?", (oid,)
+        ).fetchone()
         if row is None:
             return
         for trade in db.execute(
             "SELECT * FROM trades WHERE oid=? AND applied=0 ORDER BY tid", (oid,)
         ).fetchall():
             event = json.loads(trade["body"])
-            self.step(db, row[0], "fill", event["qty"])
+            if (event["price"] - row["price"]) * row["qty"] > 0:
+                raise ValueError("execution outside reserved limit")
+            self.step(db, row["client"], "fill", event["qty"])
             db.execute(
                 "UPDATE trades SET applied=1 WHERE oid=? AND tid=?", (oid, trade["tid"])
             )
@@ -181,6 +185,16 @@ class Ledger:
             != 1
         ):
             raise ValueError("identity conflict")
+        # Older journal rows lack both fields. New wire updates always
+        # carry both, including terminal updates with no signed leaves.
+        if "original" in e or "limit" in e:
+            terms = (integer(e["original"], -(2**62)), integer(e["limit"], 1))
+            if terms != tuple(
+                db.execute(
+                    "SELECT qty,price FROM orders WHERE oid=?", (oid,)
+                ).fetchone()
+            ):
+                raise ValueError("reservation terms conflict")
         self._flush(db, oid)
         if e["status"] not in ("open", "filled", "canceled", "rejected"):
             raise ValueError("unsupported venue disposition")
