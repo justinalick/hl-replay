@@ -1037,7 +1037,15 @@ class _Gz:
         self.d = zlib.decompressobj(16 + zlib.MAX_WBITS)
 
     def feed(self, b):
-        return self.d.decompress(b)
+        # One tar entry may contain several gzip members, including a
+        # boundary exactly between reads. Check the final member at EOF.
+        parts = []
+        while b:
+            if self.d.eof:
+                self.d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            parts.append(self.d.decompress(b))
+            b = self.d.unused_data
+        return b"".join(parts)
 
     def check_end(self, what):
         if not self.d.eof:
