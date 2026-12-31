@@ -151,6 +151,12 @@ class Replay:
             raise ValueError("wrong replay frame")
         actions = decide(self.policy, frame, state)
         self.trace.append((frame, state, actions))
+        if actions:
+            # Shadow validates the entire decision before dispatch. The asset
+            # number only labels the wire payload, which replay discards.
+            from .gateway import Instrument
+
+            Instrument(frame.market, 0, self.decimals, frame.revision).batch(actions)
         for a in actions:
             if a.kind == "cancel":
                 ctx.cancel(self.ids[a.client])
