@@ -115,6 +115,11 @@
 
 - **Fixed:** `spot` recordings say which checkpoints they were checked against. `unwind` cost quantiles could come from the next rank because of float rounding. The terminal could reuse a queue it had cached from a database transaction that was then rolled back.
 
+- **Fixed: three results that sat one step off at an exact edge.**
+  - `metrics.markouts` rounded a horizon given as a `Decimal` or `Fraction` to a float first, so one just below 1 ms could use the mid at 1 ms. A horizon that ends a fraction of a nanosecond after the last quote is now censored.
+  - Latency quantiles could take the next rank through float rounding: with 243 of 300 orders at one block, the 81% quantile read nine blocks. The same rule now serves measured delays, histograms and the millisecond summary. The 50%, 90%, 95% and 99% ranks were never affected.
+  - `explain_order` missed a second order under the same ID when the first came from the opening checkpoint. It is now refused as ambiguous, like any other reused ID. **Now refused too:** a `cancel_ns` that is not an integer, because a float is good to 256 ns and could put a cancel before a print that it followed.
+
 - Live mode reads the node's compact book-diff lines with a parser of its own and falls back to the general one for anything else. On 10 million damaged lines the two never disagreed. Any gain in speed is within the noise of our runs.
 
 ## 0.15.0 (2026-12-28)
