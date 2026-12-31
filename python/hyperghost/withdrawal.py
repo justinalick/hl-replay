@@ -118,11 +118,17 @@ class InhibitAudit:
             f.lots for f in set(view.fills) - set(prev.fills)
         ):
             issues.append("unexplained position change")
+        # A terminal order loses its sign. Test all executions against
+        # earlier working sides, including those seen only during a dispute.
+        sides = {(f.oid, f.lots > 0) for f in view.fills}
         conflicts = set()
         suspect = chain.from_iterable(rows.values() for rows in self._suspect.values())
         for o in chain(prev.orders, suspect):
             current = orders.get(o.client)
-            if current and _conflicts(o, current):
+            if current and (
+                _conflicts(o, current)
+                or (o.remaining and (current.oid, o.remaining < 0) in sides)
+            ):
                 conflicts.add(o.client)
         if conflicts:
             issues.append("order identity or terminal conflict")
