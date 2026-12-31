@@ -260,13 +260,19 @@ fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
 
 /// Oids of the order statuses in an action response, one per order, `None`
 /// where the order's status is not `kind` (`resting` or `filled`).
-fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
+fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Result<Vec<Option<u64>>, String> {
     let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
     let statuses = v
         .pointer("/res/response/data/statuses")
         .and_then(serde_json::Value::as_array);
     let mut out = vec![None; n];
     if let Some(sts) = statuses {
+        // An action-wide rejection may have one error for the entire batch.
+        // Successful statuses need a one-to-one positional match before
+        // filtering the requested assets.
+        if sts.len() != n && sts.iter().any(|st| st.get(kind).is_some()) {
+            return Err(format!("{} statuses for {n} orders", sts.len()));
+        }
         for (slot, st) in out.iter_mut().zip(sts) {
             *slot = st
                 .get(kind)
@@ -274,7 +280,7 @@ fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Vec<Option<u64>> {
                 .and_then(serde_json::Value::as_u64);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Block time `2026-12-16T19:00:00.123456789` (UTC) to ns, read as every
@@ -363,7 +369,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.non_alo_priced += 1;
                     // An IOC order's status is `filled` or an error.
                     if orders.iter().all(|o| o.tif() == Some("Ioc")) {
-                        let oids = status_oids(resp, orders.len(), "filled");
+                        let oids = status_oids(resp, orders.len(), "filled")?;
                         out.ioc.extend(
                             orders
                                 .iter()
@@ -375,7 +381,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                 }
                 continue;
             }
-            let oids = status_oids(resp, orders.len(), "resting");
+            let oids = status_oids(resp, orders.len(), "resting")?;
             for (o, oid) in orders.iter().zip(oids) {
                 if !assets.contains(&o.a) || !o.is_alo() {
                     continue;
