@@ -1,6 +1,7 @@
 """One persistent budget database per egress IP, shared by all accounts."""
 
 import sqlite3
+from contextlib import contextmanager
 from threading import Lock
 
 from .feed import address
@@ -90,6 +91,17 @@ class Throttle:
                 db.execute("ROLLBACK")
                 raise
         return cost
+
+    @contextmanager
+    def rehearsal(self, account, key, now_ms, kind, n):
+        """Offline only. Release the local slot, retaining every quota charge.
+        An uncertain external request must instead use charge and completed.
+        """
+        cost = self.charge(account, key, now_ms, kind, n)
+        try:
+            yield cost
+        finally:
+            self.completed(account, key)
 
     def completed(self, account, key):
         with self.lock:
