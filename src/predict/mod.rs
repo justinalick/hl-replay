@@ -565,8 +565,7 @@ mod tests {
         let mut event = add(0, 1, Side::Bid, 100, 10);
         event.ts_ns = u64::MAX;
         let r = rows(&Book::default(), &[event], SCALE, 1).unwrap();
-        assert_eq!(r.adds, 0);
-        assert!(r.placed.is_empty());
+        assert_eq!((r.adds, r.placed.len()), (0, 0));
     }
 
     /// A 100/102 market. Bid 3 joins 100 at 70 s behind bid 1, bid 4 rests at
