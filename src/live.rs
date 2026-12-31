@@ -2694,12 +2694,12 @@ impl Live {
                 self.stop(format!("block {b}: {e}"), b, notes);
             }
         }
-        let (ts, backwards) = match self.decoder.block(&got[0].line, &got[1].line) {
+        let (ts, backwards, decoded) = match self.decoder.block(&got[0].line, &got[1].line) {
             // Zero is a valid decoded Unix timestamp.
-            Ok(d) => (d.ts_ns, d.ts_ns < self.head_ts),
+            Ok(d) => (d.ts_ns, d.ts_ns < self.head_ts, true),
             Err(e) => {
                 self.stop(format!("block {b}: {e}"), b, notes);
-                (0, false)
+                (0, false, false)
             }
         };
         // Block time never goes back (equal is fine). A block that is
@@ -2724,10 +2724,15 @@ impl Live {
                 notes,
             );
         }
+        // The paid IOC estimator counts adjacent samples as one block.
+        // Never charge a missing stretch to a single interval.
+        if !decoded || backwards || self.head.and_then(|h| h.checked_add(1)) != Some(b) {
+            self.times.clear();
+        }
         self.head = Some(b);
         self.head_ts = self.head_ts.max(ts);
         self.log_from.get_or_insert(b);
-        if ts > 0 && !backwards {
+        if decoded && !backwards {
             note_block_time(&mut self.times, ts);
         }
         self.read_rates(b);
