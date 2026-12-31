@@ -46,7 +46,8 @@
 //! # Memory
 //!
 //! Lines are streamed: memory holds one line per stream and the gzip
-//! state, plus one checkpoint file while it is cut. Verifying afterwards
+//! state, plus one checkpoint file while it is cut (two when comparing
+//! duplicate heights). Verifying afterwards
 //! loads one checkpoint interval at a time.
 
 use std::collections::BTreeMap;
@@ -511,11 +512,11 @@ fn cut_stream(
 /// Write the coins of one checkpoint in the layout the file came in:
 /// any of the three [`node::read_checkpoint`] takes.
 fn cut_checkpoint(
-    src: &Path,
-    height: u64,
+    group: &[(u64, PathBuf)],
     coins: &[String],
     out_dir: &Path,
 ) -> Result<CheckpointEntry, ExtractError> {
+    let (height, src) = (group[0].0, &group[0].1);
     let mut text = String::new();
     io::Read::read_to_string(&mut node::open(src)?, &mut text)?;
     let bad = |e: serde_json::Error| invalid(format!("{}: {e}", src.display()));
@@ -525,6 +526,27 @@ fn cut_checkpoint(
             "{}: named for height {height}, says {h}",
             src.display()
         )));
+    }
+    // Extraction has no required scale. Compare the requested raw JSON
+    // books, ignoring compression, the outer wrapper and other markets.
+    for (_, path) in &group[1..] {
+        let mut other = String::new();
+        io::Read::read_to_string(&mut node::open(path)?, &mut other)?;
+        let (h, alternative) = node::checkpoint_books(&other)
+            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+        if h.is_some_and(|v| v != height)
+            || coins.iter().any(|coin| {
+                let a = books.iter().filter(|(c, _)| c == coin);
+                let b = alternative.iter().filter(|(c, _)| c == coin);
+                !a.map(|(_, v)| v.get()).eq(b.map(|(_, v)| v.get()))
+            })
+        {
+            return Err(invalid(format!(
+                "conflicting checkpoints at height {height}: {} and {}",
+                src.display(),
+                path.display()
+            )));
+        }
     }
     let (open, close) = match stated {
         Some(_) if text.trim_start().starts_with('{') => {
@@ -622,6 +644,17 @@ fn cut_streams(
     results.into_iter().collect()
 }
 
+fn unique_coins(requested: &[String]) -> Vec<String> {
+    // Preserve request order without writing a second checkpoint book
+    // when a name recurs after another market.
+    let mut unique_coins = std::collections::BTreeSet::new();
+    requested
+        .iter()
+        .filter(|c| unique_coins.insert(*c))
+        .cloned()
+        .collect()
+}
+
 /// Extract `o.coins` from `input` into the new directory `out`.
 ///
 /// Reads every stream once, through [`WindowReader`] (so a block the node
@@ -657,18 +690,12 @@ pub fn extract(
              --write-fills --batch-by-block)",
         ));
     }
-    // Preserve request order without writing a second checkpoint book
-    // when a name recurs after another market.
-    let mut unique_coins = std::collections::BTreeSet::new();
-    let coins: Vec<_> = o
-        .coins
-        .iter()
-        .filter(|c| unique_coins.insert(*c))
-        .cloned()
-        .collect();
-    let mut cks = input.checkpoints.clone();
-    cks.sort();
-    cks.dedup_by_key(|c| c.0);
+    let coins = unique_coins(&o.coins);
+    let mut paths = input.checkpoints.clone();
+    paths.sort();
+    paths.dedup();
+    let groups: Vec<_> = paths.chunk_by(|a, b| a.0 == b.0).collect();
+    let cks: Vec<_> = groups.iter().map(|g| g[0].clone()).collect();
     let (seed, ends) = plan(&cks, o)?;
     let from = cks[seed].0 + 1;
     let heights: Vec<u64> = ends.iter().map(|&i| cks[i].0).collect();
@@ -705,7 +732,7 @@ pub fn extract(
 
     let mut checkpoints = Vec::with_capacity(done + 1);
     for i in std::iter::once(seed).chain(ends[..done].iter().copied()) {
-        checkpoints.push(cut_checkpoint(&cks[i].1, cks[i].0, &coins, out)?);
+        checkpoints.push(cut_checkpoint(groups[i], &coins, out)?);
     }
     let mut segments = Vec::with_capacity(done);
     let mut seg_from = from;

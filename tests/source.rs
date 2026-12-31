@@ -854,3 +854,41 @@ fn a_cut_off_first_line_in_the_newest_hour_does_not_fail_older_windows() {
     assert!(NodeDir::new(&root, &cks).load(&sol, window).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn conflicting_seed_copies_cannot_be_hidden_by_a_window_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cks = small_files(root, &[100, 102]);
+    let other = root.join("copy_000100.json");
+    let tape = root.join("empty.jsonl");
+    std::fs::write(&tape, format!("{}\n{}\n", empty_line(101), empty_line(102))).unwrap();
+    let files = NodeFiles {
+        diffs: vec![tape.clone()],
+        fills: vec![tape],
+        checkpoints: vec![other.clone(), cks[0].clone(), cks[1].clone()],
+        ..NodeFiles::default()
+    };
+    let market = Market::perp("SOL", 2);
+    let window = Window {
+        from_block: Some(101),
+        to_block: Some(102),
+    };
+    std::fs::write(&other, r#"[100,[["SOL",[[],[]]]]]"#).unwrap();
+    files
+        .load(&market, window)
+        .unwrap()
+        .verify(ReplayConfig::default())
+        .unwrap();
+
+    std::fs::write(
+        &other,
+        r#"[["SOL",[[["0x01",{"side":"B","limitPx":"10.0","sz":"1.0","oid":1}]],[]]]]"#,
+    )
+    .unwrap();
+    let result = files.load(&market, window);
+    assert!(result.is_err_and(|e| {
+        e.to_string()
+            .contains("conflicting checkpoints at height 100")
+    }));
+}
