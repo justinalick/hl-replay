@@ -1173,6 +1173,17 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
         out.close()
 
 
+def _other_coin(line, want):
+    # Only bypass JSON decoding when the coin itself has a single,
+    # unescaped compact spelling. A compact time field alone proves nothing.
+    return (
+        want not in line
+        and b'"coin":"' in line
+        and b'\\' not in line
+        and line.count(b'"coin"') == 1
+    )
+
+
 def _maker_oid(trade):
     """The resting order of a trade: `side` is the aggressor's side, and
     `side_info` lists the buyer, then the seller."""
@@ -1214,7 +1225,7 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
             buf += gz.feed(chunk)
             *lines, buf = buf.split(b"\n")
             for line in lines:
-                m = None if want in line else _TIME.search(line)
+                m = _TIME.search(line) if _other_coin(line, want) else None
                 if m:
                     t = _time_ns(m.group(1).decode())
                     if t < prev:
@@ -1291,7 +1302,7 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
             buf += gz.feed(chunk)
             *lines, buf = buf.split(b"\n")
             for line in lines:
-                if want not in line and b'"coin":"' in line:
+                if _other_coin(line, want):
                     continue
                 r = json.loads(line)
                 if r["coin"] != coin:
