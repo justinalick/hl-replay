@@ -1218,8 +1218,12 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
             chunk = src.read()
             if not chunk:
                 gz.check_end(member)
-                break  # the member ended inside the window or the lookahead
-            buf += gz.feed(chunk)
+                if not buf:
+                    break  # the member ended inside the window or the lookahead
+                # JSON Lines permits a final record without a line terminator.
+                buf += b"\n"
+            else:
+                buf += gz.feed(chunk)
             *lines, buf = buf.split(b"\n")
             for line in lines:
                 m = None if want in line else _TIME.search(line)
@@ -1295,8 +1299,11 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
             chunk = src.read()
             if not chunk:
                 gz.check_end(member)
-                raise FetchError(f"{url}: diff member ended before the window was covered")
-            buf += gz.feed(chunk)
+                if not buf:
+                    raise FetchError(f"{url}: diff member ended before the window was covered")
+                buf += b"\n"
+            else:
+                buf += gz.feed(chunk)
             *lines, buf = buf.split(b"\n")
             for line in lines:
                 if want not in line and b'"coin":"' in line:
