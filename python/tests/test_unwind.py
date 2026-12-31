@@ -64,3 +64,10 @@ def test_retry_short_exit_no_reuse_and_tail_abstention():
 def test_impossible_ownership():
     with pytest.raises(ValueError):
         stress(10, venues, [replace(primary, own=Depth({99: 11}, {}))], **params)
+
+
+def test_completed_cost_rank_at_decimal_boundary():
+    done = stress(10, venues, [primary, backup], retries=[3, 4], **params)[-1]
+    data = [(i, replace(done, slippage=i, fees=Decimal(0))) for i in range(1, 301)]
+    assert tails(data, quantile=0.81)[10, 10]["completed_cost_quantile"] == 243
+    assert tails(data, quantile=0.810001)[10, 10]["completed_cost_quantile"] == 244
