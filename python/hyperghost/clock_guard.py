@@ -67,6 +67,7 @@ class ClockGuard:
         self.blocked = "no_frame"
         self.window = None
         self.last = 0
+        self._high = 0
 
     def observe(self, poll, wall_ns, mono_ns, sample):
         if poll.get("reset"):
@@ -83,7 +84,7 @@ class ClockGuard:
             )
             # A new frame must not erase the previous monotonic check.
             # A stream reset does not reset the host clock.
-            if mono_ns < self.last:
+            if mono_ns < self._high:
                 self.window = None
             if self.window:
                 self.blocked = None
@@ -92,6 +93,9 @@ class ClockGuard:
         return self.reason(wall_ns, mono_ns, sample)
 
     def reason(self, wall_ns, mono_ns, sample):
+        # Keep the last observed host time even while waiting for sync
+        # or a new frame. Do not move the age projection anchor here.
+        self._high = max(self._high, _ns(mono_ns))
         if self.blocked:
             return self.blocked
         now = receipt(
