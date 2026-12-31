@@ -9,6 +9,7 @@ is descriptive and does not simulate queue consumption or in-flight risk.
 
 from bisect import bisect_right
 from dataclasses import dataclass
+from fractions import Fraction
 from math import isfinite, sqrt
 
 
@@ -94,6 +95,9 @@ def windows(buy, sell, *, size, cost, max_age, latency=0):
         raise ValueError("invalid execution parameters")
     if not buy.rows or not sell.rows:
         return []
+    # Decimal quote and fee boundaries are strict: e.g. binary subtraction
+    # makes 100.2 - 100 appear to clear a 0.2 round-trip cost.
+    fee = Fraction(str(cost))
     end = min(buy.times[-1], sell.times[-1])
     cuts = {end}
     for t in buy.times + sell.times:
@@ -107,7 +111,7 @@ def windows(buy, sell, *, size, cost, max_age, latency=0):
             and b
             and s
             and min(b.ask_size, s.bid_size) >= size
-            and s.bid - b.ask > cost
+            and Fraction(str(s.bid)) - Fraction(str(b.ask)) > fee
         ):
             if start is None:
                 start = t
