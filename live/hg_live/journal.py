@@ -87,10 +87,19 @@ class Journal:
         with self.tx() as db:
             return self.write(db, kind, event)
 
+    @classmethod
+    def fence(cls, db, reason, **detail):
+        db.execute("UPDATE control SET stopped=1,reason=?,epoch=epoch+1", (reason,))
+        # A standalone recorder may not have initialized the ledger yet.
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='totals'"
+        ).fetchone():
+            db.execute("UPDATE totals SET verified_ns=0")
+        cls.write(db, "stop", dict(reason=reason, **detail))
+
     def stop(self, reason):
         with self.tx() as db:
-            db.execute("UPDATE control SET stopped=1,reason=?,epoch=epoch+1", (reason,))
-            self.write(db, "stop", {"reason": reason})
+            self.fence(db, reason)
 
     @staticmethod
     def verify(db, seq=0, prev=""):

@@ -26,21 +26,36 @@ class Watchdog:
         request = dict(type="scheduleCancel", time=due_ms)
         with self.j.tx() as db:
             self.j.write(db, "schedule", dict(action=request, accepted=accepted))
-            if accepted is True:
+            active, previous = db.execute(
+                "SELECT stopped=0, cancel_at FROM control, protection"
+            ).fetchone()
+            late = active and now_ms + 1000 >= previous
+            if late:
+                self.j.fence(db, "schedule expired", wall_ms=now_ms)
+            elif accepted is True:
                 db.execute(
                     "UPDATE protection SET cancel_at=?,confirmed_day=?,triggers=?",
                     (due_ms, due_ms // 86400000, used),
                 )
+        if late:
+            raise PermissionError("schedule expired")
         return request
 
     def beat(self, epoch, mono_ns, ttl_ns):
         deadline = integer(integer(mono_ns, 1) + integer(ttl_ns, 1))
         with self.j.tx() as db:
-            if not db.execute(
-                "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (epoch,)
-            ).fetchone():
+            row = db.execute(
+                "SELECT heartbeat_until FROM control, protection WHERE epoch=? AND stopped=0",
+                (integer(epoch),),
+            ).fetchone()
+            if row is None:
                 raise PermissionError("fenced writer")
-            db.execute("UPDATE protection SET heartbeat_until=?", (deadline,))
+            if not row[0] or mono_ns < row[0]:
+                db.execute("UPDATE protection SET heartbeat_until=?", (deadline,))
+                return
+            self.j.fence(db, "heartbeat expired", at=mono_ns)
+        # Raise only after committing the stop, even if the poller hasn't run.
+        raise PermissionError("heartbeat expired")
 
     def tick(self, now_ns, wall_ms, guard_ms=1000):
         integer(guard_ms, 1)
@@ -49,16 +64,15 @@ class Watchdog:
             p = db.execute("SELECT * FROM protection").fetchone()
             if not c["stopped"]:
                 if (
-                    0 < now_ns < p["heartbeat_until"]
+                    type(now_ns) is int
+                    and type(wall_ms) is int
+                    and 0 < now_ns < p["heartbeat_until"]
                     and 0 < wall_ms
                     and wall_ms + guard_ms < p["cancel_at"]
                     and p["triggers"] < 10
                 ):
                     return ()
-                db.execute(
-                    "UPDATE control SET stopped=1,reason='watchdog',epoch=epoch+1"
-                )
-                self.j.write(db, "stop", dict(reason="watchdog", at=now_ns))
+                self.j.fence(db, "watchdog", at=now_ns if type(now_ns) is int else None)
             epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
             outstanding = []
             for client, oid in db.execute(
@@ -81,6 +95,8 @@ class Watchdog:
             return tuple(outstanding)
 
     def report(self, now_ns, max_age):
+        integer(now_ns, 1)
+        integer(max_age, 1)
         with self.j.tx() as db:
             t = db.execute("SELECT * FROM totals").fetchone()
             if not t["verified_ns"] or not 0 <= now_ns - t["verified_ns"] < max_age:
