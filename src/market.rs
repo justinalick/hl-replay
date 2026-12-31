@@ -275,6 +275,11 @@ impl Markets {
                 "perpDexs: entry 0 must be null (the main dex)".into(),
             ));
         }
+        // Only index zero uses main-dex names and asset numbering.
+        // Apply the same check as the directory loader to direct JSON.
+        if dexs.iter().skip(1).any(Option::is_none) {
+            return Err(MarketError::Invalid("perpDexs: null after entry 0".into()));
+        }
         let n = dexs.len().max(1);
         if metas.len() != n {
             return Err(MarketError::Invalid(format!(
