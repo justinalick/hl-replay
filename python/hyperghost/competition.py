@@ -64,6 +64,11 @@ class Competition:
             )
             fills = tuple(f for f in d.new_fills if d.orders[f.key].owner == name)
             pos = self.positions[name]
+            # Settlement has no fill. Even offsetting participant positions
+            # must be flattened before building the next strategy view.
+            for market in d.settled_markets:
+                if market in pos:
+                    pos[market] = 0
             for f in fills:
                 m = f.key.market
                 pos[m] = pos.get(m, 0) + f.signed
