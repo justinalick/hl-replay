@@ -50,7 +50,7 @@ class Margin:
             or not set(self.pools.values()) <= self.cash.keys()
         ):
             raise ValueError("invalid collateral pools")
-        for m in pools:
+        for m in self.pools:
             t = self.tiers[m]
             if (
                 not t
