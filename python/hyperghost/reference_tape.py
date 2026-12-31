@@ -48,6 +48,10 @@ class ReferenceTape:
     @classmethod
     def from_csv(cls, path):
         with open(path, newline="", encoding="utf-8-sig") as stream:
+            reader = csv.DictReader(stream)
+            fields = reader.fieldnames or []
+            if len(fields) != len(set(fields)):
+                raise ValueError("duplicate reference tape column")
             return cls(
                 Update(
                     int(r["received"]),
@@ -56,7 +60,7 @@ class ReferenceTape:
                     r["kind"],
                     int(r["value"]),
                 )
-                for r in csv.DictReader(stream)
+                for r in reader
             )
 
     def advance(self, now):

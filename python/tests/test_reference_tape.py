@@ -20,3 +20,13 @@ def test_as_of_clock_preserves_intermediate_prices(tmp_path):
 def test_reject_ambiguous_revisions():
     with pytest.raises(ValueError):
         ReferenceTape([Update(1, 1, "X", "mark", 2)] * 2)
+
+
+def test_csv_cannot_replace_receipt_time_with_an_earlier_column(tmp_path):
+    path = tmp_path / "marks.csv"
+    path.write_text(
+        "received,effective,market,kind,value,received\n"
+        "50,10,SOL,mark,123,10\n"
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        ReferenceTape.from_csv(path)
