@@ -11,8 +11,9 @@ chart. Standard library only.
 
 Rust: every `crate::`, `hyperghost::` and (in a file of the crate root)
 `super::` path outside tests and comments counts as an import, whether in a
-`use` or in the middle of an expression. Python: every import statement; one
-inside a function or under `if TYPE_CHECKING` is drawn dashed.
+`use`, in the middle of an expression or in a serde attribute. Python: every
+import statement; one inside a function or under `if TYPE_CHECKING` is drawn
+dashed.
 """
 
 import ast
@@ -32,6 +33,8 @@ _NOISE = re.compile(
     r"|'(?:\\[^']+|[^'\\])'|//[^\n]*|/\*.*?\*/",
     re.S,
 )
+# serde names a function in a string: `deserialize_with = "crate::a::b"`.
+_SERDE = re.compile(r'(?<=with )= "((?:crate|super)(?:::\w+)+)"')
 _TEST = re.compile(r"#\[cfg\((?:all\()?test\b[^\]]*\]")
 
 
@@ -48,7 +51,7 @@ def matching(text, start):
 def without_tests(text):
     """The source without comments, literals and `#[cfg(test)]` items, and the
     names of modules in other files that are declared for tests only."""
-    text = _NOISE.sub(" ", text)
+    text = _NOISE.sub(" ", _SERDE.sub(r"= \1", text))
     test_files = set()
     while m := _TEST.search(text):
         semi, brace = text.find(";", m.end()), text.find("{", m.end())

@@ -85,7 +85,7 @@ Not in the chart:
 
 - **Building blocks** of the core: `num.rs` (prices and sizes), `event.rs`, `levels.rs` and `price_index.rs` (levels by price), `oidmap.rs` (orders by id), `unpack.rs` (a limit on how far a file may unpack).
 - **Several markets in one run**: `multi.rs` for Rust programs, `portfolio.py` and the modules that import it for Python.
-- **Offline tools of the command**: `execution_cost.rs` (what a size costs on a book snapshot), `review.rs` (your own fills export), `benchmark.rs` (checks the published benchmark).
+- **Offline tools of the command**: `execution_cost.rs` (what a size costs on a book snapshot), `review.rs` (your own fills export), `benchmark.rs` (checks the published benchmark), `unique_map.rs` (refuses a JSON file that repeats a key).
 
 <!-- end flow -->
 
@@ -95,7 +95,7 @@ An arrow means "relies on". Modules that import each other share a red box. An a
 
 <!-- rust: written by scripts/make_architecture.py -->
 
-42 modules with 205 direct imports between them, drawn as 46 arrows.
+43 modules with 209 direct imports between them, drawn as 48 arrows.
 
 ```mermaid
 flowchart TB
@@ -133,6 +133,7 @@ flowchart TB
   m_snapshot["snapshot"]
   m_study["study"]
   m_toxicity["toxicity"]
+  m_unique_map["unique_map"]
   m_unpack["unpack"]
   m_book --> m_levels
   m_check_source --> m_market_strategy
@@ -160,6 +161,7 @@ flowchart TB
   m_live_native --> m_check_source
   m_manifest --> m_check_source
   m_manifest --> m_snapshot
+  m_manifest --> m_unique_map
   m_market_strategy --> m_priority
   m_monitor --> m_live_native
   m_multi --> m_market_strategy
@@ -175,6 +177,7 @@ flowchart TB
   m_queue_value --> m_node_oxford_reconcile_sim
   m_relabel --> m_replay
   m_replay --> m_book
+  m_review --> m_unique_map
   m_server --> m_monitor
   m_server --> m_snapshot
   m_snapshot --> m_node_oxford_reconcile_sim
@@ -217,6 +220,7 @@ flowchart TB
   class m_snapshot plain
   class m_study plain
   class m_toxicity plain
+  class m_unique_map plain
   class m_unpack plain
 ```
 
