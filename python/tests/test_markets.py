@@ -37,3 +37,11 @@ def test_hip3_fee_split(markets):
     assert f["deployer_taker"] == pytest.approx(0.00045)
     g = markets.fees("BTC", 0.00015, 0.00045)
     assert (g["maker"], g["deployer_maker"]) == (pytest.approx(0.00015), 0.0)
+
+
+def test_only_index_zero_can_be_the_main_dex():
+    empty = '{"universe":[]}'
+    sol = '{"universe":[{"name":"SOL","szDecimals":2}]}'
+    assert hyperghost.Markets.from_json("[null]", [sol]).get("SOL")["asset"] == 0
+    with pytest.raises(RuntimeError, match="null after entry 0"):
+        hyperghost.Markets.from_json("[null,null]", [empty, sol])
