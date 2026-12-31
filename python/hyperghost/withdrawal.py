@@ -96,7 +96,9 @@ class InhibitAudit:
         orders = {o.client: o for o in view.orders}
         # Keep each disputed identity and terminal outcome. Partial fills
         # on the same side need just one representative per identity.
-        if view.cut > prev.cut:
+        # A revision at the accepted watermark can add evidence. The
+        # stale-cut issue above still prevents it from proving clearance.
+        if view.cut >= prev.cut:
             self._suspect_fills.update(view.fills)
             self._suspect_fills.update(report.disputed_fills)
             for order in chain(view.orders, report.disputed_orders):

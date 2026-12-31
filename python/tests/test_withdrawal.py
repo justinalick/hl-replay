@@ -8,6 +8,36 @@ bid = Order("bid", "v", "maker", 5)
 start = Snapshot("a", "SOL", 1, 0, (("USD", 20),), (bid,), ())
 
 
+@pytest.mark.parametrize("remote", [True, False])
+def test_revised_baseline_cannot_lose_an_order(remote):
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    revised = Reconciliation(start, ())
+    if remote:
+        revised = Reconciliation(empty, ("oms order",), (bid,))
+    assert "stale cut" in audit.observe(1, revised).issues
+    missing = audit.observe(2, Reconciliation(replace(empty, cut=2), ()))
+    assert missing.cleared_ns is None and missing.unresolved == ("bid",)
+    done = replace(bid, remaining=0, state="canceled")
+    resolved = replace(start, cut=3, orders=(done,))
+    assert audit.observe(3, Reconciliation(resolved, ())).cleared_ns == 3
+
+
+def test_revised_clear_cut_cannot_lose_a_fill():
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, Reconciliation(empty, ()))
+    clear = replace(empty, cut=2)
+    assert audit.observe(1, Reconciliation(clear, ())).cleared_ns == 1
+    hit = Fill("t", "v", 5)
+    revised = Reconciliation(clear, ("venue fill",), (), (hit,))
+    assert audit.observe(2, revised).cleared_ns is None
+    missing = audit.observe(3, Reconciliation(replace(empty, cut=3), ()))
+    assert "missing execution history" in missing.issues and missing.cleared_ns is None
+    done = replace(bid, remaining=0, state="filled")
+    resolved = replace(start, cut=4, position=5, orders=(done,), fills=(hit,))
+    assert audit.observe(4, Reconciliation(resolved, ())).cleared_ns == 4
+
+
 def test_rejected_events_leave_no_withdrawal_evidence():
     audit = InhibitAudit(10, Reconciliation(start, ()))
     audit.cancel(11, "bid")
