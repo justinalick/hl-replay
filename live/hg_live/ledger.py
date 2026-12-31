@@ -1,10 +1,36 @@
 """Single instrument per account. Integer lots and 1e-8 USDC."""
 
 import json
+from hashlib import sha256
 
 from ._oms import transition
 from .journal import encode
 from .strategy import integer, units
+
+
+def _manifest(rows):
+    digest = sha256(b"hg-live-executions-v1\n")
+    count = 0
+    last = None
+    for oid, tid, body in rows:
+        key = (integer(oid, 1), integer(tid))
+        if last is not None and key <= last:
+            raise ValueError("duplicate or unordered execution")
+        last = key
+        digest.update(body.encode())
+        digest.update(b"\n")
+        count += 1
+    return dict(count=count, sha256=digest.hexdigest())
+
+
+def execution_summary(fills):
+    """Summarize one independent, complete set of normalized fill events."""
+    rows = []
+    for event in fills:
+        if event["kind"] != "fill":
+            raise ValueError("expected normalized fills")
+        rows.append((event["oid"], event["trade"], encode(event)))
+    return _manifest(sorted(rows))
 
 
 class Ledger:
@@ -236,8 +262,27 @@ class Ledger:
 
     def reconcile(self, cut, now, oms, venue):
         """Independent normalized snapshots include a verified complete watermark."""
-        integer(cut)
-        integer(now, 1)
+        try:
+            integer(cut)
+            integer(now, 1)
+            # Freeze input before the comparison. Reject non-JSON amounts even
+            # on an already stale cut instead of retaining an older clearance.
+            left, right = encode(oms), encode(venue)
+            return self._compare(cut, now, left, right)
+        except Exception:
+            self.j.stop("invalid comparison")
+            raise
+
+    def _compare(self, cut, now, left, right):
+        # Stream the unique index without holding the SQLite writer lock.
+        # A concurrent stop or mutation invalidates this scan.
+        with self.j.lock:
+            version = tuple(
+                self.j.db.execute("SELECT epoch,version FROM control").fetchone()
+            )
+            executions = _manifest(
+                self.j.db.execute("SELECT oid,tid,body FROM trades ORDER BY oid,tid")
+            )
         with self.j.tx() as db:
             expected = dict(
                 self.snapshot(db),
@@ -245,14 +290,18 @@ class Ledger:
                 account=self.j.account,
                 market=self.j.market,
                 complete=True,
+                executions=executions,
             )
             t = db.execute("SELECT watermark FROM totals").fetchone()
+            current = tuple(db.execute("SELECT epoch,version FROM control").fetchone())
+            matches = left == right == encode(expected)
             ok = (
-                not db.execute(
+                version == current
+                and not db.execute(
                     "SELECT 1 FROM events WHERE kind='dispute' LIMIT 1"
                 ).fetchone()
                 and cut > t[0]
-                and encode(oms) == encode(venue) == encode(expected)
+                and matches
                 and not db.execute(
                     "SELECT 1 FROM trades WHERE applied=0 LIMIT 1"
                 ).fetchone()
@@ -264,11 +313,19 @@ class Ledger:
                 "UPDATE totals SET watermark=max(watermark,?),verified_ns=?",
                 (cut, now if ok else 0),
             )
-            self.j.write(db, "comparison", dict(ok=ok, cut=cut, oms=oms, venue=venue))
+            self.j.write(
+                db,
+                "comparison",
+                dict(
+                    ok=ok,
+                    cut=cut,
+                    oms=json.loads(left),
+                    venue=json.loads(right),
+                    executions=executions,
+                ),
+            )
             if not ok:
-                if cut == t[0] and (
-                    encode(oms) != encode(expected) or encode(venue) != encode(expected)
-                ):
+                if version == current and cut == t[0] and not matches:
                     self.j.write(db, "dispute", dict(reason="revised watermark"))
                 db.execute(
                     "UPDATE control SET stopped=1,reason='mismatch',epoch=epoch+1"

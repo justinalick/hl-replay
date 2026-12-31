@@ -1,7 +1,7 @@
 import pytest
 
 from hg_live.journal import Journal
-from hg_live.ledger import Ledger
+from hg_live.ledger import Ledger, execution_summary
 from hg_live.recovery import Recovery, checkpoint
 from hg_live.strategy import Intent
 from hg_live.watchdog import Watchdog
@@ -14,7 +14,14 @@ def test_crash_tail_and_epoch(tmp_path):
     b = Ledger(j)
     r = Recovery(b)
     snap = dict(
-        account=acct, market="SOL", position=0, cash=0, working=[], cut=1, complete=True
+        account=acct,
+        market="SOL",
+        position=0,
+        cash=0,
+        working=[],
+        cut=1,
+        complete=True,
+        executions=execution_summary([]),
     )
     assert b.reconcile(1, 10, snap, snap)
     Watchdog(j).scheduled(1000, 7000, 0, True)
