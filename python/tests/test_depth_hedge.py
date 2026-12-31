@@ -105,3 +105,23 @@ def test_reusing_capture_buffers_cannot_change_a_past_fill():
     run(tape, Buyer(), exchange=exchange)
     assert [(f.at, f.units) for f in exchange.executions] == [(3, 1)]
     assert tape[0].data.bids == {99: 2}
+
+
+@pytest.mark.parametrize("ppm", [125, -125])
+def test_execution_and_exposure_keep_exact_ppm_fees(ppm):
+    from decimal import Inexact, localcontext
+
+    venues = {"A": Venue(1, ppm, 1, 1, 100)}
+    update, tick = Depth({}, {12345: 1, 12346: 1}).events("A", 1, 2)
+    engine = Exchange(venues)
+    engine(update)
+    orders, _ = route("sweep", 2, 2, 12346, 12345, venues, {"A": tick})
+    with localcontext() as context:
+        context.prec = 4
+        context.traps[Inexact] = True
+        engine(orders[0])
+        result = exposure([], engine.replies, 4)
+    assert [f.fee for f in engine.executions] == [
+        Decimal(px * ppm) / 1_000_000 for px in (12345, 12346)
+    ]
+    assert result["fees"] == Decimal(24691 * ppm) / 1_000_000
