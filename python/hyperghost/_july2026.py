@@ -599,11 +599,13 @@ def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout
                     raise
         for c, reason in found.items():
             dest.mkdir(parents=True, exist_ok=True)
-            tmp = _note(dest, c, t).with_suffix(".tmp")
-            tmp.write_text(json.dumps({"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
-                                       "hour": f"{t:%Y-%m-%dT%H:%MZ}", "reason": reason}, indent=2) + "\n",
-                           encoding="utf-8")
-            os.replace(tmp, _note(dest, c, t))
+            note = _note(dest, c, t)
+            with tempfile.TemporaryDirectory(prefix=".missing.", dir=dest) as stage:
+                tmp = Path(stage) / note.name
+                tmp.write_text(json.dumps({"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
+                                           "hour": f"{t:%Y-%m-%dT%H:%MZ}", "reason": reason}, indent=2) + "\n",
+                               encoding="utf-8")
+                os.replace(tmp, note)
         faults.update(found)
         return "had" if had and not found else "fetched", faults
 
