@@ -1490,12 +1490,30 @@ impl<'a> Simulator<'a> {
         while let Some(&id) = self.st.resting.last() {
             self.st.apply_cancel(id);
         }
-        for order in &mut self.st.orders {
-            if order.status == Status::Pending {
-                order.status = Status::Canceled;
+        // Scan the smaller collection. Repeated cancel requests can
+        // outnumber the orders, especially early in a run.
+        if self.st.pending.len() > self.st.orders.len() {
+            for order in &mut self.st.orders {
+                if order.status == Status::Pending {
+                    order.status = Status::Canceled;
+                }
+            }
+            self.st.pending.clear();
+        } else {
+            // Only placements and replacements create pending orders.
+            for (_, action) in self.st.pending.drain(..) {
+                let id = match action {
+                    Action::Place(id) | Action::Modify { new: id, .. } => id,
+                    Action::Cancel(_) => continue,
+                };
+                self.st.orders[id.0 as usize].status = Status::Canceled;
             }
         }
-        self.st.pending.clear();
+        // A replay error can interrupt a batch after paid takers have
+        // left pending but before they have reached their turn.
+        for (_, id) in self.st.outranked.drain(..) {
+            self.st.orders[id.0 as usize].status = Status::Canceled;
+        }
         self.st.blind.clear();
     }
 
