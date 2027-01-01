@@ -86,13 +86,15 @@ class Flow:
 
 def from_replay(replay, depth=5):
     flow = Flow(depth)
+    from polars import DataFrame
+
     # Avoid converting unused L4 fields and constructing a Python
     # dictionary for each event. Group across chunk boundaries.
     fields = ["ts_ns", "height", "side", "kind", "size_after", "remove_reason"]
 
     def projected(chunk):
         # Named-row adapters may provide only the fields each event uses.
-        columns = getattr(chunk, "columns", ())
+        columns = chunk.columns if isinstance(chunk, DataFrame) else ()
         if all(k in columns for k in fields):
             return chunk[fields].iter_rows()
         return (
