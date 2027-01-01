@@ -78,8 +78,22 @@ def _lifetimes(ev: pl.DataFrame) -> pl.DataFrame:
         pl.col("ts_ns").first().alias("added_ns"), pl.col("seq").first().alias("_seq"))
     rem = ev.filter(pl.col("kind") == "remove").group_by(*keys).agg(
         pl.col("ts_ns").last().alias("ended_ns"), pl.col("remove_reason").last().alias("end"))
-    filled = ev.filter(pl.col("kind") == "fill").group_by(*keys).agg(
-        (pl.col("size_before") - pl.col("size_after")).sum().alias("filled"))
+    # Keep partial fills on their displayed lot grid until the final
+    # conversion. Subtracting 135.06 from 135.07 as floats loses a lot
+    # when the caller filters for at least 0.01 traded.
+    exact = Context(prec=MAX_PREC)
+    totals = {}
+    fills = ev.filter(pl.col("kind") == "fill").select(*keys, "size_before", "size_after")
+    for oid, generation, before, after in fills.iter_rows():
+        if before is None or after is None:
+            continue
+        key = oid, generation
+        size = exact.subtract(Decimal(str(before)), Decimal(str(after)))
+        totals[key] = exact.add(totals.get(key, 0), size)
+    filled = pl.DataFrame(
+        [(oid, gen, float(size)) for (oid, gen), size in totals.items()],
+        orient="row", schema={**fills.select(*keys).schema, "filled": pl.Float64},
+    )
     out = (adds.join(rem, on=keys, how="left").join(filled, on=keys, how="left")
            .with_columns(pl.col("end").fill_null("open"), pl.col("filled").fill_null(0.0),
                          ((pl.col("ended_ns") - pl.col("added_ns")) / 1e6).alias("lifetime_ms"))
