@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal
 from fractions import Fraction
 from math import ceil
 
@@ -61,7 +61,7 @@ class Exit:
 
     @property
     def cost(self):
-        return self.slippage + self.fees
+        return Context(prec=MAX_PREC).add(self.slippage, self.fees)
 
 
 def stress(
