@@ -37,6 +37,8 @@ class DecisionGate:
         self.rebuilding = True
         self.last = None
         self.deadline = None
+        self._anchor = None
+        self._checked = None
         self.failed = False
         self.closed = False
         self.reason = None
@@ -102,11 +104,27 @@ class DecisionGate:
         if self.reason != reason:
             self._signal(reason)
 
+    def _age_at(self, mono):
+        # Carry the highest observed wall time forward with elapsed time.
+        # A corrected clock step can hold back new markers for one age
+        # budget, but cannot keep a connection blocked indefinitely.
+        wall = self.clock.time_ns()
+        if self._checked is not None and mono < self._checked:
+            return None
+        self._checked = mono
+        if (self._anchor is None or mono - self._anchor > self.age
+                or wall >= self._wall + mono - self._anchor):
+            self._anchor, self._wall = mono, wall
+        if wall < self.stamp:
+            return None
+        return self._wall + mono - self._anchor - self.stamp
+
     def _expiry(self):
-        wall, mono = self.clock.time_ns(), self.clock.monotonic_ns()
-        if wall < self.stamp or mono < self.received:
+        mono = self.clock.monotonic_ns()
+        age = self._age_at(mono)
+        if age is None:
             return "clock"
-        if mono >= self.deadline or wall - self.stamp >= self.age:
+        if mono >= self.deadline or age >= self.age:
             return "expired"
         return None
 
@@ -188,8 +206,8 @@ class DecisionGate:
         self.last = g, seq, h
         self.stamp = chain_ns
         self.received = self.clock.monotonic_ns()
-        age = self.clock.time_ns() - self.stamp
-        if not 0 <= age < self.age:
+        age = self._age_at(self.received)
+        if age is None or age >= self.age:
             self._inhibit("age")
         elif distance > self.distance:
             self._inhibit("unverified")
