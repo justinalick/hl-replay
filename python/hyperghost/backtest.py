@@ -221,29 +221,28 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
     {bucket number: PnL}, quiet buckets included."""
     if not ts:
         return {}
-    flow = {}  # block -> [position after the last fill, change of cash]
+    flow = {}  # block -> (position, cash) after the last fill
+    balance = 0.0
     for (b, q, position), px in zip(_fill_positions(sim), sim.fills["px"]):
-        d = flow.setdefault(b, [None, 0.0])
-        d[0] = position
-        d[1] -= q * px
-    for b, fee in _fees_by_block(sim).items():
-        flow.setdefault(b, [None, 0.0])[1] -= fee
+        balance -= q * px
+        flow[b] = position, balance
+    # Like the simulator, value gross inventory before deducting fees.
+    # Combining fees with a large offsetting cash balance can erase them.
+    fees = _fees_by_block(sim)
     out = {k: 0.0 for k in range(ts[0] // bucket_ns, ts[-1] // bucket_ns + 1)}
-    pos = cash = before = value = 0.0
+    pos = cash = charged = before = value = 0.0
     key = ts[0] // bucket_ns
     for i, t in enumerate(ts):
         k = t // bucket_ns
         if k != key:
             out[key] += value - before
             before, key = value, k
-        d = flow.get(i)
-        if d is not None:
-            if d[0] is not None:  # a placement fee alone leaves the position unchanged
-                pos = d[0]
-            cash += d[1]
+        if i in flow:
+            pos, cash = flow[i]
+        charged += fees.get(i, 0.0)
         if pos and mids[i] is None:
             raise ValueError(f"no mid at block {i}: cannot mark the position")
-        value = cash + (pos * mids[i] if pos else 0.0)
+        value = cash + (pos * mids[i] if pos else 0.0) - charged
     out[key] += value - before
     # The path is rebuilt here from the fills: it must end where the simulator did.
     net = _net(sim)
