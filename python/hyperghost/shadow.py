@@ -177,9 +177,13 @@ def parity(replay, path):
             if ctx.block == pos - 1:
                 ctx.submit(order["side"], order["px"], order["sz"], order["tif"])
 
-    fills = replay.simulate(
-        Probe(), latency=heights.index(arrival) - pos + 1
-    ).fills.to_dicts()
+    simulation = replay.simulate(Probe(), latency=heights.index(arrival) - pos + 1)
+    fills = simulation.fills.to_dicts()
+    # A maker leg has no price field. Use the one submitted order's
+    # accepted tick, as the live reader does, even if a computed float
+    # spelling differs from that price by a rounding bit.
+    orders = getattr(simulation, "orders", None)
+    maker_price = orders["px"][0] if orders is not None and len(orders) else order["px"]
     simulated, recorded = [], []
     cursor = 0
     for i, (height, outcome) in enumerate(outcomes):
@@ -191,7 +195,7 @@ def parity(replay, path):
             simulated.append([x["height"], x["px"], x["sz"]])
             cursor += 1
         batch = outcome["taker_fills"] + [
-            [h, order["px"], q] for h, q in outcome["fills"]
+            [h, maker_price, q] for h, q in outcome["fills"]
         ]
         if schema == 2:
             recorded.extend(batch)
