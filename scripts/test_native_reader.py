@@ -46,15 +46,21 @@ def main(producer, reader):
     assert (height, executions, offset) == (1260160000, 931, len(wire))
     check_reader(reader, wire, output)
 
-    def frame(height, time=100, checkpoint=8, symbol=b"SOL", lots=1):
+    def frame(height, time=100, checkpoint=8, symbol=b"SOL", lots=1, bids=(), asks=()):
         header = struct.pack(
             "<4sQQQQIIBBBBI", b"HGB1", 1, height, time, checkpoint, 4, 2,
-            len(symbol), 0, 0, 0, 1,
+            len(symbol), len(bids), len(asks), 0, 1,
         )
-        body = header + symbol + struct.pack("<QBqQ", 42, 1, 10, lots)
+        depth = b"".join(struct.pack("<qQI", price, 2, 1) for price in bids + asks)
+        body = header + symbol + depth + struct.pack("<QBqQ", 42, 1, 10, lots)
         return struct.pack("<I", len(body)) + body
 
+    # Both ladders must be strictly best first, including signed prices.
+    valid = frame(10, bids=(-1, -(1 << 63)), asks=(0, (1 << 63) - 1))
+    check_reader(reader, valid, b"SOL 10 2 2 1\n")
     for bad in [
+        frame(11, bids=(2, 3)), frame(11, bids=(2, 2)),
+        frame(11, asks=(2, 1)), frame(11, asks=(2, 2)),
         frame(12), frame(11, time=99), frame(11, checkpoint=7),
         frame(11, checkpoint=12), frame(11, lots=0), frame(11)[:-1],
     ]:
