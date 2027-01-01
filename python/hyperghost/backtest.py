@@ -277,7 +277,7 @@ def _days(buckets, bucket_s):
     return out, len(size) - len(counted)
 
 
-def _judge(buckets, bucket_s):
+def _judge(buckets, bucket_s, *, traded=False):
     """Net, a 95% interval and a verdict from PnL per time bucket."""
     b, size = buckets, bucket_s
     # Neighboring buckets that move together make the interval too narrow:
@@ -297,7 +297,11 @@ def _judge(buckets, bucket_s):
            "by_day": [{"day": (date(1970, 1, 1) + timedelta(days=d)).isoformat(), "net": x}
                       for d, x in sorted(by_day.items())]}
     if not active:
-        out["verdict"], out["text"] = "no_trades", "Nothing traded, so there is nothing to judge."
+        if traded:
+            out["verdict"] = "too_short"
+            out["text"] = "Trades occurred, but no stretch made or lost money."
+        else:
+            out["verdict"], out["text"] = "no_trades", "Nothing traded, so there is nothing to judge."
         return out
     if days >= _MIN_DAYS:
         half = _t975(days - 1) * stdev(by_day.values()) * math.sqrt(days)
@@ -367,7 +371,8 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
     ``verdict`` is ``"profit"``, ``"loss"``, ``"unclear"`` (an interval
     includes zero), ``"too_short"`` (fewer than 10 stretches made or lost
     money, or they move together at every length the window allows) or
-    ``"no_trades"``; ``text`` says it in words.
+    ``"no_trades"``; ``text`` says it in words. A run with fills and zero
+    PnL in every stretch is ``"too_short"``.
 
     Below five days it measures luck within the hours replayed, not how
     other days differ. It never covers errors in the simulated fills, or a strategy chosen because
@@ -376,7 +381,7 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
     bucket_s = _bucket_s(bucket_s)
     ts, mids = _marks(replay)
     paid, hours = _funding(ts, mids, sim, rates, replay._coin)
-    out = _judge(_buckets(ts, mids, sim, paid, bucket_s * 10**9), bucket_s)
+    out = _judge(_buckets(ts, mids, sim, paid, bucket_s * 10**9), bucket_s, traded=bool(sim.fills.height))
     out["funding"] = sum(p["pnl"] for p in paid) if rates is not None else None
     out["unpaid_funding_hours"] = 0 if rates is not None else len(hours)
     return out
@@ -573,10 +578,11 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
         # A stretch of N blocks contributes N-1 measured intervals. There is
         # no observed delay from one independent run to the next.
         intervals = sum(r["_intervals"] for r in mine)
+        fills = sum(r["fills"] for r in mine)
         fixed = isinstance(k, int) and not isinstance(k, bool)
         rows.append({"latency": hyperghost.Delays.from_dict(k).describe() if isinstance(k, dict) else k,
                      "delay_ms": k * 1000 * sum(r["seconds"] for r in mine) / intervals if fixed and intervals else None,
-                     **_judge(_together(mine), size), "fills": sum(r["fills"] for r in mine),
+                     **_judge(_together(mine), size, traded=bool(fills)), "fills": fills,
                      "windows": [_row(r) for r in mine]})
 
     def run_of(good):
@@ -724,7 +730,8 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
         best = max(range(len(variants)), key=lambda v: (net[v], -v))
         if (t, best) not in runs:
             runs[t, best] = kit._map([job(w, variants[best]) for w in steps[t]], workers, _run, _stretch)
-        judged = _judge(series[best], size)
+        traded = any(r["fills"] for i in train for r in runs[i, best])
+        judged = _judge(series[best], size, traded=traded)
         luck = p = None
         if judged["verdict"] not in ("too_short", "no_trades"):
             # From five days up, whole days are redrawn, as the verdict has
@@ -733,12 +740,13 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
             whole_days = judged["days"] >= _MIN_DAYS
             luck, p = _best_of_many([_days(s, size)[0] if whole_days else _merge(s, judged["bucket_s"] // size)
                                      for s in series])
-        tested += runs[t, best]
+        test = runs[t, best]
+        tested += test
         folds.append({"train_steps": list(train), "test_step": t, "chosen": variants[best], "train": judged,
                       "best_by_luck": luck, "train_net_marked_down": None if luck is None else net[best] - luck,
-                      "luck_p": p, "test": _judge(_together(runs[t, best]), size)})
+                      "luck_p": p, "test": _judge(_together(test), size, traded=any(r["fills"] for r in test))})
     rows = [r for k in sorted(runs) for r in runs[k]]
-    total = _judge(_together(tested), size)
+    total = _judge(_together(tested), size, traded=any(r["fills"] for r in tested))
     return _finish(
         cfg, rates,
         [{**kit._resolved(w, "train" if i < width else "test" if i == len(steps) - 1 else "test, then train"),
