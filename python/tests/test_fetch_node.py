@@ -127,3 +127,31 @@ def test_errors_say_what_to_do(mirror, tmp_path):
 def test_blocks_selects_the_covering_intervals(mirror, tmp_path):
     p = data.fetch_node("SOL", DAY, tmp_path, base_url=mirror, blocks=(1260155000, 1260155001))
     assert len(p["diffs"]) == 1 and len(p["checkpoints"]) == 2
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_overlapping_downloads_have_private_staging(mirror, tmp_path, monkeypatch, interrupt):
+    chunks = data._Source.chunks
+    nested = None
+
+    def overlap(source, rel):
+        nonlocal nested
+        if nested is None and not rel.endswith("/manifest.json"):
+            # A second fetch finishes while the first has its output open.
+            monkeypatch.setattr(data._Source, "chunks", chunks)
+            nested = data.fetch_node("SOL", DAY, tmp_path, base_url=mirror)
+            if interrupt:
+                yield b"incomplete"
+                raise data.FetchError("interrupted")
+        yield from chunks(source, rel)
+
+    monkeypatch.setattr(data._Source, "chunks", overlap)
+    if interrupt:
+        with pytest.raises(data.FetchError, match="interrupted"):
+            data.fetch_node("SOL", DAY, tmp_path, base_url=mirror)
+    else:
+        paths = data.fetch_node("SOL", DAY, tmp_path, base_url=mirror)
+        assert paths == nested
+    diff = Path(nested["diffs"][0])
+    assert sha(diff) == sha(mirror / f"sol-{DAY}" / diff.name)
+    assert not list(diff.parent.glob(".*"))
