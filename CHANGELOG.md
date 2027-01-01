@@ -166,7 +166,7 @@
 ### Breaking
 
 - Gateway client collections reject bare strings and bytes. Pass a one-element list or tuple for a single client.
-- The offline strategy adapter checks all client IDs before dispatch. A reused ID or unknown cancellation now leaves the entire batch unapplied.
+- The offline strategy adapter checks client IDs and native price and size conversions before dispatch. A reused ID, unknown cancellation or unrepresentable order leaves the entire batch unstaged.
 - `Portfolio` refuses ordinary submits and cancels from `before_match`. Place orders from `on_clock`. Venue interventions can still call `withdraw_all`.
 - Oxford reconciliation rejects manually assembled `Joined` values with mismatched or extra trades. The file join already checked these pairs.
 - `ShadowLimits.reserve` requires an integer cut. A boolean or a rounded float can compare equal to another watermark.
@@ -177,7 +177,7 @@
 
 ### Fixed
 
-- Multi-window quote feeds allow quiet checkpoints between active windows. A trace records submission before cancellation even when an earlier hook cancels immediately.
+- Multi-window quote feeds allow quiet checkpoints between active windows. A trace keeps order state separate across portfolios and records submission before cancellation even when an earlier hook cancels immediately.
 - Ownership-aware sweeps and activity totals preserve quantities and fees under reduced decimal precision. Portfolio stress scenarios retain their inputs when the caller reuses a dictionary.
 - After a host clock rollback, `DecisionGate` carries elapsed marker age forward across checks and blocks. A corrected clock can delay recovery by up to one age budget.
 - A terminal simulation using the next quote waits for the decision sequence even when a prior quote has the same timestamp. Expired price moves no longer affect classification at the five-basis-point volatility threshold.
@@ -197,7 +197,7 @@
 
 ### Faster
 
-- Cohort recovery updates depth per event. The native queue reader uses the level total for orders joining at the tail. The frame fallback sums decimal sizes and can take longer on deep custom books.
+- Cohort recovery updates depth per event. The native queue reader uses the level total for orders joining at the tail. The frame fallback caches decimal totals for repeated tail additions. Priority insertions still need a scan.
 - The portfolio TWAP hook checks only its latest child for new fills on each clock tick.
 - Impact sweeps visit queues at the affected price. Paid post-only orders skip historical priority calculations at empty levels. Forecasts reuse queue positions within each block.
 - Summary-only `odds` runs skip detail rows. Node window readers reserve space for full batches, latency reports sort write lags once, idle server turns reuse queue observations and the terminal scanner creates market state once per session.
