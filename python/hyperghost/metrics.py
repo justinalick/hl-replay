@@ -154,18 +154,6 @@ class _Book:
             if not lvl:
                 del self.levels[s][p]
 
-    def ahead(self, oid):
-        s, p = self.where[oid]
-        # A frame exposes decimal sizes as floats. Sum their decimal
-        # representations to keep 0.1 + 0.2 tied with a single 0.3.
-        exact = Context(prec=MAX_PREC)
-        total = Decimal(0)
-        for o, sz in self.levels[s][p].items():
-            if o == oid:
-                return float(total)
-            total = exact.add(total, Decimal(str(sz)))
-        raise KeyError(oid)
-
     def best(self, side, k):
         """Orders on the best ``k`` levels: {oid: size}."""
         pxs = sorted(self.levels[side], reverse=(side == "bid"))[:k]
@@ -177,6 +165,46 @@ class _Book:
     def size(self, oid):
         w = self.where.get(oid)
         return 0.0 if w is None else self.levels[w[0]][w[1]][oid]
+
+
+class _QueueBook(_Book):
+    """Cache decimal depth only on levels where we observe a tail add."""
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.totals = {}
+        self.exact = Context(prec=MAX_PREC)
+
+    def apply(self, kind, oid, side, px, after, before_oid=None):
+        if kind not in ("add", "fill", "resize", "remove"):
+            return
+        key = (side, px) if kind == "add" else self.where[oid]
+        if key in self.totals:
+            depth = self.totals[key]
+            if kind != "add":
+                depth = self.exact.subtract(depth, Decimal(str(self.size(oid))))
+            if kind != "remove":
+                depth = self.exact.add(depth, Decimal(str(after)))
+            self.totals[key] = depth
+        super().apply(kind, oid, side, px, after, before_oid)
+        if kind == "remove" and key[1] not in self.levels[key[0]]:
+            self.totals.pop(key, None)
+
+    def ahead(self, oid):
+        key = self.where[oid]
+        level = self.levels[key[0]][key[1]]
+        tail = next(reversed(level)) == oid
+        if tail and key in self.totals:
+            return float(self.exact.subtract(self.totals[key], Decimal(str(level[oid]))))
+        # Decimal display sizes keep 0.1 + 0.2 tied with a single 0.3.
+        total = Decimal(0)
+        for o, sz in level.items():
+            if o == oid:
+                if tail:
+                    self.totals[key] = self.exact.add(total, Decimal(str(sz)))
+                return float(total)
+            total = self.exact.add(total, Decimal(str(sz)))
+        raise KeyError(oid)
 
 
 def _ib(ev):
@@ -298,7 +326,7 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
 
 
 def _curve(ev, seed, h, bins):
-    book = _Book(seed)
+    book = _QueueBook(seed)
     end = int(ev["ts_ns"].max())
     required, h = ceil(h), int(h)
     pending = {}
