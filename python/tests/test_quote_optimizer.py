@@ -1,3 +1,5 @@
+from fractions import Fraction
+
 import pytest
 from hyperghost.quote_optimizer import optimize, Quote
 
@@ -18,6 +20,17 @@ def test_no_crossed_quotes():
     b = Quote(102, 1, 0, (1,), (6,))
     a = Quote(101, -1, 0, (1,), (3,))
     assert optimize([[a], [b]], [1], position=0, limit=2, budget=0).quotes == (b,)
+
+
+def test_fractional_weights_and_penalty_preserve_exact_normalized_utility():
+    bid = Quote(100, 1, 1, (1, 1, 0), (5, 100, 0))
+    plan = optimize(
+        [[bid]], ["1/3", 0, "1/2"], position=1, limit=3, budget=1, penalty="1/4"
+    )
+    assert plan.quotes == (bid,)
+    assert plan.utility == Fraction(9, 20)
+    assert plan.net == (4, 99, -1)
+    assert plan.inventories == (2, 2, 1)
 
 
 def test_reused_scenario_buffers_cannot_change_the_winning_quote():
