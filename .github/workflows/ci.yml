@@ -190,6 +190,9 @@ jobs:
       - name: Queue study reducer matches the original sums
         run: pip install numpy && python -B scripts/test_queue_value_stream.py
         if: ${{ !cancelled() }}
+      - name: Paired benchmark rejects output drift and consistent slowdowns
+        run: python -m unittest discover -s scripts -p "test_bench_paired.py"
+        if: ${{ !cancelled() }}
       - name: Published inventory CSVs regenerate byte for byte
         run: python3 -I scripts/public_inventory.py && git diff --exit-code -- 'src/public_data/*.csv'
         if: ${{ !cancelled() }}
