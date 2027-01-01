@@ -24,6 +24,10 @@ def compare(
     priority_bps=(),
 ):
     """Decision and deadline are zero-based coin-active block indices."""
+    for name, value in (("start", start), ("deadline", deadline), ("latency", latency),
+                        ("maker_bps", maker_bps), ("taker_bps", taker_bps)):
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be numeric, not a boolean")
     if isinstance(slices, bool):
         raise ValueError("slices must be a positive integer")
     try:
