@@ -73,7 +73,7 @@ pub struct LogRow {
 ///
 /// # Errors
 ///
-/// A message naming the bad line, a missing column or a repeated oid.
+/// A message naming the bad line, a missing or duplicate column, or a repeated oid.
 pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
     // Column of: oid, sent_ns, ack_ns, cancel_sent_ns, cancel_ack_ns.
     const NAMES: [&str; 5] = [
@@ -96,10 +96,21 @@ pub fn read_log(r: impl BufRead) -> Result<Vec<LogRow>, String> {
         }
         let fields: Vec<&str> = t.split(',').map(str::trim).collect();
         if std::mem::take(&mut first) && !t.starts_with(|c: char| c.is_ascii_digit()) {
+            let column = |name: &str| {
+                let mut matches = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.eq_ignore_ascii_case(name));
+                let first = matches.next().map(|(j, _)| j);
+                if matches.next().is_some() {
+                    return Err(format!("order log line {}: duplicate {name} column", i + 1));
+                }
+                Ok(first)
+            };
             for (c, name) in cols.iter_mut().zip(NAMES) {
-                *c = fields.iter().position(|f| f.eq_ignore_ascii_case(name));
+                *c = column(name)?;
             }
-            tif_col = fields.iter().position(|f| f.eq_ignore_ascii_case("tif"));
+            tif_col = column("tif")?;
             if cols[0].is_none() || cols[1].is_none() {
                 return Err(format!(
                     "order log line {}: the header needs the columns oid and sent_ns: {t:?}",
