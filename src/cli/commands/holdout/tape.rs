@@ -20,6 +20,9 @@ struct Block<'a> {
 struct Leg<'a> {
     coin: &'a str,
     crossed: bool,
+    tid: u64,
+    #[serde(default, borrow)]
+    dir: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -27,9 +30,6 @@ struct Print<'a> {
     side: &'a str,
     px: &'a str,
     sz: &'a str,
-    #[serde(default, borrow)]
-    dir: Option<&'a RawValue>,
-    tid: u64,
     #[serde(rename = "twapId")]
     twap_id: Option<u64>,
 }
@@ -59,24 +59,29 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
         let block: Block<'_> = serde_json::from_str(&line).map_err(|_| "invalid fills block")?;
         let height = block.block_number;
         let mut levels = BTreeMap::new();
+        // The transfer label can occur on just one leg and the crossed
+        // leg can come first. Match by trade id within this block only.
+        // No maker order id, price or quantity enters the allocation.
+        let mut transfers = HashSet::new();
+        let mut crossed = Vec::new();
         for (_, raw) in block.events {
             let leg: Leg<'_> = serde_json::from_str(raw.get())
                 .map_err(|_| format!("invalid fill leg at block {height}"))?;
-            if !leg.crossed || leg.coin != coin {
+            if leg.coin != coin {
                 continue;
             }
-            // Decode no maker identifiers, even when both legs share a trade id.
-            let invalid = || format!("invalid crossed fill at block {height}");
-            let f: Print<'_> = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
-            if !seen.insert(f.tid) {
+            if leg.crossed {
+                crossed.push((leg, raw));
+            } else if hyperghost::node::known_transfer(leg.dir) {
+                transfers.insert(leg.tid);
+            }
+        }
+        for (leg, raw) in crossed {
+            if !seen.insert(leg.tid) {
                 return Err(format!("duplicate crossed trade id at block {height}"));
             }
-            // A position handed over away from the book (a backstop
-            // liquidation) is no volume a resting order could have met.
-            if hyperghost::node::off_book(f.dir) {
-                off_book += 1;
-                continue;
-            }
+            let invalid = || format!("invalid crossed fill at block {height}");
+            let f: Print<'_> = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
             let ask = match f.side {
                 "A" | "Ask" => true,
                 "B" | "Bid" => false,
@@ -86,6 +91,10 @@ fn collect(reader: impl BufRead, coin: &str, scale: Scale) -> Result<(Flows, Val
             let sz = scale.parse_sz(f.sz).map_err(|_| invalid())?;
             if px.0 <= 0 || sz.0 == 0 {
                 return Err(invalid());
+            }
+            if transfers.contains(&leg.tid) || hyperghost::node::off_book(leg.dir) {
+                off_book += 1;
+                continue;
             }
             // TWAP comes first. Grouping discards the split between makers
             // and makes print ordering within each phase irrelevant.
@@ -180,6 +189,16 @@ mod tests {
         ] {
             let mut bad = sell.clone();
             bad[key] = value;
+            let transfer =
+                json!({"coin":"X","crossed":false,"tid":1,"dir":"Liquidated Cross Long"});
+            assert!(
+                collect(
+                    block(7, &json!([[null, bad], [null, transfer]])).as_bytes(),
+                    "X",
+                    Scale::perp(2)
+                )
+                .is_err()
+            );
             assert!(
                 collect(
                     block(7, &json!([[null, bad]])).as_bytes(),
