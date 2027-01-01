@@ -190,7 +190,7 @@ struct DiffLine<'a> {
     block_time: &'a str,
     block_number: u64,
     #[serde(borrow)]
-    events: Vec<DiffEv<'a>>,
+    events: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -237,7 +237,7 @@ pub struct Scan {
     repeated: usize,
     /// Repeats whose stamp or events differ from the copy kept.
     conflicts: usize,
-    /// Hash of each kept line from its `block_time` on.
+    /// Hash of the block stamp and raw events of each kept line.
     sigs: Vec<u64>,
     has_fills: bool,
     /// oid -> index of the block with its `new` diff.
@@ -313,7 +313,14 @@ pub fn scan<S: BuildHasher>(
             Err(_) if !complete => break,
             Err(e) => return Err(rec(e.to_string())),
         };
-        let sig = line_sig(line);
+        // As in `check`, compare all event fields, even ones latency never
+        // uses. Top-level key order and the node's write time may differ.
+        let sig = crate::check::content_hash(l.block_time.as_bytes(), l.events.get().as_bytes());
+        let events: Vec<DiffEv> = match serde_json::from_str(l.events.get()) {
+            Ok(events) => events,
+            Err(_) if !complete => break,
+            Err(e) => return Err(rec(e.to_string())),
+        };
         if s.heights.last().is_some_and(|&h| l.block_number <= h) {
             s.repeated += 1;
             if let Ok(at) = s.heights.binary_search(&l.block_number) {
@@ -345,7 +352,7 @@ pub fn scan<S: BuildHasher>(
             _ => local_ok = false,
         }
         let mut hit = false;
-        for e in l.events.iter().filter(|e| e.coin == coin) {
+        for e in events.iter().filter(|e| e.coin == coin) {
             hit = true;
             if !oids.contains(&e.oid) {
                 continue;
@@ -428,16 +435,6 @@ fn scan_fills<S: BuildHasher>(
         }
     }
     Ok(())
-}
-
-/// A line's content without its `local_time`: two copies of one block
-/// must agree on it.
-fn line_sig(line: &str) -> u64 {
-    use std::hash::Hasher;
-    let from = line.find("\"block_time\"").unwrap_or(0);
-    let mut h = rustc_hash::FxHasher::default();
-    h.write(line[from..].trim_end().as_bytes());
-    h.finish()
 }
 
 /// Why an order or a cancel in your log has no measured lag.
@@ -1868,6 +1865,25 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
+    }
+
+    #[test]
+    fn repeats_compare_stamp_and_all_events_regardless_of_key_order() {
+        let event = new(9, "BTC");
+        let first = format!(
+            r#"{{"events":[{event}],"block_number":10,"block_time":"{}","local_time":"{}"}}"#,
+            stamp(T0),
+            stamp(T0 + 1),
+        );
+        let conflicts = |again: &str| {
+            let s = scan_of(&format!("{first}\n{again}\n"), None, &[]);
+            assert_eq!(s.repeated, 1);
+            s.conflicts
+        };
+        assert_eq!(conflicts(&first.replace("0x01", "0x02")), 1);
+        assert_eq!(conflicts(&first.replace(&stamp(T0), &stamp(T0 + 2))), 1);
+        assert_eq!(conflicts(&first.replace(&stamp(T0 + 1), &stamp(T0 + 2))), 0);
+        assert_eq!(conflicts(&diffs(&[&event])), 0);
     }
 
     #[test]
