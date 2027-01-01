@@ -307,15 +307,23 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         # A streaming adapter may reuse one mapping for every row.
         quotes.append({"px": r.get("px"), "closed": r.get("closed")})
     top = replay.top_of_book()
-    if not isinstance(top, pl.DataFrame):
-        top = pl.DataFrame(top.to_dicts())
-    if top.height < 2:
-        raise ValueError("insufficient history")
-    ticks = top["ts_ns"]
-    first, last = ticks[0], ticks[-1]
+    if isinstance(top, pl.DataFrame):
+        if top.height < 2:
+            raise ValueError("insufficient history")
+        ticks = top["ts_ns"]
+        first, last = ticks[0], ticks[-1]
+        intervals = zip(ticks, ticks.slice(1), top["bid_px_0"], top["ask_px_0"])
+    else:
+        # Adapters can carry metadata that has no Polars representation.
+        rows = top.to_dicts()
+        if len(rows) < 2:
+            raise ValueError("insufficient history")
+        first, last = rows[0]["ts_ns"], rows[-1]["ts_ns"]
+        intervals = ((a["ts_ns"], b["ts_ns"], a["bid_px_0"], a["ask_px_0"])
+                     for a, b in zip(rows, rows[1:]))  # noqa: RUF007 - Python 3.9
     durations = Counter()
     spread = 0
-    for t, u, x, y in zip(ticks, ticks.slice(1), top["bid_px_0"], top["ask_px_0"]):
+    for t, u, x, y in intervals:
         dt = u - t
         if x and y and y > x:
             used = min(dt, max_age_ns)

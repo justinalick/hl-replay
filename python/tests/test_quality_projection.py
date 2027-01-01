@@ -26,3 +26,23 @@ def test_project_spread_with_integer_clocks_and_missing_depth(monkeypatch):
     result = quality(Tape(), budget=10, samples=2, max_age_ms=0.000008)
     assert result["coverage_ns"] == {"valid": 16, "invalid": 5, "stale": 4}
     assert result["spread_bps"] == pytest.approx((2000 + 20000 / 12) / 2)
+
+
+def test_adapter_metadata_does_not_need_a_polars_schema():
+    class Rows:
+        def to_dicts(self):
+            return [dict(ts_ns=2**63 + i, bid_px_0=9, ask_px_0=11, extra=value)
+                    for i, value in [(0, 1), (20, object())]]
+
+    class Tape:
+        _coin = "X"
+
+        def top_of_book(self):
+            return Rows()
+
+        def cost(self, *args, **kwargs):
+            return {"mid": "10"}
+
+    report = quality(Tape(), budget=10)
+    assert report["duration_ns"] == 20
+    assert report["spread_bps"] == 2000
