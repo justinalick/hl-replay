@@ -250,6 +250,19 @@ def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
     return f, labels
 
 
+def _price_units(value):
+    # Preserve precise inputs. Numeric adapters may customize their display,
+    # so use a decimal representation only when it agrees with the number.
+    numeric = float(value)
+    try:
+        units = Fraction(str(value))
+        if float(units) == numeric:
+            return units
+    except (ValueError, OverflowError, ZeroDivisionError):
+        pass
+    return Fraction(str(numeric))
+
+
 def _reference_basis(ref, age, max_age_ns, multiplier, mid):
     if not ref:
         return "absent", None
@@ -270,7 +283,13 @@ def _reference_basis(ref, age, max_age_ns, multiplier, mid):
         return "valid", None
     if not isfinite(local) or local <= 0:
         return "valid", None
-    basis = 10_000 * (local / scaled - 1)
+    # Price strings can carry a half tick that disappears in float.
+    # Scale and subtract in the supplied units before rounding the ratio.
+    try:
+        reference = _price_units(px) * _price_units(multiplier)
+        basis = float(10_000 * (_price_units(mid) - reference) / reference)
+    except OverflowError:
+        return "invalid", None
     if not isfinite(basis):
         return "invalid", None
     return "valid", basis
