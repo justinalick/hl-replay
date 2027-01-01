@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+import pytest
+
 from hyperghost.hedged_ledger import Ledger
 
 
@@ -37,3 +39,28 @@ def test_snapshot_visits_inventory_once_and_keeps_account_order():
     # X earns 1 + 4 on closes and 2 * 5 on the remaining lots.
     assert final.equity == Decimal("45.5")
     assert ledger.positions.visits == 2 * len(ledger.positions)
+
+
+@pytest.mark.parametrize("source", ["fx", "marks"])
+def test_custom_lookup_can_post_a_close_before_valuing_a_later_account(source):
+    x = ("X", "EUR", "BTC")
+    z = ("Z", "USD", "BTC")
+    ledger = Ledger("USD", {x[:2]: 0, ("Y", "USD"): 0, z[:2]: 0})
+    ledger.trade("x", 1, x, 1, 100)
+    ledger.trade("z", 1, z, 1, 100)
+
+    class Prices(dict):
+        def get(self, key):
+            if key in ("EUR", x):
+                ledger.trade("close", 2, z, -1, 101)
+            return super().get(key)
+
+    marks = {x: 100, z: 101}
+    fx = {"EUR": 1}
+    if source == "fx":
+        fx = Prices(fx)
+    else:
+        marks = Prices(marks)
+    point = ledger.snapshot(2, marks, fx)
+    assert point.equity == 1
+    assert not point.accounts[z[:2]]["positions"]
