@@ -48,6 +48,19 @@ def test_tie_break_block_mode_and_clock_reversal():
         Event("ack", "X", 5, None, 6)
 
 
+def test_out_of_window_requests_still_count_toward_the_event_budget():
+    class Future:
+        def on_tick(self, event):
+            yield Event("arrival", "X", 11, "first", 11)
+            yield Event("arrival", "X", 12, "second", 12)
+
+    tape = [Event("tick", "X", 9), Event("tick", "X", 99)]
+    with pytest.raises(ValueError, match="event budget"):
+        run(tape, Future(), until_ns=10, max_events=2)
+    log = run(tape, Future(), until_ns=10, max_events=3)
+    assert [e.data for e in log[0].requests] == ["first", "second"]
+
+
 def test_native_clock_and_feed():
     epoch = 10**18
     feed = Feed(

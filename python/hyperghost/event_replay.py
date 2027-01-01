@@ -93,12 +93,17 @@ def run(
     queue = []
     seq = count()
 
-    def push(event):
-        if until_ns is not None and event.recv_ns > until_ns:
+    def push(event, *, requested=False):
+        outside = until_ns is not None and event.recv_ns > until_ns
+        # Strategy requests stay in the decision log past the cutoff.
+        # Charge them to the same budget even when they skip the heap.
+        if outside and not requested:
             return
         index = next(seq)
         if index >= max_events:
             raise ValueError("replay event budget exhausted")
+        if outside:
+            return
         heapq.heappush(
             queue, (event.recv_ns, PRIORITY[event.kind], index, deepcopy(event))
         )
@@ -135,7 +140,7 @@ def run(
                 or (child.kind == "timer" and child.recv_ns == now)
             ):
                 raise ValueError("invalid or retroactive event")
-            push(child)
+            push(child, requested=not private)
             if not private:
                 requests.append(deepcopy(child))
         if not private:
