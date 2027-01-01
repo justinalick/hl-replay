@@ -125,17 +125,20 @@ class QueueReader:
             if not row:
                 raise ValueError("unknown or incomplete order snapshot")
             if isinstance(row[0], str):
-                # Historical block changes and tapes created before compression.
+                # Legacy rows are standalone, never delta parents. Returning
+                # one here would silently discard every newer queue change.
+                if patches:
+                    raise ValueError("invalid queue ancestry")
                 self.previous = None
                 return json.loads(row[0])
             try:
                 parent, keys, changed = json.loads(zlib.decompress(row[0]))
-            except zlib.error as exc:
+            except (zlib.error, ValueError, TypeError) as exc:
                 raise ValueError("corrupt queue snapshot") from exc
             patches.append((keys, changed))
             if parent is None:
                 break
-            if parent >= seq:
+            if type(parent) is not int or parent < 1 or parent >= seq:
                 raise ValueError("invalid queue ancestry")
             if self.previous and self.previous[:2] == (version, parent):
                 depth, prior = self.previous[2:]
@@ -146,10 +149,15 @@ class QueueReader:
             seq = parent
         else:
             raise ValueError("missing queue keyframe")
-        for keys, changed in reversed(patches):
-            for rows in changed:
-                levels[(rows[0]["side"], rows[0]["px"])] = rows
-            levels = {tuple(key): levels[tuple(key)] for key in keys}
+        try:
+            for keys, changed in reversed(patches):
+                for rows in changed:
+                    levels[(rows[0]["side"], rows[0]["px"])] = rows
+                levels = {tuple(key): levels[tuple(key)] for key in keys}
+                if len(levels) != len(keys):
+                    raise ValueError("duplicate queue level")
+        except (IndexError, KeyError, TypeError) as exc:
+            raise ValueError("incomplete queue snapshot") from exc
         if cacheable:
             self.previous = version, target, depth + len(patches), levels
         return [order for rows in levels.values() for order in rows]
