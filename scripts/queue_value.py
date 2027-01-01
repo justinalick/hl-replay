@@ -224,10 +224,16 @@ def cmd_pooled(a):
             if coin in (name.split("_")[0], "pooled"):
                 dsum[0] = dsum[0] + np.array(v["dollars"])
         x = dsum[0]  # (side, dband, h, field)
+        def balanced(b, h, field):
+            # Each side carries half the weight. A missing side has no rate.
+            if not x[:, b, h, 0].all():
+                return None
+            return float(0.5 * sum(x[s, b, h, field] / x[s, b, h, 0] for s in (0, 1)))
+
         out.setdefault("by_dollars_ahead", {})[coin] = {
             hn: [{"twins": float(x[:, b, h, 0].sum()),
-                  "p_fill": float(0.5 * sum(x[s_, b, h, 1] / x[s_, b, h, 0] for s_ in (0, 1))),
-                  "value_bps": float(0.5 * sum(x[s_, b, h, 2] / x[s_, b, h, 0] for s_ in (0, 1)))}
+                  "p_fill": balanced(b, h, 1),
+                  "value_bps": balanced(b, h, 2)}
                  for b in range(4)]
             for h, hn in enumerate(HORIZONS)
         }
@@ -289,18 +295,19 @@ def report(out):
     for coin, by_h in out["by_dollars_ahead"].items():
         for hn, cells in by_h.items():
             print(f"| {coin} | {hn} | " + " | ".join(
-                f"{c['value_bps']:+.3f} bps, P(fill) {c['p_fill']:.3f}, n {c['twins']:.0f}" for c in cells) + " |")
+                (f"n/a, n {c['twins']:.0f}" if c["p_fill"] is None else
+                 f"{c['value_bps']:+.3f} bps, P(fill) {c['p_fill']:.3f}, n {c['twins']:.0f}") for c in cells) + " |")
     print("\n## Robustness (D, bps)\n")
     print("| | " + " | ".join(next(iter(out["robustness"].values())).keys()) + " |")
     print("|---|" + "---|" * 4)
     for k, r in out["robustness"].items():
         print(f"| {k} | " + " | ".join(fmt(e) for e in r.values()) + " |")
     print("\n## Per day, D at 10 s (bps)\n")
-    days = sorted(next(iter(out["per_day"].values())))
+    days = sorted({d for values in out["per_day"].values() for d in values})
     print("| coin | " + " | ".join(days) + " |")
     print("|---|" + "---|" * len(days))
     for coin, v in out["per_day"].items():
-        print(f"| {coin} | " + " | ".join(f"{v[d]:+.2f}" for d in days) + " |")
+        print(f"| {coin} | " + " | ".join(f"{v[d]:+.2f}" if d in v else "n/a" for d in days) + " |")
 
 
 # ------------------------------------------------------------------ coverage
