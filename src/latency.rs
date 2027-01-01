@@ -119,9 +119,9 @@ impl Observer for ReactState {
                 seen.filled = true;
                 self.fill_side[key.0] = true;
             }
-            EventKind::Remove {
-                reason: RemoveReason::Cancel,
-            } => seen.canceled = true,
+            // A trade followed by any non-fill removal, including a
+            // system cancel, does not establish that fills swept the level.
+            EventKind::Remove { .. } => seen.canceled = true,
             _ => {}
         }
         // An owner action at a waiting price is a reaction.
@@ -422,6 +422,40 @@ pub fn markout_sums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_fill_then_a_nontrade_removal_is_not_a_sweep() {
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(100), Sz(2), None).unwrap();
+        for reason in [
+            RemoveReason::SystemCancel(1),
+            RemoveReason::Unknown,
+            RemoveReason::Cancel,
+            RemoveReason::Fill,
+        ] {
+            let fill = Event {
+                ts_ns: 1,
+                block: None,
+                seq: 0,
+                oid: 1,
+                side: Side::Bid,
+                px: Px(100),
+                kind: EventKind::Fill {
+                    before: Sz(2),
+                    after: Sz(u64::from(reason != RemoveReason::Fill)),
+                },
+                class: Class::Taker,
+            };
+            let remove = Event {
+                seq: 1,
+                kind: EventKind::Remove { reason },
+                ..fill
+            };
+            let d = reaction_delays(book.clone(), &[fill, remove]).unwrap();
+            assert_eq!(d.sweeps[0][0], u64::from(reason == RemoveReason::Fill));
+            assert_eq!(d.placebo[0][0], 0);
+        }
+    }
 
     #[test]
     fn markout_deadline_keeps_only_fills_with_a_mid() {
