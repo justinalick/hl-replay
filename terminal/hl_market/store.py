@@ -200,33 +200,37 @@ def _export_locked(db, root):
         stage = work / "data"
         stage.mkdir()
         cur = db.execute(f"SELECT {FIELDS} FROM events ORDER BY seq")
-        count = 0
-        while rows := cur.fetchmany(10000):
-            frame = pl.DataFrame(
-                rows,
-                schema={
-                    "seq": pl.Int64,
-                    "coin": pl.String,
-                    "kind": pl.String,
-                    "recv": pl.Int64,
-                    "exchange_ms": pl.Int64,
-                    "payload": pl.String,
-                },
-                orient="row",
-            )
-            frame = frame.with_columns(
-                pl.from_epoch("recv", time_unit="ms").dt.date().alias("utc")
-            )
-            for (coin, day), chunk in frame.partition_by(
-                ["coin", "utc"], as_dict=True
-            ).items():
-                folder = stage / coin.encode().hex() / str(day)
-                folder.mkdir(parents=True, exist_ok=True)
-                chunk.write_parquet(
-                    folder / f"{chunk['seq'][0]}.parquet", compression="zstd"
+        try:
+            count = 0
+            while rows := cur.fetchmany(10000):
+                frame = pl.DataFrame(
+                    rows,
+                    schema={
+                        "seq": pl.Int64,
+                        "coin": pl.String,
+                        "kind": pl.String,
+                        "recv": pl.Int64,
+                        "exchange_ms": pl.Int64,
+                        "payload": pl.String,
+                    },
+                    orient="row",
                 )
-            count += len(rows)
-        cur.close()
+                frame = frame.with_columns(
+                    pl.from_epoch("recv", time_unit="ms").dt.date().alias("utc")
+                )
+                for (coin, day), chunk in frame.partition_by(
+                    ["coin", "utc"], as_dict=True
+                ).items():
+                    folder = stage / coin.encode().hex() / str(day)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    chunk.write_parquet(
+                        folder / f"{chunk['seq'][0]}.parquet", compression="zstd"
+                    )
+                count += len(rows)
+        finally:
+            # A retained export exception can keep the cursor and its
+            # WAL snapshot alive long after the staging area is removed.
+            cur.close()
         (stage / "manifest.json").write_text(
             json.dumps(
                 {"schema": 1, "rows": count, "time_unit": "ms", "coin_path": "UTF-8 hex"}
