@@ -129,7 +129,13 @@ class DecisionGate:
         return None
 
     def _check(self):
-        if self.deadline is not None and (reason := self._expiry()):
+        if self.deadline is None:
+            # Timer ticks while inhibited can see a later clock than the
+            # next marker. Retain that evidence without issuing a new stop.
+            if self.last is not None and not (self.failed or self.closed):
+                self._age_at(self.clock.monotonic_ns())
+            return None
+        if reason := self._expiry():
             self._inhibit(reason)
         return self.last if self.deadline is not None and not (
             self.reason or self.failed or self.pending or self.closed) else None
