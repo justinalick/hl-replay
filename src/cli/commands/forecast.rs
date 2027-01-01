@@ -172,6 +172,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         details,
         timing,
     )?;
+    result["sz_decimals"] = json!(data.scale.sz_decimals);
+    result["window"]["checkpoints_checked"] = json!(report.checkpoints_checked);
+    result["window"]["checkpoints_beyond_data"] = json!(report.checkpoints_beyond_data);
     result["coin"] = json!(coin);
     println!("{result}");
     Ok(true)
