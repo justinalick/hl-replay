@@ -56,8 +56,8 @@ def read_twins(path):
 def band(t):
     if t["back"] == "1":
         return 5
-    share = int(t["ahead"]) / int(t["total"])
-    return min(int(share * 5), 4)
+    # A fractional place just below a cut can round up to the next fifth.
+    return min(5 * int(t["ahead"]) // int(t["total"]), 4)
 
 
 def outcomes(t):
