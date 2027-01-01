@@ -179,8 +179,23 @@ BASELINES = {"join_touch": JoinTouch, "inventory_skew": InventorySkew,
              "passive_then_cross": PassiveThenCross}
 
 
+_TOP = hyperghost._Replay.top_of_book
+_BLOCKS = hyperghost._Replay.blocks
+
+
+def _project_marks(replay, last, with_times):
+    # Adapters and overrides can supply their own view of the book.
+    if (type(replay) in (hyperghost.OxfordReplay, hyperghost.NodeReplay)
+            and getattr(replay.top_of_book, "__func__", None) is _TOP
+            and getattr(replay.blocks, "__func__", None) is _BLOCKS
+            and hasattr(replay._session, "_marks")):
+        return replay._session._marks(last, with_times)
+    top = replay.top_of_book()
+    return (top["ts_ns"].to_list() if with_times else []), _mids_from_top(top, last)
+
+
 def _mids(replay, last=None):
-    return _mids_from_top(replay.top_of_book(), last)
+    return _project_marks(replay, last, False)[1]
 
 
 def _mids_from_top(t, last):

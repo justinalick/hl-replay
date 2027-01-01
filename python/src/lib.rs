@@ -1030,6 +1030,44 @@ impl Session {
         report_dict(py, &r)
     }
 
+    /// Project only the positive best quotes needed by mark-based studies.
+    #[pyo3(signature = (last, with_times))]
+    fn _marks(
+        &self,
+        py: Python<'_>,
+        mut last: Option<f64>,
+        with_times: bool,
+    ) -> PyResult<(Vec<u64>, Vec<Option<f64>>)> {
+        py.detach(|| {
+            let mut book = self.seed.clone();
+            let mut times = Vec::new();
+            let mut mids = Vec::new();
+            let mut pos = 0;
+            while let Some(b) = next_block(&self.events, pos, mids.len() as u64) {
+                for e in &self.events[b.start..b.end] {
+                    book.apply(e)
+                        .map_err(|error| err(format!("event {}: {error}", e.seq)))?;
+                }
+                let best = |side| {
+                    book.levels_best_first(side)
+                        .find(|(_, level)| level.total > 0)
+                        .map(|(price, _)| price.0 as f64 / self.px_div)
+                };
+                if let (Some(bid), Some(ask)) = (best(Side::Bid), best(Side::Ask)) {
+                    if bid != 0.0 && ask != 0.0 && bid < ask {
+                        last = Some(bid.midpoint(ask));
+                    }
+                }
+                if with_times {
+                    times.push(b.ts_ns);
+                }
+                mids.push(last);
+                pos = b.end;
+            }
+            Ok((times, mids))
+        })
+    }
+
     /// Iterate the replay block by block; each item is up to `chunk` rows,
     /// one per block, with the top `depth` levels after the block.
     #[pyo3(signature = (depth = 1, chunk = 10_000))]
