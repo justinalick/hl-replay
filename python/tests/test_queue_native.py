@@ -74,3 +74,36 @@ def test_only_the_replacement_trades(tmp_path, native):
     # no longer has a full observation window. Only the first add remains.
     result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=3000.0000001)
     assert result.select("orders", "filled").rows() == [(1, 0)]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_decimal_queue_ties_do_not_depend_on_order_partition(tmp_path, native):
+    import json
+
+    def write(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return path
+
+    def block(i, events):
+        return dict(block_number=i, block_time=f"2026-01-01T00:00:0{i}.0",
+                    local_time="x", events=events)
+
+    def orders(add):
+        # At 10, order 3 joins behind 0.1 + 0.2. At 9, order 5 joins behind 0.3.
+        sizes = ["0.1", "0.2", "1", "0.3", "1"]
+        return [dict(user="u", coin="X", side="B", oid=i, px="10" if i <= 3 else "9",
+                     raw_book_diff={"new": {"sz": sz}} if add else "remove")
+                for i, sz in enumerate(sizes, 1)]
+
+    snapshots = [write(name, [[["X", [[], []]]]]) for name in ("start", "end")]
+    replay = hg.NodeReplay(write("d", [block(1, orders(True)), block(2, orders(False))]),
+                           write("f", [block(1, []), block(2, [])]), snapshots, "X", 2,
+                           heights=[0, 2])
+
+    class Wrapper:
+        events = replay.events
+        book_at = replay.book_at
+
+    result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=500, bins=5)
+    assert result.select("ahead_min", "orders").rows() == [(0.0, 2), (0.1, 1), (0.3, 2)]

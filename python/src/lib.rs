@@ -795,8 +795,8 @@ impl Session {
     }
 
     /// One observation per eligible add, measured immediately after priority
-    /// insertion. Keep the frame implementation's FIFO float accumulation so
-    /// equal sizes stay in the same rank bin.
+    /// insertion. Sum lots before converting to display units so equal
+    /// queues stay tied regardless of how many orders make up each one.
     #[pyo3(signature = (horizon, *, fractional=false))]
     fn queue_observations(
         &self,
@@ -822,7 +822,7 @@ impl Session {
             let mut filled = Vec::new();
             for e in self.events.iter() {
                 book.apply(e).map_err(err)?;
-                match e.kind {
+                let size = match e.kind {
                     EventKind::Fill { .. } => {
                         if let Some((i, start)) = pending.remove(&e.oid) {
                             filled[i] = (start..=start + horizon).contains(&e.ts_ns);
@@ -833,17 +833,17 @@ impl Session {
                         pending.remove(&e.oid);
                         continue;
                     }
-                    EventKind::Add { .. } if covered(end - e.ts_ns) => {}
-                    _ => continue,
-                }
-                let mut size = 0.0;
-                for (oid, sz) in book.iter_level_orders(e.side, e.px) {
-                    if oid == e.oid {
-                        break;
+                    EventKind::Add { sz, insert_before } if covered(end - e.ts_ns) => {
+                        if insert_before.is_none() {
+                            // A tail add has the entire previous level ahead.
+                            book.level(e.side, e.px).expect("just added").total - sz.0
+                        } else {
+                            book.queue_ahead(e.oid).expect("just added").0
+                        }
                     }
-                    size += sz.0 as f64 / self.sz_div;
-                }
-                ahead.push(size);
+                    _ => continue,
+                };
+                ahead.push(size as f64 / self.sz_div);
                 pending.insert(e.oid, (filled.len(), e.ts_ns));
                 filled.push(false);
             }
