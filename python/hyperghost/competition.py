@@ -107,12 +107,19 @@ class Competition:
             for pos in self.positions.values():
                 if market in pos:
                     pos[market] = 0
+        # Group only our keys, in submission order. Check each request
+        # when building the view, as an earlier player can withdraw orders.
+        orders = {}
+        for key, owner in self._owners.items():
+            orders.setdefault(owner, []).append(key)
         actions = []
         offset = self.round % len(self.players) if self.rotate else 0
         self.round += 1
         for name, fn in self.players[offset:] + self.players[:offset]:
             own = tuple(
-                (k, r, d.states[k]) for k, r in d.open.items() if self._owners.get(k) == name
+                (key, request, d.states[key])
+                for key in orders.get(name, ())
+                if (request := d.open.get(key)) is not None
             )
             fills = tuple(executions.get(name, ()))
             pos = self.positions[name]
