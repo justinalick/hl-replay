@@ -165,7 +165,19 @@ class Margin:
         for f in d.new_fills:
             if f.key.market in self.pools:
                 self.post(f.key.market, -f.signed * f.price)
-        self.history.append((d.ts_ns, {a: self.health(d, a) for a in self.cash}))
+        # A later pool's mark can deliver funding for an earlier pool.
+        # Include those payments without invoking any price source twice.
+        health = {}
+        balances = {}
+        for pool in self.cash:
+            health[pool] = self.health(d, pool)
+            balances[pool] = self.cash[pool]
+        for pool, balance in balances.items():
+            delta = self.cash[pool] - balance
+            if delta:
+                h = health[pool]
+                health[pool] = h._replace(equity=h.equity + delta)
+        self.history.append((d.ts_ns, health))
 
 
 _DEFAULT_PRICE = Margin.price
