@@ -125,7 +125,12 @@ class Journal:
 
     @staticmethod
     def verify(db, seq=0, prev=""):
-        for row in db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (seq,)):
+        rows = (
+            db.execute("SELECT * FROM events ORDER BY seq")
+            if seq == 0
+            else db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (seq,))
+        )
+        for row in rows:
             seq += 1
             prev = digest(prev, seq, row["kind"], row["body"])
             if row["seq"] != seq or prev != row["hash"]:
