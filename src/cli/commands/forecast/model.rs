@@ -53,6 +53,26 @@ fn solve(mut h: [Vector; 9], mut rhs: Vector) -> Vector {
     rhs
 }
 
+// Keep the two design widths constant in the hot loop so the compiler
+// can unroll each outer product. The first column is the intercept.
+fn accumulate<const WIDTH: usize>(
+    data: &[(Vector, f64)],
+    beta: &Vector,
+    grad: &mut Vector,
+    h: &mut [Vector; 9],
+) {
+    for (x, y) in data {
+        let p = sigmoid(dot(x, beta));
+        for i in 0..WIDTH {
+            grad[i] += (p - y) * x[i];
+            let w = p * (1. - p) * x[i];
+            for j in 0..WIDTH {
+                h[i][j] += w * x[j];
+            }
+        }
+    }
+}
+
 fn loss(data: &[(Vector, f64)], beta: &Vector) -> f64 {
     let ridge = beta[1..].iter().map(|b| b * b).sum::<f64>() / 2.;
     data.iter().fold(ridge, |acc, (x, y)| {
@@ -95,15 +115,9 @@ pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
         for (i, row) in h.iter_mut().enumerate().skip(1) {
             row[i] = 1.;
         }
-        for (x, y) in &data {
-            let p = sigmoid(dot(x, beta));
-            for i in 0..=n_features {
-                grad[i] += (p - y) * x[i];
-                let w = p * (1. - p) * x[i];
-                for j in 0..=n_features {
-                    h[i][j] += w * x[j];
-                }
-            }
+        match n_features {
+            2 => accumulate::<3>(&data, beta, &mut grad, &mut h),
+            _ => accumulate::<9>(&data, beta, &mut grad, &mut h),
         }
         let step = solve(h, grad);
         if dot(&grad, &step) < 1e-9 {
