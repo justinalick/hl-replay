@@ -1053,10 +1053,12 @@ impl Session {
                         .find(|(_, level)| level.total > 0)
                         .map(|(price, _)| price.0 as f64 / self.px_div)
                 };
-                if let (Some(bid), Some(ask)) = (best(Side::Bid), best(Side::Ask)) {
-                    if bid != 0.0 && ask != 0.0 && bid < ask {
-                        last = Some(bid.midpoint(ask));
-                    }
+                if let (Some(bid), Some(ask)) = (best(Side::Bid), best(Side::Ask))
+                    && bid != 0.0
+                    && ask != 0.0
+                    && bid < ask
+                {
+                    last = Some(bid.midpoint(ask));
                 }
                 if with_times {
                     times.push(b.ts_ns);
