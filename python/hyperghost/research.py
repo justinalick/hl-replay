@@ -329,6 +329,8 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
     infinity = float("inf")
     for t, u, x, y in intervals:
         dt = index(u) - index(t)
+        if dt < 0:
+            raise ValueError("book timestamps must be nondecreasing")
         # Bound both sides without narrowing integer ticks to floats.
         if x and y and 0 < x < y and y != infinity:
             used = min(dt, max_age_ns)
