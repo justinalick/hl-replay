@@ -963,8 +963,9 @@ class _Replay:
             chunk = _events_table(self._session, offset, size, types)
             if chunk.height == 0:
                 break
-            yield chunk
+            # The caller can extend the frame in place before resuming.
             offset += chunk.height
+            yield chunk
 
     def events(self) -> pl.DataFrame:
         """Every joined book event in stream order.
