@@ -3,8 +3,9 @@
 Install RollingFees([(0,150,450),(5000000,-10,300)]) for illustrative
 maker/taker rates in ppm and inclusive volume floors in micro-dollars.
 Use one account, USD quotes, historical weights and signed adjustments.
-history maps UTC day numbers to prior weighted volume. Supply prior days
-for a warm start. Fee changes take effect at midnight after completed
+history maps UTC day numbers to prior weighted volume as integers or
+Fractions. Supply completed days from volume for a warm start.
+Fee changes take effect at midnight after completed
 days, never midway through a block. Priority is recorded separately,
 including orders that never trade. Totals in micro-dollars as Fractions.
 """
@@ -32,7 +33,7 @@ class RollingFees:
             or self.tiers[0][0] != 0
             or any(a[0] >= b[0] for a, b in zip(self.tiers, self.tiers[1:]))
             or any(
-                type(k) is not int or type(v) is not int or v < 0
+                type(k) is not int or type(v) not in (int, Fraction) or v < 0
                 for k, v in self.volume.items()
             )
             or any(type(w) is not int or w <= 0 for w in self.weights.values())

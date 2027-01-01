@@ -53,3 +53,32 @@ def test_fee_clock_requires_nonnegative_nanoseconds(invalid):
     with pytest.raises(ValueError, match="clock"):
         fees.advance(invalid)
     assert fees.day is None
+
+
+def test_warm_start_preserves_fractional_spot_volume_across_midnight():
+    tiers = [(0, 100, 200), (20_100_201, -5, 100)]
+    fees = RollingFees(tiers)
+    fill = NS(key=NS(market="@1"), price=10001, lots=100001, liquidity="maker")
+    block = NS(
+        ts_ns=DAY - 1,
+        updated=["@1"],
+        new_fills=[fill],
+        priority=lambda m: (0, 0),
+        decimals=lambda m: (4, 4),
+    )
+    fees.on_block(block)
+    assert fees.volume[0] == Fraction(1_000_110_001, 100)
+    resumed = RollingFees(tiers, history=fees.volume)
+    # The two days add up to the inclusive tier floor exactly. Rounding
+    # down the first day's volume would miss the rebate by one quote atom.
+    block.ts_ns = DAY
+    fill.price = 10099
+    for ledger in (fees, resumed):
+        ledger.on_block(block)
+        assert ledger.advance(2 * DAY) == tiers[1]
+
+
+@pytest.mark.parametrize("bad", [Fraction(-1, 100), 1.0, True])
+def test_fee_history_requires_exact_nonnegative_volume(bad):
+    with pytest.raises(ValueError, match="invalid fee schedule"):
+        RollingFees([(0, 100, 200)], history={0: bad})
