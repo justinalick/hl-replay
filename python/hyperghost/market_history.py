@@ -42,7 +42,12 @@ class Definition:
             _int(x, 1)
         for x in (self.maker_ppm, self.taker_ppm):
             _int(x, -1000000)
-        tiers = tuple(tuple(row) for row in self.tiers)
+        try:
+            tiers = tuple(tuple(row) for row in self.tiers)
+        except TypeError as exc:
+            raise ValueError("expected pairs of tier bounds and leverage") from exc
+        if any(len(row) != 2 for row in tiers):
+            raise ValueError("expected pairs of tier bounds and leverage")
         if not tiers or tiers[0][0] != 0:
             raise ValueError("need base tier")
         previous = -1
