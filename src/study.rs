@@ -844,6 +844,10 @@ impl Observer for State {
             }
             _ => {}
         }
+        // Attribute the last trade before forgetting this lifetime.
+        if matches!(e.kind, EventKind::Remove { .. }) {
+            self.post_only.remove(&e.oid);
+        }
         self.pos += 1;
     }
 
