@@ -78,3 +78,23 @@ fn review_rejects_repeated_fields_in_fills_and_intents() {
     assert!(review(fills, None).is_err());
     assert!(review("[]", Some(intent)).is_err());
 }
+
+#[test]
+fn review_rejects_separators_in_money_fields() {
+    use hyperghost::review::{review, review_with_marks};
+    let valid = serde_json::json!({
+        "coin":"X","side":"B","tid":1,"oid":2,
+        "px":"10.00","sz":"2","fee":"-0.05","feeToken":"USDC"
+    });
+    let text = |row| serde_json::json!([row]).to_string();
+    let ok = text(valid.clone());
+    assert_eq!(review(&ok, None).unwrap()["groups"][0]["quote"], "20");
+    assert_eq!(review_with_marks(&ok, None).unwrap()[1][0]["px"], "10.00");
+    for (key, bad) in [("px", "10__0"), ("sz", "2_"), ("fee", "-0._05")] {
+        let mut row = valid.clone();
+        row[key] = bad.into();
+        let input = text(row);
+        assert!(review(&input, None).is_err(), "{key} accepted {bad}");
+        assert!(review_with_marks(&input, None).is_err());
+    }
+}
