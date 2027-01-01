@@ -1317,18 +1317,22 @@ pub struct Waiter {
 }
 
 impl Waiter {
-    /// As [`Live::wait`].
+    /// As [`Live::wait`]. Clones share one receiver. If another call is
+    /// already waiting, fall back to polling for this turn.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> bool {
         let Some(rx) = &self.woken else {
             std::thread::sleep(self.poll_every.min(timeout));
             return false;
         };
-        let Ok(rx) = rx.lock() else {
+        let timeout = self.rescan_every.min(timeout);
+        // Blocking on the receiver lock could spend another waiter's
+        // entire timeout before even starting our own.
+        let Ok(rx) = rx.try_lock() else {
             std::thread::sleep(self.poll_every.min(timeout));
             return false;
         };
-        rx.recv_timeout(self.rescan_every.min(timeout)).is_ok()
+        rx.recv_timeout(timeout).is_ok()
     }
 }
 
@@ -3829,6 +3833,32 @@ mod tests {
             5
         );
         assert_eq!(stream_mask(&roots, Path::new("checkpoint")), usize::MAX);
+    }
+
+    #[test]
+    fn cloned_waiter_does_not_queue_behind_another_wait() {
+        let (wake, rx) = std::sync::mpsc::sync_channel(1);
+        let woken = Arc::new(Mutex::new(rx));
+        let waiter = Waiter {
+            woken: Some(Arc::clone(&woken)),
+            rescan_every: Duration::from_secs(30),
+            poll_every: Duration::from_secs(30),
+        };
+        let other = waiter.clone();
+        let held = woken.lock().unwrap();
+        wake.try_send(()).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let zero = other.wait(Duration::ZERO);
+            let short = other.wait(Duration::from_millis(1));
+            done.send((zero, short)).unwrap();
+        });
+        // Both calls must finish while the first waiter still owns the lock.
+        let calls = result.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        thread.join().unwrap();
+        assert_eq!(calls.unwrap(), (false, false));
+        assert!(waiter.wait(Duration::ZERO));
     }
 
     #[test]
