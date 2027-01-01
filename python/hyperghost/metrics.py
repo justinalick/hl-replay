@@ -346,9 +346,19 @@ def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
     has already moved, so short horizons include the trade's own impact.
     Fills are maker-side only: the taker's markout is the negative.
     """
-    hs = [Fraction(str(h)) for h in horizons_ms]
-    if not hs or any(h <= 0 for h in hs):
-        raise ValueError("horizons_ms must be positive")
+    error = "horizons_ms must be an iterable of positive durations"
+    if isinstance(horizons_ms, (str, bytes, bytearray)):
+        raise ValueError(error)
+    hs = []
+    try:
+        for h in horizons_ms:
+            if isinstance(h, (bool, str, bytes)):
+                raise ValueError(error)
+            hs.append(Fraction(str(h)))
+    except (TypeError, ValueError, ZeroDivisionError) as exc:
+        raise ValueError(error) from exc
+    if not hs or min(hs) <= 0:
+        raise ValueError(error)
     from . import NodeReplay, OxfordReplay
 
     if type(replay) in (NodeReplay, OxfordReplay):
