@@ -603,6 +603,23 @@ impl Book {
         }
     }
 
+    /// Walk from the newest position towards the front without copying the queue.
+    pub(crate) fn iter_level_orders_rev(
+        &self,
+        side: Side,
+        px: Px,
+    ) -> impl Iterator<Item = SnapOrder> + '_ {
+        let mut slot = self.levels_ref(side).get(px).map_or(NIL, |l| l.tail);
+        std::iter::from_fn(move || {
+            if slot == NIL {
+                return None;
+            }
+            let node = &self.nodes[slot as usize];
+            slot = node.prev;
+            Some((node.oid, node.sz))
+        })
+    }
+
     /// Total size resting ahead of `oid` in its level.
     pub fn queue_ahead(&self, oid: u64) -> Option<Sz> {
         Some(self.sum_before(self.nodes[*self.index.get(&oid)? as usize].prev))
