@@ -92,7 +92,7 @@ pub struct MultiReplay<'a> {
     by_coin: FxHashMap<String, usize>,
     heap: BinaryHeap<Key>,
     by_time: bool,
-    failed: bool,
+    failure: Option<MarketError>,
 }
 
 impl<'a> MultiReplay<'a> {
@@ -126,7 +126,7 @@ impl<'a> MultiReplay<'a> {
             by_time: false,
             replays,
             by_coin,
-            failed: false,
+            failure: None,
         };
         for i in 0..multi.replays.len() {
             multi.queue_next(i);
@@ -204,7 +204,7 @@ impl<'a> MultiReplay<'a> {
     /// An error ends the replay: every call after the first `Some(Err(_))`
     /// returns `None`.
     pub fn step(&mut self) -> Option<Result<MarketBlock, MarketError>> {
-        if self.failed {
+        if self.failure.is_some() {
             return None;
         }
         let Reverse((_, _, i)) = self.heap.pop()?;
@@ -215,12 +215,13 @@ impl<'a> MultiReplay<'a> {
                 Some(Ok(MarketBlock { market: i, block }))
             }
             Err(error) => {
-                self.failed = true;
-                Some(Err(MarketError {
+                let failure = MarketError {
                     market: i,
                     coin: self.markets[i].coin.clone(),
                     error,
-                }))
+                };
+                self.failure = Some(failure.clone());
+                Some(Err(failure))
             }
         }
     }
@@ -230,11 +231,14 @@ impl<'a> MultiReplay<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the first [`MarketError`].
+    /// Returns the first [`MarketError`], including an earlier failed step.
     pub fn run(
         &mut self,
         mut on_block: impl FnMut(&Market, &Book, &MarketBlock),
     ) -> Result<u64, MarketError> {
+        if let Some(err) = &self.failure {
+            return Err(err.clone());
+        }
         let mut n = 0;
         while let Some(b) = self.step() {
             let b = b?;
