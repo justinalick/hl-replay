@@ -1976,14 +1976,24 @@ impl WindowReader {
                 // the tail now, keeping this line hidden if validation fails.
                 self.next = None;
                 self.pos = self.out.len();
-                while self.next_block()?.is_some() {}
-                // Past `to`, up to `scan_to`: as a window ending there
-                // would, every block below the highest held must be there.
-                if let Some(high) = self.high {
-                    let end = high.min(self.scan_to);
-                    if let Some(m) = (b..=end).skip(1).find(|x| !self.seen.contains_key(x)) {
-                        return Err(Self::gap(m, high));
+                // Keep following the ordered stream even when another
+                // input ended early. A block seen only before its predecessor
+                // cannot fill a gap, but a later identical copy can.
+                let mut through = b;
+                while let Some(next) = self.next_block()? {
+                    if through.checked_add(1) == Some(next) {
+                        through = next;
                     }
+                }
+                if let Some(high) = self.high.filter(|&high| through < high.min(self.scan_to)) {
+                    let missing = through + 1;
+                    if self.seen.contains_key(&missing) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("block {missing} is only before block {through}, out of order"),
+                        ));
+                    }
+                    return Err(Self::gap(missing, high));
                 }
             } else {
                 self.next = Some(b + 1);
