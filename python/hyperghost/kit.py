@@ -24,6 +24,7 @@ one intent (IOC, slices, passive with fallback), use
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib
 import itertools
@@ -435,7 +436,8 @@ def _simulate_together(windows, jobs):
     opts = dict(jobs[0]["simulate"])
     opts.pop("latency", None)
     return hyperghost._segments(
-        windows, [(_strategy_class(j["strategy"])(**j["params"]), j["simulate"].get("latency", 1)) for j in jobs],
+        windows, [(_strategy_class(j["strategy"])(**copy.deepcopy(j["params"])), j["simulate"].get("latency", 1))
+                  for j in jobs],
         **opts)
 
 
@@ -455,7 +457,8 @@ def _run(job, *, cache=_CACHE):
     r, marks = cache[key]
     if marks is not None and "bounds" in job and (r._coin, *r._session.node_bounds) != job["bounds"]:
         raise ValueError("window bounds changed after preflight")
-    strat = _strategy_class(job["strategy"])(**job["params"])
+    # Nested JSON settings can be shared across variants, rows and the saved config.
+    strat = _strategy_class(job["strategy"])(**copy.deepcopy(job["params"]))
     opts = dict(job["simulate"])
     if isinstance(r, dict):  # an archive: stream it, one interval in memory
         from . import data
