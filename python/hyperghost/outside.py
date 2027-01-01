@@ -325,6 +325,7 @@ class _Run(hyperghost.Strategy):
         self.prices: list[int] = []
         self.rows: dict[str, list[int]] = {n: [] for n in feeds}
         self._known = dict.fromkeys(hedges, Fraction(0))
+        self._cash = dict.fromkeys(hedges, Fraction(0))
         self.sent: list[dict] = []
         self.pending: list[dict] = []
         self.position = dict.fromkeys(hedges, 0.0)
@@ -402,6 +403,11 @@ class _Run(hyperghost.Strategy):
         # Keep the exact fill until credited. A partial fill can round up
         # to the requested size in the public float column.
         amount = filled if isinstance(filled, Fraction) else Fraction(str(filled))
+        # Cash includes even hedges whose replies arrive after the run.
+        # Summing rounded products can give a flat round trip a profit.
+        if amount:
+            value = amount * Fraction(str(px))
+            self._cash[name] += value if side == "sell" else -value
         self.pending.append(dict(h, filled=amount))
         return h
 
@@ -455,9 +461,8 @@ class _Run(hyperghost.Strategy):
         pnl = {}
         for name, v in self.venues.items():
             mine = [h for h in self.sent if h["feed"] == name]
-            sign = lambda h: 1.0 if h["side"] == "buy" else -1.0
             pos = float(positions[name])
-            cash = -math.fsum(sign(h) * h["filled"] * h["px"] for h in mine if h["px"] is not None)
+            cash = float(self._cash[name])
             fees = math.fsum(h["fee"] for h in mine)
             mark = None
             if self.seen:
@@ -466,11 +471,14 @@ class _Run(hyperghost.Strategy):
                 at = int(q["exch_ns"].search_sorted(end, side="right")) - 1
                 if at >= 0 and end - q["exch_ns"][at] <= _ns(v.max_quote_age_ms, "max_quote_age_ms"):
                     b, a = q["bid"][at], q["ask"][at]
-                    mark = None if b is None or a is None else (b + a) / 2
-            flat = pos == 0
-            inv = 0.0 if flat else None if mark is None else pos * mark
-            gross = None if inv is None else cash + inv
-            pnl[name] = {"position": pos, "cash": cash, "mark": mark, "inventory": inv,
+                    if b is not None and a is not None:
+                        mark = (Fraction(str(b)) + Fraction(str(a))) / 2
+            # Value inventory on the same decimal basis as executions.
+            # Round once after combining the two legs of gross PnL.
+            inv = Fraction(0) if not positions[name] else None if mark is None else positions[name] * mark
+            gross = None if inv is None else float(self._cash[name] + inv)
+            pnl[name] = {"position": pos, "cash": cash, "mark": None if mark is None else float(mark),
+                         "inventory": None if inv is None else float(inv),
                          "gross": gross, "fees": fees, "net": None if gross is None else gross - fees,
                          "notional": math.fsum(h["filled"] * h["px"] for h in mine if h["px"] is not None),
                          "hedges": len(mine), "unfilled": sum(h["status"] != "filled" for h in mine)}
