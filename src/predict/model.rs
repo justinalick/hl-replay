@@ -136,6 +136,21 @@ impl Fit {
             .values()
             .all(|h| h.len() == outcomes && h.iter().all(|b| b.len() == n + 1));
         if self.mean.len() == n && self.scale.len() == n && slopes {
+            // Each standardized feature is clipped. Bound the absolute
+            // sum in scoring order, including the intercept added last.
+            // Even finite slopes can otherwise yield inf - inf in softmax.
+            for b in self.beta.values().flatten() {
+                let bound = b[1..]
+                    .iter()
+                    .zip(&self.scale)
+                    .filter(|(_, scale)| **scale != 0.0)
+                    .map(|(v, _)| v.abs() * f64::from(CLIP))
+                    .sum::<f64>()
+                    + b[0].abs();
+                if !bound.is_finite() {
+                    return Err("model coefficients can overflow a clipped score".into());
+                }
+            }
             Ok(())
         } else {
             Err(format!("a model does not have {n} columns"))
@@ -191,8 +206,8 @@ impl Models {
     ///
     /// # Errors
     ///
-    /// The file is invalid, a column parameter overflows `f32`, or a model
-    /// does not fit this version's columns.
+    /// The file is invalid, a column parameter overflows `f32`, a clipped
+    /// score can overflow, or a model does not fit this version's columns.
     pub fn from_json(json: &str, coin: &str) -> Result<Option<Self>, String> {
         let mut fits: Fits = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let out = Self {
