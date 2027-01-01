@@ -39,3 +39,18 @@ def test_timing_difference_before_rounding(sign):
     short = _score(trace, 2, "fifo", "after", "predicted", 0)
     assert "gross_error" not in short
     assert short["actual"]["gross"] is None
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_flat_proportional_share_does_not_round_away_a_timing_gain(sign):
+    lots = 2**54
+    trace = dict(
+        divisor=1.0, marks=[[1, 200], [2, 200], [1_000_001, 202], [1_000_002, 204]],
+        orders=[dict(oid=1, excluded=False, actual=lots, predicted=lots, sign=sign),
+                dict(oid=2, excluded=False, actual=2, predicted=1, sign=sign)],
+        actual=[[1, 1, 100, lots, 0], [2, 1, 101, 1, 1], [2, 1, 101, 1, 2]],
+        predicted=[[1, 1, 100, lots - 4, 0], [1, 1, 100, 3, 1],
+                   [2, 1, 101, 1, 2], [1, 2, 100, 1, 3]],
+    )
+    result = _score(trace, 1, "proportional", "after", "predicted", 0)
+    assert result["gross_error"]["timing"] == sign
