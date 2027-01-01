@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
 const labels = [];
+let paints = 0;
 const ctx = {
-  setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {},
+  setTransform() {}, clearRect() { paints++; }, fillRect() {}, beginPath() {}, moveTo() {},
   lineTo() {}, stroke() {}, measureText() { return { width: 10 }; },
   fillText(text, x, _y, maxWidth) {
     labels.push(text);
@@ -206,3 +207,24 @@ for (let k = 1; k <= blocks; k++) {
     assert.equal(li.className.endsWith(" new"), li.title.startsWith(now), `${li.title} at block ${k}`);
   }
 }
+
+// Once the ladder is still, frames should leave the canvas alone. A
+// resize, seek, or step (even a resize-only order event) must repaint it.
+viewer.load(clipOf({ bids: [[-1, 2, 1]], asks: [] }, [[
+  [0, -1, KIND.RESIZE, -1, CLASS.MAKER],
+]]));
+viewer.draw();
+paints = 0;
+for (let i = 0; i < 10; i++) viewer.draw();
+assert.equal(paints, 0, "no idle repaints");
+elements.ladder.clientWidth++;
+viewer.draw();
+assert.equal(paints, 1);
+viewer.stepOnce();
+viewer.draw();
+assert.equal(paints, 2);
+viewer.seek(0);
+viewer.draw();
+assert.equal(paints, 3);
+viewer.draw();
+assert.equal(paints, 3);
