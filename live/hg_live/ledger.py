@@ -3,6 +3,7 @@
 import json
 from hashlib import sha256
 
+from .feed import address
 from ._oms import transition
 from .journal import encode
 from .strategy import integer, units
@@ -187,7 +188,8 @@ class Ledger:
                 return
             amount = integer(units(delta["usdc"], 8), 1)
             if delta["type"] == "subAccountTransfer":
-                source, dest = delta["user"].lower(), delta["destination"].lower()
+                source = address(delta["user"])
+                dest = address(delta["destination"])
                 if source == dest or self.j.account not in (source, dest):
                     raise ValueError("out of scope transfer")
                 if source == self.j.account:
