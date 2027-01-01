@@ -32,6 +32,18 @@ def test_clock_hook_before_liquidator_cannot_enter_a_breached_pool():
     assert early.tried and len(liq.attempts) == 1
 
 
+def test_same_cut_post_cannot_reuse_an_earlier_health_assessment():
+    from hyperghost.portfolio import Refused, Request
+
+    margin = Margin({"a": 0}, {"X": "a"}, {"X": [(0, 10)]}, {"X": 100})
+    liq = Liquidator(margin, {"X": (80, 120)})
+    desk = NS(positions={"X": 100}, open={}, new_fills=[], ts_ns=1)
+    liq.on_clock(desk)
+    margin.post("X", -9800)
+    with pytest.raises(Refused, match="pool in liquidation"):
+        liq.before_submit(desk, Request("X", "ask", 80, 10, "ioc", "strategy"))
+
+
 def test_partial_then_cooldown_sweep_and_slippage():
     a = Margin({"c": 0}, {"X": "c"}, {"X": [(0, 10)]}, {"X": 100})
     a.post("X", -9800)
