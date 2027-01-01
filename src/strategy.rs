@@ -489,8 +489,9 @@ impl<'a, S: Strategy> Runner<'a, S> {
     ///
     /// # Errors
     ///
-    /// Returns the first [`ReplayError`].
+    /// Returns the first [`ReplayError`], including an earlier failed step.
     pub fn run(&mut self) -> Result<u64, ReplayError> {
+        self.sim.replay().check_failure()?;
         while let Some(b) = self.step() {
             b?;
         }

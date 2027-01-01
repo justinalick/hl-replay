@@ -327,7 +327,7 @@ pub struct Replay<'a> {
     prev: Option<(u64, Option<u64>)>,
     cfg: ReplayConfig,
     gaps: Vec<Gap>,
-    failed: bool,
+    failure: Option<Box<ReplayError>>,
 }
 
 impl<'a> Replay<'a> {
@@ -341,7 +341,7 @@ impl<'a> Replay<'a> {
             prev: None,
             cfg,
             gaps: Vec::new(),
-            failed: false,
+            failure: None,
         }
     }
 
@@ -373,7 +373,7 @@ impl<'a> Replay<'a> {
     /// error.
     #[must_use]
     pub fn suspend(self) -> Option<ReplayCarry> {
-        (!self.failed && self.pos == self.events.len()).then_some(ReplayCarry {
+        (!self.is_failed() && self.pos == self.events.len()).then_some(ReplayCarry {
             book: self.book,
             next_index: self.next_index,
             prev: self.prev,
@@ -397,7 +397,7 @@ impl<'a> Replay<'a> {
             prev: carry.prev,
             cfg: carry.cfg,
             gaps: carry.gaps,
-            failed: false,
+            failure: None,
         }
     }
 
@@ -417,13 +417,22 @@ impl<'a> Replay<'a> {
     }
 
     pub(crate) fn is_failed(&self) -> bool {
-        self.failed
+        self.failure.is_some()
+    }
+
+    /// Consumers that run until step returns None must distinguish
+    /// exhaustion from an error returned by an earlier caller.
+    pub(crate) fn check_failure(&self) -> Result<(), ReplayError> {
+        if let Some(err) = self.failure.as_deref() {
+            return Err(err.clone());
+        }
+        Ok(())
     }
 
     /// Whether the replay failed or still has events to apply.
     #[must_use]
     pub fn failed_or_left(&self) -> bool {
-        self.failed || self.pos < self.events.len()
+        self.is_failed() || self.pos < self.events.len()
     }
 
     /// Index of the next event to apply: the first event of the next block.
@@ -446,11 +455,13 @@ impl<'a> Replay<'a> {
         &mut self,
         obs: &mut O,
     ) -> Option<Result<Block, ReplayError>> {
-        if self.failed {
+        if self.is_failed() {
             return None;
         }
         let out = self.apply_block(obs);
-        self.failed = matches!(out, Some(Err(_)));
+        if let Some(Err(err)) = &out {
+            self.failure = Some(Box::new(err.clone()));
+        }
         out
     }
 
@@ -506,8 +517,9 @@ impl<'a> Replay<'a> {
     /// # Errors
     ///
     /// Returns the first [`ReplayError`]: a gap when `fail_on_gap` is set, or an event
-    /// the book rejects.
+    /// the book rejects. A replay that already failed returns that same error.
     pub fn run(&mut self, mut on_block: impl FnMut(&Book, &Block)) -> Result<u64, ReplayError> {
+        self.check_failure()?;
         while let Some(b) = self.step() {
             let b = b?;
             on_block(&self.book, &b);

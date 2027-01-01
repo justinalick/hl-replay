@@ -659,6 +659,7 @@ impl Observer for Collect<'_> {
 ///
 /// A [`ReplayError`] if an event does not apply.
 pub fn distribution(mut replay: Replay<'_>, rates: &AloRates) -> Result<Distribution, ReplayError> {
+    replay.check_failure()?;
     let mut c = Collect {
         rates,
         d: Distribution::default(),
@@ -804,6 +805,7 @@ pub fn check_placements(
     mut replay: Replay<'_>,
     rates: &AloRates,
 ) -> Result<Placements, ReplayError> {
+    replay.check_failure()?;
     let mut c = Placed {
         rates,
         by_oid: rates.rate_map(),
