@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- `Delays` settings are read-only so saved parameters always match the native model. To adjust them, edit the result of `to_dict()` and pass it to `Delays.from_dict()`.
+- Live request IDs must be nonempty strings. Use the same string to charge and complete a request. This prevents SQLite from treating a boolean or integer as another request’s ID.
 - Event replay counts every callback output toward `max_events`, including requests and replies beyond the cutoff. In portfolio and unwind stress tests, a string in `offline` now refers to one market or venue. Pass a list for multiple outages.
 - Gateway client collections reject bare strings and bytes. Pass a one-element list or tuple for a single client.
 - The offline strategy adapter checks client IDs and native price and size conversions before dispatch. A reused ID, unknown cancellation or unrepresentable order leaves the entire batch unstaged.
@@ -178,6 +180,12 @@
 
 ### Fixed
 
+- Decimal fills at an inventory limit could leave the strategy quoting on the capped side. Trigger callbacks can now cancel or rearm exits without losing the new exit or raising a missing-key error. A callback error that stops the desk leaves the group retired, even if the trigger has no recorded result.
+- Segmented simulations reject a missing window even after a valid one. Quiet windows return a typed empty top of book, and sparse chunks keep numeric columns when a level is absent throughout the chunk.
+- Delay constants supplied as integer scalars now round-trip through JSON. Policy comparisons use the same priority rates for iterators, Series and lists.
+- Repair log views reflect committed invalidations and corrections at each row’s read. The extra lookup per row can make bulk scans slower.
+- Overlapping node downloads use private temporary files, and a failed manifest write preserves the previous copy. MCP reads sibling streams beside the requested filename when a stream is a symbolic link.
+- Expiring a large trade no longer leaves a rounding error that can trigger a false signed-flow alert.
 - Queue validation and depth survival now distinguish adjacent block heights with the same timestamp. A cancellation in a later block could hide a queue anomaly, and a depth measurement could skip the earlier block.
 - Outside feeds reject inferred receipt times beyond the supported range. Decimal hedge orders exhaust displayed size without phantom fills. A small open hedge with no fresh mark leaves net PnL unknown. Rounding no longer creates cash gains on same-price decimal round trips.
 - Backtest funding and PnL buckets use decimal fill quantities to avoid carrying a position after a round trip. Execution cost preserves half ticks when a wide price grid would round away the difference between the execution price and the reference.
@@ -209,6 +217,7 @@
 
 ### Faster
 
+- Replay window metadata now reads the first and last retained events directly from the native session. This avoids exporting event columns repeatedly to locate the last row.
 - Funding keeps one upcoming fill and skips fill reconstruction when no payment falls in the replay.
 - Order lifetimes and cancel-to-fill statistics skip the opening order book. Both use only the recorded events.
 - Market history checks only the last transition when appending within a lifecycle. Backfills and new lifecycles still check the full history.
