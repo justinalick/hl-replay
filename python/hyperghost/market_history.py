@@ -102,17 +102,31 @@ class History:
                 if old != replace(rule, seen_ns=old.seen_ns):
                     raise ValueError("conflicting definition")
                 return False
+            # The committed prefix is already valid. Appending within its
+            # last lifecycle only adds one transition. Backfills and new
+            # lifecycles still need the full retirement history.
+            tail = self.db.execute(
+                "SELECT body FROM definitions WHERE market=? ORDER BY height DESC LIMIT 1",
+                (rule.market,),
+            ).fetchone()
+            latest = Definition(**json.loads(tail[0])) if tail else None
             self.db.execute(
                 "INSERT INTO definitions VALUES (?,?,?,?)",
                 (rule.market, rule.height, rule.seen_ns, json.dumps(asdict(rule))),
             )
+            if latest and rule.height > latest.height and rule.key == latest.key:
+                changes = (latest, rule)
+            else:
+                changes = (
+                    Definition(**json.loads(body))
+                    for (body,) in self.db.execute(
+                        "SELECT body FROM definitions WHERE market=? ORDER BY height",
+                        (rule.market,),
+                    )
+                )
             prior = None
             retired = set()
-            for (body,) in self.db.execute(
-                "SELECT body FROM definitions WHERE market=? ORDER BY height",
-                (rule.market,),
-            ):
-                new = Definition(**json.loads(body))
+            for new in changes:
                 if prior and prior.key != new.key and prior.state != "settled":
                     raise ValueError("unsettled lifecycle")
                 if new.key in retired:

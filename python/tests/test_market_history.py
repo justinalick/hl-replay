@@ -61,3 +61,40 @@ def test_a_definition_seen_again_still_passes_the_fence():
     assert h.fence(replace(again, tick=2), 10, 900) == "definition_changed"
     assert h.fence(replace(again, height=9), 10, 900) == "definition_changed"
     h.close()
+
+
+def test_append_reads_bounded_history_and_checks_identity(monkeypatch):
+    import hyperghost.market_history as history
+
+    h = History(":memory:")
+    for height in range(32):
+        h.record(replace(base, height=height))
+    reads = []
+    loads = history.json.loads
+
+    def count(body):
+        reads.append(body)
+        return loads(body)
+
+    monkeypatch.setattr(history.json, "loads", count)
+    assert h.record(replace(base, height=32, tick=2))
+    assert len(reads) <= 3
+    with pytest.raises(ValueError, match="identity"):
+        h.record(replace(base, height=33, asset_id=2))
+    assert h.at(base.market, 33, 100).height == 32
+    h.close()
+
+
+def test_backfill_and_relisting_cannot_reuse_a_retired_lifecycle():
+    h = History(":memory:")
+    h.record(base)
+    h.record(replace(base, height=12, state="settled", settlement=100))
+    h.record(replace(base, height=14, lifecycle="b", state="settled", settlement=110))
+    with pytest.raises(ValueError, match="retired"):
+        h.record(replace(base, height=15))
+    with pytest.raises(ValueError, match="retired"):
+        h.record(replace(base, height=13))
+    with pytest.raises(ValueError, match="identity"):
+        h.record(replace(base, height=11, collateral="EUR"))
+    assert h.record(replace(base, height=11, step=2))
+    h.close()
