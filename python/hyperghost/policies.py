@@ -142,6 +142,14 @@ def compare(
             if exponent < -4 and any(digits[exponent + 4:]):
                 raise ValueError("invalid priority rate")
             rate = float(rate)
+        dtype = getattr(rate, "dtype", None)
+        if getattr(dtype, "kind", None) == "f" and dtype.itemsize < 8 and isfinite(rate):
+            # Use the fee grid that the simulator charges, without scaling
+            # in half precision. Reject values that cannot round-trip.
+            grid = round(float(rate) * 10_000) / 10_000
+            if dtype.type(grid) != rate:
+                raise ValueError("invalid priority rate")
+            rate = grid
         if (isinstance(rate, bool) or getattr(getattr(rate, "dtype", None), "kind", None) == "b"
                 or not isfinite(rate) or rate < 0 or round(rate, 4) != rate):
             raise ValueError("invalid priority rate")
