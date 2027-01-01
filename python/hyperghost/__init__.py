@@ -656,7 +656,8 @@ class Strategy:
 def _fee_inputs(maker_fee, taker_fee, hype_px):
     # Resolve each numeric input once, before callbacks can change it.
     def number(name, value):
-        if isinstance(value, (bool, str, bytes, bytearray)):
+        if (isinstance(value, (bool, str, bytes, bytearray))
+                or getattr(getattr(value, "dtype", None), "kind", None) == "b"):
             raise TypeError(f"{name} must be numeric")
         return float(value)
 
@@ -666,7 +667,7 @@ def _fee_inputs(maker_fee, taker_fee, hype_px):
 
 def _rate_units(name: str, bps: float) -> int:
     """A rate in bp as the exchange's units of 10^-8."""
-    if isinstance(bps, bool):
+    if isinstance(bps, bool) or getattr(getattr(bps, "dtype", None), "kind", None) == "b":
         raise TypeError(f"{name} must be numeric")
     if bps < 0:
         raise ValueError(f"{name} must not be negative")
