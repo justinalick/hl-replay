@@ -758,7 +758,13 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     let mut errors = Vec::new();
     for k in 1..=cfg.max_k.max(1) {
         let plans: Vec<Plan> = order.iter().map(|&o| plan_for(o, &truth[&o], k)).collect();
-        let got = run_twins(&start, events, rcfg, &truth, &plans, paid_takers)?;
+        // Even with no eligible orders the replay must validate the tape.
+        // All further empty runs would repeat the very same checks.
+        let got = if k == 1 || !plans.is_empty() {
+            run_twins(&start, events, rcfg, &truth, &plans, paid_takers)?
+        } else {
+            Vec::new()
+        };
         let mut at_k = Vec::with_capacity(order.len());
         for (row, (p, g)) in rows.iter_mut().zip(plans.iter().zip(got)) {
             if g.crossed {
