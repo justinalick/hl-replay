@@ -24,6 +24,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python" / "hyperghost"))
@@ -129,5 +130,8 @@ if __name__ == "__main__":
         list(pool.map(lambda n: walk(n, work), ARCHIVES))
     if "--write" in sys.argv[2:]:
         out = ROOT / "python" / "hyperghost" / "july2026_index.json"
-        out.write_text(json.dumps(build(work), separators=(",", ":")) + "\n")
+        with TemporaryDirectory(dir=out.parent) as staging:
+            path = Path(staging) / out.name
+            path.write_text(json.dumps(build(work), separators=(",", ":")) + "\n", encoding="utf-8")
+            path.replace(out)
         print(out, out.stat().st_size, "bytes")
