@@ -1,6 +1,29 @@
 import pytest
 import hyperghost as hg
-from hyperghost.portfolio import Portfolio
+from hyperghost.portfolio import Portfolio, Refused
+
+
+@pytest.mark.parametrize("action", ["submit", "cancel"])
+def test_before_match_cannot_send_an_order_or_cancel_into_the_current_block(action):
+    class Early:
+        def before_match(self, desk):
+            if "BTC" not in desk.observed:
+                return
+            assert desk.observed["BTC"][0] < desk.ts_ns
+            with pytest.raises(Refused, match="before_match"):
+                if action == "submit":
+                    desk.submit("BTC", "bid", price, 100, "ioc")
+                else:
+                    desk.cancel(maker)
+
+    p = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], hooks=[Early()])
+    assert p.step()
+    price = (p.depth("BTC")[1][0][0] // 10 + 100) * 10
+    maker = p.submit("BTC", "bid", 800_000, 100)
+    assert p.step() and not p.fills and p.states[maker].status == "resting"
+    p.cancel(maker)
+    p.submit("BTC", "bid", price, 100, "ioc")
+    assert p.step() and p.states[maker].status == "canceled" and p.positions["BTC"] == 100
 
 
 def test_market_clock_no_future_and_native_fill_parity():
