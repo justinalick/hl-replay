@@ -38,6 +38,18 @@ class Plan:
     spent: int
 
 
+def _score_weights(weights):
+    # Multiplying all weights by the same factor preserves normalized
+    # utility. Bound that factor to 16 bytes of extra bits per scenario:
+    # coprime denominators can otherwise turn a linear table quadratic.
+    scale = 1
+    for w in weights:
+        scale = lcm(scale, w.denominator)
+        if scale.bit_length() > 128:
+            return weights
+    return tuple(w.numerator * (scale // w.denominator) for w in weights)
+
+
 def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=100000):
     weights = tuple(F(str(w)) for w in weights)
     penalty = F(str(penalty))
@@ -48,7 +60,7 @@ def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=1
         or penalty < 0
         or not weights
         or min(weights) < 0
-        or sum(weights) <= 0
+        or not any(weights)
     ):
         raise ValueError("invalid risk or weights")
     options = [(None, *g) for g in groups]
@@ -76,10 +88,8 @@ def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=1
                 raise ValueError("group by unique side and price")
             level = key
         levels.add(level)
-    # All plans have the same denominator. Compare integer numerators
-    # and normalize only when retaining a new winner.
-    scale = lcm(*(w.denominator for w in weights))
-    units = tuple(w.numerator * (scale // w.denominator) for w in weights)
+    # Compare unnormalized scores and divide only for a new winner.
+    units = _score_weights(weights)
     cost, divisor = penalty.as_integer_ratio()
     denominator = sum(units) * divisor
     best = best_key = None
