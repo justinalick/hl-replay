@@ -82,7 +82,7 @@ class ShadowLimits:
         for _, order, executed in getattr(report, "disputed_pending", ()):
             self._remember_cap(order, executed)
         for o in chain(view.orders, remote):
-            if o.oid is None and o.state == "pending":
+            if o.oid is None and o.remaining:
                 self._remember_cap(o, 0)
             self._known.add(o.client)
             if o.remaining:
