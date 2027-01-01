@@ -4,7 +4,7 @@ import json
 from hashlib import sha256
 
 from ._oms import transition
-from .journal import encode
+from .journal import encode, require_transaction
 from .strategy import integer, units
 
 
@@ -101,10 +101,12 @@ class Ledger:
 
     @staticmethod
     def changed(db):
+        require_transaction(db)
         db.execute("UPDATE control SET version=version+1")
         db.execute("UPDATE totals SET verified_ns=0")
 
     def reserve(self, db, intent):
+        require_transaction(db)
         if intent.kind != "order":
             raise ValueError("new order required")
         db.execute(
@@ -132,6 +134,7 @@ class Ledger:
         self.changed(db)
 
     def step(self, db, client, kind, value=0):
+        require_transaction(db)
         row = db.execute("SELECT * FROM orders WHERE client=?", (client,)).fetchone()
         if row is None:
             raise ValueError("unknown client")
@@ -147,6 +150,7 @@ class Ledger:
 
     @staticmethod
     def credit(db, qty, cash):
+        require_transaction(db)
         t = db.execute("SELECT * FROM totals").fetchone()
         db.execute(
             "UPDATE totals SET position=?,cash=?",
