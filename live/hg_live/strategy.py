@@ -158,12 +158,18 @@ class Replay:
 
             instrument = Instrument(frame.market, 0, self.decimals, frame.revision)
             instrument.validate_decision(actions)
+        # Validate the whole batch against the pre-dispatch client map.
+        # A late identity error cannot undo a submit or cancel on the cursor.
+        for a in actions:
+            if a.kind == "cancel":
+                if a.client not in self.ids:
+                    raise KeyError(a.client)
+            elif a.client in self.ids:
+                raise ValueError("client reuse")
         for a in actions:
             if a.kind == "cancel":
                 ctx.cancel(self.ids[a.client])
             else:
-                if a.client in self.ids:
-                    raise ValueError("client reuse")
                 self.ids[a.client] = ctx.submit(
                     "bid" if a.lots > 0 else "ask",
                     a.price / 10 ** (6 - self.decimals),

@@ -73,3 +73,23 @@ def test_replay_validates_without_building_wire_orders(monkeypatch):
             with pytest.raises(ValueError):
                 replay.on_block(ctx)
             assert not replay.ids
+@pytest.mark.parametrize("cancel", [False, True])
+def test_late_identity_error_does_not_dispatch_an_earlier_action(cancel):
+    first, second = order("a", 10, 1000000), order("b", 10, 1000000)
+    actions = (first, second)
+    if cancel:
+        actions = tuple(Intent(a.client, 0, 0, 100, "maker", "cancel") for a in actions)
+    frame = Frame("SOL", 1, 8, 70, 80, 1, 1000000, 1010000, 7)
+    replay = Replay(SimpleNamespace(decide=lambda f, s: actions),
+                    lambda ctx: (frame, State(0, (), 1)), 2)
+    existing = {(first if cancel else second).client: 42}
+    replay.ids.update(existing)
+    calls = []
+    ctx = SimpleNamespace(
+        best_bid=100, best_ask=101, ts_ns=70,
+        submit=lambda *args: calls.append(args), cancel=calls.append,
+    )
+    with pytest.raises(KeyError if cancel else ValueError):
+        replay.on_block(ctx)
+    assert calls == []
+    assert replay.ids == existing
