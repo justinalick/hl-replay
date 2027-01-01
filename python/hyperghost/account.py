@@ -169,6 +169,8 @@ class DropCopy:
                 or old.strategy != event.strategy
                 or (not old.remaining and old.state != event.state)
                 or old.remaining * event.remaining < 0
+                # Absolute leaves cannot restore lots consumed by prior fills.
+                or abs(event.remaining) > abs(old.remaining)
             ):
                 self._issues.add(f"order conflict {event.client}")
             if (
