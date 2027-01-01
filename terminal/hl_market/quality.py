@@ -1,5 +1,6 @@
 """Streaming displayed-depth overlap and maker-side realized markouts."""
 
+import decimal
 from collections import defaultdict, deque
 from decimal import Decimal, getcontext, localcontext
 from math import isfinite
@@ -26,7 +27,7 @@ def book(data):
     for key in ("bids", "asks"):
         rows = [(positive(p), positive(q)) for p, q in data[key]]
         levels[key] = rows
-    values = book_values(levels)
+    values = book_values(data)
     return {**levels, **values} if values else None
 
 
@@ -137,10 +138,10 @@ class Market:
                             if (key == "bids" and p < edge) or (
                                 key == "asks" and p > edge
                             ):
-                                s[key + "_unseen"] += p * size
+                                s[key + "_unseen"] += float(p) * size
                             else:
-                                s[key] += p * size
-                                s[key + "_kept"] += p * min(size, now.get(p, 0))
+                                s[key] += float(p) * size
+                                s[key + "_kept"] += float(p) * min(size, now.get(p, 0))
 
     def step(self, row, clock):
         # Keep the usual working precision for notional buckets, midpoints
@@ -217,13 +218,29 @@ class Market:
             self.variance = 0
             self.release(t, True)
             return
-        mid = (Decimal(str(data["bids"][0][0])) + Decimal(str(data["asks"][0][0]))) / 2
+        bid = Decimal(str(data["bids"][0][0]))
+        ask = Decimal(str(data["asks"][0][0]))
+        # A narrow spread at a large nominal price must not round its
+        # midpoint onto or outside either quote.
+        with decimal.localcontext() as ctx:
+            ctx.prec = max(ctx.prec, ask.adjusted() - min(
+                bid.as_tuple().exponent, ask.as_tuple().exponent
+            ) + 3)
+            mid = (bid + ask) / 2
         if self.marks and self.quote and t - self.quote[0] <= min(self.age, 1000 * MS):
             # A single move at or above 5 bp already qualifies the window.
             change = (mid - self.quote[1]) * 10000 / self.quote[1]
             move = round(min(abs(change), 5) ** 2 * VARIANCE_SCALE)
             self.moves.append((t, move))
             self.variance += move
+        if not self.marks:
+            # Match by recorded price. Distinct decimal prices can share
+            # one float, even when each book is individually well ordered.
+            for key in ("bids", "asks"):
+                b[key] = [
+                    (Decimal(str(raw)), q)
+                    for (raw, _), (_, q) in zip(data[key], b[key], strict=True)
+                ]
         self.quote = (t, mid, b, row["seq"])
         self.closes += 1
         self.counts["books"] += 1
@@ -241,12 +258,12 @@ class Market:
             sample = {}
             for key in ("bids", "asks"):
                 sample[key] = {}
-                for (raw, _), (p, q) in zip(data[key], b[key], strict=True):
-                    if abs(Decimal(str(raw)) - mid) > radius:
+                for p, q in b[key]:
+                    if abs(p - mid) > radius:
                         # book() has already verified best-to-worst ordering.
                         break
                     sample[key][p] = q
-                dollars = [p * q for p, q in sample[key].items()]
+                dollars = [float(p) * q for p, q in sample[key].items()]
                 total = sum(dollars)
                 self.latest[key] = {
                     "usd": total,
