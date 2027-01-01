@@ -5,7 +5,7 @@ import math
 import operator
 import statistics
 import time
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import closing
 from decimal import Decimal
 from itertools import pairwise
@@ -228,7 +228,7 @@ class Scanner:
         self.clock = clock
         self.suppress = suppress_catchup
         self.rules = ruleset(rules)
-        self.markets = {}
+        self.markets = defaultdict(Market)
 
     def step(self, e):
         c, k = e["coin"], e["kind"]
@@ -245,7 +245,7 @@ class Scanner:
         if exchange and observed is None:
             return []
         t = stamp(e, "exchange_ms" if exchange else "recv")
-        state = self.markets.setdefault(c, Market())
+        state = self.markets[c]
         if state.start is not None and t < state.last:
             # Late public packets cannot be applied to an already evaluated window.
             return []
