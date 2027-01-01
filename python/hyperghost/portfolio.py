@@ -187,6 +187,10 @@ class Portfolio:
         # hook approved this request but before it became a reservation.
         if self._admitting:
             raise Refused("recursive order admission")
+        # PyO3 accepts signed ticks and unsigned lots. Reject impossible
+        # replacements before a hook can cancel the existing order.
+        if price >= 1 << 63 or lots >= 1 << 64:
+            raise OverflowError("order exceeds native price or size range")
         self._admitting = True
         self._cash_checks = []
         try:
