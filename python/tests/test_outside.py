@@ -470,6 +470,29 @@ def test_replay_feed_rejects_repeated_or_skipped_node_windows(sol):
         outside.Feed.from_replay([sol, sol], block_seen=10)
 
 
+def test_replay_feed_accepts_a_quiet_node_window_but_still_checks_its_bounds(sol, tmp_path):
+    fx = hyperghost.node_fixture_paths()
+    # SOL has changes at 1_260_150_005 and 1_260_150_007, but none between.
+    heights = range(1_260_150_004, 1_260_150_008)
+    paths = [str(tmp_path / f"sol_{h}_l4_checkpoint.json.gz") for h in heights]
+    for h, path in zip(heights, paths):
+        sol.save_l4(path, "SOL", block=h)
+
+    def window(i, j):
+        return hyperghost.NodeReplay(fx["diffs"], fx["fills"], [paths[i], paths[j]],
+                                      "SOL", 2, to_block=heights[j])
+
+    left, quiet, right = (window(i, i + 1) for i in range(3))
+    feed = outside.Feed.from_replay([left, quiet, right], block_seen=10)
+    whole = outside.Feed.from_replay(window(0, 3), block_seen=10)
+    assert feed._by_recv.equals(whole._by_recv)
+    assert outside.Feed.from_replay([quiet, right], block_seen=10)._by_recv.height == 1
+    with pytest.raises(ValueError, match="consecutive"):
+        outside.Feed.from_replay([quiet, quiet, right], block_seen=10)
+    with pytest.raises(ValueError, match="no windows with replayed blocks"):
+        outside.Feed.from_replay([quiet], block_seen=10)
+
+
 def test_bad_runs_are_refused(sol, clock):
     good = _feed(clock[0])
     h = outside.Hedge(1, 0)
