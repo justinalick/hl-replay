@@ -959,6 +959,10 @@ class _Body:
 
     def read(self, n=_CHUNK):
         try:
+            # Let a streaming reader finish its window inside the budget.
+            # At the limit, one byte distinguishes EOF from an overrun.
+            if self.http.max_bytes is not None:
+                n = min(n, max(1, self.http.max_bytes - self.http.bytes))
             b = self.resp.read(n)
         except self._errors as e:
             raise FetchError(f"{self.url}: connection broke mid-body ({type(e).__name__}: {e})") from e
