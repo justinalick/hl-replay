@@ -20,6 +20,8 @@ except ImportError:
 HEADER = struct.Struct("<4sIIQ")
 FRAME = struct.Struct("<I4sQQQQIIBBBBI")
 SLOT = struct.Struct("<QI")
+_LEVEL = struct.Struct("<q8xI")
+_FILL = struct.Struct("<8xB8xQ")
 LIMIT = (1 << 20) + 4
 
 
@@ -45,22 +47,22 @@ def decode(packet):
         raise ValueError("invalid HGB1 header")
     name = packet[FRAME.size : FRAME.size + n].decode("utf8")
     offset = FRAME.size + n
-    for levels, direction in ((b, -1), (a, 1)):
+    for levels, descending in ((b, True), (a, False)):
+        if not levels:
+            continue
+        end = offset + levels * _LEVEL.size
         previous = None
-        for _ in range(levels):
-            price, orders = struct.unpack_from("<q8xI", packet, offset)
+        for price, orders in _LEVEL.iter_unpack(packet[offset:end]):
             if not orders:
                 raise ValueError("invalid HGB1 order count")
-            if previous is not None and direction * (price - previous) <= 0:
+            if previous is not None and (price >= previous if descending else price <= previous):
                 raise ValueError("HGB1 levels must be strictly best first")
             previous = price
-            offset += 20
-    for offset in range(offset, len(packet), 25):
-        if (
-            packet[offset + 8] > 1
-            or struct.unpack_from("<Q", packet, offset + 17)[0] == 0
-        ):
-            raise ValueError("invalid execution")
+        offset = end
+    if f:
+        for side, lots in _FILL.iter_unpack(memoryview(packet)[offset:]):
+            if side > 1 or not lots:
+                raise ValueError("invalid execution")
     return (rev, name, px, sz), h, t, v
 
 
