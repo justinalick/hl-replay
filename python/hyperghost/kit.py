@@ -179,6 +179,20 @@ BASELINES = {"join_touch": JoinTouch, "inventory_skew": InventorySkew,
              "passive_then_cross": PassiveThenCross}
 
 
+def _markout_blocks(value):
+    from operator import index
+
+    if not isinstance(value, bool):
+        try:
+            blocks = index(value)
+        except TypeError:
+            pass
+        else:
+            if blocks >= 1:
+                return blocks
+    raise ValueError("horizon_blocks must be a positive integer")
+
+
 def _mids(replay, last=None):
     return _mids_from_top(replay.top_of_book(), last)
 
@@ -216,9 +230,7 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     with one side empty. For :func:`hyperghost.simulate_segments`, pass
     ``replay=None`` and ``mids`` collected from each window (``sweep`` does).
     """
-    h = int(horizon_blocks)
-    if h < 1:
-        raise ValueError("horizon_blocks must be at least 1")
+    h = _markout_blocks(horizon_blocks)
     recorded = getattr(sim, "assumptions", {})
     window = recorded.get("window")
     if replay is not None and recorded:
@@ -571,7 +583,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     if select not in _SELECTABLE:
         raise ValueError(f"select {select!r} is not a numeric row field: use one of {sorted(_SELECTABLE)}")
     sim_opts = cfg.get("simulate", {})
-    horizon = int(cfg.get("horizon_blocks", 10))
+    horizon = _markout_blocks(cfg.get("horizon_blocks", 10))
     variants = list(_grid(cfg["grid"]))
     if not variants:
         raise ValueError("the grid is empty")
