@@ -261,6 +261,17 @@ def window_sets(statuses, trades, late_makers):
     return entries, terminal, fills, late_makers
 
 
+def other_coin(line, want):
+    # A compact time alone says nothing about the coin. Fall back to JSON
+    # for escapes, noncompact keys or ambiguous (e.g. nested) coin fields.
+    return (
+        want not in line
+        and b'"coin":"' in line
+        and b'\\' not in line
+        and line.count(b'"coin"') == 1
+    )
+
+
 def stream_diffs(coin, date, hour, max_open_oid, window):
     """Keep coin diffs up to the first one that happened past the window.
 
@@ -294,9 +305,7 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
         buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
-            # Most lines are other coins: skip them unparsed. A line that
-            # does not spell its coin the compact way is parsed to be sure.
-            if want not in line and b'"coin":"' in line:
+            if other_coin(line, want):
                 continue
             r = json.loads(line)
             if r["coin"] != coin:
@@ -394,7 +403,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
         for line in lines:
             # Other coins only matter for their time (the sort check and
             # the cutoff): read it without parsing the line.
-            m = None if want in line else TIME.search(line)
+            m = TIME.search(line) if other_coin(line, want) else None
             if m:
                 t = time_ns(m.group(1).decode())
                 if t < prev:
