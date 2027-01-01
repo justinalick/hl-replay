@@ -94,6 +94,7 @@ void read_block(Block &b, std::vector<unsigned char> &buf) {
         for (std::size_t i = 0; i < side->size(); ++i) {
             auto &level = (*side)[i];
             level = {in.price(), in.take(8), in.u32()};
+            require(level.count > 0);
             if (i) {
                 const auto previous = (*side)[i-1].price;
                 require(bid ? previous > level.price : previous < level.price);
