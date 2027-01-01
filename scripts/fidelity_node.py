@@ -218,9 +218,6 @@ def report(src, out_json=None):
     res = {"bucket_basis": basis, "windows": [], "by_coin": {}, "pooled": {}}
     draw = clock_boot if basis == UTC_BUCKETS else boot
 
-    def ci(cs, num, den):
-        return with_interval(ratio(cs, num, den), draw(cs, num, den))
-
     bucket_description = ("five-minute UTC clock buckets of add time, shared by all coins and parts"
                           if basis == UTC_BUCKETS else
                           "five-minute buckets of add time that start at each window's first block, each "
@@ -256,8 +253,8 @@ def report(src, out_json=None):
             "orders": sum(c["orders"] for c in cs),
             "real_usd": sum(c["real"] for c in cs),
         }
-        line = (f"| {name} | {ci(cs, 'twin', 'real')} | {ci(cs, 'exact', 'real')} | "
-                f"{ci(cs, 'pess', 'real')} | {pct(r['order_recall'])} | "
+        line = (f"| {name} | {with_interval(r['recall'], r['recall_ci'])} | {with_interval(r['exact'], r['exact_ci'])} | "
+                f"{with_interval(r['pess'], r['pess_ci'])} | {pct(r['order_recall'])} | "
                 f"{r['false_fills']:,} of {r['untraded']:,} | {r['traded']:,} | {r['real_usd']:,.0f} |")
         return r, line
 
@@ -284,7 +281,8 @@ def report(src, out_json=None):
                 continue
             res["by_" + key][v] = {"recall": ratio(cs, "twin", "real"), "recall_ci": draw(cs, "twin", "real"),
                                    "exact": ratio(cs, "exact", "real"), "real_usd": sum(c["real"] for c in cs)}
-            out.append(f"| {v} | {ci(cs, 'twin', 'real')} | {pct(ratio(cs, 'exact', 'real'))} | "
+            r = res["by_" + key][v]
+            out.append(f"| {v} | {with_interval(r['recall'], r['recall_ci'])} | {pct(ratio(cs, 'exact', 'real'))} | "
                        f"{pct(ratio(cs, 'twin_traded', 'traded'))} | {sum(c['real'] for c in cs):,.0f} | "
                        f"{sum(c['orders'] for c in cs):,} |")
         return out + [""]
