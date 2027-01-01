@@ -95,6 +95,8 @@ pub struct Delays {
     by_action: [Source; 3],
     /// Send time of every sample drawn from, oldest first.
     starts: Vec<u64>,
+    /// Earliest arrival among active sources, independent of draw and seed.
+    minimum: NonZeroU64,
     run_ns: NonZeroU64,
 }
 
@@ -111,6 +113,7 @@ impl Delays {
         Self {
             by_action: [cancel, post_only, taker].map(Source::Constant),
             starts: Vec::new(),
+            minimum: cancel.min(post_only).min(taker),
             run_ns: Self::DEFAULT_RUN_NS,
         }
     }
@@ -130,8 +133,15 @@ impl Delays {
         fixed: [Option<NonZeroU64>; 3],
     ) -> Result<Self, String> {
         let mut by: [Vec<(u64, NonZeroU64)>; 3] = Default::default();
+        let mut minimum = fixed
+            .iter()
+            .flatten()
+            .copied()
+            .min()
+            .unwrap_or(NonZeroU64::MAX);
         for s in samples {
             if fixed[s.action as usize].is_none() {
+                minimum = minimum.min(s.blocks);
                 by[s.action as usize].push((s.sent_ns, s.blocks));
             }
         }
@@ -156,6 +166,7 @@ impl Delays {
         Ok(Self {
             by_action,
             starts,
+            minimum,
             run_ns,
         })
     }
@@ -196,8 +207,7 @@ impl Delays {
     /// The shortest delay any action can get.
     #[must_use]
     pub fn min(&self) -> NonZeroU64 {
-        let [c, a, t] = Action::ALL.map(|x| self.quantile(x, 0.0));
-        c.min(a).min(t)
+        self.minimum
     }
 
     /// The delay of an `action` sent when the last block time was `now_ns`,
