@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,12 +42,28 @@ def get(name, byte_range=None):
     for _ in range(20):
         try:
             with urllib.request.urlopen(urllib.request.Request(f"{BASE}{name}/content", headers=headers), timeout=60) as r:
-                if byte_range and r.status != 206:
+                if not byte_range:
+                    return r.read()
+                if r.status != 206:
                     raise SystemExit(f"{name}: no range support")
-                return r.read()
+                first, last = byte_range
+                value = r.headers.get("Content-Range") or ""
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", value.strip(), re.I | re.ASCII)
+                if (not match or (int(match[1]), int(match[2])) != byte_range
+                        or (match[3] != "*" and int(match[3]) <= last)):
+                    raise SystemExit(f"{name}: expected bytes {first}-{last}, got Content-Range {value!r}")
+                size = last - first + 1
+                length = r.headers.get("Content-Length")
+                if length is not None and (not length.strip().isdigit() or int(length) != size):
+                    raise SystemExit(f"{name}: expected {size} bytes, got Content-Length {length!r}")
+                body = r.read(size + 1)
+                if len(body) != size:
+                    raise SystemExit(f"{name}: got {len(body)} bytes for range {first}-{last}")
+                return body
         except urllib.error.HTTPError as e:
+            e.close()
             time.sleep(int(e.headers.get("Retry-After") or 15) + 1)
-        except OSError:
+        except (OSError, HTTPException):
             time.sleep(5)
     raise SystemExit(f"{name}: gave up")
 
