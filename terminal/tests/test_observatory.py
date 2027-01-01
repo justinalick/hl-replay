@@ -253,6 +253,21 @@ def test_receipt_staleness_and_decision_time(db):
     assert leg["time_ms"] == 200 and leg["quote_age_ms"] == 200
 
 
+@pytest.mark.parametrize("clock", ["recv", "exchange_ms"])
+def test_next_execution_respects_sequence_on_timestamp_ties(db, clock):
+    store.append(db, [book(10), trade(10), book(10, 105)])
+    options = {"at_seq": 2, "execution_policy": "next"}
+    prefix = execution.execute(db, "BTC", clock, 2, "buy", 1, **options)
+    assert prefix["filled"] == 0 and prefix["stop"] == "end_of_tape"
+    later = execution.execute(db, "BTC", clock, 3, "buy", 1, **options)
+    assert later["legs"][0]["seq"] == 3 and later["vwap"] == 106
+    prior = execution.execute(db, "BTC", clock, 3, "buy", 1, at_seq=2)
+    assert prior["legs"][0]["seq"] == 1 and prior["vwap"] == 101
+    store.append(db, [book(11, c="ETH")])
+    default = execution.execute(db, "BTC", clock, 4, "buy", 1, execution_policy="next")
+    assert default["legs"][0]["seq"] == 3
+
+
 def test_execution_clock_and_no_future_price(db):
     store.append(db, [book(0), book(990), book(1400, 90)])
     opts = {"at_seq": 1, "slices": 2, "latency_ms": 25}
