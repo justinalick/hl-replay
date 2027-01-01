@@ -397,8 +397,9 @@ class Ledger:
                 ).fetchone()
             )
             revised = False
-            if version == current and cut == t[0]:
-                # New activity may already have changed the local projection.
+            if cut == t[0]:
+                # A racing projection update invalidates local clearance,
+                # but cannot change what each source reported at this cut.
                 # Compare the two source reports with their own prior values
                 # at this cut, skipping intervening lower watermarks.
                 for (body,) in db.execute(
