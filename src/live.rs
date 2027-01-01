@@ -3510,7 +3510,9 @@ impl Live {
                             "after seeding at {h}: block {}: {err}",
                             e.block.unwrap_or(0)
                         ),
-                        need: head,
+                        // Only the failing block must be covered. A newer
+                        // checkpoint below the head can replay the rest.
+                        need: e.block.unwrap_or(head),
                     };
                     self.snapshot_now = true;
                     notes.push(Note::Stopped {
