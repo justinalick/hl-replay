@@ -303,6 +303,14 @@ class Ledger:
                 (integer(recovery_epoch),),
             ).fetchone():
                 raise PermissionError("backfill superseded")
+            try:
+                encode(event)
+            except (TypeError, ValueError, OverflowError, RecursionError) as err:
+                # We cannot store this payload as JSON. Persist the reason
+                # and revoke any prior clearance in the same transaction.
+                self.j.fence(db, "invalid private evidence")
+                self.j.write(db, "dispute", dict(reason=type(err).__name__))
+                return False
             self.j.write(db, "evidence", event)
             db.execute("SAVEPOINT apply_event")
             try:
