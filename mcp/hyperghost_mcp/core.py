@@ -235,6 +235,8 @@ class Store:
         maker_fee: float = 0.0,
         taker_fee: float = 0.0,
         impact: bool = False,
+        *,
+        _trajectory_limit: int | None = None,
     ) -> tuple[Window, _OneOrder, hyperghost.Simulation]:
         w = self.get(window)
         if side not in ("bid", "ask"):
@@ -248,6 +250,7 @@ class Store:
         if cancel_after_blocks is not None and cancel_after_blocks < 1:
             raise Refused("cancel_after_blocks must be at least 1")
         s = _OneOrder(side, price, size, tif, after_block, cancel_after_blocks)
+        s.trajectory_limit = _trajectory_limit
         try:
             sim = w.replay.simulate(
                 s,
@@ -280,7 +283,7 @@ class Store:
         return w, s, sim
 
     def simulate_order(self, window: str, **kw: Any) -> dict[str, Any]:
-        w, s, sim = self.run_order(window, **kw)
+        w, s, sim = self.run_order(window, _trajectory_limit=1, **kw)
         order = sim.orders.row(0, named=True)
         fills = [
             {
@@ -311,8 +314,8 @@ class Store:
                 "ahead_at_first_close": q[0]["ahead"] if q else None,
                 "first_close_block": q[0]["block"] if q else None,
                 "ahead_at_entry": q[0]["ahead"] if q else None,  # Legacy alias.
-                "blocks_resting": len(q),
-                "ahead_min": min(x["ahead"] for x in q) if q else None,
+                "blocks_resting": s.blocks_resting,
+                "ahead_min": s.ahead_min,
                 "note": "Size ahead at the first block close with the order still resting. "
                         "ahead_at_entry is a legacy alias for ahead_at_first_close. Both are null "
                         "if the order never rests at a close. A lower bound due to invisible orders.",
@@ -324,9 +327,9 @@ class Store:
         }
 
     def queue_position(self, window: str, horizon_blocks: int = 50, **kw: Any) -> dict[str, Any]:
-        w, s, sim = self.run_order(window, **kw)
-        order = sim.orders.row(0, named=True)
         h = max(1, min(horizon_blocks, MAX_HORIZON))
+        w, s, sim = self.run_order(window, _trajectory_limit=h, **kw)
+        order = sim.orders.row(0, named=True)
         return {
             "window": w.id,
             "inputs": s.inputs,
@@ -338,8 +341,8 @@ class Store:
                 "final_status": order["status"],
                 "filled": order["filled"],
             },
-            "trajectory": s.trajectory[:h],
-            "truncated": len(s.trajectory) > h,
+            "trajectory": s.trajectory,
+            "truncated": s.blocks_resting > h,
             "note": "One row per block the order rests: size ahead of it at its price and its size left. "
             "Ahead is a lower bound (invisible queue).",
             "caveats": CAVEATS,
@@ -366,6 +369,9 @@ class _OneOrder(hyperghost.Strategy):
         self.inputs: dict[str, Any] = {}
         self.decision: dict[str, Any] = {}
         self.trajectory: list[dict[str, Any]] = []
+        self.trajectory_limit: int | None = None
+        self.blocks_resting = 0
+        self.ahead_min: float | None = None
         self.done = False
         self.canceled = False
 
@@ -398,7 +404,11 @@ class _OneOrder(hyperghost.Strategy):
             return
         r = ctx.resting.get(self.id)
         if r is not None:
-            self.trajectory.append({"block": ctx.block, "ahead": r[3], "remaining": r[2]})
+            self.blocks_resting += 1
+            if self.ahead_min is None or r[3] < self.ahead_min:
+                self.ahead_min = r[3]
+            if self.trajectory_limit is None or len(self.trajectory) < self.trajectory_limit:
+                self.trajectory.append({"block": ctx.block, "ahead": r[3], "remaining": r[2]})
         if self.cancel_after is not None and not self.canceled and ctx.block >= self.after_block + self.cancel_after:
             ctx.cancel(self.id)
             self.canceled = True
