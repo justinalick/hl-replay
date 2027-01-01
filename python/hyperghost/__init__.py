@@ -1419,9 +1419,19 @@ class NodeReplay(_Replay):
         if any(c.suffix == ".parquet" for c in cks):
             with tempfile.TemporaryDirectory() as tmp:
                 hs = list(heights) if heights is not None else [None] * len(cks)
+                if len(hs) != len(cks):
+                    raise ValueError("give one height per checkpoint")
                 for i, c in enumerate(cks):
                     if c.suffix == ".parquet":
-                        cks[i], hs[i] = _parquet_checkpoint(c, coin, Path(tmp) / f"{i}.json")
+                        cks[i], height = _parquet_checkpoint(c, coin, Path(tmp) / f"{i}.json")
+                        if hs[i] is not None:
+                            try:
+                                supplied = index(hs[i])
+                            except TypeError as exc:
+                                raise ValueError(f"{c}: expected an integer height") from exc
+                            if isinstance(hs[i], bool) or supplied != height:
+                                raise ValueError(f"{c}: checkpoint height {height} disagrees with {hs[i]}")
+                        hs[i] = height
                 self._session = load_node(
                     _paths(diffs), _paths(fills), cks, coin, sz_decimals,
                     _paths(statuses), _heights(hs, cks), to_block,
