@@ -90,6 +90,11 @@ def replay(stream, max_age_ns):
                 or any(not m or not w for m, w in legs)
             ):
                 raise ValueError("invalid basket")
+            # A negative weight swaps which touch is executable. For
+            # w = n / d, floor(size / abs(w)) = size * d // abs(n).
+            plan = tuple(
+                (m, w, int(w < 0), abs(w.numerator), w.denominator) for m, w in legs
+            )
         else:
             b, a = F(str(item.bid)), F(str(item.ask))
             if b > a or any(
@@ -106,16 +111,16 @@ def replay(stream, max_age_ns):
             yield Basket(now, legs, missing=missing)
             continue
 
-        def price(buy, legs=legs):
-            px = F(0)
-            caps = []
-            for m, w in legs:
-                _, prices, sizes = books[m]
-                side = int(buy == (w > 0))
-                px += prices[side] * w
-                caps.append(sizes[side] // abs(w))
-            return px, min(caps)
-
-        bid, bc = price(False)
-        ask, ac = price(True)
+        bid = ask = F(0)
+        bc = ac = None
+        for market, weight, side, n, d in plan:
+            _, prices, sizes = books[market]
+            bid += prices[side] * weight
+            ask += prices[1 - side] * weight
+            b = sizes[side] * d // n
+            a = sizes[1 - side] * d // n
+            if bc is None or b < bc:
+                bc = b
+            if ac is None or a < ac:
+                ac = a
         yield Basket(now, legs, bid, ask, bc, ac)
