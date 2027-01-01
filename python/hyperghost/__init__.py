@@ -662,6 +662,22 @@ def _rate_units(name: str, bps: float) -> int:
     """A rate in bp as the exchange's units of 10^-8."""
     if isinstance(bps, bool):
         raise TypeError(f"{name} must be numeric")
+    from decimal import Context, Decimal, MAX_PREC
+
+    if isinstance(bps, Decimal):
+        if not bps.is_finite():
+            raise ValueError(f"{name} must be finite and representable")
+        if bps < 0:
+            raise ValueError(f"{name} must not be negative")
+        if bps > 2**64:
+            raise ValueError(f"{name} exceeds the unsigned rate range")
+        # Scale before rounding, independently of the caller's precision
+        # and traps. Rounding to the nearest integer still ties to even.
+        bps = bps.scaleb(4, context=Context(prec=MAX_PREC))
+        rate = round(bps)
+        if rate > 2**64 - 1:
+            raise ValueError(f"{name} exceeds the unsigned rate range")
+        return rate
     if bps < 0:
         raise ValueError(f"{name} must not be negative")
     try:
