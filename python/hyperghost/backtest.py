@@ -297,7 +297,15 @@ def _days(buckets, bucket_s, *, integer_units=False):
         size[k // per] = size.get(k // per, 0) + 1
     most = max(size.values(), default=0)
     counted = sorted(d for d, n in size.items() if 2 * n > most)
-    home = {d: d if 2 * n > most else min(counted, key=lambda c: (abs(c - d), c)) for d, n in size.items()}
+    # Only the two neighbors of a short day can be closest. Counted
+    # days are sorted, so min() keeps the earlier one in a tie.
+    home = {}
+    for d, n in size.items():
+        if 2 * n > most:
+            home[d] = d
+        else:
+            i = bisect_left(counted, d)
+            home[d] = min(counted[max(0, i - 1):i + 1], key=lambda c: abs(c - d))
     # Compensate within each reported day. The bootstrap instead
     # supplies integer units, which must stay exact through grouping.
     groups = {d: [] for d in counted}
