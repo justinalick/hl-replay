@@ -1020,6 +1020,8 @@ struct State {
     /// With `prio`: historical adds of the last
     /// [`ALO_PRIORITY_WINDOW_NS`], (block time, oid), oldest first.
     young: VecDeque<(u64, u64)>,
+    /// Build the recent-order map lazily, once per placement phase.
+    recent_adds: std::sync::OnceLock<FxHashMap<u64, u64>>,
     next_rest: u64,
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
@@ -2006,12 +2008,13 @@ impl State {
         own: u64,
         rates: &FxHashMap<u64, u64>,
     ) -> Vec<(u64, u64, u64)> {
-        let young: FxHashMap<u64, u64> = self
-            .young
-            .iter()
-            .filter(|&&(t, _)| alo_window_open(t, ts_ns))
-            .map(|&(t, o)| (o, t))
-            .collect();
+        let young = self.recent_adds.get_or_init(|| {
+            self.young
+                .iter()
+                .filter(|&&(t, _)| alo_window_open(t, ts_ns))
+                .map(|&(t, o)| (o, t))
+                .collect()
+        });
         let level: Vec<(u64, u64)> = book
             .iter_level_orders(q.side, q.px)
             .filter(|(o, _)| q.ahead_oids.contains(o))
@@ -2391,6 +2394,7 @@ impl Observer for State {
             for &a in &first {
                 self.run_order_action(book, b, a);
             }
+            self.recent_adds.take();
         }
         // Every other hypothetical action joins the last batch of its block.
         if self.pending.is_empty() || !b.last {
@@ -2410,6 +2414,7 @@ impl Observer for State {
                 for &a in &alos {
                     self.run_order_action(book, b, a);
                 }
+                self.recent_adds.take();
                 if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
                     self.run_cancels(b);
                 }
