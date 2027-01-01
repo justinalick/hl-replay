@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- With paid priority enabled, every episode needs a finite, nonnegative queue measurement, including episodes that end before the repost.
+- Competition stops dispatch if a strategy advances or stops the shared portfolio while collecting quotes. Use a separate fork to run a scenario inside a callback.
 - Fill and intent exports must use monetary values without underscores. `basis.Book.proceeds` requires nonnegative whole contract counts and a positive FX rate. Its proceeds and fees now stay rational for decimal, string and float rates.
 - The July importer rejects a reversal of block numbers or event times within a chunk. It previously missed some restarts and could include rows outside the requested time window.
 - `Delays` settings are read-only so saved parameters always match the native model. To adjust them, edit the result of `to_dict()` and pass it to `Delays.from_dict()`.
@@ -182,6 +184,9 @@
 
 ### Fixed
 
+- Competition delivers intervening fills even after skipped portfolio updates. Forks taken during a callback cannot inherit ownership of orders submitted later.
+- Empty order books keep the populated schema. Queue curves with more bins than observations retain distinct depth ranks.
+- Markouts, forward returns and signed taker volume use displayed decimal prices and sizes before converting differences to floats. This keeps balanced flow and flat returns at zero while preserving small changes.
 - A failed order callback stops the portfolio even if another hook catches the error. A replacement can no longer slip through after a failed cancellation stops the desk.
 - Execution traces record a match before a cancellation requested by an accounting hook at the same time. A later withdrawal on that cut keeps the execution count unchanged.
 - After a replay error interrupts a batch, `Simulator::open_orders` includes immediate-or-cancel orders still waiting for their turn behind paid takers.
@@ -226,6 +231,8 @@
 
 ### Faster
 
+- Queue placement retains less snapshot data. Survival estimates skip sorts beyond the horizon. Competition groups live orders once per round.
+- First-outcome labels use an order index for same-block removals. Cancellation statistics and signed flow track histories for traded IDs only.
 - Venue withdrawals check pending instructions when they are fewer than historical orders. Mixed gateway batches check client flags with a single index per reply.
 - Admission reuses the expected market definition at equal receipt times. Clock checks reuse the time bounds calculated for a new frame and still check again at decision time.
 
