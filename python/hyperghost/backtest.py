@@ -32,6 +32,7 @@ import os
 import random
 from bisect import bisect_left
 from datetime import date, timedelta
+from decimal import MAX_PREC, Context, Decimal
 from operator import mul
 from pathlib import Path
 from statistics import NormalDist, mean, stdev
@@ -119,20 +120,24 @@ def _rates(rates, market):
     return by_hour
 
 
-def _positions(ts, sim):
-    """Block times of the fills and the position after each."""
-    at, held, pos = [], [], 0.0
+def _fill_positions(sim):
+    """Block, signed size and position after each fill."""
+    # Fills expose decimal lots as floats. Sum their decimal values so a
+    # round trip ends flat even when its legs are large or split many ways.
+    exact, pos = Context(prec=MAX_PREC), Decimal(0)
     for b, side, sz in zip(sim.fills["block"], sim.fills["side"], sim.fills["sz"]):
-        pos += sz if side == "bid" else -sz
-        at.append(ts[b])
-        held.append(0.0 if abs(pos) < 1e-9 else pos)
-    return at, held
+        q = sz if side == "bid" else -sz
+        pos = exact.add(pos, Decimal(str(q)))
+        yield b, q, float(pos)
 
 
 def _funding(ts, mids, sim, rates, market):
     """Funding payments of one run, or, without rates, the hours it held a
     position into: (payments, hours)."""
-    at, held = _positions(ts, sim)
+    at, held = [], []
+    for b, _, position in _fill_positions(sim):
+        at.append(ts[b])
+        held.append(position)
 
     def before(t):
         k = bisect_left(at, t)
@@ -193,14 +198,13 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
     {bucket number: PnL}, quiet buckets included."""
     if not ts:
         return {}
-    flow = {}  # block -> [change of position, change of cash]
-    for b, side, px, sz in zip(sim.fills["block"], sim.fills["side"], sim.fills["px"], sim.fills["sz"]):
-        q = sz if side == "bid" else -sz
-        d = flow.setdefault(b, [0.0, 0.0])
-        d[0] += q
+    flow = {}  # block -> [position after the last fill, change of cash]
+    for (b, q, position), px in zip(_fill_positions(sim), sim.fills["px"]):
+        d = flow.setdefault(b, [None, 0.0])
+        d[0] = position
         d[1] -= q * px
     for b, fee in _fees_by_block(sim).items():
-        flow.setdefault(b, [0.0, 0.0])[1] -= fee
+        flow.setdefault(b, [None, 0.0])[1] -= fee
     out = {k: 0.0 for k in range(ts[0] // bucket_ns, ts[-1] // bucket_ns + 1)}
     pos = cash = before = value = 0.0
     key = ts[0] // bucket_ns
@@ -211,10 +215,9 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
             before, key = value, k
         d = flow.get(i)
         if d is not None:
-            pos += d[0]
+            if d[0] is not None:  # a placement fee alone leaves the position unchanged
+                pos = d[0]
             cash += d[1]
-            if abs(pos) < 1e-9:
-                pos = 0.0
         if pos and mids[i] is None:
             raise ValueError(f"no mid at block {i}: cannot mark the position")
         value = cash + (pos * mids[i] if pos else 0.0)
