@@ -18,6 +18,7 @@ import lzma
 import re
 import struct
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -83,8 +84,14 @@ def walk(name, work):
             if not h.strip(b"\0"):
                 print("end", off, 0, sep="\t", file=out)
                 return
-            size = int(h[124:136].rstrip(b"\0 "), 8)
-            print(h[:100].rstrip(b"\0").decode(), off, size, sep="\t", file=out, flush=True)
+            try:
+                entry = tarfile.TarInfo.frombuf(h, "utf-8", "strict")
+            except tarfile.HeaderError as e:
+                raise SystemExit(f"{name}: invalid tar header at {off}: {e}") from e
+            size = entry.size
+            if size < 0:
+                raise SystemExit(f"{name}: negative size in tar header at {off}")
+            print(entry.name, off, size, sep="\t", file=out, flush=True)
             off += 512 + (size + 511) // 512 * 512
 
 
