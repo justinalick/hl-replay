@@ -4,6 +4,8 @@ An [MCP](https://modelcontextprotocol.io) server over the [hyperghost](https://g
 
 ## Tools
 
+Loading changed files reconciles them again. A successful refresh replaces the previous replay for that stem and coin. Callers must use the new window ID. A failed refresh leaves the last verified window available under its original ID.
+
 | Tool | What it does |
 | --- | --- |
 | `load_window` | Loads the three Oxford files for one coin and window and reconciles them. Refuses data that does not reconcile; no other tool runs on an unverified window. |

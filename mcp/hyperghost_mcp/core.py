@@ -10,6 +10,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import hyperghost
@@ -78,12 +79,26 @@ class Store:
 
     def __init__(self) -> None:
         self._windows: dict[str, Window] = {}
-        self._by_stem: dict[str, str] = {}
+        self._by_stem: dict[tuple[Path, str], tuple[tuple, str]] = {}
+        self._issued: set[str] = set()
+        self._load_lock = Lock()
+
+    @staticmethod
+    def _version(paths: dict[str, Path]) -> tuple:
+        # Follow each stream's symlink. Detect replacements and in-place
+        # writes without rereading gigabytes of unchanged compressed data.
+        try:
+            stats = (path.stat() for path in paths.values())
+            return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats)
+        except OSError as exc:
+            raise Refused(f"cannot inspect window files: {exc}") from None
 
     def get(self, window: str) -> Window:
         try:
             return self._windows[window]
         except KeyError:
+            if window in self._issued:
+                raise Refused(f"window {window!r} expired after refresh, call load_window again") from None
             raise Refused(f"no window {window!r}; call load_window first") from None
 
     def load(self, stem: str, coin: str | None = None) -> dict[str, Any]:
@@ -92,6 +107,12 @@ class Store:
         ``stem="fixture"`` loads the three-minute BTC fixture that ships
         inside the hyperghost package.
         """
+        # Sync MCP calls may run on separate threads. Only publish once
+        # for a given version and never reuse a retired window id.
+        with self._load_lock:
+            return self._load(stem, coin)
+
+    def _load(self, stem: str, coin: str | None) -> dict[str, Any]:
         if stem == "fixture":
             fixture_paths = getattr(hyperghost, "fixture_paths", None)
             if fixture_paths is None:
@@ -110,27 +131,37 @@ class Store:
                 "<stem>_trades.jsonl.gz, as scripts/extract_oxford_fixture.py writes them"
             )
         coin = (coin or base.name.split("_", 1)[0]).upper()
-        key = f"{base}|{coin}"
-        if key in self._by_stem:
-            return self.summary(self._windows[self._by_stem[key]])
+        key = (base, coin)
+        version = self._version(paths)
+        cached = self._by_stem.get(key)
+        if cached is not None and cached[0] == version:
+            return self.summary(self._windows[cached[1]])
         try:
             replay = hyperghost.OxfordReplay(paths["diffs"], paths["statuses"], paths["trades"], coin=coin)
         except (RuntimeError, ValueError, OSError) as e:
             # The library reconciles on load; a failure means unverified data,
             # and nothing is served from it.
             raise Refused(f"refused: {base.name} did not reconcile, so nothing from it is served ({e})") from None
+        if self._version(paths) != version:
+            raise Refused("window files changed during reconciliation, retry with stable inputs")
         wid = base.name.lower()
         if not wid.startswith(coin.lower() + "_"):
             wid = f"{wid}-{coin.lower()}"
         # A real filename may already use the generated suffix.
-        prefix, suffix = wid, len(self._windows)
-        while wid in self._windows:
+        prefix, suffix = wid, len(self._issued)
+        while wid in self._issued:
             wid = f"{prefix}-{suffix}"
             suffix += 1
         w = Window(wid, coin, base.name, replay, replay.report)
+        result = self.summary(w)
         self._windows[wid] = w
-        self._by_stem[key] = wid
-        return self.summary(w)
+        self._issued.add(wid)
+        self._by_stem[key] = version, wid
+        if cached is not None:
+            # Keep just the current replay per stem and coin. Retire the
+            # old id only after the replacement reconciles successfully.
+            del self._windows[cached[1]]
+        return result
 
     def summary(self, w: Window) -> dict[str, Any]:
         top = w.top(1)
