@@ -83,10 +83,11 @@ def review(
         for index in group["rows"]:
             fill = records[index - 1]
             px = float(fill["px"])
-            # Exchange userFills time has only millisecond precision. Exclude the whole tick.
             t = _exchange_ns(fill["time"])
             before = after = None
-            if t is not None and times and times[0] <= t <= times[-1]:
+            # A userFills millisecond can contain the first block even if it
+            # starts before that block. Keep the pre-fill cutoff strictly at t.
+            if t is not None and times and t + 1_000_000 > times[0] and t <= times[-1]:
                 before = mark(bisect_left(times, t) - 1, t)
                 target = t + horizon_ns
                 after = mark(bisect_left(times, target), target)
