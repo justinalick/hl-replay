@@ -63,9 +63,13 @@ def decode(packet):
 
 
 def follows(last, now):
+    _check_continuity(last, now, 1)
+
+
+def _check_continuity(last, now, advance):
     if last and (
         last[0] != now[0]
-        or last[1] + 1 != now[1]
+        or last[1] + advance != now[1]
         or last[2] > now[2]
         or last[3] > now[3]
     ):
@@ -163,8 +167,8 @@ class Ring:
             start = off + SLOT.size
             packet = self.buf[start : start + n]
         now = decode(packet)
-        if not recover:
-            follows(self.last, now)
+        # Recovery skips packets, but each ring sequence still represents one block.
+        _check_continuity(self.last, now, i - self.seq)
         self.seq, self.last = i, now
         return packet
 
@@ -172,7 +176,10 @@ class Ring:
         return self._read(False)
 
     def recover(self):
-        """Return (skipped frame count, snapshot). Never replay skipped fills."""
+        """Return (skipped frame count, snapshot). Never replay skipped fills.
+
+        Raise Gap if the latest snapshot conflicts with the last accepted frame.
+        """
         old = self.seq
         pkt = self._read(True)
         return max(0, self.seq - old - 1), pkt
