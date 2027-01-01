@@ -249,8 +249,12 @@ def _survival(ev, seed, n, levels, every):
 
 
 def _survival_frame(out):
-    df = pl.DataFrame(out, orient="row", schema={"ts_ns": pl.Int64, "block": pl.Int64, "side": pl.String,
-                                    "depth": pl.Float64, "surviving": pl.Float64})
+    # Native samples are tuples, while event-based samples use named rows.
+    wide_clock = any((row["ts_ns"] if isinstance(row, dict) else row[0]) >= 2**63 for row in out)
+    df = pl.DataFrame(out, orient="row", schema={
+        "ts_ns": pl.UInt64 if wide_clock else pl.Int64, "block": pl.Int64,
+        "side": pl.String, "depth": pl.Float64, "surviving": pl.Float64,
+    })
     return df.with_columns(pl.when(pl.col("depth") > 0).then(pl.col("surviving") / pl.col("depth"))
                            .alias("share"))
 
@@ -401,6 +405,9 @@ def _markout_rows(fills, tob, hs):
 
 
 def _markout_frame(rows):
-    return pl.DataFrame(rows, orient="row", schema={"ts_ns": pl.Int64, "oid": pl.Int64, "side": pl.String, "px": pl.Float64,
-                                      "sz": pl.Float64, "horizon_ms": pl.Float64, "mid_after": pl.Float64,
-                                      "markout_bps": pl.Float64})
+    return pl.DataFrame(rows, orient="row", schema={
+        "ts_ns": pl.UInt64 if any(r[0] >= 2**63 for r in rows) else pl.Int64,
+        "oid": pl.UInt64 if any(r[1] >= 2**63 for r in rows) else pl.Int64,
+        "side": pl.String, "px": pl.Float64, "sz": pl.Float64,
+        "horizon_ms": pl.Float64, "mid_after": pl.Float64, "markout_bps": pl.Float64,
+    })
