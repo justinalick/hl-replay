@@ -127,6 +127,10 @@ class Portfolio:
                 f = getattr(hook, event, None)
                 if f is not None:
                     f(self, *args)
+                    # A hook may catch a nested submit or cancel error
+                    # after it stopped the desk. Abort this dispatch too.
+                    if self.stopped:
+                        raise RuntimeError(f"portfolio stopped during {event}")
         finally:
             self._busy = busy
 
