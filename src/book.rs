@@ -113,7 +113,7 @@ impl fmt::Display for BookError {
 impl std::error::Error for BookError {}
 
 /// Batch lookup bound to an immutable book. For deep levels, build a
-/// prefix sum index on the fourth query, amortizing the scan across
+/// prefix sum index on the fourth interior query, amortizing the scan across
 /// subscribers. Dropping the borrow before mutation prevents stale ranks.
 pub struct QueueIndex<'a> {
     book: &'a Book,
@@ -132,10 +132,18 @@ impl QueueIndex<'_> {
         }
         let node = &self.book.nodes[*self.book.index.get(&oid)? as usize];
         let (side, px) = (node.side, node.px);
-        if self.book.level(side, px)?.count >= 64 {
+        if node.prev == NIL {
+            return Some(Sz(0));
+        }
+        let level = self.book.level(side, px)?;
+        if node.next == NIL {
+            return Some(Sz(level.total - node.sz.0));
+        }
+        if level.count >= 64 {
             let hits = self.hits.entry((side, px)).or_default();
             *hits += 1;
             if *hits == 4 {
+                self.sums.reserve(level.count as usize);
                 let mut sum = 0;
                 for (id, size) in self.book.iter_level_orders(side, px) {
                     self.sums.insert(id, Sz(sum));
@@ -843,6 +851,28 @@ mod tests {
                 b.add(2, Side::Bid, Px(50), Sz(1), Some(90)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn queue_edges_need_no_prefix_index() {
+        let mut b = Book::default();
+        for oid in 0..64 {
+            b.add(oid, Side::Bid, Px(5), Sz(1), None).unwrap();
+        }
+        b.add(64, Side::Bid, Px(5), Sz(u64::MAX - 64), Some(0))
+            .unwrap();
+        b.fill(63, Sz(1), Sz(0)).unwrap();
+        let mut index = b.queue_index();
+        for _ in 0..8 {
+            assert_eq!(index.ahead(64), Some(Sz(0)));
+            assert_eq!(index.ahead(63), Some(Sz(u64::MAX - 1)));
+        }
+        assert_eq!(index.hits.len(), 0);
+        assert_eq!(index.sums.len(), 0);
+        for id in 1..=4 {
+            assert_eq!(index.ahead(id), b.queue_ahead(id));
+        }
+        assert_eq!(index.sums.len(), 65);
     }
 
     #[test]
