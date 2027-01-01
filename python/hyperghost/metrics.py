@@ -185,7 +185,9 @@ def _ib(ev):
 def _blocks(ev):
     """(ts_ns, first row, end row) of each block, from the events."""
     ts = ev["ts_ns"].to_list()
-    starts = [0] + [i for i in range(1, len(ts)) if ts[i] != ts[i - 1]]
+    height = ev["height"].to_list() if "height" in ev.columns else None
+    starts = [0] + [i for i in range(1, len(ts))
+                    if ts[i] != ts[i - 1] or (height is not None and height[i] != height[i - 1])]
     return [(ts[a], a, b) for a, b in zip(starts, starts[1:] + [len(ts)])]
 
 

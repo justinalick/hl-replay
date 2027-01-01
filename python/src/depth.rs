@@ -19,13 +19,13 @@ struct Cursor {
 }
 
 impl Cursor {
-    // The metric groups adjacent equal timestamps, including across heights.
+    // Match replay::next_block even when adjacent heights share a timestamp.
     fn advance(&mut self, events: &[Event]) -> Result<Option<u64>, BookError> {
         let Some(first) = events.get(self.next) else {
             return Ok(None);
         };
         for e in &events[self.next..] {
-            if e.ts_ns != first.ts_ns {
+            if e.ts_ns != first.ts_ns || e.block != first.block {
                 break;
             }
             self.book.apply(e)?;
