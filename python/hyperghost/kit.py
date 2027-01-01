@@ -366,6 +366,11 @@ def _archive_paths(d, blocks=None):
             f"and give the directory it wrote (dest/<market>-<day>)")
     m = json.loads((d / "manifest.json").read_text())
     by = {s: [f for f in m["files"] if f["stream"] == s] for s in ("diffs", "fills", "statuses", "checkpoint")}
+    # The manifest preserves the mirror's file order. Reconstruct the
+    # same block order as fetch_node before slicing the parallel streams.
+    for stream, rows in by.items():
+        key = "height" if stream == "checkpoint" else "from"
+        rows.sort(key=lambda f: f.get(key, 0))
     keep = [i for i, f in enumerate(by["diffs"])
             if (d / f["path"]).is_file()
             and (blocks is None or (f["from"] <= blocks[1] and blocks[0] <= f["to"]))]
