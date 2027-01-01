@@ -134,6 +134,12 @@ class Ledger:
         self.changed(db)
 
     def step(self, db, client, kind, value=0):
+        """Record a local action. Venue outcomes require ingested evidence."""
+        if kind not in ("attempt", "cancel", "cancel_ack", "cancel_failed"):
+            raise ValueError("venue transitions require evidence")
+        self._transition(db, client, kind, value)
+
+    def _transition(self, db, client, kind, value):
         require_transaction(db)
         row = db.execute("SELECT * FROM orders WHERE client=?", (client,)).fetchone()
         if row is None:
@@ -172,7 +178,7 @@ class Ledger:
             event = json.loads(trade["body"])
             if (event["price"] - row["price"]) * row["qty"] > 0:
                 raise ValueError("execution outside reserved limit")
-            self.step(db, row["client"], "fill", event["qty"])
+            self._transition(db, row["client"], "fill", event["qty"])
             db.execute(
                 "UPDATE trades SET applied=1 WHERE oid=? AND tid=?", (oid, trade["tid"])
             )
@@ -280,7 +286,7 @@ class Ledger:
             if left != row["qty"] - row["filled"]:
                 raise ValueError("unexplained size at the end of an order")
             left = 0
-        self.step(db, client, outcome, left)
+        self._transition(db, client, outcome, left)
 
     def capture(self, kind, event):
         if kind == "raw":
