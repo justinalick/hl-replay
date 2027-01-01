@@ -246,3 +246,27 @@ def test_cash_recovery_stops_later_legs_of_shared_pool(two_pools, refuse):
     assert seen == ["X"]
     assert {k.market for k in liq.pending} == (set() if refuse else {"X"})
     assert liq.blocked == (set() if refuse else {"X"})
+
+
+def test_refusal_after_recovery_releases_pool_even_without_another_leg():
+    from hyperghost.portfolio import Refused, Request
+
+    margin = Margin(
+        {"pool": 0}, dict.fromkeys("XY", "pool"),
+        {m: [(0, 10)] for m in "XY"}, dict.fromkeys("XY", 100),
+    )
+    margin.post("X", -9800)
+    liq = Liquidator(margin, {m: (80, 120) for m in "XY"})
+
+    def submit(market, side, price, lots, tif, *, owner):
+        liq.before_submit(desk, Request(market, side, price, lots, tif, owner))
+        margin.post(market, 9800)
+        raise Refused("halted")
+
+    desk = NS(
+        positions={"X": 100, "Y": 0}, open={}, ts_ns=1, new_fills=[],
+        withdraw_all=lambda m: None, submit=submit,
+    )
+    liq.on_clock(desk)
+    assert not liq.pending
+    liq.before_submit(desk, Request("Y", "bid", 80, 10, "gtc", "maker"))
