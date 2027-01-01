@@ -1719,8 +1719,14 @@ fn scan_lines(
             continue;
         };
         let full = !batch.hits.is_empty() && batch.bytes.len() + line.len() > BATCH_BYTES;
-        if full && tx.send(Scanned::Batch(std::mem::take(batch))).is_err() {
-            return Ok(high);
+        if full {
+            if tx.send(Scanned::Batch(std::mem::take(batch))).is_err() {
+                return Ok(high);
+            }
+            // Keep short windows cheap. Once a file fills a batch, give
+            // subsequent ones room up front instead of repeatedly growing
+            // from the size of their first line. Long lines travel alone.
+            batch.bytes.reserve_exact(BATCH_BYTES.max(line.len()));
         }
         let start = batch.bytes.len();
         batch.bytes.extend_from_slice(line);
