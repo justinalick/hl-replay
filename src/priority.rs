@@ -283,8 +283,14 @@ fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
 
 /// Oids of the order statuses in an action response, one per order, `None`
 /// where the order's status is not `kind` (`resting` or `filled`).
-fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Result<Vec<Option<u64>>, String> {
-    let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap_or_default();
+fn status_oids(
+    resp: &RawValue,
+    orders: &[OrderReq],
+    assets: &[u32],
+    kind: &str,
+) -> Result<Vec<Option<u64>>, String> {
+    let n = orders.len();
+    let v: serde_json::Value = serde_json::from_str(resp.get()).map_err(|e| e.to_string())?;
     let statuses = v
         .pointer("/res/response/data/statuses")
         .and_then(serde_json::Value::as_array);
@@ -296,11 +302,17 @@ fn status_oids(resp: &RawValue, n: usize, kind: &str) -> Result<Vec<Option<u64>>
         if sts.len() != n && sts.iter().any(|st| st.get(kind).is_some()) {
             return Err(format!("{} statuses for {n} orders", sts.len()));
         }
-        for (slot, st) in out.iter_mut().zip(sts) {
-            *slot = st
-                .get(kind)
-                .and_then(|k| k.get("oid"))
-                .and_then(serde_json::Value::as_u64);
+        for ((slot, st), order) in out.iter_mut().zip(sts).zip(orders) {
+            if !assets.contains(&order.a) || (kind == "resting" && !order.is_alo()) {
+                continue;
+            }
+            if let Some(success) = st.get(kind) {
+                let oid = success
+                    .get("oid")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{kind} status without a valid oid"))?;
+                *slot = Some(oid);
+            }
         }
     }
     Ok(out)
@@ -392,7 +404,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                     out.non_alo_priced += 1;
                     // An IOC order's status is `filled` or an error.
                     if orders.iter().all(|o| o.tif() == Some("Ioc")) {
-                        let oids = status_oids(resp, orders.len(), "filled")?;
+                        let oids = status_oids(resp, &orders, assets, "filled")?;
                         for (order, oid) in orders.iter().zip(oids) {
                             if let Some(oid) = oid.filter(|_| assets.contains(&order.a)) {
                                 out.record_ioc(oid, rate)?;
@@ -402,7 +414,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                 }
                 continue;
             }
-            let oids = status_oids(resp, orders.len(), "resting")?;
+            let oids = status_oids(resp, &orders, assets, "resting")?;
             for (o, oid) in orders.iter().zip(oids) {
                 if !assets.contains(&o.a) || !o.is_alo() {
                     continue;
