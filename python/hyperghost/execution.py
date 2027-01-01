@@ -8,6 +8,17 @@ from pathlib import Path
 from . import _hyperghost as native
 
 
+def _amount_text(value):
+    text = str(value)
+    if type(value) is float and "e" in text:
+        # Expand the shortest round-trip decimal without rounding it onto
+        # the grid. Explicit strings keep the native plain-decimal grammar.
+        from decimal import Decimal
+
+        return format(Decimal(text), "f")
+    return text
+
+
 def request(
     side, *, size=None, quote_budget=None, limit=None, limit_bps=None, fee_bps=0
 ):
@@ -17,7 +28,7 @@ def request(
             side=side,
             limit_bps=limit_bps,
             fee_bps=fee_bps,
-            **{k: str(x) for k, x in amounts.items() if x is not None},
+            **{k: _amount_text(x) for k, x in amounts.items() if x is not None},
         ),
         allow_nan=False,
     )
