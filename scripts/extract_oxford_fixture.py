@@ -78,6 +78,30 @@ LOOKAHEAD_NS = 30 * 10**9
 MIRROR = None
 
 
+class GzipDecoder:
+    """Decode concatenated gzip members across arbitrary read boundaries."""
+
+    def __init__(self):
+        self.decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+
+    def decompress(self, chunk):
+        parts = []
+        while chunk:
+            if self.decoder.eof:
+                # gzip permits zero padding after a member.
+                chunk = chunk.lstrip(b"\0")
+                if not chunk:
+                    break
+                self.decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            parts.append(self.decoder.decompress(chunk))
+            chunk = self.decoder.unused_data
+        return b"".join(parts)
+
+    @property
+    def eof(self):
+        return self.decoder.eof
+
+
 class Local:
     """A local member file with the interface of a curl process."""
 
@@ -154,7 +178,7 @@ def stream_statuses(coin, date, hour, seconds):
                 name, size = tar_header(tarbuf[:512])
                 tarbuf = tarbuf[512:]
                 if name == member:
-                    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    gz = GzipDecoder()
                     remaining = size
                 else:
                     skip = (size + 511) // 512 * 512
@@ -192,6 +216,8 @@ def stream_statuses(coin, date, hour, seconds):
                     kept.append(raw)
             rec = rec[n * RECORD.size:]
             if remaining == 0 and not done:
+                if not gz.eof:
+                    sys.exit(f"{member}: gzip member is truncated")
                 sys.exit("member ended before the window was covered")
             if not take:
                 break
@@ -202,7 +228,7 @@ def stream_statuses(coin, date, hour, seconds):
 
 def statuses_from(fh, seconds):
     """The window of a local status member: same rules as the stream."""
-    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    gz = GzipDecoder()
     rec = b""
     kept, opens = [], {}
     t_first = cutoff = None
@@ -210,6 +236,8 @@ def statuses_from(fh, seconds):
     while True:
         chunk = fh.read(CHUNK)
         if not chunk:
+            if not gz.eof:
+                sys.exit("statuses: gzip member is truncated")
             sys.exit("member ended before the window was covered")
         rec += gz.decompress(chunk)
         n = len(rec) // RECORD.size
@@ -280,7 +308,7 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     else:
         start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
         p = curl(DIFFS_TAR, (start, start + size - 1))
-    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    gz = GzipDecoder()
     buf = b""
     items = []  # (line kept, kind, oid) of the coin, in stream order
     want = b'"coin":"' + coin.encode() + b'"'
@@ -289,6 +317,8 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     stop = None
     while stop is None:
         chunk = p.stdout.read(CHUNK)
+        if not chunk and not gz.eof:
+            sys.exit("diffs: gzip member is truncated")
         if not chunk:
             sys.exit("diff stream ended before the window was covered")
         buf += gz.decompress(chunk)
@@ -377,7 +407,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     else:
         start, size = find_tar_member(url, f"{date}/{hour}.gz")
         p = curl(url, (start, start + size - 1))
-    gz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    gz = GzipDecoder()
     buf = b""
     out = []
     twap = 0
@@ -387,6 +417,8 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     done = False
     while not done:
         chunk = p.stdout.read(CHUNK)
+        if not chunk and not gz.eof:
+            sys.exit("trades: gzip member is truncated")
         if not chunk:
             break  # the member ended inside the window or the lookahead
         buf += gz.decompress(chunk)
