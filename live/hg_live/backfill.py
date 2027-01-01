@@ -10,7 +10,9 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
     """Anchor is an already durable raw fill in the dedicated account.
     Refuse missing overlap or a single millisecond that saturates a page."""
     j = book.j
-    j.stop("recovering history")
+    with j.tx() as db:
+        j.fence(db, "recovering history")
+        epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
     if instrument.symbol != j.market or not 1 <= integer(page_size) <= 2000:
         raise ValueError("incorrect market or page size")
     cursor = integer(anchor["time"])
@@ -27,7 +29,12 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
             aggregateByTime=False,
         )
         rows = query(request)
-        j.append("backfill", dict(request=request, rows=rows))
+        with j.tx() as db:
+            if not db.execute(
+                "SELECT 1 FROM control WHERE stopped=1 AND epoch=?", (epoch,)
+            ).fetchone():
+                raise PermissionError("backfill superseded")
+            j.write(db, "backfill", dict(request=request, rows=rows))
         if type(rows) is not list or len(rows) > page_size:
             raise ValueError("malformed history")
         rows = sorted(rows, key=lambda x: integer(x["time"]))
@@ -49,7 +56,7 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
         )
         msg = dict(channel="userFills", data=dict(user=j.account, fills=complete))
         for event in normalize(msg, j.account, instrument):
-            if not book.ingest(event):
+            if not book.ingest(event, recovery_epoch=epoch):
                 raise ValueError("conflicting history")
             count += 1
         if len(rows) < page_size:

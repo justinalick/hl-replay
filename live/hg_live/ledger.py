@@ -284,9 +284,14 @@ class Ledger:
         elif kind != "private" or not self.ingest(event):
             raise ValueError("private stream dispute")
 
-    def ingest(self, event):
+    def ingest(self, event, *, recovery_epoch=None):
         """Keep disputed evidence even if the entire projection update rolls back."""
         with self.j.tx() as db:
+            if recovery_epoch is not None and not db.execute(
+                "SELECT 1 FROM control WHERE epoch=? AND stopped=1",
+                (integer(recovery_epoch),),
+            ).fetchone():
+                raise PermissionError("backfill superseded")
             self.j.write(db, "evidence", event)
             db.execute("SAVEPOINT apply_event")
             try:
