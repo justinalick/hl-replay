@@ -233,13 +233,15 @@ Docs: https://justinalick.github.io/hyperghost/check/
       https://justinalick.github.io/hyperghost/server/
       https://justinalick.github.io/hyperghost/priority-fees/";
 
-/// The command being run, so a usage error shows only its section. Set on
-/// every [`run`]: the Python package can run several commands in one
-/// process.
-static COMMAND: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+// The command being run, so a usage error shows only its section. Set on
+// every run: the Python package can run several commands in one
+// process.
+thread_local! {
+    static COMMAND: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 
 fn current_command() -> Option<String> {
-    COMMAND.lock().map_or(None, |c| c.clone())
+    COMMAND.with_borrow(Clone::clone)
 }
 
 /// The lines of `USAGE` for one command, and where to read more; all of
@@ -303,9 +305,7 @@ fn help_for(cmd: Option<&str>) -> String {
 /// which). Output goes to the process's stdout and stderr.
 #[allow(clippy::needless_pass_by_value)] // the binary's argv, owned
 pub fn run(args: Vec<String>) -> ExitCode {
-    if let Ok(mut c) = COMMAND.lock() {
-        *c = None;
-    }
+    COMMAND.set(None);
     if let Some(c) = args.first() {
         if [
             "cost",
@@ -328,9 +328,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
         ]
         .contains(&c.as_str())
         {
-            if let Ok(mut cur) = COMMAND.lock() {
-                *cur = Some(c.clone());
-            }
+            COMMAND.set(Some(c.clone()));
         }
     }
     match args.first().map(String::as_str) {
@@ -2109,4 +2107,18 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
         print!("{}", d.to_text());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod command_context {
+    use super::*;
+
+    #[test]
+    fn another_thread_cannot_change_usage_context() {
+        let _ = run(vec!["check".into(), "--help".into()]);
+        let _ = std::thread::spawn(|| run(vec!["export".into(), "--help".into()]))
+            .join()
+            .unwrap();
+        assert_eq!(current_command().as_deref(), Some("check"));
+    }
 }
