@@ -156,6 +156,11 @@ def _score(
         if capacity and (p.hedge_price is None or _d(p.hedge_price) <= 0):
             raise ValueError("missing executable hedge price")
         px = _d(p.hedge_price) if capacity else mark
+        # Paid placement requires a measured queue in every episode,
+        # even if a failed cancel or an early fill prevents a repost.
+        priority = zero if priority_ppm is None else _d(p.priority_ahead)
+        if priority < 0:
+            raise ValueError("impossible priority placement")
         early = min(place.size, max(zero, race - place.ahead))
         remaining = place.size - early
         # A replacement joins behind all surviving external size plus intervening adds.
@@ -169,8 +174,8 @@ def _score(
             else:
                 ahead = external
                 if name == "priority":
-                    ahead = _d(p.priority_ahead)
-                    if not 0 <= ahead <= external:
+                    ahead = priority
+                    if ahead > external:
                         raise ValueError("impossible priority placement")
                     paid = remaining * place.price * priority_ppm * ppm
                 filled = early + min(remaining, max(zero, later - ahead))
