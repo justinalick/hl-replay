@@ -220,22 +220,29 @@ def has_size(path, size):
         return False
 
 
-def complete(key, days, out):
-    """Check the requested hours before spending time on metadata or ranges."""
-    root = out / ("orders" if key in XZ else key)
+def expected_members(key, days):
+    for day in days:
+        if len(day) != 8 or not day.isascii() or not day.isdigit():
+            sys.exit(f"expected YYYYMMDD, got {day!r}")
     if key in XZ:
         pattern = key.split("_")[0] + "_{:02}.data.gz"
     else:
         pattern = "ex{}.gz" if key == "book_diffs" else "{}.gz"
+    return {f"{day}/{pattern.format(hour)}" for day in days for hour in range(24)}
+
+
+def complete(key, days, out):
+    """Check the requested hours before spending time on metadata or ranges."""
+    root = out / ("orders" if key in XZ else key)
+    expected = expected_members(key, days)
     try:
         manifest = json.loads((out / f"{key}.manifest.json").read_text())
-        if manifest["days"] != days:
+        if manifest["days"] != days or set(manifest["members"]) != expected:
             return False
-        for day in days:
-            for hour in range(24):
-                name = f"{day}/{pattern.format(hour)}"
-                if not has_size(root / name, manifest["members"][name]["bytes"]):
-                    return False
+        for name in expected:
+            size = manifest["members"][name]["bytes"]
+            if size <= 0 or not has_size(root / name, size):
+                return False
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return False
     log(f"{key}: already complete")
@@ -245,7 +252,11 @@ def complete(key, days, out):
 def mirror_tar(key, days, out, pool):
     archive = TARS[key]
     chosen = [(m, start, size) for m, start, size in tar_index(archive, out)
-              if size and m.partition("/")[0] in days]
+              if m.partition("/")[0] in days and m.partition("/")[2]]
+    expected = expected_members(key, days)
+    if (len(chosen) != len(expected) or {m for m, _, _ in chosen} != expected
+            or any(size <= 0 for _, _, size in chosen)):
+        sys.exit(f"{key}: expected one member per requested hour")
     todo = [(out / key / m, start, size) for m, start, size in chosen
             if not has_size(out / key / m, size)]
     fetch(archive, todo, pool)
@@ -297,7 +308,9 @@ def mirror_xz(key, days, out, pool, total):
             date, _, base = m.partition("/")
             if date > last:
                 break  # members come day by day, in date order
-            if size and date in days and "_rejected" not in base:
+            if base and date in days and "_rejected" not in base:
+                if size <= 0 or m in saved or m not in expected_members(key, [date]):
+                    sys.exit(f"{key}: unexpected or duplicate order member {m!r}")
                 path = out / "orders" / m
                 path.parent.mkdir(parents=True, exist_ok=True)
                 h = hashlib.sha256()
