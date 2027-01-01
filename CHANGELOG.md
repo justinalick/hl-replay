@@ -178,6 +178,9 @@
 
 ### Fixed
 
+- Queue validation and depth survival now distinguish adjacent block heights with the same timestamp. A cancellation in a later block could hide a queue anomaly, and a depth measurement could skip the earlier block.
+- Outside feeds reject inferred receipt times beyond the supported range. Decimal hedge orders exhaust displayed size without phantom fills. A small open hedge with no fresh mark leaves net PnL unknown. Rounding no longer creates cash gains on same-price decimal round trips.
+- Backtest funding and PnL buckets use decimal fill quantities to avoid carrying a position after a round trip. Execution cost preserves half ticks when a wide price grid would round away the difference between the execution price and the reference.
 - The terminal refuses a second Parquet writer targeting the same export directory. Retry cleanup preserves completed exports and unrelated directories. Older unmarked staging directories are left in place.
 - MCP timestamps stay in the millisecond containing the event. A timestamp just before a boundary could display one millisecond late.
 - A failed order-flow update leaves the previous ladder and time intact. Ring recovery checks source identity, block progress and clocks against the reader's last accepted frame.
@@ -206,6 +209,8 @@
 
 ### Faster
 
+- Funding keeps one upcoming fill and skips fill reconstruction when no payment falls in the replay.
+- Order lifetimes and cancel-to-fill statistics skip the opening order book. Both use only the recorded events.
 - Market history checks only the last transition when appending within a lifecycle. Backfills and new lifecycles still check the full history.
 - MCP keeps the deepest requested book per window and reuses it for shallower pages. The viewer skips sorting and repainting an unchanged ladder after flashes fade.
 - The quote optimizer compares integer scores using a common denominator and converts only winning candidates to exact fractions. When the common denominator exceeds 128 bits, it uses fractional arithmetic to bound memory growth.
