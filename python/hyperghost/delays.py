@@ -87,6 +87,9 @@ class Delays:
         self._run_ms = float(run_ms)
         # Normalize integer-like values once for both Rust and JSON.
         constants = (cancel, alo, taker)
+        for action, value in zip(ACTIONS, constants):
+            if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+                raise TypeError(f"{action} must be an integer, not bool")
         self._constant = MappingProxyType({a: None if k is None else index(k) for a, k in zip(ACTIONS, constants)})
         self._native = _NativeDelays(out, max(1, round(self.run_ms * 1e6)), **self.constant)
 
