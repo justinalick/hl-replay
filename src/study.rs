@@ -378,6 +378,7 @@ pub struct Report {
     /// under strict FIFO.
     pub anomalies: u64,
     /// Mid price after the first and the last block, quote currency.
+    /// Each endpoint is zero if its block lacks a two-sided quote.
     pub mid_first_last: (f64, f64),
     /// The joint arms and the baseline by minute, counted from the first
     /// event. The last minute is cut short by the end of the data.
@@ -1067,10 +1068,9 @@ fn run(
         ..Report::default()
     };
     let px_div = 10f64.powi(i32::try_from(scale.px_decimals).unwrap_or(0));
-    let mids = st.mids.iter().filter_map(|&(_, m)| m);
     r.mid_first_last = (
-        mids.clone().next().unwrap_or(0.0) / px_div,
-        mids.clone().next_back().unwrap_or(0.0) / px_div,
+        st.mids.first().and_then(|&(_, m)| m).unwrap_or(0.0) / px_div,
+        st.mids.last().and_then(|&(_, m)| m).unwrap_or(0.0) / px_div,
     );
     let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
     let mut arms: [Arm; 6] = Default::default();
