@@ -35,7 +35,7 @@ print(r.report["blocks"], "blocks,", r.report["events"], "events,", r.report["ch
 
 b = Bid()
 sim = r.simulate(b, latency=2)
-print(f"{b.ahead} SOL ahead at entry")
+print(f"{b.ahead} SOL ahead at the first block close while resting")
 sim.fills.select("height", "px", "sz", "liquidity")""",
 "#md## Report the result with what it rests on\n\n`assumptions` records the data, the checks and the options; `caveats` lists the limits that apply. Publish them with the numbers.",
 """{k: sim.assumptions[k] for k in ("source", "market", "window")}""",

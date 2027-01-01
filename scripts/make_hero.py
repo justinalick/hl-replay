@@ -161,7 +161,7 @@ def record(clip: Clip, replay, submit_after: int = 0) -> dict:
 
 def matches_readme(run: dict) -> None:
     printed = (ROOT / "README.md").read_text(encoding="utf-8")
-    for line in (f"{sum(run['ahead']):.2f} SOL ahead at entry",
+    for line in (f"{sum(run['ahead']):.2f} SOL ahead at the first block close while resting",
                  f"filled {run['size']:.2f} SOL at {run['price']} in block"):
         assert line in printed, f"README.md does not print: {line}"
 
