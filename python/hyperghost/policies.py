@@ -238,7 +238,7 @@ def compare(
         "slices": slices,
         "maker_bps": maker_bps,
         "taker_bps": taker_bps,
-        "impact": impact,
+        "impact": bool(impact),
         "rows": rows,
     }
 
