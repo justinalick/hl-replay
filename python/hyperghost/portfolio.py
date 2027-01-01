@@ -13,7 +13,8 @@ timestamp. Stop at your common cutoff if one tape ends early.
 
 Extensions can implement before_submit(desk, request), on_submit(desk,
 key), on_cancel(desk, key), before_match(desk), on_block(desk), or
-on_clock(desk). before_match is reserved for venue interventions. on_block
+on_clock(desk). before_match is reserved for venue interventions such as
+withdraw_all. Ordinary submits and cancels there raise Refused. on_block
 runs after fills, on_clock after all accounting. Hooks run in input order.
 Use on_clock to place orders. Admission is suspended during on_block
 because some accounts may still hold cash spent by this cut's fills.
@@ -149,6 +150,12 @@ class Portfolio:
             if s.cancel_missed or (s.status == "canceled" and not self._pending_cancels.get(key)):
                 self._pending_cancels.pop(key, None)
 
+    def _require_matched(self):
+        # before_match already knows the new timestamp, but the native
+        # cursor would still schedule a one-block action for that same cut.
+        if not self._cut_complete and not self._accounting:
+            raise Refused("cannot submit or cancel from before_match")
+
     def submit(self, market, side, price, lots, tif="alo", *, owner="default"):
         if market not in self.observed or self.stopped:
             raise RuntimeError("market unavailable")
@@ -161,6 +168,7 @@ class Portfolio:
             raise ValueError("invalid order")
         if self._accounting:
             raise Refused("fill accounting incomplete, submit from on_clock")
+        self._require_matched()
         req = Request(market, side, positive(price), positive(lots), tif, owner)
         # A nested order could spend the same free cash after an earlier
         # hook approved this request but before it became a reservation.
@@ -200,6 +208,7 @@ class Portfolio:
     def cancel(self, key):
         if self.stopped or key not in self.open:
             raise ValueError("order unavailable")
+        self._require_matched()
         self._books[key.market].cancel(key.id)
         # A single successful cancel is final. With multiple requests
         # the first success still leaves a miss to observe.
