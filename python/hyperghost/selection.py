@@ -162,8 +162,17 @@ def audit(
     rows = data["orders"]
     if len(rows) != min(count, data["eligible"]):
         raise ValueError("incomplete sample")
+    h0, t0, h1, t1 = replay._first_last()
     result = {
         "schema": 1,
+        "window": {
+            "source": replay._source,
+            "first_height": h0,
+            "last_height": h1,
+            "first_ts_ns": t0,
+            "last_ts_ns": t1,
+            "unknown_is_cancel": getattr(replay, "_unknown_is_cancel", False),
+        },
         "market": replay._coin,
         "eligible": data["eligible"],
         "same_block": data["same_block"],
