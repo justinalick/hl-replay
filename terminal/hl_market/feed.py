@@ -198,7 +198,12 @@ def capture(
                         timeout = 20 - (time.monotonic() - start)
                         if timeout <= 0:
                             raise TimeoutError("subscription acknowledgement missing")
-                    msg = json.loads(ws.recv(timeout=timeout))
+                    try:
+                        msg = json.loads(ws.recv(timeout=timeout))
+                    except TimeoutError as exc:
+                        if pending:
+                            raise TimeoutError("subscription acknowledgement missing") from exc
+                        raise
                     try:
                         if msg["channel"] == "subscriptionResponse":
                             sub = msg["data"]["subscription"]

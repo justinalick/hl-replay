@@ -324,6 +324,18 @@ def test_export_removes_stale_partials_of_its_name(tmp_path):
     assert pl.scan_parquet(exports / "out" / "**" / "*.parquet").collect().height == 3
 
 
+def test_subscription_timeout_reports_missing_ack(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    socket = Mock()
+    socket.recv.side_effect = TimeoutError
+    monkeypatch.setattr(feed, "connect", lambda *a, **kw: nullcontext(socket))
+    with closing(store.open_db(tmp_path / "tape", True)) as db:
+        feed.capture(db, ["BTC"], stop=lambda: socket.recv.called)
+    assert "subscription acknowledgement missing" in capsys.readouterr().err
+
+
 def test_subscription_wait_uses_remaining_deadline(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
