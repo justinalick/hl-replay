@@ -165,6 +165,7 @@
 
 ### Breaking
 
+- Event replay counts requests kept in the log past the cutoff toward `max_events`. In portfolio and unwind stress tests, a string in `offline` now refers to one market or venue. Pass a list for multiple outages.
 - Gateway client collections reject bare strings and bytes. Pass a one-element list or tuple for a single client.
 - The offline strategy adapter checks client IDs and native price and size conversions before dispatch. A reused ID, unknown cancellation or unrepresentable order leaves the entire batch unstaged.
 - `Portfolio` refuses ordinary submits and cancels from `before_match`. Place orders from `on_clock`. Venue interventions can still call `withdraw_all`.
@@ -177,6 +178,9 @@
 
 ### Fixed
 
+- At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. Dead-man expiry also withdraws pending cancellations after a fill.
+- `FrameGuard` keeps wall-clock observations made during silence across a rollback. A portfolio fork carries the trace of its own active orders and their submission times.
+- Rolling fee history accepts its own exact fractional volumes. Exit costs preserve fees at low decimal precision. Holdout markouts retain half ticks on wide price grids.
 - Multi-window quote feeds allow quiet checkpoints between active windows. A trace keeps order state separate across portfolios and records submission before cancellation even when an earlier hook cancels immediately.
 - Ownership-aware sweeps and activity totals preserve quantities and fees under reduced decimal precision. Portfolio stress scenarios retain their inputs when the caller reuses a dictionary.
 - After a host clock rollback, `DecisionGate` carries elapsed marker age forward across checks and blocks. A corrected clock can delay recovery by up to one age budget.
@@ -197,6 +201,7 @@
 
 ### Faster
 
+- The quote optimizer compares integer scores using a common denominator and converts only winning candidates to exact fractions.
 - Cohort recovery updates depth per event. The native queue reader uses the level total for orders joining at the tail. The frame fallback caches decimal totals for repeated tail additions. Priority insertions still need a scan.
 - The portfolio TWAP hook checks only its latest child for new fills on each clock tick.
 - Impact sweeps visit queues at the affected price. Paid post-only orders skip historical priority calculations at empty levels. Forecasts reuse queue positions within each block.
