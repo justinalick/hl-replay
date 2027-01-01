@@ -280,7 +280,9 @@ def window_sets(statuses, trades, late_makers):
         f = RECORD.unpack(raw)
         status, sz, oid = f[3], f[6], f[7]
         if status in (1, 9):
-            entries.add(oid)
+            # A conditional open (isTrigger) has not joined the book yet.
+            if status == 9 or not f[11]:
+                entries.add(oid)
         elif status != 5 or sz & ((1 << 29) - 1) == 0:  # a partial fill is not the end
             terminal.add(oid)
     for line in trades:
