@@ -677,7 +677,9 @@ impl Book {
         let (mut total, mut count, mut zero_sized, mut prev, mut s) =
             (0u64, 0u32, 0usize, NIL, l.head);
         while s != NIL {
-            let n = &self.nodes[s as usize];
+            let Some(n) = self.nodes.get(s as usize) else {
+                return Err(format!("{side:?} px {}: invalid order slot {s}", px.0));
+            };
             if n.prev != prev || n.side != side || n.px != px || self.index.get(&n.oid) != Some(&s)
             {
                 return Err(format!(
@@ -753,6 +755,26 @@ mod tests {
         assert_eq!(b.check_levels(&[(Side::Ask, Px(101))]), Ok(1));
         assert!(b.check_levels(&all).unwrap_err().contains("px 100"));
         assert!(b.check_structure().is_err());
+    }
+
+    #[test]
+    fn checks_report_links_outside_the_slab() {
+        let mut b = Book::default();
+        b.add(1, Side::Bid, Px(5), Sz(1), None).unwrap();
+        b.add(2, Side::Ask, Px(6), Sz(2), None).unwrap();
+        let slot = b.index[&1] as usize;
+        for head in [false, true] {
+            let mut broken = b.clone();
+            if head {
+                broken.bids.get_mut(Px(5)).unwrap().head = NIL - 1;
+            } else {
+                broken.nodes[slot].next = NIL - 1;
+            }
+            assert_eq!(broken.check_levels(&[(Side::Ask, Px(6))]), Ok(0));
+            let err = broken.check_structure().unwrap_err();
+            assert!(err.contains("px 5"), "{err}");
+            assert_eq!(broken.check_levels(&[(Side::Bid, Px(5))]), Err(err));
+        }
     }
 
     /// Up to 0.1.1 `Clone` was derived, and a copy had room for the orders
