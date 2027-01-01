@@ -654,7 +654,7 @@ impl State {
             let twins = &self.twins;
             order.sort_by_key(|&i| {
                 let px = twins[i].q.px().0;
-                let better = if ioc.side == Side::Bid { px } else { -px };
+                let better = if ioc.side == Side::Bid { px } else { !px };
                 (better, twins[i].key)
             });
             let mut pool = ioc.sz.0;
@@ -705,7 +705,7 @@ impl State {
         order.sort_by_key(|&i| {
             let q = &twins[i].q;
             let px = match q.side() {
-                Side::Bid => -q.px().0,
+                Side::Bid => !q.px().0,
                 Side::Ask => q.px().0,
             };
             (px, twins[i].key)
