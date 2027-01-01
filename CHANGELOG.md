@@ -147,6 +147,22 @@
 
 - Live mode reads the node's compact book-diff lines with a parser of its own and falls back to the general one for anything else. On 10 million damaged lines the two never disagreed. Any gain in speed is within the noise of our runs.
 
+- **Fixed: Oxford downloads.** An archive entry made of several gzip parts was read only to the end of the first. A last trade or diff without a line break was dropped. A trade or diff that spells its coin another way in JSON, such as with a space after the colon, could be skipped. The bundled recordings are not affected.
+
+- **Fixed: checks that took a contradiction as good data.**
+  - `NodeDir`, `NodeFiles` and `extract` used one of two different checkpoint files for the same block without a word. Two copies that disagree are now refused. `extract` compares the text of the books, so a copy with other spacing is refused too.
+  - `order-latency` refuses block times that go backward and a fill whose block time is not that of its block.
+  - Live mode stops using priority rates when two `replica_cmds` lines disagree about one order. An order recorded as paying nothing now counts as known, as in the offline simulator.
+  - `account`, `exposure` and `withdrawal` catch fills beyond an order's size before its acknowledgment, a reservation filled on the wrong side after a cancel, and a second venue ID for a finished order.
+  - `availability` checks the block times of a decision trace against the node's. `ReferenceTape.from_csv` refuses a column given twice. `Markets.from_json` refuses a second main dex. `frame_ring` and the native feed refuse price levels that are not best first.
+  - `shadow.parity` reports a dropped order as invalid even when its arrival cannot be replayed.
+
+- **Fixed: clocks that could make old data look fresh.** `freshness.FrameGuard` forgot the time that had passed when a new block came with the system clock set back. It now keeps it for one `max_age_ns`, so a clock that was corrected blocks no longer than that. `clock_guard.ClockGuard` remembers the highest machine time it saw while blocked. `RollingFees` takes whole nanoseconds only.
+
+- **Fixed: small amounts lost next to large ones.** `capacity` and `queue_decision` rounded cash flows before taking differences, which could hide a small cost. `discovery.windows` no longer counts a trade that only breaks even as a gap.
+
+- **Fixed: smaller faults.** The live estimate of an IOC order's paid lead no longer counts a gap in the data as one block. `check_placements` could treat a new order as old when its ID had been used before. `RollingFees` changes nothing when it refuses a block. In a portfolio, a hook can no longer step the market from inside an order notification, and `portfolio_stress.stress` must be called from `on_clock`.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
