@@ -69,6 +69,8 @@ def stress(d, account, shock, *, levels=20):
             ladder = d.depth(m, levels)[int(q < 0)]
             for px, sz in ladder:
                 n = min(left, sz * shock.depth.get(m, 10000) // 10000)
+                if not n:
+                    continue
                 price = positive(px * factor // 10000)
                 cost += (mark - price if q > 0 else price - mark) * n
                 left -= n
