@@ -6,7 +6,8 @@ from hyperghost.research import quality
 
 def test_project_spread_with_integer_clocks_and_missing_depth(monkeypatch):
     start = 2**63 + 1
-    frame = pl.DataFrame({"ts_ns": [start + i for i in (0, 10, 15, 15, 25)],
+    ticks = pl.Series("ts_ns", [start + i for i in (0, 10, 15, 15, 25)], dtype=pl.UInt64)
+    frame = pl.DataFrame({"ts_ns": ticks,
                           "bid_px_0": [9, None, 12, 11, 10],
                           "ask_px_0": [11, None, 11, 13, 10], "other": list(range(5))})
 
