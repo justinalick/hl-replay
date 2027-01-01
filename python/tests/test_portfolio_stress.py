@@ -84,3 +84,16 @@ def test_stress_waits_for_matching_and_all_accounting_hooks():
     final = account.health(desk, "c").equity
     assert observed[-3:] == [("matching", None), ("accounting", None), ("decision", final)]
     assert stress(desk, account, Shock())["pools"]["c"]["reporting_equity"] == final
+
+
+def test_reusing_scenario_buffers_does_not_change_an_earlier_shock():
+    margin = Margin({"c": 100}, {"X": "c"}, {"X": [(0, 2)]}, {"X": 100})
+    desk = NS(positions={"X": 4}, ts_ns=1, open={}, stopped=False,
+              depth=lambda m, n: ([(99, 4)], []))
+    moves, funding = {"X": -1000}, {"X": 100}
+    collateral, depth = {"c": 9000}, {"X": 5000}
+    shock = Shock(moves, funding, collateral, depth)
+    expected = stress(desk, margin, shock)
+    for buffer in (moves, funding, collateral, depth):
+        buffer.clear()
+    assert stress(desk, margin, shock) == expected
