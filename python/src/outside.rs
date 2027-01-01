@@ -34,9 +34,18 @@ pub(super) fn block_clock(
             return Ok((stamps, None));
         };
         let none = std::collections::HashSet::<u64>::new();
-        let clock = scan(node::open_many(&diffs).map_err(err)?, None, "", &none)
-            .map_err(err)?
-            .chain_clock(Some(Basis::NodeWrite));
+        // A late write, even to a quiet block before the seed, holds back
+        // its successors. Missing write times after the verified end must
+        // not invalidate the clock of this replay.
+        let input = node::open_many(&diffs).map_err(err)?;
+        let clock = match s.node_bounds {
+            Some((_, end)) => {
+                hyperghost::order_latency::scan_window(input, None, "", &none, &(0..=end))
+            }
+            None => scan(input, None, "", &none),
+        }
+        .map_err(err)?
+        .chain_clock(Some(Basis::NodeWrite));
         if clock.basis() != Basis::NodeWrite {
             return Ok((stamps, None));
         }

@@ -293,8 +293,12 @@ pub fn scan<S: BuildHasher>(
 
 /// File discovery can include neighbouring hours. Only the requested
 /// heights contribute to the clocks, repeats and order lookups. Fills
-/// are joined on these same heights by [`scan_fills`].
-pub(crate) fn scan_window<S: BuildHasher>(
+/// are joined on these same heights.
+///
+/// # Errors
+///
+/// [`NodeError`] on a malformed line or a read failure.
+pub fn scan_window<S: BuildHasher>(
     diffs: impl BufRead,
     fills: Option<Box<dyn BufRead>>,
     coin: &str,
