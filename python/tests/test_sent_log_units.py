@@ -21,3 +21,12 @@ def test_whole_values_and_integer_text_keep_full_width():
     n = 2**63 + 1
     assert _sent_rows({str(n): [42.0, str(n)]}) == [(n, 42, n)]
     assert _log_csv([dict(oid=str(n), sent_ns=42.0)]).splitlines()[1] == f"{n},42,,,,"
+
+
+def test_numpy_booleans_cannot_alias_real_orders():
+    np = pytest.importorskip("numpy")
+    with pytest.raises(ValueError, match="oid"):
+        _log_csv([dict(oid=np.bool_(True), sent_ns=3)])
+    with pytest.raises(ValueError, match="sent_ns"):
+        _sent_rows({1: np.bool_(False)})
+    assert _sent_rows({np.uint64(2**63 + 1): np.int64(3)}) == [(2**63 + 1, 3, None)]
