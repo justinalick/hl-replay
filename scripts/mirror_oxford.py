@@ -43,7 +43,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -119,15 +119,19 @@ def sizes():
 
 def fetch(name, ranges, pool):
     """Download (path, start, size) ranges of an archive in PIECE-sized parts."""
-    jobs = []
-    for path, start, size in ranges:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(path.suffix + ".part")
-        with open(part, "wb") as fh:
-            fh.truncate(size)
-        for off in range(0, size, PIECE):
-            jobs.append((part, off, start + off, min(size, off + PIECE) - off))
+    with ExitStack() as pending:
+        jobs = []
+        for path, start, size in ranges:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = pending.enter_context(staged(path))
+            with open(part, "wb") as fh:
+                fh.truncate(size)
+            for off in range(0, size, PIECE):
+                jobs.append((part, off, start + off, min(size, off + PIECE) - off))
+        fetch_parts(name, jobs, pool)
 
+
+def fetch_parts(name, jobs, pool):
     def one(job):
         part, off, at, n = job
         data = get_range(name, at, at + n - 1)
@@ -142,8 +146,6 @@ def fetch(name, ranges, pool):
         if done == total or done // (1 << 30) != (done - n) // (1 << 30):
             rate = done / 1e6 / max(time.time() - t0, 1e-9)
             log(f"{name}: {done / 1e9:.1f} of {total / 1e9:.1f} GB, {rate:.1f} MB/s")
-    for path, _, _ in ranges:
-        os.replace(path.with_suffix(path.suffix + ".part"), path)
 
 
 def header(h):
