@@ -272,14 +272,16 @@ def _lag1(b):
     return sum((x - m) * (b[k + 1] - m) for k, x in b.items() if k + 1 in b) / var if var else 0.0
 
 
-def _merge(b, times):
-    out = {}
+def _merge(b, times, *, integer_units=False):
+    # Each width starts again from the original observations.
+    groups = {}
     for k, x in b.items():
-        out[k // times] = out.get(k // times, 0.0) + x
-    return out
+        groups.setdefault(k // times, []).append(x)
+    total = sum if integer_units else math.fsum
+    return {k: total(values) for k, values in groups.items()}
 
 
-def _days(buckets, bucket_s):
+def _days(buckets, bucket_s, *, integer_units=False):
     """PnL per UTC day that counts as one, for the interval over days, and
     how many days with data do not count.
 
@@ -297,10 +299,13 @@ def _days(buckets, bucket_s):
     most = max(size.values(), default=0)
     counted = sorted(d for d, n in size.items() if 2 * n > most)
     home = {d: d if 2 * n > most else min(counted, key=lambda c: (abs(c - d), c)) for d, n in size.items()}
-    out = dict.fromkeys(counted, 0.0)
+    # Compensate within each reported day. The bootstrap instead
+    # supplies integer units, which must stay exact through grouping.
+    groups = {d: [] for d in counted}
     for k, x in buckets.items():
-        out[home[k // per]] += x
-    return out, len(size) - len(counted)
+        groups[home[k // per]].append(x)
+    total = sum if integer_units else math.fsum
+    return {d: total(values) for d, values in groups.items()}, len(size) - len(counted)
 
 
 def _judge(buckets, bucket_s, *, traded=False):
@@ -320,7 +325,7 @@ def _judge(buckets, bucket_s, *, traded=False):
     active = sum(x != 0 for x in b.values())
     by_day, short = _days(buckets, bucket_s)
     days = len(by_day)
-    net = sum(b.values())
+    net = math.fsum(buckets.values())
     out = {"net": net, "low": None, "high": None, "bucket_s": size, "buckets": len(b), "active_buckets": active,
            "days": days, "short_days": short, "day_low": None, "day_high": None,
            # Not `datetime.fromtimestamp`: on Windows it takes no time before 1970 or after the year 3000.
@@ -665,6 +670,23 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
                     "profitable_again": again, "rows": rows}, out)
 
 
+def _bootstrap_buckets(buckets, bucket_s, times, whole_days):
+    """Group the original returns without rounding away part of the net."""
+    if not whole_days and times == 1:
+        return buckets
+    from fractions import Fraction
+
+    # Widen in integer units before resampling. For example, two days
+    # of (1e16 + 1) and -1e16 must keep the unit that decided the winner.
+    scale = max((x.as_integer_ratio()[1] for x in buckets.values()), default=1)
+    units = {}
+    for k, x in buckets.items():
+        p, q = x.as_integer_ratio()
+        units[k] = p * (scale // q)
+    grouped = _days(units, bucket_s, integer_units=True)[0] if whole_days else _merge(units, times, integer_units=True)
+    return {k: Fraction(x, scale) for k, x in grouped.items()}
+
+
 def _best_of_many(series, seed=0, draws=2000):
     """What the best of several variants earns by luck alone.
 
@@ -809,7 +831,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
     for t in range(width, len(steps)):
         train = range(0 if anchored else t - width, t)
         series = [_together([r for i in train for r in runs[i, v]]) for v in range(len(variants))]
-        net = [sum(s.values()) for s in series]
+        net = [math.fsum(s.values()) for s in series]
         best = max(range(len(variants)), key=lambda v: (net[v], -v))
         if (t, best) not in runs:
             runs[t, best] = kit._map([job(w, variants[best]) for w in steps[t]], workers, _run, _stretch)
@@ -821,7 +843,8 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
             # an interval over days: the stretches of one day share its
             # trend, and drawn apart they call a few good days an edge.
             whole_days = judged["days"] >= _MIN_DAYS
-            luck, p = _best_of_many([_days(s, size)[0] if whole_days else _merge(s, judged["bucket_s"] // size)
+            times = judged["bucket_s"] // size
+            luck, p = _best_of_many([_bootstrap_buckets(s, size, times, whole_days)
                                      for s in series])
         test = runs[t, best]
         tested += test
