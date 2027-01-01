@@ -111,7 +111,14 @@ def _rates(rates, market):
     for r in rates:
         if "coin" in r and r["coin"] != market:
             raise ValueError(f"funding rates are for {r['coin']!r}, the replay is {market!r}")
-        t, rate = int(r["time"]) * 1_000_000, float(r["fundingRate"])
+        ms = r["time"]
+        if isinstance(ms, str) and ms.isascii() and ms.isdecimal():
+            ms = int(ms)
+        if type(ms) is not int or not 0 <= ms <= (2**64 - 1) // 1_000_000:
+            raise ValueError("funding time must be a nonnegative integer in milliseconds within the replay clock")
+        if isinstance(r["fundingRate"], bool):
+            raise ValueError("funding rate must be a fraction, not a boolean")
+        t, rate = ms * 1_000_000, float(r["fundingRate"])
         if not abs(rate) <= _MAX_RATE:
             raise ValueError(f"funding rate {rate} at {r['time']}: give the fraction paid per hour "
                              "(0.0000125 is 0.00125%), as fundingHistory does")
