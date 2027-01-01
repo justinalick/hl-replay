@@ -48,3 +48,25 @@ def test_disconnect_starts_a_fresh_exposure_interval():
     desk.positions["BTC"] -= 1
     s.on_block(desk)
     assert s.exposure == {"BTC": -1}
+
+
+def test_expiry_withdraws_a_cancel_still_in_flight_after_a_fill():
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    probe = Portfolio([replay])
+    for _ in range(5):
+        assert probe.step()
+    deadline = probe.ts_ns
+
+    s = DeadMan()
+    p = Portfolio([replay], latency=3, hooks=[s])
+    assert s.schedule(deadline - 5 * NS, deadline)
+    assert p.step()
+    key = p.submit("BTC", "bid", 2000000, 100, "ioc")
+    assert p.step()
+    p.cancel(key)
+    assert p.step() and p.step()
+    assert p.states[key].status == "filled" and not p.open
+    assert key in p._pending_cancels
+    assert p.step() and p.ts_ns == deadline
+    assert not p.states[key].cancel_missed
+    assert not p._pending_cancels and p.positions["BTC"] == 100
