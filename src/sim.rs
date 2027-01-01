@@ -2456,13 +2456,17 @@ impl Observer for State {
                 self.young.push_back((e.ts_ns, e.oid));
             }
         }
-        if self.cfg.impact {
-            // Also with nothing resting: it keeps what takers took current.
-            let sizes = self.effective_sizes(book, e);
-            self.on_event_shared(e, sizes);
+        if self.resting.is_empty() {
+            // Taker depletion still follows resizes and removals even
+            // when there are no hypothetical makers to receive flow.
+            if self.cfg.impact && !self.taken.is_empty() {
+                self.effective_sizes(book, e);
+            }
             return;
         }
-        if self.resting.is_empty() {
+        if self.cfg.impact {
+            let sizes = self.effective_sizes(book, e);
+            self.on_event_shared(e, sizes);
             return;
         }
         let sizes = event_sizes(book, e);
