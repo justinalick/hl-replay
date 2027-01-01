@@ -793,7 +793,10 @@ impl Observer for State {
             }
         }
         match e.kind {
-            EventKind::Fill { .. } if sizes.0 > 0 => self.fills.push(Fill {
+            // The simulator and the baseline must agree on printed size.
+            // A filling remove can carry the last lots itself or follow
+            // an explicit fill that has already taken them all.
+            _ if sizes.0 > 0 => self.fills.push(Fill {
                 side: e.side,
                 px: e.px,
                 lots: sizes.0,
