@@ -621,7 +621,8 @@ pub struct LatencyReport {
     /// after its stamp a block reached your node's disk. `None` without
     /// `local_time`.
     pub write_lag_ms: Option<[f64; 2]>,
-    /// Median time between chain blocks, in ms.
+    /// Median time between consecutive chain heights, in ms.
+    /// `None` if no adjacent pair was observed.
     pub block_interval_ms: Option<f64>,
     /// The shortest lag the files allow, in replay blocks (p50, p90 over
     /// blocks): one more than the blocks already stamped when your node
@@ -1049,7 +1050,9 @@ impl Scan {
         let mut hist: BTreeMap<u64, usize> = BTreeMap::new();
         for (i, &l) in self.local_ns.iter().enumerate() {
             let n = self.block_ns.partition_point(|&b| b <= l);
-            if n < self.block_ns.len() && n > i {
+            // The first later stamp brackets the write. A gap up to and
+            // including that height could hide another stamped coin block.
+            if n < self.block_ns.len() && n > i && self.gap_cum[i] == self.gap_cum[n] {
                 *hist
                     .entry(self.touch_cum[n - 1] - self.touch_cum[i] + 1)
                     .or_default() += 1;
@@ -1395,7 +1398,9 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
     let mut gaps: Vec<i128> = scan
         .block_ns
         .windows(2)
-        .map(|w| i128::from(w[1]) - i128::from(w[0]))
+        .zip(scan.gap_cum.windows(2))
+        .filter(|(_, gaps)| gaps[0] == gaps[1])
+        .map(|(w, _)| i128::from(w[1]) - i128::from(w[0]))
         .collect();
     let clock = scan.clock_checks(log, basis, shift);
     // The stamp check is on your clock as corrected by the offset given.
