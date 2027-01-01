@@ -3354,12 +3354,12 @@ impl Live {
         std::thread::spawn(move || {
             placement::keep_to(cpus);
             let was = stamp(&path);
-            let r: Result<Vec<Checkpoint>, String> = markets
-                .iter()
-                .map(|(c, s)| {
-                    node::read_checkpoint_file(&path, c, *s, Some(h)).map_err(|e| e.to_string())
-                })
-                .collect();
+            let r = node::read_checkpoint_markets(
+                &path,
+                markets.iter().map(|(coin, scale)| (coin.as_str(), *scale)),
+                h,
+            )
+            .map_err(|e| e.to_string());
             let _ = tx.send((h, path, was, r));
             if let Some(w) = wake {
                 let _ = w.try_send(());
@@ -4071,6 +4071,28 @@ mod tests {
         assert_eq!(live.pending.get(&123_457), Some(&missed));
         assert!(live.base_height.is_none());
         assert!(matches!(live.health(), Health::Resyncing { .. }));
+    }
+
+    #[test]
+    fn replacement_cannot_supply_the_second_market_of_a_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("123456.json");
+        let next = tmp.path().join("other.json");
+        std::fs::write(&file, r#"[["SOL",[[],[]]]]"#).unwrap();
+        std::fs::write(&next, r#"[["BTC",[[],[]]]]"#).unwrap();
+        // Neither generation has both books. Replace the path between
+        // market lookups without relying on thread or disk timings.
+        let markets = [("SOL", Scale::perp(2)), ("BTC", Scale::perp(5))];
+        let changing = markets.into_iter().inspect(|(coin, _)| {
+            if *coin == "BTC" {
+                std::fs::rename(&next, &file).unwrap();
+            }
+        });
+        assert!(node::read_checkpoint_markets(&file, changing, 123_456).is_err());
+        std::fs::write(&file, r#"[123456,[["BTC",[[],[]]],["SOL",[[],[]]]]]"#).unwrap();
+        let both = node::read_checkpoint_markets(&file, markets.into_iter(), 123_456).unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(node::read_checkpoint_markets(&file, markets.into_iter(), 123_457).is_err());
     }
 
     #[test]

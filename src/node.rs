@@ -773,55 +773,87 @@ pub fn read_checkpoint(
     scale: Scale,
     height: Option<u64>,
 ) -> Result<Checkpoint, NodeError> {
-    const F: &str = "checkpoint";
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
-    let (file_h, books) = checkpoint_books(&text).map_err(|e| rec(F, 0, e))?;
-    let h = match (file_h, height) {
-        (Some(f), Some(g)) if f != g => {
-            return Err(rec(F, 0, format!("height {g} given, file says {f}")));
-        }
-        (Some(f), _) => f,
-        (None, Some(g)) => g,
-        (None, None) => {
-            return Err(rec(
-                F,
-                0,
-                "a compute-l4-snapshots file needs its height (the block it is the book after)",
-            ));
-        }
-    };
-    let raw = books
-        .iter()
-        .find(|(c, _)| *c == coin)
-        .ok_or_else(|| rec(F, 0, no_book(coin, books.iter().map(|(c, _)| *c))))?
-        .1;
-    let (b, a) = book_sides(raw).map_err(|e| rec(F, 0, e))?;
-    let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
-        let mut out = Vec::with_capacity(v.len());
-        for o in v {
-            let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
-            if let Some(c) = ck_order(o, scale)? {
-                if let Some(other) = o.coin.filter(|&name| name != coin) {
-                    return Err(format!("oid {} belongs to {other}, expected {coin}", o.oid));
+    CheckpointView::parse(&text, height)?.market(coin, scale)
+}
+
+/// A live seed must come from a single publication. Read and index the
+/// snapshot once, even if another file takes its name during decoding.
+pub(crate) fn read_checkpoint_markets<'a>(
+    path: &Path,
+    markets: impl Iterator<Item = (&'a str, Scale)>,
+    height: u64,
+) -> Result<Vec<Checkpoint>, NodeError> {
+    let mut text = String::new();
+    open(path)?.read_to_string(&mut text)?;
+    let view = CheckpointView::parse(&text, Some(height))?;
+    markets
+        .map(|(coin, scale)| view.market(coin, scale))
+        .collect()
+}
+
+struct CheckpointView<'a> {
+    height: u64,
+    books: Vec<(&'a str, &'a RawValue)>,
+}
+
+impl<'a> CheckpointView<'a> {
+    fn parse(text: &'a str, height: Option<u64>) -> Result<Self, NodeError> {
+        const F: &str = "checkpoint";
+        let (file_h, books) = checkpoint_books(text).map_err(|e| rec(F, 0, e))?;
+        let h = match (file_h, height) {
+            (Some(f), Some(g)) if f != g => {
+                return Err(rec(F, 0, format!("height {g} given, file says {f}")));
+            }
+            (Some(f), _) => f,
+            (None, Some(g)) => g,
+            (None, None) => {
+                return Err(rec(
+                    F,
+                    0,
+                    "a compute-l4-snapshots file needs its height (the block it is the book after)",
+                ));
+            }
+        };
+        Ok(Self { height: h, books })
+    }
+
+    fn market(&self, coin: &str, scale: Scale) -> Result<Checkpoint, NodeError> {
+        const F: &str = "checkpoint";
+        let books = &self.books;
+        let raw = books
+            .iter()
+            .find(|(c, _)| *c == coin)
+            .ok_or_else(|| rec(F, 0, no_book(coin, books.iter().map(|(c, _)| *c))))?
+            .1;
+        let (b, a) = book_sides(raw).map_err(|e| rec(F, 0, e))?;
+        let unwrap = |v: &[InfoOrder<'_>]| -> Result<Vec<CheckpointOrder>, String> {
+            let mut out = Vec::with_capacity(v.len());
+            for o in v {
+                let (InfoOrder::WithUser(_, o) | InfoOrder::Bare(o)) = o;
+                if let Some(c) = ck_order(o, scale)? {
+                    if let Some(other) = o.coin.filter(|&name| name != coin) {
+                        return Err(format!("oid {} belongs to {other}, expected {coin}", o.oid));
+                    }
+                    out.push(c);
                 }
-                out.push(c);
+            }
+            Ok(out)
+        };
+        let bids = unwrap(&b).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
+        let asks = unwrap(&a).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
+        for (want, list) in [(Side::Bid, &bids), (Side::Ask, &asks)] {
+            if let Some(o) = list.iter().find(|o| o.side != want) {
+                return Err(rec(F, 0, format!("oid {} listed on the wrong side", o.oid)));
             }
         }
-        Ok(out)
-    };
-    let bids = unwrap(&b).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
-    let asks = unwrap(&a).map_err(|e| rec(F, 0, sz_hint(coin, e)))?;
-    for (want, list) in [(Side::Bid, &bids), (Side::Ask, &asks)] {
-        if let Some(o) = list.iter().find(|o| o.side != want) {
-            return Err(rec(F, 0, format!("oid {} listed on the wrong side", o.oid)));
-        }
+        Ok(Checkpoint {
+            height: self.height,
+            bids,
+            asks,
+        })
     }
-    Ok(Checkpoint {
-        height: h,
-        bids,
-        asks,
-    })
 }
 
 /// Read a checkpoint file (see [`read_checkpoint`] and [`open`]).
