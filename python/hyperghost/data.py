@@ -735,6 +735,8 @@ def fetch_node(
     if m.get("format") not in (_NODE_FORMAT, _OLD_NODE_FORMAT) or m.get("version") != 1:
         raise FetchError(f"{name}/manifest.json is format {m.get('format')!r} version {m.get('version')!r}; "
                          f"this hyperghost reads {_NODE_FORMAT!r} version 1: upgrade hyperghost")
+    if type(m.get("sz_decimals")) is not int or not 0 <= m["sz_decimals"] <= 6:
+        raise FetchError(f"{name}/manifest.json must give an integer sz_decimals from 0 to 6 for NodeReplay")
     if m.get("market") != market or m.get("day") != day:
         raise FetchError(f"{name}/manifest.json describes {m.get('market')!r} on {m.get('day')!r}, "
                          f"not {market!r} on {day!r}")
