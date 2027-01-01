@@ -435,20 +435,20 @@ impl Report {
         if n < 2 {
             return out;
         }
-        // The sum of all spans, then of all but one. Summing again, where a
-        // subtraction would be shorter, leaves an exact zero where the span
-        // left out held every fill of a side.
-        let sum = |skip: Option<usize>| {
-            let mut total = Span::new(h);
-            for (i, s) in spans.iter().enumerate() {
-                if Some(i) != skip {
-                    total.add(s);
-                }
-            }
-            total
-        };
-        let all = sum(None);
-        let left_out: Vec<Span> = (0..n).map(|i| sum(Some(i))).collect();
+        // Combine each exclusive prefix with its exclusive suffix.
+        // Never subtract a dominant span: a tiny remaining side would
+        // round to zero, invalidating an otherwise defined estimate.
+        let mut all = Span::new(h);
+        let mut left_out = Vec::with_capacity(n);
+        for span in &spans {
+            left_out.push(all.clone());
+            all.add(span);
+        }
+        let mut suffix = Span::new(h);
+        for (prefix, span) in left_out.iter_mut().zip(&spans).rev() {
+            prefix.add(&suffix);
+            suffix.add(span);
+        }
         let estimate = |stat: &dyn Fn(&Span) -> Option<f64>| {
             let value = stat(&all)?;
             let values = left_out.iter().map(stat).collect::<Option<Vec<f64>>>()?;
