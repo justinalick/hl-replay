@@ -1,8 +1,9 @@
 """Timestamped oracle, index, mark and funding inputs for Portfolio.
 
 Use ReferenceTape.from_csv(path) as the first hook. Required CSV columns
-are the Update fields. Prices in ticks, signed funding rates in parts per
-million. 'funding' is a rate observation, 'payment' is an actual settlement.
+are the Update fields. Rows must match the header width. Prices in ticks,
+signed funding rates in parts per million.
+'funding' is a rate observation, 'payment' is an actual settlement.
 Publication is gated by receipt time. Discrete decisions see all updates
 received through their timestamp. The ordered batch preserves intrablock
 excursions. Use at() for freshness-sensitive reads.
@@ -48,20 +49,7 @@ class ReferenceTape:
     @classmethod
     def from_csv(cls, path):
         with open(path, newline="", encoding="utf-8-sig") as stream:
-            reader = csv.DictReader(stream)
-            fields = reader.fieldnames or []
-            if len(fields) != len(set(fields)):
-                raise ValueError("duplicate reference tape column")
-            return cls(
-                Update(
-                    int(r["received"]),
-                    int(r["effective"]),
-                    r["market"],
-                    r["kind"],
-                    int(r["value"]),
-                )
-                for r in reader
-            )
+            return cls(_read_updates(stream))
 
     def advance(self, now):
         if type(now) is not int or now < 0 or now < self.now:
@@ -83,3 +71,31 @@ class ReferenceTape:
             raise ValueError("invalid age")
         r = self.latest.get((market, kind))
         return r.value if r and self.now - r.effective <= max_age else None
+
+
+def _read_updates(stream):
+    # Read positions once. DictReader can silently drop surplus fields,
+    # for example turning a price written as 1,999 into a single tick.
+    reader = csv.reader(stream, strict=True)
+    try:
+        fields = next(reader, [])
+        if len(fields) != len(set(fields)):
+            raise ValueError("duplicate reference tape column")
+        required = ("received", "effective", "market", "kind", "value")
+        if not set(required).issubset(fields):
+            raise ValueError("missing reference tape column")
+        received, effective, market, kind, value = map(fields.index, required)
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(fields):
+                raise ValueError(f"wrong reference tape width at line {reader.line_num}")
+            yield Update(
+                int(row[received]),
+                int(row[effective]),
+                row[market],
+                row[kind],
+                int(row[value]),
+            )
+    except csv.Error as exc:
+        raise ValueError(f"invalid reference tape at line {reader.line_num}") from exc
