@@ -95,6 +95,14 @@ class Triggers:
                     unit = 10 ** d.decimals(t.market)[0]
                     step = min(unit, 10 ** max(0, len(str(px)) - 5))
                     price = px // step * step if buy else (px + step - 1) // step * step
+                # Resolve this crossing before submit hooks can cancel
+                # waiting triggers or arm a new group under the same name.
+                del self.waiting[i]
+                del self.activation[i]
+                if t.group is not None:
+                    for j, (other, _) in list(self.waiting.items()):
+                        if other.group == t.group and other.market == t.market:
+                            self.cancel(j)
                 try:
                     self.results[i] = d.submit(
                         t.market,
@@ -106,9 +114,3 @@ class Triggers:
                     )
                 except Refused as exc:
                     self.results[i] = f"refused: {exc}"
-                del self.waiting[i]
-                del self.activation[i]
-                if t.group is not None:
-                    for j, (other, _) in list(self.waiting.items()):
-                        if other.group == t.group and other.market == t.market:
-                            self.cancel(j)
