@@ -224,6 +224,17 @@ struct FillEv<'a> {
     dir: Option<&'a RawValue>,
 }
 
+// Some JSON adapters quote numeric trade IDs on just one leg.
+fn trade_id(value: &RawValue) -> &str {
+    let raw = value.get();
+    let digits = raw.trim_matches('"');
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        digits
+    } else {
+        raw
+    }
+}
+
 /// The chain blocks of the scanned files and where your orders landed in
 /// them. Built by [`scan`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -422,16 +433,6 @@ fn scan_fills<S: BuildHasher>(
         }
         // Either leg can identify a transfer away from the book, even
         // when the other leg's order is the only one in the send log.
-        // Some JSON adapters quote numeric trade IDs on just one leg.
-        fn trade_id(value: &RawValue) -> &str {
-            let raw = value.get();
-            let digits = raw.trim_matches('"');
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                digits
-            } else {
-                raw
-            }
-        }
         let transfers: FxHashSet<_> = l
             .events
             .iter()
