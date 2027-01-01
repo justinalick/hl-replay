@@ -24,6 +24,7 @@ touch the coin.
 from __future__ import annotations
 
 from bisect import bisect_left
+from decimal import MAX_PREC, Context, Decimal
 from fractions import Fraction
 from math import ceil
 
@@ -366,8 +367,13 @@ def _markouts(ev, tob, hs):
 
 
 def _markout_rows(fills, tob, hs):
-    mids = tob.select("ts_ns", ((pl.col("bid_px_0") + pl.col("ask_px_0")) / 2).alias("mid"))
-    ts, mid = mids["ts_ns"].to_list(), mids["mid"].to_list()
+    ts = tob["ts_ns"].to_list()
+    bids, asks = tob["bid_px_0"].to_list(), tob["ask_px_0"].to_list()
+    # Keep the displayed decimal prices exact through the subtraction.
+    # A rounded midpoint alone can turn a flat trade into a win or loss.
+    exact = Context(prec=MAX_PREC)
+    half = Decimal("0.5")
+    mids = {}
     last = ts[-1] if ts else None
     # A fractional target can use the preceding tick, but the observation
     # window must still cover the entire horizon, including the fraction.
@@ -378,19 +384,23 @@ def _markout_rows(fills, tob, hs):
     rows = []
     for t, oid, side, px, sz in fills:
         s = 1.0 if side == "bid" else -1.0
+        price = Decimal(str(px))
         for h, ns, required_ns in horizons:
             at = t + ns
             m = None
             if last is not None and t + required_ns <= last:
                 k = bisect_left(ts, at + 1) - 1
-                m = mid[k] if k >= 0 else None
-            rows.append({"ts_ns": t, "oid": oid, "side": side, "px": px, "sz": sz, "horizon_ms": h,
-                         "mid_after": m,
-                         "markout_bps": None if m is None else s * (m - px) / px * 1e4})
+                if k >= 0 and bids[k] is not None and asks[k] is not None:
+                    if k not in mids:
+                        total = exact.add(Decimal(str(bids[k])), Decimal(str(asks[k])))
+                        mids[k] = exact.multiply(total, half)
+                    m = mids[k]
+            gain = None if m is None else s * float(exact.subtract(m, price)) / px * 1e4
+            rows.append((t, oid, side, px, sz, h, None if m is None else float(m), gain))
     return _markout_frame(rows)
 
 
 def _markout_frame(rows):
-    return pl.DataFrame(rows, schema={"ts_ns": pl.Int64, "oid": pl.Int64, "side": pl.String, "px": pl.Float64,
+    return pl.DataFrame(rows, orient="row", schema={"ts_ns": pl.Int64, "oid": pl.Int64, "side": pl.String, "px": pl.Float64,
                                       "sz": pl.Float64, "horizon_ms": pl.Float64, "mid_after": pl.Float64,
                                       "markout_bps": pl.Float64})
