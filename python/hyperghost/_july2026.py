@@ -84,11 +84,12 @@ def locate(archive: str, t: datetime, idx: dict | None = None) -> tuple[int, int
     no file for the hour. ``sizes`` lists each day's hours 0 to 23; ``order``
     is the order the archive stores a day's hours in."""
     a = (idx or index())["archives"][archive]
+    target = f"{t:%Y%m%d}"
     off = 0
-    for day in sorted(a["sizes"]):
+    for day, sizes in sorted(a["sizes"].items()):
         for hour in a["order"]:
-            size = a["sizes"][day][hour]
-            if day == f"{t:%Y%m%d}" and hour == t.hour:
+            size = sizes[hour]
+            if day == target and hour == t.hour:
                 return None if size is None else (off, size)
             if size is not None:
                 off += 512 + (size + 511) // 512 * 512
