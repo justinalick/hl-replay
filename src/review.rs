@@ -49,7 +49,13 @@ fn id(v: &Value, k: &str) -> Result<String, String> {
         .map_or_else(|| field(v, k).map(String::from), Ok)
 }
 fn amount(v: &Value, k: &str) -> Result<D, String> {
-    let x = D::from_str_exact(field(v, k)?).map_err(|_| format!("invalid decimal {k}"))?;
+    let raw = field(v, k)?;
+    // The decimal parser ignores underscores, even repeated or trailing
+    // ones. An export should never silently turn a damaged cell into money.
+    if raw.contains('_') {
+        return Err(format!("invalid decimal {k}"));
+    }
+    let x = D::from_str_exact(raw).map_err(|_| format!("invalid decimal {k}"))?;
     if x.scale() > 12 || x.abs() > D::from(1_000_000_000_000u64) || (k != "fee" && x <= D::ZERO) {
         return Err(format!("out of range {k}"));
     }
