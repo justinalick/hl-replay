@@ -62,6 +62,9 @@ class Liquidator:
                 if d.positions[f.key.market]:
                     self.until = d.ts_ns + self.cooldown
         self.pending = {k: v for k, v in self.pending.items() if k in d.open}
+        # A submission immediately runs other hooks. Fence all pools at
+        # this cut before those hooks can send into a second breached pool.
+        breached = {}
         for pool in self.margin.cash:
             health = self.margin.health(d, pool)
             if health.equity >= health.maintenance:
@@ -75,6 +78,8 @@ class Liquidator:
                     if a == pool:
                         d.withdraw_all(m)
                 self.blocked.add(pool)
+            breached[pool] = health
+        for pool, health in breached.items():
             for m, a in self.margin.pools.items():
                 if (
                     a != pool

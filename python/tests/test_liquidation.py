@@ -91,3 +91,37 @@ def test_liquidation_submission_does_not_unfreeze_other_hooks():
     assert desk.step()
     assert other.tried and len(liq.attempts) == 1
     assert list(desk.open) == list(liq.pending)
+
+
+def test_all_breached_pools_are_fenced_before_the_first_order_callback():
+    from hyperghost.portfolio import Refused, Request
+
+    margin = Margin(
+        {"a": 0, "b": 0},
+        {"X": "a", "Y": "b"},
+        {m: [(0, 10)] for m in "XY"},
+        {"X": 100, "Y": 100},
+    )
+    for market in "XY":
+        margin.post(market, -9800)
+    liq = Liquidator(margin, {m: (80, 120) for m in "XY"})
+    withdrawn = []
+
+    def submit(market, side, price, lots, tif, *, owner):
+        liq.before_submit(desk, Request(market, side, price, lots, tif, owner))
+        if market == "X":
+            # An on_submit hook tries a discretionary reduction in the
+            # other pool. Margin alone allows this order.
+            nested = Request("Y", "ask", 80, 10, "ioc", "hedge")
+            margin.before_submit(desk, nested)
+            with pytest.raises(Refused, match="pool in liquidation"):
+                liq.before_submit(desk, nested)
+            assert withdrawn == ["X", "Y"]
+        return Key(market, 0)
+
+    desk = NS(
+        positions={"X": 100, "Y": 100}, open={}, ts_ns=1, new_fills=[],
+        withdraw_all=withdrawn.append, submit=submit, decimals=lambda m: (4, 2),
+    )
+    liq.on_clock(desk)
+    assert set(liq.pending) == {Key("X", 0), Key("Y", 0)}
