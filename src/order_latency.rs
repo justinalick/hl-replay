@@ -883,10 +883,14 @@ impl LatencyReport {
 }
 
 fn quantiles_ms(v: &mut [i128], ps: &[f64]) -> Option<Vec<f64>> {
+    v.sort_unstable();
+    sorted_quantiles_ms(v, ps)
+}
+
+fn sorted_quantiles_ms(v: &[i128], ps: &[f64]) -> Option<Vec<f64>> {
     if v.is_empty() {
         return None;
     }
-    v.sort_unstable();
     #[allow(clippy::cast_precision_loss)] // ns to ms for display
     Some(
         ps.iter()
@@ -978,9 +982,8 @@ impl ChainClock {
 impl Scan {
     /// The basis `want` gives on this data: node write time when every
     /// line has one and the node was not catching up, else block time.
-    fn pick_basis(&self, want: Option<Basis>) -> Basis {
+    fn pick_basis(&self, want: Option<Basis>, behind: bool) -> Basis {
         let has_local = !self.local_ns.is_empty();
-        let (_, behind) = self.write_lag();
         match want {
             Some(Basis::NodeWrite) if has_local => Basis::NodeWrite,
             None if has_local && !behind => Basis::NodeWrite,
@@ -1009,7 +1012,8 @@ impl Scan {
     /// the node was catching up).
     #[must_use]
     pub fn chain_clock(&self, want: Option<Basis>) -> ChainClock {
-        let basis = self.pick_basis(want);
+        let behind = want.is_none() && self.write_lag().1;
+        let basis = self.pick_basis(want, behind);
         ChainClock {
             heights: self.heights.clone(),
             clock_ns: self.clock(basis).to_vec(),
@@ -1355,8 +1359,8 @@ pub const SHIFTS_MS: [i64; 6] = [-100, -50, -20, 20, 50, 100];
 /// the same block.
 #[must_use]
 pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport {
-    let basis = scan.pick_basis(cfg.basis);
-    let (mut write_lag, behind) = scan.write_lag();
+    let (write_lag, behind) = scan.write_lag();
+    let basis = scan.pick_basis(cfg.basis, behind);
     let feed = if basis == Basis::NodeWrite {
         i128::from(cfg.feed_delay_ns)
     } else {
@@ -1437,7 +1441,7 @@ pub fn measure(scan: &Scan, log: &[LogRow], cfg: LatencyConfig) -> LatencyReport
         gaps: scan.gap_cum.last().copied().unwrap_or(0),
         repeated_lines: scan.repeated,
         conflicting_repeats: scan.conflicts,
-        write_lag_ms: quantiles_ms(&mut write_lag, &[0.5, 0.99]).map(|q| [q[0], q[1]]),
+        write_lag_ms: sorted_quantiles_ms(&write_lag, &[0.5, 0.99]).map(|q| [q[0], q[1]]),
         block_interval_ms: quantiles_ms(&mut gaps, &[0.5]).map(|q| q[0]),
         floor_replay_blocks: scan.floor(),
         given: log.len(),
@@ -1550,6 +1554,38 @@ mod tests {
                 }) => assert_eq!((f, l), (file, line)),
                 other => panic!("{file} line {line}: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn clock_choice_and_percentiles_use_the_same_write_lags() {
+        let mut d = String::new();
+        for (i, lag_s) in [4, 0, 3, 1].into_iter().enumerate() {
+            let block = T0 + i as u64 * 5_000_000_000;
+            let _ = writeln!(
+                d,
+                r#"{{"block_number":{i},"block_time":"{}","local_time":"{}","events":[]}}"#,
+                stamp(block),
+                stamp(block + lag_s * 1_000_000_000),
+            );
+        }
+        let s = scan_of(&d, None, &[]);
+        // The upper middle value (3s) triggers fallback. Nearest-rank
+        // p50 for the same even sample is the lower middle value (1s).
+        for (want, expected) in [
+            (None, Basis::BlockTime),
+            (Some(Basis::NodeWrite), Basis::NodeWrite),
+            (Some(Basis::BlockTime), Basis::BlockTime),
+        ] {
+            let cfg = LatencyConfig {
+                basis: want,
+                ..LatencyConfig::default()
+            };
+            let r = measure(&s, &[], cfg);
+            assert_eq!(s.chain_clock(want).basis(), expected);
+            assert_eq!(r.basis, expected);
+            assert_eq!(r.write_lag_ms, Some([1000.0, 4000.0]));
+            assert!(r.warnings.iter().any(|w| w.contains("catching up")));
         }
     }
 
