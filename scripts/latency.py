@@ -166,6 +166,10 @@ def main():
 
 
 def fmt(e, pct=False):
+    if e["value"] is None:
+        return "n/a"
+    if e["lo"] is None:
+        return f"{100 * e['value']:+.3f}%" if pct else f"{e['value']:+.3f}"
     s = 100 if pct else 1
     u = "%" if pct else ""
     return f"{s * e['value']:+.3f}{u} [{s * e['lo']:+.3f}, {s * e['hi']:+.3f}]"

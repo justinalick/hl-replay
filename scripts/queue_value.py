@@ -246,6 +246,10 @@ def cmd_pooled(a):
 
 
 def fmt(e):
+    if e["value"] is None:
+        return "n/a"
+    if e["lo"] is None:
+        return f"{e['value']:+.3f}"
     return f"{e['value']:+.3f} [{e['lo']:+.3f}, {e['hi']:+.3f}]"
 
 
