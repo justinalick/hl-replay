@@ -165,6 +165,10 @@
 
 ### Breaking
 
+- Maker markouts and order lifetimes keep partial fills on the displayed size grid. Proportional holdout reports count matched and unmatched lots once per order.
+- Quality reports reject backward book timestamps. Equal timestamps remain valid. Negative, infinite and Boolean quotes no longer count as valid coverage. Wide floating quotes preserve their spread without overflowing during time weighting.
+- Oxford fixture windows include conditional orders only when they enter the book and check coverage against the final entry time. The direct extractor accepts concatenated XZ streams. Node archive downloads require an integer perpetual size scale from zero through six before replacing cached files.
+
 - Policy comparisons reject Boolean sizes and limits. Priority reports use the rate charged by the simulator for half- and single-precision inputs. Exact decimal rates no longer depend on the caller’s decimal context. Paired windows share one book read per call.
 - A payment posted while marking another pool now counts toward the first pool’s margin history and liquidation check in the same step. Multi-account ledger snapshots group positions before valuation when prices and exchange rates come from plain dictionaries.
 - Order latency excludes reused identifiers and paired transfers. Intervals and replay floors require continuous chain heights. Fill records outside a selected height range follow the same rules as book changes. Repeated recognized order-log headers are rejected.
