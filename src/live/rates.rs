@@ -135,7 +135,7 @@ impl Rates {
         while self
             .recent
             .front()
-            .is_some_and(|b| b.ts_ns + 2 * ALO_PRIORITY_WINDOW_NS < ts_ns)
+            .is_some_and(|b| ts_ns.saturating_sub(b.ts_ns) > 2 * ALO_PRIORITY_WINDOW_NS)
         {
             self.recent.pop_front();
         }
@@ -456,6 +456,24 @@ mod tests {
             ts_ns,
             alo: Arc::default(),
             ioc: FxHashMap::default(),
+        }
+    }
+
+    #[test]
+    fn recent_priority_rates_survive_the_last_clock_tick() {
+        let (tx, mut r) = rates(Duration::ZERO);
+        let edge = u64::MAX - 2 * ALO_PRIORITY_WINDOW_NS;
+        for ts in [edge - 1, edge, edge + 1, u64::MAX] {
+            tx.send(Ok(block(ts))).unwrap();
+        }
+        r.advance(u64::MAX, false);
+        assert!(r.alo(edge - 1).is_none());
+        let (tx, mut latest) = rates(Duration::ZERO);
+        tx.send(Ok(block(u64::MAX))).unwrap();
+        latest.advance(u64::MAX - 1, false);
+        assert!(latest.alo(u64::MAX).is_some());
+        for ts in [edge, edge + 1, u64::MAX] {
+            assert!(r.alo(ts).is_some());
         }
     }
 
