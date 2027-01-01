@@ -53,7 +53,11 @@ class DeadMan:
         if t is None or self.now < t:
             return
         keys = tuple(d.open)
-        for m in sorted({k.market for k in keys}):
+        # A pending cancel can outlive its filled order. Withdraw the
+        # instruction even if the market has no remaining open orders.
+        markets = {k.market for k in keys}
+        markets.update(k.market for k in d._pending_cancels)
+        for m in sorted(markets):
             d.withdraw_all(m)
         self.counts[t // DAY] = self.counts.get(t // DAY, 0) + 1
         self.history.append((t, self.now, keys, dict(d.positions)))
