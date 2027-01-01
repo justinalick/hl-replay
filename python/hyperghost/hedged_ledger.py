@@ -156,9 +156,19 @@ class Ledger:
         # for a later account. Only group inert, ordinary price data.
         def plain(prices):
             types = (int, float, str, Decimal, type(None))
-            return type(prices) is dict and all(type(v) in types for v in prices.values())
+            return all(type(v) in types for v in prices.values())
 
-        if len(self.cash) > 2 and plain(marks) and plain(fx):
+        # A shared feed can dwarf the ledger. Fall back to direct valuation
+        # when checking every feed value would visit more entries than
+        # scanning inventory once per account.
+        if (
+            len(self.cash) > 2
+            and type(marks) is dict
+            and type(fx) is dict
+            and len(marks) + len(fx) <= len(self.cash) * len(self.positions)
+            and plain(marks)
+            and plain(fx)
+        ):
             grouped = defaultdict(dict)
             for instrument, units in self.positions.items():
                 if units:
