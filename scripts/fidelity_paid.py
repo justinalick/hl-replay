@@ -261,7 +261,7 @@ def report(src, out_json=None):
     cells = s["buckets"]
     draw = draw_for(s)
     perps = [c for c in cells if is_perp(c["coin"])]
-    coins = sorted({c["coin"] for c in cells}, key=lambda c: (not is_perp(c), c))
+    coins = sorted({w["coin"] for w in s["windows"]}, key=lambda c: (not is_perp(c), c))
     of = lambda cs, *g: [c for c in cs if c["group"] in g]  # noqa: E731
     res = {"bucket_basis": bucket_basis(s), "placements": {}, "groups": {}, "jumped_by_coin": {},
            "coverage": {}, "tables": {}}
@@ -273,13 +273,21 @@ def report(src, out_json=None):
     out += ["## Placement rule against the node's own placements (no fills)", "",
             "| | Orders that paid | Went ahead of someone | Rule gives the same place | of those that went ahead | Same, ages not cut to whole ms |",
             "|---|---:|---:|---:|---:|---:|"]
+    def rate(n, d):
+        return f" ({100 * n / d:.3f}%)" if d else " (n/a)"
+
+    def queue(x):
+        return "-" if x is None else f"{x:.2f}"
+
     for coin in coins + ["perps"]:
         ws = [w["placements"] for w in s["windows"]
               if w["coin"] == coin or (coin == "perps" and is_perp(w["coin"]))]
+        if not ws:
+            continue
         p = {k: sum(w[k] for w in ws) for k in ws[0]}
         res["placements"][coin] = p
-        out.append(f"| {coin} | {p['paid']:,} | {p['jumped']:,} | {p['exact']:,} ({100 * p['exact'] / p['paid']:.3f}%) | "
-                   f"{p['jumped_exact']:,} ({100 * p['jumped_exact'] / p['jumped']:.3f}%) | {p['exact_uncut']:,} |")
+        out.append(f"| {coin} | {p['paid']:,} | {p['jumped']:,} | {p['exact']:,}{rate(p['exact'], p['paid'])} | "
+                   f"{p['jumped_exact']:,}{rate(p['jumped_exact'], p['jumped'])} | {p['exact_uncut']:,} |")
     out.append("")
 
     out += ["## Held-out fills, perps, by what the order paid", "",
@@ -308,9 +316,9 @@ def report(src, out_json=None):
     j, p = of(perps, "jumped"), of(perps, *PAID)
     sp = stats(p, draw)
     res["groups"]["all_paid"] = sp
-    out += [f"| nothing | {ci(j, 'zero', 'real', draw)} | {ci(p, 'zero', 'real', draw)} | - | - | {sp['zero_queue_ratio']:.2f} |",
+    out += [f"| nothing | {ci(j, 'zero', 'real', draw)} | {ci(p, 'zero', 'real', draw)} | - | - | {queue(sp['zero_queue_ratio'])} |",
             f"| what the order paid | {ci(j, 'twin', 'real', draw)} | {ci(p, 'twin', 'real', draw)} | {pct(sp['over'])} | "
-            f"{sp['false_fills']:,.0f} | {sp['queue_ratio']:.2f} |",
+            f"{sp['false_fills']:,.0f} | {queue(sp['queue_ratio'])} |",
             f"| 100 bp | {ci(j, 'top', 'real', draw)} | {ci(p, 'top', 'real', draw)} | {pct(sp['top_over'])} | "
             f"{sp['top_false_fills']:,.0f} | - |", ""]
 
@@ -336,7 +344,7 @@ def report(src, out_json=None):
     ws = [w["coverage"] for w in s["windows"] if is_perp(w["coin"])]
     every = sum(w["all_usd"] for w in ws)
     for k in sorted({k for w in ws for k in w["groups"]}):
-        v = sum(w["groups"].get(k, {"usd": 0})["usd"] for w in ws) / every
+        v = sum(w["groups"].get(k, {"usd": 0})["usd"] for w in ws) / every if every else None
         res["coverage"][k] = v
         out.append(f"| {k.replace('_', ' ')} | {pct(v)} |")
     print("\n".join(out))
