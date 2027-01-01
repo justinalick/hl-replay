@@ -1800,7 +1800,10 @@ impl Live {
             .find(|&h| first_diff.is_some_and(|f| f <= h + 1));
         if let Some(h) = usable {
             let tip = files.last().map(|p| near_last_block(p)).transpose()?;
-            if tip.flatten().is_none_or(|t| t <= h + MAX_START_BEHIND) {
+            if tip
+                .flatten()
+                .is_none_or(|t| t.saturating_sub(h) <= MAX_START_BEHIND)
+            {
                 // A restart soon after a match: no need for another file of
                 // hundreds of MB until the next one is due.
                 self.last_snapshot = Some(Instant::now());
@@ -4139,6 +4142,34 @@ mod tests {
         assert!(read_response(&mut head.chain(body(1000))).is_ok());
         let e = read_response(&mut head.chain(body(MAX_RESPONSE as u64))).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+    }
+
+    #[test]
+    fn a_recent_checkpoint_near_the_height_limit_does_not_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let last = u64::MAX - 1;
+        for stream in ["fills", "raw_book_diffs"] {
+            let dir = root.join(format!("node_{stream}_by_block/hourly/20261201"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let line = format!(
+                "{{\"block_number\":{last},\"block_time\":\"2026-12-01T00:00:00\",\"events\":[]}}\n"
+            );
+            std::fs::write(dir.join("1"), line).unwrap();
+        }
+        let dir = root.join("ck");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{}.json", last - 1)),
+            r#"[["SOL",[[],[]]]]"#,
+        )
+        .unwrap();
+        let mut cfg = LiveConfig::new(root, dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        cfg.info_server = Some("invalid".into());
+        let live = Live::open(cfg).unwrap();
+        assert!(!live.snapshot_failed);
+        assert_eq!(live.tails[0].start, last);
     }
 
     #[test]
