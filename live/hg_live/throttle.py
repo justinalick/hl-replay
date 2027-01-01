@@ -1,5 +1,6 @@
 """One persistent budget database per egress IP, shared by all accounts."""
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from threading import Lock
@@ -17,6 +18,9 @@ class Throttle:
         self.cancel_slots = integer(cancel_slots, 1)
         if not self.reserve < weight <= 1200 or not self.cancel_slots < slots <= 100:
             raise ValueError("invalid budgets")
+        path = os.fspath(path)
+        if os.fsdecode(path) in ("", ":memory:"):
+            raise ValueError("a throttle requires a persistent file")
         db = self.db = sqlite3.connect(
             path, isolation_level=None, check_same_thread=False
         )
