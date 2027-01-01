@@ -119,6 +119,11 @@ def survival(replay, *, time_ns, side, limit, horizon_ms=1000, size=None):
 
 def explain_order(replay, oid, *, cancel_ns=None):
     """Trace one exchange ID. cancel_ns must already be mapped onto exchange time."""
+    from . import _sent_integer
+
+    # A floating literal can promote the ID column, matching a neighbor
+    # above 2**53. Use the sent log's integer rules before both lookups.
+    oid = _sent_integer(oid, "oid")
     if cancel_ns is not None:
         if isinstance(cancel_ns, bool):
             raise ValueError("bad cancellation time")
