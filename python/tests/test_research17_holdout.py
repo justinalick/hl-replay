@@ -54,3 +54,14 @@ def test_flat_proportional_share_does_not_round_away_a_timing_gain(sign):
     )
     result = _score(trace, 1, "proportional", "after", "predicted", 0)
     assert result["gross_error"]["timing"] == sign
+
+
+def test_thirds_are_scaled_before_rounding_a_wide_mark():
+    trace = dict(
+        divisor=1, marks=[[1, 200], [1_000_001, 2**55 + 1]],
+        orders=[dict(oid=1, excluded=False, actual=3, predicted=1, sign=1)],
+        actual=[[1, 1, 100, 1, 0], [1, 1, 101, 2, 1]],
+        predicted=[[1, 1, 101, 1, 0]],
+    )
+    result = _score(trace, 1, "proportional", "after", "predicted", 0)
+    assert result["gross_error"]["timing"] == pytest.approx(-1 / 3)
