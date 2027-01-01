@@ -600,7 +600,9 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
     score = {}
     for row in train:
         score.setdefault(json.dumps(row["params"], sort_keys=True), []).append(row[select])
-    best = max(variants, key=lambda p: (sum(score[json.dumps(p, sort_keys=True)]), -variants.index(p)))
+    # max keeps the first tied variant. Looking up each index would scan
+    # the grid again and conflate distinct JSON settings such as False and 0.
+    best = max(variants, key=lambda p: sum(score[json.dumps(p, sort_keys=True)]))
     test = _map([{**w, "strategy": cfg["strategy"], "params": best, "simulate": sim_opts,
                   "horizon_blocks": horizon} for w in held_out], workers)
     blob = json.dumps(cfg, sort_keys=True).encode()

@@ -115,6 +115,19 @@ def test_sweep_reproduces_from_its_saved_config(tmp_path):
     assert all(w["seed_block"] < w["to_block"] for w in a["windows"])
 
 
+def test_sweep_breaks_ties_in_grid_order_even_for_equal_python_values(monkeypatch):
+    # A strategy can treat False as disabled and 0 as a numeric setting.
+    # JSON keeps those variants distinct, though Python considers them equal.
+    def score(jobs, workers):
+        return [{"params": j["params"], "net": int(j["params"]["setting"] is not False)}
+                for j in jobs]
+
+    monkeypatch.setattr(kit, "_map", score)
+    result = kit.sweep({**CONFIG, "grid": {"setting": [False, 2, 0]}}, workers=1)
+    assert result["variants_tried"] == 3
+    assert result["chosen"] == result["test"][0]["params"] == {"setting": 2}
+
+
 def test_a_sweep_saves_only_what_strict_json_can_hold(tmp_path, monkeypatch):
     """`float("inf")` is how "no position limit" is said in Python, and it
     is the default of `InventorySkew`. In a grid it went into the result
