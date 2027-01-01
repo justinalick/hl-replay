@@ -731,7 +731,10 @@ def fetch_node(
                                  f"{f['bytes']} bytes with {f['sha256']}: the mirror is damaged or changed; "
                                  "try another base_url")
             os.replace(tmp, target)
-    (out / "manifest.json").write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix=".manifest.", dir=out) as stage:
+        staged = Path(stage) / "manifest.json"
+        staged.write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
+        os.replace(staged, out / "manifest.json")
     by = {s: [str(out / f["path"]) for f in files if f["stream"] == s] for s in _NODE_STREAMS}
     return {
         "diffs": by["diffs"],
