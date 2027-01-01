@@ -41,22 +41,41 @@ class Journal:
         )
         db.row_factory = sqlite3.Row
         self.database = db.execute("PRAGMA database_list").fetchone()[2]
-        db.executescript("""
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=FULL;
-        CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),
-          account TEXT, market TEXT, schema_version INTEGER);
-        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,
-          kind TEXT NOT NULL, body TEXT NOT NULL, hash TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS disputes ON events(kind) WHERE kind='dispute';
-        CREATE INDEX IF NOT EXISTS unprojected ON events(kind) WHERE kind='private';
-        CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
-          epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
-        """)
         try:
-            # Only an empty store can acquire an owner. Reconstructing a
-            # missing control row could give an old writer its epoch back.
+            # Public tapes also have an events table. Do not switch an
+            # unrelated file to WAL or replace a lost journal table.
+            tables = {
+                row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+                )
+            }
+            if tables and not {"binding", "events", "control"} <= tables:
+                raise ValueError("incomplete or incompatible journal schema")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=FULL")
+            # Publish the three tables and their ownership atomically.
             with self.tx():
+                db.execute("""
+                CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),
+                  account TEXT, market TEXT, schema_version INTEGER);
+                """)
+                db.execute("""
+                CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,
+                  kind TEXT NOT NULL, body TEXT NOT NULL, hash TEXT NOT NULL);
+                """)
+                db.execute("""
+                CREATE INDEX IF NOT EXISTS disputes ON events(kind) WHERE kind='dispute';
+                """)
+                db.execute("""
+                CREATE INDEX IF NOT EXISTS unprojected ON events(kind) WHERE kind='private';
+                """)
+                db.execute("""
+                CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
+                  epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
+                """)
+                # Only an empty store can acquire an owner. Reconstructing a
+                # missing control row could give an old writer its epoch back.
                 binding = db.execute("SELECT * FROM binding").fetchone()
                 control = db.execute("SELECT * FROM control").fetchone()
                 if binding is None and not db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
