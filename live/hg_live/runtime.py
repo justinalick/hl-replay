@@ -4,7 +4,7 @@ from dataclasses import asdict
 from uuid import uuid4
 
 from .risk import reserve
-from .strategy import State, decide
+from .strategy import State, decide, integer
 
 
 def _check_session(db, generation, receipt):
@@ -20,7 +20,7 @@ class Shadow:
     def __init__(self, book, health, limits, signer, throttle, epoch, clock):
         self.book, self.j = book, book.j
         self.health, self.limits, self.signer = health, limits, signer
-        self.throttle, self.epoch, self.clock = throttle, epoch, clock
+        self.throttle, self.epoch, self.clock = throttle, integer(epoch), clock
         if (
             signer.j is not self.j
             or signer.instrument != health.instrument
@@ -28,23 +28,24 @@ class Shadow:
         ):
             raise ValueError("incompatible services")
 
+    def _active(self, db):
+        return db.execute(
+            "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
+        ).fetchone() is not None
+
     def run(self, policy, budget):
         try:
             return self._run(policy, budget)
         except Exception as exc:
-            self.health.frame = None
             # A delayed failure must not revoke the successor's fresh cut.
             with self.j.tx() as db:
-                if db.execute(
-                    "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
-                ).fetchone():
+                if self._active(db):
+                    self.health.frame = None
                     self.j.fence(db, type(exc).__name__)
             raise
 
     def _require_owner(self, db):
-        if not db.execute(
-            "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
-        ).fetchone():
+        if not self._active(db):
             raise PermissionError("superseded writer")
 
     def _run(self, policy, budget):
