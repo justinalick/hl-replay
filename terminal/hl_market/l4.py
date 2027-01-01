@@ -6,7 +6,7 @@ import time
 import zlib
 from contextlib import closing, contextmanager
 from datetime import datetime
-from decimal import Decimal
+from decimal import Context, Decimal, MAX_PREC
 from itertools import islice
 from pathlib import Path
 
@@ -218,6 +218,7 @@ def archive(db, session, coin, source, depth):
         for event in frame.iter_rows(named=True)
     )
     previous = -1
+    exact = Context(prec=MAX_PREC)
     report = session.report
     count = 0
     with db:
@@ -250,8 +251,8 @@ def archive(db, session, coin, source, depth):
                     e["oid"] = str(e["oid"])
                     e["ts_ns"] = str(ns)
                     if e["kind"] == "fill":
-                        qty = Decimal(str(e["size_before"])) - Decimal(
-                            str(e["size_after"])
+                        qty = exact.subtract(
+                            Decimal(str(e["size_before"])), Decimal(str(e["size_after"]))
                         )
                         if qty <= 0 or e["side"] not in ("ask", "bid"):
                             raise ValueError("invalid maker execution")
