@@ -36,11 +36,11 @@ class Shadow:
     def run(self, policy, budget):
         try:
             return self._run(policy, budget)
-        except Exception as exc:
+        except BaseException as exc:
+            self.health.frame = None
             # A delayed failure must not revoke the successor's fresh cut.
             with self.j.tx() as db:
                 if self._active(db):
-                    self.health.frame = None
                     self.j.fence(db, type(exc).__name__)
             raise
 
