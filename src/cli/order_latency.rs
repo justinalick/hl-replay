@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::process::ExitCode;
 
 use hyperghost::node;
-use hyperghost::order_latency::{Basis, LatencyConfig, measure, read_log, scan};
+use hyperghost::order_latency::{Basis, LatencyConfig, measure, read_log, scan_window};
 use hyperghost::source::{NodeDir, Window};
 
 use super::{current_command, help_for, parse_market, usage};
@@ -109,6 +109,10 @@ fn report(args: &[String]) -> Result<(), Fail> {
         .sent
         .as_ref()
         .ok_or_else(|| Fail::Usage("order-latency needs --sent, your order log".into()))?;
+    let heights = o.from.unwrap_or(0)..=o.to.unwrap_or(u64::MAX);
+    if heights.is_empty() {
+        return Err(Fail::Usage("--from cannot be greater than --to".into()));
+    }
     let (diffs, fills): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) =
         match (&o.dir, o.diffs.is_empty()) {
             (Some(dir), true) => {
@@ -147,7 +151,7 @@ fn report(args: &[String]) -> Result<(), Fail> {
     } else {
         Some(open(&fills, "fills")?)
     };
-    let scanned = scan(open(&diffs, "diffs")?, fills, &coin, &oids)
+    let scanned = scan_window(open(&diffs, "diffs")?, fills, &coin, &oids, &heights)
         .map_err(|e| Fail::Run(format!("reading node files: {e}")))?;
     let rep = measure(&scanned, &log, o.cfg);
     if o.json {

@@ -30,6 +30,7 @@ use std::fmt::Write as _;
 use std::hash::BuildHasher;
 use std::io::BufRead;
 use std::num::NonZeroU64;
+use std::ops::RangeInclusive;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::IgnoredAny;
@@ -287,6 +288,19 @@ pub fn scan<S: BuildHasher>(
     coin: &str,
     oids: &HashSet<u64, S>,
 ) -> Result<Scan, NodeError> {
+    scan_window(diffs, fills, coin, oids, &(0..=u64::MAX))
+}
+
+/// File discovery can include neighbouring hours. Only the requested
+/// heights contribute to the clocks, repeats and order lookups. Fills
+/// are joined on these same heights by [`scan_fills`].
+pub(crate) fn scan_window<S: BuildHasher>(
+    diffs: impl BufRead,
+    fills: Option<Box<dyn BufRead>>,
+    coin: &str,
+    oids: &HashSet<u64, S>,
+    heights: &RangeInclusive<u64>,
+) -> Result<Scan, NodeError> {
     let mut s = Scan {
         coin: coin.to_owned(),
         has_fills: fills.is_some(),
@@ -307,7 +321,9 @@ pub fn scan<S: BuildHasher>(
             line: i,
             msg,
         };
-        let l: DiffLine = match serde_json::from_str(line) {
+        let l = match serde_json::from_str::<DiffLine>(line) {
+            // A node restart can repeat a window block after the upper bound.
+            Ok(l) if !heights.contains(&l.block_number) => continue,
             Ok(l) => l,
             // Cut off mid-write: the file's last line, no newline yet.
             Err(_) if !complete => break,
