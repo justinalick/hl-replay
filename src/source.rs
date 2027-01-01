@@ -763,9 +763,22 @@ mod tests {
         let loaded = recording.load_many(&markets, Window::default()).unwrap();
         assert_eq!(loaded.len(), markets.len());
         for (l, m) in loaded.iter().zip(markets) {
-            let Loaded::Node { data, .. } = l else {
+            let Loaded::Node { data, checkpoints } = l else {
                 unreachable!()
             };
+            let Loaded::Node {
+                data: single,
+                checkpoints: expected,
+            } = recording.load(&m, Window::default()).unwrap()
+            else {
+                unreachable!()
+            };
+            assert_eq!(checkpoints, &expected);
+            assert_eq!(data.events, single.events);
+            assert_eq!(data.blocks, single.blocks);
+            assert_eq!(data.report, single.report);
+            assert_eq!(data.paid_taker_blocks, single.paid_taker_blocks);
+            assert_eq!(data.paid_takers, single.paid_takers);
             l.verify(ReplayConfig::default()).unwrap();
             assert_eq!(data.coin, m.coin);
             assert_eq!(data.scale, m.scale);
