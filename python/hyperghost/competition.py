@@ -74,12 +74,20 @@ class Competition:
             raise ValueError("competition belongs to another portfolio cut")
         if self._last is not None and self._last >= d.ts_ns:
             raise ValueError("duplicate or reversed cut")
-        # Only a fork taken after the same round inherits its order claims.
-        # Numeric keys and even the complete request can coincide elsewhere.
+        # A strategy can fork during intent collection, before the desk
+        # owns any orders about to be dispatched. Neither this fork nor a
+        # copy of the unfinished game can claim the resulting orders.
         self._desk = d
         d._competition_cuts.discard(self._cut)
         self._cut = _Cut()
-        d._competition_cuts.add(self._cut)
+        try:
+            self._play(d)
+        finally:
+            # Even a failed round may already have dispatched some orders.
+            self._cut = _Cut()
+            d._competition_cuts.add(self._cut)
+
+    def _play(self, d):
         self._last = d.ts_ns
         books = tuple(
             (m, d.observed[m], tuple(map(tuple, d.depth(m, self.depth))))
