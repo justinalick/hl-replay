@@ -104,3 +104,21 @@ def test_fork_carries_active_trace_and_original_submission_time():
     assert [r["event"] for r in trace.rows] == ["submit"]
     assert desk.step()
     assert trace.rows == other.rows[:2]
+
+
+def test_fork_of_a_shared_trace_keeps_each_submission_clock():
+    trace = Trace()
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    first, second = (Portfolio([replay], hooks=[trace]) for _ in range(2))
+    assert first.step() and second.step() and second.step()
+    key = first.submit("BTC", "bid", 500000, 100)
+    other = second.submit("BTC", "bid", 500000, 100)
+    assert key == other and first.ts_ns != second.ts_ns
+    fork = first.fork()
+    starts = first.ts_ns, second.ts_ns, fork.ts_ns
+    for desk, start in zip((first, second, fork), starts):
+        assert desk.step()
+        row = desk.hooks[0].rows[-1]
+        assert row["event"] == "transition"
+        assert row["before"]["status"] == "pending"
+        assert row["elapsed_ns"] == desk.ts_ns - start > 0
