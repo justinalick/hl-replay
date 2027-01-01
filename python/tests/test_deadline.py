@@ -253,3 +253,44 @@ def test_reversed_chain_time_invalidates_a_fresh_marker_sequence():
     gate.observe(snapshot(4))
     gate.observe(end(4, 2, 0, t=100))
     assert gate.eligible() == (2, 0, 4)
+
+
+def test_wall_rollback_cannot_restore_time_spent_on_a_marker():
+    gate, log = make()
+    gate.clock.now, gate.clock.mono = 108, 11
+    assert gate.eligible() == (1, 1, 1)  # 9 ns old with a 10 ns limit.
+    gate.clock.now, gate.clock.mono = 103, 12
+    assert gate.eligible() is None
+    assert log[-2]["reason"] == "expired"
+
+
+def test_next_marker_cannot_renew_an_old_stamp_after_a_clock_step():
+    gate, _ = make()
+    gate.clock.now, gate.clock.mono = 108, 11
+    assert gate.eligible() == (1, 1, 1)
+    gate.clock.now, gate.clock.mono = 103, 13
+    gate.observe(end(2, 1, 2, t=100, reset=False))
+    assert gate.eligible() is None
+    gate.observe(end(3, 1, 3, t=103, reset=False))
+    assert gate.eligible() == (1, 3, 3)
+
+
+def test_corrected_clock_allows_fresh_markers_after_one_age_budget():
+    gate, _ = make()
+    gate.clock.now, gate.clock.mono = 150, 11
+    assert gate.eligible() is None
+    gate.clock.now, gate.clock.mono = 102, 12
+    gate.observe(end(2, 1, 2, t=102, reset=False))
+    assert gate.eligible() is None
+    gate.clock.now, gate.clock.mono = 112, 22
+    gate.observe(end(3, 1, 3, t=112, reset=False))
+    assert gate.eligible() == (1, 3, 3)
+
+
+def test_monotonic_check_cannot_run_backward_during_wall_rollback():
+    gate, _ = make()
+    gate.clock.mono = 13
+    assert gate.eligible() == (1, 1, 1)
+    gate.clock.mono = 12
+    assert gate.eligible() is None
+    assert gate.reason == "clock"

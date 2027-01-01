@@ -246,7 +246,10 @@ with DecisionGate(markets, risk_request, journal.append,
 
 Recheck the key immediately before use. Reject decisions for prior keys.
 The gate checks the complete set of snapshots, then marker continuity,
-age and silence. It inhibits during a partial update. On malformed input,
+age and silence. It carries observed wall time forward with monotonic
+elapsed time across checks and markers. A backward wall-clock step can
+therefore block fresh markers for up to one age budget. The gate
+inhibits during a partial update. On malformed input,
 discard the connection and rebuild. It does not validate order quantities.
 The watchdog runs on a separate thread. The detection delay includes
 the check interval and scheduling. Both callbacks must be fast, bounded
