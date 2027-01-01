@@ -36,7 +36,7 @@ class Shadow:
     def run(self, policy, budget):
         try:
             return self._run(policy, budget)
-        except Exception as exc:
+        except BaseException as exc:
             # A delayed worker must not revoke a newer recovery epoch.
             with self.j.tx() as db:
                 if self._active(db):
