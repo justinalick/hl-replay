@@ -3383,6 +3383,10 @@ impl Live {
                     self.snapshot_unusable();
                 } else if let Some(was) = was {
                     self.unreadable.insert(path.clone(), was);
+                } else {
+                    // The path disappeared between discovery and loading.
+                    // Without a stamp there is no change to wait for.
+                    self.tried.remove(&path);
                 }
                 notes.push(Note::BadCheckpoint { file: path, reason });
                 return;
@@ -3894,6 +3898,39 @@ mod tests {
         }
         assert_eq!(live.pending.get(&123_456), Some(&target));
         assert!(live.base_height.is_none());
+    }
+
+    #[test]
+    fn a_checkpoint_republished_after_a_missing_load_is_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            std::fs::create_dir_all(root.join(format!("node_{stream}_by_block/hourly"))).unwrap();
+        }
+        let dir = root.join("ck");
+        let mut cfg = LiveConfig::new(root, &dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let file = dir.join("123456.json");
+        std::fs::write(&file, "old").unwrap();
+        live.consider_checkpoint(file.clone());
+        std::fs::remove_file(&file).unwrap();
+        live.head = Some(123_457);
+        live.log_from = Some(123_457);
+        let mut notes = vec![];
+        for _ in 0..2 {
+            live.try_checkpoint(&mut notes);
+            let start = Instant::now();
+            while live.loading.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                live.receive_checkpoint(&mut notes);
+                std::thread::yield_now();
+            }
+            std::fs::write(&file, r#"[["SOL",[[],[]]]]"#).unwrap();
+            live.scan_checkpoints(true).unwrap();
+        }
+        assert!(matches!(&notes[0], Note::BadCheckpoint { file: p, .. } if *p == file));
+        assert_eq!(live.health(), &Health::Serving { verified: 123_456 });
     }
 
     #[test]
