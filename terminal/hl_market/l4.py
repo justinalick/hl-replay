@@ -339,19 +339,21 @@ def group(frame):
 
 
 def describe(queue):
+    exact = Context(prec=MAX_PREC)
     rows = []
     total = Decimal(0)
     for side, px, oid, sz in queue:
         rows.append(
             {"side": side, "px": px, "oid": str(oid), "sz": sz, "ahead": str(total)}
         )
-        total += Decimal(str(sz))
+        total = exact.add(total, Decimal(str(sz)))
     return rows
 
 
 def snapshot(frame):
     book, selected = visible(frame)
     orders = []
+    exact = Context(prec=MAX_PREC)
     ahead = {}
     for side, px, oid, sz in frame["l4"]:
         key = side, px
@@ -360,7 +362,7 @@ def snapshot(frame):
             orders.append(
                 {"side": side, "px": px, "oid": str(oid), "sz": sz, "ahead": str(total)}
             )
-            ahead[key] = total + Decimal(str(sz))
+            ahead[key] = exact.add(total, Decimal(str(sz)))
     return book, orders
 
 
