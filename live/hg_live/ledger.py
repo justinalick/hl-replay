@@ -173,7 +173,11 @@ class Ledger:
         if row is None:
             return
         for trade in db.execute(
-            "SELECT * FROM trades WHERE oid=? AND applied=0 ORDER BY tid", (oid,)
+            # The primary key is already sorted but scans the entire fill
+            # history of a long-lived order on each new execution.
+            """SELECT * FROM trades INDEXED BY orphans
+               WHERE oid=? AND applied=0 ORDER BY tid""",
+            (oid,),
         ).fetchall():
             event = json.loads(trade["body"])
             if (event["price"] - row["price"]) * row["qty"] > 0:
