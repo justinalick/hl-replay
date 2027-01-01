@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import cached_property
 from operator import index
 from types import MappingProxyType
 
@@ -136,6 +137,13 @@ class Delays:
         """What ``Simulation.assumptions`` records: per kind its constant,
         or the number of samples with their median and 90th percentile; and
         a SHA-256 over :meth:`to_dict`, to tell two logs apart."""
+        summary = self._description
+        return {**summary, **{a: summary[a].copy() for a in ACTIONS}}
+
+    @cached_property
+    def _description(self):
+        # Settings are immutable. Repeated simulations with new seeds
+        # need the same quantiles and digest of the complete sample log.
         by = {}
         for a in ACTIONS:
             k = self.constant[a]
