@@ -373,7 +373,12 @@ fn load_node(
     // The verified replay ends at the last checkpoint compared; blocks
     // after it were never checked, so the session leaves them out too.
     let mut events = data.events;
-    events.truncate(events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to)));
+    let kept = events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to));
+    if kept < events.len() {
+        events.truncate(kept);
+        // Do not charge sweep preflight for a discarded archive suffix.
+        events.shrink_to_fit();
+    }
     Ok(Session {
         seams: None,
         end: None,
