@@ -574,20 +574,34 @@ fn own_market(o: &OwnArgs, coin: &str) -> Result<hyperghost::Market, OwnErr> {
         })
 }
 
+/// An extract keeps its checkpoints below the archive root. Plain node
+/// recordings still default to the root, and explicit paths always win.
+fn recording_dir(dir: &str, checkpoints: Option<&str>) -> hyperghost::source::NodeDir {
+    let root = std::path::Path::new(dir);
+    let location = checkpoints.map_or_else(
+        || {
+            if root.join(hyperghost::extract::MANIFEST).is_file()
+                || root.join("hl-replay-archive.json").is_file()
+            {
+                root.join("checkpoints")
+            } else {
+                root.to_owned()
+            }
+        },
+        std::path::PathBuf::from,
+    );
+    hyperghost::source::NodeDir::new(root, location)
+}
+
 fn own_files(
     o: &OwnArgs,
     w: hyperghost::source::Window,
 ) -> Result<hyperghost::source::NodeFiles, OwnErr> {
-    use hyperghost::source::{NodeDir, NodeFiles};
+    use hyperghost::source::NodeFiles;
     match (&o.dir, o.diffs.is_empty()) {
-        (Some(dir), true) => {
-            // Checkpoints default to the data directory (the bundled
-            // fixture and `extract` archives keep them there).
-            let cks = o.checkpoints_dir.as_deref().unwrap_or(dir);
-            NodeDir::new(dir, cks)
-                .files(w)
-                .map_err(|e| OwnErr::Fail(format!("{dir}: {e}")))
-        }
+        (Some(dir), true) => recording_dir(dir, o.checkpoints_dir.as_deref())
+            .files(w)
+            .map_err(|e| OwnErr::Fail(format!("{dir}: {e}"))),
         (None, false) => Ok(NodeFiles {
             diffs: o.diffs.iter().map(Into::into).collect(),
             fills: o.fills.iter().map(Into::into).collect(),
@@ -898,7 +912,7 @@ fn npy_name(coin: &str) -> String {
 
 fn export(args: &[String]) -> ExitCode {
     use hyperghost::hftbacktest::export_files_audited;
-    use hyperghost::source::{NodeDir, OxfordFiles, Window};
+    use hyperghost::source::{OxfordFiles, Window};
 
     match args.first().map(String::as_str) {
         Some("hftbacktest") => {}
@@ -939,10 +953,7 @@ fn export(args: &[String]) -> ExitCode {
         };
         export_files_audited(&src, &a.markets, &[Window::default()], &paths, a.latency)
     } else {
-        let dir = NodeDir::new(
-            a.dir.as_deref().unwrap_or("."),
-            a.checkpoints.as_deref().or(a.dir.as_deref()).unwrap_or("."),
-        );
+        let dir = recording_dir(a.dir.as_deref().unwrap_or("."), a.checkpoints.as_deref());
         let w = Window {
             from_block: a.from,
             to_block: a.to,
@@ -2056,8 +2067,6 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
 
     let fail = |m: String| OwnErr::Fail(m);
     let dir = o.dir.as_deref().unwrap_or_default();
-    // Checkpoints default to the data directory, as in `own-orders`.
-    let cks = o.cks.as_deref().unwrap_or(dir);
     let arg = o
         .market
         .as_ref()
@@ -2070,7 +2079,7 @@ fn priority_fees_run(o: &PrioArgs) -> Result<(), OwnErr> {
             hyperghost::priority::read_replica(r, &[market.asset]).map_err(|e| e.to_string())
         })
         .map_err(|e| fail(format!("reading replica_cmds: {e}")))?;
-    let files = hyperghost::source::NodeDir::new(dir, cks)
+    let files = recording_dir(dir, o.cks.as_deref())
         .files(o.window)
         .map_err(|e| fail(format!("{dir}: {e}")))?;
     let loaded = files

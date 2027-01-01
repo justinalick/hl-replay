@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hyperghost::manifest::{self, Inputs};
-use hyperghost::source::{NodeDir, Window, height_in_name};
+use hyperghost::source::{Window, height_in_name};
 
 use super::{MarketArg, current_command, help_for, parse_market, resolve_markets, usage};
 
@@ -220,7 +220,7 @@ fn inputs(o: &Args, plain: &[String], show: Option<u64>) -> Result<Inputs, Fail>
 }
 
 fn from_dir(o: &Args, dir: &str, show: Option<u64>, inp: &mut Inputs) -> Result<(), Fail> {
-    let found = NodeDir::new(dir, o.checkpoints.as_deref().unwrap_or(dir))
+    let found = super::recording_dir(dir, o.checkpoints.as_deref())
         .files(Window {
             from_block: show.or(inp.from),
             to_block: inp.to,
