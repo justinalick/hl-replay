@@ -49,6 +49,7 @@ class ShadowLimits:
         self._working = {}
         self._disputed_orders = {}
         self._terminal_ids = {}
+        self._unbound_sides = {}
         self._disputed_fills = set()
         self._known = set()
         self._reserved_lots = {}
@@ -89,6 +90,7 @@ class ShadowLimits:
         # netting trades, even when the venue ID was learned at completion.
         sides = {(f.oid, f.lots > 0) for f in view.fills}
         indexed = {o.client: o for o in view.orders}
+        unbound = []
         for old in chain(self._working.values(), self._disputed_orders.values()):
             new = indexed.get(old.client)
             if (
@@ -99,6 +101,14 @@ class ShadowLimits:
                 or (new.oid, old.remaining < 0) in sides
             ):
                 raise ValueError("working order disappeared or changed identity")
+            # A cancel can clear leaves before a venue ID arrives.
+            # DropCopy may never have seen the disputed direction.
+            if new.oid is None and new.state == "canceled":
+                unbound.append((old.client, old.remaining > 0))
+        for client in indexed.keys() & self._unbound_sides.keys():
+            for positive in self._unbound_sides[client]:
+                if (indexed[client].oid, not positive) in sides:
+                    raise ValueError("unbound order execution identity conflict")
         for client, ids in self._terminal_ids.items():
             current = indexed.get(client)
             if len(ids) != 1 or (current and current.oid not in ids):
@@ -134,7 +144,7 @@ class ShadowLimits:
                     available[fill.oid] -= abs(fill.lots)
                     if available[fill.oid] < 0:
                         raise ValueError("execution exceeds reservation")
-        return indexed
+        return indexed, unbound
 
     def refresh(self, report: Reconciliation):
         """Consume strictly advancing snapshots. Never release by absence."""
@@ -154,13 +164,15 @@ class ShadowLimits:
                 self._remember_dispute(report)
                 return
             try:
-                indexed = self._validate(view)
+                indexed, unbound = self._validate(view)
             except ValueError:
                 # A cut may agree across all sources but still contradict
                 # our own history. Its new orders and fills count as evidence.
                 self._remember_dispute(report)
                 raise
             self._pending = {k: v for k, v in self._pending.items() if k not in indexed}
+            for client, positive in unbound:
+                self._unbound_sides.setdefault(client, set()).add(positive)
             self._working = {k: o for k, o in indexed.items() if o.remaining}
             # Never recycle a client ID, even if a later cut omits terminal
             # history. Invalidation only retires the exposure measurement.
