@@ -44,7 +44,12 @@ def same(a, b, path="$"):
             sys.exit(f"{path}: lengths differ")
         for i, (x, y) in enumerate(zip(a, b)):
             same(x, y, f"{path}[{i}]")
+    elif type(a) is bool or type(b) is bool:
+        if a is not b:
+            sys.exit(f"{path}: {a!r} != {b!r}")
     elif isinstance(a, float) or isinstance(b, float):
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (a, b)):
+            sys.exit(f"{path}: expected finite numbers, got {a!r} and {b!r}")
         if not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12):
             sys.exit(f"{path}: {a} != {b}")
     elif a != b:
