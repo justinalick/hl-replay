@@ -145,7 +145,11 @@ class Recovery:
             self.epoch = epoch
 
     def queries(self):
-        with self.j.tx() as db:
+        # A single SELECT sees a consistent snapshot without a writer lock.
+        with self.j.lock:
+            db = self.j.db
+            if db.in_transaction:
+                raise RuntimeError("cannot query inside a transaction")
             return [
                 dict(type="orderStatus", user=self.j.account, oid=key)
                 # A fill can be durable before any status binds its venue
