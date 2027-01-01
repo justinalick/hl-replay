@@ -10,7 +10,6 @@ historical order. Rejections on arrival and at submission are distinguished.
 
 import json
 from copy import deepcopy
-from dataclasses import asdict
 from weakref import WeakKeyDictionary
 
 
@@ -76,7 +75,10 @@ class Trace:
                 after=s._asdict(),
                 reason=reason,
                 depth=d.depth(k.market, self.depth),
-                fills=[asdict(f) for f in fills],
+                # Portfolio.Fill contains only immutable scalars and a
+                # named-tuple key. Copy the fields into a separate mapping
+                # without recursively rebuilding the key for every leg.
+                fills=[vars(f).copy() for f in fills],
                 priority_totals=d.priority(k.market),
             )
         )
