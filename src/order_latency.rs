@@ -329,6 +329,20 @@ pub fn scan_window<S: BuildHasher>(
             // A node restart can repeat a window block after the upper bound.
             Ok(l) if !heights.contains(&l.block_number) => continue,
             Ok(l) => l,
+            Err(_)
+                if {
+                    // A typed field outside the window may be unusable.
+                    // Only skip a complete record with an unambiguous height.
+                    #[derive(Deserialize)]
+                    struct Height {
+                        block_number: u64,
+                    }
+                    serde_json::from_str::<Height>(line)
+                        .is_ok_and(|row| !heights.contains(&row.block_number))
+                } =>
+            {
+                continue;
+            }
             // Cut off mid-write: the file's last line, no newline yet.
             Err(_) if !complete => break,
             Err(e) => return Err(rec(e.to_string())),
