@@ -821,6 +821,17 @@ def read_replica(paths: str | PathLike | list[str | PathLike], assets: int | lis
     return _read_replica([str(p) for p in ps], a)
 
 
+def _simulation_integer(name, value):
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer, not bool")
+    return index(value)
+
+
+def _simulation_delay(latency):
+    blocks, delays = _split_latency(latency)
+    return _simulation_integer("latency", blocks), delays
+
+
 def _latency_options(blocks, delays, seed):
     # Snapshot the same delays passed to Rust before any strategy or
     # window iterator can change the caller's settings.
@@ -1082,7 +1093,8 @@ class _Replay:
         maker_fee, taker_fee, hype_px = _fee_inputs(maker_fee, taker_fee, hype_px)
         rate = _rate_units("alo_rate_bps", alo_rate_bps)
         taker = _rate_units("taker_rate_bps", taker_rate_bps)
-        blocks, delays = _split_latency(latency)
+        seed = _simulation_integer("seed", seed)
+        blocks, delays = _simulation_delay(latency)
         latency_options = _latency_options(blocks, delays, seed)
         raw = self._session.simulate(
             strategy, blocks, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
@@ -1753,7 +1765,8 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
             yield r
             del r
 
-    split = [_split_latency(latency) for _, latency in runs]
+    seed = _simulation_integer("seed", seed)
+    split = [_simulation_delay(latency) for _, latency in runs]
     options = [_latency_options(blocks, delays, seed) for blocks, delays in split]
     raws = _simulate_segments(each(), [(s, blocks, delays and delays._native)
                                        for (s, _), (blocks, delays) in zip(runs, split)],
