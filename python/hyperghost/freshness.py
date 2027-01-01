@@ -23,6 +23,8 @@ class FrameGuard:
         self._distance = max_unverified
         self._height = None
         self._upper = None
+        self._checked = None
+        self._confirmed = None
         self._blocked = "no_frame"
         self._gap = False
 
@@ -63,15 +65,15 @@ class FrameGuard:
         self._stamp = stamp
         wall = time.time_ns()
         # A new receipt restarts silence, but the host clock is shared
-        # across frames. Preserve elapsed time across a wall rollback.
+        # across frames. Preserve elapsed time across a wall rollback,
+        # for one age limit: a clock step that was a correction must not
+        # block every later frame.
         if self._upper is not None and self._received < self._checked:
             self._blocked = "clock"
             return
-        if self._upper is None:
-            self._upper = wall
-        else:
-            self._upper = max(wall, self._upper + self._received - self._checked)
-        self._checked = self._received
+        if self._upper is None or self._received - self._confirmed > self._age:
+            self._upper, self._checked = wall, self._received
+        self._project(wall, self._received)
         if distance > self._distance:
             self._blocked = "unverified"
         elif wall < stamp:
@@ -79,6 +81,14 @@ class FrameGuard:
         else:
             self._blocked = None
             self.reason()
+
+    def _project(self, wall, now):
+        """Latest possible wall time: this reading, or an earlier one plus elapsed time."""
+        carried = self._upper + now - self._checked
+        if wall >= carried:
+            self._confirmed = now
+        self._upper = max(wall, carried)
+        self._checked = now
 
     def reason(self):
         """Recheck even during silence. An expired frame stays expired."""
@@ -91,8 +101,7 @@ class FrameGuard:
                 self._blocked = "silent"
             else:
                 # A rollback cannot undo age observed on an earlier timer tick.
-                self._upper = max(wall, self._upper + now - self._checked)
-                self._checked = now
+                self._project(wall, now)
                 if self._upper - self._stamp > self._age:
                     self._blocked = "stale"
         return self._blocked

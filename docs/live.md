@@ -74,6 +74,8 @@ polls leave the monotonic expiry running. A stale, future-dated or too
 distant frame stays blocked until a new eligible frame. A skipped,
 duplicate or reversed height, or loss of serving state, requires a serving
 reset or a fresh reader and guard. Discard both on a poll exception.
+If the host clock is set back, blocks can read `stale` for up to one more
+`max_age_ns`, because the guard keeps the later time until then.
 Use a synchronized host clock. The guard cannot detect a consistently
 wrong clock, validate fills or withdraw outstanding orders. Keep an
 independent watchdog for a stalled reader thread. Continue recording all

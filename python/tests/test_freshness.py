@@ -120,3 +120,18 @@ def test_receipt_cannot_move_the_elapsed_time_anchor_backwards(clock, guard):
     clock.mono = 11
     guard.observe(frame(3, stamp=99))
     assert guard.reason() is None
+
+
+def test_a_corrected_clock_step_blocks_for_one_age_limit_only(clock, guard):
+    guard.observe(frame(stamp=100))
+    # The host clock runs 50 ns ahead for one check, then is set right.
+    clock.now, clock.mono = 151, 11
+    assert guard.reason() == "stale"
+    for i in range(2, 30):
+        clock.now, clock.mono = 100 + i, 10 + i
+        guard.observe(frame(i, stamp=100 + i))
+        assert guard.reason() == ("stale" if clock.mono <= 21 else None)
+    # The new anchor still carries elapsed time across a later step back.
+    clock.now, clock.mono = 125, 44
+    guard.observe(frame(30, stamp=123))
+    assert guard.reason() == "stale"
