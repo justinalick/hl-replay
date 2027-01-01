@@ -238,17 +238,19 @@ class Market:
                     m["volume_multiple"] = self.buckets[-1][1] / self.volume_base
         elif k == "context":
             if d.get("openInterest") is not None:
-                value = float(d["openInterest"])
+                value = Decimal(str(d["openInterest"]))
                 self.oi.append((t, value))
                 while len(self.oi) > 1 and self.oi[1][0] <= t - 60_000 * MS:
                     self.oi.popleft()
                 then, old = self.oi[0]
                 if old and 60_000 * MS <= t - then <= 65_000 * MS:
-                    m["oi_change_pct"] = 100 * (value / old - 1)
+                    m["oi_change_pct"] = 100 * (value - old) / old
             if d.get("funding") is not None:
-                m["funding_bps"] = float(d["funding"]) * 10000
-            if d.get("markPx") and float(d.get("oraclePx") or 0) > 0:
-                m["basis_bps"] = 10000 * (float(d["markPx"]) / float(d["oraclePx"]) - 1)
+                m["funding_bps"] = Decimal(str(d["funding"])) * 10000
+            oracle = Decimal(str(d.get("oraclePx") or 0))
+            if d.get("markPx") and oracle > 0:
+                mark = Decimal(str(d["markPx"]))
+                m["basis_bps"] = 10000 * (mark - oracle) / oracle
         self.latest[k] = (t, m)
         return m
 
