@@ -619,6 +619,9 @@ def _best_of_many(series, seed=0, draws=2000):
     The average is exactly zero for one variant and never below zero for
     several: each centered total averages zero, and the largest of them
     cannot average less. The mean of a finite number of draws can."""
+    from collections import Counter
+    from operator import itemgetter
+
     keys = sorted(set().union(*series))
     n = len(keys)
     # Centering on the sample's own average loses one degree of freedom.
@@ -637,15 +640,30 @@ def _best_of_many(series, seed=0, draws=2000):
             units.append(p * (scale // q))
         best = max(best, sum(units))
         # Counts sum to zero, so a constant shift is the same variant.
-        rows.add(tuple(x - units[0] for x in units))
+        base = Counter(units).most_common(1)[0][0]
+        rows.add(tuple(x - base for x in units))
     best /= scale
+    # The most common return is now zero. For quiet paths gather just
+    # the counts that can contribute, keeping every bucket in the draw.
+    dense, sparse = [], []
+    for row in rows:
+        keep = [i for i, x in enumerate(row) if x]
+        if 2 <= len(keep) < n // 2:
+            take = itemgetter(*keep)
+            sparse.append((take, take(row)))
+        else:
+            dense.append(row)
+    indices = list(range(n))
+    dot = getattr(math, "sumprod", lambda a, b: sum(map(mul, a, b)))
     rng = random.Random(seed)
     tops = []
     for _ in range(draws):
         w = [-1] * n
-        for i in rng.choices(range(n), k=n):
+        for i in rng.choices(indices, k=n):
             w[i] += 1
-        top = max(sum(map(mul, w, r)) for r in rows)
+        top = max((dot(w, r) for r in dense), default=-math.inf)
+        for take, row in sparse:
+            top = max(top, dot(take(w), row))
         tops.append(widen * (top / scale))
     luck = 0.0 if len(rows) == 1 else max(0.0, mean(tops))
     return luck, (1 + sum(t >= best for t in tops)) / (draws + 1)
