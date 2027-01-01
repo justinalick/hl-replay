@@ -165,7 +165,10 @@ class Delays:
                 "sha256": hashlib.sha256(json.dumps(self.to_dict(), sort_keys=True).encode()).hexdigest()}
 
     def __eq__(self, other) -> bool:
-        return isinstance(other, Delays) and self.to_dict() == other.to_dict()
+        # Constant-only exports omit the unused run length.
+        return (isinstance(other, Delays) and self.constant == other.constant
+                and self.samples == other.samples
+                and (not self.samples or self.run_ms == other.run_ms))
 
     __hash__ = None
 
