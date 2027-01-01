@@ -26,17 +26,22 @@ class Health(NamedTuple):
         return self.equity - self.initial
 
 
-def requirements(notional, tiers):
-    if type(notional) is not int or notional < 0:
-        raise ValueError("invalid notional")
-    remaining = notional
+def _requirements(current, peak, tiers):
+    for value in (current, peak):
+        if type(value) is not int or value < 0:
+            raise ValueError("invalid notional")
+    remaining = current
     mm = Fraction()
     for floor, leverage in reversed(tiers):
         if remaining > floor:
             mm += Fraction(remaining - floor, 2 * leverage)
             remaining = floor
-    lev = next(l for f, l in reversed(tiers) if notional >= f)
-    return Fraction(notional, lev), mm
+    lev = next(l for f, l in reversed(tiers) if peak >= f)
+    return Fraction(peak, lev), mm
+
+
+def requirements(notional, tiers):
+    return _requirements(notional, notional, tiers)
 
 
 class Margin:
@@ -73,33 +78,56 @@ class Margin:
     def health(self, d, pool, extra=None):
         marked = 0
         initial = maintenance = Fraction()
+        # A price callback can withdraw orders from a later market.
+        # Group only for plain dictionary lookups, and only within this call.
+        grouped = None
+        if (
+            len(self.pools) > 1
+            and type(self.marks) is dict
+            and getattr(self.price, "__func__", None) is _DEFAULT_PRICE
+        ):
+            grouped = {m: [] for m, a in self.pools.items() if a == pool}
+            if len(grouped) < 2:
+                grouped = None
+            else:
+                for k, r in d.open.items():
+                    if k.market in grouped:
+                        grouped[k.market].append((r, r.lots - d.states[k].filled))
         for m, a in self.pools.items():
             if a != pool:
                 continue
             q = d.positions[m]
-            orders = [
-                (r, r.lots - d.states[k].filled)
-                for k, r in d.open.items()
-                if k.market == m
-            ]
+            if grouped is None:
+                orders = [
+                    (r, r.lots - d.states[k].filled)
+                    for k, r in d.open.items()
+                    if k.market == m
+                ]
+            else:
+                orders = grouped[m]
             if extra and extra.market == m:
                 orders.append((extra, extra.lots))
             if not q and not orders:
                 continue
             px = self.price(m, d.ts_ns)
             marked += q * px
-            im, mm = requirements(abs(q) * px, self.tiers[m])
-            maintenance += mm
-            # Both sides can execute. Bound the position by its two
-            # extremes and charge every adverse leg, including round trips.
-            # Favorable executions never finance another working order.
+            # Both sides can execute. Charge every adverse leg, even on
+            # round trips. Favorable limits give no offset.
+            low = high = q
             loss = 0
-            for side, sign in (("bid", 1), ("ask", -1)):
-                legs = [(r.price, n) for r, n in orders if r.side == side]
-                position = q + sign * sum(n for _, n in legs)
-                loss += sum(max(0, sign * (limit - px)) * n for limit, n in legs)
-                im = max(im, requirements(abs(position) * px, self.tiers[m])[0])
+            for r, n in orders:
+                if r.side == "bid":
+                    high += n
+                    loss += max(0, r.price - px) * n
+                elif r.side == "ask":
+                    low -= n
+                    loss += max(0, px - r.price) * n
+            # Leverage never increases across tiers, so initial margin
+            # peaks at the endpoint with the larger absolute position.
+            peak = max(abs(low), abs(high))
+            im, mm = _requirements(abs(q) * px, peak * px, self.tiers[m])
             initial += im + loss
+            maintenance += mm
         # A mark callback can post funding for this cut.
         return Health(self.cash[pool] + marked, initial, maintenance)
 
@@ -127,3 +155,6 @@ class Margin:
             if f.key.market in self.pools:
                 self.post(f.key.market, -f.signed * f.price)
         self.history.append((d.ts_ns, {a: self.health(d, a) for a in self.cash}))
+
+
+_DEFAULT_PRICE = Margin.price
