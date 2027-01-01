@@ -112,6 +112,11 @@ fn parse(
                 }
             };
             for order in orders.into_iter().filter(|o| o.a == asset) {
+                // Never count a conditional request as immediate demand
+                // because a malformed record also carries a limit.
+                if order.t.get("limit").is_some() && order.t.get("trigger").is_some() {
+                    return Err(format!("ambiguous order type at height {height}"));
+                }
                 match order.t.pointer("/limit/tif").and_then(Value::as_str) {
                     Some("Ioc") => ioc += 1,
                     Some("Gtc") => gtc += 1,
@@ -204,5 +209,22 @@ mod tests {
         row["abci_block"]["signed_action_bundles"][0][1]["signed_actions"][0]["action"]["orders"]
             [0]["s"] = json!("0.00001");
         assert!(run(&row.to_string(), 2).is_err());
+    }
+
+    #[test]
+    fn trigger_with_a_limit_variant_cannot_generate_crossing_demand() {
+        let mut row = line(10);
+        let order = "/abci_block/signed_action_bundles/0/1/signed_actions/0/action/orders/0";
+        let trigger = json!({"isMarket":true,"triggerPx":"11","tpsl":"tp"});
+        row.pointer_mut(order).unwrap()["t"]["trigger"] = trigger.clone();
+        let run = |row: &Value| parse(row.to_string().as_bytes(), 2, Scale::perp(4), 10, 12);
+        assert!(run(&row).is_err());
+        // A trigger alone remains a valid skipped order.
+        row.pointer_mut(order).unwrap()["t"] = json!({"trigger":trigger});
+        let (flows, coverage) = run(&row).unwrap();
+        assert_eq!(flows[&10].len(), 1);
+        assert_eq!(coverage["skipped_asset_orders"], 2);
+        assert_eq!(coverage["ioc"], 0);
+        assert_eq!(coverage["gtc"], 1);
     }
 }
