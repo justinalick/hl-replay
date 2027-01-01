@@ -129,3 +129,15 @@ def test_frame_tail_depth_tracks_priority_resize_and_level_reuse():
     assert not book.totals
     book.apply("add", 1, "bid", 10.0, 0.2)
     assert book.ahead(1) == 0.0
+
+
+def test_frame_repeated_add_replaces_the_existing_size_in_cached_depth():
+    import polars as pl
+
+    book = metrics._QueueBook(pl.DataFrame(
+        {"side": ["bid"], "px": [10.0], "sz": [0.1], "oid": [1]}))
+    book.apply("add", 2, "bid", 10.0, 0.2)
+    assert book.ahead(2) == 0.1
+    book.apply("add", 2, "bid", 10.0, 0.5)
+    book.apply("add", 3, "bid", 10.0, 0.3)
+    assert book.ahead(3) == 0.6
