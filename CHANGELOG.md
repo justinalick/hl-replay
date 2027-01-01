@@ -178,7 +178,8 @@
 
 ### Fixed
 
-- At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. Dead-man expiry also withdraws pending cancellations after a fill.
+- After an unbound cancellation, `ShadowLimits` keeps the disputed pending side and quantity to check late executions.
+- At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. The liquidator rechecks pool health even when an order was refused. Dead-man expiry also withdraws pending cancellations after a fill.
 - `FrameGuard` keeps wall-clock observations made during silence across a rollback. A portfolio fork carries the trace of its own active orders and their submission times.
 - Rolling fee history accepts its own exact fractional volumes. Exit costs preserve fees at low decimal precision. Holdout markouts retain half ticks on wide price grids.
 - Multi-window quote feeds allow quiet checkpoints between active windows. A trace keeps order state separate across portfolios and records submission before cancellation even when an earlier hook cancels immediately.
@@ -195,13 +196,13 @@
 
 ### Changed results
 
-- The latency study excludes levels cleared partly by a system cancellation or unknown removal from the sweep sample. Fixed-notional quotes round half-lot ties up at the initial midpoint. The historical study has not been rerun.
+- The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. The historical study has not been rerun.
 - Equal queue depths share a fill-curve bin. Cohort recovery includes exact 50% and 90% ties. Lead-lag correlation is undefined when either return series is constant.
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
 
-- The quote optimizer compares integer scores using a common denominator and converts only winning candidates to exact fractions.
+- The quote optimizer compares integer scores using a common denominator and converts only winning candidates to exact fractions. When the common denominator exceeds 128 bits, it uses fractional arithmetic to bound memory growth.
 - Cohort recovery updates depth per event. The native queue reader uses the level total for orders joining at the tail. The frame fallback caches decimal totals for repeated tail additions. Priority insertions still need a scan.
 - The portfolio TWAP hook checks only its latest child for new fills on each clock tick.
 - Impact sweeps visit queues at the affected price. Paid post-only orders skip historical priority calculations at empty levels. Forecasts reuse queue positions within each block.
