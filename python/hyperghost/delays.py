@@ -70,8 +70,9 @@ class Delays:
         rows = report.get("orders")
         if rows is None:
             raise ValueError("the report has no orders: call order_latency with per_order=True")
-        first = min((r["sent_ns"] for r in rows), default=0)
-        return cls([(r["sent_ns"] - first, r["action"], r["replay_blocks"]) for r in rows], **kwargs)
+        samples = [(r["sent_ns"], r["action"], r["replay_blocks"]) for r in rows]
+        first = min((t for t, _, _ in samples), default=0)
+        return cls(((t - first, action, blocks) for t, action, blocks in samples), **kwargs)
 
     @property
     def is_random(self) -> bool:
