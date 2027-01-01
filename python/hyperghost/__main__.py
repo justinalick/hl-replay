@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from . import NodeReplay, OxfordReplay, fixture_paths, node_fixture_paths, read_replica
@@ -10,6 +11,29 @@ from .policies import compare, paired
 from .research import explain_order, quality, survival, tables
 from .selection import audit, score_hour
 from .shadow import parity
+
+
+def _object(text, flag):
+    def fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{flag} contains a duplicate key {key!r}")
+            result[key] = value
+        return result
+
+    def finite(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f"{flag} contains a non-finite number")
+        return value
+
+    obj = json.loads(
+        text, object_pairs_hook=fields, parse_constant=finite, parse_float=finite
+    )
+    if not isinstance(obj, dict):
+        raise ValueError(f"{flag} must be a JSON object")
+    return obj
 
 
 def main():
@@ -43,14 +67,14 @@ def main():
     )
     args = p.parse_args()
     try:
-        kw = json.loads(args.options)
+        kw = _object(args.options, "--options")
         if args.command == "score-hour":
             if not args.extracts:
                 p.error("use --extracts and a label option")
             out = score_hour(args.extracts, **kw)
         else:
             if args.source:
-                config = json.loads(args.source.read_text())
+                config = _object(args.source.read_text(encoding="utf-8"), "--source")
                 kind = config.pop("kind")
                 replay = {
                     "node": NodeReplay,
