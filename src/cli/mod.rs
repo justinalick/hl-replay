@@ -531,6 +531,13 @@ fn parse_own(args: &[String]) -> Result<OwnArgs, String> {
             s => return Err(format!("unexpected argument {s:?}")),
         }
     }
+    let named = !o.diffs.is_empty()
+        || !o.fills.is_empty()
+        || !o.statuses.is_empty()
+        || !o.checkpoint.is_empty();
+    if (o.dir.is_some() && named) || (o.dir.is_none() && o.checkpoints_dir.is_some()) {
+        return Err("choose a node data directory or explicit files, with --checkpoints only in directory mode".into());
+    }
     Ok(o)
 }
 
