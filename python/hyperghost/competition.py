@@ -139,6 +139,10 @@ class Competition:
                 elif not isinstance(a, Quote):
                     raise ValueError("unknown intent")
                 actions.append((name, a))
+            # A callback can close over the shared desk. Check again after
+            # consuming the whole iterable, including code after a yield.
+            if d.stopped or d.ts_ns != self._last:
+                raise RuntimeError("portfolio stopped or advanced during competition")
         # Retire keys only after delivering their terminal fills.
         self._owners = {k: owner for k, owner in self._owners.items() if k in d.open}
         for name, a in actions:
