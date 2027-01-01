@@ -1567,7 +1567,7 @@ impl<'a> Simulator<'a> {
     }
 
     /// Block in which an `action` submitted now takes effect.
-    fn due(&self, action: delays::Action) -> u64 {
+    fn due(&self, action: delays::Action, lead: u64) -> u64 {
         let k = match &self.st.delays {
             None => self.st.cfg.latency,
             Some((d, seed)) => {
@@ -1578,7 +1578,11 @@ impl<'a> Simulator<'a> {
                 d.draw(*seed, now.unwrap_or(0), action)
             }
         };
-        self.replay.blocks_done().saturating_add(k.get() - 1)
+        // Apply priority to the delay before saturating the absolute
+        // block. Otherwise an overflow silently shortens the delay.
+        self.replay
+            .blocks_done()
+            .saturating_add((k.get() - 1).saturating_sub(lead))
     }
 
     /// What [`SimOrder::live_block`] shows of an order due in block `due`
@@ -1662,10 +1666,7 @@ impl<'a> Simulator<'a> {
         } else {
             delays::Action::Taker
         };
-        let due = self
-            .due(action)
-            .saturating_sub(ioc_lead_blocks(taker_rate, &self.st.times))
-            .max(self.replay.blocks_done());
+        let due = self.due(action, ioc_lead_blocks(taker_rate, &self.st.times));
         let id = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side,
@@ -1728,7 +1729,7 @@ impl<'a> Simulator<'a> {
     /// order.
     pub fn modify(&mut self, id: OrderId, px: Px, sz: Sz) -> OrderId {
         let old = self.st.orders[id.0 as usize];
-        let due = self.due(delays::Action::PostOnly);
+        let due = self.due(delays::Action::PostOnly, 0);
         let new = OrderId(u32::try_from(self.st.orders.len()).expect("fewer than 2^32 orders"));
         self.st.orders.push(SimOrder {
             side: old.side,
@@ -1763,7 +1764,7 @@ impl<'a> Simulator<'a> {
     /// Request a cancel. It takes effect in [`Self::effective_block`], at
     /// the point set by [`SimConfig::cancel_timing`].
     pub fn cancel(&mut self, id: OrderId) {
-        let due = self.due(delays::Action::Cancel);
+        let due = self.due(delays::Action::Cancel, 0);
         self.queue(due, Action::Cancel(id), delays::Action::Cancel);
     }
 
