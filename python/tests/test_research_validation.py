@@ -214,3 +214,31 @@ def test_explain_order_rejects_reuse_after_checkpoint_cancel(replacement_time):
 
     with pytest.raises(ValueError, match="ambiguous order generation"):
         explain_order(Reused(), 1)
+
+
+@pytest.mark.parametrize("replacement, expected", [
+    (0.149, {"50": None, "90": None}),
+    (0.15, {"50": 2, "90": None}),
+    (0.27, {"50": 2, "90": 2}),
+])
+def test_depth_recovers_at_the_exact_fraction_of_initial_size(replacement, expected):
+    class ThinBook(Tape):
+        def book_at(self, *, time_ns):
+            return pl.DataFrame({"side": ["ask", "ask"], "px": [2, 2],
+                                 "oid": [1, 2], "sz": [0.1, 0.2]})
+
+        def events(self):
+            return pl.DataFrame({
+                "ts_ns": [1, 2, 2, 3],
+                "oid": [2, 1, 2, 1],
+                "side": ["ask"] * 4,
+                "px": [2] * 4,
+                "kind": ["add", "remove", "remove", "add"],
+                "size_after": [0.2, None, None, replacement],
+                "remove_reason": [None, "cancel", "cancel", None],
+            })
+
+    row = survival(ThinBook(), time_ns=1, side="buy", limit=2, horizon_ms=0.000002)
+    assert row["recovery_ns"] == expected
+    # The replacement reuses an ID but does not restore original liquidity.
+    assert row["remaining"] == 0 and row["new_depth"] == replacement
