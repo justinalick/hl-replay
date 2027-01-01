@@ -366,6 +366,68 @@ fn a_node_that_was_catching_up_is_not_used_as_a_clock() {
 }
 
 #[test]
+fn cli_window_limits_clocks_repeats_and_order_landings() {
+    let dir = tempfile::tempdir().unwrap();
+    let diffs = dir.path().join("node_raw_book_diffs.jsonl");
+    let fills = dir.path().join("node_fills.jsonl");
+    let sent = dir.path().join("sent.csv");
+    // Only 11 and 12 have local times. A restart repeats 11 after 13.
+    std::fs::write(
+        &diffs,
+        r#"{"block_number":10,"block_time":"2026-12-16T19:16:30","events":[]}
+{"block_number":11,"block_time":"2026-12-16T19:16:31","local_time":"2026-12-16T19:16:31","events":[]}
+{"block_number":12,"block_time":"2026-12-16T19:16:32","local_time":"2026-12-16T19:16:32","events":[{"oid":5,"coin":"SOL","raw_book_diff":{"new":{"sz":"1"}}}]}
+{"block_number":13,"block_time":"2026-12-16T19:16:33","events":[]}
+{"block_number":11,"block_time":"2026-12-16T19:16:31","local_time":"2026-12-16T19:16:31","events":[]}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &fills,
+        r#"{"block_number":13,"events":[["user",{"coin":"SOL","oid":6,"crossed":true}]]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &sent,
+        "oid,sent_ns\n5,1797448591500000000\n6,1797448592500000000\n",
+    )
+    .unwrap();
+    let run = |directory: bool, bounds: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hyperghost"));
+        cmd.arg("order-latency");
+        if directory {
+            cmd.arg(dir.path());
+        } else {
+            cmd.arg("--diffs").arg(&diffs).arg("--fills").arg(&fills);
+        }
+        let out = cmd
+            .args(["--market", "SOL", "--json", "--sent"])
+            .arg(&sent)
+            .args(bounds)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let bounds = ["--from", "11", "--to", "12"];
+    let r = run(true, &bounds);
+    assert_eq!(r["first_height"], 11);
+    assert_eq!(r["last_height"], 12);
+    assert_eq!(r["chain_blocks"], 2);
+    assert_eq!(r["repeated_lines"], 1);
+    assert_eq!(r["basis"], "node_write");
+    assert_eq!(r["place"]["measured"], 1);
+    assert_eq!(r["place"]["excluded"][reason::NOT_IN_DATA], 1);
+    assert_eq!(run(false, &bounds), r);
+    assert_eq!(run(true, &["--from", "11"])["place"]["measured"], 2);
+    assert_eq!(run(true, &["--to", "12"])["chain_blocks"], 3);
+}
+
+#[test]
 fn the_cli_reports_without_oids_unless_asked() {
     let b = blocks();
     let dir = std::env::temp_dir().join(format!("hyperghost-order-latency-{}", std::process::id()));

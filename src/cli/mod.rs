@@ -81,7 +81,7 @@ Usage:
         --basis <b>            node-write (default) or block-time (reads
                                short: blocks are stamped before a node
                                has them)
-        --from <block> --to <block>   blocks to read from a directory
+        --from <block> --to <block>   inclusive range of blocks to read
         --json                 JSON report with sim_latency; --per-order
                                adds one row per order (oids: private)
       Prints the lag distribution in replay and chain blocks, how far it
