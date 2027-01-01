@@ -71,7 +71,7 @@ def get(name, byte_range=None):
 def walk(name, work):
     """Append `member offset size` lines to work/<name>.tsv until the end."""
     path = work / f"{name}.tsv"
-    rows = [ln.split("\t") for ln in path.read_text().splitlines()] if path.exists() else []
+    rows = progress(path)
     if rows and rows[-1][0] == "end":
         return
     off = 0
@@ -92,7 +92,7 @@ def first_blocks(work, idx, days):
     """`day: [seconds from the hour x 24]`, from the first SOL order status of
     each hour. work/starts.tsv keeps what was read."""
     name, path = "sol_orders_202607.tar", work / "starts.tsv"
-    known = dict(ln.split("\t") for ln in path.read_text().splitlines()) if path.exists() else {}
+    known = dict(progress(path))
 
     def first(day, hour):
         key, t = f"{day}{hour:02d}", datetime.strptime(f"{day}{hour:02d}", "%Y%m%d%H").replace(tzinfo=timezone.utc)
@@ -109,6 +109,18 @@ def first_blocks(work, idx, days):
 
     with ThreadPoolExecutor(5) as pool:
         return {day: list(pool.map(lambda h, day=day: first(day, h), range(24))) for day in days}
+
+
+def progress(path):
+    """Only a newline commits a progress row. Retry any interrupted append."""
+    if not path.exists():
+        return []
+    with path.open("r+b") as f:
+        raw = f.read()
+        end = raw.rfind(b"\n") + 1
+        if end < len(raw):
+            f.truncate(end)
+    return [line.split("\t") for line in raw[:end].decode().splitlines()]
 
 
 def build(work):
