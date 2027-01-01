@@ -99,9 +99,13 @@ def intervals(days, rng, b):
     m = x.mean(1)
     s = x.std(1, ddof=1) / np.sqrt(n)
     tstar = np.abs(m / s)
-    q = np.nanpercentile(tstar, 95)
+    if not np.any(pseudo != pseudo[0]):
+        raise FloatingPointError("constant jackknife")
+    q = np.percentile(tstar, 95)
     se_p = pseudo.std(ddof=1) / np.sqrt(n)
     out["wild_t"] = (d - q * se_p, d + q * se_p)
+    if not np.isfinite(list(out.values())).all():
+        raise FloatingPointError("undefined confidence interval")
     return out
 
 
@@ -153,6 +157,8 @@ def main():
                 hits[m] += lo <= truth <= hi
                 widths[m].append(hi - lo)
         n = a.reps - bad
+        if n <= 0:
+            sys.exit(f"day share {share}: no valid replications for coverage comparison")
         result["designs"][f"day_share_{share:.1f}"] = {
             "sd_of_day_effect_bps": sd_day,
             "true_d_from_simulated_days": truth_sim,
