@@ -373,8 +373,8 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
     """One window of several coins, checked by :func:`validate`: the book
     diffs and trades, which hold all ten coins, are downloaded once. Coins
     already in ``dest`` are not fetched again. Returns coin -> paths. With a
-    dict ``faults``, a coin whose own status file is faulty is left out and
-    named there, instead of failing the others."""
+    dict ``faults``, a coin whose own status file is faulty or whose diffs
+    are absent is left out and named there, instead of failing the others."""
     from . import data as d
 
     if max_bytes is not None and (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0):
@@ -451,19 +451,23 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
             return _until((b for s in src for b in _lines(s)), lo, hi, d._time_ns, d.DatasetError,
                           seen.setdefault(kind, {}))
 
-        for c in list(todo):
+        def omit(c, error):
+            if faults is None:
+                raise error
+            faults[c] = str(error)
+            todo.remove(c)
+            del result[c]
+            shutil.rmtree(staged.pop(c), ignore_errors=True)
+
+        downloaded_with = todo.copy()
+        for c in downloaded_with:
             try:
                 status[c] = stream(first_file, [c], lambda src, outs, c=c: _statuses(
                     (x for s in src for x in s), lo, hi, outs[c], d.DatasetError))
                 if not rejected:
                     covers(first_file, status[c])
             except d.DatasetError as e:
-                if faults is None:
-                    raise
-                faults[c] = str(e)
-                todo.remove(c)
-                del result[c]
-                shutil.rmtree(staged.pop(c), ignore_errors=True)
+                omit(c, e)
                 continue
             counts[c][first_file] = status[c]["records"]
         if not todo:
@@ -474,10 +478,10 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
                 counts[c]["trades"] = n[c]
             n, *blocks = stream("book_diffs", todo, lambda src, outs: _diffs(cut(src, "book_diffs"), outs, d.DatasetError))
             covers("book_diffs", seen["book_diffs"])
-            for c in todo:
+            for c in list(todo):
                 counts[c]["book_diffs"] = n[c]
                 if not n[c]:
-                    raise d.DatasetError(f"no {c} book diff in the window")
+                    omit(c, d.DatasetError(f"no {c} book diff in the window"))
         for c in todo:
             manifest = {
                 "schema": d.SCHEMA,
@@ -494,8 +498,8 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
             if blocks:
                 # Of the ten coins together: what shows that two hours meet.
                 manifest["first_block"], manifest["last_block"] = blocks
-            if len(todo) > 1:
-                manifest["downloaded_with"] = todo  # bytes and requests are for all of them
+            if len(downloaded_with) > 1:
+                manifest["downloaded_with"] = downloaded_with  # bytes and requests are for all of them
             for kind in kinds:
                 source = []
                 for u in files:
