@@ -50,3 +50,28 @@ def test_one_account_name_is_not_a_set_of_letters():
         OwnBook(rows, {1: Owner("desk", "quote"), 2: outside}, "desk")
     book = OwnBook(rows, {1: Owner("desk", "quote"), 2: outside}, ["desk"])
     assert book.levels()[("ask", 10)] == 5
+
+
+def test_partial_sweep_and_fee_ignore_ambient_decimal_rounding():
+    from decimal import localcontext
+
+    book = OwnBook([("ask", "12.345", 1, "123.456"), ("ask", "12.345", 2, 1)],
+                   {1: outside, 2: outside}, {"a"})
+    with localcontext() as ctx:
+        ctx.prec = 4
+        initial = book.levels()
+        first = book.sweep(hedge, "bid", "12.345", "0.001", taker_ppm=123)
+        second = book.sweep(hedge, "bid", "12.345", "124.455")
+    assert initial[("ask", Decimal("12.345"))] == Decimal("124.456")
+    assert first.fills[0].fee == Decimal("0.000001518435")
+    assert [m.size for m in second.fills] == [Decimal("123.455"), 1]
+    assert second.remaining == 0 and not book.orders()
+
+
+def test_bid_priority_validation_does_not_round_prices():
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 3
+        with pytest.raises(ValueError, match="best first"):
+            OwnBook([("bid", "10.01", 1, 1), ("bid", "10.02", 2, 1)], {}, {"a"})
