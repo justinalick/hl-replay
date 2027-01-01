@@ -22,6 +22,13 @@ def _key(value):
     return value
 
 
+def _executions(fills):
+    totals = {}
+    for fill in fills:
+        totals[fill.oid] = totals.get(fill.oid, 0) + abs(fill.lots)
+    return totals
+
+
 @dataclass(frozen=True)
 class Order:
     client: str
@@ -107,6 +114,8 @@ class Reconciliation:
     # Preserve conflicting evidence separately from the journal's own cut.
     disputed_orders: tuple[Order, ...] = field(default=(), repr=False)
     disputed_fills: tuple[Fill, ...] = field(default=(), repr=False)
+    # Source, pending order and the lots already executed in that source.
+    disputed_pending: tuple[tuple[str, Order, int], ...] = field(default=(), repr=False)
 
     def __post_init__(self):
         # A report is shared between consumers. Neither a reused input buffer
@@ -114,8 +123,13 @@ class Reconciliation:
         object.__setattr__(self, "issues", tuple(self.issues))
         object.__setattr__(self, "disputed_orders", tuple(self.disputed_orders))
         object.__setattr__(self, "disputed_fills", tuple(self.disputed_fills))
-        if not self.issues and (self.disputed_orders or self.disputed_fills):
+        pending = tuple((s, o, n) for s, o, n in self.disputed_pending)
+        object.__setattr__(self, "disputed_pending", pending)
+        if not self.issues and (self.disputed_orders or self.disputed_fills or pending):
             raise ValueError("disputed evidence requires an issue")
+        for source, order, lots in pending:
+            if source not in ("oms", "venue") or order.state != "pending" or _integer(lots) < 0:
+                raise ValueError("invalid disputed pending evidence")
 
     @property
     def ready(self):
@@ -254,6 +268,7 @@ class DropCopy:
                 issues.add(f"unmatched fill {f.oid}")
         disputed_orders = []
         disputed_fills = []
+        disputed_pending = []
         for source, snap in (("oms", oms), ("venue", venue)):
             if (snap.account, snap.market) != self.scope or snap.cut != cut:
                 issues.add(f"{source} scope or watermark")
@@ -264,19 +279,32 @@ class DropCopy:
                 issues.add(f"{source} balances")
             orders = {o.client: o for o in snap.orders}
             fills = {(f.oid, f.trade): f for f in snap.fills}
+            disputed_history = False
             for kind, local, remote, disputed in (
                 ("order", self._orders, orders, disputed_orders),
                 ("fill", self._fills, fills, disputed_fills),
             ):
                 for key, event in remote.items():
                     if local.get(key) != event:
+                        disputed_history = True
                         issues.add(f"{source} {kind} {key}")
                         disputed.append(event)
                 for key in local.keys() - remote.keys():
+                    disputed_history = True
                     issues.add(f"{source} {kind} {key}")
+            # A matching pending row can still have different fills. Count
+            # the whole source history, including trades shared with us.
+            if disputed_history:
+                pending = [o for o in snap.orders if o.state == "pending"]
+                if pending:
+                    executed = _executions(snap.fills)
+                    disputed_pending.extend(
+                        (source, o, executed.get(o.oid, 0)) for o in pending
+                    )
         return Reconciliation(
             observed,
             tuple(sorted(issues)),
             disputed_orders=tuple(disputed_orders),
             disputed_fills=tuple(disputed_fills),
+            disputed_pending=tuple(disputed_pending),
         )

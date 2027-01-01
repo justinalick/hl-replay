@@ -172,6 +172,29 @@ def test_reconciliation_keeps_its_own_disputed_evidence():
     assert report.disputed_fills == (fill,)
 
 
+def test_disputed_pending_includes_shared_fills_and_matching_order_rows():
+    journal = DropCopy(*scope, 4)
+    pending = replace(bid, state="pending")
+    for event in (pending, fill):
+        journal.ingest(*scope, event)
+    order = replace(pending, remaining=7)
+    local = replace(cut, orders=(order,))
+    extra = Fill("u", "v", 2)
+    oms = replace(local, position=9, fills=(fill, extra))
+    venue = replace(local, position=4, fills=())
+    report = journal.reconcile(10, cash, oms, venue)
+    assert report.disputed_orders == ()
+    assert report.disputed_fills == (extra,)
+    assert report.disputed_pending == (("oms", order, 5), ("venue", order, 0))
+
+    rows = [list(row) for row in report.disputed_pending]
+    copied = replace(report, disputed_pending=iter(rows))
+    rows[0][2] = 0
+    assert copied == report
+    with pytest.raises(ValueError, match="disputed"):
+        replace(report, issues=(), disputed_fills=())
+
+
 def test_reconciliation_validates_and_replays_iterator_evidence():
     with pytest.raises(ValueError, match="disputed"):
         Reconciliation(cut, iter(()), disputed_orders=iter((bid,)))
