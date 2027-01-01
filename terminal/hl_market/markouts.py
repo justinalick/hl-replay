@@ -78,11 +78,14 @@ class Print:
         return self.px * self.size
 
     def groups(self):
+        return self._groups(self.usd)
+
+    def _groups(self, usd):
         bucket = (
             "lt_1k"
-            if self.usd < 1000
+            if usd < 1000
             else "1k_to_10k"
-            if self.usd < 10000
+            if usd < 10000
             else "ge_10k"
         )
         return ("all", self.side, bucket, self.regime)
@@ -98,13 +101,20 @@ class Stats:
         self.rng = Random(107)
 
     def record(self, fill, status):
-        for key in fill.groups():
+        self._record(fill, status, fill.usd)
+
+    def _record(self, fill, status, usd):
+        # Share the same notional across categories without retaining an
+        # extra Decimal for every pending print.
+        amount = status + "_usd"
+        for key in fill._groups(usd):
             g = self.groups[key]
             g[status] += 1
-            g[status + "_usd"] += fill.usd
+            g[amount] += usd
 
     def mature(self, fill, mid, t):
-        self.record(fill, "matured")
+        usd = fill.usd
+        self._record(fill, "matured", usd)
         s = self.s
         sign = 1 if fill.side == "bid" else -1
         # Classify the numerator before division so exact breakevens stay neutral.
@@ -116,11 +126,11 @@ class Stats:
         s["negative" if net < 0 else "positive" if net > 0 else "neutral"] += 1
         if fill.pre is not None:
             s["paired"] += 1
-            s["paired_usd"] += fill.usd
+            s["paired_usd"] += usd
             s["spread"] += sign * (fill.pre - fill.px) * 10000 * fill.size
             s["movement"] += sign * (mid - fill.pre) * 10000 * fill.size
             s["paired_net"] += weighted
-        self.bootstrap.add(fill.session, fill.time, float(weighted), float(fill.usd))
+        self.bootstrap.add(fill.session, fill.time, float(weighted), float(usd))
         age = t - fill.time
         # Bound live memory. The first 8192 measurements are exact.
         if len(self.delays) < 8192:
