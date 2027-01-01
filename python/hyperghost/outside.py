@@ -27,6 +27,7 @@ import operator
 import threading
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 
 import polars as pl
 
@@ -309,6 +310,7 @@ class _Run(hyperghost.Strategy):
         self.seen: list[int] = []
         self.prices: list[int] = []
         self.rows: dict[str, list[int]] = {n: [] for n in feeds}
+        self._known = dict.fromkeys(hedges, Fraction(0))
         self.sent: list[dict] = []
         self.pending: list[dict] = []
         self.position = dict.fromkeys(hedges, 0.0)
@@ -351,13 +353,19 @@ class _Run(hyperghost.Strategy):
             finally:
                 self.live = None
 
+    @staticmethod
+    def _credit(positions, h):
+        size = h["filled"]
+        positions[h["feed"]] += size if h["side"] == "buy" else -size
+
     def answers(self, now: int) -> list[dict]:
         out = [h for h in self.pending if h["known_ns"] <= now]
         if out:
             self.pending = [h for h in self.pending if h["known_ns"] > now]
             for h in out:
-                self.position[h["feed"]] += h["filled"] if h["side"] == "buy" else -h["filled"]
-        return [dict(h) for h in out]
+                self._credit(self._known, h)
+                self.position[h["feed"]] = float(self._known[h["feed"]])
+        return [dict(self.sent[h["id"]]) for h in out]
 
     def send(self, name, side, sz, now) -> dict:
         if name not in self.venues:
@@ -376,7 +384,10 @@ class _Run(hyperghost.Strategy):
              "status": "no_quote" if px is None else "filled" if filled == sz else "partial" if filled else "missed",
              "sent_ns": now, "arrive_ns": arrive, "known_ns": max(done + delay, written)}
         self.sent.append(h)
-        self.pending.append(h)
+        # Keep the exact fill until credited. A partial fill can round up
+        # to the requested size in the public float column.
+        amount = filled if isinstance(filled, Fraction) else Fraction(str(filled))
+        self.pending.append(dict(h, filled=amount))
         return h
 
     def _take(self, name, side, sz, arrive):
@@ -419,11 +430,15 @@ class _Run(hyperghost.Strategy):
     def results(self):
         """(frame, PnL per venue), every hedge included."""
         frame = pl.DataFrame(self.sent, schema=_HEDGES)
+        # Include outstanding replies without exposing them to the strategy.
+        positions = self._known.copy()
+        for h in self.pending:
+            self._credit(positions, h)
         pnl = {}
         for name, v in self.venues.items():
             mine = [h for h in self.sent if h["feed"] == name]
             sign = lambda h: 1.0 if h["side"] == "buy" else -1.0
-            pos = math.fsum(sign(h) * h["filled"] for h in mine)
+            pos = float(positions[name])
             cash = -math.fsum(sign(h) * h["filled"] * h["px"] for h in mine if h["px"] is not None)
             fees = math.fsum(h["fee"] for h in mine)
             mark = None
@@ -434,10 +449,10 @@ class _Run(hyperghost.Strategy):
                 if at >= 0 and end - q["exch_ns"][at] <= _ns(v.max_quote_age_ms, "max_quote_age_ms"):
                     b, a = q["bid"][at], q["ask"][at]
                     mark = None if b is None or a is None else (b + a) / 2
-            flat = abs(pos) < 1e-12
+            flat = pos == 0
             inv = 0.0 if flat else None if mark is None else pos * mark
             gross = None if inv is None else cash + inv
-            pnl[name] = {"position": 0.0 if flat else pos, "cash": cash, "mark": mark, "inventory": inv,
+            pnl[name] = {"position": pos, "cash": cash, "mark": mark, "inventory": inv,
                          "gross": gross, "fees": fees, "net": None if gross is None else gross - fees,
                          "notional": math.fsum(h["filled"] * h["px"] for h in mine if h["px"] is not None),
                          "hedges": len(mine), "unfilled": sum(h["filled"] < h["sz"] for h in mine)}
