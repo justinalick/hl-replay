@@ -89,7 +89,7 @@ fn evaluate(
         "window":{"seed_height":seed, "train_through":split,"verified_to":end},
         "train":cohort(train), "test":cohort(test),
         "purged": start-train.len(), "incomplete":rows.len()-stop,
-        "constant":metrics::score(test,&vec![base;test.len()]),
+        "constant":metrics::constant(test,base),
         "queue":metrics::score(test,&queue),
         "full":metrics::score(test,&full),
         "online":{
