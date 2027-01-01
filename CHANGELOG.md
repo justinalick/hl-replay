@@ -165,6 +165,7 @@
 
 ### Breaking
 
+- Node archives need aligned diff and fill intervals, matching checkpoints and complete status coverage if supplied. The Oxford mirror requires eight-digit days and one expected filename per hour. It refuses unknown or empty `--only` entries. Archive readers reject ambiguous range metadata, invalid tar checksums and truncated gzip trailers when the final member bytes have arrived.
 - Direct margin calculations now require the same ordered leverage tiers as a margin account. A later fee or funding debit can invalidate an order before placement, even if an earlier hook approved it.
 - Reference CSV files must include the update columns and each row must match its header width. Malformed quoting and unquoted thousands separators can no longer silently change a price.
 - With paid priority enabled, every episode needs a finite, nonnegative queue measurement, including episodes that end before the repost.
@@ -186,6 +187,8 @@
 
 ### Fixed
 
+- Oxford and July downloads handle concatenated XZ streams and close incomplete responses. Range reads can finish at an exact byte budget. Node replay files follow checkpoint order even after a mirror reorders its manifest.
+- Rerunning the Oxford mirror checks dates and sizes and stages each file privately. The July index builder resumes at the last complete row, verifies incoming headers and replaces its index after a successful write.
 - Empty order status inputs now count as absent for both spot and perpetual recordings. A real status block with no events still counts as coverage.
 - Margin and stress calculations include actual payments received with the current marks. Stress exits skip levels with no remaining lots.
 - Market quality preserves streamed reference prices and closures, and computes basis in the supplied units before rounding.
@@ -236,6 +239,7 @@
 
 ### Faster
 
+- July archive lookups format each requested date once. Oxford status extraction batches accepted records for compression. The mirror limits decompressed reads and skips remote metadata for complete reruns.
 - Fixed-clock quality samples share a forward replay. Forked portfolios share immutable reference updates. Spot orders reuse reservations across bursts. Cross-margin checks group working orders for standard dictionary marks.
 - Queue placement retains less snapshot data. Survival estimates skip sorts beyond the horizon. Competition groups live orders once per round.
 - First-outcome labels use an order index for same-block removals. Cancellation statistics and signed flow track histories for traded IDs only.
