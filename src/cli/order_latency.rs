@@ -114,7 +114,7 @@ fn report(args: &[String]) -> Result<(), Fail> {
             (Some(dir), true) => {
                 let cks = o.checkpoints.as_deref().unwrap_or(dir);
                 let f = NodeDir::new(dir, cks)
-                    .files(Window {
+                    .latency_files(Window {
                         from_block: o.from,
                         to_block: o.to,
                     })

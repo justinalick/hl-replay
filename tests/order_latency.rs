@@ -439,6 +439,22 @@ fn the_cli_reports_without_oids_unless_asked() {
         .unwrap();
     let w: serde_json::Value = serde_json::from_slice(&by_file.stdout).unwrap();
     assert_eq!(w["place"], v["place"]);
+    // A directory with only the raw diffs supports the same placement
+    // measurements as naming those diffs directly.
+    let only = tempfile::tempdir().unwrap();
+    std::fs::copy(format!("{NODE}/{DIFFS}"), only.path().join(DIFFS)).unwrap();
+    let by_dir = Command::new(env!("CARGO_BIN_EXE_hyperghost"))
+        .arg("order-latency")
+        .arg(only.path())
+        .args(["--market", "SOL", "--json", "--sent"])
+        .arg(&csv)
+        .output()
+        .unwrap();
+    assert!(by_dir.status.success(), "{by_dir:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&by_dir.stdout).unwrap(),
+        w
+    );
     // A clock far behind: every order "landed before it was sent".
     let (code, text, err) = run(&["--clock-offset-ms", "-5000"]);
     assert_eq!(code, Some(2));
