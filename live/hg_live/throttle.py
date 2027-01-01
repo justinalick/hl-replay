@@ -63,7 +63,9 @@ class Throttle:
                     raise PermissionError("unknown address allowance")
                 limit, used = row
                 if emergency:
-                    limit = min(limit + 100000, limit * 2)
+                    # SQLite promotes overflowing integer sums to REAL.
+                    # Keep the durable count exact after a cancellation.
+                    limit = min(limit + 100000, limit * 2, 2**63 - 1)
                 if used + n > limit:
                     raise PermissionError("address budget")
                 stamp = db.execute("SELECT max(stamp) FROM requests").fetchone()[0]
