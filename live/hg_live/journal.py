@@ -22,6 +22,9 @@ class Journal:
     def __init__(self, path, account, market):
         self.lock = RLock()
         self.account, self.market = address(account), market
+        path = os.fspath(path)
+        if os.fsdecode(path) == ":memory:":
+            raise ValueError("a journal requires a persistent file")
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             if os.fstat(fd).st_mode & 0o077:
