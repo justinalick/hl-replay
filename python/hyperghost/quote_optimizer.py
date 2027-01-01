@@ -12,7 +12,7 @@ before interpreting the additive edge assumption.
 from dataclasses import dataclass
 from fractions import Fraction as F
 from itertools import product
-from math import prod
+from math import lcm, prod
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,13 @@ def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=1
                 raise ValueError("group by unique side and price")
             level = key
         levels.add(level)
-    best = None
+    # All plans have the same denominator. Compare integer numerators
+    # and normalize only when retaining a new winner.
+    scale = lcm(*(w.denominator for w in weights))
+    units = tuple(w.numerator * (scale // w.denominator) for w in weights)
+    cost, divisor = penalty.as_integer_ratio()
+    denominator = sum(units) * divisor
+    best = best_key = None
     for row in product(*options):
         quotes = tuple(q for q in row if q is not None)
         spent = sum(q.priority for q in quotes)
@@ -102,13 +108,10 @@ def optimize(groups, weights, *, position, limit, budget, penalty=0, max_plans=1
                 + sum(q.fills[i] * (1 if q.quantity > 0 else -1) for q in quotes)
             )
         score = sum(
-            w * (p - penalty * k * k) for w, p, k in zip(weights, net, inventory)
-        ) / sum(weights)
-        plan = Plan(quotes, score, tuple(net), tuple(inventory), spent)
-        if best is None or (score, -spent, -len(quotes)) > (
-            best.utility,
-            -best.spent,
-            -len(best.quotes),
-        ):
-            best = plan
+            w * (p * divisor - cost * k * k) for w, p, k in zip(units, net, inventory)
+        )
+        key = (score, -spent, -len(quotes))
+        if best_key is None or key > best_key:
+            best_key = key
+            best = Plan(quotes, F(score, denominator), tuple(net), tuple(inventory), spent)
     return best
