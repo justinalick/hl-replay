@@ -364,6 +364,23 @@ class Ledger:
                     "SELECT 1 FROM orders WHERE leaves!=0 AND state!='open' LIMIT 1"
                 ).fetchone()
             )
+            revised = False
+            if version == current and cut == t[0]:
+                # New activity may already have changed the local projection.
+                # Compare the two source reports with their own prior values
+                # at this cut, skipping intervening lower watermarks.
+                for (body,) in db.execute(
+                    "SELECT body FROM events WHERE kind='comparison' ORDER BY seq DESC"
+                ):
+                    prior = json.loads(body)
+                    if prior["cut"] == cut:
+                        revised = (
+                            encode(prior["oms"]) != left
+                            or encode(prior["venue"]) != right
+                        )
+                        break
+                else:
+                    raise ValueError("missing comparison for watermark")
             db.execute(
                 "UPDATE totals SET watermark=max(watermark,?),verified_ns=?",
                 (cut, now if ok else 0),
@@ -380,7 +397,7 @@ class Ledger:
                 ),
             )
             if not ok:
-                if version == current and cut == t[0] and not matches:
+                if revised:
                     self.j.write(db, "dispute", dict(reason="revised watermark"))
                 db.execute(
                     "UPDATE control SET stopped=1,reason='mismatch',epoch=epoch+1"
