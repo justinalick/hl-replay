@@ -45,9 +45,15 @@ _BEHIND_NS = 2_000 * _MS
 
 
 def _ns(ms, what: str) -> int:
-    if isinstance(ms, bool) or not isinstance(ms, numbers.Real) or not math.isfinite(ms) or ms < 0:
+    if isinstance(ms, bool) or not isinstance(ms, numbers.Real) or ms < 0:
         raise ValueError(f"{what} must be a number of milliseconds, 0 or more")
-    return round(float(ms) * _MS)
+    try:
+        ns = float(ms) * _MS
+    except OverflowError as exc:
+        raise ValueError(f"{what} is too large to convert to nanoseconds") from exc
+    if not math.isfinite(ns):
+        raise ValueError(f"{what} is too large to convert to nanoseconds")
+    return round(ns)
 
 
 def _clock(replay, block_seen) -> tuple[list[int], list[int]]:
@@ -120,7 +126,11 @@ class Feed:
         if not data.height:
             raise ValueError("the feed is empty")
         if delay_ms is not None:
-            data = data.with_columns(recv_ns=pl.col("exch_ns") + _ns(delay_ms, "delay_ms"))
+            delay_ns = _ns(delay_ms, "delay_ms")
+            # Check as Python integers before the Int64 addition can wrap.
+            if data["exch_ns"].max() + delay_ns >= 4 * 10**18:
+                raise ValueError("delay_ms puts recv_ns outside the supported time range")
+            data = data.with_columns(recv_ns=pl.col("exch_ns") + delay_ns)
         prices = [c for c in ("bid", "ask", "bid_sz", "ask_sz") if c in cols]
         data = data.with_columns(pl.col(prices).cast(pl.Float64).fill_nan(None))
         for c in prices:
