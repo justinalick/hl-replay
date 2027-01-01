@@ -48,7 +48,9 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
     ).fetchone()
     if not anchor or anchor[1] == "gap":
         raise ValueError("no current book in this session")
-    first = read(db, anchor[0] - 1, anchor[0])[0]
+    first = event if anchor[0] == event["seq"] else read(db, anchor[0] - 1, anchor[0])[0]
+    # At a book close the arrival and decision have the identical prefix.
+    checks = (first,) if first is event else (first, event)
     if not book(first["data"]) or stamp(first, clock) is None:
         raise ValueError("invalid or untimed arrival book")
     decision = stamp(event, clock)
@@ -59,7 +61,7 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
         # reset at gaps: tapes recorded before node-live refused late blocks can
         # hold a reseed to earlier block times. Only books that share or pass the
         # millisecond can be later, so json_extract runs on few rows.
-        for row in (first, event):
+        for row in checks:
             if db.execute(
                 """SELECT 1 FROM events WHERE coin=? AND seq<? AND kind='book'
                AND exchange_ms>=? AND coalesce(CAST(json_extract(payload,'$.ns') AS INTEGER),
@@ -68,7 +70,7 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
             ).fetchone():
                 raise ValueError("late arrival book or decision")
     if clock == "exchange_ms" and first["data"].get("source") is None:
-        for row in (first, event):
+        for row in checks:
             if db.execute(
                 """SELECT 1 FROM events WHERE coin=? AND seq<? AND seq>coalesce(
                (SELECT max(seq) FROM events WHERE coin=? AND seq<? AND kind='gap'),0)
