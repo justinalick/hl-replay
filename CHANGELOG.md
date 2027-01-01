@@ -178,6 +178,10 @@
 
 ### Fixed
 
+- The terminal refuses a second Parquet writer targeting the same export directory. Retry cleanup preserves completed exports and unrelated directories. Older unmarked staging directories are left in place.
+- MCP timestamps stay in the millisecond containing the event. A timestamp just before a boundary could display one millisecond late.
+- A failed order-flow update leaves the previous ladder and time intact. Ring recovery checks source identity, block progress and clocks against the reader's last accepted frame.
+- The replay viewer expires flashes outside the visible ladder before selecting rows to display.
 - After an unbound cancellation, `ShadowLimits` keeps the disputed pending side and quantity to check late executions. Exposure and withdrawal checks include orders awaiting cancellation.
 - At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. The liquidator rechecks health between legs and pools even when an order was refused. Dead-man expiry also withdraws pending cancellations after a fill.
 - `FrameGuard` keeps wall-clock observations made during silence across a rollback. A portfolio fork carries the trace of its own active orders and their submission times.
@@ -202,6 +206,8 @@
 
 ### Faster
 
+- Market history checks only the last transition when appending within a lifecycle. Backfills and new lifecycles still check the full history.
+- MCP keeps the deepest requested book per window and reuses it for shallower pages. The viewer skips sorting and repainting an unchanged ladder after flashes fade.
 - The quote optimizer compares integer scores using a common denominator and converts only winning candidates to exact fractions. When the common denominator exceeds 128 bits, it uses fractional arithmetic to bound memory growth.
 - Cohort recovery updates depth per event. The native queue reader uses the level total for orders joining at the tail. The frame fallback caches decimal totals for repeated tail additions. Priority insertions still need a scan.
 - The portfolio TWAP hook checks only its latest child for new fills on each clock tick.
