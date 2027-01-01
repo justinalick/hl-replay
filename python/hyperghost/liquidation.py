@@ -72,8 +72,9 @@ class Liquidator:
                     self.until = d.ts_ns + self.cooldown
         self.pending = {k: v for k, v in self.pending.items() if k in d.open}
 
-        def assess(pool):
-            health = self.margin.health(d, pool)
+        def assess(pool, health=None):
+            if health is None:
+                health = self.margin.health(d, pool)
             if health.equity >= health.maintenance:
                 # Other markets can mark this pool healthy before a slow IOC
                 # reaches the venue. Keep that exposure fenced until terminal.
@@ -87,9 +88,20 @@ class Liquidator:
                 self.blocked.add(pool)
             return health
 
-        # Fence all breached pools before the first submission hook runs.
+        # Finish reading marks before withdrawing any orders. A later
+        # pool's mark can post a payment for an earlier pool.
+        observed = {}
+        for pool in self.margin.cash:
+            observed[pool] = self.margin.health(d, pool), self.margin.cash[pool]
+        # Fence every breached pool before the first submission hook runs.
+        checks = {}
+        for pool, (health, balance) in observed.items():
+            delta = self.margin.cash[pool] - balance
+            if delta:
+                health = health._replace(equity=health.equity + delta)
+            checks[pool] = assess(pool, health)
+
         # Admission hooks can post cash even when they refuse an order.
-        checks = {pool: assess(pool) for pool in self.margin.cash}
         refresh = False
         for pool, health in checks.items():
             if refresh:
