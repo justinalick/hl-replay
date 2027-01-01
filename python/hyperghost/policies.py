@@ -70,9 +70,9 @@ def compare(
             raise ValueError("cannot submit this lot count exactly")
         return value
 
-    accepted = quantity(lots)
-    if accepted != size:
-        size = accepted
+    # Price protection and JSON reporting use the simulator's scalar types.
+    size = quantity(lots)
+    limit = float(limit)
     slice_size = quantity(lots // slices)
     slice_times = {
         start + (deadline - latency - start) * i // max(1, slices - 1)
