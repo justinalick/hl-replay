@@ -210,6 +210,7 @@ class Signer:
         """Consume a durable unique nonce before IPC, even on timeout."""
         actions = tuple(actions)
         wire = self.instrument.batch(actions)
+        integer(epoch)
         integer(wall_ms, 1)
         integer(expiry, 1)
         integer(mono, 1)

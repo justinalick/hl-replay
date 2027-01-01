@@ -46,6 +46,7 @@ def check(db, limits, budget, batch, now, epoch):
     """Collateral in micro-USDC before working order reservations. OI is
     bounded as if every order opened exposure. No cross-margin offsets."""
     integer(now, 1)
+    integer(epoch)
     ctl = db.execute("SELECT * FROM control").fetchone()
     t = db.execute("SELECT * FROM totals").fetchone()
     if ctl["stopped"] or ctl["epoch"] != epoch or ctl["version"] != budget.version:
