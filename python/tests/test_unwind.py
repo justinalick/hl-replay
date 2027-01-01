@@ -11,6 +11,14 @@ backup = Snapshot("B", 0, 1, Depth({98: 2}, {}), Depth({}, {}))
 params = {"start_ns": 1, "deadlines": [1, 2, 6, 10], "limit": 98, "benchmark": 100}
 
 
+def test_one_offline_name_cannot_disable_its_component_letters():
+    mixed = {**venues, "AB": venues["A"]}
+    tape = [primary, backup, replace(primary, venue="AB")]
+    rows = stress(10, mixed, tape, offline="AB", **params)
+    assert rows == stress(10, mixed, tape, offline=["AB"], **params)
+    assert rows[-1].filled == 10
+
+
 def test_six_of_ten_and_outage():
     before, partial, done, known = stress(
         10, venues, [primary, backup], retries=[3, 4], **params

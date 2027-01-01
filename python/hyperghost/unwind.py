@@ -80,7 +80,7 @@ def stress(
     """One path, multiple elapsed deadlines. Retry offsets and common delay are ns."""
     times = tuple(deadlines)
     retries = tuple(retries)
-    offline = set(offline)
+    offline = {offline} if isinstance(offline, str) else set(offline)
     if (
         type(position) is not int
         or not position

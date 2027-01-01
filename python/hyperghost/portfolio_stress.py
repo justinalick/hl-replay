@@ -27,7 +27,8 @@ class Shock:
         for name in ("moves", "funding", "collateral", "depth"):
             object.__setattr__(self, name, dict(getattr(self, name)))
         # Validation and every exit simulation must see the same outages.
-        object.__setattr__(self, "offline", tuple(self.offline))
+        offline = (self.offline,) if isinstance(self.offline, str) else tuple(self.offline)
+        object.__setattr__(self, "offline", offline)
 
 
 def stress(d, account, shock, *, levels=20):
