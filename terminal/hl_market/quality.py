@@ -92,6 +92,9 @@ class Market:
             q.append((due, t, value))
 
     def release(self, t, exact):
+        # All samples released here have the same endpoint. Build its
+        # price indexes lazily and share them across horizons.
+        indexes = {}
         for h, q in self.pending.items():
             s = self.stats[h]
             while q:
@@ -124,7 +127,11 @@ class Market:
                     self.marks[h].mature(old, mid, observed)
                 else:
                     for key, levels in old.items():
-                        now = dict(b[key])
+                        if not levels:
+                            continue
+                        if key not in indexes:
+                            indexes[key] = dict(b[key])
+                        now = indexes[key]
                         edge = b[key][-1][0]
                         for p, size in levels.items():
                             if (key == "bids" and p < edge) or (
