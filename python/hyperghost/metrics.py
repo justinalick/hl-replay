@@ -77,9 +77,14 @@ def _lifetimes(ev: pl.DataFrame) -> pl.DataFrame:
     # Keep partial fills on their displayed lot grid until the final
     # conversion. Subtracting 135.06 from 135.07 as floats loses a lot
     # when the caller filters for at least 0.01 traded.
-    exact = Context(prec=MAX_PREC)
+    exact = Context(prec=MAX_PREC, traps=[])
     totals = {}
     fills = ev.filter(pl.col("kind") == "fill").select(*keys, "size_before", "size_after")
+    # Preserve the displayed Float32 digits before iter_rows widens
+    # them to Python floats. Nonfinite differences propagate as NaN.
+    narrow = [c for c in ("size_before", "size_after") if fills.schema[c] == pl.Float32]
+    if narrow:
+        fills = fills.with_columns(pl.col(narrow).cast(pl.String))
     for oid, generation, before, after in fills.iter_rows():
         if before is None or after is None:
             continue
