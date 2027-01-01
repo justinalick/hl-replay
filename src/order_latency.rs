@@ -1135,12 +1135,12 @@ impl Scan {
     ) -> Series {
         self.series(log, basis, shift_ns, rows, "cancel", |r| {
             let sent = r.cancel_sent_ns?;
+            if !self.has_fills {
+                return Some(Err(reason::CANCEL_NO_FILLS));
+            }
             // The last removal need not belong to this send log entry.
             if self.added_twice.contains(&r.oid) {
                 return Some(Err(reason::ADDED_TWICE));
-            }
-            if !self.has_fills {
-                return Some(Err(reason::CANCEL_NO_FILLS));
             }
             Some(match self.removed.get(&r.oid) {
                 None => Err(reason::CANCEL_NOT_REMOVED),
