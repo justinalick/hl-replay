@@ -176,6 +176,43 @@ def _duration_ns(ms, name):
     return int(ns)
 
 
+def _signed_flow(replay, ev):
+    """Net displayed sizes before converting to float, including terminal fills."""
+    traded = (pl.col("kind") == "fill") | (pl.col("remove_reason") == "fill")
+    ids = ev.filter(traded).select("oid")
+    if not len(ids):
+        return {}
+    # Keep the full history for these IDs, including adds on reuse. Restore
+    # tape order before looking up the size just before a terminal removal.
+    seed = replay.book_at(time_ns=ev["ts_ns"][0] - 1).select(
+        "oid", pl.col("sz").alias("seed")
+    )
+    trades = (
+        ev.with_row_index("_row")
+        .join(ids, on="oid", how="semi")
+        .sort("_row")
+        .with_columns(pl.col("size_after").shift().over("oid").alias("prior"))
+        .filter(traded)
+        .join(seed, on="oid", how="left")
+        .select(
+            "ts_ns", "side",
+            pl.when(pl.col("kind") == "fill").then(pl.col("size_before"))
+            .otherwise(pl.coalesce("prior", "seed")).alias("before"),
+            pl.when(pl.col("kind") == "fill").then(pl.col("size_after"))
+            .otherwise(0).alias("after"),
+        )
+    )
+    exact = Context(prec=MAX_PREC)
+    signed = {}
+    for ts, side, before, after in trades.iter_rows():
+        if before is None or after is None:
+            continue
+        size = exact.subtract(Decimal(str(before)), Decimal(str(after)))
+        combine = exact.add if side == "ask" else exact.subtract
+        signed[ts] = combine(signed.get(ts, 0), size)
+    return signed
+
+
 def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
     """Separate observable features from forward labels. A late or missing mark is null."""
     horizon_ns = _duration_ns(horizon_ms, "horizon")
@@ -188,26 +225,14 @@ def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
         raise ValueError("need unique block times")
     if b["ts_ns"].max() > 2**63 - 1 - horizon_ns:
         raise ValueError("horizon exceeds signed nanosecond timestamp range")
-    # Lookup the prior size for a terminal fill, including initial checkpoint orders.
-    seed = replay.book_at(time_ns=ev["ts_ns"][0] - 1).select(
-        "oid", pl.col("sz").alias("seed")
-    )
-    ev = ev.with_columns(pl.col("size_after").shift().over("oid").alias("prior")).join(
-        seed, on="oid", how="left"
-    )
     flow = ev.group_by("ts_ns").agg(
         pl.col("seq").max().alias("last_seq"),
         pl.col("height").max(),
-        (
-            pl.when(pl.col("side") == "ask").then(1).otherwise(-1)
-            * pl.when(pl.col("kind") == "fill")
-            .then(pl.col("size_before") - pl.col("size_after"))
-            .when(pl.col("remove_reason") == "fill")
-            .then(pl.coalesce("prior", "seed"))
-            .otherwise(0)
-        )
-        .sum()
-        .alias("signed_taker_size"),
+    )
+    signed = _signed_flow(replay, ev)
+    flow = flow.with_columns(
+        pl.Series("signed_taker_size", [float(signed.get(t, 0)) for t in flow["ts_ns"]],
+                  dtype=pl.Float64)
     )
     bid, ask = pl.col("bid_px_0"), pl.col("ask_px_0")
     x, y = pl.col("bid_sz_0"), pl.col("ask_sz_0")
