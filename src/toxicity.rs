@@ -107,8 +107,8 @@ impl Cell {
     /// and ask sides. `None` unless both sides have a fill there.
     pub fn side_balanced_bps(&self, h: usize) -> Option<f64> {
         Some(f64::midpoint(
-            self.by_side[0][h].bps()?,
-            self.by_side[1][h].bps()?,
+            self.by_side[0].get(h)?.bps()?,
+            self.by_side[1].get(h)?.bps()?,
         ))
     }
 }
