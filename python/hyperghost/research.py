@@ -422,10 +422,13 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         first, last = rows[0]["ts_ns"], rows[-1]["ts_ns"]
         intervals = ((a["ts_ns"], b["ts_ns"], a["bid_px_0"], a["ask_px_0"])
                      for a, b in zip(rows, rows[1:]))  # noqa: RUF007 - Python 3.9
+    # Row adapters and object columns can carry fixed-width clocks.
+    # Mixed signedness may promote subtraction to float at epoch scale.
+    first, last = index(first), index(last)
     durations = Counter()
     spread = 0
     for t, u, x, y in intervals:
-        dt = u - t
+        dt = index(u) - index(t)
         if x and y and y > x:
             used = min(dt, max_age_ns)
             spread += used * 20000 * (y - x) / (x + y)
