@@ -1720,7 +1720,8 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
     counts = {}
     for x in seen:
         for k, n in x["report"].items():
-            counts[k] = counts.get(k, 0) + int(n)
+            # The checkpoint endpoint is an absolute height, unlike the counters.
+            counts[k] = int(n) if k == "verified_to" else counts.get(k, 0) + int(n)
     for (strategy, _), latency_options, raw in zip(runs, options, raws):
         a = last[0]._assumptions(strategy, latency_options, cancel_timing, maker_fee, taker_fee, impact, rate,
                                  alo_rates, risk, raw, taker, hype_px, flow)
