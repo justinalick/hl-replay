@@ -558,12 +558,23 @@ impl Book {
 
     /// Orders at one level in queue order.
     pub fn level_orders(&self, side: Side, px: Px) -> Vec<SnapOrder> {
-        self.iter_level_orders(side, px).collect()
+        self.levels_ref(side)
+            .get(px)
+            .map_or_else(Vec::new, |l| self.copy_orders(l))
+    }
+
+    fn copy_orders(&self, level: &Level) -> Vec<SnapOrder> {
+        let mut orders = Vec::with_capacity(level.count as usize);
+        orders.extend(self.walk_orders(level.head));
+        orders
     }
 
     /// Walk the linked queue without materializing a snapshot.
     pub fn iter_level_orders(&self, side: Side, px: Px) -> impl Iterator<Item = SnapOrder> + '_ {
-        let mut slot = self.levels_ref(side).get(px).map_or(NIL, |l| l.head);
+        self.walk_orders(self.levels_ref(side).get(px).map_or(NIL, |l| l.head))
+    }
+
+    fn walk_orders(&self, mut slot: u32) -> impl Iterator<Item = SnapOrder> + '_ {
         std::iter::from_fn(move || {
             if slot == NIL {
                 return None;
@@ -604,12 +615,12 @@ impl Book {
             bids: self
                 .bids
                 .iter_best_first()
-                .map(|(px, _)| (px, self.level_orders(Side::Bid, px)))
+                .map(|(px, l)| (px, self.copy_orders(l)))
                 .collect(),
             asks: self
                 .asks
                 .iter_best_first()
-                .map(|(px, _)| (px, self.level_orders(Side::Ask, px)))
+                .map(|(px, l)| (px, self.copy_orders(l)))
                 .collect(),
         }
     }
@@ -822,6 +833,34 @@ mod tests {
         b.apply(&e).unwrap();
         assert!(b.is_empty());
         b.check_structure().unwrap();
+    }
+
+    #[test]
+    fn snapshots_copy_each_queue_at_its_known_size() {
+        let mut b = Book::default();
+        b.add(1, Side::Bid, Px(0), Sz(3), None).unwrap();
+        for id in 2..=6 {
+            b.add(id, Side::Ask, Px(1), Sz(id), None).unwrap();
+        }
+        b.remove(3).unwrap();
+        b.add(7, Side::Ask, Px(1), Sz(0), Some(4)).unwrap();
+        let s = b.snapshot();
+        assert_eq!(s.bids, [(Px(0), vec![(1, Sz(3))])]);
+        assert_eq!(
+            s.asks,
+            [(
+                Px(1),
+                vec![(2, Sz(2)), (7, Sz(0)), (4, Sz(4)), (5, Sz(5)), (6, Sz(6))]
+            )]
+        );
+        for (side, px, queue) in [
+            (Side::Bid, Px(0), &s.bids[0].1),
+            (Side::Ask, Px(1), &s.asks[0].1),
+        ] {
+            assert_eq!(queue.capacity(), queue.len());
+            assert_eq!(&b.level_orders(side, px), queue);
+        }
+        assert_eq!(b.level_orders(Side::Ask, Px(0)), []);
     }
 
     #[test]
