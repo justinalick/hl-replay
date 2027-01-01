@@ -293,7 +293,9 @@ class Ledger:
             ).fetchone():
                 raise PermissionError("backfill superseded")
             try:
-                encode(event)
+                # Both journal and projection must see this same snapshot,
+                # even if the caller reuses a nested message during a write.
+                event = json.loads(encode(event))
             except (TypeError, ValueError, OverflowError, RecursionError) as err:
                 # We cannot store this payload as JSON. Persist the reason
                 # and revoke any prior clearance in the same transaction.
