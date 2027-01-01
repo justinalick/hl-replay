@@ -5,12 +5,17 @@ use hyperghost::{Book, Event, EventKind, Side};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 #[allow(clippy::cast_precision_loss)]
-fn features(book: &Book, oid: u64, flow: &[u128; 2]) -> Option<[f64; 8]> {
+fn features(
+    book: &Book,
+    queues: &mut hyperghost::book::QueueIndex<'_>,
+    oid: u64,
+    flow: &[u128; 2],
+) -> Option<[f64; 8]> {
     let (side, px, lots) = book.order(oid)?;
     if lots.0 == 0 {
         return None;
     }
-    let ahead = book.queue_ahead(oid)?.0;
+    let ahead = queues.ahead(oid)?.0;
     let opposite = match side {
         Side::Bid => Side::Ask,
         Side::Ask => Side::Bid,
@@ -90,8 +95,9 @@ pub(super) fn extract(start: &Book, events: &[Event], horizon: u64) -> Result<Ve
         recent.push_back((height, volume));
         flow[0] += volume[0];
         flow[1] += volume[1];
+        let mut queues = book.queue_index();
         for oid in added {
-            if let Some(x) = features(&book, oid, &flow) {
+            if let Some(x) = features(&book, &mut queues, oid, &flow) {
                 pending.insert(oid, rows.len());
                 rows.push(Row {
                     height,
@@ -134,6 +140,19 @@ mod tests {
     const CANCEL: EventKind = EventKind::Remove {
         reason: RemoveReason::Cancel,
     };
+
+    #[test]
+    fn deep_queue_features_follow_each_blocks_final_order() {
+        let events: Vec<_> = (1..=128)
+            .map(|id| event(1, id, ADD))
+            .chain((129..=256).map(|id| event(2, id, ADD)))
+            .collect();
+        let rows = extract(&Book::default(), &events, 1).unwrap();
+        assert_eq!(rows.len(), 256);
+        for (row, ahead) in rows.iter().zip(0..256) {
+            assert_eq!(row.x[0].to_bits(), f64::from(ahead * 5).ln_1p().to_bits());
+        }
+    }
 
     #[test]
     fn future_changes_labels_only_and_horizon_counts_empty_heights() {
