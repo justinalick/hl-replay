@@ -672,6 +672,34 @@ impl Session {
         Ok(d)
     }
 
+    /// Event clocks were checked in order on load.
+    #[getter]
+    fn _wide_clock(&self) -> bool {
+        self.events
+            .last()
+            .is_some_and(|e| i64::try_from(e.ts_ns).is_err())
+    }
+
+    /// Choose one type per ID column before yielding any slice. An
+    /// insert-before target can come from the seed rather than an event.
+    #[getter]
+    fn _wide_event_ids(&self, py: Python<'_>) -> (bool, bool) {
+        py.detach(|| {
+            let (mut oid, mut ahead) = (false, false);
+            for e in self.events.iter() {
+                oid |= i64::try_from(e.oid).is_err();
+                if let EventKind::Add {
+                    insert_before: Some(id),
+                    ..
+                } = e.kind
+                {
+                    ahead |= i64::try_from(id).is_err();
+                }
+            }
+            (oid, ahead)
+        })
+    }
+
     /// The rows of [`Session::events`] as raw column bytes, for a table
     /// built without a Python object per value: `(rows, columns)`, each
     /// column `(name, kind, words, bytes)`, with no bytes for a column that
