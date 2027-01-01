@@ -135,3 +135,20 @@ def test_a_corrected_clock_step_blocks_for_one_age_limit_only(clock, guard):
     clock.now, clock.mono = 125, 44
     guard.observe(frame(30, stamp=123))
     assert guard.reason() == "stale"
+
+
+@pytest.mark.parametrize("already_silent", [False, True])
+def test_silence_check_retains_the_wall_clock_for_the_next_block(clock, guard, already_silent):
+    guard.observe(frame(stamp=100))
+    if already_silent:
+        clock.now, clock.mono = 106, 16
+        assert guard.reason() == "silent"
+    clock.now, clock.mono = 112, 17
+    assert guard.reason() == "silent"
+    # Only one ns passed after seeing 112. A newly delivered block
+    # stamped 102 is too old even though the host wall clock went back.
+    clock.now, clock.mono = 106, 18
+    guard.observe(frame(2, stamp=102))
+    assert guard.reason() == "stale"
+    guard.observe(frame(3, stamp=103))
+    assert guard.reason() is None

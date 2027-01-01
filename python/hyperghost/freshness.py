@@ -92,16 +92,22 @@ class FrameGuard:
 
     def reason(self):
         """Recheck even during silence. An expired frame stays expired."""
+        if self._upper is None:
+            return self._blocked
+        now = time.monotonic_ns()
+        wall = time.time_ns()
+        if now < self._checked:
+            if self._blocked is None:
+                self._blocked = "clock"
+            return self._blocked
+        # Even a timer tick during silence can see a later wall clock
+        # than the next receipt. Keep that evidence across a rollback.
+        self._project(wall, now)
         if self._blocked is None:
-            now = time.monotonic_ns()
-            wall = time.time_ns()
-            if wall < self._stamp or now < self._checked:
+            if wall < self._stamp:
                 self._blocked = "clock"
             elif now - self._received > self._silence:
                 self._blocked = "silent"
-            else:
-                # A rollback cannot undo age observed on an earlier timer tick.
-                self._project(wall, now)
-                if self._upper - self._stamp > self._age:
-                    self._blocked = "stale"
+            elif self._upper - self._stamp > self._age:
+                self._blocked = "stale"
         return self._blocked
