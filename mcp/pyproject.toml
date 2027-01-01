@@ -12,7 +12,7 @@ license = "MIT OR Apache-2.0"
 license-files = ["licenses/LICENSE-MIT", "licenses/LICENSE-APACHE"]
 requires-python = ">=3.10"
 # No upper bound: a cap once made pip replace a newer hyperghost with an old one.
-dependencies = ["hyperghost>=0.13", "mcp>=2.3,<3"]
+dependencies = ["hyperghost>=0.13", "mcp>=2.3,<3", "jsonschema>=4.20"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
