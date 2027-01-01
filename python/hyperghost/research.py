@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from bisect import bisect_right
 from collections import Counter
 from decimal import MAX_PREC, Context, Decimal
@@ -13,6 +14,11 @@ from operator import index
 from pathlib import Path
 
 import polars as pl
+
+from . import _Replay
+from .execution import request
+
+_REPLAY_COST = _Replay.cost
 
 
 def _finite(value):
@@ -344,6 +350,23 @@ def _reference_basis(ref, age, max_age_ns, multiplier, mid):
     return "valid", basis
 
 
+def _sample_costs(replay, times, budget):
+    # The fixed clock is nondecreasing and starts at an observed event.
+    # Keep custom replay adapters and overridden cost methods in control.
+    if (
+        len(times) < 2
+        or getattr(replay.cost, "__func__", None) is not _REPLAY_COST
+        or not callable(getattr(replay._session, "cost_times_json", None))
+    ):
+        for t in times:
+            yield replay.cost("buy", time_ns=t, quote_budget=budget)
+        return
+    options = request("buy", quote_budget=budget)
+    for cost in json.loads(replay._session.cost_times_json(options, times)):
+        cost["market"] = replay._coin
+        yield cost
+
+
 def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samples=10):
     """Time-weighted BBO and fixed-clock buy capacity. Reference prices in quote per unit."""
     if isinstance(samples, bool):
@@ -391,9 +414,8 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         else:
             durations["invalid"] += dt
     observations = []
-    for i in range(samples):
-        t = first + (last - first) * i // samples
-        cost = replay.cost("buy", time_ns=t, quote_budget=budget)
+    times = [first + (last - first) * i // samples for i in range(samples)]
+    for t, cost in zip(times, _sample_costs(replay, times, budget)):
         j = bisect_right(ref_times, t) - 1
         r = quotes[j] if j >= 0 else None
         age = t - ref_times[j] if r else None
