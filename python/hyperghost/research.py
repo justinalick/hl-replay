@@ -13,9 +13,13 @@ from pathlib import Path
 import polars as pl
 
 
+def _flag(value):
+    return isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b"
+
+
 def _finite(value):
     try:
-        return not isinstance(value, bool) and isfinite(value)
+        return not _flag(value) and isfinite(value)
     except (TypeError, ValueError, OverflowError):
         return False
 
@@ -106,7 +110,7 @@ def survival(replay, *, time_ns, side, limit, horizon_ms=1000, size=None):
 def explain_order(replay, oid, *, cancel_ns=None):
     """Trace one exchange ID. cancel_ns must already be mapped onto exchange time."""
     if cancel_ns is not None:
-        if isinstance(cancel_ns, bool):
+        if _flag(cancel_ns):
             raise ValueError("bad cancellation time")
         try:
             cancel_ns = index(cancel_ns)
@@ -278,7 +282,7 @@ def _reference_basis(ref, age, max_age_ns, multiplier, mid):
 
 def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samples=10):
     """Time-weighted BBO and fixed-clock buy capacity. Reference prices in quote per unit."""
-    if isinstance(samples, bool):
+    if _flag(samples):
         raise ValueError("samples must be a positive integer")
     try:
         samples = index(samples)
