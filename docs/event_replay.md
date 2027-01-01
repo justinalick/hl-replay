@@ -25,4 +25,5 @@ mode="block" buffers delivered public events for on_block(event, inbox).
 Events after the final block have no block callback. Existing outside.simulate
 and native strategy behavior remain unchanged. The blocks adapter uses the
 native coin-touching clock. Supply explicit block events for a full node
-schedule. The scheduler is in-memory and bounds total scheduled events.
+schedule. The scheduler is in-memory. The max_events budget counts scheduled
+events and strategy requests retained in the log beyond until_ns.
