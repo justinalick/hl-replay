@@ -368,3 +368,20 @@ def test_volume_baseline_reused_until_bucket_rollover(monkeypatch):
     assert len(calls) == 1
     assert trade(22)["volume_multiple"] == 23 / 12.5
     assert "volume_multiple" not in trade(50)
+
+
+def test_market_created_once_per_session(monkeypatch):
+    from hl_market import scanner
+
+    created = []
+    market = scanner.Market
+
+    def counted():
+        created.append(1)
+        return market()
+
+    monkeypatch.setattr(scanner, "Market", counted)
+    engine = Scanner([])
+    for seq, kind in enumerate(("context", "context", "gap", "context")):
+        engine.step({"coin": "SOL", "seq": seq, "recv": seq, "kind": kind, "data": {}})
+    assert len(created) == 2
