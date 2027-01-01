@@ -8,15 +8,16 @@ from hyperghost.account import DropCopy, Fill, Order, Snapshot
 from hyperghost.exposure import ShadowLimits
 
 
+@pytest.mark.parametrize("state", ["pending", "cancel_pending"])
 @pytest.mark.parametrize("side", [-1, 1])
 @pytest.mark.parametrize("extra", [0, 1])
-def test_external_pending_limit_survives_cancel_and_late_binding(side, extra):
+def test_external_pending_limit_survives_cancel_and_late_binding(side, extra, state):
     scope = "desk", "SOL"
     journal = DropCopy(*scope, 0)
     limits = ShadowLimits(*scope, 100, 100)
     cash = (("USD", 100),)
     empty = Snapshot(*scope, 1, 0, cash, (), ())
-    pending = Order("id", None, "mm", 5 * side, "pending")
+    pending = Order("id", None, "mm", 5 * side, state)
     oms = replace(empty, orders=(pending,))
     limits.refresh(journal.reconcile(1, cash, oms, empty))
 
