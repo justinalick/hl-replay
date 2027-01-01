@@ -1452,7 +1452,7 @@ impl Session {
                 "a post-only priority rate needs the rates others paid (alo_rates, from read_replica)",
             ));
         }
-        if taker_rate > 100_000_000 {
+        if alo_rate > 100_000_000 || taker_rate > 100_000_000 {
             return Err(PyValueError::new_err("a priority rate is at most 100%"));
         }
         if hype_px.is_some_and(|p| !p.is_finite() || p <= 0.0) {
