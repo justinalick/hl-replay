@@ -693,7 +693,9 @@ impl Queue {
 
     /// Count the historical order `oid` of size `sz` ahead of this one.
     fn go_ahead(&mut self, oid: u64, sz: u64) {
-        self.ahead += sz;
+        // Observers see the add before Book::apply can reject an
+        // overflowing level. Valid ahead size always fits in the level.
+        self.ahead = self.ahead.saturating_add(sz);
         self.ahead_oids.insert(oid);
     }
 
@@ -2680,6 +2682,35 @@ mod tests {
 
     fn step(s: &mut Simulator<'_>) -> Block {
         s.step().unwrap().unwrap()
+    }
+
+    #[test]
+    fn an_overfull_priority_add_returns_the_book_error() {
+        let mut e = Ev(Vec::new());
+        e.add(1, 1, BID, 100, u64::MAX);
+        e.push(
+            2,
+            2,
+            BID,
+            100,
+            EventKind::Add {
+                sz: Sz(1),
+                insert_before: Some(1),
+            },
+            Class::Maker,
+        );
+        let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers);
+        s.submit(BID, Px(100), Sz(1), Tif::Alo);
+        step(&mut s);
+        assert_eq!(
+            s.step(),
+            Some(Err(ReplayError::Book {
+                seq: 1,
+                err: BookError::Capacity,
+            }))
+        );
+        assert!(s.step().is_none());
+        assert!(s.suspend().is_none());
     }
 
     #[test]
