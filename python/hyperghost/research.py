@@ -332,7 +332,13 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         # Bound both sides without narrowing integer ticks to floats.
         if x and y and 0 < x < y and y != infinity:
             used = min(dt, max_age_ns)
-            spread += used * 20000 * (y - x) / (x + y)
+            # A float can erase an adjacent integer tick at 2**53 or
+            # overflow during scaling even when the ratio is bounded.
+            if y >= 2**53 and (isinstance(x, float) or isinstance(y, float)):
+                left, right = Fraction(x), Fraction(y)
+                spread += float(used * 20000 * (right - left) / (left + right))
+            else:
+                spread += used * 20000 * (y - x) / (x + y)
             durations["valid"] += used
             durations["stale"] += dt - used
         else:
