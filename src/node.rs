@@ -459,7 +459,8 @@ impl<R: BufRead> Read for ZstFrames<R> {
 
 /// Open several node files as one stream, in the order given, each as
 /// [`open`] would. For the hourly files a node, or an archive of node
-/// output, writes: pass the hours in order.
+/// output, writes: pass the hours in order. Separate adjacent JSON lines
+/// even when the earlier hour lacks its final newline.
 ///
 /// # Errors
 ///
@@ -470,20 +471,36 @@ pub fn open_many<P: AsRef<Path>>(paths: &[P]) -> Result<Box<dyn BufRead>, NodeEr
         parts.push(open(p)?);
     }
     parts.reverse();
-    Ok(Box::new(BufReader::with_capacity(1 << 20, Concat(parts))))
+    let joined = Concat {
+        parts,
+        unterminated: false,
+    };
+    Ok(Box::new(BufReader::with_capacity(1 << 20, joined)))
 }
 
 /// Readers read one after another (last element first).
-struct Concat(Vec<Box<dyn BufRead>>);
+struct Concat {
+    parts: Vec<Box<dyn BufRead>>,
+    unterminated: bool,
+}
 
 impl std::io::Read for Concat {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while let Some(r) = self.0.last_mut() {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while let Some(r) = self.parts.last_mut() {
             let n = r.read(buf)?;
-            if n > 0 || buf.is_empty() {
+            if n > 0 {
+                self.unterminated = buf[n - 1] != b'\n';
                 return Ok(n);
             }
-            self.0.pop();
+            self.parts.pop();
+            if self.unterminated && !self.parts.is_empty() {
+                self.unterminated = false;
+                buf[0] = b'\n';
+                return Ok(1);
+            }
         }
         Ok(0)
     }
