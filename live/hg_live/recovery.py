@@ -50,8 +50,18 @@ def replay_account(account, db):
     Journal.verify(db)
     # Checkpoints omit comparison metadata. Freshness expires on restart,
     # but the highest cut (including failed comparisons) must survive it.
-    cuts = db.execute("SELECT body FROM events WHERE kind='comparison'")
-    watermark = max((integer(json.loads(row[0])["cut"]) for row in cuts), default=-1)
+    openings, watermark = 0, -1
+    for kind, body in db.execute(
+        "SELECT kind,body FROM events WHERE kind IN ('opening','comparison')"
+    ):
+        if kind == "opening":
+            openings += 1
+        else:
+            watermark = max(watermark, integer(json.loads(body)["cut"]))
+    # Reopening a database missing its totals row initializes it again.
+    # That second baseline cannot erase the balance before the checkpoint.
+    if openings != 1:
+        raise ValueError("expected one ledger opening")
     if db.execute("SELECT watermark FROM totals").fetchone()[0] != watermark:
         raise ValueError("comparison watermark differs from journal")
     copy = sqlite3.connect(":memory:", isolation_level=None)
