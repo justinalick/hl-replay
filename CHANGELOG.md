@@ -163,6 +163,28 @@
 
 - **Fixed: smaller faults.** The live estimate of an IOC order's paid lead no longer counts a gap in the data as one block. `check_placements` could treat a new order as old when its ID had been used before. `RollingFees` changes nothing when it refuses a block. In a portfolio, a hook can no longer step the market from inside an order notification, and `portfolio_stress.stress` must be called from `on_clock`.
 
+### Breaking
+
+- `ShadowLimits.reserve` requires an integer cut. A boolean or a rounded float can compare equal to another watermark.
+- In a segmented simulation, `verification.order_statuses` is true only when every node window has status data. The priority rate coverage check spans the whole run.
+- `order-latency` applies both block bounds inclusively to directories and explicit files, and refuses a reversed range. A directory of raw diffs alone can now measure placements.
+- The `relabeled_study` example refuses repeated block timestamps and class entries other than a known string or JSON null. The Oxford fixture extractor refuses gzip members cut short at end of input.
+- `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
+
+### Fixed
+
+- Repeated markets in a node batch keep their own scales and checkpoints. A single read with no requested market returns an error.
+- Wide custom scales detect overflow. A priority insertion that overflows a price level returns the book error even with a simulated order waiting there.
+- Simulation reports keep the delay settings used at submission. A parameter sweep resolves equal scores in grid order even when Python considers distinct JSON settings equal.
+- `order-latency` checks repeated blocks against block time and events regardless of where the node wrote its local time. The Oxford extractor keeps escaped coin names, concatenated gzip members and a final record without a newline.
+- Live readers bound duplicate markers during a stall and respect timeouts across cloned waiters. The terminal recorder gives pending subscriptions a shared 20-second acknowledgment deadline.
+- MCP reports `ahead_at_first_close` and `first_close_block` for the first block close where the order still rests. The old `ahead_at_entry` key remains an alias for that first observation.
+
+### Faster
+
+- Impact sweeps visit queues at the affected price. Paid post-only orders skip historical priority calculations at empty levels. Forecasts reuse queue positions within each block.
+- Summary-only `odds` runs skip detail rows. Node window readers reserve space for full batches, latency reports sort write lags once, idle server turns reuse queue observations and the terminal scanner creates market state once per session.
+
 ## 0.15.0 (2026-12-28)
 
 **An hour of Oxford-layout data loads in about half the time**, and `events()` builds its table 3 to 8 times faster. By default a load now reads the book's own bookkeeping across the whole book on every 64th block, not on every one; `HYPERGHOST_FULL_BOOK_CHECK=1` brings the old check back.
