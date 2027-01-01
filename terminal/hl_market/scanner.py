@@ -7,7 +7,7 @@ import statistics
 import time
 from collections import defaultdict, deque
 from contextlib import closing
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from itertools import pairwise
 from pathlib import Path
 
@@ -15,6 +15,8 @@ from .store import open_db, read
 from .timing import MS, stamp
 
 BUCKET = 30_000 * MS
+# Leave room for price × size and many prints, independent of caller precision.
+MARKET_CONTEXT = Context(prec=50)
 
 OPS = {">": operator.gt, "<": operator.lt, ">=": operator.ge, "<=": operator.le}
 METRICS = {
@@ -154,12 +156,20 @@ class Market:
         if "trade" in self.latest:
             stamp, values = self.latest["trade"]
             # Preserve the original freshness time and previously emitted alerts.
-            updated = {**values, "volume_30s": self.vol, "delta_30s": self.delta}
+            updated = {
+                **values,
+                "volume_30s": float(self.vol),
+                "delta_30s": float(self.delta),
+            }
             if stamp // BUCKET != t // BUCKET:
                 updated.pop("volume_multiple", None)
             self.latest["trade"] = (stamp, updated)
 
     def update(self, e):
+        with localcontext(MARKET_CONTEXT):
+            return self._update(e)
+
+    def _update(self, e):
         t = e.get("time_ns", e["recv"] * MS)
         k, d = e["kind"], e["data"]
         self.expire(t)
@@ -182,12 +192,18 @@ class Market:
                 m["move_bps"] = 10000 * (m["mid"] / old["mid"] - 1)
                 m["interval_ms"] = (t - prev[0]) / MS
         elif k == "trade":
-            amount = float(d["px"]) * float(d["sz"])
+            # Removing old trades must not leave a residual that triggers a
+            # signed-flow rule at zero. Round only the reported metrics.
+            amount = Decimal(str(d["px"])) * Decimal(str(d["sz"]))
             signed = amount if d["side"] == "B" else -amount
             self.trades.append((t, amount, signed))
             self.vol += amount
             self.delta += signed
-            m = {"trade_usd": amount, "volume_30s": self.vol, "delta_30s": self.delta}
+            m = {
+                "trade_usd": float(amount),
+                "volume_30s": float(self.vol),
+                "delta_30s": float(self.delta),
+            }
             slot = t // BUCKET
             last = self.buckets[-1][0] if self.buckets else slot - 1
             if slot != last:
@@ -203,7 +219,7 @@ class Market:
                         v for _, v in list(self.buckets)[:-1]
                     )
                 if self.volume_base > 0:
-                    m["volume_multiple"] = self.buckets[-1][1] / self.volume_base
+                    m["volume_multiple"] = float(self.buckets[-1][1] / self.volume_base)
         elif k == "context":
             if d.get("openInterest") is not None:
                 value = float(d["openInterest"])
