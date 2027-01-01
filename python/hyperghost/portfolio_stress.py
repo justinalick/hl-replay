@@ -46,13 +46,16 @@ def stress(d, account, shock, *, levels=20):
         or any(v < 0 for v in shock.collateral.values())
     ):
         raise ValueError("invalid shock")
+    # A mark source can post an actual funding payment. Finish reading
+    # this cut before copying any pool or applying hypothetical funding.
+    marks = {m: account.price(m, d.ts_ns) for m in account.pools}
     shadow = copy(account)
     shadow.cash = account.cash.copy()
     shadow.marks = {}
     exits = {}
     for m, pool in account.pools.items():
         factor = 10000 + shock.moves.get(m, 0)
-        mark = positive(account.price(m, d.ts_ns) * factor // 10000)
+        mark = positive(marks[m] * factor // 10000)
         shadow.marks[m] = mark
         q = d.positions[m]
         shadow.cash[pool] -= Fraction(q * mark * shock.funding.get(m, 0), 10000)
