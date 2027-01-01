@@ -909,12 +909,13 @@ impl Observer for State {
             let t = &mut self.twins[i];
             t.joint.end_block();
             t.joint_ioc.end_block();
+            // Count at settlement, including a partial final window.
+            // A twin can appear here several times. Only the first visit
+            // can find unpaid lots on its independent queue.
+            self.anomalies += u64::from(t.q.owed().0 > 0);
             t.q.end_block();
         }
         if ends {
-            // The joint queues read the same events as `q`; anomalies are
-            // counted once, from the independent queue.
-            self.anomalies += self.twins.iter().map(|t| t.q.anomalies()).sum::<u64>();
             self.twins.clear();
             self.by_price = PriceIndex::default();
             self.post_only.clear();
