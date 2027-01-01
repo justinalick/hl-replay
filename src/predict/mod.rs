@@ -308,23 +308,29 @@ fn outcomes(events: &[Event]) -> FxHashMap<usize, First> {
     let mut open: FxHashMap<u64, (usize, u64)> = FxHashMap::default();
     let mut start = 0;
     for block in events.chunk_by(same_block) {
-        let mut added = Vec::new();
         for (i, e) in block.iter().enumerate() {
             let fill = match e.kind {
                 EventKind::Add { .. } => {
-                    added.push((e.oid, start + i));
+                    open.insert(e.oid, (start + i, e.ts_ns));
                     continue;
                 }
                 EventKind::Resize { .. } => continue,
                 EventKind::Fill { .. } => true,
-                EventKind::Remove { reason } => {
-                    added.retain(|a| a.0 != e.oid);
-                    reason == RemoveReason::Fill
-                }
+                EventKind::Remove { reason } => reason == RemoveReason::Fill,
             };
-            let Some((at, since)) = open.remove(&e.oid) else {
+            let std::collections::hash_map::Entry::Occupied(entry) = open.entry(e.oid) else {
                 continue;
             };
+            // Use the add index to distinguish orders from this block,
+            // even when the previous height had the same timestamp.
+            // An early partial fill leaves the order eligible at close.
+            if entry.get().0 >= start {
+                if matches!(e.kind, EventKind::Remove { .. }) {
+                    entry.remove();
+                }
+                continue;
+            }
+            let (at, since) = entry.remove();
             let dt = e.ts_ns - since;
             out.insert(
                 at,
@@ -342,9 +348,6 @@ fn outcomes(events: &[Event]) -> FxHashMap<usize, First> {
                     First::Other(dt)
                 },
             );
-        }
-        for (oid, at) in added {
-            open.insert(oid, (at, block[0].ts_ns));
         }
         start += block.len();
     }
@@ -675,6 +678,33 @@ mod tests {
         let front = (Side::Bid, Px(100), Sz(1), Sz(0));
         let x = features(&book, &tape, SCALE, front).unwrap();
         assert_eq!(at(&x, "behind"), ln1p(900.0));
+    }
+
+    #[test]
+    fn outcomes_follow_surviving_adds_across_tied_heights() {
+        let mut events = [
+            add(1, 1, Side::Bid, 100, 5),
+            add(1, 2, Side::Bid, 100, 1),
+            gone(1, 2, Side::Bid, 100, RemoveReason::Cancel),
+            add(1, 2, Side::Bid, 99, 1),
+            hit(1, 1, Side::Bid, 100, 5, 3),
+            hit(1, 1, Side::Bid, 100, 3, 2),
+            gone(1, 2, Side::Bid, 99, RemoveReason::Cancel),
+            gone(2, 1, Side::Bid, 100, RemoveReason::Cancel),
+        ];
+        for (i, e) in events.iter_mut().enumerate() {
+            e.block = Some(if i < 5 {
+                1
+            } else if i < 7 {
+                2
+            } else {
+                3
+            });
+        }
+        let labels = outcomes(&events);
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[&0], First::Fill(0));
+        assert_eq!(labels[&3], First::Cancel(0));
     }
 
     #[test]
