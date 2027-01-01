@@ -165,7 +165,7 @@
 
 ### Breaking
 
-- Event replay counts requests kept in the log past the cutoff toward `max_events`. In portfolio and unwind stress tests, a string in `offline` now refers to one market or venue. Pass a list for multiple outages.
+- Event replay counts every callback output toward `max_events`, including requests and replies beyond the cutoff. In portfolio and unwind stress tests, a string in `offline` now refers to one market or venue. Pass a list for multiple outages.
 - Gateway client collections reject bare strings and bytes. Pass a one-element list or tuple for a single client.
 - The offline strategy adapter checks client IDs and native price and size conversions before dispatch. A reused ID, unknown cancellation or unrepresentable order leaves the entire batch unstaged.
 - `Portfolio` refuses ordinary submits and cancels from `before_match`. Place orders from `on_clock`. Venue interventions can still call `withdraw_all`.
