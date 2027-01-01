@@ -75,7 +75,12 @@ class Survival:
         for s in data:
             if s.start >= asof:
                 continue
+            n += 1
             t = min(s.end, asof) - s.start
+            # Later exits belong in the risk set through the horizon,
+            # but their timestamps do not need grouping or sorting.
+            if t > horizon:
+                continue
             counts = events.setdefault(t, [0, 0, 0])
             index = (
                 2
@@ -83,7 +88,6 @@ class Survival:
                 else int(s.outcome == "cancel")
             )
             counts[index] += 1
-            n += 1
         if n < min_samples:
             return None
         risk = n
@@ -92,16 +96,17 @@ class Survival:
         last = 0
         median = None
         for t, (f, c, z) in sorted(events.items()):
-            if t > horizon:
-                break
-            area += (t - last) * live
-            fill += live * f / risk
-            cancel += live * c / risk
-            live = 1 - fill - cancel
-            if live <= F(1, 2) and median is None:
-                median = t
+            # A pure censor changes the next denominator, not the live
+            # probability. Integrate that constant stretch in one step.
+            if f or c:
+                area += (t - last) * live
+                fill += live * f / risk
+                cancel += live * c / risk
+                live = 1 - fill - cancel
+                if live <= F(1, 2) and median is None:
+                    median = t
+                last = t
             risk -= f + c + z
-            last = t
-        if not risk and last < horizon and live:
-            return None
+            if not risk and t < horizon and live:
+                return None
         return Estimate(n, fill, cancel, live, area + (horizon - last) * live, median)
