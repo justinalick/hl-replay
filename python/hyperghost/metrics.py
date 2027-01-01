@@ -360,6 +360,9 @@ def _queue_bins(ahead, filled, bins):
                      schema={"ahead": pl.Float64, "filled": pl.Boolean}).sort("ahead")
     # Equal-count bins by rank, with tied orders given the rank of the first
     # of them: orders with the same size ahead are never cut across bins.
+    # More bins than orders cannot split any more ties, but multiplying
+    # the first rank by an oversized count can wrap the signed bin index.
+    bins = min(bins, len(ahead))
     first = pl.col("ahead").rank("min").cast(pl.Int64) - 1
     d = d.with_columns((first * bins // pl.len()).rank("dense").cast(pl.Int64).alias("bin") - 1)
     return (d.group_by("bin", maintain_order=True)
