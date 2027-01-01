@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use hyperghost::node;
 use hyperghost::order_latency::{Basis, scan};
-use hyperghost::replay::Replay;
+use hyperghost::replay::next_block;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -23,12 +23,16 @@ pub(super) fn block_clock(
 ) -> PyResult<(Vec<u64>, Option<Vec<u64>>)> {
     let s: &Session = &session;
     py.detach(|| {
-        let mut replay = Replay::new(s.seed.clone(), s.events.as_slice(), s.cfg);
+        // Sessions are reconciled on load. The clock needs only event
+        // boundaries, so avoid cloning and rebuilding the order book.
         let (mut heights, mut stamps) = (Vec::new(), Vec::new());
-        while let Some(b) = replay.step() {
-            let b = b.map_err(err)?;
-            heights.push(b.height);
+        let mut offset = 0;
+        while let Some(b) = next_block(&s.events, offset, 0) {
+            if diffs.is_some() {
+                heights.push(b.height);
+            }
             stamps.push(b.ts_ns);
+            offset = b.end;
         }
         let Some(diffs) = diffs else {
             return Ok((stamps, None));
