@@ -1450,9 +1450,13 @@ impl NodeReader {
     ///
     /// # Errors
     ///
-    /// Returns [`NodeError`] on a malformed line, a block number that does
-    /// not increase by one, or a value that does not parse at the scale.
+    /// Returns [`NodeError`] if no coin was requested, on a malformed line,
+    /// a block number that does not increase by one, or a value that does
+    /// not parse at the scale.
     pub fn read(&self, diffs: impl BufRead, fills: impl BufRead) -> Result<NodeData, NodeError> {
+        if self.coins.is_empty() {
+            return Err(rec("diffs", 0, "read needs at least one coin"));
+        }
         let mut all = self.read_many(diffs, fills)?;
         Ok(all.swap_remove(0))
     }
@@ -3062,6 +3066,14 @@ mod tests {
             ..NodeReport::default()
         };
         assert!(check_fills(&more_than_all).is_ok());
+    }
+
+    #[test]
+    fn single_read_requires_a_coin() {
+        let reader = NodeReader::many(&[]);
+        let err = reader.read(&[][..], &[][..]).unwrap_err();
+        assert!(err.to_string().contains("coin"), "{err}");
+        assert!(reader.read_many(&[][..], &[][..]).unwrap().is_empty());
     }
 
     /// One pass over files with several coins gives each coin what reading
