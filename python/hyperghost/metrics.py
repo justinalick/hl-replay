@@ -33,10 +33,15 @@ import polars as pl
 __all__ = ["order_lifetimes", "cancel_to_fill", "depth_survival", "queue_fill_curve", "markouts"]
 
 
-def _frames(replay):
+def _events(replay):
     ev = replay.events()
     if not len(ev):
         raise ValueError("the replay has no events")
+    return ev
+
+
+def _frames(replay):
+    ev = _events(replay)
     seed = replay.book_at(time_ns=int(ev["ts_ns"][0]) - 1)
     return ev, seed
 
@@ -60,8 +65,7 @@ def order_lifetimes(replay) -> pl.DataFrame:
     curve. Without order statuses (``statuses=`` on NodeReplay) every
     cancel is ``unknown``.
     """
-    ev, _ = _frames(replay)
-    return _lifetimes(ev)
+    return _lifetimes(_events(replay))
 
 
 def _lifetimes(ev: pl.DataFrame) -> pl.DataFrame:
@@ -98,8 +102,7 @@ def cancel_to_fill(replay) -> pl.DataFrame:
     self-trade prevention), so it is an upper bound; with statuses,
     ``system_cancel`` is reported apart and not counted.
     """
-    ev, _ = _frames(replay)
-    return _ctf(ev)
+    return _ctf(_events(replay))
 
 
 def _ctf(ev: pl.DataFrame) -> pl.DataFrame:
