@@ -15,13 +15,27 @@ from .execution import benchmark
 from .research import _duration_ns
 
 
-def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
+def _columns(trace):
+    return [p[0] for p in trace["marks"]], [p[1] for p in trace["marks"]]
+
+
+def _checked_orders(trace):
+    attempts = {o["oid"]: o for o in trace["orders"] if not o["excluded"]}
+    for source in ("actual", "predicted"):
+        seen = Counter()
+        for oid, _, _, q, _ in trace[source]:
+            seen[oid] += q
+        if any(seen[i] != o[source] for i, o in attempts.items()):
+            raise ValueError("print totals disagree with native holdout")
+    return attempts
+
+
+def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None, checked=None):
     horizon_ns = _duration_ns(horizon_ms, "horizon")
-    times = [p[0] for p in trace["marks"]]
-    mids = [p[1] for p in trace["marks"]]
+    times, mids = _columns(trace) if columns is None else columns
     div = trace["divisor"]
     groups = defaultdict(Counter)
-    attempts = {o["oid"]: o for o in trace["orders"] if not o["excluded"]}
+    attempts = _checked_orders(trace) if checked is None else checked
     if (
         allocation not in ("fifo", "proportional")
         or clock not in ("after", "asof")
@@ -96,8 +110,6 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
                     t,
                 )
             seen[oid] += q
-        if any(seen[i] != o[source] for i, o in attempts.items()):
-            raise ValueError("print totals disagree with native holdout")
     result = {}
     for name in ["actual", "captured", "missed"] + (
         ["predicted", "sim_matched", "excess"] if model == "predicted" else []
@@ -174,6 +186,8 @@ def audit(
             seed, count, getattr(replay, "_unknown_is_cancel", False)
         )
     )
+    checked = _checked_orders(data)
+    columns = _columns(data)
     rows = data["orders"]
     if len(rows) != min(count, data["eligible"]):
         raise ValueError("incomplete sample")
@@ -200,27 +214,39 @@ def audit(
         "coverage": Counter(o["excluded"] or "included" for o in rows),
         "states": Counter(o["status"] for o in rows),
         "horizons_ms": {
-            str(h): _score(data, h, allocation, clock, model, fee_bps) for h in horizons
+            str(h): _score(data, h, allocation, clock, model, fee_bps, columns=columns, checked=checked)
+            for h in horizons
         },
     }
     if breakdown_ms is not None:
         strata = defaultdict(list)
+        by_order = {}
         for o in rows:
             side = "bid" if o["sign"] == 1 else "ask"
             position = "front" if o["ahead"] == 0 else "behind"
-            strata[f"{side}/{o['tif']}/{position}"].append(o)
+            key = f"{side}/{o['tif']}/{position}"
+            strata[key].append(o)
+            by_order[o["oid"]] = key
+        # Partition the two print streams once, preserving order within
+        # each group. Keep the native trace intact for include_trace.
+        prints = {key: {"actual": [], "predicted": []} for key in strata}
+        for source in ("actual", "predicted"):
+            for row in data[source]:
+                prints[by_order[row[0]]][source].append(row)
         result["breakdown_ms"] = breakdown_ms
         result["strata"] = {
             key: {
                 "sampled": len(items),
                 "excluded": sum(bool(o["excluded"]) for o in items),
                 "score": _score(
-                    dict(data, orders=items),
+                    dict(data, orders=items, **prints[key]),
                     breakdown_ms,
                     allocation,
                     clock,
                     model,
                     fee_bps,
+                    columns=columns,
+                    checked=checked,
                 ),
             }
             for key, items in sorted(strata.items())
