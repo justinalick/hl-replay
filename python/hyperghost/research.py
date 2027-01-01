@@ -310,12 +310,16 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         # Expand integer ticks before comparison and weighted arithmetic.
         # Fixed-width floats can also overflow while weighting the spread.
         dtype = getattr(value, "dtype", None)
-        if getattr(dtype, "kind", None) == "f" and dtype.itemsize <= 8:
+        kind = getattr(dtype, "kind", None)
+        # Reject flags before __index__ can turn them into unit prices.
+        if isinstance(value, bool) or kind == "b":
+            return None
+        if kind == "f" and dtype.itemsize <= 8:
             return float(value)
         return index(value) if hasattr(value, "__index__") else value
 
     def prices(column):
-        return map(price, column) if column.dtype == pl.Object else column
+        return map(price, column) if column.dtype in (pl.Object, pl.Boolean) else column
 
     top = replay.top_of_book()
     if isinstance(top, pl.DataFrame):
