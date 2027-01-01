@@ -15,7 +15,7 @@ fn odds(args: &[&str]) -> Output {
 fn scores_the_public_sol_recording() {
     let o = odds(&["tests/fixtures/node", "SOL", "2", "--rows"]);
     assert!(o.status.success(), "{o:?}");
-    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let mut r: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!((&r["orders"], &r["fills"]), (&97_925.into(), &722.into()));
     // The fixture has no order statuses, and the report says what that means.
     assert_eq!(r["order_types_guessed"], 115_221);
@@ -44,6 +44,11 @@ fn scores_the_public_sol_recording() {
     assert_eq!(r["rows"]["fills"].as_array().unwrap().len(), 722);
     assert_eq!(r["rows"]["orders"].as_array().unwrap().len(), 3 * 97_925);
     assert!(r["rows"]["orders"][0].get("oid").is_none());
+
+    let summary = odds(&["tests/fixtures/node", "SOL", "2"]);
+    assert!(summary.status.success(), "{summary:?}");
+    r.as_object_mut().unwrap().remove("rows");
+    assert_eq!(serde_json::from_slice::<Value>(&summary.stdout).unwrap(), r);
 }
 
 #[test]
