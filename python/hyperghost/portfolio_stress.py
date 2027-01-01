@@ -26,6 +26,7 @@ class Shock:
         # A scenario loader may reuse its buffers for the next shock.
         for name in ("moves", "funding", "collateral", "depth"):
             object.__setattr__(self, name, dict(getattr(self, name)))
+        # Validation and every exit simulation must see the same outages.
         object.__setattr__(self, "offline", tuple(self.offline))
 
 
