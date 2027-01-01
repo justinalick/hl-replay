@@ -110,6 +110,8 @@ class Book:
 
     def proceeds(self, buy, contracts, fx):
         """Signed reference notional less fees, not a futures cash transfer."""
+        if type(contracts) is not int or contracts < 0:
+            raise ValueError("expected a nonnegative integer number of contracts")
         amount = Fraction()
         remaining = contracts
         for px, qty in self.ladder(buy):
