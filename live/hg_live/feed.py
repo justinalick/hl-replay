@@ -30,16 +30,29 @@ def subscriptions(account, dex=""):
         yield {"method": "subscribe", "subscription": sub}
 
 
-def lots(row, places, field="sz"):
+def lots(row, places, field="sz", *, convert=units):
     if row["side"] not in ("B", "A"):
         raise ValueError("side")
-    return integer(units(row[field], places)) * (1 if row["side"] == "B" else -1)
+    return integer(convert(row[field], places)) * (1 if row["side"] == "B" else -1)
 
 
 def _rows(rows):
     if type(rows) is not list:
         raise ValueError("expected private event array")
     return rows
+
+
+def _page_units():
+    # Scope the cache to a single large frame. Restrict it to wire
+    # strings so malformed and non-string inputs keep their validation.
+    from functools import lru_cache
+
+    cached = lru_cache(maxsize=512)(units)
+
+    def convert(value, places):
+        return (cached if type(value) is str else units)(value, places)
+
+    return convert
 
 
 def normalize(message, account, instrument):
@@ -86,7 +99,9 @@ def normalize(message, account, instrument):
         if ch == "orderUpdates"
         else data["fills" if ch == "userFills" else "fundings"]
     )
-    for event in _rows(rows):
+    rows = _rows(rows)
+    convert = _page_units() if ch == "userFills" and len(rows) >= 8 else units
+    for event in rows:
         row = event["order"] if ch == "orderUpdates" else event
         if row["coin"] != instrument.symbol:
             raise ValueError("unexpected market on dedicated account")
@@ -102,7 +117,7 @@ def normalize(message, account, instrument):
                 time=integer(event["statusTimestamp"]),
             )
         elif ch == "userFills":
-            q = lots(row, d)
+            q = lots(row, d, convert=convert)
             if not q or type(row["crossed"]) is not bool:
                 raise ValueError("fill")
             yield dict(
@@ -110,11 +125,11 @@ def normalize(message, account, instrument):
                 oid=integer(row["oid"], 1),
                 trade=integer(row["tid"]),
                 qty=q,
-                price=integer(units(row["px"], 6 - d), 1),
-                fee=units(row["fee"], 8),
+                price=integer(convert(row["px"], 6 - d), 1),
+                fee=convert(row["fee"], 8),
                 token=row["feeToken"],
                 crossed=row["crossed"],
-                pnl=units(row["closedPnl"], 8),
+                pnl=convert(row["closedPnl"], 8),
                 time=integer(row["time"]),
             )
         else:
