@@ -118,6 +118,18 @@ impl Fit {
     }
 
     fn check(&self, last: &str, outcomes: usize) -> Result<(), String> {
+        // A finite JSON number can overflow when narrowed to f32. For
+        // example, centering a feature at its mean and then multiplying
+        // by an infinite scale makes every probability NaN.
+        if self
+            .mean
+            .iter()
+            .chain(&self.scale)
+            .chain(self.knots.values().flatten())
+            .any(|v| !v.is_finite())
+        {
+            return Err("a model column contains a nonfinite parameter".into());
+        }
         let n = self.columns(&[0.0; FEATURES.len()], (last, 0.0)).len();
         let slopes = self
             .beta
@@ -179,7 +191,8 @@ impl Models {
     ///
     /// # Errors
     ///
-    /// The file is not valid, or a model does not fit this version's columns.
+    /// The file is invalid, a column parameter overflows `f32`, or a model
+    /// does not fit this version's columns.
     pub fn from_json(json: &str, coin: &str) -> Result<Option<Self>, String> {
         let mut fits: Fits = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let out = Self {
