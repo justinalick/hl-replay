@@ -2559,20 +2559,21 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         });
     };
     for (i, e) in events.iter().enumerate() {
-        for (&oid, t) in &mut twins {
+        for t in twins.values_mut() {
             // A filled twin may still collect size owed to it later in the
             // same block; a canceled one stops at its cancel.
             if !t.removed || t.filled_out {
                 t.got += t.q.on_event(&book, e);
             }
-            if e.oid == oid {
-                if let EventKind::Fill { before, after } = e.kind {
-                    t.want += before.0 - after.0;
-                    v.trades += 1;
-                }
+        }
+        // Validate the sizes before subtracting them or adding to the total.
+        book.apply(e)?;
+        if let EventKind::Fill { before, after } = e.kind {
+            if let Some(t) = twins.get_mut(&e.oid) {
+                t.want += before.0 - after.0;
+                v.trades += 1;
             }
         }
-        book.apply(e)?;
         match e.kind {
             EventKind::Add { sz, .. } if traded.contains(&e.oid) => {
                 let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
