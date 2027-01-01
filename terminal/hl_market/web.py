@@ -40,7 +40,7 @@ class Tape:
             raise ValueError("unknown coin")
         with closing(open_db(self.path)) as db:
             with self.lock:
-                rows = read(db, self.cursor, limit=20000)
+                rows = read(db, self.cursor, limit=20000) if self.engine.rules else []
                 for e in rows:
                     self.alerts.extend(self.engine.step(e))
                 if rows:

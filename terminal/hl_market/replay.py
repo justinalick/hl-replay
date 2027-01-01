@@ -90,6 +90,12 @@ class Replay:
             rows = read(db, start - 1, self.end, coin, LIMIT + 1)
             if not rows:
                 raise ValueError("no retained data")
+            events = rows[:LIMIT]
+            limited = len(rows) > LIMIT or start > self.start
+            # This request creates a new, single-market scanner. If no
+            # rule applies, even the pre-roll has no observable effect.
+            if not any("coins" not in r or coin in r["coins"] for r in self.rules):
+                return {"events": events, "alerts": [], "limited": limited}
             # Replay from the last gap to preserve cooldowns and rolling history.
             prev = db.execute(
                 "SELECT coalesce(max(seq),0) FROM events WHERE coin=? AND seq<? AND kind='gap'",
@@ -99,12 +105,11 @@ class Replay:
                 for event in batch:
                     engine.step(event)
                 prev = batch[-1]["seq"]
-            events = rows[:LIMIT]
             alerts = [a for e in events for a in engine.step(e)]
             return {
                 "events": events,
                 "alerts": alerts,
-                "limited": len(rows) > LIMIT or start > self.start,
+                "limited": limited,
             }
 
 
