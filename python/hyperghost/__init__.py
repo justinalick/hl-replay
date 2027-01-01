@@ -164,6 +164,12 @@ def _events_table(session, offset: int = 0, limit: int | None = None,
     return pl.DataFrame(out)
 
 
+def _level_types(depth):
+    """Keep an absent price or size numeric even in an entirely empty column."""
+    return {f"{side}_{field}_{i}": pl.Float64
+            for side in ("bid", "ask") for i in range(depth) for field in ("px", "sz")}
+
+
 class Live:
     """A verified L4 book from a running node, kept up to date as the node
     writes its ``--batch-by-block`` files (see ``docs/live.md``).
@@ -989,8 +995,10 @@ class _Replay:
         orders, and ``bid_px_i``, ``bid_sz_i``, ``ask_px_i``, ``ask_sz_i``
         for the top ``depth`` levels after the block.
         """
-        for cols in self._session.replay(depth, chunk_blocks):
-            yield pl.DataFrame(cols)
+        chunks = self._session.replay(depth, chunk_blocks)
+        types = _level_types(depth)
+        for cols in chunks:
+            yield pl.DataFrame(cols, schema_overrides=types)
 
     def simulate(
         self,
