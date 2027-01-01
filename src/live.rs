@@ -999,6 +999,12 @@ impl Tail {
                     .get(usize::try_from(b - self.hash_base).unwrap_or(usize::MAX))
                     == Some(&h);
             if same {
+                // Only the first repeat in a run produces a note. Empty
+                // markers cost no queued bytes, so a stalled join must
+                // never retain more than one per run.
+                if self.out.back().is_some_and(|g| g.line.is_empty()) {
+                    return;
+                }
                 self.out.push_back(Got {
                     block: b,
                     line: Vec::new(),
@@ -4077,6 +4083,35 @@ mod tests {
                 .1,
             2
         );
+    }
+
+    #[test]
+    fn stalled_join_keeps_one_marker_per_repeat_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = Tail::new(Stream::Fills, dir.path().to_owned());
+        let first = b"{\"block_time\":\"t\",\"block_number\":1,\"events\":[]}\n";
+        let second = b"{\"block_time\":\"t\",\"block_number\":2,\"events\":[]}\n";
+        let mut data = first.repeat(4097);
+        data.extend_from_slice(second);
+        data.extend_from_slice(first);
+        data.extend_from_slice(second);
+        t.src = Some(Box::new(io::Cursor::new(data)));
+        t.growing = true;
+        let mut trouble = vec![];
+        // The first block stays buffered while another stream is behind.
+        t.poll(1024, true, &mut vec![], &mut trouble).unwrap();
+        assert!(trouble.is_empty());
+        assert_eq!(t.counts.received, 2);
+        assert_eq!(t.counts.duplicates, 4098);
+        assert_eq!(t.queued, first.len() + second.len() - 2);
+        assert_eq!(t.out.len(), 4);
+        assert_eq!(t.pop().unwrap().line, first[..first.len() - 1]);
+        assert_eq!(t.pop().unwrap().line, b"");
+        assert_eq!(t.pop().unwrap().line, second[..second.len() - 1]);
+        let marker = t.pop().unwrap();
+        assert_eq!(marker.line, b"");
+        assert_eq!(marker.block, 1);
+        assert_eq!(t.queued, 0);
     }
 
     #[test]
