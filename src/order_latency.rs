@@ -357,7 +357,9 @@ pub fn scan<S: BuildHasher>(
                 .trim_start_matches('{')
                 .trim_start()
                 .starts_with("\"new\"")
-                && s.rested.insert(e.oid, at).is_some()
+                // A removal before the first observed add also proves
+                // reuse, even when the older order predates this file.
+                && (s.rested.insert(e.oid, at).is_some() || s.removed.contains_key(&e.oid))
             {
                 s.added_twice.insert(e.oid);
             }
@@ -1103,6 +1105,10 @@ impl Scan {
     ) -> Series {
         self.series(log, basis, shift_ns, rows, "cancel", |r| {
             let sent = r.cancel_sent_ns?;
+            // The last removal need not belong to this send log entry.
+            if self.added_twice.contains(&r.oid) {
+                return Some(Err(reason::ADDED_TWICE));
+            }
             if !self.has_fills {
                 return Some(Err(reason::CANCEL_NO_FILLS));
             }
