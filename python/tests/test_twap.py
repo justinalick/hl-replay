@@ -51,3 +51,37 @@ def test_limit_and_later_price_drop_keep_children_above_minimum():
     d.ts_ns *= 2
     s.on_clock(d)
     assert len(orders) == 2 and orders[-1][3] == 29
+
+
+def test_only_the_inflight_child_needs_rechecking_each_clock():
+    class States(dict):
+        reads = 0
+
+        def __getitem__(self, key):
+            self.reads += 1
+            return super().__getitem__(key)
+
+    states = States()
+
+    def submit(*args, **kwargs):
+        key = len(states) + 1
+        states[key] = NS(filled=0)
+        return key
+
+    d = NS(ts_ns=0, depth=lambda m: ([(99, 10)], [(101, 10)]),
+           decimals=lambda m: (0, 0), states=states, updated=("M",), open={},
+           submit=submit)
+    twap = Twap("M", "ask", 110, 300)
+    twap.start(d)
+    for i in range(1, 11):
+        states.get(i).filled = 10
+        d.ts_ns = i * 30 * 10**9
+        twap.on_clock(d)
+        assert twap.filled == i * 10
+    assert len(twap.children) == 11
+    twap.cancel()
+    states.get(11).filled = 3
+    twap.on_clock(d)
+    twap.on_clock(d)
+    assert twap.remaining == 7
+    assert states.reads <= 12
