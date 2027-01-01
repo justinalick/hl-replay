@@ -59,6 +59,7 @@ def review(
         return report
     report, records = report
     from bisect import bisect_left
+    from decimal import Context, Decimal, localcontext
 
     from .research import _duration_ns
 
@@ -73,35 +74,44 @@ def review(
         if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ns:
             return None
         bid, ask = b["bid_px_0"][i], b["ask_px_0"][i]
-        return (bid + ask) / 2 if bid and ask and ask > bid else None
+        if not (bid and ask and ask > bid):
+            return None
+        # Retain the decimal midpoint through subtraction. A float average
+        # can give opposite nonzero spreads to fills exactly at the mid.
+        return (Decimal(str(bid)) + Decimal(str(ask))) / 2
 
-    for group in report["groups"]:
-        if group["market"] != replay._coin:
-            raise ValueError("market mismatch")
-        sign = 1 if group["side"] == "buy" else -1
-        group["marks"] = []
-        for index in group["rows"]:
-            fill = records[index - 1]
-            px = float(fill["px"])
-            t = _exchange_ns(fill["time"])
-            before = after = None
-            # A userFills millisecond can contain the first block even if it
-            # starts before that block. Keep the pre-fill cutoff strictly at t.
-            if t is not None and times and t + 1_000_000 > times[0] and t <= times[-1]:
-                before = mark(bisect_left(times, t) - 1, t)
-                target = t + horizon_ns
-                after = mark(bisect_left(times, target), target)
-            group["marks"].append(
-                {
-                    "row": index,
-                    "pre_mid": before,
-                    "future_mid": after,
-                    "effective_spread_bps": 20000 * sign * (px / before - 1)
-                    if before
-                    else None,
-                    "markout_bps": 10000 * sign * (after / px - 1) if after else None,
-                }
-            )
+    # Native fill prices have at most 12 decimal places and magnitude
+    # 10**12. Leave room for both tape prices and the basis point ratio.
+    with localcontext(Context(prec=60)):
+        for group in report["groups"]:
+            if group["market"] != replay._coin:
+                raise ValueError("market mismatch")
+            sign = 1 if group["side"] == "buy" else -1
+            group["marks"] = []
+            for index in group["rows"]:
+                fill = records[index - 1]
+                px = Decimal(fill["px"])
+                t = _exchange_ns(fill["time"])
+                before = after = None
+                # A userFills millisecond can contain the first block even if it
+                # starts before that block. Keep the pre-fill cutoff strictly at t.
+                if t is not None and times and t + 1_000_000 > times[0] and t <= times[-1]:
+                    before = mark(bisect_left(times, t) - 1, t)
+                    target = t + horizon_ns
+                    after = mark(bisect_left(times, target), target)
+                group["marks"].append(
+                    {
+                        "row": index,
+                        "pre_mid": float(before) if before else None,
+                        "future_mid": float(after) if after else None,
+                        "effective_spread_bps": float(20000 * sign * (px - before) / before)
+                        if before
+                        else None,
+                        "markout_bps": float(10000 * sign * (after - px) / px)
+                        if after
+                        else None,
+                    }
+                )
     report["clock"] = {
         "source": "exchange_ms",
         "horizon_ms": horizon_ms,
