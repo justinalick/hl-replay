@@ -33,13 +33,26 @@ class Shadow:
             return self._run(policy, budget)
         except Exception as exc:
             self.health.frame = None
-            self.j.stop(type(exc).__name__)
+            # A delayed failure must not revoke the successor's fresh cut.
+            with self.j.tx() as db:
+                if db.execute(
+                    "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
+                ).fetchone():
+                    self.j.fence(db, type(exc).__name__)
             raise
+
+    def _require_owner(self, db):
+        if not db.execute(
+            "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
+        ).fetchone():
+            raise PermissionError("superseded writer")
 
     def _run(self, policy, budget):
         clock, ref = self.clock()
-        frame = self.health.check(clock, ref)
         with self.j.tx() as db:
+            self._require_owner(db)
+            # Let run() stop only this epoch after rollback.
+            frame = self.health._validate(clock, ref)
             snap = self.book.snapshot(db)
             verified = db.execute("SELECT verified_ns FROM totals").fetchone()[0]
             version = db.execute("SELECT version FROM control").fetchone()[0]
@@ -47,20 +60,21 @@ class Shadow:
                 snap["position"], tuple(row[0] for row in snap["working"]), version
             )
         batch = decide(policy, frame, state)
-        self.j.append(
-            "decision",
-            dict(
-                frame=asdict(frame),
-                state=asdict(state),
-                budget=asdict(budget),
-                intents=[asdict(a) for a in batch],
-            ),
+        decision = dict(
+            frame=asdict(frame),
+            state=asdict(state),
+            budget=asdict(budget),
+            intents=[asdict(a) for a in batch],
         )
+        with self.j.tx() as db:
+            self._require_owner(db)
+            self.j.write(db, "decision", decision)
         if not batch:
             return None
         wire = self.signer.instrument.batch(batch)
         cancel = wire["type"] == "cancelByCloid"
         with self.j.tx() as db:
+            self._require_owner(db)
             clock, ref = self.clock()
             if self.health._validate(clock, ref) != frame:
                 raise PermissionError("superseded frame")
