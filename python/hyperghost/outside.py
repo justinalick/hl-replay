@@ -27,6 +27,7 @@ import operator
 import threading
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 
 import polars as pl
 
@@ -316,7 +317,7 @@ class _Run(hyperghost.Strategy):
         self.sent: list[dict] = []
         self.pending: list[dict] = []
         self.position = dict.fromkeys(hedges, 0.0)
-        self.used: dict[tuple, float] = {}
+        self.remaining: dict[tuple, Fraction] = {}
         self.live: Context | None = None
         self.owner = threading.get_ident()
         self.moved = 0
@@ -374,10 +375,11 @@ class _Run(hyperghost.Strategy):
         v = self.venues[name]
         delay = _ns(v.delay_ms, "Hedge.delay_ms")
         arrive = now + delay
-        px, filled, done, written = self._take(name, side, sz, arrive)
-        h = {"id": len(self.sent), "feed": name, "side": side, "sz": sz, "filled": filled, "px": px,
+        requested = Fraction(str(sz))
+        px, filled, done, written = self._take(name, side, requested, arrive)
+        h = {"id": len(self.sent), "feed": name, "side": side, "sz": sz, "filled": float(filled), "px": px,
              "fee": 0.0 if px is None else px * filled * v.fee,
-             "status": "no_quote" if px is None else "filled" if filled == sz else "partial" if filled else "missed",
+             "status": "no_quote" if px is None else "filled" if filled == requested else "partial" if filled else "missed",
              "sent_ns": now, "arrive_ns": arrive, "known_ns": max(done + delay, written)}
         self.sent.append(h)
         self.pending.append(h)
@@ -411,13 +413,16 @@ class _Run(hyperghost.Strategy):
         if f"{col}_sz" in q.columns:
             # A between-block fill depends on both quotes. Limit it by
             # each one's remaining size and charge the same fill to both.
-            for r in rows:
-                shown = q[f"{col}_sz"][r] or 0.0
-                took = self.used.get((name, side, r), 0.0)
-                sz = min(sz, max(shown - took, 0.0))
-            for r in rows:
-                key = (name, side, r)
-                self.used[key] = self.used.get(key, 0.0) + sz
+            # Decimal orders must exhaust a decimal quote exactly. Subtracting
+            # binary floats can leave a phantom fill or short the last order.
+            keys = [(name, side, r) for r in rows]
+            for key, r in zip(keys, rows):
+                if key not in self.remaining:
+                    shown = q[f"{col}_sz"][r] or 0.0
+                    self.remaining[key] = Fraction(str(shown))
+                sz = min(sz, self.remaining[key])
+            for key in keys:
+                self.remaining[key] -= sz
         return px, sz, done, written
 
     def results(self):
@@ -444,7 +449,7 @@ class _Run(hyperghost.Strategy):
             pnl[name] = {"position": 0.0 if flat else pos, "cash": cash, "mark": mark, "inventory": inv,
                          "gross": gross, "fees": fees, "net": None if gross is None else gross - fees,
                          "notional": math.fsum(h["filled"] * h["px"] for h in mine if h["px"] is not None),
-                         "hedges": len(mine), "unfilled": sum(h["filled"] < h["sz"] for h in mine)}
+                         "hedges": len(mine), "unfilled": sum(h["status"] != "filled" for h in mine)}
         return frame, pnl
 
 
