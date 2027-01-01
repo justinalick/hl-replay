@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Native depth levels require at least one order. The C++ reader also checks strict best-first prices on both sides. A resting order may still have zero lots.
+- Live health checks require a validated strategy frame. Private order, fill, funding and ledger updates require JSON arrays. Recovery refuses a journal without exactly one opening balance.
 - Node archives need aligned diff and fill intervals, matching checkpoints and complete status coverage if supplied. The Oxford mirror requires eight-digit days and one expected filename per hour. It refuses unknown or empty `--only` entries. Archive readers reject ambiguous range metadata, invalid tar checksums and truncated gzip trailers when the final member bytes have arrived.
 - Direct margin calculations now require the same ordered leverage tiers as a margin account. A later fee or funding debit can invalidate an order before placement, even if an earlier hook approved it.
 - Reference CSV files must include the update columns and each row must match its header width. Malformed quoting and unquoted thousands separators can no longer silently change a price.
@@ -187,6 +189,9 @@
 
 ### Fixed
 
+- Live replay can start past empty hours and can use an earlier checkpoint when the newest one is ahead of the last complete plain diff block. Startup handles large heights without overflowing. A checkpoint that disappears during loading can be retried when it returns.
+- A replacement checkpoint can recover from the failing block during seed replay. Repeated blocks after a gap are checked against their own heights. Policy replay checks height order even when two frames have the same time.
+- Hourly node files keep separate final and initial records even if a newline is missing. Splitting status input across reads or shortening a replay window no longer hides missing or out-of-order blocks.
 - Oxford and July downloads handle concatenated XZ streams and close incomplete responses. Range reads can finish at an exact byte budget. Node replay files follow checkpoint order even after a mirror reorders its manifest.
 - Rerunning the Oxford mirror checks dates and sizes and stages each file privately. The July index builder resumes at the last complete row, verifies incoming headers and replaces its index after a successful write.
 - Empty order status inputs now count as absent for both spot and perpetual recordings. A real status block with no events still counts as coverage.
@@ -239,6 +244,8 @@
 
 ### Faster
 
+- Node and live replay read a checkpoint once across markets and compare matching queues without building two snapshots. Native publishing skips encoding when no reader is attached. The Python ring decodes levels and fills a record at a time.
+- Ledger recovery still verifies the entire journal. It skips decoding unrelated events and avoids writing a second copy of the event history during reconstruction.
 - July archive lookups format each requested date once. Oxford status extraction batches accepted records for compression. The mirror limits decompressed reads and skips remote metadata for complete reruns.
 - Fixed-clock quality samples share a forward replay. Forked portfolios share immutable reference updates. Spot orders reuse reservations across bursts. Cross-margin checks group working orders for standard dictionary marks.
 - Queue placement retains less snapshot data. Survival estimates skip sorts beyond the horizon. Competition groups live orders once per round.
