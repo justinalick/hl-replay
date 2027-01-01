@@ -51,12 +51,20 @@ class Delays:
     def __init__(self, samples=(), *, run_ms: float = 30_000, cancel: int | None = None,
                  alo: int | None = None, taker: int | None = None):
         rows = samples.to_dicts() if hasattr(samples, "to_dicts") else list(samples)
+        def measured(value, name):
+            # Retain whole values in numeric exports and integer text.
+            # Flooring a positive delay can move a cancellation ahead of a fill.
+            n = int(value)
+            if isinstance(value, bool) or (not isinstance(value, str) and n != value):
+                raise ValueError(f"{name} must be an integer")
+            return n
+
         out = []
         for r in rows:
             sent, action, blocks = (r["sent_ns"], r["action"], r["blocks"]) if isinstance(r, dict) else r
             if action not in ACTIONS:
                 raise ValueError(f"action must be one of {', '.join(ACTIONS)}, not {action!r}")
-            out.append((int(sent), action, int(blocks)))
+            out.append((measured(sent, "sent_ns"), action, measured(blocks, "blocks")))
         if not run_ms > 0 or run_ms > 1e12:
             raise ValueError("run_ms must be positive")
         self._samples = tuple(out)
