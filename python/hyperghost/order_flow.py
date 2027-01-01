@@ -8,6 +8,7 @@ Start a new instance across gaps. from_replay streams bounded chunks.
 
 from itertools import groupby, chain
 from math import isfinite
+from decimal import Context, Decimal, MAX_PREC
 
 
 class Flow:
@@ -41,19 +42,32 @@ class Flow:
                 raise ValueError("crossed ladder")
             micro = (bp * aq + ap * bq) / (aq + bq)
         ofi = []
+        exact = Context(prec=MAX_PREC)
         for i in range(self.depth):
-            value = 0
+            terms = []
             if not self.prev or any(len(r) <= i for r in self.prev + sides):
                 ofi.append(None)
                 continue
             for sign, old, new in zip((1, -1), self.prev, sides):
                 p, q = old[i]
                 x, y = new[i]
-                if sign * (x - p) >= 0:
-                    value += sign * y
-                if sign * (x - p) <= 0:
-                    value -= sign * q
-            ofi.append(value)
+                move = sign * (x - p)
+                if not move and y == q:
+                    continue
+                if move >= 0:
+                    terms.append(sign * y)
+                if move <= 0:
+                    terms.append(-sign * q)
+            # A large opposite quote must not erase a smaller pressure
+            # change. Combine displayed decimal sizes before rounding once.
+            if (len(terms) > 1 and any(type(t) is float for t in terms)
+                    and all(type(t) in (int, float) for t in terms)):
+                value = Decimal(0)
+                for term in terms:
+                    value = exact.add(value, Decimal(str(term)))
+                ofi.append(float(value))
+            else:
+                ofi.append(sum(terms) if terms else 0 * b[i][1] + 0 * a[i][1])
         dt = ts_ns - self.last if self.last is not None else 0
         self.last, self.prev = ts_ns, sides
         return dict(
