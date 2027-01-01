@@ -61,8 +61,32 @@ fn loss(data: &[(Vector, f64)], beta: &Vector) -> f64 {
     })
 }
 
-#[allow(clippy::cast_precision_loss)]
 pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
+    fit_inner(train, n_features, false)
+}
+
+pub(super) fn fit_shuffled(train: &[Row]) -> Model {
+    fit_inner(train, 8, true)
+}
+
+// Fixed-seed Fisher-Yates on the design matrix's labels only. Shuffle
+// before appending the pseudo-observation so prevalence stays unchanged.
+fn shuffle_labels(data: &mut [(Vector, f64)]) {
+    let mut seed = 42_u64;
+    for i in (1..data.len()).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let j = usize::try_from(seed % (i as u64 + 1)).expect("bounded by i");
+        if j < i {
+            let (left, right) = data.split_at_mut(i);
+            std::mem::swap(&mut left[j].1, &mut right[0].1);
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn fit_inner(train: &[Row], n_features: usize, shuffle: bool) -> Model {
     let mut model = Model {
         mean: [0.; 8],
         scale: [0.; 8],
@@ -78,10 +102,15 @@ pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
         }
     }
     // Half a positive and half a negative at the mean keep one-class fits finite.
-    let mut data: Vec<_> = train
-        .iter()
-        .map(|r| (model.design(&r.x), f64::from(r.filled)))
-        .collect();
+    let mut data = Vec::with_capacity(train.len() + 1);
+    data.extend(
+        train
+            .iter()
+            .map(|r| (model.design(&r.x), f64::from(r.filled))),
+    );
+    if shuffle {
+        shuffle_labels(&mut data);
+    }
     data.push((model.design(&model.mean), 0.5));
     let positives = train.iter().filter(|r| r.filled).count() as f64;
     let beta = &mut model.beta;
@@ -134,6 +163,30 @@ pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shuffled_fit_matches_the_original_label_permutation() {
+        let rows: Vec<_> = (0..8_u32)
+            .map(|i| Row {
+                outcome: super::super::Outcome::Neither,
+                height: u64::from(i),
+                x: [f64::from(i); 8],
+                filled: matches!(i, 0 | 3 | 6),
+            })
+            .collect();
+        let mut expected = rows.clone();
+        for (row, source) in expected.iter_mut().zip([6, 4, 5, 7, 1, 0, 3, 2]) {
+            row.filled = rows[source].filled;
+        }
+        let control = fit(&expected, 8);
+        let shuffled = fit_shuffled(&rows);
+        for row in &rows {
+            assert_eq!(
+                shuffled.predict(&row.x).to_bits(),
+                control.predict(&row.x).to_bits()
+            );
+        }
+    }
 
     #[test]
     fn one_class_constant_features_use_smoothed_rate() {
