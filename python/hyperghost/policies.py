@@ -26,9 +26,9 @@ def compare(
     """Decision and deadline are zero-based coin-active block indices."""
     for name, value in (("start", start), ("deadline", deadline), ("latency", latency),
                         ("maker_bps", maker_bps), ("taker_bps", taker_bps)):
-        if isinstance(value, bool):
+        if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
             raise ValueError(f"{name} must be numeric, not a boolean")
-    if isinstance(slices, bool):
+    if isinstance(slices, bool) or getattr(getattr(slices, "dtype", None), "kind", None) == "b":
         raise ValueError("slices must be a positive integer")
     # Snapshot integer-like clocks before arithmetic. A fixed-width
     # (deadline - latency - start) * i can wrap and merge slice times.
