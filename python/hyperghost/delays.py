@@ -54,7 +54,11 @@ class Delays:
     def __init__(self, samples=(), *, run_ms: float = 30_000, cancel: int | None = None,
                  alo: int | None = None, taker: int | None = None):
         if isinstance(samples, pl.DataFrame) and not samples.is_empty():
-            rows = samples.select("sent_ns", "action", "blocks").iter_rows()
+            fields = ("sent_ns", "action", "blocks")
+            for name in fields:
+                if name not in samples.columns:
+                    raise KeyError(name)
+            rows = samples.select(*fields).iter_rows()
         else:
             rows = samples.to_dicts() if hasattr(samples, "to_dicts") else samples
 

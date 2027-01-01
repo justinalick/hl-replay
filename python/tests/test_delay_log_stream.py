@@ -22,3 +22,10 @@ def test_reused_sample_row_and_frame_match_seeded_draws():
             for kind in ("cancel", "alo", "taker"):
                 assert actual.draw(seed, 4000, kind) == expected.draw(seed, 4000, kind)
     assert hg.Delays(pl.DataFrame(), cancel=1, alo=2, taker=3).quantile("alo", 0.5) == 2
+
+
+def test_missing_measurement_field_keeps_the_original_key_error():
+    import pytest
+
+    with pytest.raises(KeyError, match="blocks"):
+        hg.Delays(pl.DataFrame({"sent_ns": [1], "action": ["alo"]}))
