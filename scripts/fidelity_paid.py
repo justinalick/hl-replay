@@ -58,7 +58,7 @@ def bucket_basis(s):
 
 
 def is_perp(coin):
-    return ":" not in coin
+    return coin in ("BTC", "ETH", "SOL")
 
 
 def add_to(table, key, row):
