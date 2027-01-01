@@ -31,20 +31,29 @@ def locate(rows, oid):
             .select("side", "px", "oid", "sz")
             .iter_rows()
         )
-    orders = {}
+    seen = set()
     totals = {}
+    selected = None
+    zero = Decimal(0)
     exact = Context(prec=MAX_PREC)
     for side, price, key, size in rows:
         p, q = _d(price), _d(size)
-        if key in orders or side not in ("bid", "ask") or min(p, q) <= 0:
+        if key in seen or side not in ("bid", "ask") or min(p, q) <= 0:
             raise ValueError("invalid order")
+        seen.add(key)
         level = (side, p)
-        ahead = totals.get(level, Decimal(0))
-        orders[key] = side, p, q, ahead
+        # Keep validating the whole snapshot, but only the selected
+        # level can contribute size behind the order once we find it.
+        if selected is not None and level != selected[0]:
+            continue
+        ahead = totals.get(level, zero)
+        if selected is None and oid in seen:
+            selected = level, q, ahead
+            totals.clear()
         totals[level] = exact.add(ahead, q)
-    if oid not in orders:
+    if selected is None:
         raise ValueError("order no longer resting")
-    side, p, q, ahead = orders[oid]
+    (side, p), q, ahead = selected
     behind = exact.subtract(exact.subtract(totals[side, p], ahead), q)
     return Place(side, p, q, ahead, behind)
 
