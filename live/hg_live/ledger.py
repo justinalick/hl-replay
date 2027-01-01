@@ -209,7 +209,8 @@ class Ledger:
                 self.changed(db)
             return
         if kind == "balance":
-            if e["position"] != db.execute("SELECT position FROM totals").fetchone()[0]:
+            position = integer(e["position"], -(2**62))
+            if position != db.execute("SELECT position FROM totals").fetchone()[0]:
                 raise ValueError("position divergence")
             return
         if kind not in ("status", "fill"):
@@ -266,7 +267,7 @@ class Ledger:
         outcome = DISPOSITIONS.get(e["status"])
         if outcome is None:
             raise ValueError("unsupported venue disposition")
-        left = e["leaves"]
+        left = integer(e["leaves"], -(2**63 - 1))
         if outcome in ("canceled", "rejected") and left:
             # The venue reports the size an order had left when it ended. It
             # must agree with the fills seen so far, then nothing works on.
