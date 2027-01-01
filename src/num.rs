@@ -67,8 +67,9 @@ impl Scale {
         if px.0 <= 0 || sz.0 == 0 {
             return Err(OrderRuleError::NotPositive);
         }
-        let unit = 10_i64.pow(self.px_decimals);
-        if px.0 % unit != 0 {
+        // If one whole unit cannot fit, every positive price is fractional.
+        let unit = 10_i64.checked_pow(self.px_decimals);
+        if unit.is_none_or(|unit| px.0 % unit != 0) {
             let mut m = px.0;
             while m % 10 == 0 {
                 m /= 10;
@@ -79,8 +80,9 @@ impl Scale {
         }
         // px * sz in units of 10^-(px_decimals + sz_decimals) dollars.
         let value = u128::from(px.0.unsigned_abs()) * u128::from(sz.0);
-        let min = 10 * 10_u128.pow(self.px_decimals + self.sz_decimals);
-        if value < min {
+        let decimals = self.px_decimals.saturating_add(self.sz_decimals);
+        let min = 10_u128.checked_pow(decimals.saturating_add(1));
+        if min.is_none_or(|min| value < min) {
             return Err(OrderRuleError::MinValue);
         }
         Ok(())
@@ -216,15 +218,24 @@ fn parse_decimal(s: &str, decimals: u32) -> Result<u64, NumError> {
             .and_then(|v| v.checked_add(u64::from(b - b'0')))
             .ok_or_else(overflow)?;
     }
-    v.checked_mul(10u64.pow(decimals - frac_len))
-        .ok_or_else(overflow)
+    scale_up(v, decimals - frac_len).ok_or_else(overflow)
+}
+
+/// Zero fits at any scale, even if one whole unit does not.
+fn scale_up(value: u64, decimals: u32) -> Option<u64> {
+    if value == 0 {
+        return Some(0);
+    }
+    value.checked_mul(10_u64.checked_pow(decimals)?)
 }
 
 /// The lots whose `f64` value is the one `s` prints or directly next to it.
 #[cold]
 fn float_noise_to_lots(s: &str, decimals: u32) -> Option<u64> {
     let printed: f64 = s.parse().ok()?;
-    let nearest = format!("{printed:.*}", decimals as usize);
+    // Every finite f64 is an integer multiple of 2^-1074, so printing
+    // any more decimals would only pad the result with zeros.
+    let nearest = format!("{printed:.*}", decimals.min(1074) as usize);
     let lots = parse_decimal(&nearest, decimals).ok()?;
     let exact: f64 = nearest.parse().ok()?;
     (exact.to_bits().abs_diff(printed.to_bits()) <= 1).then_some(lots)
@@ -234,7 +245,8 @@ fn oxford_fixed(enc: u32, decimals: u32) -> Result<u64, NumError> {
     let src_dec = enc >> 29;
     let mantissa = u64::from(enc & 0x1FFF_FFFF);
     if src_dec <= decimals {
-        Ok(mantissa * 10u64.pow(decimals - src_dec))
+        scale_up(mantissa, decimals - src_dec)
+            .ok_or_else(|| NumError::Overflow(format!("{enc:#x}")))
     } else {
         let div = 10u64.pow(src_dec - decimals);
         if mantissa % div == 0 {
@@ -249,6 +261,31 @@ fn oxford_fixed(enc: u32, decimals: u32) -> Result<u64, NumError> {
 #[allow(clippy::decimal_bitwise_operands)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_scales_do_not_wrap_or_panic() {
+        let wide = Scale {
+            px_decimals: 20,
+            sz_decimals: 20,
+        };
+        assert_eq!(wide.parse_px("0"), Ok(Px(0)));
+        assert_eq!(wide.parse_sz("0.1"), Ok(Sz(10_000_000_000_000_000_000)));
+        assert_eq!(wide.parse_sz("1"), Err(NumError::Overflow("1".into())));
+        assert_eq!(wide.oxford_px(0), Ok(Px(0)));
+        assert_eq!(wide.oxford_sz(1), Err(NumError::Overflow("0x1".into())));
+        assert_eq!(
+            wide.oxford_sz((1 << 29) | 2),
+            Err(NumError::Overflow("0x20000002".into()))
+        );
+        assert_eq!(
+            wide.check_order(Px(123_456), Sz(1)),
+            Err(OrderRuleError::Tick)
+        );
+        assert_eq!(
+            wide.check_order(Px(1), Sz(u64::MAX)),
+            Err(OrderRuleError::MinValue)
+        );
+    }
 
     #[test]
     fn parses_decimals_exactly() {
