@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal
 
 
 def _positive(x):
@@ -74,7 +74,7 @@ class OwnBook:
                 or side not in ("bid", "ask")
             ):
                 raise ValueError("invalid L4 row")
-            rank = -price if side == "bid" else price
+            rank = price.copy_negate() if side == "bid" else price
             if side in last and rank < last[side]:
                 raise ValueError("expected best first")
             last[side] = rank
@@ -110,9 +110,10 @@ class OwnBook:
 
     def levels(self, view="external"):
         totals = {}
+        exact = Context(prec=MAX_PREC)
         for o in self.orders(view):
             key = o.side, o.price
-            totals[key] = totals.get(key, Decimal(0)) + o.size
+            totals[key] = exact.add(totals.get(key, Decimal(0)), o.size)
         return totals
 
     def sweep(self, taker: Owner, side, limit, size, *, taker_ppm=0):
@@ -127,6 +128,10 @@ class OwnBook:
         fills = []
         canceled = []
         unknown = None
+        # A rounded remainder can create or destroy liquidity for the next
+        # sweep. Keep all book arithmetic independent of caller precision.
+        exact = Context(prec=MAX_PREC)
+        rate = Decimal(f"{taker_ppm}e-6")
         for maker in self.orders():
             if maker.side == side:
                 continue
@@ -147,14 +152,14 @@ class OwnBook:
                     taker,
                     qty,
                     maker.owner.account in self.desk,
-                    maker.price * qty * taker_ppm / 1000000,
+                    exact.multiply(exact.multiply(maker.price, qty), rate),
                 )
             )
             if qty == maker.size:
                 del self._orders[maker.oid]
             else:
-                self._orders[maker.oid] = replace(maker, size=maker.size - qty)
-            remaining -= qty
+                self._orders[maker.oid] = replace(maker, size=exact.subtract(maker.size, qty))
+            remaining = exact.subtract(remaining, qty)
             if not remaining:
                 break
         return Sweep(tuple(fills), tuple(canceled), remaining, unknown)
