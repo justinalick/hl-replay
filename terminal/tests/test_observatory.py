@@ -500,6 +500,21 @@ def test_pretrade_only_is_censored(db):
     assert r["pending_usd"] == 100
 
 
+@pytest.mark.parametrize(
+    ("end_mid", "group"), [(100050, "high_vol"), (100040, "normal_vol")]
+)
+@pytest.mark.parametrize("start", [[99890], [99996, 99999]])
+def test_volatility_threshold_after_old_moves_expire(db, end_mid, group, start):
+    # At 1100 ms only the move from 100000 remains in the trailing second.
+    store.append(
+        db,
+        [book(t, p) for t, p in enumerate(start)]
+        + [book(100, 100000), book(700, end_mid), trade(1100)],
+    )
+    groups = result(db, max_quote_age_ms=1000)["coverage_by_group"]
+    assert groups[group]["prints"] == 1
+
+
 def test_time_block_bootstrap(db):
     store.append(
         db,

@@ -8,6 +8,11 @@ from .markouts import Print, Stats
 from .scanner import book_values
 from .timing import MS, stamp
 
+# Decimal's default precision leaves 26 fractional digits for squared moves
+# up to 25 bp². Add and remove those contributions as integers so expired
+# moves cannot shift a later window across the 5 bp threshold.
+VARIANCE_SCALE = 10**26
+
 
 def positive(value):
     n = float(value)
@@ -52,7 +57,7 @@ class Market:
         self.last = self.latest = self.quote = None
         self.session = self.closes = 0
         self.moves = deque()
-        self.variance = 0.0
+        self.variance = 0
         self.counts = defaultdict(int)
         self.pending = {h: deque() for h in horizons}
         self.stats = {h: defaultdict(float) for h in horizons}
@@ -66,7 +71,7 @@ class Market:
         self.counts[reason] += 1
         self.latest = self.quote = None
         self.moves.clear()
-        self.variance = 0.0
+        self.variance = 0
         self.session += 1
         self.closes = 0
         for h, q in self.pending.items():
@@ -161,7 +166,9 @@ class Market:
             )
             regime = "unknown_vol"
             if pre is not None and self.moves:
-                regime = "high_vol" if self.variance >= 25 else "normal_vol"
+                regime = (
+                    "high_vol" if self.variance >= 25 * VARIANCE_SCALE else "normal_vol"
+                )
             fill = Print(
                 row["seq"],
                 t,
@@ -186,8 +193,10 @@ class Market:
             self.reset("invalid_books")
             return
         mid = (Decimal(str(data["bids"][0][0])) + Decimal(str(data["asks"][0][0]))) / 2
-        if self.quote and t - self.quote[0] <= min(self.age, 1000 * MS):
-            move = float((mid - self.quote[1]) * 10000 / self.quote[1]) ** 2
+        if self.marks and self.quote and t - self.quote[0] <= min(self.age, 1000 * MS):
+            # A single move at or above 5 bp already qualifies the window.
+            change = (mid - self.quote[1]) * 10000 / self.quote[1]
+            move = round(min(abs(change), 5) ** 2 * VARIANCE_SCALE)
             self.moves.append((t, move))
             self.variance += move
         self.quote = (t, mid, b, row["seq"])
