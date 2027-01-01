@@ -54,6 +54,18 @@ def src_idx(source, field):
     return SRC0 + 2 * SOURCES.index(source) + (0 if field == "size" else 1)
 
 
+def check_hour(data, name, *, latency=False):
+    """Validate the study_sums identity before pooling by filename."""
+    if data.get("label") != name:
+        sys.exit(f"{name}: sums label does not match the requested hour")
+    if latency:  # latency_sums has no coin or horizon fields
+        return
+    if data.get("coin") != name.split("_")[0]:
+        sys.exit(f"{name}: sums coin does not match the requested market")
+    if data.get("horizons_ns") != [0, 10**9, 10**10, 60 * 10**9]:
+        sys.exit(f"{name}: unexpected markout horizons")
+
+
 def vec(minute):
     v = np.zeros(WIDTH)
     by_source = minute["joint_ioc"].get("by_source")
@@ -176,6 +188,7 @@ def main():
             continue
         coin, day, hour = m.groups()
         d = json.loads(f.read_text())
+        check_hour(d, f.stem)
         if d["queue_model"]["mismatches"] or d["study"]["anomalies"]:
             sys.exit(f"{f.name}: mismatches or anomalies; the plan forbids using it")
         vs = np.array([vec(x) for x in d["minutes"]])

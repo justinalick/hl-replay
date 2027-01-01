@@ -82,6 +82,7 @@ def load(a):
             sys.exit(f"missing {p}")
         with open(p) as fh:
             d = json.load(fh)
+        m9.check_hour(d, name)
         bad = [w["blocks"] for w in d["windows"] if w["anomalies"]]
         if bad:
             sys.exit(f"{name}: queue anomalies at windows {bad}; find the cause first (plan)")

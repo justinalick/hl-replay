@@ -91,7 +91,9 @@ def load(a):
         if not p.exists():
             sys.exit(f"missing {p}")
         with open(p) as fh:
-            hours[name] = vector(json.load(fh))
+            d = json.load(fh)
+        m9.check_hour(d, name)
+        hours[name] = vector(d)
     return hours
 
 
