@@ -230,6 +230,10 @@ struct FillEv<'a> {
     oid: u64,
     #[serde(default)]
     crossed: bool,
+    #[serde(default, borrow)]
+    tid: Option<&'a RawValue>,
+    #[serde(default, borrow)]
+    dir: Option<&'a RawValue>,
 }
 
 /// The chain blocks of the scanned files and where your orders landed in
@@ -465,8 +469,20 @@ fn scan_fills<S: BuildHasher>(
                 )));
             }
         }
+        // Either leg can identify a transfer away from the book, even
+        // when the other leg's order is the only one in the send log.
+        let transfers: FxHashSet<_> = l
+            .events
+            .iter()
+            .filter(|(_, f)| f.coin == coin && crate::node::known_transfer(f.dir))
+            .filter_map(|(_, f)| f.tid.map(RawValue::get))
+            .collect();
         for (_, f) in l.events {
-            if f.coin != coin || !oids.contains(&f.oid) {
+            if f.coin != coin
+                || !oids.contains(&f.oid)
+                || crate::node::known_transfer(f.dir)
+                || f.tid.is_some_and(|tid| transfers.contains(tid.get()))
+            {
                 continue;
             }
             s.traded.insert((f.oid, at));
