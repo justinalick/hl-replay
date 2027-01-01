@@ -279,13 +279,28 @@ def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
         total = exact.add(Decimal(str(left)), Decimal(str(right)))
         totals[ts] = total
         mids.append(float(exact.multiply(total, half)))
+
+    def feature(name, a, b, expression):
+        # Integer adapters can wrap on subtraction, addition or scaling.
+        # Preserve one-lot and one-tick differences above float precision.
+        if not (f[a].dtype.is_integer() and f[b].dtype.is_integer()):
+            return expression.alias(name)
+        spread = name == "spread_bps"
+        scale = 20_000 if spread else 1
+        values = [
+            None if left is None or right is None or left + right <= 0 or (spread and left <= right)
+            else (left - right) * scale / (left + right)
+            for left, right in zip(f[a], f[b])
+        ]
+        return pl.Series(name, values, dtype=pl.Float64)
+
     f = f.with_columns(
         pl.lit(replay._coin).alias("market"),
         pl.Series("mid", mids, dtype=pl.Float64),
-        pl.when(x + y > 0).then((x - y) / (x + y)).alias("imbalance"),
+        feature("imbalance", "bid_sz_0", "ask_sz_0", pl.when(x + y > 0).then((x - y) / (x + y))),
         pl.col("ts_ns").cast(pl.Int64),
     )
-    f = f.with_columns(((ask - bid) * 10000 / pl.col("mid")).alias("spread_bps"))
+    f = f.with_columns(feature("spread_bps", "ask_px_0", "bid_px_0", (ask - bid) * 10000 / pl.col("mid")))
     labels = (
         f.select(
             "market",
