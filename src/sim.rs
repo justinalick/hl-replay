@@ -2559,9 +2559,6 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         });
     };
     for (i, e) in events.iter().enumerate() {
-        if i > 0 && e.ts_ns != events[i - 1].ts_ns {
-            check(&mut twins, &mut v, e.seq);
-        }
         for (&oid, t) in &mut twins {
             // A filled twin may still collect size owed to it later in the
             // same block; a canceled one stops at its cancel.
@@ -2589,8 +2586,13 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
             }
             _ => {}
         }
+        // Like replay::next_block, close a height even if the next one
+        // shares its timestamp. A later cancel cannot settle this block.
+        let next = events.get(i + 1);
+        if next.is_none_or(|n| n.ts_ns != e.ts_ns || n.block != e.block) {
+            check(&mut twins, &mut v, next.map_or(u64::MAX, |n| n.seq));
+        }
     }
-    check(&mut twins, &mut v, u64::MAX);
     v.anomalies += twins.values().map(|t| t.q.anomalies()).sum::<u64>();
     Ok(v)
 }
@@ -3027,6 +3029,40 @@ mod tests {
     #[test]
     fn a_trade_behind_us_with_no_reason_is_an_anomaly() {
         assert_eq!(skipped_ahead(false), (Sz(0), Sz(0), 1));
+    }
+
+    #[test]
+    fn queue_validation_checks_no_blocks_for_an_empty_stream() {
+        assert_eq!(
+            validate_queue_model(&Book::default(), &[]).unwrap().blocks,
+            0
+        );
+    }
+
+    #[test]
+    fn queue_validation_settles_owed_size_only_within_one_height() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, BID, 100, 2);
+        e.add(10, 2, BID, 100, 3);
+        e.fill(20, 2, BID, 100, 3, 1);
+        e.gone(20, 1, BID, 100, RemoveReason::SystemCancel(12));
+        for (event, height) in e.0.iter_mut().zip([1, 1, 2, 2]) {
+            event.block = Some(height);
+        }
+        // The engine cancel explains the skipped order within the block.
+        let same = validate_queue_model(&Book::default(), &e.0).unwrap();
+        assert_eq!(
+            (same.blocks, same.anomalies, same.mismatch_count),
+            (2, 0, 0)
+        );
+
+        // A cancel one height later cannot explain the earlier fill.
+        e.0[3].block = Some(3);
+        let later = validate_queue_model(&Book::default(), &e.0).unwrap();
+        assert_eq!(
+            (later.blocks, later.anomalies, later.mismatch_count),
+            (3, 1, 2)
+        );
     }
 
     /// The same two streams through the queue-model check.
