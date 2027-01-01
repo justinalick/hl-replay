@@ -905,15 +905,19 @@ impl Observer for State {
         // A batch ends the counterfactual's batch, or with a window of n
         // blocks, the last batch of every n-th block does.
         let ends = self.window <= 1 || (b.last && (b.block + 1).is_multiple_of(self.window));
-        for i in self.owing.drain(..) {
-            let t = &mut self.twins[i];
-            t.joint.end_block();
-            t.joint_ioc.end_block();
-            // Count at settlement, including a partial final window.
-            // A twin can appear here several times. Only the first visit
-            // can find unpaid lots on its independent queue.
-            self.anomalies += u64::from(t.q.owed().0 > 0);
-            t.q.end_block();
+        // Merged windows retain twins across batches. A later batch
+        // can still explain a trade, but only within the same block.
+        if ends || b.last {
+            for i in self.owing.drain(..) {
+                let t = &mut self.twins[i];
+                t.joint.end_block();
+                t.joint_ioc.end_block();
+                // Count at settlement, including a partial final window.
+                // A twin can appear here several times. Only the first visit
+                // can find unpaid lots on its independent queue.
+                self.anomalies += u64::from(t.q.owed().0 > 0);
+                t.q.end_block();
+            }
         }
         if ends {
             self.twins.clear();
