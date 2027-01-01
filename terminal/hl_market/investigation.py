@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from fractions import Fraction
 from html import escape
 
 from . import l4, store
@@ -37,9 +38,10 @@ def investigate(db, seq, end, radius, source, clock):
             event = {**d, **event}
             if not d.get("bootstrap"):
                 available = True
-                flow += (
-                    float(d["px"]) * float(d["sz"]) * (1 if d["side"] == "B" else -1)
-                )
+                # A split print can exactly offset another trade. Round
+                # only the final balance in this bounded report window.
+                usd = Fraction(str(d["px"])) * Fraction(str(d["sz"]))
+                flow += usd if d["side"] == "B" else -usd
         elif k == "book":
             b = book(d)
             event["block"] = d.get("block")
@@ -74,7 +76,7 @@ def investigate(db, seq, end, radius, source, clock):
     return {
         "coin": coin,
         "at_seq": seq,
-        "signed_usd": flow if available else None,
+        "signed_usd": float(flow) if available else None,
         "timeline": timeline,
     }
 
