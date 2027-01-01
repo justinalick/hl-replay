@@ -87,6 +87,28 @@ def test_holdout_and_latency_prefix():
         walk_forward({1: paths[1], 2: paths[2][:-1]}, 1, 1)
 
 
+def test_walk_forward_scores_a_winning_unhedged_path_named_none():
+    def path(train, test):
+        ledger = Ledger("USD", {})
+        ledger.snapshot(0, {}, {})
+        for i, amount in enumerate((train, test), 1):
+            ledger.funding(i, i, ("X", "USD"), amount)
+            ledger.snapshot(i, {}, {})
+        return ledger.series
+
+    paths = {None: path(5, -8), "hedge": path(1, 3)}
+    (fold,) = walk_forward(paths, 1, 1)
+    assert fold["choice"] is None
+    assert fold["test"]["net"] == -8
+
+    # Only a lack of eligible paths should leave the fold unscored.
+    ledger = Ledger("USD", {("X", "EUR"): 1})
+    for i in range(3):
+        ledger.snapshot(i, {}, {})
+    (fold,) = walk_forward({None: ledger.series}, 1, 1)
+    assert fold["test"] is None
+
+
 def test_failed_execution_does_not_post_cash_or_consume_key():
     instrument = ("X", "USD", "SOL")
     ledger = Ledger("USD", {instrument[:2]: 1000})

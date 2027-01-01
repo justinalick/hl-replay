@@ -308,7 +308,8 @@ def walk_forward(paths, train, test):
         training = {k: summary(rows[i - train : i + 1]) for k, rows in data.items()}
         eligible = [k for k, r in training.items() if not r["unmarked"]]
         choice = max(eligible, key=lambda k: training[k]["net"]) if eligible else None
-        sample = data[choice][i : i + test + 1] if choice is not None else None
+        # None can itself name a policy, such as the unhedged baseline.
+        sample = data[choice][i : i + test + 1] if eligible else None
         folds.append(
             {
                 "cut": next(iter(data.values()))[i].ns,
