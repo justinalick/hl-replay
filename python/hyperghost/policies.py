@@ -24,7 +24,8 @@ def compare(
     priority_bps=(),
 ):
     """Decision and deadline are zero-based coin-active block indices."""
-    for name, value in (("start", start), ("deadline", deadline), ("latency", latency),
+    for name, value in (("size", size), ("limit", limit),
+                        ("start", start), ("deadline", deadline), ("latency", latency),
                         ("maker_bps", maker_bps), ("taker_bps", taker_bps)):
         if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
             raise ValueError(f"{name} must be numeric, not a boolean")
