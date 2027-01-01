@@ -1110,7 +1110,7 @@ pub fn off_book(dir: Option<&RawValue>) -> bool {
 /// Whether `dir` is a transfer known never to touch the book. A label that
 /// is neither this nor a book trade's is judged by the diffs: if one shows
 /// the order trading, it traded.
-fn known_transfer(dir: Option<&RawValue>) -> bool {
+pub(crate) fn known_transfer(dir: Option<&RawValue>) -> bool {
     dir.is_some_and(|d| {
         let d = d.get().trim_matches('"');
         d.starts_with("Liquidated ") || matches!(d, "Auto-Deleveraging" | "Net Child Vaults")
