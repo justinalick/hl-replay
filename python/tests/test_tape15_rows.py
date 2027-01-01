@@ -21,6 +21,7 @@ class Tape:
 class Named:
     def __init__(self, rows):
         self.rows = rows
+        self.columns = list(rows[0])
 
     def iter_rows(self, *, named):
         assert named
