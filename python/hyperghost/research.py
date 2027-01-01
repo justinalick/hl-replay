@@ -291,7 +291,7 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
     max_age_ns = _duration_ns(max_age_ms, "reference age")
     # Hold each price alongside its integer clock so as-of lookups cannot
     # round a later quote down to the observation time at epoch scale.
-    reference = tuple(reference)
+    quotes = []
     ref_times = []
     for r in reference:
         t = r["ts_ns"]
@@ -304,6 +304,8 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         if ref_times and t <= ref_times[-1]:
             raise ValueError("reference times must be strictly ordered")
         ref_times.append(t)
+        # A streaming adapter may reuse one mapping for every row.
+        quotes.append({"px": r.get("px"), "closed": r.get("closed")})
     rows = replay.top_of_book().to_dicts()
     if len(rows) < 2:
         raise ValueError("insufficient history")
@@ -325,7 +327,7 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         t = first + (last - first) * i // samples
         cost = replay.cost("buy", time_ns=t, quote_budget=budget)
         j = bisect_right(ref_times, t) - 1
-        r = reference[j] if j >= 0 else None
+        r = quotes[j] if j >= 0 else None
         age = t - ref_times[j] if r else None
         status, basis = _reference_basis(r, age, max_age_ns, multiplier, cost["mid"])
         observations.append(
