@@ -40,6 +40,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -149,9 +150,16 @@ def fetch_parts(name, jobs, pool):
 
 
 def header(h):
-    name = h[:100].rstrip(b"\0").decode()
-    size = int(h[124:136].rstrip(b"\0 ") or b"0", 8)
-    return name, size
+    """Decode one block, checking its checksum and including any ustar prefix."""
+    try:
+        member = tarfile.TarInfo.frombuf(h, "utf-8", "strict")
+    except tarfile.EOFHeaderError:
+        return "", 0
+    except tarfile.HeaderError as exc:
+        sys.exit(f"invalid tar header: {exc}")
+    if member.size < 0:
+        sys.exit("negative tar member size")
+    return member.name, member.size
 
 
 @contextmanager
