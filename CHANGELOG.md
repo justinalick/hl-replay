@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Markout horizons require whole blocks. Research reports require a boolean to include private order traces. Holdout samples, fee inputs, delay seeds and policy clocks reject ambiguous values. Archive sweeps and walk-forward backtests reject windows that disagree with the replayed checkpoints. For first-block fills, segmented PnL attribution needs the opening midpoint when no replay is supplied.
+
 - Python strategy callbacks reject boolean order identifiers, prices and quantities. Simulation rejects boolean fees, priority rates, reference prices, latencies and seeds, and caps post-only priority rates at 100%. Measured delays require whole sample timestamps and block counts. Rolling fee cuts must be chronological even within one day. Backtest reports check replay bounds and funding timestamps.
 
 - CLI reports reject mixed directory and explicit file inputs and conflicting market selections or size precision. Research source and option JSON must contain objects with unique fields and finite numbers. MCP tools now reject extra arguments and values outside their published schemas. Refreshing a changed MCP window successfully expires its previous ID.
@@ -197,6 +199,8 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- Research runs isolate nested strategy settings, order archive intervals by block and check replay windows before attributing PnL. Holdout reports identify observation boundaries and preserve small unmatched quantities. Policy reports record their slice counts and fee settings. Archive reports retain the fingerprint of the selected paths. Forecast models reject coefficients that overflow their working precision or the bound on clipped scores.
 
 - Simulation records the fees, block delays and seeds it used and applies priority leads before saturating arrival blocks. Backtests preserve small fees when inventory offsets cash. Execution traces identify late cancel misses on rejected and expired orders. Shadow comparisons use accepted maker ticks, check reported liquidity roles and validate snapshot flags and depth.
 
@@ -259,11 +263,15 @@
 
 ### Changed results
 
+- Bad-fill features now use the age at the previous block close. The old calculation included the wait for the fill block. On the SOL fixture, 628 of 722 scores changed and the mean fell from 0.434668 to 0.434536. The [July coefficients and published results](docs/order-outcomes.md) still reflect the original age convention. The first-block spread calculation now uses the opening book, which can move value between spread and markout without changing net PnL.
+
 - The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. Sizing waits for a positive bid and ask. The historical study has not been rerun.
 - Equal queue depths share a fill-curve bin. Cohort recovery includes exact 50% and 90% ties. Lead-lag correlation is undefined when either return series is constant.
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Prediction rows reuse queue positions within a book snapshot. Scoring resolves feature positions once, and holdout breakdowns reuse verified totals and midpoint columns. Order histories avoid repeated book reconstruction, receipt grids skip stale periods and backtest intervals avoid repeating a correlation calculation.
 
 - The simulator compacts batched replacements once per phase, reuses repeated priority rankings, skips idle maker work and collects fill heights during replay. Repeated seed sweeps reuse measured delay summaries. Fee accounting groups volume by scale, and execution traces copy fill fields once. Small batches and mixed-rate workloads can see less benefit or run slightly slower.
 
