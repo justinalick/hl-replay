@@ -1075,24 +1075,22 @@ class _Replay:
 
         return json.loads(self._session.priority_fees(alo_rates))
 
-    def _in_verified_range(self, block) -> None:
+    def _verified_height(self, block) -> int | None:
         """Refuse a block height the data was not verified at. Node data
         is checked from the seed checkpoint to the last one compared; a
         height outside them has no book in this replay, and answering with
         the seed or the last book would put another block's book under the
         height asked for."""
         bounds = self._session.node_bounds
-        if block is None or not bounds:
-            return
-        try:
-            height = index(block)
-        except TypeError:
-            return  # not an integer: the lookup itself reports it
-        if not bounds[0] <= height <= bounds[1]:
+        if block is None:
+            return None
+        height = index(block)
+        if bounds and not bounds[0] <= height <= bounds[1]:
             raise ValueError(
                 f"block {height} is outside the verified range {bounds[0]}..={bounds[1]} of this "
                 f"replay (its seed checkpoint and the last checkpoint compared): there is no book "
                 f"for it here. Load data that covers the block")
+        return height
 
     def cost(self, side: str, *, block=None, time_ns=None, **kwargs) -> dict:
         """Walk the reconstructed book at a block or timestamp without mutation.
@@ -1106,7 +1104,7 @@ class _Replay:
         the returned ``time_ns``.
         """
         import json
-        self._in_verified_range(block)
+        block = self._verified_height(block)
         result = json.loads(self._session.cost_json(_cost_request(side, **kwargs), block, time_ns))
         if time_ns is not None and result["time_ns"] is None:
             import warnings
@@ -1137,7 +1135,7 @@ class _Replay:
         before the first event gives the seed book and one after the last
         event the last book.
         """
-        self._in_verified_range(block)
+        block = self._verified_height(block)
         cols, _height, _ts = self._session.book_at(block, time_ns)
         # Empty seed books still need a typed key for joins with events.
         if not cols["oid"]:
@@ -1152,7 +1150,7 @@ class _Replay:
         """The best ``depth`` price levels per side after the block:
         ``side``, ``px``, ``sz`` (total) and ``orders`` (count). Blocks
         and times are bounded as in :meth:`book_at`."""
-        self._in_verified_range(block)
+        block = self._verified_height(block)
         cols = self._session.l2_at(depth, block, time_ns)
         if not cols["orders"]:
             return pl.DataFrame(schema={
@@ -1166,7 +1164,7 @@ class _Replay:
         ``.gz``), so it can seed a later replay. Returns the block height,
         when the data has heights. Blocks and times are bounded as in
         :meth:`book_at`; nothing is written for a block outside the range."""
-        self._in_verified_range(block)
+        block = self._verified_height(block)
         return self._session.save_l4(str(path), coin, block, time_ns)
 
     def save_hftbacktest(self, path: str | PathLike[str], feed_latency_ns: int = 0) -> dict[str, int]:
