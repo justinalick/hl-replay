@@ -96,7 +96,7 @@ fn generate(seed: u64) -> Value {
 pub(super) fn seeded(seed: u64, args: &[String]) -> Result<bool, String> {
     let inputs = generate(seed);
     if matches!(args, [s] if s=="--vectors") {
-        println!("{inputs}");
+        reportln!("{inputs}");
         return Ok(true);
     }
     let suite = serde_json::from_value(inputs).map_err(|e| e.to_string())?;
@@ -164,7 +164,7 @@ pub(super) fn run(suite: &Suite, source: &str, args: &[String]) -> Result<bool, 
         traces,
     };
     let Some(path) = input else {
-        println!("{}", json!(reference));
+        reportln!("{}", json!(reference));
         return Ok(true);
     };
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
@@ -176,6 +176,6 @@ pub(super) fn run(suite: &Suite, source: &str, args: &[String]) -> Result<bool, 
         return Err(format!("expected schema 1 trace for {source}"));
     }
     let (ok, report) = compare(&reference, &other);
-    println!("{report}");
+    reportln!("{report}");
     Ok(ok)
 }

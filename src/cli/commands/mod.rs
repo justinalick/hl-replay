@@ -1,4 +1,26 @@
 //! Shared report entry points. All input is local.
+// Make short writes and flush failures visible to the caller. A single
+// lock keeps concurrent library calls from interleaving a formatted row.
+fn write_report(args: std::fmt::Arguments<'_>) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    out.write_fmt(args)
+        .and_then(|()| out.flush())
+        .map_err(|err| format!("writing stdout: {err}"))
+}
+
+macro_rules! report {
+    ($($arg:tt)*) => {
+        $crate::cli::commands::write_report(format_args!($($arg)*))?
+    };
+}
+
+macro_rules! reportln {
+    ($($arg:tt)*) => {
+        report!("{}\n", format_args!($($arg)*))
+    };
+}
+
 mod fill_test;
 mod forecast;
 mod holdout;
@@ -68,13 +90,13 @@ pub(super) fn needs_tools(cmd: &str) -> String {
 #[cfg(feature = "tools")]
 fn benchmark(args: &[String]) -> Result<bool, String> {
     match args {
-        [s] if s == "--uncertainty" => println!("{}", benchmark::uncertainty()?),
-        [s] if s == "--html" => print!("{}", benchmark::HTML),
-        [s] if s == "--csv" => print!("{}", benchmark::HOURS),
-        [s] if s == "--inputs" => print!("{}", benchmark::INPUTS),
+        [s] if s == "--uncertainty" => reportln!("{}", benchmark::uncertainty()?),
+        [s] if s == "--html" => report!("{}", benchmark::HTML),
+        [s] if s == "--csv" => report!("{}", benchmark::HOURS),
+        [s] if s == "--inputs" => report!("{}", benchmark::INPUTS),
         [s, p] if s == "--verify" => {
             let v = benchmark::verify(std::path::Path::new(p))?;
-            println!("{v}");
+            reportln!("{v}");
             return Ok(
                 v["mismatches"] == serde_json::json!([]) && v["missing"] == serde_json::json!([])
             );
@@ -102,6 +124,10 @@ fn review(_: &mut Flags) -> Result<Value, String> {
 }
 
 fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        reportln!("{}", super::help_for(Some(cmd)));
+        return Ok(true);
+    }
     if cmd == "forecast" {
         return forecast::run(args);
     }
@@ -145,18 +171,14 @@ fn run(cmd: &str, args: &[String]) -> Result<bool, String> {
         return Err("unknown option".into());
     }
     if compact {
-        println!("{report}");
+        reportln!("{report}");
     } else {
-        println!("{report:#}");
+        reportln!("{report:#}");
     }
     Ok(true)
 }
 
 pub(super) fn command(cmd: &str, args: &[String]) -> ExitCode {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{}", super::help_for(Some(cmd)));
-        return ExitCode::SUCCESS;
-    }
     match run(cmd, args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

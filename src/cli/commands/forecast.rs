@@ -173,7 +173,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         timing,
     )?;
     result["coin"] = json!(coin);
-    println!("{result}");
+    reportln!("{result}");
     Ok(true)
 }
 

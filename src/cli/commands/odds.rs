@@ -166,7 +166,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if detail {
         report["rows"] = json!({"orders": placed, "fills": hits});
     }
-    println!("{report}");
+    reportln!("{report}");
     Ok(true)
 }
 
