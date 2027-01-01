@@ -404,7 +404,8 @@ def stream_trades(coin, date, hour, t_first, cutoff):
             # Other coins only matter for their time (the sort check and
             # the cutoff): read it without parsing the line.
             m = TIME.search(line) if other_coin(line, want) else None
-            if m:
+            # A nested timestamp may precede the actual trade time.
+            if m and line.count(b'"time"') == 1:
                 t = time_ns(m.group(1).decode())
                 if t < prev:
                     sys.exit("trades are not sorted by time; window cut would be wrong")

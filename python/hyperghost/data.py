@@ -1242,7 +1242,8 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
             *lines, buf = buf.split(b"\n")
             for line in lines:
                 m = _TIME.search(line) if _other_coin(line, want) else None
-                if m:
+                # A nested timestamp may precede the actual trade time.
+                if m and line.count(b'"time"') == 1:
                     t = _time_ns(m.group(1).decode())
                     if t < prev:
                         raise FetchError("trades are not sorted by time; the window cut would be wrong")
