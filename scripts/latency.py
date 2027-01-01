@@ -82,6 +82,7 @@ def load(a):
             sys.exit(f"missing {p}")
         with open(p) as fh:
             d = json.load(fh)
+        m9.check_hour(d, name, latency=True)
         anomalies = sum(q["anomalies"] for q in d["quoter"])
         if anomalies:
             sys.exit(f"{name}: {anomalies} queue anomalies; find the cause first (plan)")
