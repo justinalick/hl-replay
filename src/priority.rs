@@ -45,7 +45,7 @@ use crate::book::Book;
 use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 use crate::replay::{Observer, Replay, ReplayError};
-use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_end, outbid_tail};
+use crate::sim::{ALO_PRIORITY_WINDOW_NS, alo_window_open, outbid_tail};
 
 /// Priority rate units: the `p` of a grouping is this many per 1.
 pub const RATE_DENOM: u64 = 100_000_000;
@@ -765,7 +765,7 @@ impl Observer for Placed<'_> {
                 };
                 let is_young = |x: u64| {
                     let placed = self.added.get(&x);
-                    placed.is_some_and(|&t| alo_window_end(t) > e.ts_ns)
+                    placed.is_some_and(|&t| alo_window_open(t, e.ts_ns))
                 };
                 let rule = place(&is_young);
                 let uncut = place(&|x| self.added.contains_key(&x));

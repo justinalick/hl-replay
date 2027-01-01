@@ -91,10 +91,14 @@ use crate::replay::{Batch, Block, Observer, Replay, ReplayError};
 /// (`docs/fidelity-paid.md`).
 pub const ALO_PRIORITY_WINDOW_NS: u64 = 400_000_000;
 
-/// The first block time at which an order placed at block time `ts_ns` is
-/// out of the priority window ([`ALO_PRIORITY_WINDOW_NS`]).
-pub(crate) fn alo_window_end(ts_ns: u64) -> u64 {
-    (ts_ns - ts_ns % 1_000_000).saturating_add(ALO_PRIORITY_WINDOW_NS)
+/// First whole millisecond outside the placement window. The end can
+/// exceed the range of nanosecond timestamps, even when both inputs fit.
+fn alo_window_end_ms(ts_ns: u64) -> u64 {
+    ts_ns / 1_000_000 + ALO_PRIORITY_WINDOW_NS / 1_000_000
+}
+
+pub(crate) fn alo_window_open(placed: u64, now: u64) -> bool {
+    now / 1_000_000 < alo_window_end_ms(placed)
 }
 
 /// Start of the UTC day order priority fees went live on mainnet,
@@ -195,9 +199,9 @@ pub struct Queue {
     ahead_oids: FxHashSet<u64>,
     /// The historical order a twin stands in for ([`Self::in_place_of`]).
     own: Option<u64>,
-    /// End of this order's post-only priority window
+    /// End of this order's post-only priority window in milliseconds
     /// ([`Self::placed_without_fee`]).
-    tail_until: Option<u64>,
+    tail_until_ms: Option<u64>,
     owed: u64,
     anomalies: u64,
     hidden: Option<u64>,
@@ -211,7 +215,7 @@ pub struct Queue {
     /// this order any more.
     outbid: Vec<(u64, u64)>,
     /// The hypothetical orders this one outbid ([`Self::went_ahead_of`]):
-    /// for each, whether it has stopped resting and the end of its window.
+    /// for each, whether it has stopped resting and the end of its window in ms.
     /// One that still rests locks this order's place as those in `outbid`
     /// do.
     outbid_own: Vec<(Arc<AtomicBool>, u64)>,
@@ -272,7 +276,7 @@ impl Queue {
             ahead: 0,
             ahead_oids: FxHashSet::default(),
             own: None,
-            tail_until: None,
+            tail_until_ms: None,
             owed: 0,
             anomalies: 0,
             hidden: None,
@@ -298,7 +302,7 @@ impl Queue {
     /// ahead of it, as Hyperliquid would sort it.
     #[must_use]
     pub fn placed_without_fee(mut self, ts_ns: u64) -> Self {
-        self.tail_until = Some(alo_window_end(ts_ns));
+        self.tail_until_ms = Some(alo_window_end_ms(ts_ns));
         self
     }
 
@@ -315,7 +319,7 @@ impl Queue {
     /// Whether orders behind this one are still worth tracking: only
     /// while its priority window is open.
     fn tracks_behind(&mut self, ts_ns: u64) -> bool {
-        let open = self.tail_until.is_some_and(|t| ts_ns < t);
+        let open = self.window_open(ts_ns);
         if !open && !self.behind.is_empty() {
             self.behind = Vec::new();
         }
@@ -408,7 +412,7 @@ impl Queue {
     /// Whether a later add could still go ahead of this order by priority
     /// at `ts_ns`.
     pub(crate) fn window_open(&self, ts_ns: u64) -> bool {
-        self.tail_until.is_some_and(|t| ts_ns < t)
+        self.tail_until_ms.is_some_and(|t| ts_ns / 1_000_000 < t)
     }
 
     /// Whether an order this one outbid has been on the book for the whole
@@ -420,11 +424,11 @@ impl Queue {
     fn locked_in(&self, ts_ns: u64) -> bool {
         self.outbid
             .iter()
-            .any(|&(_, ts)| alo_window_end(ts) <= ts_ns)
+            .any(|&(_, ts)| !alo_window_open(ts, ts_ns))
             || self
                 .outbid_own
                 .iter()
-                .any(|(gone, until)| *until <= ts_ns && !gone.load(Ordering::Relaxed))
+                .any(|(gone, until)| *until <= ts_ns / 1_000_000 && !gone.load(Ordering::Relaxed))
     }
 
     /// Note that this order went ahead of `older`, a hypothetical order at
@@ -433,7 +437,7 @@ impl Queue {
     /// it rests, it ends the tail behind this order as a historical order
     /// would.
     pub(crate) fn went_ahead_of(&mut self, older: &mut Self) {
-        if let Some(until) = older.tail_until {
+        if let Some(until) = older.tail_until_ms {
             let gone = older.gone.get_or_insert_with(Arc::default);
             self.outbid_own.push((Arc::clone(gone), until));
         }
@@ -2005,7 +2009,7 @@ impl State {
         let young: FxHashMap<u64, u64> = self
             .young
             .iter()
-            .filter(|&&(t, _)| alo_window_end(t) > ts_ns)
+            .filter(|&&(t, _)| alo_window_open(t, ts_ns))
             .map(|&(t, o)| (o, t))
             .collect();
         let level: Vec<(u64, u64)> = book
@@ -2430,7 +2434,7 @@ impl Observer for State {
             while self
                 .young
                 .front()
-                .is_some_and(|&(t, _)| alo_window_end(t) <= e.ts_ns)
+                .is_some_and(|&(t, _)| !alo_window_open(t, e.ts_ns))
             {
                 self.young.pop_front();
             }
