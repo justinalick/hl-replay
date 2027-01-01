@@ -106,17 +106,29 @@ def cancel_to_fill(replay) -> pl.DataFrame:
 
 
 def _ctf(ev: pl.DataFrame) -> pl.DataFrame:
-    # Count each add and removal once, but collapse repeated partial fills
-    # within one order. Seed orders trade under generation zero.
-    ev = ev.with_columns((pl.col("kind") == "add").cast(pl.UInt64).cum_sum().over("oid").alias("_generation"))
+    # When each filled order ID occurs once, every fill identifies a
+    # different order. Otherwise label only IDs that traded, keeping adds
+    # so repeated partial fills and reused order IDs stay distinct.
+    ev = ev.select("side", "kind", "oid", "remove_reason")
+    trades = ev.filter(pl.col("kind") == "fill")
+    if trades["oid"].n_unique() == trades.height:
+        traded_orders = trades
+    else:
+        # Keep full-width IDs and restore event order after the semi join.
+        active = (ev.with_row_index("_row").join(trades.select("oid"), on="oid", how="semi")
+                  .sort("_row"))
+        generation = (pl.col("kind") == "add").cast(pl.UInt64).cum_sum().over("oid")
+        traded_orders = (active.with_columns(generation.alias("_generation"))
+                         .filter(pl.col("kind") == "fill")
+                         .unique(subset=["side", "oid", "_generation"]))
     rows = []
     for side in ("bid", "ask"):
         e = ev.filter(pl.col("side") == side)
         rem = e.filter(pl.col("kind") == "remove")
         cancels = rem.filter(pl.col("remove_reason").is_in(["cancel", "unknown"])).height
         system = rem.filter(pl.col("remove_reason") == "system_cancel").height
-        fills = e.filter(pl.col("kind") == "fill")
-        traded = fills.select("oid", "_generation").n_unique()
+        fills = trades.filter(pl.col("side") == side)
+        traded = traded_orders.filter(pl.col("side") == side).height
         rows.append({"side": side, "adds": e.filter(pl.col("kind") == "add").height,
                      "cancels": cancels, "system_cancels": system, "traded": traded,
                      "fills": fills.height,
