@@ -646,7 +646,8 @@ fn cross_check(
                 report.fills += 1;
                 let trade = trades.get(seen.fills);
                 seen.fills += 1;
-                return check_fill_time(e, after.0, trade, t, report).map_err(|(c, d)| fail(c, d));
+                return check_fill(e, before.0 - after.0, after.0, trade, t, report)
+                    .map_err(|(c, d)| fail(c, d));
             }
             // The join found no trade for this size cut. Only a reduce-only
             // order shrinks without trading (clipped to the position).
@@ -672,14 +673,15 @@ fn cross_check(
 /// A failed check and its detail.
 type Failed = (&'static str, String);
 
-/// The time of a fill against the order that took it. The aggressor of a
+/// A fill against its trade and the time of the taker order. The aggressor of a
 /// trade is the order that just arrived, so the status it arrives with
 /// (`open`, `triggered` for a trigger order, or its only status for an
 /// order that has neither) is in the trade's block. A TWAP slice has no
 /// status: the only second record of its trade's time is the resting
 /// order's `filled` status, which exists only when the trade empties it.
-fn check_fill_time(
+fn check_fill(
     e: &Event,
+    size: u64,
     left: u64,
     trade: Option<&Trade>,
     t: &Tables,
@@ -692,6 +694,19 @@ fn check_fill_time(
             "the joined trades end before this fill".to_owned(),
         ));
     };
+    // Joined is publicly constructible. A trade at the right index
+    // still has to account for this exact book change.
+    if trade.maker_oid != e.oid
+        || trade.ts_ns != e.ts_ns
+        || trade.maker_side != e.side
+        || trade.px != e.px
+        || trade.sz.0 != size
+    {
+        return Err((
+            "every fill has a trade",
+            format!("trade {} does not match this fill", report.fills - 1),
+        ));
+    }
     if trade.taker_twap {
         report.fills_time_confirmed += usize::from(t.has_filled_status(e.oid, left));
         return Ok(());
@@ -1070,6 +1085,13 @@ fn check_takers(
     report: &mut Report,
 ) -> Result<(), Violation> {
     const CHECK: &str = "a taker's trades add up to the size its statuses report";
+    if let Some(extra) = joined.trades.get(report.fills) {
+        return Err(join_violation(&JoinIssue::TradeWithoutFill {
+            index: report.fills,
+            oid: extra.maker_oid,
+            left: joined.trades.len() - report.fills,
+        }));
+    }
     let fail = |oid, detail| Violation {
         check: CHECK,
         seq: None,
@@ -1541,6 +1563,48 @@ mod tests {
         want.sort_unstable();
         tripped.sort_unstable();
         assert_eq!(tripped, want);
+    }
+
+    #[test]
+    fn a_joined_trade_must_still_match_its_fill() {
+        let c = valid();
+        let mut j = c.join();
+        let first = j.trades[0];
+        for trade in [
+            Trade {
+                maker_side: ASK,
+                ..first
+            },
+            Trade {
+                maker_oid: 20,
+                ..first
+            },
+            Trade { ts_ns: 21, ..first },
+            Trade {
+                px: Px(PX + 1),
+                ..first
+            },
+            Trade {
+                sz: Sz(SZ - 1),
+                ..first
+            },
+        ] {
+            j.trades[0] = trade;
+            let err = replay_oxford(&j, &c.statuses, SCALE).unwrap_err();
+            assert_eq!((err.check, err.oid), ("every fill has a trade", Some(10)));
+        }
+    }
+
+    #[test]
+    fn a_trailing_twap_trade_still_needs_a_fill() {
+        let c = valid();
+        let mut j = c.join();
+        let mut extra = j.trades[0];
+        extra.taker_oid = 99;
+        extra.taker_twap = true;
+        j.trades.push(extra);
+        let err = replay_oxford(&j, &c.statuses, SCALE).unwrap_err();
+        assert_eq!((err.check, err.oid), ("every trade has a fill", Some(10)));
     }
 
     #[test]
