@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- `Portfolio` refuses ordinary submits and cancels from `before_match`. Place orders from `on_clock`. Venue interventions can still call `withdraw_all`.
+- Oxford reconciliation rejects manually assembled `Joined` values with mismatched or extra trades. The file join already checked these pairs.
 - `ShadowLimits.reserve` requires an integer cut. A boolean or a rounded float can compare equal to another watermark.
 - In a segmented simulation, `verification.order_statuses` is true only when every node window has status data. The priority rate coverage check spans the whole run.
 - `order-latency` applies both block bounds inclusively to directories and explicit files, and refuses a reversed range. A directory of raw diffs alone can now measure placements.
@@ -173,6 +175,9 @@
 
 ### Fixed
 
+- After a host clock rollback, `DecisionGate` carries elapsed marker age forward across checks and blocks. A corrected clock can delay recovery by up to one age budget.
+- A terminal simulation using the next quote waits for the decision sequence even when a prior quote has the same timestamp. Expired price moves no longer affect classification at the five-basis-point volatility threshold.
+- Own-order latency fits compare absolute errors in lots, preserving ties when the two misses differ only in direction. Hedged ledger walk-forward tests score the holdout when the winning policy key is `None`.
 - Repeated markets in a node batch keep their own scales and checkpoints. A single read with no requested market returns an error.
 - Wide custom scales detect overflow. A priority insertion that overflows a price level returns the book error even with a simulated order waiting there.
 - Simulation reports keep the delay settings used at submission. A parameter sweep resolves equal scores in grid order even when Python considers distinct JSON settings equal.
@@ -182,6 +187,7 @@
 
 ### Faster
 
+- The portfolio TWAP hook checks only its latest child for new fills on each clock tick.
 - Impact sweeps visit queues at the affected price. Paid post-only orders skip historical priority calculations at empty levels. Forecasts reuse queue positions within each block.
 - Summary-only `odds` runs skip detail rows. Node window readers reserve space for full batches, latency reports sort write lags once, idle server turns reuse queue observations and the terminal scanner creates market state once per session.
 
