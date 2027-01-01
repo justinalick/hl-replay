@@ -364,8 +364,8 @@ def _judge(buckets, bucket_s, *, traded=False):
     elif out["verdict"] != "unclear":
         out["text"] += f" It is also larger than the differences between the {days} days explain."
     elif out["low"] > 0 or out["high"] < 0:
-        out["text"] = (f"This result cannot be told apart from luck: it stands out from minute to minute, but the "
-                       f"{days} days differ so much that their interval includes zero.")
+        out["text"] = (f"This result cannot be told apart from luck. The interval for stretches of {size} s "
+                       f"excludes zero, but the interval over {days} days includes zero.")
     return out
 
 
