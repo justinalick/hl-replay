@@ -130,17 +130,21 @@ def route(client, now, units, limit, benchmark, venues, ticks, *, episode=None):
         if now - event.exch_ns > v.ttl_ns:
             continue
         book = event.data
+        cost = sign * 1000000 + v.fee_ppm
         for px, size in (book.asks if sign > 0 else book.bids).items():
             if (px - limit) * sign <= 0:
-                levels.append((px * (sign * 1000000 + v.fee_ppm), name, px, size))
+                levels.append((px * cost, name, px, size))
     allocation = {}
     left = abs(units)
-    for _, name, _, size in sorted(levels):
+    levels.sort()
+    for _, name, _, size in levels:
         lot = venues[name].lot
         take = min(size, left // lot) * lot
         if take:
             allocation[name] = allocation.get(name, 0) + take
             left -= take
+            if not left:
+                break
     orders = []
     for name, size in allocation.items():
         v = venues[name]
