@@ -127,8 +127,14 @@ def explain_order(replay, oid, *, cancel_ns=None):
     for e in rows:
         after = e["size_after"] or 0
         if e["kind"] == "fill" or e["remove_reason"] == "fill":
-            e["executed"] = qty - after
-            filled += qty - after
+            # A valid partial fill such as 90.95 down to 45.9 must
+            # remain on the displayed size grid after subtraction.
+            if isinstance(qty, float) or isinstance(after, float):
+                executed = Fraction(str(qty)) - Fraction(str(after))
+                e["executed"] = float(executed)
+            else:
+                executed = e["executed"] = qty - after
+            filled += executed
             # A remove after a full fill is only book cleanup. A
             # terminal remove with residual size is itself a print.
             if cancel_ns is not None and (e["kind"] == "fill" or qty):
@@ -148,7 +154,7 @@ def explain_order(replay, oid, *, cancel_ns=None):
         "market": replay._coin,
         "matched": True,
         "events": rows,
-        "filled": filled,
+        "filled": float(filled) if isinstance(filled, Fraction) else filled,
         "remaining": qty,
         "cancel_effective_ns": next(
             (x["ts_ns"] for x in rows if x["remove_reason"] == "cancel"), None
