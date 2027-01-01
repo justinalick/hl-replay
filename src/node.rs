@@ -1358,8 +1358,8 @@ pub struct NodeReader {
     to: Option<u64>,
     /// Lowest and highest block of the window the statuses had a line for.
     status_span: Option<(u64, u64)>,
-    /// Whether the statuses had any line, inside the window or not.
-    status_lines: bool,
+    /// Highest status height seen, including lines outside the window.
+    highest_status: Option<u64>,
 }
 
 // Most coins route to one slot. A Source request may repeat the coin at
@@ -1406,7 +1406,7 @@ impl NodeReader {
             from: None,
             to: None,
             status_span: None,
-            status_lines: false,
+            highest_status: None,
         };
         for &(coin, scale) in coins {
             if !keep_repeats && r.index.contains_key(coin) {
@@ -1432,7 +1432,7 @@ impl NodeReader {
     /// A block with an empty events list still counts as a line.
     #[must_use]
     pub const fn has_status_lines(&self) -> bool {
-        self.status_lines
+        self.highest_status.is_some()
     }
 
     /// Keep only blocks `from..=to`. To replay from a checkpoint at height
@@ -1445,7 +1445,8 @@ impl NodeReader {
     }
 
     /// Read the node's order statuses (`--write-order-statuses`, by block)
-    /// for exact times in force and cancel reasons. Optional.
+    /// for exact times in force and cancel reasons. Optional. Successive
+    /// calls append to one stream, including across hourly file boundaries.
     ///
     /// As for diffs and fills, a selected block (inside [`Self::blocks`])
     /// must come once and after every block before it in the file: a
@@ -1463,8 +1464,7 @@ impl NodeReader {
     /// diffs. Statuses with no line at all count as none given.
     pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
         const F: &str = "statuses";
-        let mut highest: Option<u64> = None;
-        let mut selected: Option<u64> = None;
+        let mut selected = self.status_span.map(|(_, last)| last);
         for (i, line) in r.lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
@@ -1472,9 +1472,8 @@ impl NodeReader {
             }
             let l: Line<&RawValue> = serde_json::from_str(&line).map_err(|e| rec(F, i + 1, e))?;
             let b = l.block_number;
-            self.status_lines = true;
-            let before = highest;
-            highest = Some(before.map_or(b, |h| h.max(b)));
+            let before = self.highest_status;
+            self.highest_status = Some(before.map_or(b, |h| h.max(b)));
             if self.from.is_some_and(|f| b < f) || self.to.is_some_and(|t| b > t) {
                 continue;
             }
@@ -1545,7 +1544,7 @@ impl NodeReader {
         let mut states: Vec<State<'_>> = self
             .coins
             .iter()
-            .map(|c| State::new(Cow::Borrowed(c), self.status_lines))
+            .map(|c| State::new(Cow::Borrowed(c), self.has_status_lines()))
             .collect();
         let n = states.len();
         let mut fills = fills.lines().enumerate();
@@ -1651,7 +1650,7 @@ impl NodeReader {
     /// adds to be classed by guess. Statuses with no line at all count as
     /// none given, which the report shows as guessed order types.
     fn statuses_cover(&self, first: u64, last: u64) -> Result<(), NodeError> {
-        if !self.status_lines
+        if !self.has_status_lines()
             || self
                 .status_span
                 .is_some_and(|(lo, hi)| lo <= first && last <= hi)
