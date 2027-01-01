@@ -165,11 +165,8 @@ class _Xz:
     that starts at the member's tar header."""
 
     def __init__(self, http, url, name, off, size, error, tar_header):
-        import lzma
-
         self.error, self.name, self.left = error, name, size
         self.body = http.open(url, (off, off + 512 + size - 1))
-        self.xz = lzma.LZMADecompressor()
         head = b""
         while len(head) < 512:
             b = self.body.read(512 - len(head))
@@ -185,16 +182,17 @@ class _Xz:
                         "archive is not the version hyperghost has an index for")
 
     def __iter__(self):
+        from .data import _xz_chunks
+
+        return _xz_chunks(self._compressed(), self.name)
+
+    def _compressed(self):
         while self.left:
             b = self.body.read(min(1 << 16, self.left))
             if not b:
                 raise self.error(f"{self.name}: body ended {self.left} bytes short of the member")
             self.left -= len(b)
-            out = self.xz.decompress(b)
-            if out:
-                yield out
-        if not self.xz.eof:
-            raise self.error(f"{self.name}: xz member is truncated")
+            yield b
 
     def close(self):
         self.body.close()
