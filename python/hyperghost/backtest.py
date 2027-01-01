@@ -56,8 +56,7 @@ _MAX_RATE = 0.05
 
 def _marks(replay, last=None):
     """Block times and mids, one per block that touches the coin."""
-    top = replay.top_of_book()
-    return top["ts_ns"].to_list(), kit._mids_from_top(top, last)
+    return kit._project_marks(replay, last, True)
 
 
 def _simulation_marks(replay, sim):
