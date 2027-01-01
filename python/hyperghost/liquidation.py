@@ -14,7 +14,7 @@ order worth under $10 at its limit, so keep limits near the market. The caller s
 
 from fractions import Fraction
 
-from .portfolio import Refused, Request, positive
+from .portfolio import Refused, Request, _check_cash, positive
 
 NS = 10**9
 
@@ -58,8 +58,10 @@ class Liquidator:
         # another hook can post cash after it at the same timestamp.
         if r.market in self.margin.pools:
             health = self.margin.health(d, pool)
-            if health.equity < health.maintenance:
-                raise Refused("pool in liquidation")
+            _check_cash(
+                d, self.margin.cash, pool,
+                health.equity - health.maintenance, "pool in liquidation",
+            )
 
     def on_clock(self, d):
         for f in d.new_fills:

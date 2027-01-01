@@ -13,7 +13,7 @@ can be debited with post(). No offset credits or protocol-specific rounding.
 
 from fractions import Fraction
 from typing import NamedTuple
-from .portfolio import Refused, positive
+from .portfolio import _check_cash, positive
 
 
 class Health(NamedTuple):
@@ -118,8 +118,9 @@ class Margin:
             if x.market == m and x.side == r.side
         ) <= abs(q):
             return
-        if self.health(d, self.pools[m], r).free < 0:
-            raise Refused("insufficient free margin")
+        pool = self.pools[m]
+        free = self.health(d, pool, r).free
+        _check_cash(d, self.cash, pool, free, "insufficient free margin")
 
     def on_block(self, d):
         for f in d.new_fills:
