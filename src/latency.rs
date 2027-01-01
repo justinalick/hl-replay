@@ -309,11 +309,14 @@ impl Quoter {
         let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) else {
             return;
         };
-        let mid = f64::midpoint(b.0 as f64, a.0 as f64)
-            / 10f64.powi(i32::try_from(self.scale.px_decimals).expect("few decimals"));
-        let lots = Self::NOTIONAL / mid
+        // Scale the notional into tick-lots before dividing. For perps
+        // this is exactly 1,000,000,000. Converting the mid to dollars
+        // first could put a half-lot tie just below the rounding point.
+        let mid_ticks = f64::midpoint(b.0 as f64, a.0 as f64);
+        let tick_lots = Self::NOTIONAL
+            * 10f64.powi(i32::try_from(self.scale.px_decimals).expect("few decimals"))
             * 10f64.powi(i32::try_from(self.scale.sz_decimals).expect("few decimals"));
-        self.q = (lots.round() as u64).max(1);
+        self.q = ((tick_lots / mid_ticks).round() as u64).max(1);
     }
 
     fn act(&mut self, ctx: &mut Ctx<'_, '_>) {
@@ -534,6 +537,19 @@ mod tests {
         };
         let combined = markout_sums(&[fill, later], |_| Side::Ask, &mids, 2);
         assert_eq!(combined[1], (100., -25.));
+    }
+
+    #[test]
+    fn half_lot_quote_sizes_round_up_at_the_first_mid() {
+        // 1,000 / 0.005120 is exactly 195,312.5 lots.
+        for (ask, want) in [(5_120, 195_332), (5_121, 195_313), (5_122, 195_293)] {
+            let mut book = Book::default();
+            book.add(1, Side::Bid, Px(5_119), Sz(1), None).unwrap();
+            book.add(2, Side::Ask, Px(ask), Sz(1), None).unwrap();
+            let mut q = Quoter::new(Scale::perp(0));
+            q.set_size(&book);
+            assert_eq!(q.size(), want);
+        }
     }
 
     #[test]
