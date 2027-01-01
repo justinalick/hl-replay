@@ -100,7 +100,11 @@ class Store:
         base = _resolve(stem)
         for suffix in SUFFIXES.values():
             if base.name.endswith(suffix):
-                base = base.with_name(base.name[: -len(suffix)])
+                prefix = base.name[: -len(suffix)]
+                if not prefix:
+                    raise Refused("the stream filename must include a window stem")
+                base = base.with_name(prefix)
+                break
         paths = {k: base.with_name(base.name + s) for k, s in SUFFIXES.items()}
         missing = [p.name for p in paths.values() if not p.is_file()]
         if missing:
