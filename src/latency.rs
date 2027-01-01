@@ -223,7 +223,7 @@ pub fn reaction_delays(book: Book, events: &[Event]) -> Result<Delays, ReplayErr
 pub struct Quoter {
     scale: Scale,
     q: u64,
-    position: i64,
+    position: i128,
     hard_limit: Option<u64>,
     orders: [Option<OrderId>; 2],
     canceling: [bool; 2],
@@ -232,8 +232,9 @@ pub struct Quoter {
 }
 
 impl Quoter {
+    const DOLLARS: u16 = 1_000;
     /// Notional per side, in quote currency.
-    pub const NOTIONAL: f64 = 1_000.0;
+    pub const NOTIONAL: f64 = Self::DOLLARS as f64;
     /// Inventory, in units of the quote size, at which a side is pulled.
     pub const LIMIT: i64 = 3;
 
@@ -267,9 +268,10 @@ impl Quoter {
             return Some(Sz(self.q));
         };
         let room = match side {
-            Side::Bid => limit.saturating_add_signed(self.position.saturating_neg()),
-            Side::Ask => limit.saturating_add_signed(self.position),
+            Side::Bid => i128::from(limit) - self.position,
+            Side::Ask => i128::from(limit) + self.position,
         };
+        let room = u64::try_from(room.max(0)).unwrap_or(u64::MAX);
         let lots = Sz(self.q.min(room));
         self.scale.check_order(px, lots).ok().map(|()| lots)
     }
@@ -280,13 +282,13 @@ impl Quoter {
     }
 
     fn target(&self, book: &Book, side: Side) -> Option<Px> {
-        let q = i64::try_from(self.q).expect("small");
+        let q = i128::from(self.q);
         let inv = self.position / q; // toward zero
         let inv = match side {
             Side::Bid => inv,
             Side::Ask => -inv,
         };
-        if inv >= Self::LIMIT {
+        if inv >= i128::from(Self::LIMIT) {
             return None;
         }
         let mut levels = book.levels_best_first(side).filter(|(_, l)| l.total > 0);
@@ -297,11 +299,6 @@ impl Quoter {
         Some(best)
     }
 
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
     fn set_size(&mut self, book: &Book) {
         if self.q > 0 {
             return;
@@ -309,19 +306,30 @@ impl Quoter {
         let (Some(b), Some(a)) = (book.best_bid(), book.best_ask()) else {
             return;
         };
-        // Scale the notional into tick-lots before dividing. For perps
-        // this is exactly 1,000,000,000. Converting the mid to dollars
-        // first could put a half-lot tie just below the rounding point.
-        let mid_ticks = f64::midpoint(b.0 as f64, a.0 as f64);
-        let tick_lots = Self::NOTIONAL
-            * 10f64.powi(i32::try_from(self.scale.px_decimals).expect("few decimals"))
-            * 10f64.powi(i32::try_from(self.scale.sz_decimals).expect("few decimals"));
-        self.q = ((tick_lots / mid_ticks).round() as u64).max(1);
+        if b.0 <= 0 || a.0 <= 0 {
+            return;
+        }
+        // Divide twice the notional in tick-lots by the sum of the prices.
+        // Round half up without rounding the mid or the notional first.
+        // If the numerator overflows, even the largest price sum (below
+        // 2^64) cannot bring the result back into the u64 lot range.
+        let prices = u128::from(b.0.unsigned_abs()) + u128::from(a.0.unsigned_abs());
+        let decimals = self
+            .scale
+            .px_decimals
+            .saturating_add(self.scale.sz_decimals);
+        self.q = 10_u128
+            .checked_pow(decimals)
+            .and_then(|unit| unit.checked_mul(2 * u128::from(Self::DOLLARS)))
+            .and_then(|n| n.checked_add(prices / 2))
+            .and_then(|n| u64::try_from(n / prices).ok())
+            .unwrap_or(u64::MAX)
+            .max(1);
     }
 
     fn act(&mut self, ctx: &mut Ctx<'_, '_>) {
         for f in ctx.new_fills() {
-            let lots = i64::try_from(f.sz.0).expect("small");
+            let lots = i128::from(f.sz.0);
             match ctx.order(f.id).side {
                 Side::Bid => self.position += lots,
                 Side::Ask => self.position -= lots,
@@ -540,6 +548,22 @@ mod tests {
     }
 
     #[test]
+    fn quote_size_rounds_wide_midpoints_without_losing_half_ticks() {
+        let mid = 512_000_000_000_000_000;
+        for (ask, expected) in [(mid, 195_313), (mid + 1, 195_313), (mid + 2, 195_312)] {
+            let mut book = Book::default();
+            book.add(1, Side::Bid, Px(mid - 1), Sz(1), None).unwrap();
+            book.add(2, Side::Ask, Px(ask), Sz(1), None).unwrap();
+            let mut q = Quoter::new(Scale {
+                px_decimals: 0,
+                sz_decimals: 20,
+            });
+            q.set_size(&book);
+            assert_eq!(q.size(), expected);
+        }
+    }
+
+    #[test]
     fn half_lot_quote_sizes_round_up_at_the_first_mid() {
         // 1,000 / 0.005120 is exactly 195,312.5 lots.
         for (ask, want) in [(5_120, 195_332), (5_121, 195_313), (5_122, 195_293)] {
@@ -550,6 +574,27 @@ mod tests {
             q.set_size(&book);
             assert_eq!(q.size(), want);
         }
+    }
+
+    #[test]
+    fn quote_size_handles_invalid_mid_and_extreme_scales() {
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(0), Sz(1), None).unwrap();
+        book.add(2, Side::Ask, Px(i64::MAX), Sz(1), None).unwrap();
+        let mut q = Quoter::new(Scale::perp(0));
+        q.set_size(&book);
+        assert_eq!(q.size(), 0);
+        book.add(3, Side::Bid, Px(i64::MAX - 1), Sz(1), None)
+            .unwrap();
+        q.set_size(&book);
+        assert_eq!(q.size(), 1);
+        let mut huge = Quoter::new(Scale {
+            px_decimals: u32::MAX,
+            sz_decimals: 1,
+        });
+        huge.set_size(&book);
+        assert_eq!(huge.size(), u64::MAX);
+        assert_eq!(huge.target(&book, Side::Ask), Some(Px(i64::MAX)));
     }
 
     #[test]
