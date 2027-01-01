@@ -24,6 +24,7 @@ touch the coin.
 from __future__ import annotations
 
 from bisect import bisect_left
+from decimal import MAX_PREC, Context, Decimal
 from fractions import Fraction
 from math import ceil
 
@@ -155,11 +156,14 @@ class _Book:
 
     def ahead(self, oid):
         s, p = self.where[oid]
-        total = 0.0
+        # A frame exposes decimal sizes as floats. Sum their decimal
+        # representations to keep 0.1 + 0.2 tied with a single 0.3.
+        exact = Context(prec=MAX_PREC)
+        total = Decimal(0)
         for o, sz in self.levels[s][p].items():
             if o == oid:
-                return total
-            total += sz
+                return float(total)
+            total = exact.add(total, Decimal(str(sz)))
         raise KeyError(oid)
 
     def best(self, side, k):
