@@ -58,7 +58,7 @@ def append(db, events):
 def read(db, after=0, until=None, coin=None, limit=4096):
     args = [after, until if until is not None else 2**63 - 1]
     where = "seq>? AND seq<=?"
-    if coin:
+    if coin is not None:
         where += " AND coin=?"
         args.append(coin)
     rows = db.execute(
