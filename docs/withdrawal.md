@@ -13,7 +13,11 @@ passed. It never proves that any order was removed. During a disconnect
 report an incomplete cut with issues and withhold clearance until recovery.
 Pass the original `DropCopy` report through unchanged. Its optional
 `disputed_orders` and `disputed_fills` fields include records seen only
-in the OMS or venue at the same account, market and watermark. A later
+in the OMS or venue at the same account, market and watermark.
+`disputed_pending` records the source, pending order and lots already
+executed in that source. The audit adds executed lots to absolute leaves
+for each observation and keeps the smallest total as the client limit.
+A later
 clean cut must account for these too. If the sources assign two different
 venue IDs to one client, rebuild the audit from verified records. One
 terminal order cannot account for both IDs. The same holds for an execution
