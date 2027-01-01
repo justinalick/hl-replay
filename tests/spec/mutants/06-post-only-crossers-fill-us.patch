@@ -1,8 +1,7 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1703f49..bba0264 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -173,7 +173,7 @@ impl Queue {
+@@ -511,7 +511,7 @@
                  Side::Ask => e.px >= self.px,
              };
              return match e.kind {
@@ -11,3 +10,15 @@ index 1703f49..bba0264 100644
                      self.take_from(sz.0, &mut pool)
                  }
                  _ => 0,
+diff --git a/src/price_index.rs b/src/price_index.rs
+--- a/src/price_index.rs
++++ b/src/price_index.rs
+@@ -82,7 +82,7 @@
+         }
+         // Queue::on_flow only takes opposite-side lots from taker adds.
+         // A maker can still jump a queue at its own price above.
+-        if e.class == Class::Taker && matches!(e.kind, EventKind::Add { .. }) {
++        if e.class != Class::Lead && matches!(e.kind, EventKind::Add { .. }) {
+             match e.side {
+                 Side::Bid => other.range(..=e.px).for_each(|(_, l)| all(l)),
+                 Side::Ask => other.range(e.px..).for_each(|(_, l)| all(l)),
