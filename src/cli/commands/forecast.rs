@@ -36,20 +36,8 @@ fn predict(train: &[Row], test: &[Row], features: usize) -> Vec<f64> {
 }
 
 fn shuffled_control(train: &[Row], test: &[Row]) -> Vec<f64> {
-    // Fixed-seed Fisher-Yates on training labels only. Preserve prevalence.
-    let mut rows = train.to_vec();
-    let mut seed = 42_u64;
-    for i in (1..rows.len()).rev() {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        let j = usize::try_from(seed % (i as u64 + 1)).expect("bounded by i");
-        let (left, right) = rows.split_at_mut(i);
-        if j < i {
-            std::mem::swap(&mut left[j].filled, &mut right[0].filled);
-        }
-    }
-    predict(&rows, test, 8)
+    let model = model::fit_shuffled(train);
+    test.iter().map(|r| model.predict(&r.x)).collect()
 }
 
 fn cohort(rows: &[Row]) -> Value {
