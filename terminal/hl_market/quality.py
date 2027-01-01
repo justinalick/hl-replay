@@ -99,7 +99,7 @@ class Market:
                 if self.policy == "block":
                     if not exact or self.closes < due:
                         break
-                    valid = True
+                    valid = self.quote is not None
                 elif self.policy == "next":
                     if t < due or (not exact and t <= due + self.tolerance):
                         break
@@ -186,11 +186,20 @@ class Market:
             self.counts["prints"] += 1
             if not late:
                 self.enqueue(t, fill)
-        if late or kind != "book":
+        if kind != "book" or (late and self.policy != "block"):
             return
         b = book(data)
         if b is None:
             self.reset("invalid_books")
+            return
+        if late:
+            # This recorded native close occupies a block slot, but cannot
+            # supply elapsed time, a realized price or a fresh pre-trade mid.
+            self.closes += 1
+            self.latest = self.quote = None
+            self.moves.clear()
+            self.variance = 0
+            self.release(t, True)
             return
         mid = (Decimal(str(data["bids"][0][0])) + Decimal(str(data["asks"][0][0]))) / 2
         if self.marks and self.quote and t - self.quote[0] <= min(self.age, 1000 * MS):
