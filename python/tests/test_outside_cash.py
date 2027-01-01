@@ -24,6 +24,9 @@ def test_decimal_round_trip_at_one_price(side):
     sim = outside.simulate(replay, Orders(), {"v": feed}, block_seen=0,
                            hedges={"v": outside.Hedge(0, 0)})
     leg = sim.hedge_pnl["v"]
+    assert sim.hedges["status"].to_list() == ["filled"] * 3
+    assert sim.hedges["filled"].to_list() == [0.1, 0.2, 0.3]
+    assert sim.hedges["px"].to_list() == [px] * 3
     assert leg["position"] == 0
     assert leg["cash"] == leg["gross"] == leg["net"] == sim.total["net"] == 0
 
