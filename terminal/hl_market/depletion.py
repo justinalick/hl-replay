@@ -1,5 +1,6 @@
 """One-sided shadow consumption. Historical events themselves are immutable."""
 
+import json
 from collections import defaultdict
 from decimal import Decimal
 
@@ -27,11 +28,14 @@ class Inventory:
 
     def archive(self, seq):
         # Old archives store changes, not checkpoint queues. Replay only the prefix.
-        for (i,) in self.db.execute(
-            "SELECT seq FROM orders WHERE seq>? AND seq<=? ORDER BY seq",
+        for i, payload in self.db.execute(
+            "SELECT seq,payload FROM orders WHERE seq>? AND seq<=? ORDER BY seq",
             (self.last, seq),
         ):
-            for e in l4.unpack(self.db, i):
+            # Archive rows contain independent JSON changes. Decode them
+            # from the cursor instead of fetching each row a second time.
+            changes = json.loads(payload) if isinstance(payload, str) else l4.unpack(self.db, i)
+            for e in changes:
                 if e["side"] != self.side:
                     continue
                 p, oid = dec(e["px"]), e["oid"]
