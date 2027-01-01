@@ -90,6 +90,10 @@ class ClockGuard:
                 self.blocked = None
                 self.last = mono_ns
                 self.upper = self.window.latest
+                # A customized reason() may add decision checks.
+                if getattr(self.reason, "__func__", None) is _DEFAULT_REASON:
+                    self._high = mono_ns
+                    return self._check(self.window)
         return self.reason(wall_ns, mono_ns, sample)
 
     def reason(self, wall_ns, mono_ns, sample):
@@ -103,11 +107,18 @@ class ClockGuard:
         )
         if now is None or mono_ns < self.last:
             self.blocked = "clock_unknown"
-        elif now.earliest < self.stamp:
+            return self.blocked
+        return self._check(now)
+
+    def _check(self, now):
+        if now.earliest < self.stamp:
             self.blocked = "possible_future"
         else:
-            self.upper = max(now.latest, self.upper + mono_ns - self.last)
-            self.last = mono_ns
+            self.upper = max(now.latest, self.upper + now.mono_ns - self.last)
+            self.last = now.mono_ns
             if self.upper - self.stamp >= self.limit:
                 self.blocked = "age_bound"
         return self.blocked
+
+
+_DEFAULT_REASON = ClockGuard.reason
