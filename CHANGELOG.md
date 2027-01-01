@@ -182,6 +182,10 @@
 
 ### Fixed
 
+- A failed order callback stops the portfolio even if another hook catches the error. A replacement can no longer slip through after a failed cancellation stops the desk.
+- Execution traces record a match before a cancellation requested by an accounting hook at the same time. A later withdrawal on that cut keeps the execution count unchanged.
+- After a replay error interrupts a batch, `Simulator::open_orders` includes immediate-or-cancel orders still waiting for their turn behind paid takers.
+
 - Execution review keeps the forward mark for fills in the opening millisecond of a replay. It calculates signed differences before rounding so an execution at the decimal midpoint has zero effective spread.
 - July batch downloads preserve good markets when another requested market has no book diffs. Remove incorrect older missing-hour notes to retry those markets. Overlapping fetches now stage their notes separately.
 - The Oxford reader and fixture extractor use the trade’s own time when another timestamp appears in nested metadata. A nested future time could cut the stream short.
@@ -204,7 +208,7 @@
 - Rolling fee history accepts its own exact fractional volumes. Exit costs preserve fees at low decimal precision. Holdout markouts retain half ticks on wide price grids.
 - Multi-window quote feeds allow quiet checkpoints between active windows. A trace keeps order state separate across portfolios and records submission before cancellation even when an earlier hook cancels immediately.
 - Ownership-aware sweeps and activity totals preserve quantities and fees under reduced decimal precision. Portfolio stress scenarios retain their inputs when the caller reuses a dictionary.
-- After a host clock rollback, `DecisionGate` carries elapsed marker age forward across checks and blocks. A corrected clock can delay recovery by up to one age budget.
+- After a host clock rollback, `DecisionGate` carries elapsed marker age forward across checks and blocks, including watchdog checks after silence expiry. A corrected clock can delay recovery by up to one age budget.
 - A terminal simulation using the next quote waits for the decision sequence even when a prior quote has the same timestamp. Expired price moves no longer affect classification at the five-basis-point volatility threshold.
 - Own-order latency fits compare absolute errors in lots, preserving ties when the two misses differ only in direction. Hedged ledger walk-forward tests score the holdout when the winning policy key is `None`.
 - Repeated markets in a node batch keep their own scales and checkpoints. A single read with no requested market returns an error.
@@ -221,6 +225,9 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Venue withdrawals check pending instructions when they are fewer than historical orders. Mixed gateway batches check client flags with a single index per reply.
+- Admission reuses the expected market definition at equal receipt times. Clock checks reuse the time bounds calculated for a new frame and still check again at decision time.
 
 - Hedge replay now tracks depletion only at consumed prices. A partial snapshot no longer copies every untouched price seen earlier in the tape.
 - Replay window metadata now reads the first and last retained events directly from the native session. This avoids exporting event columns repeatedly to locate the last row.
