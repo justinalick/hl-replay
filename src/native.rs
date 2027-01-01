@@ -84,8 +84,10 @@ impl Frame {
         self.size().map(|_| ())
     }
 
-    fn best_first(&self) -> bool {
-        self.bids.windows(2).all(|pair| pair[0].0 > pair[1].0)
+    fn valid_levels(&self) -> bool {
+        // A level may have zero-sized orders, but cannot exist without orders.
+        self.bids.iter().chain(&self.asks).all(|level| level.2 != 0)
+            && self.bids.windows(2).all(|pair| pair[0].0 > pair[1].0)
             && self.asks.windows(2).all(|pair| pair[0].0 < pair[1].0)
     }
 
@@ -97,7 +99,7 @@ impl Frame {
             || self.coin.len() > 255
             || self.bids.len() > DEPTH
             || self.asks.len() > DEPTH
-            || !self.best_first()
+            || !self.valid_levels()
             || self.fills.len() > LIMIT / 25
         {
             return Err(invalid());
@@ -205,7 +207,7 @@ impl Frame {
                 ));
             }
         }
-        if !self.best_first() {
+        if !self.valid_levels() {
             return Err(invalid());
         }
         self.fills.clear();
@@ -496,6 +498,37 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_levels_require_orders_even_when_lots_are_zero() {
+        for bid in [true, false] {
+            let make = |lots, count| {
+                let mut frame = Frame {
+                    coin: "SOL".into(),
+                    revision: 1,
+                    ..Frame::default()
+                };
+                let side = if bid {
+                    &mut frame.bids
+                } else {
+                    &mut frame.asks
+                };
+                side.push((1, lots, count));
+                frame
+            };
+            let mut packet = vec![];
+            for lots in [0, 2] {
+                let valid = make(lots, 1);
+                valid.encode(&mut packet).unwrap();
+                assert_eq!(InlineReader::default().read(&packet).unwrap(), &valid);
+                let n = packet.len();
+                packet[n - 4..].fill(0);
+                assert!(InlineReader::default().read(&packet).is_err());
+                assert!(Reader::new(&packet[..]).read().is_err());
+                assert!(make(lots, 0).encode(&mut packet).is_err());
+            }
+        }
+    }
 
     #[test]
     fn idle_disconnect_frees_slot_before_next_publish() {

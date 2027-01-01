@@ -46,12 +46,12 @@ def main(producer, reader):
     assert (height, executions, offset) == (1260160000, 931, len(wire))
     check_reader(reader, wire, output)
 
-    def frame(height, time=100, checkpoint=8, symbol=b"SOL", lots=1, bids=(), asks=()):
+    def frame(height, time=100, checkpoint=8, symbol=b"SOL", lots=1, bids=(), asks=(), orders=1):
         header = struct.pack(
             "<4sQQQQIIBBBBI", b"HGB1", 1, height, time, checkpoint, 4, 2,
             len(symbol), len(bids), len(asks), 0, 1,
         )
-        depth = b"".join(struct.pack("<qQI", price, 2, 1) for price in bids + asks)
+        depth = b"".join(struct.pack("<qQI", price, 2, orders) for price in bids + asks)
         body = header + symbol + depth + struct.pack("<QBqQ", 42, 1, 10, lots)
         return struct.pack("<I", len(body)) + body
 
@@ -59,6 +59,7 @@ def main(producer, reader):
     valid = frame(10, bids=(-1, -(1 << 63)), asks=(0, (1 << 63) - 1))
     check_reader(reader, valid, b"SOL 10 2 2 1\n")
     for bad in [
+        frame(11, bids=(2,), orders=0), frame(11, asks=(2,), orders=0),
         frame(11, bids=(2, 3)), frame(11, bids=(2, 2)),
         frame(11, asks=(2, 1)), frame(11, asks=(2, 2)),
         frame(12), frame(11, time=99), frame(11, checkpoint=7),

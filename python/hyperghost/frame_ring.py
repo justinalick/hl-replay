@@ -48,7 +48,9 @@ def decode(packet):
     for levels, direction in ((b, -1), (a, 1)):
         previous = None
         for _ in range(levels):
-            price = struct.unpack_from("<q", packet, offset)[0]
+            price, orders = struct.unpack_from("<q8xI", packet, offset)
+            if not orders:
+                raise ValueError("invalid HGB1 order count")
             if previous is not None and direction * (price - previous) <= 0:
                 raise ValueError("HGB1 levels must be strictly best first")
             previous = price
