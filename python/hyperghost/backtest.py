@@ -419,16 +419,17 @@ def _run(job, *, cache=_CACHE):
     key = json.dumps(job["window"], sort_keys=True)
     if key not in cache:
         cache.clear()  # one window per worker at a time
-        r = kit._load(job["window"])
+        r = job["replay"] if "replay" in job else kit._load(job["window"])
+        if "bounds" in job and not isinstance(r, dict) and (r._coin, *r._session.node_bounds) != job["bounds"]:
+            raise ValueError("window bounds changed after preflight")
         cache[key] = (r, None if isinstance(r, dict) else _marks(r))
     r, marks = cache[key]
     strategy = kit._strategy_class(job["strategy"])(**deepcopy(job["params"]))
     if marks is None:  # an archive: stream it, one interval in memory
-        from . import data
         ts, mids = [], []
 
         def windows():
-            for w in data.node_segments(r):
+            for w in kit._checked_segments(r, job.get("bounds")):
                 t, m = _marks(w, mids[-1] if mids else None)
                 ts.extend(t)
                 mids.extend(m)
@@ -486,6 +487,28 @@ def _together(rows):
         for k, x in r["_buckets"].items():
             out[k] = out.get(k, 0.0) + x
     return out
+
+
+def _prepare(steps, workers):
+    # Reuse verified sessions within the same memory budget as a sweep.
+    # Workers receive only specifications and the bounds they must verify.
+    budget = kit._PREFLIGHT_BYTES if workers == 1 else 0
+    prepared = []
+    for step in steps:
+        group = []
+        for spec in step:
+            item, budget = kit._prepare(spec, budget)
+            group.append(item)
+        prepared.append(group)
+    return prepared
+
+
+def _resolved(item, role):
+    spec = item["window"]
+    if "fixture" in spec or "paths" in spec:
+        return kit._resolved(spec, role, bounds=item["bounds"])
+    # File-backed datasets also need their manifest fingerprints.
+    return kit._resolved(spec, role)
 
 
 def _config(config, need, optional, out=None):
@@ -583,14 +606,15 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
     whole = all(isinstance(x, int) and not isinstance(x, bool) for x in lat)
     if whole and any(b <= a for a, b in zip(lat, lat[1:])):
         raise ValueError("list the latencies fastest first, each once")
-    bounds = [kit._bounds(w) for w in windows]
+    windows, = _prepare([windows], workers)
+    bounds = [w["bounds"] for w in windows]
     for i, (c, lo, hi) in enumerate(bounds):
         for c2, lo2, hi2 in bounds[:i]:
             if c == c2 and lo < hi2 and lo2 < hi:
-                raise ValueError(f"window {windows[i].get('label')!r} repeats blocks of another: "
+                raise ValueError(f"window {windows[i]['window'].get('label')!r} repeats blocks of another: "
                                  "they would count twice")
     size = cfg.get("bucket_s", 60)
-    runs = kit._map([{"window": w, "strategy": cfg["strategy"], "params": cfg.get("params", {}),
+    runs = kit._map([{**w, "strategy": cfg["strategy"], "params": cfg.get("params", {}),
                       "simulate": {**cfg.get("simulate", {}), "latency": k}, "funding": rates, "bucket_s": size}
                      for w in windows for k in lat], workers, _run, _stretch)
     rows = []
@@ -627,7 +651,7 @@ def break_even(config, *, workers: int | None = None, out: str | os.PathLike | N
         what = ("nothing traded" if rows[0]["verdict"] == "no_trades" else
                 f"the {'profit' if net > 0 else 'loss' if net < 0 else 'result'} cannot be told apart from luck")
         caveats.append(f"At the fastest delay {what}, so the data does not support any break-even delay.")
-    return _finish(cfg, rates, [kit._resolved(w, "run") for w in windows], caveats, runs,
+    return _finish(cfg, rates, [_resolved(w, "run") for w in windows], caveats, runs,
                    {"break_even": best, "reached_end": n == len(rows), "clear_to": clear,
                     "profitable_again": again, "rows": rows}, out)
 
@@ -717,9 +741,10 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
         raise ValueError("anchored must be true or false")
     if len(steps) <= width or not all(steps):
         raise ValueError(f"give more than {width} steps, none empty: {width} to tune on and at least one to test")
+    steps = _prepare(steps, workers)
     end = None
     for i, step in enumerate(steps):
-        bounds = [kit._bounds(w) for w in step]
+        bounds = [w["bounds"] for w in step]
         if len({b[0] for b in bounds}) < len(bounds):
             raise ValueError(f"step {i} has two windows of one market: make them two steps")
         # Block heights are one chain-wide clock, so this holds across markets.
@@ -733,7 +758,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
     size = cfg.get("bucket_s", 60)
 
     def job(w, p):
-        return {"window": w, "strategy": cfg["strategy"], "params": p, "simulate": cfg.get("simulate", {}),
+        return {**w, "strategy": cfg["strategy"], "params": p, "simulate": cfg.get("simulate", {}),
                 "funding": rates, "bucket_s": size}
 
     # Every step but the last is tuned on sooner or later; the last is only
@@ -767,7 +792,7 @@ def walk_forward(config, *, workers: int | None = None, out: str | os.PathLike |
     total = _judge(_together(tested), size)
     return _finish(
         cfg, rates,
-        [{**kit._resolved(w, "train" if i < width else "test" if i == len(steps) - 1 else "test, then train"),
+        [{**_resolved(w, "train" if i < width else "test" if i == len(steps) - 1 else "test, then train"),
           "step": i} for i, step in enumerate(steps) for w in step],
         [f"Each training result is the best of {len(variants)} variants and overstates what follows; only the "
          "test results are an estimate."],
