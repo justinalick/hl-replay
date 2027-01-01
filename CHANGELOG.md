@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Queue fill curves require a positive integer bin count and a numeric horizon. Markouts reject text in place of numeric durations. Hourly study reports check the recorded hour and, for markouts, the coin and horizon grid. The order outcome report rejects duplicate scores for a model, horizon, coin and day.
+
 - Markout horizons require whole blocks. Research reports require a boolean to include private order traces. Holdout samples, fee inputs, delay seeds and policy clocks reject ambiguous values. Archive sweeps and walk-forward backtests reject windows that disagree with the replayed checkpoints. For first-block fills, segmented PnL attribution needs the opening midpoint when no replay is supplied.
 
 - Python strategy callbacks reject boolean order identifiers, prices and quantities. Simulation rejects boolean fees, priority rates, reference prices, latencies and seeds, and caps post-only priority rates at 100%. Measured delays require whole sample timestamps and block counts. Rolling fee cuts must be chronological even within one day. Backtest reports check replay bounds and funding timestamps.
@@ -199,6 +201,9 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- Forecast fitting keeps near-constant features below the scaling threshold. Backtests distinguish flat trading from no fills and name the bucket duration used for inference. Metric tables preserve order identifiers and timestamps across the full unsigned range.
+- Study reports count filled order lifetimes separately when an identifier is reused. They leave a boundary midpoint at zero if its own block lacks a two-sided quote. An absent side-balanced horizon returns no estimate. Sparse recall and secondary study tables keep available point estimates when intervals cannot be computed.
 
 - Research runs isolate nested strategy settings, order archive intervals by block and check replay windows before attributing PnL. Holdout reports identify observation boundaries and preserve small unmatched quantities. Policy reports record their slice counts and fee settings. Archive reports retain the fingerprint of the selected paths. Forecast models reject coefficients that overflow their working precision or the bound on clipped scores.
 
@@ -263,6 +268,8 @@
 
 ### Changed results
 
+- Walk-forward comparisons count tied bootstrap draws correctly. Constant delete-one estimates no longer gain spurious variance from rounding. An undefined bootstrap cutoff no longer yields a numeric significance claim. Node recall totals labeled BTC, ETH and SOL exclude other markets. Historical queue bands now use exact lot counts.
+
 - Bad-fill features now use the age at the previous block close. The old calculation included the wait for the fill block. On the SOL fixture, 628 of 722 scores changed and the mean fell from 0.434668 to 0.434536. The [July coefficients and published results](docs/order-outcomes.md) still reflect the original age convention. The first-block spread calculation now uses the opening book, which can move value between spread and markout without changing net PnL.
 
 - The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. Sizing waits for a positive bid and ask. The historical study has not been rerun.
@@ -270,6 +277,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Study jackknives combine prefixes and suffixes in linear time. Reordered sums can change the last digits. Benchmarks select the two bootstrap endpoints directly. Node reports reuse intervals, forecasts score constant probabilities from counts, and sparse walk-forward resampling skips zero contributions.
 
 - Prediction rows reuse queue positions within a book snapshot. Scoring resolves feature positions once, and holdout breakdowns reuse verified totals and midpoint columns. Order histories avoid repeated book reconstruction, receipt grids skip stale periods and backtest intervals avoid repeating a correlation calculation.
 
