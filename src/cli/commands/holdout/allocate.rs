@@ -17,32 +17,40 @@ pub(super) fn consume(
     };
     let mut remaining = flow.sz.0;
     let mut fills = Vec::new();
-    while remaining > 0 {
-        let price = if exact_price {
-            Some(flow.px)
-        } else {
-            match maker {
-                Side::Ask => book.best_ask().filter(|&px| px <= flow.px),
-                Side::Bid => book.best_bid().filter(|&px| px >= flow.px),
-            }
-        };
-        let Some(price) = price else { break };
-        for (oid, before) in book.level_orders(maker, price) {
+    // Plan from one immutable traversal. A filled node must remain as a
+    // priority anchor, so looking up the best price after each fill would
+    // repeatedly scan the same exhausted levels.
+    let mut take = |price| {
+        for (oid, before) in book.iter_level_orders(maker, price) {
             let lots = remaining.min(before.0);
             if lots == 0 {
                 continue;
             }
-            book.fill(oid, before, Sz(before.0 - lots))
-                .map_err(|e| e.to_string())?;
             fills.push((oid, lots));
             remaining -= lots;
             if remaining == 0 {
                 break;
             }
         }
-        if exact_price {
-            break;
+        remaining == 0
+    };
+    if exact_price {
+        take(flow.px);
+    } else {
+        for (price, level) in book.levels_best_first(maker) {
+            let marketable = match maker {
+                Side::Ask => price <= flow.px,
+                Side::Bid => price >= flow.px,
+            };
+            if !marketable || (level.total > 0 && take(price)) {
+                break;
+            }
         }
+    }
+    for &(oid, lots) in &fills {
+        let before = book.size_of(oid).ok_or("missing planned order")?;
+        book.fill(oid, before, Sz(before.0 - lots))
+            .map_err(|e| e.to_string())?;
     }
     Ok(fills)
 }
@@ -106,5 +114,27 @@ mod tests {
         assert_eq!(consume(&mut book, buy, false).unwrap(), [(2, 1), (1, 2)]);
         assert_eq!(consume(&mut book, buy, false).unwrap(), [(1, 1)]);
         assert_eq!(book.best_ask(), Some(Px(102)));
+    }
+
+    #[test]
+    fn deep_sweep_skips_emptied_levels_and_keeps_priority_anchors() {
+        let mut book = Book::default();
+        for i in 1..=1024 {
+            book.add(i, Side::Ask, Px(i64::try_from(i).unwrap()), Sz(2), None)
+                .unwrap();
+        }
+        let buy = order(Side::Bid, 1023, 2045);
+        let fills = consume(&mut book, buy, false).unwrap();
+        assert_eq!(fills.len(), 1023);
+        assert_eq!(fills[0], (1, 2));
+        assert_eq!(fills[1022], (1023, 1));
+        book.add(1025, Side::Ask, Px(101), Sz(1), Some(101))
+            .unwrap();
+        assert_eq!(
+            consume(&mut book, buy, false).unwrap(),
+            [(1025, 1), (1023, 1)]
+        );
+        assert_eq!(book.best_ask(), Some(Px(1024)));
+        assert_eq!(book.size_of(101), Some(Sz(0)));
     }
 }
