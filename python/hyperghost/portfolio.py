@@ -76,6 +76,15 @@ def positive(x):
     return x
 
 
+def _check_cash(desk, balances, pool, slack, reason):
+    """Keep this approval conditional on the remaining cash until dispatch."""
+    if slack < 0:
+        raise Refused(reason)
+    checks = getattr(desk, "_cash_checks", None)
+    if checks is not None:
+        checks.append((balances, pool, balances[pool], slack, reason))
+
+
 class Portfolio:
     """Portfolio of reconciled NodeReplay or OxfordReplay windows.
 
@@ -179,9 +188,16 @@ class Portfolio:
         if self._admitting:
             raise Refused("recursive order admission")
         self._admitting = True
+        self._cash_checks = []
         try:
             self._notify("before_submit", req)
+            # Later hooks may post fees or funding. Apply the net change
+            # to the approved headroom without calling any hook twice.
+            for balances, pool, cash, slack, reason in self._cash_checks:
+                if cash - balances[pool] > slack:
+                    raise Refused(reason)
         finally:
+            self._cash_checks = None
             self._admitting = False
         key = Key(market, self._books[market].submit(side, price, lots, tif))
         self.orders[key] = self.open[key] = req
