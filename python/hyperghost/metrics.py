@@ -206,11 +206,20 @@ def depth_survival(replay, *, blocks: int = 10, levels: int = 1, every: int = 1)
     A block here is one that touches the coin, so N blocks is a varying
     span of time.
     """
+    from operator import index
+
+    counts = blocks, levels, every
+    if any(isinstance(n, bool) for n in counts):
+        raise ValueError("blocks, levels and every must be integers")
+    try:
+        blocks, levels, every = map(index, counts)
+    except TypeError as exc:
+        raise ValueError("blocks, levels and every must be integers") from exc
     if blocks < 1 or levels < 1 or every < 1:
         raise ValueError("blocks, levels and every must be at least 1")
     from . import NodeReplay, OxfordReplay
 
-    if type(replay) in (NodeReplay, OxfordReplay) and all(type(n) is int for n in (blocks, levels, every)):
+    if type(replay) in (NodeReplay, OxfordReplay):
         from sys import maxsize
 
         samples = replay._session.depth_samples(min(blocks, maxsize), min(levels, maxsize), min(every, maxsize))
