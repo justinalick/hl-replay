@@ -1764,7 +1764,10 @@ impl Live {
         // Start at the newest checkpoint the files reach; with none, at the
         // newest hour (a checkpoint taken from now on can seed it).
         let files = hourly(&live.tails[0].dir)?;
-        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        let first_diff = files
+            .iter()
+            .find_map(|p| first_block(p).transpose())
+            .transpose()?;
         let mut newest = None;
         for p in files.iter().rev() {
             if let Some(b) = first_block(p)? {
@@ -1801,7 +1804,10 @@ impl Live {
             return Ok(());
         };
         let files = hourly(&self.tails[0].dir)?;
-        let first_diff = files.first().map(|p| first_block(p)).transpose()?.flatten();
+        let first_diff = files
+            .iter()
+            .find_map(|p| first_block(p).transpose())
+            .transpose()?;
         let usable = self
             .pending
             .keys()
@@ -4093,6 +4099,36 @@ mod tests {
         let both = node::read_checkpoint_markets(&file, markets.into_iter(), 123_456).unwrap();
         assert_eq!(both.len(), 2);
         assert!(node::read_checkpoint_markets(&file, markets.into_iter(), 123_457).is_err());
+    }
+
+    #[test]
+    fn an_empty_first_hour_does_not_hide_a_reachable_seed() {
+        for empty in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            for stream in ["fills", "raw_book_diffs"] {
+                let dir = root.join(format!("node_{stream}_by_block/hourly/20261201"));
+                std::fs::create_dir_all(&dir).unwrap();
+                if empty {
+                    std::fs::write(dir.join("0"), b"\n").unwrap();
+                }
+                for hour in [1, 2] {
+                    let line = format!(
+                        "{{\"block_number\":{},\"block_time\":\"2026-12-01T00:00:00\",\"events\":[]}}\n",
+                        123_456 + hour
+                    );
+                    std::fs::write(dir.join(hour.to_string()), line).unwrap();
+                }
+            }
+            let dir = root.join("ck");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("123456.json"), r#"[["SOL",[[],[]]]]"#).unwrap();
+            let mut cfg = LiveConfig::new(root, dir, &[("SOL", Scale::perp(2))]);
+            cfg.watch = false;
+            let live = Live::open(cfg).unwrap();
+            assert_eq!(live.tails[0].start, 123_457);
+            assert!(live.pending.contains_key(&123_456));
+        }
     }
 
     #[test]
