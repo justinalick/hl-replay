@@ -2205,6 +2205,9 @@ fn simulate_segments<'py>(
         maker: maker_fee,
         taker: taker_fee,
     };
+    if runs.is_empty() {
+        return Err(PyValueError::new_err("at least one run is required"));
+    }
     let mut runs: Vec<SegmentRun<'py>> = runs
         .into_iter()
         .map(|(strategy, latency, delays)| SegmentRun {
