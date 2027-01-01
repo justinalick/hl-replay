@@ -153,3 +153,36 @@ def test_submission_cash_post_changes_next_pool_assessment(was_breached):
     liq.on_clock(desk)
     assert (Key("Y", 0) in liq.pending) == (not was_breached)
     assert ("b" in liq.blocked) == (not was_breached)
+
+
+def test_two_native_books_block_reentry_across_breached_pools():
+    import hyperghost as hg
+    from hyperghost.portfolio import Portfolio, Refused
+
+    class Reenter:
+        tried = False
+
+        def on_submit(self, desk, key):
+            if key.market == "X" and desk.orders[key].owner == "liquidator":
+                self.tried = True
+                with pytest.raises(Refused, match="liquidation"):
+                    desk.submit("Y", "ask", 850000, 20, "ioc")
+
+    # Two independent native cursors over the same simultaneous cuts.
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    windows = [NS(_coin=m, _session=replay._session) for m in "XY"]
+    marks = dict.fromkeys("XY", 900000)
+    margin = Margin(
+        dict.fromkeys("XY", 20000000), {m: m for m in "XY"},
+        {m: [(0, 10)] for m in "XY"}, marks,
+    )
+    liq = Liquidator(margin, {m: (850000, 950000) for m in "XY"}, threshold=1)
+    other = Reenter()
+    desk = Portfolio(windows, hooks=[margin, liq, other])
+    assert desk.step()
+    for market in "XY":
+        desk.submit(market, "bid", 950000, 100, "ioc")
+    assert desk.step() and desk.positions == {"X": 100, "Y": 100}
+    marks.update(X=650000, Y=650000)
+    assert desk.step()
+    assert other.tried and {k.market for k in liq.pending} == {"X", "Y"}
