@@ -494,10 +494,19 @@ def _row(r):
 def _together(rows):
     """PnL per bucket summed over runs; markets that share a stretch of time
     share its bucket, so their common moves count once."""
-    out = {}
+    out, shared = {}, {}
     for r in rows:
         for k, x in r["_buckets"].items():
-            out[k] = out.get(k, 0.0) + x
+            if k not in out:
+                out[k] = x
+            else:
+                if k not in shared:
+                    shared[k] = [out[k]]
+                shared[k].append(x)
+    # Round once per shared bucket. A small gain between two offsetting
+    # returns must not disappear when the market order changes.
+    for k, values in shared.items():
+        out[k] = math.fsum(values)
     return out
 
 
