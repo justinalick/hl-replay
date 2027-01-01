@@ -241,6 +241,10 @@ def main():
     ap.add_argument("--connections", type=int, default=24)
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
+    if a.only is not None:
+        for key in a.only.split(","):
+            if key not in TARS and key not in XZ:
+                ap.error(f"unknown archive {key!r} in --only")
     if bool(a.days) == a.plan:
         sys.exit("give exactly one of --days and --plan")
     days = sorted(PLAN_DAYS if a.plan else a.days.split(","))
