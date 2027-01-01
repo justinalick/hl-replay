@@ -7,7 +7,8 @@ import io
 import json
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from math import isclose
+from math import isclose, isfinite
+from operator import index
 from pathlib import Path
 
 from .execution import benchmark
@@ -152,8 +153,22 @@ def audit(
     """Signed maker markouts in quote units. Exact-position arm has no simulated clock."""
     if not isinstance(include_trace, bool):
         raise ValueError("include_trace must be a boolean")
-    if count <= 0 or not horizons:
-        raise ValueError("need a positive sample and horizons")
+    if isinstance(count, bool) or isinstance(seed, bool):
+        raise ValueError("expected integer count and seed")
+    try:
+        count, seed = index(count), index(seed)
+    except TypeError as exc:
+        raise ValueError("expected integer count and seed") from exc
+    if not 0 <= seed < 2**64 or not 0 < count < 2**64:
+        raise ValueError("expected an unsigned seed and a positive sample count")
+    if isinstance(fee_bps, (bool, str, bytes)) or not isfinite(fee_bps):
+        raise ValueError("expected a finite fee in basis points")
+    fee_bps = float(fee_bps)
+    if isinstance(horizons, (str, bytes)):
+        raise ValueError("expected an iterable of horizon durations")
+    horizons = tuple(horizons)
+    if not horizons:
+        raise ValueError("need at least one horizon")
     data = json.loads(
         replay._session.holdout_json(
             seed, count, getattr(replay, "_unknown_is_cancel", False)
