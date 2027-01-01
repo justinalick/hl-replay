@@ -391,6 +391,7 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
             // An ID can return after removal. Only adds already encountered
             // can make a fill an intra-block fill. Count each new lifetime once.
             let mut added = FxHashMap::default();
+            let mut queues = book.queue_index();
             for e in block {
                 if matches!(e.kind, EventKind::Add { .. }) {
                     added.insert(e.oid, false);
@@ -420,7 +421,7 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
                 hit.insert(e.oid, usize::MAX);
                 out.block_fills += 1;
                 let x = book.order(e.oid).and_then(|(side, px, sz)| {
-                    let ahead = book.queue_ahead(e.oid)?;
+                    let ahead = queues.ahead(e.oid)?;
                     features(&book, &tape, scale, (side, px, sz, ahead))
                 });
                 let Some(x) = x else {
@@ -460,6 +461,7 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
             .map(|(b, a)| f64::midpoint(b.0 as f64, a.0 as f64));
         tape.push(ts, mid, traded);
         if in_use {
+            let mut queues = book.queue_index();
             for (i, e) in adds {
                 out.adds += 1;
                 let Some(&end) = ends.get(&i) else {
@@ -471,7 +473,7 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
                     continue;
                 }
                 let x = book.order(e.oid).and_then(|(side, px, sz)| {
-                    let ahead = book.queue_ahead(e.oid)?;
+                    let ahead = queues.ahead(e.oid)?;
                     features(&book, &tape, scale, (side, px, sz, ahead))
                 });
                 let Some(x) = x else {
