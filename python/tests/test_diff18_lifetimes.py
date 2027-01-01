@@ -35,7 +35,7 @@ def test_one_lot_meets_threshold_and_partials_share_one_rounding():
 def test_adapter_preserves_float32_lots_and_nonfinite_values():
     from math import isnan
 
-    class FloatTape:
+    class FloatTape(Tape):
         def events(self):
             return pl.DataFrame({
                 "seq": range(6), "ts_ns": range(6), "oid": [1, 1, 2, 2, 3, 3],
