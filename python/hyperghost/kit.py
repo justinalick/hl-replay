@@ -219,8 +219,18 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     h = int(horizon_blocks)
     if h < 1:
         raise ValueError("horizon_blocks must be at least 1")
+    recorded = getattr(sim, "assumptions", {})
+    window = recorded.get("window")
+    if replay is not None and recorded:
+        if recorded.get("market") != replay._coin:
+            raise ValueError("simulation market differs from the replay market")
+        fields = ("first_height", "first_ts_ns", "last_height", "last_ts_ns")
+        if window is not None and tuple(window[k] for k in fields) != replay._first_last():
+            raise ValueError("simulation window differs from the replay window")
     if mids is None:
         mids = _mids(replay)
+    if window is not None and window["blocks"] != len(mids):
+        raise ValueError("midpoints must cover the same number of blocks as the simulation")
     pnl = sim.pnl
     mark = pnl.get("mark")
     out = {"spread": 0.0, "markout": 0.0, "inventory": 0.0, "fees": float(pnl["fees"]),
