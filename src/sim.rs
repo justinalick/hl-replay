@@ -1882,8 +1882,12 @@ impl State {
                         .checked_mul(u128::from(own))?;
                     total.checked_add(raw)
                 });
-                let moved = self.outbid(book, &q, ts_ns, own, rates);
-                q.jump(&moved);
+                // An empty level has no historical orders to sort by rate.
+                // Own orders are still ranked below, in take_place.
+                if !q.ahead_oids.is_empty() {
+                    let moved = self.outbid(book, &q, ts_ns, own, rates);
+                    q.jump(&moved);
+                }
             }
             q
         } else if self.all_paid {
@@ -3534,6 +3538,23 @@ mod tests {
             feed(&mut q, &mut book, &e.0[1]);
             assert_eq!(q.ahead(), Sz(2 + 4), "windowed: {windowed}");
         }
+    }
+
+    #[test]
+    fn an_empty_historical_level_still_ranks_and_charges_own_orders() {
+        let mut e = Ev(Vec::new());
+        e.add(1, 1, BID, 90, 1);
+        e.rests(2, 2, ASK, 100, 1);
+        let mut s =
+            sim(&e.0, 1, CancelTiming::BeforeTakers).with_alo_priority(1, FxHashMap::default());
+        let first = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+        s.set_alo_rate(2);
+        let second = s.submit(BID, Px(100), Sz(1), Tif::Alo);
+        step(&mut s);
+        assert_eq!(s.alo_priority_fees(), 300);
+        step(&mut s);
+        assert_eq!(s.order(first).filled, Sz(0));
+        assert_eq!(s.order(second).filled, Sz(1));
     }
 
     #[test]
