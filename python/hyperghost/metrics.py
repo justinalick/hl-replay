@@ -281,11 +281,20 @@ def queue_fill_curve(replay, *, horizon_ms: float = 5000, bins: int = 10) -> pl.
     luck; such orders are not told apart in the bins.
     Seed orders are left out (their add is not in the window).
     """
-    if horizon_ms <= 0 or bins < 1:
-        raise ValueError("horizon_ms must be positive and bins at least 1")
+    from operator import index
+
+    error = "horizon_ms must be positive and bins a positive integer"
+    if isinstance(horizon_ms, (bool, str, bytes)) or isinstance(bins, bool):
+        raise ValueError(error)
+    try:
+        bins = index(bins)
+        h = _horizon_ns(horizon_ms)
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        raise ValueError(error) from exc
+    if h <= 0 or bins < 1:
+        raise ValueError(error)
     from . import NodeReplay, OxfordReplay
 
-    h = _horizon_ns(horizon_ms)
     if type(replay) in (NodeReplay, OxfordReplay) and ceil(h) < 2**64:
         ahead, filled = replay._session.queue_observations(int(h), fractional=h != int(h))
         return _queue_bins(ahead, filled, bins)
