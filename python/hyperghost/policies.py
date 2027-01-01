@@ -7,31 +7,6 @@ from math import isfinite
 from operator import index
 
 
-def compare(
-    replay,
-    *,
-    side,
-    size,
-    limit,
-    start,
-    deadline,
-    latency=1,
-    slices=2,
-    maker_bps=0,
-    taker_bps=0,
-    impact=True,
-    rates=None,
-    priority_bps=(),
-):
-    """Decision and deadline are zero-based coin-active block indices."""
-    return _compare(
-        replay, lambda: replay.top_of_book(), side=side, size=size, limit=limit,
-        start=start, deadline=deadline, latency=latency, slices=slices,
-        maker_bps=maker_bps, taker_bps=taker_bps, impact=impact, rates=rates,
-        priority_bps=priority_bps,
-    )
-
-
 def _compare(
     replay,
     book,
@@ -244,6 +219,31 @@ def _compare(
         "impact": impact,
         "rows": rows,
     }
+
+
+def compare(
+    replay,
+    *,
+    side,
+    size,
+    limit,
+    start,
+    deadline,
+    latency=1,
+    slices=2,
+    maker_bps=0,
+    taker_bps=0,
+    impact=True,
+    rates=None,
+    priority_bps=(),
+):
+    """Decision and deadline are zero-based coin-active block indices."""
+    return _compare(
+        replay, lambda: replay.top_of_book(), side=side, size=size, limit=limit,
+        start=start, deadline=deadline, latency=latency, slices=slices,
+        maker_bps=maker_bps, taker_bps=taker_bps, impact=impact, rates=rates,
+        priority_bps=priority_bps,
+    )
 
 
 def paired(replay, windows, *, contrasts=False, **options):
