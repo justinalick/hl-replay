@@ -937,7 +937,8 @@ class _Http:
         elif resp.status != 200:
             resp.close()
             raise FetchError(f"{url}: HTTP {resp.status}")
-        return _Body(resp, self, url)
+        size = byte_range[1] - byte_range[0] + 1 if byte_range else None
+        return _Body(resp, self, url, size)
 
     def read_range(self, url, start, end):
         with self.open(url, (start, end)) as body:
@@ -948,16 +949,33 @@ class _Http:
 
 
 class _Body:
-    def __init__(self, resp, http, url):
+    def __init__(self, resp, http, url, range_size=None):
         self.resp, self.http, self.url = resp, http, url
         n = resp.headers.get("Content-Length")
-        self.expected = int(n) if n and n.isdigit() else None
+        self.expected = int(n) if n and n.strip().isdigit() else None
+        if range_size is not None and n is not None and self.expected != range_size:
+            resp.close()
+            raise FetchError(f"{url}: Content-Length {n!r} disagrees with the {range_size}-byte range")
+        self.probe_at = range_size if self.expected is None or getattr(resp, "chunked", False) else None
         self.got = 0
         from http.client import HTTPException
 
         self._errors = (HTTPException, OSError)
 
     def read(self, n=_CHUNK):
+        if self.probe_at is None:
+            return self._read(n)
+        # A chunked or close-delimited 206 has no Content-Length to
+        # enforce the range. Only probe for EOF if we need the last byte.
+        left = self.probe_at - self.got
+        if not left:
+            return b""
+        b = self._read(min(n, left))
+        if self.got == self.probe_at and self._read(1):
+            raise FetchError(f"{self.url}: body exceeds the {self.probe_at}-byte range")
+        return b
+
+    def _read(self, n):
         try:
             b = self.resp.read(n)
         except self._errors as e:
