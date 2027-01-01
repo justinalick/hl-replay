@@ -20,6 +20,7 @@ import tempfile
 import warnings
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 
 RECORD = 24563234
@@ -290,7 +291,12 @@ def _diffs(blocks, outs, error):
                           + rb",[^\n]*\n)") for c, w in want.items()}
     n, first, last = dict.fromkeys(outs, 0), None, None
     for text in blocks:
-        for number in map(int, dict.fromkeys(_BLOCK_NUMBER.findall(text))):
+        # Many diffs can share a block, but a restart can repeat an earlier
+        # block inside this chunk. Collapse only consecutive repeats.
+        for raw, _ in groupby(_BLOCK_NUMBER.findall(text)):
+            number = int(raw)
+            if last is not None and number < last:
+                raise error(f"book diff block numbers go back from {last} to {number}. Pick another hour")
             if last is not None and number - last > MAX_BLOCKS_APART:
                 raise error(f"the dataset has no blocks from {last + 1} to {number - 1}, in the window: its node "
                             "was restarted. Pick another hour, or fewer minutes")
