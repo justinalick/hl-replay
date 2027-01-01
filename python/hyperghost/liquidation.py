@@ -5,8 +5,8 @@ market to (minimum sell price, maximum buy price) on the venue grid.
 Orders execute through the normal IOC path at configured latency. A pool
 breach cancels outstanding instructions and freezes discretionary orders.
 The first eligible pass can reduce large positions by 20%. Subsequent
-passes during cooldown attempt the balance. All legs in a distressed
-pool are attempted together, a scenario policy. Backstop eligibility is
+passes during cooldown attempt the balance. Attempt each leg at the same
+cut while the pool remains distressed. Backstop eligibility is
 reported without fabricating fills. A leg the venue refuses, as in a
 halted market, is tried again at the next cut. The simulator rejects an
 order worth under $10 at its limit, so keep limits near the market. The caller supplies marks and tiers.
@@ -87,6 +87,7 @@ class Liquidator:
                 health = assess(pool)
             if health is None:
                 continue
+            attempted = False
             for m, a in self.margin.pools.items():
                 if (
                     a != pool
@@ -94,6 +95,12 @@ class Liquidator:
                     or any(k.market == m for k in self.pending)
                 ):
                     continue
+                # Another leg's admission or submission hook may have
+                # restored this shared pool, even after a refusal.
+                if attempted:
+                    health = assess(pool)
+                    if health is None:
+                        break
                 q = d.positions[m]
                 mark = self.margin.price(m, d.ts_ns)
                 lots = abs(q)
@@ -102,7 +109,7 @@ class Liquidator:
                 side = "ask" if q > 0 else "bid"
                 price = self.limits[m][int(q < 0)]
                 self._sending = Request(m, side, price, lots, "ioc", "liquidator")
-                refresh = True
+                attempted = refresh = True
                 try:
                     k = d.submit(m, side, price, lots, "ioc", owner="liquidator")
                 except Refused:
