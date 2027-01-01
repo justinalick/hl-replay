@@ -736,8 +736,8 @@ impl Observer for Placed<'_> {
             if o.rate == 0 {
                 self.out.unpaid_jumped += u64::from(insert_before.is_some());
             } else {
-                let level = book.level_orders(e.side, e.px);
-                let from_back = || level.iter().rev().map(|&(oid, _)| oid);
+                // Each comparison only needs the tail up to its first blocker.
+                let from_back = || book.iter_level_orders_rev(e.side, e.px).map(|(oid, _)| oid);
                 let place = |young: &dyn Fn(u64) -> bool| {
                     outbid_tail(from_back(), o.rate, young, &self.by_oid)
                 };
