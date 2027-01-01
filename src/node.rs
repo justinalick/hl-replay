@@ -1307,7 +1307,6 @@ pub struct NodeReader {
     index: FxHashMap<String, usize>,
     from: Option<u64>,
     to: Option<u64>,
-    has_statuses: bool,
     /// Lowest and highest block of the window the statuses had a line for.
     status_span: Option<(u64, u64)>,
     /// Whether the statuses had any line, inside the window or not.
@@ -1344,7 +1343,6 @@ impl NodeReader {
             index: FxHashMap::default(),
             from: None,
             to: None,
-            has_statuses: false,
             status_span: None,
             status_lines: false,
         };
@@ -1363,6 +1361,13 @@ impl NodeReader {
             });
         }
         r
+    }
+
+    /// Whether the status input contained any nonblank block line.
+    /// A block with an empty events list still counts as a line.
+    #[must_use]
+    pub const fn has_status_lines(&self) -> bool {
+        self.status_lines
     }
 
     /// Keep only blocks `from..=to`. To replay from a checkpoint at height
@@ -1393,7 +1398,6 @@ impl NodeReader {
     /// diffs. Statuses with no line at all count as none given.
     pub fn statuses(mut self, r: impl BufRead) -> Result<Self, NodeError> {
         const F: &str = "statuses";
-        self.has_statuses = true;
         let mut highest: Option<u64> = None;
         let mut selected: Option<u64> = None;
         for (i, line) in r.lines().enumerate() {
@@ -1471,7 +1475,7 @@ impl NodeReader {
         let mut states: Vec<State<'_>> = self
             .coins
             .iter()
-            .map(|c| State::new(Cow::Borrowed(c), self.has_statuses))
+            .map(|c| State::new(Cow::Borrowed(c), self.status_lines))
             .collect();
         let n = states.len();
         let mut fills = fills.lines().enumerate();

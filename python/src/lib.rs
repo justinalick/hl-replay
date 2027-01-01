@@ -89,6 +89,8 @@ struct Session {
     end: Option<Arc<Carried>>,
     /// Exact inclusive checkpoint range. Coin events can start later or end earlier.
     node_bounds: Option<(u64, u64)>,
+    #[pyo3(get)]
+    statuses_given: bool,
     events: Arc<Vec<Event>>,
     /// Block times where a historical taker paid a priority fee; `None`
     /// for Oxford data (before the fees).
@@ -156,6 +158,7 @@ fn oxford_session(
         seams: None,
         end: None,
         node_bounds: None,
+        statuses_given: false,
         events: Arc::new(joined.events),
         paid: None,
         paid_takers: Arc::default(),
@@ -377,6 +380,7 @@ fn load_node(
         seams: None,
         end: None,
         node_bounds: Some((cks[0].height, r.verified_to)),
+        statuses_given: reader.has_status_lines(),
         paid: Some(Arc::new(data.paid_taker_blocks)),
         paid_takers: Arc::new(data.paid_takers),
         events: Arc::new(events),
@@ -470,6 +474,7 @@ impl Session {
             seams: self.seams,
             end: self.end.clone(),
             node_bounds: self.node_bounds,
+            statuses_given: self.statuses_given,
             events: Arc::default(),
             paid: self.paid.as_ref().map(|_| Arc::default()),
             paid_takers: Arc::default(),

@@ -1401,8 +1401,6 @@ class NodeReplay(_Replay):
         heights: list[int] | None = None,
         to_block: int | None = None,
     ) -> None:
-        self._unknown_is_cancel = statuses is None
-        self._statuses_given = _any_input(statuses)
         self._diffs = [str(p) for p in _paths(diffs)]
         self._coin = coin
         cks = [Path(c) for c in checkpoints]
@@ -1416,11 +1414,13 @@ class NodeReplay(_Replay):
                     _paths(diffs), _paths(fills), cks, coin, sz_decimals,
                     _paths(statuses), _heights(hs, cks), to_block,
                 )
-            return
-        self._session = load_node(
-            _paths(diffs), _paths(fills), cks, coin, sz_decimals,
-            _paths(statuses), heights, to_block,
-        )
+        else:
+            self._session = load_node(
+                _paths(diffs), _paths(fills), cks, coin, sz_decimals,
+                _paths(statuses), heights, to_block,
+            )
+        self._statuses_given = self._session.statuses_given
+        self._unknown_is_cancel = not self._statuses_given
 
     def cost_series(self, side: str, *, blocks: Iterable[int], **kwargs) -> list[dict]:
         """Walk the same cost request at verified heights in one replay pass.

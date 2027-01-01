@@ -6,7 +6,7 @@ hook to prohibit borrowing. One CashAccount per independently funded pair.
 Balances in base lots and quote atoms (1e-8), before token fees.
 """
 
-from . import _Replay, _any_input, _paths, load_node
+from . import _Replay, _paths, load_node
 from .portfolio import Refused, positive
 
 
@@ -29,20 +29,19 @@ class SpotReplay(_Replay):
         if not coin or type(sz_decimals) is not int or not 0 <= sz_decimals <= 8:
             raise ValueError("invalid spot metadata")
         self._coin = coin
-        self._unknown_is_cancel = statuses is None
-        statuses = _paths(statuses)
-        self._statuses_given = _any_input(statuses)
         self._session = load_node(
             _paths(diffs),
             _paths(fills),
             list(checkpoints),
             coin,
             sz_decimals,
-            statuses,
+            _paths(statuses),
             heights,
             to_block,
             spot=True,
         )
+        self._statuses_given = self._session.statuses_given
+        self._unknown_is_cancel = not self._statuses_given
 
 
 class CashAccount:
