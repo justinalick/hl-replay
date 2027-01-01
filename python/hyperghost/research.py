@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
+from decimal import MAX_PREC, Context, Decimal
 from fractions import Fraction
+from functools import reduce
 from itertools import groupby
 from math import isfinite
 from operator import index
@@ -21,40 +23,46 @@ def _finite(value):
 
 
 def _cohort(initial, events, start, end):
-    original = dict(initial)
-    live = dict(initial)
+    # Compare depth in exact decimal units. A 0.15 replacement recovers
+    # half of 0.1 + 0.2, regardless of how the initial depth was split.
+    exact = Context(prec=MAX_PREC)
+    original = {oid: Decimal(str(sz)) for oid, sz in initial.items()}
+    live = original.copy()
     departed = Counter()
     recovery = {}
     low = set()
-    total = sum(initial.values())
+    depth = total = reduce(exact.add, original.values(), Decimal(0))
+    thresholds = {pct: exact.multiply(total, pct) for pct in (50, 90)}
     for t, batch in groupby(events, key=lambda x: x["ts_ns"]):
         if t > end:
             break
         for e in batch:
             oid = e["oid"]
-            new = e["size_after"] or 0
+            new = Decimal(str(e["size_after"])) if e["size_after"] else 0
             if e["kind"] == "add":
                 original.pop(oid, None)
             before = original.get(oid, 0)
             left = min(before, new)
             if before > left:
                 reason = e["remove_reason"] or e["kind"]
-                departed[reason] += before - left
+                departed[reason] = exact.add(departed[reason], exact.subtract(before, left))
                 original[oid] = left
-            live[oid] = new
-        depth = sum(live.values())
-        for pct in (50, 90):
-            if depth * 100 < total * pct:
+            depth = exact.add(depth, exact.subtract(new, live.pop(oid, 0)))
+            if new:
+                live[oid] = new
+        scaled = exact.multiply(depth, 100)
+        for pct, threshold in thresholds.items():
+            if scaled < threshold:
                 low.add(pct)
             elif pct in low:
                 recovery.setdefault(pct, t - start)
-    retained = sum(original.values())
+    retained = reduce(exact.add, original.values(), Decimal(0))
     return {
-        "initial": total,
-        "remaining": retained,
-        "new_depth": sum(live.values()) - retained,
-        "departed": dict(departed),
-        "survival": retained / total if total else None,
+        "initial": float(total),
+        "remaining": float(retained),
+        "new_depth": float(exact.subtract(depth, retained)),
+        "departed": {reason: float(sz) for reason, sz in departed.items()},
+        "survival": float(Fraction(retained) / Fraction(total)) if total else None,
         "recovery_ns": {str(p): recovery.get(p) for p in sorted(low)},
     }
 
