@@ -45,6 +45,23 @@ def mirror(tmp_path_factory):
     return root
 
 
+def test_failed_manifest_write_preserves_previous_copy(mirror, tmp_path, monkeypatch):
+    data.fetch_node("SOL", DAY, tmp_path, base_url=mirror)
+    manifest = tmp_path / f"sol-{DAY}" / "manifest.json"
+    before = manifest.read_bytes()
+    write_text = Path.write_text
+
+    def interrupted(path, text, **kwargs):
+        write_text(path, text[:5], **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", interrupted)
+    with pytest.raises(OSError, match="disk full"):
+        data.fetch_node("SOL", DAY, tmp_path, base_url=mirror)
+    assert manifest.read_bytes() == before
+    assert not list(manifest.parent.glob(".*"))
+
+
 @pytest.fixture(scope="module")
 def http(mirror):
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(mirror))
