@@ -12,7 +12,9 @@ from .quality import book
 def investigate(db, seq, end, radius, source, clock):
     if not 1 <= radius <= 1000:
         raise ValueError("radius must be 1..1000 events per side")
-    hit = store.read(db, seq - 1, min(seq, end))
+    if type(seq) is not int or not 1 <= seq <= end:
+        raise ValueError("unknown event")
+    hit = store.read(db, seq - 1, seq)
     if not hit:
         raise ValueError("unknown event")
     coin = hit[0]["coin"]
