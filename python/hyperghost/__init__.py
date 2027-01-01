@@ -1837,7 +1837,15 @@ def _parquet_rows(path: Path) -> tuple[pl.DataFrame, int]:
     heights = t["block_number"].unique()
     if len(heights) != 1:
         raise ValueError(f"{path}: expected one block_number, found {len(heights)}")
-    return t, int(heights[0])
+    value = heights[0]
+    try:
+        height = int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{path}: invalid block_number {value!r}") from exc
+    if (isinstance(value, bool) or not 0 <= height < 2**64
+            or (not isinstance(value, str) and value != height)):
+        raise ValueError(f"{path}: invalid block_number {value!r}")
+    return t, height
 
 
 def _parquet_book(t: pl.DataFrame, coin: str) -> list:
