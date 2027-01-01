@@ -445,8 +445,20 @@ impl Report {
             prefix.add(&suffix);
             suffix.add(span);
         }
-        let estimate = |stat: &dyn Fn(&Span) -> Option<f64>| {
+        let estimate = |stat: &dyn Fn(&Span) -> Option<f64>, constant: bool| {
             let value = stat(&all)?;
+            if constant {
+                // Identical inputs make every deletion the same sample.
+                // Use its forward sum: different prefix/suffix splits can
+                // otherwise manufacture variation by rounding alone.
+                let deleted = stat(left_out.last()?)?;
+                return Some(Estimate {
+                    value,
+                    lo: value,
+                    hi: value,
+                    leave_one_out: (deleted, deleted),
+                });
+            }
             let values = left_out.iter().map(stat).collect::<Option<Vec<f64>>>()?;
             let mean = values.iter().sum::<f64>() / n as f64;
             let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
@@ -462,13 +474,30 @@ impl Report {
                 ),
             })
         };
-        out.share = estimate(&Span::share);
+        // Compare the exact inputs to each statistic separately. Neither
+        // source counts nor changes in unrelated horizons affect the test.
+        let sizes = |s: &Span| (s.joint.size, s.baseline.size);
+        out.share = estimate(
+            &Span::share,
+            spans.iter().all(|s| sizes(s) == sizes(&spans[0])),
+        );
         for (k, m) in out.markouts.iter_mut().enumerate() {
             *m = (|| {
+                let inputs = |a: &SpanArm| {
+                    a.by_side
+                        .each_ref()
+                        .map(|side| (side[k].notional, side[k].pnl))
+                };
+                let joint = spans
+                    .iter()
+                    .all(|s| inputs(&s.joint) == inputs(&spans[0].joint));
+                let baseline = spans
+                    .iter()
+                    .all(|s| inputs(&s.baseline) == inputs(&spans[0].baseline));
                 Some(MarkoutEstimates {
-                    joint: estimate(&|s| s.joint.side_balanced_bps(k))?,
-                    baseline: estimate(&|s| s.baseline.side_balanced_bps(k))?,
-                    gap: estimate(&|s| s.gap_bps(k))?,
+                    joint: estimate(&|s| s.joint.side_balanced_bps(k), joint)?,
+                    baseline: estimate(&|s| s.baseline.side_balanced_bps(k), baseline)?,
+                    gap: estimate(&|s| s.gap_bps(k), joint && baseline)?,
                 })
             })();
         }
