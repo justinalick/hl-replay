@@ -48,3 +48,19 @@ def test_reused_scenario_buffers_cannot_change_the_winning_quote():
     fills.clear()
     edges.clear()
     assert plan.quotes == (Quote(100, 1, 0, (1, 0), (12, 0)),)
+
+
+def test_coprime_weights_stay_compact_and_keep_their_exact_ranking():
+    from hyperghost.quote_optimizer import _score_weights
+
+    # A common denominator would expand even the unit weight to a huge
+    # integer. These two plans differ by less than a float can resolve.
+    weights = (Fraction(1), Fraction(1, 2**100), Fraction(1, 3**100))
+    assert _score_weights(weights) is weights
+    first = Quote(100, 1, 0, (1, 1, 1), (2, 0, 1))
+    second = Quote(100, 1, 0, (1, 1, 1), (2, 1, 0))
+    plan = optimize(
+        [[first, second]], weights, position=0, limit=1, budget=0, penalty="1/3"
+    )
+    assert plan.quotes == (second,)
+    assert plan.utility == (2 + weights[1]) / sum(weights) - Fraction(1, 3)
