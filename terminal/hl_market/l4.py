@@ -98,16 +98,19 @@ class Queues:
 class QueueReader:
     """One tape, one previous close. Consumers treat returned rows as read-only."""
 
-    def __init__(self, db):
+    def __init__(self, db, *, _pinned=False):
         self.db = db
         self.previous = None
+        # Only for a reader owned by one synchronous, read-only walk.
+        # Its entire lifetime is inside the same transaction.
+        self._pinned = _pinned
 
     def read(self, seq):
         # A writer may have pruned a parent or the same connection may have
         # edited the tape. Never use a cached prefix across such changes.
-        # Neither counter changes on ROLLBACK or ROLLBACK TO. Never
-        # consume or retain a potentially uncommitted parent.
-        cacheable = not self.db.in_transaction
+        # Neither counter changes on ROLLBACK or ROLLBACK TO. A reusable
+        # reader must not cache a potentially uncommitted parent.
+        cacheable = self._pinned or not self.db.in_transaction
         if not cacheable:
             self.previous = None
         version = (

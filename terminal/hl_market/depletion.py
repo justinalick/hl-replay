@@ -13,7 +13,7 @@ def dec(x):
 
 
 class Inventory:
-    def __init__(self, db, side, source):
+    def __init__(self, db, side, source, *, _pinned=False):
         self.db = db
         self.side = "ask" if side == "buy" else "bid"
         self.source = source
@@ -23,7 +23,9 @@ class Inventory:
         self.visible = []
         self.residual = False
         self.last = 0
-        self.queues = l4.QueueReader(db) if source == "node-live" else None
+        self.queues = (
+            l4.QueueReader(db, _pinned=_pinned) if source == "node-live" else None
+        )
 
     def archive(self, seq):
         # Old archives store changes, not checkpoint queues. Replay only the prefix.

@@ -125,7 +125,9 @@ def execute(
     mid = (dec(data["bids"][0][0]) + dec(data["asks"][0][0])) / 2
     # A single immediate walk has no subsequent inventory to reconcile.
     source = data.get("source") if slices > 1 else None
-    inv = Inventory(db, side, source)
+    # CLI snapshots use BEGIN. This inventory never escapes this call,
+    # so a rollback between calls cannot resurrect a provisional parent.
+    inv = Inventory(db, side, source, _pinned=db.in_transaction)
     models = {m: Scenario(m, inv, limit) for m in MODELS}
     legs = []
     missed = []
