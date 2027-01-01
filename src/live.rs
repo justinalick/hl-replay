@@ -1271,6 +1271,36 @@ fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
     Ok(lo)
 }
 
+/// The last newline-terminated block in a growing file. Walk backward
+/// past the partial tail and the last record without buffering either.
+fn last_complete_block(p: &Path) -> io::Result<Option<u64>> {
+    let mut f = match File::open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut end = f.metadata()?.len();
+    let mut buf = vec![0; 1 << 16];
+    let mut complete = false;
+    while end > 0 {
+        let n = usize::try_from(end).unwrap_or(usize::MAX).min(buf.len());
+        end -= n as u64;
+        f.seek(io::SeekFrom::Start(end))?;
+        f.read_exact(&mut buf[..n])?;
+        for i in memchr::memrchr_iter(b'\n', &buf[..n]) {
+            if complete {
+                return block_at(&mut f, end + i as u64 + 1);
+            }
+            complete = true;
+        }
+    }
+    if complete {
+        block_at(&mut f, 0)
+    } else {
+        Ok(None)
+    }
+}
+
 /// About the last block of a node file: the last line start found within
 /// 1 MB of its end (its first block, for a compressed one).
 fn near_last_block(p: &Path) -> io::Result<Option<u64>> {
@@ -1783,19 +1813,32 @@ impl Live {
             .find_map(|p| first_block(p).transpose())
             .transpose()?;
         let mut newest = None;
+        let mut tip = None;
         for p in files.iter().rev() {
             if let Some(b) = first_block(p)? {
                 newest = Some(b);
+                if live.pending.len() > 1 && growing(p) {
+                    tip = last_complete_block(p)?;
+                }
                 break;
             }
         }
-        let from = live
+        let mut candidates = live
             .pending
             .keys()
             .rev()
             .copied()
-            .find(|&h| first_diff.is_some_and(|f| f <= h + 1))
-            .map_or_else(|| newest.unwrap_or(0), |h| h + 1);
+            .filter(|&h| first_diff.is_some_and(|f| f <= h + 1));
+        let mut seed = candidates.next();
+        // An operator may copy checkpoints before their hourly files.
+        // Prefer a reachable seed, leaving future files for verification.
+        // Keep the jump to a fresh snapshot requested at startup.
+        if let (Some(h), Some(last)) = (seed, tip) {
+            if h >= last && !live.own_snapshots.contains_key(&h) {
+                seed = candidates.find(|&k| k < last).or(seed);
+            }
+        }
+        let from = seed.map_or_else(|| newest.unwrap_or(0), |h| h + 1);
         // Older checkpoints can't seed: the log starts after them.
         live.pending.retain(|&h, _| h + 1 >= from);
         let wake = live.waker();
@@ -4580,6 +4623,53 @@ mod seek_tests {
             assert_eq!(tail.out[1].line, second);
             assert_eq!(tail.partial, b"partial");
         }
+    }
+
+    #[test]
+    fn a_future_checkpoint_waits_without_hiding_a_reachable_seed() {
+        use std::fmt::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            last_complete_block(&tmp.path().join("rotated")).unwrap(),
+            None
+        );
+        let root = tmp.path();
+        for stream in ["fills", "raw_book_diffs"] {
+            let dir = root.join(format!("node_{stream}_by_block/hourly/20261201"));
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let mut text = String::new();
+            for b in 123_457..=123_460 {
+                writeln!(
+                    text,
+                    "{{\"block_number\":{b},\"block_time\":\"2026-12-01T00:00:00\",\"events\":[]}}"
+                )
+                .unwrap();
+            }
+            text.push_str("{\"block_number\":123500");
+            std::fs::write(dir.join("1"), text).unwrap();
+        }
+        let dir = root.join("ck");
+        std::fs::create_dir(&dir).unwrap();
+        for h in [123_456, 123_458, 123_490] {
+            std::fs::write(dir.join(format!("{h}.json")), r#"[["SOL",[[],[]]]]"#).unwrap();
+        }
+        let mut cfg = LiveConfig::new(root, dir, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        assert_eq!(live.tails[0].start, 123_459);
+        assert!(live.pending.contains_key(&123_490));
+        let start = Instant::now();
+        let mut heights = vec![];
+        while heights.len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            if let Some(block) = live.poll_block().unwrap().1 {
+                heights.push(block.height);
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(heights, [123_459, 123_460]);
+        assert_eq!(live.health(), &Health::Serving { verified: 123_458 });
     }
 
     #[test]
