@@ -301,8 +301,11 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     while stop is None:
         chunk = p.stdout.read(CHUNK)
         if not chunk:
-            sys.exit("diff stream ended before the window was covered")
-        buf += gz.decompress(chunk)
+            if not buf:
+                sys.exit("diff stream ended before the window was covered")
+            buf += b"\n"  # Process the unterminated final JSON record once.
+        else:
+            buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
             if other_coin(line, want):
@@ -397,8 +400,11 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     while not done:
         chunk = p.stdout.read(CHUNK)
         if not chunk:
-            break  # the member ended inside the window or the lookahead
-        buf += gz.decompress(chunk)
+            if not buf:
+                break  # the member ended inside the window or the lookahead
+            buf += b"\n"  # Process the unterminated final JSON record once.
+        else:
+            buf += gz.decompress(chunk)
         *lines, buf = buf.split(b"\n")
         for line in lines:
             # Other coins only matter for their time (the sort check and
