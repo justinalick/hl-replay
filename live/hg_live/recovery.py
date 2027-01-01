@@ -46,6 +46,14 @@ def replay(book, db):
     replay_account(book.j.account, db)
 
 
+class _ProjectionJournal(Journal):
+    @staticmethod
+    def write(db, kind, event):
+        # The source journal was verified before replay. Its projection
+        # needs ledger mutations but no second, discarded event history.
+        pass
+
+
 def replay_account(account, db):
     Journal.verify(db)
     # Checkpoints omit comparison metadata. Freshness expires on restart,
@@ -56,13 +64,12 @@ def replay_account(account, db):
         raise ValueError("comparison watermark differs from journal")
     copy = sqlite3.connect(":memory:", isolation_level=None)
     copy.row_factory = sqlite3.Row
-    scratch = object.__new__(Journal)
+    scratch = object.__new__(_ProjectionJournal)
     from threading import RLock
 
     scratch.db, scratch.lock, scratch.account = copy, RLock(), account
     copy.executescript("""CREATE TABLE control(version,stopped,reason,epoch);
-        INSERT INTO control VALUES(0,1,'scratch',0);
-        CREATE TABLE events(seq INTEGER PRIMARY KEY,kind,body,hash);""")
+        INSERT INTO control VALUES(0,1,'scratch',0);""")
     shadow = Ledger(scratch)
     start = 0
     try:
