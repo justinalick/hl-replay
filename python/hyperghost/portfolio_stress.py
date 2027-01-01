@@ -23,7 +23,9 @@ class Shock:
     offline: tuple = ()
 
     def __post_init__(self):
-        # Validation and every exit simulation must see the same outages.
+        # A scenario loader may reuse its buffers for the next shock.
+        for name in ("moves", "funding", "collateral", "depth"):
+            object.__setattr__(self, name, dict(getattr(self, name)))
         object.__setattr__(self, "offline", tuple(self.offline))
 
 
