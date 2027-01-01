@@ -186,6 +186,7 @@ def parity(replay, path):
     maker_price = orders["px"][0] if orders is not None and len(orders) else order["px"]
     simulated, recorded = [], []
     cursor = 0
+    simulated_takers = recorded_takers = 0
     for i, (height, outcome) in enumerate(outcomes):
         if outcome["state"] == "dropped":
             return dict(state="invalid", row=i, **info)
@@ -204,6 +205,26 @@ def parity(replay, path):
             # Legacy rows are cumulative. Check even the old prefix for edits.
             recorded = batch
             mismatch = simulated != recorded
+        # An order takes on arrival and can only make afterwards.
+        # Comparing the boundary between the two groups distinguishes
+        # identical executions that would incur different fee rates.
+        if cursor and "liquidity" in fills[0]:
+            simulated_takers += sum(
+                fills[j]["liquidity"] == "taker" for j in range(start_fill, cursor)
+            )
+            if schema == 1:
+                recorded_takers = 0
+            recorded_takers += len(outcome["taker_fills"])
+            if not mismatch and recorded_takers != simulated_takers:
+                return dict(
+                    state="fill_divergence",
+                    row=i,
+                    simulated=simulated,
+                    recorded=recorded,
+                    simulated_takers=simulated_takers,
+                    recorded_takers=recorded_takers,
+                    **info,
+                )
         if mismatch:
             return dict(
                 state="fill_divergence",
