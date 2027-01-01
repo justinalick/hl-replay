@@ -9,8 +9,20 @@ historical order. Rejections on arrival and at submission are distinguished.
 """
 
 import json
+from copy import deepcopy
 from dataclasses import asdict
 from weakref import WeakKeyDictionary
+
+
+class _ActiveOrders(WeakKeyDictionary):
+    def __deepcopy__(self, memo):
+        # Portfolio.fork has already registered the new desk in memo.
+        # A plain WeakKeyDictionary would keep the parent's identity.
+        result = type(self)()
+        memo[id(self)] = result
+        for desk, orders in self.items():
+            result[memo.get(id(desk), desk)] = deepcopy(orders, memo)
+        return result
 
 
 class Trace:
@@ -19,7 +31,7 @@ class Trace:
         self.depth = depth
         # Keys restart in each Portfolio. Keep only its active orders
         # and allow completed portfolios to be collected.
-        self._active = WeakKeyDictionary()
+        self._active = _ActiveOrders()
 
     def record(self, d, k, event, fills=()):
         s = d.states[k]

@@ -88,3 +88,19 @@ def test_shared_trace_keeps_portfolio_clocks_and_order_ids_separate():
     assert [r["event"] for r in trace.rows] == ["submit", "submit", "cancel", "cancel"]
     assert all(r["elapsed_ns"] == 0 for r in trace.rows)
     assert trace.rows[1]["before"] is None
+
+
+def test_fork_carries_active_trace_and_original_submission_time():
+    trace = Trace()
+    desk = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], hooks=[trace])
+    assert desk.step()
+    key = desk.submit("BTC", "bid", 500000, 100)
+    branch = desk.fork()
+    other = branch.hooks[0]
+    assert branch.step()
+    branch.cancel(key)
+    assert [r["event"] for r in other.rows] == ["submit", "transition", "cancel"]
+    assert other.rows[-1]["elapsed_ns"] == branch.ts_ns - desk.ts_ns > 0
+    assert [r["event"] for r in trace.rows] == ["submit"]
+    assert desk.step()
+    assert trace.rows == other.rows[:2]
