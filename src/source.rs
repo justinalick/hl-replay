@@ -151,7 +151,8 @@ pub trait Source {
     /// [`SourceError`] when files are missing, malformed or do not fit.
     fn load(&self, m: &Market, w: Window) -> Result<Loaded, SourceError>;
 
-    /// Load several markets; adapters that can read the files once do.
+    /// Load one result per market in input order, including repeats.
+    /// Adapters that can read the files once do.
     ///
     /// # Errors
     ///
@@ -287,7 +288,7 @@ impl Source for NodeFiles {
             let (mut diffs, mut fills) = (window(&self.diffs), window(&self.fills));
             let mut statuses = (!self.statuses.is_empty()).then(|| window(&self.statuses));
             let read = (|| {
-                let mut reader = NodeReader::many(&coins).blocks(start, Some(to));
+                let mut reader = NodeReader::for_markets(&coins).blocks(start, Some(to));
                 if let Some(st) = statuses.as_mut() {
                     reader = reader.statuses(st)?;
                 }
@@ -710,6 +711,73 @@ impl Source for OxfordFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_markets_keep_their_place_and_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let stream = |name: &str, events: &str| {
+            write(
+                name,
+                &format!(
+                    r#"{{"block_time":"2026-12-16T19:00:00","block_number":101,"events":[{events}]}}"#
+                ),
+            )
+        };
+        let diffs = stream(
+            "diffs",
+            concat!(
+                r#"{"oid":1,"coin":"SOL","side":"B","px":"10","raw_book_diff":{"new":{"sz":"2"}}},"#,
+                r#"{"oid":1,"coin":"SOL","side":"B","px":"10","raw_book_diff":{"update":{"origSz":"2","newSz":"1"}}}"#
+            ),
+        );
+        let fills = stream(
+            "fills",
+            r#"["u",{"coin":"SOL","oid":1,"sz":"1","crossed":false,"tid":5}]"#,
+        );
+        let statuses = stream(
+            "statuses",
+            r#"{"status":"open","order":{"coin":"SOL","oid":1,"tif":"Alo"}}"#,
+        );
+        let seed = write("seed", r#"[["SOL",[[],[]]],["BTC",[[],[]]]]"#);
+        let end = write(
+            "end",
+            r#"[["SOL",[[{"side":"B","limitPx":"10","sz":"1","oid":1,"isTrigger":false}],[]]],["BTC",[[],[]]]]"#,
+        );
+        let recording = NodeFiles {
+            diffs: vec![diffs],
+            fills: vec![fills],
+            statuses: vec![statuses],
+            checkpoints: vec![seed, end],
+            heights: Some(vec![100, 101]),
+        };
+        let markets = [
+            Market::perp("SOL", 2),
+            Market::perp("SOL", 3),
+            Market::perp("BTC", 5),
+        ];
+        let loaded = recording.load_many(&markets, Window::default()).unwrap();
+        assert_eq!(loaded.len(), markets.len());
+        for (l, m) in loaded.iter().zip(markets) {
+            let Loaded::Node { data, .. } = l else {
+                unreachable!()
+            };
+            l.verify(ReplayConfig::default()).unwrap();
+            assert_eq!(data.coin, m.coin);
+            assert_eq!(data.scale, m.scale);
+            if m.coin == "SOL" {
+                assert_eq!(data.report.fills, 1);
+                assert_eq!(data.report.adds_tif_guessed, 0);
+                assert_eq!(data.events[0].px, m.scale.parse_px("10").unwrap());
+            } else {
+                assert_eq!(data.events.len(), 0);
+            }
+        }
+    }
 
     #[test]
     fn invalid_seed_boundaries_return_errors() {

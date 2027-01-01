@@ -1304,7 +1304,7 @@ pub fn ranked_takers(
 #[derive(Debug, Clone)]
 pub struct NodeReader {
     coins: Vec<CoinCfg>,
-    index: FxHashMap<String, usize>,
+    index: CoinIndex,
     from: Option<u64>,
     to: Option<u64>,
     has_statuses: bool,
@@ -1313,6 +1313,10 @@ pub struct NodeReader {
     /// Whether the statuses had any line, inside the window or not.
     status_lines: bool,
 }
+
+// Most coins route to one slot. A Source request may repeat the coin at
+// another scale, in which case every slot needs the same input events.
+type CoinIndex = FxHashMap<String, smallvec::SmallVec<[usize; 1]>>;
 
 /// One coin a [`NodeReader`] keeps, and what the statuses said about it.
 #[derive(Debug, Clone)]
@@ -1339,6 +1343,15 @@ impl NodeReader {
     /// A coin listed twice is read once.
     #[must_use]
     pub fn many(coins: &[(&str, Scale)]) -> Self {
+        Self::configured(coins, false)
+    }
+
+    /// Keep results aligned with the checkpoint sets of `Source::load_many`.
+    pub(crate) fn for_markets(coins: &[(&str, Scale)]) -> Self {
+        Self::configured(coins, true)
+    }
+
+    fn configured(coins: &[(&str, Scale)], keep_repeats: bool) -> Self {
         let mut r = Self {
             coins: Vec::with_capacity(coins.len()),
             index: FxHashMap::default(),
@@ -1349,10 +1362,13 @@ impl NodeReader {
             status_lines: false,
         };
         for &(coin, scale) in coins {
-            if r.index.contains_key(coin) {
+            if !keep_repeats && r.index.contains_key(coin) {
                 continue;
             }
-            r.index.insert(coin.to_owned(), r.coins.len());
+            r.index
+                .entry(coin.to_owned())
+                .or_default()
+                .push(r.coins.len());
             r.coins.push(CoinCfg {
                 coin: coin.to_owned(),
                 scale,
@@ -1433,10 +1449,11 @@ impl NodeReader {
             );
             for raw in l.events {
                 let st = status_event(raw, i + 1)?;
-                let Some(&k) = self.index.get(st.order.coin) else {
-                    continue;
-                };
-                note_status(&mut self.coins[k], &st);
+                if let Some(slots) = self.index.get(st.order.coin) {
+                    for &k in slots {
+                        note_status(&mut self.coins[k], &st);
+                    }
+                }
             }
         }
         Ok(self)
@@ -1698,7 +1715,7 @@ fn table_bytes<T>(capacity: usize) -> usize {
 /// Parse one block's fills line and split its maker fills by coin.
 fn block_fills(
     states: &mut [State<'_>],
-    index: &FxHashMap<String, usize>,
+    index: &CoinIndex,
     fline: &str,
     line: usize,
 ) -> Result<Vec<Vec<MakerFill>>, NodeError> {
@@ -1709,14 +1726,16 @@ fn block_fills(
 
 fn split_fills(
     states: &mut [State<'_>],
-    index: &FxHashMap<String, usize>,
+    index: &CoinIndex,
     fl: &Line<'_, (IgnoredAny, FillEv<'_>)>,
     line: usize,
 ) -> Result<Vec<Vec<MakerFill>>, NodeError> {
     let mut fs: Vec<Vec<&FillEv>> = vec![Vec::new(); states.len()];
     for (_, f) in &fl.events {
-        if let Some(&k) = index.get(f.coin) {
-            fs[k].push(f);
+        if let Some(slots) = index.get(f.coin) {
+            for &k in slots {
+                fs[k].push(f);
+            }
         }
     }
     let mut makers = Vec::with_capacity(states.len());
@@ -1729,7 +1748,7 @@ fn split_fills(
 /// Turn one block's diffs into events, coin by coin.
 fn block_diffs(
     states: &mut [State<'_>],
-    index: &FxHashMap<String, usize>,
+    index: &CoinIndex,
     l: &Line<'_, DiffEv<'_>>,
     b: u64,
     ts: u64,
@@ -1738,8 +1757,10 @@ fn block_diffs(
 ) -> Result<(), NodeError> {
     let mut evs: Vec<Vec<&DiffEv>> = vec![Vec::new(); states.len()];
     for e in &l.events {
-        if let Some(&k) = index.get(e.coin) {
-            evs[k].push(e);
+        if let Some(slots) = index.get(e.coin) {
+            for &k in slots {
+                evs[k].push(e);
+            }
         }
     }
     for ((st, e), m) in states.iter_mut().zip(&evs).zip(makers) {
@@ -1844,7 +1865,7 @@ impl FillWorker {
 pub(crate) struct LiveDecoder {
     worker: Option<FillWorker>,
     pub(crate) parallel_threshold: Option<usize>,
-    index: FxHashMap<String, usize>,
+    index: CoinIndex,
     states: Vec<State<'static>>,
 }
 
@@ -1897,12 +1918,13 @@ impl LiveDecoder {
                     }
                 }
             }
-            let Some(&k) = self.index.get(st.order.coin) else {
-                continue;
-            };
-            let state = &mut self.states[k];
-            if note_status(state.r.to_mut(), &st) {
-                state.noted.insert(st.order.oid);
+            if let Some(slots) = self.index.get(st.order.coin) {
+                for &k in slots {
+                    let state = &mut self.states[k];
+                    if note_status(state.r.to_mut(), &st) {
+                        state.noted.insert(st.order.oid);
+                    }
+                }
             }
         }
         Ok(())
