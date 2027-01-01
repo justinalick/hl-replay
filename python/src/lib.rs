@@ -1311,9 +1311,11 @@ impl PyStrategy<'_> {
     #[allow(clippy::cast_precision_loss)]
     fn call(&mut self, ctx: &mut Ctx<'_, '_>, method: &str) -> PyResult<()> {
         let py = self.obj.py();
-        if !self.obj.hasattr(method)? {
-            return Ok(());
-        }
+        let callback = match self.obj.getattr(method) {
+            Ok(callback) => callback,
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => return Ok(()),
+            Err(e) => return Err(e),
+        };
         let book = ctx.book();
         let top = |side| book.levels_best_first(side).find(|(_, l)| l.total > 0);
         let (bid, ask) = (top(Side::Bid), top(Side::Ask));
@@ -1369,7 +1371,7 @@ impl PyStrategy<'_> {
             }),
         };
         let view = Bound::new(py, view)?;
-        let outcome = self.obj.call_method1(method, (&view,));
+        let outcome = callback.call1((&view,));
         let actions = {
             let mut commands = view.get().commands.lock().map_err(err)?;
             commands.returned = true;
