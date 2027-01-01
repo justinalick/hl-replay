@@ -912,6 +912,7 @@ class _Http:
     def open(self, url, byte_range=None):
         import urllib.error
         import urllib.request
+        from http.client import HTTPException
 
         headers = {"User-Agent": "hyperghost-data/1"}
         if byte_range:
@@ -920,9 +921,12 @@ class _Http:
         try:
             resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=self.timeout)
         except urllib.error.HTTPError as e:
+            e.close()
             raise FetchError(f"{url}: HTTP {e.code} {e.reason}") from e
         except urllib.error.URLError as e:
             raise FetchError(f"{url}: {e.reason}") from e
+        except (HTTPException, OSError) as e:
+            raise FetchError(f"{url}: opening response failed ({type(e).__name__}: {e})") from e
         if byte_range:
             if resp.status != 206:
                 resp.close()
