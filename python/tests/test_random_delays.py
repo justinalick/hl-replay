@@ -65,6 +65,24 @@ def test_kinds_are_told_apart(sol):
     assert s.gone == 12
 
 
+@pytest.mark.parametrize("segmented", [False, True])
+def test_assumptions_use_the_delays_supplied_before_callbacks(sol, segmented):
+    settings = {"cancel": 2, "alo": 4, "taker": 8}
+    expected = Delays.from_dict(settings).describe()
+
+    class One(hyperghost.Strategy):
+        def on_start(self, ctx):
+            settings["alo"] = 7
+            ctx.submit("bid", round(ctx.best_bid - 1, 2), 1, "alo")
+
+    if segmented:
+        sim = hyperghost.simulate_segments([sol], One(), latency=settings, seed=9)
+    else:
+        sim = sol.simulate(One(), latency=settings, seed=9)
+    assert sim.orders["live_block"].to_list() == [3]
+    assert sim.assumptions["options"]["delays"] == {**expected, "seed": 9}
+
+
 def test_a_seed_repeats_and_assumptions_name_it(sol):
     d = Delays(log(), run_ms=20_000)
     a, b, c = (sol.simulate(quoter(), latency=d, seed=s) for s in (1, 1, 2))
