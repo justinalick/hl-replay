@@ -1084,6 +1084,8 @@ class _Replay:
         bounds = self._session.node_bounds
         if block is None:
             return None
+        if isinstance(block, bool):
+            raise ValueError("block must be an integer height")
         height = index(block)
         if bounds and not bounds[0] <= height <= bounds[1]:
             raise ValueError(
