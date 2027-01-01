@@ -86,6 +86,9 @@ class Journal:
             "SELECT seq,hash FROM events ORDER BY seq DESC LIMIT 1"
         ).fetchone()
         seq, prev = (last[0] + 1, last[1]) if last else (1, "")
+        # The events column has TEXT affinity. Hash the same type we read.
+        if not isinstance(kind, str):
+            raise ValueError("event kind must be text")
         body = encode(event)
         db.execute(
             "INSERT INTO events VALUES(?,?,?,?)",
