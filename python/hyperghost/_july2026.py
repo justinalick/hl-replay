@@ -167,6 +167,13 @@ class _Xz:
     def __init__(self, http, url, name, off, size, error, tar_header):
         self.error, self.name, self.left = error, name, size
         self.body = http.open(url, (off, off + 512 + size - 1))
+        try:
+            self._check_header(url, name, off, size, error, tar_header)
+        except BaseException:
+            self.close()
+            raise
+
+    def _check_header(self, url, name, off, size, error, tar_header):
         head = b""
         while len(head) < 512:
             b = self.body.read(512 - len(head))
