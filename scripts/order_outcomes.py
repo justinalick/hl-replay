@@ -432,7 +432,12 @@ def report(a):
     from m9_pooled import holm, wild_t
     raw = Path(a.scores).read_bytes()
     src = json.loads(gzip.decompress(raw) if a.scores.endswith(".gz") else raw)
-    by = {(r["model"], r["horizon"], r["coin"], r["day"]): r for r in src["scores"]}
+    by = {}
+    for r in src["scores"]:
+        key = (r["model"], r["horizon"], r["coin"], r["day"])
+        if key in by:
+            sys.exit(f"duplicate score for {key}")
+        by[key] = r
     days = sorted({r["day"] for r in src["scores"]})
 
     def gain(model, h, coins, key, versus="table"):
