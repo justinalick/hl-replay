@@ -119,7 +119,9 @@ def emergency(book, watchdog, signer, throttle, mono, wall_ms):
     strategy are unavailable. No successful attempt clears outstanding risk."""
     from .strategy import Intent
 
-    book.j.stop("external inhibit")
+    with book.j.tx() as db:
+        book.j.fence(db, "external inhibit")
+        epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
     if (
         watchdog.j.account != book.j.account
         or watchdog.j.market != book.j.market
@@ -127,11 +129,15 @@ def emergency(book, watchdog, signer, throttle, mono, wall_ms):
         or watchdog.j.database != book.j.database
     ):
         raise ValueError("wrong supervisor scope")
-    clients = watchdog.tick(mono, wall_ms)
+    clients = watchdog.tick(mono, wall_ms, expected_epoch=epoch)
     if not clients:
         return None
     with book.j.tx() as db:
-        epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
+        # Do not adopt an epoch started while the watchdog was enumerating.
+        if not db.execute(
+            "SELECT 1 FROM control WHERE epoch=? AND stopped=1", (epoch,)
+        ).fetchone():
+            raise PermissionError("supervisor lost authority")
         requests = tuple(
             Intent(c, 0, 0, mono + 1000000000, "watchdog", "cancel") for c in clients
         )
