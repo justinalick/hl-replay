@@ -753,13 +753,18 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
         })
         .collect();
     let mut crossed: FxHashSet<u64> = FxHashSet::default();
+    // An order that crosses at any k is excluded at every k, so keep the
+    // lot errors until the last replay has picked the comparison set.
+    let mut errors = Vec::new();
     for k in 1..=cfg.max_k.max(1) {
         let plans: Vec<Plan> = order.iter().map(|&o| plan_for(o, &truth[&o], k)).collect();
         let got = run_twins(&start, events, rcfg, &truth, &plans, paid_takers)?;
+        let mut at_k = Vec::with_capacity(order.len());
         for (row, (p, g)) in rows.iter_mut().zip(plans.iter().zip(got)) {
             if g.crossed {
                 crossed.insert(p.oid);
             }
+            at_k.push(g.filled.abs_diff(truth[&p.oid].filled));
             row.twins.push(Twin {
                 k,
                 live_block: p.live,
@@ -768,13 +773,16 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
                 status: format!("{:?}", g.status),
             });
         }
+        errors.push(at_k);
     }
     if !crossed.is_empty() {
         rows.retain(|r| !crossed.contains(&r.oid));
         *report.excluded.entry(reason::CROSSED).or_default() += crossed.len();
     }
-    report.by_k = summarize(&rows, cfg.max_k.max(1));
-    (report.best_k, report.tied_k) = best(&report.by_k);
+    let real_lots = rows.iter().map(|r| u128::from(truth[&r.oid].filled)).sum();
+    let errors = compared_errors(&order, &crossed, errors);
+    report.by_k = summarize(&rows, real_lots, &errors);
+    (report.best_k, report.tied_k) = best(&report.by_k, &errors);
     finish(&mut report, rows, &unknown);
     Ok(report)
 }
@@ -1066,23 +1074,38 @@ fn finish(report: &mut OwnReport, rows: Vec<OwnOrder>, unknown: &FxHashSet<u64>)
     report.orders = rows;
 }
 
+/// Only errors for orders that stayed in the sample count toward a fit.
+fn compared_errors(order: &[u64], crossed: &FxHashSet<u64>, errors: Vec<Vec<u64>>) -> Vec<u128> {
+    let keep: Vec<bool> = order.iter().map(|oid| !crossed.contains(oid)).collect();
+    errors
+        .into_iter()
+        .map(|at_k| {
+            at_k.into_iter()
+                .zip(&keep)
+                .filter(|(_, include)| **include)
+                .map(|(err, _)| u128::from(err))
+                .sum()
+        })
+        .collect()
+}
+
 /// One summary per `k` over the compared orders.
 #[allow(clippy::cast_precision_loss)] // counts far below 2^52
-fn summarize(rows: &[OwnOrder], max_k: u64) -> Vec<KSummary> {
-    (1..=max_k)
+fn summarize(rows: &[OwnOrder], real_lots: u128, errors: &[u128]) -> Vec<KSummary> {
+    (1u64..)
+        .zip(errors)
         .enumerate()
-        .map(|(ki, k)| {
+        .map(|(ki, (k, &abs_err))| {
             let mut s = KSummary {
                 k,
                 ..KSummary::default()
             };
-            let (mut abs_err, mut ff_err, mut ff_n) = (0.0, 0.0, 0usize);
+            let (mut ff_err, mut ff_n) = (0.0, 0usize);
             for r in rows {
                 let tw = &r.twins[ki];
                 s.orders += 1;
                 s.real_filled += r.filled;
                 s.twin_filled += tw.filled;
-                abs_err += (tw.filled - r.filled).abs();
                 match (r.filled > 0.0, tw.filled > 0.0) {
                     (true, true) => {
                         s.both_filled += 1;
@@ -1102,7 +1125,7 @@ fn summarize(rows: &[OwnOrder], max_k: u64) -> Vec<KSummary> {
             if s.orders > 0 {
                 s.agreement = (s.both_filled + s.neither) as f64 / s.orders as f64;
             }
-            s.size_error = (s.real_filled > 0.0).then_some(abs_err / s.real_filled);
+            s.size_error = (real_lots > 0).then_some(abs_err as f64 / real_lots as f64);
             s.first_fill_error_blocks = (ff_n > 0).then_some(ff_err / ff_n as f64);
             s
         })
@@ -1110,25 +1133,21 @@ fn summarize(rows: &[OwnOrder], max_k: u64) -> Vec<KSummary> {
 }
 
 /// The best `k` ([`OwnReport::best_k`]) and every `k` tied with it.
-fn best(by_k: &[KSummary]) -> (Option<u64>, Vec<u64>) {
-    let Some(b) = by_k
-        .iter()
-        .filter_map(|s| s.size_error.map(|e| (e, s)))
-        .min_by(|(ea, a), (eb, b)| {
-            ea.total_cmp(eb)
-                .then(b.agreement.total_cmp(&a.agreement))
-                .then(a.k.cmp(&b.k))
-        })
-        .map(|(_, s)| s)
-    else {
+fn best(by_k: &[KSummary], errors: &[u128]) -> (Option<u64>, Vec<u64>) {
+    // Every k has the same denominator. Compare the integer numerators
+    // and disagreement counts before rounding either ratio for display.
+    let scores = by_k.iter().zip(errors).filter_map(|(s, &err)| {
+        s.size_error
+            .map(|_| ((err, s.real_only + s.twin_only), s.k))
+    });
+    let Some((score, k)) = scores.clone().min() else {
         return (None, Vec::new());
     };
-    let tied = by_k
-        .iter()
-        .filter(|s| s.size_error == b.size_error && s.agreement.total_cmp(&b.agreement).is_eq())
-        .map(|s| s.k)
+    let tied = scores
+        .filter(|(s, _)| *s == score)
+        .map(|(_, k)| k)
         .collect();
-    (Some(b.k), tied)
+    (Some(k), tied)
 }
 
 /// A block index as a vector index.
@@ -1243,6 +1262,64 @@ fn run_twins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_lot_errors_tie_even_at_a_decimal_scale() {
+        use crate::num::{Px, Sz};
+        let add = |n| EventKind::Add {
+            sz: Sz(n),
+            insert_before: None,
+        };
+        let fill = |before, after| EventKind::Fill {
+            before: Sz(before),
+            after: Sz(after),
+        };
+        let event = |seq, ts_ns, oid, class, kind| Event {
+            seq,
+            ts_ns,
+            oid,
+            class,
+            kind,
+            block: None,
+            side: Side::Bid,
+            px: Px(if oid == 2 { 99 } else { 100 }),
+        };
+        // The real order fills two lots. Its shifted cancels let k=2
+        // see one lot of later trading and k=3 see three.
+        let events = [
+            event(0, 10, 1, Class::Maker, add(4)),
+            event(1, 20, 1, Class::Taker, fill(4, 2)),
+            event(2, 30, 2, Class::Maker, add(1)),
+            event(3, 40, 3, Class::Maker, add(4)),
+            event(
+                4,
+                40,
+                1,
+                Class::Cancel,
+                EventKind::Remove {
+                    reason: RemoveReason::Cancel,
+                },
+            ),
+            event(5, 40, 3, Class::Taker, fill(4, 3)),
+            event(6, 50, 3, Class::Taker, fill(3, 1)),
+        ];
+        let report = own_orders_unverified(
+            &Book::default(),
+            &events,
+            crate::replay::ReplayConfig::default(),
+            Scale::perp(1),
+            &HashSet::from([1]),
+            &FxHashMap::default(),
+            None,
+            None,
+            OwnConfig { max_k: 3 },
+        )
+        .unwrap();
+        assert_eq!(report.by_k[1].size_error, Some(0.5));
+        assert_eq!(report.by_k[2].size_error, Some(0.5));
+        assert_eq!(report.best_k, Some(2));
+        assert_eq!(report.tied_k, [2, 3]);
+    }
 
     #[test]
     fn send_times_parse_with_header_comments_and_empty_cancel() {
