@@ -309,16 +309,55 @@ def test_export_has_umask_permissions(tmp_path):
         assert path.stat().st_mode & 0o777 == want, path
 
 
+def test_export_preserves_completed_and_unrelated_lookalikes(tmp_path):
+    import polars as pl
+
+    out = tmp_path / "out"
+    completed = tmp_path / ".out.partial-0123456789abcdef"
+    notes = tmp_path / ".out.partial-123456789abcdef0"
+    notes.mkdir()
+    (notes / "keep").write_text("notes")
+    with closing(_tape(tmp_path)) as db:
+        store.export(db, completed)
+        store.export(db, out)
+    assert (completed / "manifest.json").is_file()
+    assert pl.read_parquet(completed / "**" / "*.parquet").height == 3
+    assert (notes / "keep").read_text() == "notes"
+
+
 def test_export_removes_stale_partials_of_its_name(tmp_path):
     # Audit R5e: polars globs such as exports/**/*.parquet match hidden
     # directories, so a killed export's .out.partial-* would be read as data.
+    import subprocess
+    import sys
+
     import polars as pl
 
     exports = tmp_path / "exports"
-    for name in (".out.partial-killed", ".other.partial-busy"):
+    keep = [".other.partial-0123456789abcdef", ".out.partial-notes"]
+    for name in keep:
         (exports / name / "x").mkdir(parents=True)
         pl.DataFrame({"seq": [99]}).write_parquet(exports / name / "x" / "1.parquet")
+    crash = """
+import os, sys
+import polars as pl
+from hl_market import store
+
+write = pl.DataFrame.write_parquet
+def abort_after_write(self, *args, **kwargs):
+    write(self, *args, **kwargs)
+    os._exit(9)
+
+pl.DataFrame.write_parquet = abort_after_write
+store.export(store.open_db(sys.argv[1]), sys.argv[2])
+"""
     with closing(_tape(tmp_path)) as db:
+        child = subprocess.run(
+            [sys.executable, "-c", crash, tmp_path / "tape", exports / "out"],
+            timeout=30,
+        )
+        assert child.returncode == 9
+        assert not (exports / "out").exists()
         assert store.export(db, exports / "out") == 3
-    assert sorted(p.name for p in exports.iterdir()) == [".other.partial-busy", "out"]
+    assert sorted(p.name for p in exports.iterdir()) == [*keep, "out"]
     assert pl.scan_parquet(exports / "out" / "**" / "*.parquet").collect().height == 3

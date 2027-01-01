@@ -98,13 +98,22 @@ def export(db, out):
         raise FileExistsError(f"export destination exists: {root}")
     root.parent.mkdir(parents=True, exist_ok=True)
     # Audit R5e: polars globs such as parent/**/*.parquet also match hidden
-    # directories, so remove what a killed export to this name left behind.
-    for stale in root.parent.glob(glob.escape(f".{root.name}.partial-") + "*"):
-        shutil.rmtree(stale, ignore_errors=True)
+    # directories. Only clean up staging areas created by this exporter.
+    # A matching name alone may be another complete export or user data.
+    marker = ".hyperghost-export-stage"
+    pattern = glob.escape(f".{root.name}.partial-") + "[0-9a-f]" * 16
+    for stale in root.parent.glob(pattern):
+        if (stale / marker).is_file() and not (stale / "manifest.json").exists():
+            shutil.rmtree(stale, ignore_errors=True)
     # Audit R5d: mkdir applies the umask, which mkdtemp's 0700 would not.
-    stage = root.parent / f".{root.name}.partial-{secrets.token_hex(8)}"
-    stage.mkdir()
+    work = root.parent / f".{root.name}.partial-{secrets.token_hex(8)}"
+    work.mkdir()
     try:
+        # Publish only the inner directory. The ownership marker stays
+        # with the staging area even if killed just before the rename.
+        (work / marker).touch()
+        stage = work / "data"
+        stage.mkdir()
         cur = db.execute(f"SELECT {FIELDS} FROM events ORDER BY seq")
         count = 0
         while rows := cur.fetchmany(10000):
@@ -141,9 +150,8 @@ def export(db, out):
         if root.exists():
             raise FileExistsError(f"export destination exists: {root}")
         os.rename(stage, root)
-    except BaseException:
-        shutil.rmtree(stage, ignore_errors=True)
-        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return count
 
 
