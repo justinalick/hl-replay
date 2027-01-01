@@ -740,8 +740,8 @@ impl Session {
         Ok(Some((ev.len(), out)))
     }
 
-    /// Project only actual maker fills, in event order. Convert each size
-    /// before subtracting, just like the two public floating-point columns.
+    /// Project maker fills in event order. Subtract in lots before
+    /// converting so a partial fill cannot round below a whole lot.
     #[allow(clippy::type_complexity)]
     fn maker_fills(&self, py: Python<'_>) -> Vec<(u64, u64, &'static str, f64, f64)> {
         py.detach(|| {
@@ -751,7 +751,8 @@ impl Session {
                     let EventKind::Fill { before, after } = e.kind else {
                         return None;
                     };
-                    let size = before.0 as f64 / self.sz_div - after.0 as f64 / self.sz_div;
+                    let lots = i128::from(before.0) - i128::from(after.0);
+                    let size = lots as f64 / self.sz_div;
                     Some((
                         e.ts_ns,
                         e.oid,

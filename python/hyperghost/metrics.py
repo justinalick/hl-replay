@@ -445,9 +445,22 @@ def markouts(replay, *, horizons_ms=(1000, 5000, 30000)) -> pl.DataFrame:
 
 
 def _markouts(ev, tob, hs):
-    f = ev.filter(pl.col("kind") == "fill").select(
-        "ts_ns", "oid", "side", "px", (pl.col("size_before") - pl.col("size_after")).alias("sz"))
-    return _markout_rows(f.iter_rows(), tob, hs)
+    from decimal import Context, Decimal, MAX_PREC
+
+    # Adapters only have displayed sizes. Subtract their decimal values
+    # once per print, independently of the caller's decimal context.
+    exact = Context(prec=MAX_PREC)
+    events = ev.filter(pl.col("kind") == "fill").select(
+        "ts_ns", "oid", "side", "px", "size_before", "size_after")
+
+    def fills():
+        for ts, oid, side, px, before, after in events.iter_rows():
+            size = None
+            if before is not None and after is not None:
+                size = float(exact.subtract(Decimal(str(before)), Decimal(str(after))))
+            yield ts, oid, side, px, size
+
+    return _markout_rows(fills(), tob, hs)
 
 
 def _markout_rows(fills, tob, hs):
