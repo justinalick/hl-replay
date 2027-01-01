@@ -2534,7 +2534,16 @@ fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
         .collect();
     let traded = events
         .iter()
-        .filter(|e| matches!(e.kind, EventKind::Fill { .. }) && !special.contains(&e.oid))
+        .filter(|e| {
+            !special.contains(&e.oid)
+                && (matches!(e.kind, EventKind::Fill { before, after } if before > after)
+                    || matches!(
+                        e.kind,
+                        EventKind::Remove {
+                            reason: RemoveReason::Fill
+                        }
+                    ))
+        })
         .map(|e| e.oid)
         .collect();
     (special, traded)
@@ -2569,7 +2578,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
     for side in [Side::Bid, Side::Ask] {
         for (px, _) in start.levels_best_first(side) {
             for (oid, sz) in start.iter_level_orders(side, px) {
-                if traded.contains(&oid) {
+                if sz.0 > 0 && traded.contains(&oid) {
                     let (_, q) = Queue::in_place_of(start, oid, sz).expect("resting");
                     twins.insert(oid, twin(q));
                 }
@@ -2577,7 +2586,6 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         }
     }
     let mut v = Validation {
-        orders: traded.len() as u64,
         excluded: special.len() as u64,
         ..Validation::default()
     };
@@ -2610,16 +2618,19 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
                 t.got += t.q.on_event(&book, e);
             }
         }
-        // Validate the sizes before subtracting them or adding to the total.
+        // A terminal removal can carry the final trade itself. A separate
+        // remove after a fill to zero contributes nothing.
+        let traded_lots = event_sizes(&book, e).0;
         book.apply(e)?;
-        if let EventKind::Fill { before, after } = e.kind {
+        if traded_lots > 0 {
             if let Some(t) = twins.get_mut(&e.oid) {
-                t.want += before.0 - after.0;
+                v.orders += u64::from(t.want == 0);
+                t.want += traded_lots;
                 v.trades += 1;
             }
         }
         match e.kind {
-            EventKind::Add { sz, .. } if traded.contains(&e.oid) => {
+            EventKind::Add { sz, .. } if sz.0 > 0 && traded.contains(&e.oid) => {
                 let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
                 twins.insert(e.oid, twin(q));
             }
