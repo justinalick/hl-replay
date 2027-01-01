@@ -181,7 +181,8 @@ class _QueueBook(_Book):
         key = (side, px) if kind == "add" else self.where[oid]
         if key in self.totals:
             depth = self.totals[key]
-            if kind != "add":
+            # A custom frame may overwrite a resting size in place.
+            if kind != "add" or self.where.get(oid) == key:
                 depth = self.exact.subtract(depth, Decimal(str(self.size(oid))))
             if kind != "remove":
                 depth = self.exact.add(depth, Decimal(str(after)))
