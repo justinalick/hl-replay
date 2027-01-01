@@ -31,6 +31,11 @@ all fills and order histories since the opening checkpoint in both snapshots,
 including orders working at the checkpoint. Resolve missing client IDs
 before resuming. An open-order list alone cannot prove a terminal state.
 
+An identical update to the current order is safe to replay. Once a fill
+reduces the remaining quantity, replaying an older acknowledgment with
+more lots left records an order conflict. Rebuild from verified history
+in causal order. A later matching snapshot cannot clear that conflict.
+
 Stop using old results immediately on any new event, gap or disconnect.
 Call disconnect(), backfill missed events in causal order and obtain a
 newer complete watermark shared by all three sources. On restart construct

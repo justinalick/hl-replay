@@ -72,6 +72,16 @@ def test_fill_before_ack_reconnect_and_orphan():
     assert journal.reconcile(11, cash, new, new).ready
 
 
+def test_overlapping_backfill_cannot_restore_pre_fill_leaves():
+    journal = DropCopy(*scope, 4)
+    for event in (bid, fill):
+        journal.ingest(*scope, event)
+    journal.disconnect()
+    for event in (bid, fill, cut.orders[0]):
+        journal.ingest(*scope, event)
+    assert "order conflict c" in journal.reconcile(10, cash, cut, cut).issues
+
+
 def test_conflicts_and_scope():
     journal = DropCopy(*scope, 4)
     with pytest.raises(ValueError):
