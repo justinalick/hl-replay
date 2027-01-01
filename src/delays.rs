@@ -214,10 +214,14 @@ impl Delays {
         #[allow(clippy::cast_possible_truncation)] // below starts.len()
         let i = ((u128::from(pick) * self.starts.len() as u128) >> 64) as usize;
         let (first, last) = (self.starts[0], self.starts[self.starts.len() - 1]);
-        let mut at = self.starts[i].saturating_add(into);
-        if at > last {
-            at = first + (at - last) % (last - first).max(1);
-        }
+        // Compare the offset with the time left before adding it. A log
+        // ending at u64::MAX must wrap just like one starting at zero.
+        let remaining = last - self.starts[i];
+        let at = if into > remaining {
+            first + (into - remaining) % (last - first).max(1)
+        } else {
+            self.starts[i] + into
+        };
         // The nearest sample of this kind, the earlier one on a tie.
         let next = v.partition_point(|s| s.0 < at);
         let near = match (next.checked_sub(1), v.get(next)) {
@@ -369,6 +373,28 @@ mod tests {
         one.sort_unstable();
         one.dedup();
         assert!(one.len() > 15);
+    }
+
+    #[test]
+    fn shifting_a_log_to_the_clock_limit_preserves_every_draw() {
+        let log = |start| {
+            let samples = [0, 4, 8].map(|offset| Sample {
+                sent_ns: start + offset,
+                action: Action::Taker,
+                blocks: n(offset + 1),
+            });
+            Delays::measured(samples, n(32), [Some(n(1)), Some(n(1)), None]).unwrap()
+        };
+        let low = log(0);
+        let high = log(u64::MAX - 8);
+        for seed in 0..10 {
+            for now in 0..32 {
+                assert_eq!(
+                    high.draw(seed, now, Action::Taker),
+                    low.draw(seed, now, Action::Taker)
+                );
+            }
+        }
     }
 
     #[test]
