@@ -164,6 +164,12 @@ def _events_table(session, offset: int = 0, limit: int | None = None,
     return pl.DataFrame(out)
 
 
+def _level_types(depth):
+    """Keep an absent price or size numeric even in an entirely empty column."""
+    return {f"{side}_{field}_{i}": pl.Float64
+            for side in ("bid", "ask") for i in range(depth) for field in ("px", "sz")}
+
+
 class Live:
     """A verified L4 book from a running node, kept up to date as the node
     writes its ``--batch-by-block`` files (see ``docs/live.md``).
@@ -1121,7 +1127,12 @@ class _Replay:
 
     def top_of_book(self, depth: int = 1) -> pl.DataFrame:
         """All blocks from :meth:`blocks` in one frame."""
-        return pl.concat(list(self.blocks(depth)))
+        chunks = list(self.blocks(depth))
+        if chunks:
+            return pl.concat(chunks)
+        # A verified window need not contain any changes to this coin.
+        counts = ("block", "ts_ns", "batches", "n_lead", "n_maker", "n_cancel", "n_taker", "resting")
+        return pl.DataFrame(schema={**dict.fromkeys(counts, pl.Int64), **_level_types(depth)})
 
     def book_at(self, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
         """The full order book after block height ``block``, or after every
