@@ -2,6 +2,7 @@
 //! `scripts/order_outcomes.py export`.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::Deserialize;
 
@@ -59,15 +60,20 @@ impl Fit {
     /// The columns of `design` in `scripts/order_outcomes.py`. `last` names
     /// the input after the features.
     fn columns(&self, x: &Features, last: (&str, f32)) -> Vec<f32> {
-        let value = |name: &str| {
+        // The interaction terms always use the same feature positions.
+        fn index(name: &str) -> usize {
             FEATURES
                 .iter()
                 .position(|f| *f == name)
-                .map_or(last.1, |i| x[i])
-        };
+                .expect("known feature")
+        }
+        static MIX: LazyLock<[usize; MIXED.len()]> = LazyLock::new(|| MIXED.map(index));
+        static PRODUCTS: LazyLock<[(usize, usize); PAIRS.len()]> =
+            LazyLock::new(|| PAIRS.map(|(a, b)| (index(a), index(b))));
+        static FLAGS_AT: LazyLock<[usize; 3]> =
+            LazyLock::new(|| ["behind", "at_best", "front"].map(index));
         let mut out = Vec::with_capacity(self.mean.len());
-        for name in FEATURES.iter().copied().chain([last.0]) {
-            let v = value(name);
+        for (name, &v) in FEATURES.into_iter().zip(x).chain([(last.0, &last.1)]) {
             if FLAGS.contains(&name) {
                 out.push(v);
                 continue;
@@ -80,10 +86,10 @@ impl Fit {
                 out.push((v - k).max(0.0));
             }
         }
-        let alone = f32::from(u8::from(value("behind") <= 0.0));
-        let (best, front) = (value("at_best"), value("front"));
+        let [behind, best, front] = FLAGS_AT.map(|i| x[i]);
+        let alone = f32::from(u8::from(behind <= 0.0));
         for flag in [best, front, alone] {
-            out.extend(MIXED.iter().map(|n| flag * value(n)));
+            out.extend(MIX.iter().map(|&i| flag * x[i]));
         }
         // `alone` is 0 or 1 and goes first: a product too large for an f32
         // times 0 would not be a number.
@@ -93,7 +99,7 @@ impl Fit {
             best * front,
             alone * best * front,
         ]);
-        out.extend(PAIRS.iter().map(|(a, b)| value(a) * value(b)));
+        out.extend(PRODUCTS.iter().map(|&(a, b)| x[a] * x[b]));
         out
     }
 
