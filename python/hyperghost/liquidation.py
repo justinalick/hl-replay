@@ -79,11 +79,11 @@ class Liquidator:
             return health
 
         # Fence all breached pools before the first submission hook runs.
-        # Hooks can post cash, so refresh later pools after any submission.
+        # Admission hooks can post cash even when they refuse an order.
         checks = {pool: assess(pool) for pool in self.margin.cash}
-        submissions = len(self.attempts)
+        refresh = False
         for pool, health in checks.items():
-            if len(self.attempts) != submissions:
+            if refresh:
                 health = assess(pool)
             if health is None:
                 continue
@@ -102,6 +102,7 @@ class Liquidator:
                 side = "ask" if q > 0 else "bid"
                 price = self.limits[m][int(q < 0)]
                 self._sending = Request(m, side, price, lots, "ioc", "liquidator")
+                refresh = True
                 try:
                     k = d.submit(m, side, price, lots, "ioc", owner="liquidator")
                 except Refused:

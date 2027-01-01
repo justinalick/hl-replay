@@ -155,9 +155,34 @@ def test_submission_cash_post_changes_next_pool_assessment(was_breached):
     assert ("b" in liq.blocked) == (not was_breached)
 
 
-def test_two_native_books_block_reentry_across_breached_pools():
+@pytest.fixture
+def two_pools():
     import hyperghost as hg
-    from hyperghost.portfolio import Portfolio, Refused
+    from hyperghost.portfolio import Portfolio
+
+    marks = dict.fromkeys("XY", 900000)
+    margin = Margin(
+        dict.fromkeys("XY", 20000000), {m: m for m in "XY"},
+        {m: [(0, 10)] for m in "XY"}, marks,
+    )
+
+    def start(other):
+        # Two independent native cursors over the same simultaneous cuts.
+        replay = hg.OxfordReplay(*hg.fixture_paths())
+        windows = [NS(_coin=m, _session=replay._session) for m in "XY"]
+        liq = Liquidator(margin, {m: (850000, 950000) for m in "XY"}, threshold=1)
+        desk = Portfolio(windows, hooks=[margin, liq, other])
+        assert desk.step()
+        for market in "XY":
+            desk.submit(market, "bid", 950000, 100, "ioc")
+        assert desk.step() and desk.positions == {"X": 100, "Y": 100}
+        return desk, liq
+
+    return marks, margin, start
+
+
+def test_two_native_books_block_reentry_across_breached_pools(two_pools):
+    from hyperghost.portfolio import Refused
 
     class Reenter:
         tried = False
@@ -168,21 +193,29 @@ def test_two_native_books_block_reentry_across_breached_pools():
                 with pytest.raises(Refused, match="liquidation"):
                     desk.submit("Y", "ask", 850000, 20, "ioc")
 
-    # Two independent native cursors over the same simultaneous cuts.
-    replay = hg.OxfordReplay(*hg.fixture_paths())
-    windows = [NS(_coin=m, _session=replay._session) for m in "XY"]
-    marks = dict.fromkeys("XY", 900000)
-    margin = Margin(
-        dict.fromkeys("XY", 20000000), {m: m for m in "XY"},
-        {m: [(0, 10)] for m in "XY"}, marks,
-    )
-    liq = Liquidator(margin, {m: (850000, 950000) for m in "XY"}, threshold=1)
+    marks, _, start = two_pools
     other = Reenter()
-    desk = Portfolio(windows, hooks=[margin, liq, other])
-    assert desk.step()
-    for market in "XY":
-        desk.submit(market, "bid", 950000, 100, "ioc")
-    assert desk.step() and desk.positions == {"X": 100, "Y": 100}
+    desk, liq = start(other)
     marks.update(X=650000, Y=650000)
     assert desk.step()
     assert other.tried and {k.market for k in liq.pending} == {"X", "Y"}
+
+
+@pytest.mark.parametrize("was_breached", [False, True])
+def test_refused_admission_cash_post_changes_next_pool_assessment(two_pools, was_breached):
+    from hyperghost.portfolio import Refused
+
+    class RejectFirst:
+        def before_submit(self, desk, request):
+            if request.market == "X" and request.owner == "liquidator":
+                margin.post("Y", 40_000_000 if was_breached else -40_000_000)
+                raise Refused("halted")
+
+    marks, margin, start = two_pools
+    desk, liq = start(RejectFirst())
+    marks["X"] = 650000
+    if was_breached:
+        marks["Y"] = 650000
+    assert desk.step()
+    assert {k.market for k in liq.pending} == (set() if was_breached else {"Y"})
+    assert liq.blocked == ({"X"} if was_breached else {"X", "Y"})
