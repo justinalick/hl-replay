@@ -23,6 +23,8 @@ def walk(data, side, quantity, limit=None):
 
 
 def arrival(db, coin, clock, end, at_seq, tolerance):
+    if at_seq is not None and (type(at_seq) is not int or not 1 <= at_seq <= end):
+        raise ValueError("unknown sequence for this market")
     at = end if at_seq is None else at_seq
     point = db.execute(
         "SELECT seq FROM events WHERE coin=? AND seq<=? ORDER BY seq DESC LIMIT 1",
