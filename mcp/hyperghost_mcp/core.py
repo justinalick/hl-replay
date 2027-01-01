@@ -70,7 +70,9 @@ def _resolve(path: str) -> Path:
     p = Path(os.path.expanduser(path))
     if not p.is_absolute():
         p = Path(os.environ.get("HYPERGHOST_DATA", ".")) / p
-    return p.resolve()
+    # The supplied filename determines all three siblings, even when one
+    # file is a symlink into another Oxford window.
+    return p.parent.resolve() / p.name
 
 
 class Store:
