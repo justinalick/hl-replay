@@ -33,9 +33,11 @@ Requires Python 3.9+ and curl.
 
 import argparse
 import hashlib
+import http.client
 import json
 import lzma
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -71,18 +73,41 @@ def url(name):
     return BASE + name + "/content"
 
 
+def range_headers(stream, start, end):
+    """Read curl --include headers, including any redirect hops."""
+    try:
+        while True:
+            status = stream.readline(4096).split()
+            if len(status) < 2 or not status[0].startswith(b"HTTP/"):
+                return False
+            headers = http.client.parse_headers(stream)
+            if not status[1].startswith((b"1", b"3")):
+                break
+        values = headers.get_all("Content-Range", [])
+        if status[1] != b"206" or len(values) != 1:
+            return False
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", values[0].strip(), re.I)
+        return (match is not None and (int(match[1]), int(match[2])) == (start, end)
+                and (match[3] == "*" or int(match[3]) > end))
+    except (http.client.HTTPException, ValueError):
+        return False
+
+
 def get_range(name, start, end, tries=8):
     """Bytes start..=end of an archive, retried with backoff."""
     want = end - start + 1
+    cmd = ["curl", "-sfL", "--include", "--suppress-connect-headers",
+           "--speed-limit", "20000", "--speed-time", "60", "-r", f"{start}-{end}", url(name)]
     for attempt in range(tries):
-        p = subprocess.run(
-            ["curl", "-sSfL", "--speed-limit", "20000", "--speed-time", "60",
-             "-r", f"{start}-{end}", url(name)],
-            capture_output=True,
-        )
-        if p.returncode == 0 and len(p.stdout) == want:
-            return p.stdout
-        time.sleep(min(60, 2 ** attempt))
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
+            # An ignored Range could send the entire multi-GB archive.
+            if range_headers(p.stdout, start, end):
+                data = p.stdout.read(want + 1)
+                if len(data) == want and p.wait() == 0:
+                    return data
+            p.kill()
+        if attempt + 1 < tries:
+            time.sleep(min(60, 2 ** attempt))
     sys.exit(f"{name}: range {start}-{end} failed after {tries} tries")
 
 
