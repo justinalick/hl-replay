@@ -484,7 +484,11 @@ impl Distance {
         };
         let mut n = 0usize;
         let mut best = None;
-        for (p, _) in book.levels_best_first(side) {
+        for (p, level) in book.levels_best_first(side) {
+            // A fill to zero can precede the removal of its last order.
+            if level.total == 0 {
+                continue;
+            }
             best.get_or_insert(p);
             if n >= 10 || !better(p) {
                 break;
