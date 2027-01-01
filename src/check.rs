@@ -356,6 +356,19 @@ pub(crate) fn content_hash(time: &[u8], events: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// Hash a diff line already decoded by the latency reader. In the node
+/// layout, reuse the raw event bytes without decoding all the events again.
+pub(crate) fn diff_content_hash(line: &[u8]) -> Result<u64, String> {
+    if let Some((_, time, events)) = fast_parts(line) {
+        // An earlier ']' could end the events before another array-valued
+        // field. Let serde locate the exact end in that case.
+        if memchr::memchr(b']', &events[..events.len() - 1]).is_none() {
+            return Ok(content_hash(time, events));
+        }
+    }
+    parse_line(line).map(|(_, hash, _)| hash)
+}
+
 /// [`parse_line`]'s block number and hash without parsing the events.
 #[cfg(test)]
 fn fast_head(line: &[u8]) -> Option<(u64, u64)> {

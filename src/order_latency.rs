@@ -191,7 +191,7 @@ struct DiffLine<'a> {
     block_time: &'a str,
     block_number: u64,
     #[serde(borrow)]
-    events: &'a RawValue,
+    events: Vec<DiffEv<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -331,12 +331,7 @@ pub(crate) fn scan_window<S: BuildHasher>(
         };
         // As in `check`, compare all event fields, even ones latency never
         // uses. Top-level key order and the node's write time may differ.
-        let sig = crate::check::content_hash(l.block_time.as_bytes(), l.events.get().as_bytes());
-        let events: Vec<DiffEv> = match serde_json::from_str(l.events.get()) {
-            Ok(events) => events,
-            Err(_) if !complete => break,
-            Err(e) => return Err(rec(e.to_string())),
-        };
+        let sig = crate::check::diff_content_hash(line.as_bytes()).map_err(rec)?;
         if s.heights.last().is_some_and(|&h| l.block_number <= h) {
             s.repeated += 1;
             if let Ok(at) = s.heights.binary_search(&l.block_number) {
@@ -368,7 +363,7 @@ pub(crate) fn scan_window<S: BuildHasher>(
             _ => local_ok = false,
         }
         let mut hit = false;
-        for e in events.iter().filter(|e| e.coin == coin) {
+        for e in l.events.iter().filter(|e| e.coin == coin) {
             hit = true;
             if !oids.contains(&e.oid) {
                 continue;
@@ -1899,7 +1894,10 @@ mod tests {
         assert_eq!(conflicts(&first.replace("0x01", "0x02")), 1);
         assert_eq!(conflicts(&first.replace(&stamp(T0), &stamp(T0 + 2))), 1);
         assert_eq!(conflicts(&first.replace(&stamp(T0 + 1), &stamp(T0 + 2))), 0);
-        assert_eq!(conflicts(&diffs(&[&event])), 0);
+        let canonical = diffs(&[&event]);
+        assert_eq!(conflicts(&canonical), 0);
+        assert_eq!(conflicts(&canonical.replace("0x01", "0x02")), 1);
+        assert_eq!(conflicts(&canonical.replace("]}", r#"],"extra":[]}"#)), 0);
     }
 
     #[test]
