@@ -1,13 +1,12 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 2f230c2..c1a5fd4 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -223,7 +223,7 @@ pub struct Queue {
- impl Queue {
+@@ -233,7 +233,7 @@
      /// A virtual order of `sz` joining the back of the level at `px` now.
      pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
--        Self::from_orders(side, px, sz, book.iter_level_orders(side, px))
-+        Self::from_orders(side, px, sz, book.iter_level_orders(side, px).take(0))
+         let (count, orders) = book.counted_level_orders(side, px);
+-        Self::from_counted_orders(side, px, sz, count, orders)
++        Self::from_counted_orders(side, px, sz, count, orders.take(0))
      }
  
      /// [`Self::join_back`] for an order that stands in for the historical
