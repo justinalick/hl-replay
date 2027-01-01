@@ -716,23 +716,21 @@ def fetch_node(
         target = out / rel
         if target.exists() and target.stat().st_size == f["bytes"] and _sha256(target) == f["sha256"]:
             continue
-        tmp = out / f".{rel}.part"
-        h, n = hashlib.sha256(), 0
-        try:
+        # A concurrent fetch for this same file must never open our
+        # staging file or write through it after it has been published.
+        with tempfile.TemporaryDirectory(prefix=".download.", dir=out) as stage:
+            tmp = Path(stage) / rel
+            h, n = hashlib.sha256(), 0
             with open(tmp, "wb") as fh:
                 for chunk in src.chunks(f"{name}/{rel}"):
                     h.update(chunk)
                     n += len(chunk)
                     fh.write(chunk)
-        except BaseException:
-            tmp.unlink(missing_ok=True)  # nothing half-written is left behind
-            raise
-        if n != f["bytes"] or h.hexdigest() != f["sha256"]:
-            tmp.unlink()
-            raise FetchError(f"{name}/{rel}: got {n} bytes with SHA-256 {h.hexdigest()}, the manifest says "
-                             f"{f['bytes']} bytes with {f['sha256']}: the mirror is damaged or changed; "
-                             "try another base_url")
-        os.replace(tmp, target)
+            if n != f["bytes"] or h.hexdigest() != f["sha256"]:
+                raise FetchError(f"{name}/{rel}: got {n} bytes with SHA-256 {h.hexdigest()}, the manifest says "
+                                 f"{f['bytes']} bytes with {f['sha256']}: the mirror is damaged or changed; "
+                                 "try another base_url")
+            os.replace(tmp, target)
     (out / "manifest.json").write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
     by = {s: [str(out / f["path"]) for f in files if f["stream"] == s] for s in _NODE_STREAMS}
     return {
