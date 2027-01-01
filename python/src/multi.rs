@@ -2,7 +2,7 @@
 
 use hyperghost::market::{self, MarginMode, Market};
 use hyperghost::strategy::Fees;
-use pyo3::exceptions::PyKeyError;
+use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -75,7 +75,7 @@ impl Markets {
     /// HIP-3 deployer's part of them. Pass ``maker`` and ``taker`` to
     /// ``simulate(maker_fee=..., taker_fee=...)``; the deployer's share of
     /// a run is ``maker_notional * deployer_maker + taker_notional *
-    /// deployer_taker``.
+    /// deployer_taker``. Raises ``ValueError`` for nonfinite rates or splits.
     fn fees<'py>(
         &self,
         py: Python<'py>,
@@ -84,6 +84,13 @@ impl Markets {
         taker: f64,
     ) -> PyResult<Bound<'py, PyDict>> {
         let f = self.market(coin)?.fees(Fees { maker, taker });
+        if !f.total.maker.is_finite()
+            || !f.total.taker.is_finite()
+            || !f.deployer.maker.is_finite()
+            || !f.deployer.taker.is_finite()
+        {
+            return Err(PyValueError::new_err("fee rates must be finite"));
+        }
         let d = PyDict::new(py);
         d.set_item("maker", f.total.maker)?;
         d.set_item("taker", f.total.taker)?;
