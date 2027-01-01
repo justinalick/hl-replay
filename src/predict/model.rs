@@ -201,7 +201,11 @@ impl Models {
     /// its price, before fees. On a recording from another month its level
     /// was 14 points too high (`docs/order-outcomes.md`). Compare
     /// scores of one coin with each other only. Only 1 s is released. `x` describes the order now and `age_ns` is the time since it
-    /// was placed. `None` for a horizon without a released model.
+    /// was placed as of that same close. `None` for a horizon without a released model.
+    ///
+    /// The bundled July fit and its published evaluation used age at fill,
+    /// which includes the gap to the next block. New rows use only the age
+    /// already known at scoring time, so their scores may differ.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub fn bad_fill_score(&self, x: &Features, age_ns: u64, horizon_s: u32) -> Option<f64> {
         let age = ((age_ns as f64 / 1e9) as f32).min(MAX_AGE_S).ln_1p();

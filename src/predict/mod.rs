@@ -250,7 +250,7 @@ pub struct Hit {
     pub side: Side,
     /// USD filled in the block.
     pub usd: f64,
-    /// Time since placement, at most a minute, ns.
+    /// Time since placement at the previous block's close, capped at a minute, ns.
     pub age_ns: u64,
     /// Its place and the market one block before the fill.
     pub x: Features,
@@ -431,7 +431,11 @@ pub fn rows(start: &Book, events: &[Event], scale: Scale, one_in: u32) -> Result
                     continue;
                 };
                 hit.insert(e.oid, open_hits.len());
-                let age = born.get(&e.oid).map_or(LONGEST_NS, |b| ts - b);
+                // The next block's time is unknown at the scoring close.
+                let age = born
+                    .get(&e.oid)
+                    .zip(tape.ts.last())
+                    .map_or(LONGEST_NS, |(born, close)| close - born);
                 open_hits.push((e.px, 0u64, age.min(LONGEST_NS), x, e.side, ts));
             }
         }
@@ -627,7 +631,8 @@ mod tests {
         // Fills: bid 1 twice, bid 3 once, each seen one block before.
         assert_eq!(r.hits.len(), 3);
         let h = &r.hits[2];
-        assert_eq!((h.usd, h.age_ns), (500.0, 10 * S));
+        // Placed at 70 s, scored at 75 s and filled at 80 s.
+        assert_eq!((h.usd, h.age_ns), (500.0, 5 * S));
         assert_eq!(at(&h.x, "ahead"), ln1p(600.0));
         assert_eq!(at(&h.x, "own_traded_10s"), ln1p(400.0));
         assert_eq!(at(&h.x, "own_traded_1s"), ln1p(400.0));

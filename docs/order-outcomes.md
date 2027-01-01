@@ -82,6 +82,8 @@ The bottom three groups lost on ten days of ten. Weighted by USD the pattern is 
 
 ## Use it
 
+**Order age at prediction.** The published results and the bundled July model used the order's age at fill. That includes the wait until the next block, which is unknown when scoring. New training rows and `odds` measure age at the previous block's close, alongside the other inputs. The bundled coefficients are unchanged. On the December SOL recording this changes 628 of 722 scores at 1 s. The mean moves from 0.434668 to 0.434536 and ranking from 0.786006 to 0.786044.
+
 Score the bundled models on your own node's recording. It needs checkpoints, book diffs and fills. Order statuses are needed to tell GTC orders from post-only ones; without them an order of unknown type counts as post-only, and `order_types_guessed` in the output says how many did. That count is over the whole recording, while `orders` leaves out the first and last minute, so it can be the larger of the two. The recording has to cover more than two minutes: a shorter one is refused.
 
 ```sh
