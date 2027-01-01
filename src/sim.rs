@@ -1106,6 +1106,9 @@ impl State {
             } else {
                 self.takers_go_last(b)
             };
+        // A run of IOC orders at one rate shares a single scan of the
+        // historical takers. Keep the cache local to this batch.
+        let mut last_rank = None;
         let mut ranked: Vec<(Option<u64>, u64, OrderId)> = due
             .into_iter()
             .filter_map(|a| match a {
@@ -1116,11 +1119,16 @@ impl State {
                 let rate = self.taker_rates[id.0 as usize];
                 let after = if unknown {
                     Some(u64::MAX)
+                } else if let Some((_, after)) = last_rank.filter(|(previous, _)| *previous == rate)
+                {
+                    after
                 } else {
-                    outranked_until(
+                    let after = outranked_until(
                         takers.into_iter().flatten().map(|t| (t.last_seq, t.rate)),
                         rate,
-                    )
+                    );
+                    last_rank = Some((rate, after));
+                    after
                 };
                 (after, rate, id)
             })
