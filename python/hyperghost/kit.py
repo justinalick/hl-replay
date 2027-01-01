@@ -445,6 +445,26 @@ def _numbers(sim, parts):
             **{k: parts[k] for k in ("spread", "markout", "inventory", "horizon_truncated")}}
 
 
+def _checked_segments(paths, bounds):
+    """Check the verified checkpoints against the window used for holdout."""
+    from . import data
+
+    if bounds is None:
+        yield from data.node_segments(paths)
+        return
+    market, expected, end = bounds
+    i = 0
+    for segment in data.node_segments(paths):
+        i += 1
+        lo, hi = segment._session.node_bounds
+        if (segment._coin != market or lo != expected or hi > end
+                or (i == len(paths["diffs"]) and hi != end)):
+            raise ValueError("archive bounds differ from the preflight window")
+        expected = hi
+        yield segment
+        del segment
+
+
 def _run(job, *, cache=_CACHE):
     """One variant on one window, in a worker process."""
     key = json.dumps(job["window"], sort_keys=True)
@@ -458,11 +478,10 @@ def _run(job, *, cache=_CACHE):
     strat = _strategy_class(job["strategy"])(**job["params"])
     opts = dict(job["simulate"])
     if isinstance(r, dict):  # an archive: stream it, one interval in memory
-        from . import data
         mids = []
 
         def windows():
-            for w in data.node_segments(r):
+            for w in _checked_segments(r, job.get("bounds")):
                 mids.extend(_mids(w, mids[-1] if mids else None))
                 yield w
 
