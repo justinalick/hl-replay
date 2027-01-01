@@ -55,7 +55,7 @@
 //! Uncertainty. [`Report::minutes`] splits the joint arm and the baseline
 //! by minute, and [`Report::jackknife`] puts intervals on them.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use crate::book::Book;
@@ -531,7 +531,7 @@ struct Fill {
     /// [`BASELINE`], [`JOINT`], [`JOINT_IOC`], [`POST_ONLY`].
     arms: u8,
     /// Order key, to count orders per arm.
-    key: u64,
+    key: usize,
     src: Source,
 }
 
@@ -547,7 +547,7 @@ struct Twin {
     /// Position among canceled orders at this level, including paid jumps.
     rank: usize,
     cutoff: usize,
-    key: u64,
+    key: usize,
 }
 
 /// Where to place unfilled IOCs when block time alone cannot identify
@@ -575,6 +575,8 @@ struct State {
     /// Twins with a queue that is owed size in this batch.
     owing: Vec<usize>,
     fills: Vec<Fill>,
+    /// First print position for each partially filled resting order.
+    first_print: FxHashMap<u64, usize>,
     mids: Vec<(u64, Option<f64>)>,
     batches: u64,
     cancels: u64,
@@ -610,6 +612,19 @@ fn mid(book: &Book) -> Option<f64> {
 }
 
 impl State {
+    /// A replacement may reuse its predecessor's oid. Keep one key
+    /// through every partial fill and any terminal trade. Cancellation
+    /// twins use the position of their cancellation in their own arms.
+    fn print_key(&mut self, e: &Event, traded: u64) -> usize {
+        if matches!(e.kind, EventKind::Remove { .. }) {
+            self.first_print.remove(&e.oid).unwrap_or(self.pos)
+        } else if traded > 0 {
+            *self.first_print.entry(e.oid).or_insert(self.pos)
+        } else {
+            self.pos
+        }
+    }
+
     /// Whether an unfilled IOC was sent in the block at `ts_ns`.
     fn ioc_at(&self, ts_ns: u64) -> bool {
         let rest = &self.iocs[self.next_ioc..];
@@ -810,6 +825,7 @@ impl Observer for State {
             e
         };
         let sizes = event_sizes(book, e);
+        let print_key = self.print_key(e, sizes.0);
         let mut reached = Vec::new();
         self.by_price.reached(e, sizes.0, |i| reached.push(i));
         reached.sort_unstable();
@@ -856,7 +872,7 @@ impl Observer for State {
                 } else {
                     BASELINE
                 },
-                key: e.oid,
+                key: print_key,
                 src: Source::Print,
             }),
             EventKind::Add { .. } if e.class == Class::Maker => {
@@ -890,7 +906,7 @@ impl Observer for State {
                             } else {
                                 b.cancel_end + draw
                             },
-                            key: e.oid,
+                            key: self.pos,
                         });
                     }
                 }
@@ -1136,7 +1152,7 @@ fn run(
     );
     let sz_div = 10f64.powi(i32::try_from(scale.sz_decimals).unwrap_or(0));
     let mut arms: [Arm; 6] = Default::default();
-    let mut seen: [FxHashSet<u64>; 6] = Default::default();
+    let mut seen: [FxHashSet<usize>; 6] = Default::default();
     for a in &mut arms {
         a.markouts = vec![Markout::default(); horizons_ns.len()];
         a.by_side = [a.markouts.clone(), a.markouts.clone()];
