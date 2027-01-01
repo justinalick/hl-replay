@@ -106,6 +106,9 @@ def test_simulate_segments_takes_a_stretch(tmp_path, pieces):
     [sim] = [hyperghost.simulate_segments(s, kit.JoinTouch(size=0.01), latency=2)
              for s in data.july_2026_stretches("btc", FIRST, 3, dest=dest)]
     assert sim.fills.equals(whole_window().simulate(kit.JoinTouch(size=0.01), latency=2).fills)
+    counts = sim.assumptions["verification"]["input_counts"]
+    assert counts["events"] == whole_window().report["events"]
+    assert counts["resting_at_end"] == whole_window().report["resting_at_end"]
 
 
 def test_single_hours_cannot_be_passed_off_as_one_run(tmp_path, pieces):
