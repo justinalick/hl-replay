@@ -5,6 +5,7 @@ import json
 import re
 import time
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 
 from .strategy import integer, units
 
@@ -124,17 +125,38 @@ def normalize(message, account, instrument):
             )
 
 
-def _wire_float(token):
-    # units() reads the shortest decimal spelling of a native float. On
-    # the wire we can still detect a lost digit before accepting that value.
-    value = float(token)
+def _wire_number(text):
+    # units() reads the shortest decimal spelling of floats. A wire number
+    # must preserve its value through that conversion, including at zero.
+    value = float(text)
     try:
-        exact = Decimal(token)
-        if exact.is_finite() and exact == Decimal(str(value)):
+        if isfinite(value) and Decimal(str(value)) == Decimal(text):
             return value
     except InvalidOperation:
         pass
-    raise ValueError("lossy or nonfinite private feed number")
+    # Keep ignored metadata opaque. A nonfinite marker cannot pass units()
+    # or integer(), and is checked below for fields copied verbatim.
+    return float("nan")
+
+
+def _wire_events(raw, account, instrument):
+    marked = False
+
+    def number(text):
+        nonlocal marked
+        value = _wire_number(text)
+        marked |= not isfinite(value)
+        return value
+
+    message = json.loads(
+        raw, object_pairs_hook=_unique_fields, parse_float=number, parse_constant=number
+    )
+    for event in normalize(message, account, instrument):
+        if marked:
+            # Uncommon ledger deltas can contain nested fields that never
+            # passed through a fixed-point converter. Refuse a marker there.
+            json.dumps(event, allow_nan=False)
+        yield event
 
 
 def _unique_fields(pairs):
@@ -181,13 +203,7 @@ async def capture(
                 if type(raw) is not str:
                     raise ValueError("binary message")
                 append("raw", {"received": stamp, "wire": raw})
-                message = json.loads(
-                    raw,
-                    object_pairs_hook=_unique_fields,
-                    parse_float=_wire_float,
-                    parse_constant=_wire_float,
-                )
-                for event in normalize(message, account, instrument):
+                for event in _wire_events(raw, account, instrument):
                     append("private", event)
     finally:
         invalidate("disconnected")
