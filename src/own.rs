@@ -563,6 +563,7 @@ impl Default for OwnConfig {
 
 /// Why `oid` cannot be held out, from the events of the window.
 fn reasons<S: BuildHasher>(
+    start: &Book,
     events: &[Event],
     blocks: &[u64],
     oids: &HashSet<u64, S>,
@@ -580,7 +581,7 @@ fn reasons<S: BuildHasher>(
             EventKind::Add { insert_before, .. } => {
                 let n = adds.entry(e.oid).or_insert((0, blocks[i]));
                 n.0 += 1;
-                if n.0 > 1 {
+                if n.0 > 1 || start.contains(e.oid) {
                     why.insert(e.oid, reason::ADDED_TWICE);
                 } else if insert_before.is_some() {
                     why.insert(e.oid, reason::PAID_PRIORITY);
@@ -698,7 +699,7 @@ pub fn own_orders_unverified<S: BuildHasher, T: BuildHasher>(
     let when = When::new(clock, block_ts, &block_h);
     note_send_log(&mut report, &when, sent, oids);
     let mut unknown = FxHashSet::default();
-    let why = reasons(events, &blocks, oids, &mut unknown);
+    let why = reasons(&start, events, &blocks, oids, &mut unknown);
     let mut keep: FxHashSet<u64> = oids
         .iter()
         .filter(|o| !why.contains_key(o))
