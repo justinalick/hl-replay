@@ -1116,8 +1116,10 @@ class _XzTar:
 
     def some(self, limit):
         """At least one byte if any remain, at most limit."""
-        if not self.buf and not self._fill():
-            return b""
+        # A short read may advance the XZ decoder without producing bytes.
+        while not self.buf:
+            if not self._fill():
+                return b""
         out = bytes(self.buf[:limit])
         del self.buf[:limit]
         return out

@@ -545,3 +545,29 @@ def test_quiet_tail_is_refused(tmp_path):
         assert list(dest.iterdir()) == []
     finally:
         s.close()
+
+
+def test_status_xz_input_can_pause_without_ending_the_member(tmp_path):
+    from types import SimpleNamespace
+
+    def row(ts):
+        fields = list(RECORD.unpack(bytes(RECORD.size)))
+        fields[0], fields[3], fields[7] = ts, 1, 7
+        return RECORD.pack(*fields)
+
+    raw = row(1)
+    archive = lzma.compress(tar_bytes([("s", gz(raw + row(1_000_000_001)))]))
+
+    class Stream(io.BytesIO):
+        def read(self):
+            return super().read(1)
+
+    def extract(payload, path):
+        http = SimpleNamespace(open=lambda _: Stream(payload))
+        return data._stream_statuses(http, "fixture", "s", 1, path, 1)
+
+    path = tmp_path / "status.gz"
+    assert extract(archive, path)["records"] == 1
+    assert gzip.decompress(path.read_bytes()) == raw
+    with pytest.raises(data.FetchError, match="ended"):
+        extract(archive[:len(archive) // 2], tmp_path / "short.gz")
