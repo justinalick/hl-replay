@@ -276,8 +276,10 @@ class Scanner:
                 key in values and OPS[op](values[key], threshold)
                 for key, op, threshold in r["all"]
             ):
-                cooldown = Decimal(str(r.get("cooldown", 60))) * (1000 * MS)
-                state.cool[r["name"]] = t + math.ceil(cooldown)
+                # Integer ceiling keeps even fractional nanoseconds independent
+                # of the caller's Decimal precision and rounding mode.
+                n, d = Decimal(str(r.get("cooldown", 60))).as_integer_ratio()
+                state.cool[r["name"]] = t + (n * 1000 * MS + d - 1) // d
                 alerts.append(
                     {
                         "seq": e["seq"],
