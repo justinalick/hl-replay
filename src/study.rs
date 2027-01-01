@@ -640,29 +640,52 @@ impl State {
         if self.split_ioc == SplitIoc::Last && !b.last {
             return;
         }
+        // The set of twins is fixed during this phase. Later IOCs may
+        // cross more prices, but never need an exhausted order again.
+        let (mut bids, mut asks) = (None, None);
         while let Some(&ioc) = self.iocs.get(self.next_ioc).filter(|x| x.ts_ns == b.ts_ns) {
             self.next_ioc += 1;
             let crossed = |t: &Twin| match ioc.side {
                 Side::Bid => t.q.side() == Side::Ask && t.q.px() <= ioc.px,
                 Side::Ask => t.q.side() == Side::Bid && t.q.px() >= ioc.px,
             };
-            let mut order: Vec<usize> = (0..self.twins.len())
-                .filter(|&i| crossed(&self.twins[i]))
-                .collect();
-            if order.is_empty() {
+            let side = if ioc.side == Side::Bid {
+                &mut asks
+            } else {
+                &mut bids
+            };
+            let (order, cursor) = side.get_or_insert_with(|| {
+                let more = self
+                    .iocs
+                    .get(self.next_ioc)
+                    .is_some_and(|x| x.ts_ns == b.ts_ns);
+                let twins = &self.twins;
+                let mut order: Vec<_> = (0..twins.len())
+                    .filter(|&i| twins[i].q.side() != ioc.side && (more || crossed(&twins[i])))
+                    .collect();
+                order.sort_by_key(|&i| {
+                    let px = twins[i].q.px().0;
+                    let better = if ioc.side == Side::Bid { px } else { !px };
+                    (better, twins[i].rank)
+                });
+                (order, 0)
+            });
+            // As before, count crossing IOCs even if earlier flow spent
+            // every eligible lot.
+            if !order.first().is_some_and(|&i| crossed(&self.twins[i])) {
                 continue;
             }
             self.iocs_with_twins += 1;
-            let twins = &self.twins;
-            order.sort_by_key(|&i| {
-                let px = twins[i].q.px().0;
-                let better = if ioc.side == Side::Bid { px } else { !px };
-                (better, twins[i].rank)
-            });
             let mut pool = ioc.sz.0;
-            for i in order {
+            while let Some(&i) = order.get(*cursor) {
                 let t = &mut self.twins[i];
+                if pool == 0 || !crossed(t) {
+                    break;
+                }
                 let got = t.joint_ioc.consume(pool);
+                if t.joint_ioc.remaining().0 == 0 {
+                    *cursor += 1;
+                }
                 if got == 0 {
                     continue;
                 }
@@ -677,9 +700,6 @@ impl State {
                     key: t.key,
                     src: Source::Ioc,
                 });
-                if pool == 0 {
-                    break;
-                }
             }
         }
     }
