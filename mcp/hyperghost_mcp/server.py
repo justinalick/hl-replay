@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
+from jsonschema import Draft202012Validator
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -34,7 +35,28 @@ Known limits, to state whenever you report a result:
 - {CAVEATS[4]}
 Report simulated fills as what this model gives, not as what would have happened."""
 
-mcp = MCPServer(
+
+class _Server(MCPServer):
+    """Enforce the advertised JSON types before the SDK coerces arguments."""
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.input_schema = {**tool.input_schema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        for tool in await self.list_tools():
+            if tool.name == name:
+                error = next(Draft202012Validator(tool.input_schema).iter_errors(arguments), None)
+                if error is not None:
+                    field = ".".join(map(str, error.path)) or "arguments"
+                    raise ToolError(f"Invalid {field} for {name}: {error.message}")
+                break
+        return await super().call_tool(name, arguments, context)
+
+
+mcp = _Server(
     name="hyperghost",
     version=__version__,
     instructions=INSTRUCTIONS,
