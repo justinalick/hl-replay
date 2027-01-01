@@ -737,7 +737,12 @@ impl Queue {
     /// Fill this order by up to `lots` from flow it does not read itself
     /// (the study's unfilled IOCs); returns what it took.
     pub(crate) fn consume(&mut self, lots: u64) -> u64 {
-        self.take(lots)
+        let filled = self.take(lots);
+        // When a merged study keeps this queue for another batch, an
+        // IOC can use up room previously reserved for a delayed print.
+        // A later sweep can only release what is still reserved.
+        self.owed = self.owed.min(self.remaining);
+        filled
     }
 
     fn take(&mut self, traded: u64) -> u64 {
