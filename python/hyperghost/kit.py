@@ -192,7 +192,22 @@ def _mids_from_top(t, last):
     return out
 
 
-def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None) -> dict:
+def _seed_mid(replay):
+    """Best prices seen by on_start, before the first block updates them."""
+    bounds = replay._session.node_bounds
+    if bounds:
+        levels = replay.l2_at(depth=1, block=bounds[0])
+    else:
+        start = replay._first_last()[1]
+        if not start:
+            return None
+        levels = replay.l2_at(depth=1, time_ns=start - 1)
+    prices = dict(zip(levels["side"], levels["px"]))
+    bid, ask = prices.get("bid"), prices.get("ask")
+    return (bid + ask) / 2 if bid and ask and bid < ask else None
+
+
+def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None, seed_mid=None) -> dict:
     """Split a simulation's PnL (in quote currency) into where it came from.
 
     For each fill of size q at price p on side s (+1 buy, -1 sell), with m0
@@ -214,7 +229,9 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     is the difference (rounding only). Blocks count those that touch the
     coin, as in ``sim.fills["block"]``. Mids are carried forward over blocks
     with one side empty. For :func:`hyperghost.simulate_segments`, pass
-    ``replay=None`` and ``mids`` collected from each window (``sweep`` does).
+    ``replay=None`` and ``mids`` collected from each window. For a fill
+    before any prior block has a mid, also supply ``seed_mid``, the midpoint
+    seen by ``on_start``. A sweep collects both automatically.
     """
     h = int(horizon_blocks)
     if h < 1:
@@ -228,7 +245,11 @@ def decompose(replay, sim, *, horizon_blocks: int = 10, mids: list | None = None
     f = sim.fills
     for i, side, px, sz in zip(f["block"], f["side"], f["px"], f["sz"]):
         s = 1.0 if side == "bid" else -1.0
-        m0 = mids[i - 1] if i >= 1 and mids[i - 1] is not None else mids[i]
+        m0 = mids[i - 1] if i else None
+        if m0 is None:
+            if seed_mid is None and replay is not None:
+                seed_mid = _seed_mid(replay)
+            m0 = seed_mid
         mh = mids[min(i + h, len(mids) - 1)]
         out["horizon_truncated"] += i + h > len(mids) - 1
         if m0 is None or mh is None or mark is None:
@@ -415,17 +436,30 @@ _CACHE: dict = {}
 _SELECTABLE = frozenset({"net", "gross", "fees", "position", "spread", "markout", "inventory", "fills", "blocks"})
 
 
+class _SegmentMarks:
+    def __init__(self):
+        self.mids = []
+        self.seed = None
+
+    def collect(self, windows):
+        first = True
+        for w in windows:
+            if first:
+                first = False
+                self.seed = _seed_mid(w)
+            self.mids.extend(_mids(w, self.mids[-1] if self.mids else None))
+            yield w
+            del w
+
+    def split(self, sim, job):
+        return decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=self.mids, seed_mid=self.seed)
+
+
 def _stretch(windows, jobs):
     """Every variant of ``jobs`` over one stretch of July 2026 hours."""
-    mids = []
-
-    def each():
-        for w in windows:
-            mids.extend(_mids(w, mids[-1] if mids else None))
-            yield w
-
-    sims = _simulate_together(each(), jobs)
-    return [_numbers(sim, decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids))
+    marks = _SegmentMarks()
+    sims = _simulate_together(marks.collect(windows), jobs)
+    return [_numbers(sim, marks.split(sim, job))
             for sim, job in zip(sims, jobs)]
 
 
@@ -478,15 +512,10 @@ def _run(job, *, cache=_CACHE):
     strat = _strategy_class(job["strategy"])(**job["params"])
     opts = dict(job["simulate"])
     if isinstance(r, dict):  # an archive: stream it, one interval in memory
-        mids = []
-
-        def windows():
-            for w in _checked_segments(r, job.get("bounds")):
-                mids.extend(_mids(w, mids[-1] if mids else None))
-                yield w
-
-        sim = hyperghost.simulate_segments(windows(), strat, **opts)
-        parts = decompose(None, sim, horizon_blocks=job["horizon_blocks"], mids=mids)
+        collected = _SegmentMarks()
+        windows = _checked_segments(r, job.get("bounds"))
+        sim = hyperghost.simulate_segments(collected.collect(windows), strat, **opts)
+        parts = collected.split(sim, job)
     else:
         sim = r.simulate(strat, **opts)
         parts = decompose(r, sim, horizon_blocks=job["horizon_blocks"], mids=marks)
