@@ -86,10 +86,24 @@ class Flow:
 
 def from_replay(replay, depth=5):
     flow = Flow(depth)
-    events = chain.from_iterable(
-        chunk.iter_rows(named=True) for chunk in replay.event_chunks()
-    )
-    groups = groupby(events, lambda e: (e["ts_ns"], e["height"]))
+    # Avoid converting unused L4 fields and constructing a Python
+    # dictionary for each event. Group across chunk boundaries.
+    fields = ["ts_ns", "height", "side", "kind", "size_after", "remove_reason"]
+
+    def projected(chunk):
+        # Named-row adapters may provide only the fields each event uses.
+        columns = getattr(chunk, "columns", ())
+        if all(k in columns for k in fields):
+            return chunk[fields].iter_rows()
+        return (
+            (e["ts_ns"], e["height"], e["side"], e["kind"],
+             e["size_after"] if e["kind"] == "add" else None,
+             e["remove_reason"] if e["kind"] == "remove" else None)
+            for e in chunk.iter_rows(named=True)
+        )
+
+    events = chain.from_iterable(projected(chunk) for chunk in replay.event_chunks())
+    groups = groupby(events, lambda e: (e[0], e[1]))
     for chunk in replay.blocks(depth=depth):
         for b in chunk.iter_rows(named=True):
             group = next(groups, None)
@@ -100,14 +114,14 @@ def from_replay(replay, depth=5):
                 raise ValueError("misaligned block")
             adds, cancels = [0, 0], [0, 0]
             unknown = 0
-            for e in rows:
-                side = int(e["side"] == "ask")
-                if e["kind"] == "add":
-                    adds[side] += e["size_after"]
-                elif e["kind"] == "remove":
-                    if e["remove_reason"] == "cancel":
+            for _, _, book_side, kind, size_after, reason in rows:
+                side = int(book_side == "ask")
+                if kind == "add":
+                    adds[side] += size_after
+                elif kind == "remove":
+                    if reason == "cancel":
                         cancels[side] += 1
-                    elif e["remove_reason"] == "unknown":
+                    elif reason == "unknown":
                         unknown += 1
 
             def ladder(side):
