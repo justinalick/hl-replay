@@ -58,6 +58,22 @@ def _marks(replay, last=None):
     return top["ts_ns"].to_list(), kit._mids_from_top(top, last)
 
 
+def _simulation_marks(replay, sim):
+    """Reject a different market or window before using fill block indices."""
+    recorded = getattr(sim, "assumptions", {})
+    if recorded.get("market", replay._coin) != replay._coin:
+        raise ValueError("simulation market differs from the replay market")
+    window = recorded.get("window")
+    if window is not None and hasattr(replay, "_first_last"):
+        fields = ("first_height", "first_ts_ns", "last_height", "last_ts_ns")
+        if any(window[k] != v for k, v in zip(fields, replay._first_last())):
+            raise ValueError("simulation window differs from the replay window")
+    ts, mids = _marks(replay)
+    if window is not None and window["blocks"] != len(ts):
+        raise ValueError("simulation window has a different number of blocks")
+    return ts, mids
+
+
 def _net(sim):
     """The net PnL of a run. Raises when the simulator could not value it."""
     net = sim.pnl["net"]
@@ -182,7 +198,7 @@ def funding(replay, sim, rates) -> dict:
     perp's premium over the oracle, in proportion. The strategy does not see
     the payments while it runs.
     """
-    ts, mids = _marks(replay)
+    ts, mids = _simulation_marks(replay, sim)
     paid, _ = _funding(ts, mids, sim, rates, replay._coin)
     total = sum(p["pnl"] for p in paid)
     return {"market": replay._coin, "pnl": total, "net": _net(sim) + total, "payments": paid}
@@ -374,7 +390,7 @@ def interval(replay, sim, *, bucket_s: int = 60, rates=None) -> dict:
     it did well on these same hours: for that use :func:`walk_forward`.
     """
     bucket_s = _bucket_s(bucket_s)
-    ts, mids = _marks(replay)
+    ts, mids = _simulation_marks(replay, sim)
     paid, hours = _funding(ts, mids, sim, rates, replay._coin)
     out = _judge(_buckets(ts, mids, sim, paid, bucket_s * 10**9), bucket_s)
     out["funding"] = sum(p["pnl"] for p in paid) if rates is not None else None
