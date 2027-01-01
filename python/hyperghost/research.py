@@ -308,7 +308,10 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         quotes.append({"px": r.get("px"), "closed": r.get("closed")})
     def price(value):
         # Expand integer ticks before comparison and weighted arithmetic.
-        # Decimal and floating-point prices keep their own representation.
+        # Fixed-width floats can also overflow while weighting the spread.
+        dtype = getattr(value, "dtype", None)
+        if getattr(dtype, "kind", None) == "f" and dtype.itemsize <= 8:
+            return float(value)
         return index(value) if hasattr(value, "__index__") else value
 
     def prices(column):
