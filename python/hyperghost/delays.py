@@ -70,7 +70,20 @@ class Delays:
         rows = report.get("orders")
         if rows is None:
             raise ValueError("the report has no orders: call order_latency with per_order=True")
-        samples = [(r["sent_ns"], r["action"], r["replay_blocks"]) for r in rows]
+        # Normalize before subtracting. Mixed integer and float epochs
+        # otherwise lose low bits, and a fractional origin cancels itself.
+        def clock(value):
+            if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+                raise ValueError("sent_ns must be an integer")
+            try:
+                stamp = int(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("sent_ns must be an integer") from exc
+            if not isinstance(value, str) and stamp != value:
+                raise ValueError("sent_ns must be an integer")
+            return stamp
+
+        samples = [(clock(r["sent_ns"]), r["action"], r["replay_blocks"]) for r in rows]
         first = min((t for t, _, _ in samples), default=0)
         return cls(((t - first, action, blocks) for t, action, blocks in samples), **kwargs)
 
