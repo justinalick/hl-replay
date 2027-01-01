@@ -94,7 +94,10 @@ fn fit_inner(train: &[Row], n_features: usize, shuffle: bool) -> Model {
     };
     let n = train.len() as f64;
     for i in 0..n_features {
-        let mean = train.iter().map(|r| r.x[i]).sum::<f64>() / n.max(1.);
+        // Accumulate deviations so rounding in a sum of nearly identical
+        // log sizes cannot lift their deviation above the scale cutoff.
+        let origin = train.first().map_or(0., |r| r.x[i]);
+        let mean = origin + train.iter().map(|r| r.x[i] - origin).sum::<f64>() / n.max(1.);
         let sd = (train.iter().map(|r| (r.x[i] - mean).powi(2)).sum::<f64>() / n.max(1.)).sqrt();
         model.mean[i] = mean;
         if sd > 1e-10 {
@@ -202,6 +205,36 @@ mod tests {
             ];
             let expected = if filled { 1000.5 } else { 0.5 } / 1001.;
             assert!((fit(&rows, 8).predict(&[10.; 8]) - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn nearly_constant_lot_sizes_cannot_predict_a_change_in_fill_rate() {
+        // A naive sum moves the mean enough to cross the scale cutoff.
+        let mut x = [0.; 8];
+        x[4] = 10_000_000_000_f64.ln_1p();
+        let mut rows: Vec<_> = (0..200_000)
+            .map(|height| Row {
+                outcome: super::super::Outcome::Neither,
+                height,
+                x,
+                filled: height % 1000 == 0,
+            })
+            .collect();
+        // The adjacent lot sizes differ by about 1e-10 in log space.
+        // An even split has standard deviation 5e-11, below the cutoff.
+        for size in [10_000_000_000_f64, 10_000_000_001.] {
+            for row in rows.iter_mut().step_by(2) {
+                row.x[4] = size.ln_1p();
+            }
+            let model = fit(&rows, 8);
+            let expected = 200.5 / 200_001.;
+            for change in [0.001, -0.001, 0.] {
+                let mut held = x;
+                held[4] += change;
+                let p = model.predict(&held);
+                assert!((p - expected).abs() < 1e-12, "{p} vs {expected}");
+            }
         }
     }
 
