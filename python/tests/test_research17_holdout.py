@@ -65,3 +65,15 @@ def test_thirds_are_scaled_before_rounding_a_wide_mark():
     )
     result = _score(trace, 1, "proportional", "after", "predicted", 0)
     assert result["gross_error"]["timing"] == pytest.approx(-1 / 3)
+
+
+def test_negative_partial_lot_does_not_round_through_minus_one():
+    lots = 2**55
+    trace = dict(
+        divisor=1, marks=[[1, 200], [1_000_001, 200]],
+        orders=[dict(oid=1, excluded=False, actual=lots, predicted=1, sign=1)],
+        actual=[[1, 1, 101, 1, 0], [1, 1, 100, lots - 1, 1]],
+        predicted=[[1, 1, 100, 1, 0]],
+    )
+    result = _score(trace, 1, "proportional", "after", "predicted", 0)
+    assert result["gross_error"]["timing"] == 1 / lots

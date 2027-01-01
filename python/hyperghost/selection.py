@@ -64,10 +64,14 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
             numerator, denominator = ratio
             # Multiply by the half-tick move before rounding a fractional
             # share. Keep the large integral component out of float sums.
-            whole, part = divmod(sign * (mids[j] - 2 * p) * numerator, denominator)
-            acc["gross"] += whole
+            gain = sign * (mids[j] - 2 * p) * numerator
+            # Split the magnitude so a tiny negative remainder never
+            # rounds through -1 plus a fraction indistinguishable from 1.
+            direction = -1 if gain < 0 else 1
+            whole, part = divmod(abs(gain), denominator)
+            acc["gross"] += direction * whole
             if part:
-                acc["partial_gross"] += part / denominator
+                acc["partial_gross"] += direction * part / denominator
         acc["profit"] += max(0, pnl)
         acc["loss"] += max(0, -pnl)
         i = bisect_left(times, t)
