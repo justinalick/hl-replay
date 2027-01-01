@@ -948,8 +948,9 @@ class _Replay:
         """Yield bounded column batches from the native session in event order.
 
         The columns are those of ``events``. Their types are the same in
-        every batch, whatever rows it holds: ``height`` is ``UInt64`` and
-        ``insert_before`` is ``Int64`` also where no row has a value.
+        every batch, whatever rows it holds. Heights are ``UInt64``.
+        Each of ``oid``, ``insert_before`` and ``ts_ns`` uses ``Int64``
+        unless a value anywhere in that column needs ``UInt64``.
         """
         if size < 1:
             raise ValueError("size must be positive")
@@ -957,13 +958,23 @@ class _Replay:
             # Batches this long are built from bytes, and those of a long
             # recording repay an import of NumPy together, as one table does.
             _numpy(self._session.report().get("events", 0))
+        # A late order can widen the first chunk. Scan the native IDs
+        # once per recording and keep only the two flags.
+        if not hasattr(self, "_wide_ids"):
+            self._wide_ids = getattr(self._session, "_wide_event_ids", (False, False))
+        oid, ahead = self._wide_ids
+        types = {
+            "height": pl.UInt64, "size_before": pl.Float64,
+            "size_after": pl.Float64, "remove_reason": pl.String,
+            "insert_before": pl.UInt64 if ahead else pl.Int64,
+        }
+        if oid:
+            types["oid"] = pl.UInt64
+        if getattr(self._session, "_wide_clock", False):
+            types["ts_ns"] = pl.UInt64
         offset = 0
         while True:
-            chunk = _events_table(self._session, offset, size, {
-                "height": pl.UInt64, "size_before": pl.Float64,
-                "size_after": pl.Float64, "remove_reason": pl.String,
-                "insert_before": pl.Int64,
-            })
+            chunk = _events_table(self._session, offset, size, types)
             if chunk.height == 0:
                 break
             yield chunk
@@ -997,6 +1008,8 @@ class _Replay:
         """
         chunks = self._session.replay(depth, chunk_blocks)
         types = _level_types(depth)
+        if self._session._wide_clock:
+            types["ts_ns"] = pl.UInt64
         for cols in chunks:
             yield pl.DataFrame(cols, schema_overrides=types)
 
