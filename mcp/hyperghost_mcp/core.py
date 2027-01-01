@@ -7,7 +7,7 @@ can call it directly and the server stays a thin layer of descriptions.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -47,12 +47,26 @@ class Window:
     stem: str
     replay: hyperghost.OxfordReplay
     report: dict[str, int]
-    _top: dict[int, pl.DataFrame] = field(default_factory=dict)
+    _top: tuple[int, pl.DataFrame] | None = None
 
     def top(self, depth: int) -> pl.DataFrame:
-        if depth not in self._top:
-            self._top[depth] = self.replay.top_of_book(depth=depth)
-        return self._top[depth]
+        # A deeper frame includes every shallower level. Retain one frame
+        # per window and project its columns without copying the buffers.
+        cached = self._top
+        if cached is None or depth > cached[0]:
+            frame = self.replay.top_of_book(depth=depth)
+            self._top = depth, frame
+            return frame
+        levels, frame = cached
+        if depth == levels:
+            return frame
+        extra = {
+            f"{side}_{field}_{i}"
+            for side in ("bid", "ask")
+            for field in ("px", "sz")
+            for i in range(depth, levels)
+        }
+        return frame[[name for name in frame.columns if name not in extra]]
 
     @property
     def blocks(self) -> int:
