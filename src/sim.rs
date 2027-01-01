@@ -955,6 +955,8 @@ enum Action {
     },
 }
 
+type RankedByTime = FxHashMap<u64, Vec<RankedTaker>>;
+
 #[derive(Clone, Debug, Default)]
 struct State {
     cfg: SimConfig,
@@ -1010,10 +1012,11 @@ struct State {
     rules: Option<Scale>,
     /// Block times of the blocks where a historical taker paid a priority
     /// fee ([`Simulator::with_paid_takers`]). `None`: unknown.
-    paid: Option<FxHashSet<u64>>,
+    /// Forks share both histories until a later window adds entries.
+    paid: Option<Arc<FxHashSet<u64>>>,
     /// [`Simulator::with_taker_priority`]: the takers that paid, by block
     /// time. `None`: not given.
-    ranked: Option<FxHashMap<u64, Vec<RankedTaker>>>,
+    ranked: Option<Arc<RankedByTime>>,
     /// The rate the next IOC orders pay.
     taker_rate: u64,
     /// The rate each order pays as a taker, 0 for all but IOC orders.
@@ -1162,10 +1165,11 @@ impl SimCarry {
     /// the next window ([`Simulator::with_paid_takers`]). Adding to a
     /// simulator that was never told which takers paid starts the set.
     pub fn add_paid_takers(&mut self, block_times: impl IntoIterator<Item = u64>) {
-        self.st
-            .paid
-            .get_or_insert_with(FxHashSet::default)
-            .extend(block_times);
+        let paid = self.st.paid.get_or_insert_with(Arc::default);
+        let mut times = block_times.into_iter().peekable();
+        if times.peek().is_some() {
+            Arc::make_mut(paid).extend(times);
+        }
     }
 
     /// Add the takers of the next window that paid, for a simulator given
@@ -1177,7 +1181,12 @@ impl SimCarry {
 
 impl State {
     fn add_ranked(&mut self, takers: impl IntoIterator<Item = RankedTaker>) {
-        let map = self.ranked.get_or_insert_with(FxHashMap::default);
+        let ranked = self.ranked.get_or_insert_with(Arc::default);
+        let mut takers = takers.into_iter().peekable();
+        if takers.peek().is_none() {
+            return;
+        }
+        let map = Arc::make_mut(ranked);
         for t in takers {
             map.entry(t.ts_ns).or_default().push(t);
         }
@@ -1290,7 +1299,7 @@ impl<'a> Simulator<'a> {
     /// them in every block from the launch: the conservative bound.
     #[must_use]
     pub fn with_paid_takers(mut self, block_times: impl IntoIterator<Item = u64>) -> Self {
-        self.st.paid = Some(block_times.into_iter().collect());
+        self.st.paid = Some(Arc::new(block_times.into_iter().collect()));
         self
     }
 
