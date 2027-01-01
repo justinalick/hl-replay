@@ -57,10 +57,16 @@ class Watchdog:
         # Raise only after committing the stop, even if the poller hasn't run.
         raise PermissionError("heartbeat expired")
 
-    def tick(self, now_ns, wall_ms, guard_ms=1000):
+    def tick(self, now_ns, wall_ms, guard_ms=1000, *, expected_epoch=None):
         integer(guard_ms, 1)
         with self.j.tx() as db:
             c = db.execute("SELECT * FROM control").fetchone()
+            # A delayed emergency sweep must not evaluate a successor's
+            # protection using a sample taken before recovery.
+            if expected_epoch is not None and (
+                c["epoch"] != integer(expected_epoch) or not c["stopped"]
+            ):
+                raise PermissionError("supervisor lost authority")
             p = db.execute("SELECT * FROM protection").fetchone()
             if not c["stopped"]:
                 if (
