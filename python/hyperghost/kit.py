@@ -346,7 +346,7 @@ def _archive_paths(d, blocks=None):
     return {**m, "from_block": first, "to_block": last}, paths
 
 
-def _resolved(spec, role, *, bounds=None):
+def _resolved(spec, role, *, bounds=None, archive=None):
     """What a window actually read: its market, blocks and, for an archive,
     a SHA-256 over the manifest's SHA-256s of the files it used, so two runs
     of one config can be told apart when the archive on disk changed."""
@@ -356,7 +356,7 @@ def _resolved(spec, role, *, bounds=None):
     if "july_2026" in spec:
         out["files_sha256"] = _hours.files_sha256(spec)
     if "archive" in spec:
-        m, paths = _archive_paths(spec["archive"], spec.get("blocks"))
+        m, paths = archive if archive is not None else _archive_paths(spec["archive"], spec.get("blocks"))
         used = {Path(x).name for k in ("diffs", "fills", "statuses", "checkpoints") for x in (paths[k] or [])}
         pairs = sorted((f["path"], f.get("sha256")) for f in m["files"] if f["path"] in used)
         out["files_sha256"] = hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
@@ -397,7 +397,20 @@ def _bounds(spec):
 _PREFLIGHT_BYTES = 128 * 1024 * 1024
 
 
+def _prepared_report(item, role):
+    if "archive_report" in item:
+        return {**item["archive_report"], "role": role}
+    return _resolved(item["window"], role, bounds=item["bounds"])
+
+
 def _prepare(spec, budget):
+    if "archive" in spec and _source(spec) == "archive":
+        # Pin the selected paths and their declared digests together. A
+        # later manifest may describe different files under the same label.
+        m, paths = _archive_paths(spec["archive"], spec.get("blocks"))
+        bounds = m["market"], m["from_block"] - 1, m["to_block"]
+        report = _resolved(spec, None, bounds=bounds, archive=(m, paths))
+        return {"window": spec, "bounds": bounds, "replay": paths, "archive_report": report}, budget
     if "paths" not in spec and "fixture" not in spec:
         return {"window": spec, "bounds": _bounds(spec)}, budget
     replay = _load(spec)
@@ -629,7 +642,7 @@ def sweep(config, *, workers: int | None = None, out: str | os.PathLike | None =
         "config": cfg,
         "config_sha256": hashlib.sha256(blob).hexdigest(),
         "variants_tried": len(variants),
-        "windows": [_resolved(w["window"], role, bounds=w["bounds"])
+        "windows": [_prepared_report(w, role)
                     for role, group in (("train", training), ("test", held_out)) for w in group],
         "selected_on": select,
         "chosen": best,

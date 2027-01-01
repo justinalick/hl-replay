@@ -479,8 +479,8 @@ def _prepare(steps, workers):
 
 def _resolved(item, role):
     spec = item["window"]
-    if "fixture" in spec or "paths" in spec:
-        return kit._resolved(spec, role, bounds=item["bounds"])
+    if "fixture" in spec or "paths" in spec or "archive" in spec:
+        return kit._prepared_report(item, role)
     # File-backed datasets also need their manifest fingerprints.
     return kit._resolved(spec, role)
 
