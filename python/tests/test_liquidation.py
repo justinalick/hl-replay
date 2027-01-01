@@ -166,7 +166,10 @@ def two_pools():
         {m: [(0, 10)] for m in "XY"}, marks,
     )
 
-    def start(other):
+    def start(other, *, shared=False):
+        if shared:
+            margin.pools["Y"] = "X"
+            margin.cash["X"] += margin.cash.pop("Y")
         # Two independent native cursors over the same simultaneous cuts.
         replay = hg.OxfordReplay(*hg.fixture_paths())
         windows = [NS(_coin=m, _session=replay._session) for m in "XY"]
@@ -219,3 +222,27 @@ def test_refused_admission_cash_post_changes_next_pool_assessment(two_pools, was
     assert desk.step()
     assert {k.market for k in liq.pending} == (set() if was_breached else {"Y"})
     assert liq.blocked == ({"X"} if was_breached else {"X", "Y"})
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_cash_recovery_stops_later_legs_of_shared_pool(two_pools, refuse):
+    from hyperghost.portfolio import Refused
+
+    seen = []
+
+    class Restore:
+        def before_submit(self, desk, request):
+            if request.owner == "liquidator":
+                seen.append(request.market)
+                if request.market == "X":
+                    margin.post("X", 40_000_000)
+                    if refuse:
+                        raise Refused("halted")
+
+    marks, margin, start = two_pools
+    desk, liq = start(Restore(), shared=True)
+    marks.update(X=650000, Y=650000)
+    assert desk.step()
+    assert seen == ["X"]
+    assert {k.market for k in liq.pending} == (set() if refuse else {"X"})
+    assert liq.blocked == (set() if refuse else {"X"})
