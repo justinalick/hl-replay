@@ -70,9 +70,15 @@ fn read_labels(path: &Path) -> Result<Labels, Box<dyn std::error::Error>> {
             .as_array()
             .ok_or("label line without classes")?
             .iter()
-            .map(|c| c.as_str().map(class).transpose())
+            .map(|c| match c {
+                serde_json::Value::Null => Ok(None),
+                serde_json::Value::String(s) => class(s).map(Some),
+                _ => Err(format!("block {ts}: expected a class string or null")),
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        out.insert(ts, classes);
+        if out.insert(ts, classes).is_some() {
+            return Err(format!("duplicate label block {ts}").into());
+        }
     }
     Ok(out)
 }
@@ -231,4 +237,17 @@ fn gap(arm: &Arm, base: &Arm, h: usize) -> String {
         (Some(a), Some(b)) => format!("{:+.2}", a - b),
         _ => "n/a".into(),
     }
+}
+
+#[test]
+fn labels_require_explicit_classes_and_unique_blocks() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path();
+    let line = r#"{"ts_ns":1,"classes":[null,"maker"]}"#;
+    std::fs::write(path, line).unwrap();
+    assert_eq!(read_labels(path).unwrap()[&1], [None, Some(Class::Maker)]);
+    std::fs::write(path, line.replace("null", "false")).unwrap();
+    assert!(read_labels(path).is_err());
+    std::fs::write(path, format!("{line}\n{line}")).unwrap();
+    assert!(read_labels(path).is_err());
 }
