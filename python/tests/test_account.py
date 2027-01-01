@@ -219,3 +219,23 @@ def test_bound_leaves_cannot_reuse_already_executed_pending_lots(side):
     done = replace(ack, state="filled", remaining=0)
     view = replace(view, cut=11, orders=(done,), fills=(early, late), position=4 + 7 * side)
     assert not journal.reconcile(11, cash, view, view).ready
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_repeated_ack_cannot_restore_executed_lots(side):
+    journal = DropCopy(*scope, 4)
+    ack = replace(bid, remaining=5 * side)
+    pending = replace(ack, oid=None, state="pending")
+    first = replace(fill, lots=3 * side)
+    current = replace(ack, remaining=2 * side)
+    for event in (pending, ack, first, current, current):
+        journal.ingest(*scope, event)
+    partial = replace(cut, orders=(current,), fills=(first,), position=4 + 3 * side)
+    assert journal.reconcile(10, cash, partial, partial).ready
+
+    journal.ingest(*scope, ack)
+    last = Fill("later", "v", 5 * side)
+    journal.ingest(*scope, last)
+    done = replace(ack, remaining=0, state="filled")
+    final = replace(cut, cut=11, orders=(done,), fills=(first, last), position=4 + 8 * side)
+    assert "order conflict c" in journal.reconcile(11, cash, final, final).issues
