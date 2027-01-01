@@ -16,6 +16,8 @@ from functools import cached_property
 from operator import index
 from types import MappingProxyType
 
+import polars as pl
+
 from ._hyperghost import NativeDelays as _NativeDelays
 
 __all__ = ["ACTIONS", "Delays"]
@@ -51,7 +53,11 @@ class Delays:
 
     def __init__(self, samples=(), *, run_ms: float = 30_000, cancel: int | None = None,
                  alo: int | None = None, taker: int | None = None):
-        rows = samples.to_dicts() if hasattr(samples, "to_dicts") else list(samples)
+        if isinstance(samples, pl.DataFrame) and not samples.is_empty():
+            rows = samples.select("sent_ns", "action", "blocks").iter_rows()
+        else:
+            rows = samples.to_dicts() if hasattr(samples, "to_dicts") else samples
+
         def measured(value, name):
             # Retain whole values in numeric exports and integer text.
             # Flooring a positive delay can move a cancellation ahead of a fill.
