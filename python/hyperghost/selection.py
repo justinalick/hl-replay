@@ -44,12 +44,20 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
     ):
         raise ValueError("invalid scoring options")
 
+    # The native divisor is a power of ten serialized as a float.
+    # Integer division rounds once, even for totals beyond 2**53.
+    if div == int(div):
+        div = int(div)
+
     def credit(bucket, q, p, sign, t):
         if not q:
             return
+        # Keep whole fills in tick-lots (half-tick-lots for gains)
+        # through aggregation. Dividing each print separately can turn
+        # an offsetting trade or a split twin fill into a fictitious gain.
         acc = groups[bucket]
         acc["lots"] += q
-        acc["quote"] += p * q / div
+        acc["quote"] += p * q
         target = t + horizon_ns
         j = (
             bisect_left(times, target)
@@ -57,22 +65,21 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
             else bisect_right(times, target) - 1
         )
         if target > times[-1] or j < 0 or mids[j] is None:
-            acc["missing_quote"] += p * q / div
+            acc["missing_quote"] += p * q
             return
         # Native marks are integer bid + ask. Subtract in half-ticks
         # before conversion so a wide price cannot hide a small move.
-        pnl = sign * (mids[j] - 2 * p) * q / (2 * div)
-        acc["marked"] += q * p / div
+        pnl = sign * (mids[j] - 2 * p) * q
+        acc["marked"] += q * p
         acc["gross"] += pnl
-        acc["fees"] += q * p / div * fee_bps / 10000
         acc["profit"] += max(0, pnl)
         acc["loss"] += max(0, -pnl)
         i = bisect_left(times, t)
         if i and mids[i - 1] and mids[i]:
-            acc["entry"] += sign * (mids[i - 1] - 2 * p) * q / (2 * div)
-            acc["within"] += sign * (mids[i] - mids[i - 1]) * q / (2 * div)
-            acc["drift"] += sign * (mids[j] - mids[i]) * q / (2 * div)
-            acc["decomposed_quote"] += q * p / div
+            acc["entry"] += sign * (mids[i - 1] - 2 * p) * q
+            acc["within"] += sign * (mids[i] - mids[i - 1]) * q
+            acc["drift"] += sign * (mids[j] - mids[i]) * q
+            acc["decomposed_quote"] += q * p
 
     for source in ("actual", "predicted"):
         seen = Counter()
@@ -115,25 +122,15 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
         ["predicted", "sim_matched", "excess"] if model == "predicted" else []
     ):
         g = groups[name]
-        result[name] = {
-            k: g[k]
-            for k in ("lots", "quote", "marked", "missing_quote", "decomposed_quote")
-        }
-        result[name].update(
-            {
-                k: g[k] if g["marked"] else None
-                for k in ("gross", "fees", "profit", "loss")
-            }
-        )
-        result[name].update(
-            {
-                k: g[k] if g["decomposed_quote"] else None
-                for k in ("entry", "within", "drift")
-            }
-        )
-        result[name]["gross_bps"] = (
-            10000 * g["gross"] / g["marked"] if g["marked"] else None
-        )
+        row = result[name] = {"lots": g["lots"]}
+        for key in ("quote", "marked", "missing_quote", "decomposed_quote"):
+            row[key] = g[key] / div
+        for key in ("gross", "profit", "loss"):
+            row[key] = g[key] / (2 * div) if g["marked"] else None
+        for key in ("entry", "within", "drift"):
+            row[key] = g[key] / (2 * div) if g["decomposed_quote"] else None
+        row["fees"] = row["marked"] / 10000 * fee_bps if g["marked"] else None
+        row["gross_bps"] = 5000 * g["gross"] / g["marked"] if g["marked"] else None
     for key in ("profit", "loss"):
         result["missed_" + key + "_share"] = (
             groups["missed"][key] / groups["actual"][key]
@@ -142,9 +139,9 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
         )
     if model == "predicted" and not any(g["missing_quote"] for g in groups.values()):
         result["gross_error"] = {
-            "timing": groups["sim_matched"]["gross"] - groups["captured"]["gross"],
-            "excess": groups["excess"]["gross"],
-            "omission": -groups["missed"]["gross"],
+            "timing": (groups["sim_matched"]["gross"] - groups["captured"]["gross"]) / (2 * div),
+            "excess": groups["excess"]["gross"] / (2 * div),
+            "omission": -groups["missed"]["gross"] / (2 * div),
         }
     return result
 
