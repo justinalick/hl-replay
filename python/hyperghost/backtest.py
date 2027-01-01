@@ -246,16 +246,15 @@ def _lag1(b):
     return sum((x - m) * (b[k + 1] - m) for k, x in b.items() if k + 1 in b) / var if var else 0.0
 
 
-def _merge(b, times, *, integer_units=False):
+def _merge(b, times, *, total=math.fsum):
     # Each width starts again from the original observations.
     groups = {}
     for k, x in b.items():
         groups.setdefault(k // times, []).append(x)
-    total = sum if integer_units else math.fsum
     return {k: total(values) for k, values in groups.items()}
 
 
-def _days(buckets, bucket_s, *, integer_units=False):
+def _days(buckets, bucket_s, *, total=math.fsum):
     """PnL per UTC day that counts as one, for the interval over days, and
     how many days with data do not count.
 
@@ -278,7 +277,6 @@ def _days(buckets, bucket_s, *, integer_units=False):
     groups = {d: [] for d in counted}
     for k, x in buckets.items():
         groups[home[k // per]].append(x)
-    total = sum if integer_units else math.fsum
     return {d: total(values) for d, values in groups.items()}, len(size) - len(counted)
 
 
@@ -617,15 +615,23 @@ def _bootstrap_buckets(buckets, bucket_s, times, whole_days):
         return buckets
     from fractions import Fraction
 
-    # Widen in integer units before resampling. For example, two days
-    # of (1e16 + 1) and -1e16 must keep the unit that decided the winner.
-    scale = max((x.as_integer_ratio()[1] for x in buckets.values()), default=1)
-    units = {}
-    for k, x in buckets.items():
-        p, q = x.as_integer_ratio()
-        units[k] = p * (scale // q)
-    grouped = _days(units, bucket_s, integer_units=True)[0] if whole_days else _merge(units, times, integer_units=True)
-    return {k: Fraction(x, scale) for k, x in grouped.items()}
+    def exact(values):
+        # Float denominators are powers of two. Widen the integer scale
+        # only when needed, without a second pass or a per-bucket copy.
+        value = bits = 0
+        for x in values:
+            if x:
+                p, q = x.as_integer_ratio()
+                shift = q.bit_length() - 1
+                if shift > bits:
+                    value <<= shift - bits
+                    bits = shift
+                value += p << (bits - shift)
+        return Fraction(value, 1 << bits)
+
+    if whole_days:
+        return _days(buckets, bucket_s, total=exact)[0]
+    return _merge(buckets, times, total=exact)
 
 
 def _best_of_many(series, seed=0, draws=2000):
