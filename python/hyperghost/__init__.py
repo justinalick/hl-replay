@@ -1139,6 +1139,13 @@ class _Replay:
         """
         self._in_verified_range(block)
         cols, _height, _ts = self._session.book_at(block, time_ns)
+        # Empty seed books still need a typed key for joins with events.
+        if not cols["oid"]:
+            return pl.DataFrame(schema={
+                "side": pl.String, "px": pl.Float64, "sz": pl.Float64,
+                "oid": pl.Int64, "level": pl.Int64, "place": pl.Int64,
+                "size_ahead": pl.Float64,
+            })
         return pl.DataFrame(cols)
 
     def l2_at(self, depth: int = 10, block: int | None = None, time_ns: int | None = None) -> pl.DataFrame:
@@ -1146,7 +1153,12 @@ class _Replay:
         ``side``, ``px``, ``sz`` (total) and ``orders`` (count). Blocks
         and times are bounded as in :meth:`book_at`."""
         self._in_verified_range(block)
-        return pl.DataFrame(self._session.l2_at(depth, block, time_ns))
+        cols = self._session.l2_at(depth, block, time_ns)
+        if not cols["orders"]:
+            return pl.DataFrame(schema={
+                "side": pl.String, "px": pl.Float64, "sz": pl.Float64, "orders": pl.Int64,
+            })
+        return pl.DataFrame(cols)
 
     def save_l4(self, path: str, coin: str, block: int | None = None, time_ns: int | None = None) -> int | None:
         """Write the book after the block as a node L4 checkpoint
