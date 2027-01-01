@@ -1120,13 +1120,13 @@ fn arrival_points(events: &[Event], takers_last: bool) -> (usize, usize) {
 /// Day directory and hour. A compressed copy of an hour has its key, so it
 /// is never read as the hour after it.
 fn hour_key(path: &Path) -> Option<(&Path, u32)> {
-    let hour = path
-        .file_name()?
-        .to_string_lossy()
-        .split('.')
-        .next()?
-        .parse()
-        .ok()?;
+    let name = path.file_name()?.to_string_lossy();
+    // A staging file is not a rollover. Advancing to it would skip the
+    // published copy, since both names have the same numeric hour.
+    if name.ends_with(".tmp") {
+        return None;
+    }
+    let hour = name.split('.').next()?.parse().ok()?;
     Some((path.parent()?, hour))
 }
 
@@ -4315,6 +4315,35 @@ mod seek_tests {
             );
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn rollover_ignores_unpublished_hours_even_with_valid_records() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = tmp.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let current = day.join("9");
+        std::fs::write(&current, []).unwrap();
+        let mut tail = Tail::new(Stream::Fills, tmp.path().to_owned());
+        tail.open(current.clone()).unwrap();
+        let line = |h| {
+            format!(r#"{{"block_time":"2026-12-10T12:12:12","block_number":{h},"events":[]}}"#)
+                + "\n"
+        };
+        let tmp_hour = day.join("10.tmp");
+        std::fs::write(&tmp_hour, line(112)).unwrap();
+        let mut trouble = vec![];
+        tail.poll(usize::MAX, true, &mut vec![], &mut trouble)
+            .unwrap();
+        assert!(tail.pop().is_none(), "served an unpublished block");
+        assert_eq!(hourly(tmp.path()).unwrap(), vec![current]);
+        std::fs::write(&tmp_hour, line(111)).unwrap();
+        std::fs::rename(&tmp_hour, day.join("10")).unwrap();
+        tail.last_list = None;
+        tail.poll(usize::MAX, true, &mut vec![], &mut trouble)
+            .unwrap();
+        assert_eq!(tail.pop().unwrap().block, 111);
+        assert!(trouble.is_empty());
     }
 
     #[test]
