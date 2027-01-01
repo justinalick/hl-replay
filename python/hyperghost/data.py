@@ -1172,8 +1172,11 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                     st["records"] += 1
                     # What the window holds, to find where the diffs leave it.
                     if status in (1, 9):
-                        st["entries"].add(oid)
-                        st["entered"][oid] = ts
+                        # An open conditional order (isTrigger) is still off
+                        # the book. Only status 9 dates its eventual new diff.
+                        if status == 9 or not f[11]:
+                            st["entries"].add(oid)
+                            st["entered"][oid] = ts
                     elif status != 5 or sz & ((1 << 29) - 1) == 0:  # a partial fill is not the end
                         st["terminal"].add(oid)
             rec = rec[n * _RECORD.size:]
