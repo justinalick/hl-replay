@@ -143,6 +143,8 @@ def audit(
     breakdown_ms=None,
 ):
     """Signed maker markouts in quote units. Exact-position arm has no simulated clock."""
+    if not isinstance(include_trace, bool):
+        raise ValueError("include_trace must be a boolean")
     if count <= 0 or not horizons:
         raise ValueError("need a positive sample and horizons")
     data = json.loads(
