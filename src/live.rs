@@ -695,9 +695,10 @@ struct Tail {
     start: u64,
     /// Next block expected, once the first is read.
     next: Option<u64>,
-    /// Copy hashes of blocks `hash_base..next`.
+    /// Copy hashes in arrival order. Each contiguous run stores just its
+    /// first height and the zero-based position of that hash before eviction.
     hashes: VecDeque<u64>,
-    hash_base: u64,
+    runs: VecDeque<(u64, u64)>,
     out: VecDeque<Got>,
     /// Bytes of the lines in `out`.
     queued: usize,
@@ -734,7 +735,7 @@ impl Tail {
             start: 0,
             next: None,
             hashes: VecDeque::new(),
-            hash_base: 0,
+            runs: VecDeque::new(),
             out: VecDeque::new(),
             queued: 0,
             last_line: Instant::now(),
@@ -760,6 +761,7 @@ impl Tail {
         self.start = from;
         self.next = None;
         self.hashes.clear();
+        self.runs.clear();
         self.out.clear();
         self.queued = 0;
         self.partial.clear();
@@ -974,6 +976,20 @@ impl Tail {
         self.partial.extend_from_slice(rest);
     }
 
+    fn copy_hash(&self, block: u64) -> Option<u64> {
+        let run = self.runs.partition_point(|&(first, _)| first <= block);
+        let (first, start) = self.runs[run.checked_sub(1)?];
+        let slot = start.checked_add(block - first)?;
+        // A height inside a gap has no hash, even if the first block
+        // following that gap carries exactly the same events.
+        if self.runs.get(run).is_some_and(|&(_, next)| slot >= next) {
+            return None;
+        }
+        let oldest = self.counts.received - self.hashes.len() as u64;
+        let index = usize::try_from(slot.checked_sub(oldest)?).ok()?;
+        self.hashes.get(index).copied()
+    }
+
     fn line(&mut self, line: Vec<u8>, trouble: &mut Vec<Trouble>) {
         let (b, h, written) = match head(&line) {
             Ok(x) => x,
@@ -993,11 +1009,7 @@ impl Tail {
         if b < next {
             self.counts.duplicates += 1;
             // A repeat: compare with the copy kept.
-            let same = b >= self.hash_base
-                && self
-                    .hashes
-                    .get(usize::try_from(b - self.hash_base).unwrap_or(usize::MAX))
-                    == Some(&h);
+            let same = self.copy_hash(b) == Some(h);
             if same {
                 // Only the first repeat in a run produces a note. Empty
                 // markers cost no queued bytes, so a stalled join must
@@ -1023,15 +1035,17 @@ impl Tail {
                 from: next,
                 to: b - 1,
             });
-            self.hashes.clear();
         }
-        if self.hashes.is_empty() {
-            self.hash_base = b;
+        if self.hashes.is_empty() || b > next {
+            self.runs.push_back((b, self.counts.received - 1));
         }
         self.hashes.push_back(h);
         if self.hashes.len() > crate::check::HASH_MEMORY {
             self.hashes.pop_front();
-            self.hash_base += 1;
+            let oldest = self.counts.received - self.hashes.len() as u64;
+            if self.runs.get(1).is_some_and(|&(_, start)| start <= oldest) {
+                self.runs.pop_front();
+            }
         }
         self.next = Some(b.saturating_add(1));
         self.queued += line.len();
@@ -1910,7 +1924,10 @@ impl Live {
                 "copy_hashes",
                 self.tails
                     .iter()
-                    .map(|t| t.hashes.capacity() * size_of::<u64>())
+                    .map(|t| {
+                        t.hashes.capacity() * size_of::<u64>()
+                            + t.runs.capacity() * size_of::<(u64, u64)>()
+                    })
                     .sum(),
             ),
             (
@@ -4307,6 +4324,56 @@ mod tests {
             assert_eq!(t.pop().unwrap().block, height);
         }
         assert!(trouble.is_empty() && t.partial.is_empty());
+    }
+
+    #[test]
+    fn an_identical_rewind_across_a_gap_preserves_the_valid_prefix() {
+        let mut tail = Tail::new(Stream::Diffs, PathBuf::new());
+        let mut faults = Vec::new();
+        let line = |height: u64, events: &str| {
+            format!(
+                r#"{{"block_number":{height},"block_time":"2026-01-01T00:00:00","events":{events}}}"#
+            )
+            .into_bytes()
+        };
+        for h in [101, 102, 104, 101, 102, 104] {
+            tail.line(line(h, "[]"), &mut faults);
+        }
+        assert!(matches!(
+            faults.as_slice(),
+            [Trouble::Gap { from: 103, to: 103 }]
+        ));
+        assert_eq!(tail.counts.duplicates, 3);
+        // The copy hash excludes height. A delayed first copy of the
+        // missing block must never alias an identical quiet neighbor.
+        tail.line(line(103, "[]"), &mut faults);
+        tail.line(line(101, "[1]"), &mut faults);
+        assert!(matches!(
+            &faults[1..],
+            [Trouble::Conflict(103), Trouble::Conflict(101)]
+        ));
+    }
+
+    #[test]
+    fn a_run_expires_when_its_last_copy_leaves_the_history() {
+        let mut tail = Tail::new(Stream::Diffs, PathBuf::new());
+        let mut faults = Vec::new();
+        let history = crate::check::HASH_MEMORY as u64;
+        for h in [10, 11].into_iter().chain(20..20 + history - 1) {
+            let record = format!(r#"{{"block_number":{h},"block_time":"t","events":[]}}"#);
+            tail.line(record.into_bytes(), &mut faults);
+            tail.pop();
+        }
+        assert_eq!(tail.copy_hash(10), None);
+        assert!(tail.copy_hash(11).is_some());
+        assert_eq!(tail.copy_hash(19), None);
+        assert!(tail.copy_hash(20).is_some());
+        let last = 20 + history - 1;
+        let line = format!(r#"{{"block_number":{last},"block_time":"t","events":[]}}"#);
+        tail.line(line.into_bytes(), &mut faults);
+        assert_eq!(tail.runs.len(), 1);
+        assert_eq!(tail.copy_hash(11), None);
+        assert!(tail.copy_hash(20).is_some());
     }
 
     #[test]
