@@ -802,6 +802,16 @@ def read_replica(paths: str | PathLike | list[str | PathLike], assets: int | lis
     return _read_replica([str(p) for p in ps], a)
 
 
+def _latency_options(blocks, delays, seed):
+    # Snapshot the same delays passed to Rust before any strategy or
+    # window iterator can change the caller's settings.
+    return {
+        "latency": int(blocks) if delays is None else None,
+        "delays": delays and {**delays.describe(), "seed": int(seed)},
+        "latency_unit": "blocks",
+    }
+
+
 class _Replay:
     """Shared by :class:`NodeReplay` and :class:`OxfordReplay`."""
 
@@ -837,13 +847,12 @@ class _Replay:
                 self._window = (a["height"][0], a["ts_ns"][0], b["height"][0], b["ts_ns"][0])
         return self._window
 
-    def _assumptions(self, strategy, latency, cancel_timing, maker_fee, taker_fee,
+    def _assumptions(self, strategy, latency_options, cancel_timing, maker_fee, taker_fee,
                      impact, rate, alo_rates, risk, raw, taker_rate=0, hype_px=None,
-                     flow="shared", seed=0) -> dict:
+                     flow="shared") -> dict:
         """What a simulation result rests on: see :class:`Simulation`."""
         h0, t0, h1, t1 = self._first_last()
         report = {str(k): int(v) for k, v in self._session.report().items()}
-        blocks, delays = _split_latency(latency)
         node = self._source in ("node", "spot")
         if node:
             bounds = self._session.node_bounds
@@ -907,9 +916,7 @@ class _Replay:
             },
             "verification": verification,
             "options": {
-                "latency": int(blocks) if delays is None else None,
-                "delays": delays and {**delays.describe(), "seed": int(seed)},
-                "latency_unit": "blocks",
+                **latency_options,
                 "cancel_timing": cancel_timing,
                 "flow": flow,
                 "impact": bool(impact),
@@ -1057,13 +1064,14 @@ class _Replay:
         rate = _rate_units("alo_rate_bps", alo_rate_bps)
         taker = _rate_units("taker_rate_bps", taker_rate_bps)
         blocks, delays = _split_latency(latency)
+        latency_options = _latency_options(blocks, delays, seed)
         raw = self._session.simulate(
             strategy, blocks, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk,
             taker, hype_px, flow, delays and delays._native, seed
         )
         return Simulation(raw, self._assumptions(
-            strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw,
-            taker, hype_px, flow, seed
+            strategy, latency_options, cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, raw,
+            taker, hype_px, flow
         ))
 
     def priority_fees(self, alo_rates: AloRates) -> dict:
@@ -1692,6 +1700,7 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
             del r
 
     split = [_split_latency(latency) for _, latency in runs]
+    options = [_latency_options(blocks, delays, seed) for blocks, delays in split]
     raws = _simulate_segments(each(), [(s, blocks, delays and delays._native)
                                        for (s, _), (blocks, delays) in zip(runs, split)],
                               cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, taker,
@@ -1703,9 +1712,9 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
     for x in seen:
         for k, n in x["report"].items():
             counts[k] = counts.get(k, 0) + int(n)
-    for (strategy, latency), raw in zip(runs, raws):
-        a = last[0]._assumptions(strategy, latency, cancel_timing, maker_fee, taker_fee, impact, rate,
-                                 alo_rates, risk, raw, taker, hype_px, flow, seed)
+    for (strategy, _), latency_options, raw in zip(runs, options, raws):
+        a = last[0]._assumptions(strategy, latency_options, cancel_timing, maker_fee, taker_fee, impact, rate,
+                                 alo_rates, risk, raw, taker, hype_px, flow)
         a["loader"] = "simulate_segments"
         a["window"]["first_ts_ns"] = t0
         a["window"]["first_time_utc"] = _utc(t0)
