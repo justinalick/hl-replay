@@ -10,18 +10,21 @@ historical order. Rejections on arrival and at submission are distinguished.
 
 import json
 from dataclasses import asdict
+from weakref import WeakKeyDictionary
 
 
 class Trace:
     def __init__(self, depth=5):
         self.rows = []
-        self.seen = {}
         self.depth = depth
-        self.sent = {}
+        # Keys restart in each Portfolio. Keep only its active orders
+        # and allow completed portfolios to be collected.
+        self._active = WeakKeyDictionary()
 
     def record(self, d, k, event, fills=()):
         s = d.states[k]
-        old = self.seen.get(k)
+        active = self._active.setdefault(d, {})
+        sent, old = active.get(k, (d.ts_ns, None))
         req = d.orders[k]
         reason = s.status
         if s.status == "rejected":
@@ -48,7 +51,7 @@ class Trace:
                 market=k.market,
                 order=k.id,
                 ts_ns=d.ts_ns,
-                elapsed_ns=d.ts_ns - self.sent[k],
+                elapsed_ns=d.ts_ns - sent,
                 observed=d.observed[k.market],
                 request=dict(req._asdict()),
                 before=old._asdict() if old else None,
@@ -59,29 +62,28 @@ class Trace:
                 priority_totals=d.priority(k.market),
             )
         )
-        self.seen[k] = s
+        active[k] = sent, s
 
     def on_submit(self, d, k):
-        if k not in self.sent:
-            self.sent[k] = d.ts_ns
+        if k not in self._active.get(d, {}):
             self.record(d, k, "submit")
 
     def on_cancel(self, d, k):
         # An earlier on_submit hook can cancel this order before our own
         # submission callback runs. Record both at the current cut.
-        if k not in self.sent:
-            self.on_submit(d, k)
+        self.on_submit(d, k)
         self.record(d, k, "cancel")
 
     def on_block(self, d):
         fills = {}
         for f in d.new_fills:
             fills.setdefault(f.key, []).append(f)
-        for k, old in list(self.seen.items()):
+        active = self._active.get(d, {})
+        for k, (_, old) in list(active.items()):
             if old != d.states[k] or k in fills:
                 self.record(d, k, "transition", fills.get(k, ()))
             if k not in d.open and k not in d._pending_cancels:
-                del self.seen[k]
+                del active[k]
 
     def write(self, stream):
         for row in self.rows:

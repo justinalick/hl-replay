@@ -72,3 +72,19 @@ def test_repeated_cancels_report_the_first_miss_without_waiting_for_the_last():
     assert trace.rows[-1]["reason"] == "cancel_missed"
     assert p.step() and not p._pending_cancels
     assert sum(r["reason"] == "cancel_missed" for r in trace.rows) == 1
+
+
+def test_shared_trace_keeps_portfolio_clocks_and_order_ids_separate():
+    trace = Trace()
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    first, second = (Portfolio([replay], hooks=[trace]) for _ in range(2))
+    assert first.step()
+    key = first.submit("BTC", "bid", 500000, 100)
+    assert second.step() and second.step()
+    other = second.submit("BTC", "bid", 500000, 100)
+    assert key == other and first.ts_ns != second.ts_ns
+    second.cancel(other)
+    first.cancel(key)
+    assert [r["event"] for r in trace.rows] == ["submit", "submit", "cancel", "cancel"]
+    assert all(r["elapsed_ns"] == 0 for r in trace.rows)
+    assert trace.rows[1]["before"] is None
