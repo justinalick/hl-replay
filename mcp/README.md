@@ -8,7 +8,7 @@ An [MCP](https://modelcontextprotocol.io) server over the [hyperghost](https://g
 | --- | --- |
 | `load_window` | Loads the three Oxford files for one coin and window and reconciles them. Refuses data that does not reconcile; no other tool runs on an unverified window. |
 | `book` | The book after each block: time, event counts by in-block class, top levels. At most 200 blocks a call. |
-| `simulate_order` | One order (`alo`, `gtc` or `ioc`) decided after a block, live `latency` blocks later: status, fills, size ahead at entry, PnL with fees. |
+| `simulate_order` | One order (`alo`, `gtc` or `ioc`) decided after a block, live `latency` blocks later: status, fills, size ahead at the first block close where it still rests, PnL with fees. |
 | `queue_position` | A post-only order's size ahead and size left, block by block, until it fills. |
 
 Every simulation result carries the model's limits, and the tool descriptions state them:
