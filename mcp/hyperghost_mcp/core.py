@@ -212,6 +212,22 @@ class Store:
             raise Refused(str(e)) from None
         if s.error:
             raise Refused(s.error)
+        s.inputs = {
+            "hyperghost_version": hyperghost.__version__,
+            "coin": w.coin,
+            "stem": w.stem,
+            "side": side,
+            "size": size,
+            "price": price,
+            "tif": tif,
+            "after_block": after_block,
+            "latency": latency,
+            "cancel_after_blocks": cancel_after_blocks,
+            "cancel_timing": cancel_timing,
+            "maker_fee": maker_fee,
+            "taker_fee": taker_fee,
+            "impact": impact,
+        }
         return w, s, sim
 
     def simulate_order(self, window: str, **kw: Any) -> dict[str, Any]:
@@ -230,6 +246,7 @@ class Store:
         q = s.trajectory
         return {
             "window": w.id,
+            "inputs": s.inputs,
             "order": {
                 "side": order["side"],
                 "price": order["px"],
@@ -259,6 +276,7 @@ class Store:
         h = max(1, min(horizon_blocks, MAX_HORIZON))
         return {
             "window": w.id,
+            "inputs": s.inputs,
             "order": {
                 "side": order["side"],
                 "price": order["px"],
@@ -292,6 +310,7 @@ class _OneOrder(hyperghost.Strategy):
         self.cancel_after = cancel_after_blocks
         self.id: int | None = None
         self.error: str | None = None
+        self.inputs: dict[str, Any] = {}
         self.decision: dict[str, Any] = {}
         self.trajectory: list[dict[str, Any]] = []
         self.done = False
