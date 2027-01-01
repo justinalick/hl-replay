@@ -2472,37 +2472,82 @@ pub struct Validation {
     pub anomalies: u64,
 }
 
-/// Orders resized or removed by a match-time cancel (not plain FIFO
-/// orders), and the other orders that traded.
-fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
-    let special: FxHashSet<u64> = events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.kind,
-                EventKind::Resize { .. }
-                    | EventKind::Remove {
-                        reason: RemoveReason::SystemCancel(_)
-                    }
-            )
-        })
-        .map(|e| e.oid)
-        .collect();
-    let traded = events
-        .iter()
-        .filter(|e| {
-            !special.contains(&e.oid)
-                && (matches!(e.kind, EventKind::Fill { before, after } if before > after)
-                    || matches!(
-                        e.kind,
-                        EventKind::Remove {
-                            reason: RemoveReason::Fill
-                        }
-                    ))
-        })
-        .map(|e| e.oid)
-        .collect();
-    (special, traded)
+/// Scan back to each add so a later use of an ID cannot qualify or
+/// disqualify the order that previously held it. The IDs left at the
+/// beginning belong to the initial book.
+fn twin_candidates(events: &[Event]) -> (u64, FxHashSet<u64>, FxHashSet<usize>) {
+    let mut special = FxHashSet::default();
+    let mut traded = FxHashSet::default();
+    let mut adds = FxHashSet::default();
+    let mut excluded = 0;
+    for (i, e) in events.iter().enumerate().rev() {
+        match e.kind {
+            EventKind::Add { .. } => {
+                let skip = special.remove(&e.oid);
+                excluded += u64::from(skip);
+                if traded.remove(&e.oid) && !skip {
+                    adds.insert(i);
+                }
+            }
+            EventKind::Resize { .. }
+            | EventKind::Remove {
+                reason: RemoveReason::SystemCancel(_),
+            } => {
+                special.insert(e.oid);
+            }
+            EventKind::Fill { before, after } if before > after => {
+                traded.insert(e.oid);
+            }
+            EventKind::Remove {
+                reason: RemoveReason::Fill,
+            } => {
+                traded.insert(e.oid);
+            }
+            _ => {}
+        }
+    }
+    traded.retain(|oid| !special.contains(oid));
+    (excluded + special.len() as u64, traded, adds)
+}
+
+struct Twin {
+    q: Queue,
+    got: u64,
+    want: u64,
+    removed: bool,
+    filled_out: bool,
+}
+fn check_twins(
+    twins: &mut FxHashMap<u64, Twin>,
+    retired: &mut Vec<(u64, Twin)>,
+    v: &mut Validation,
+    seq: u64,
+) {
+    v.blocks += 1;
+    for (oid, t) in twins
+        .iter_mut()
+        .chain(retired.iter_mut().map(|(oid, t)| (&*oid, t)))
+    {
+        t.q.end_block();
+        if t.got != t.want {
+            v.mismatch_count += 1;
+            if v.mismatches.len() < 5 {
+                v.mismatches.push(format!(
+                    "block ending before event {seq}: twin of {oid} filled {}, history {}",
+                    t.got, t.want
+                ));
+            }
+        }
+    }
+    for (_, t) in retired.drain(..) {
+        v.anomalies += t.q.anomalies();
+    }
+    twins.retain(|_, t| {
+        if t.removed {
+            v.anomalies += t.q.anomalies();
+        }
+        !t.removed
+    });
 }
 
 /// Ground truth for the queue model. A virtual twin takes the exact queue
@@ -2514,14 +2559,7 @@ fn twin_candidates(events: &[Event]) -> (FxHashSet<u64>, FxHashSet<u64>) {
 ///
 /// Returns [`BookError`] if an event does not apply; run reconciliation first.
 pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation, BookError> {
-    struct Twin {
-        q: Queue,
-        got: u64,
-        want: u64,
-        removed: bool,
-        filled_out: bool,
-    }
-    let (special, traded) = twin_candidates(events);
+    let (excluded, traded, adds) = twin_candidates(events);
     let twin = |q| Twin {
         q,
         got: 0,
@@ -2542,31 +2580,16 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         }
     }
     let mut v = Validation {
-        excluded: special.len() as u64,
+        excluded,
         ..Validation::default()
     };
-    let check = |twins: &mut FxHashMap<u64, Twin>, v: &mut Validation, seq: u64| {
-        v.blocks += 1;
-        for (oid, t) in twins.iter_mut() {
-            t.q.end_block();
-            if t.got != t.want {
-                v.mismatch_count += 1;
-                if v.mismatches.len() < 5 {
-                    v.mismatches.push(format!(
-                        "block ending before event {seq}: twin of {oid} filled {}, history {}",
-                        t.got, t.want
-                    ));
-                }
+    let mut retired: Vec<(u64, Twin)> = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        for (_, t) in &mut retired {
+            if t.filled_out {
+                t.got += t.q.on_event(&book, e);
             }
         }
-        twins.retain(|_, t| {
-            if t.removed {
-                v.anomalies += t.q.anomalies();
-            }
-            !t.removed
-        });
-    };
-    for (i, e) in events.iter().enumerate() {
         for t in twins.values_mut() {
             // A filled twin may still collect size owed to it later in the
             // same block; a canceled one stops at its cancel.
@@ -2586,9 +2609,16 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
             }
         }
         match e.kind {
-            EventKind::Add { sz, .. } if sz.0 > 0 && traded.contains(&e.oid) => {
-                let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
-                twins.insert(e.oid, twin(q));
+            EventKind::Add { sz, .. } => {
+                // A previous lifetime can still be owed lots until the
+                // end of this block. Preserve its independent verdict.
+                if let Some(old) = twins.remove(&e.oid) {
+                    retired.push((e.oid, old));
+                }
+                if sz.0 > 0 && adds.contains(&i) {
+                    let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
+                    twins.insert(e.oid, twin(q));
+                }
             }
             EventKind::Remove { reason } => {
                 if let Some(t) = twins.get_mut(&e.oid) {
@@ -2602,7 +2632,12 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         // shares its timestamp. A later cancel cannot settle this block.
         let next = events.get(i + 1);
         if next.is_none_or(|n| n.ts_ns != e.ts_ns || n.block != e.block) {
-            check(&mut twins, &mut v, next.map_or(u64::MAX, |n| n.seq));
+            check_twins(
+                &mut twins,
+                &mut retired,
+                &mut v,
+                next.map_or(u64::MAX, |n| n.seq),
+            );
         }
     }
     v.anomalies += twins.values().map(|t| t.q.anomalies()).sum::<u64>();
