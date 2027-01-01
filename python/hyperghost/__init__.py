@@ -1248,7 +1248,7 @@ def _log_csv(sent) -> str:
     """An order log as the CSV text ``hyperghost order-latency --sent`` reads."""
     if isinstance(sent, (str, PathLike)):
         return Path(sent).read_text()
-    rows = sent.to_dicts() if isinstance(sent, pl.DataFrame) else list(sent)
+    rows = sent.iter_rows(named=True) if isinstance(sent, pl.DataFrame) else sent
     lines = [",".join(_LOG_COLUMNS)]
     for r in rows:
         if "oid" not in r or "sent_ns" not in r:
