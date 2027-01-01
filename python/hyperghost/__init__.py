@@ -1827,10 +1827,20 @@ def _parquet_checkpoint(path: Path, coin: str, out: Path) -> tuple[Path, int]:
     """
     import json
 
+    rows, height = _parquet_rows(path)
+    out.write_text(json.dumps([_parquet_book(rows, coin)]))
+    return out, height
+
+
+def _parquet_rows(path: Path) -> tuple[pl.DataFrame, int]:
     t = pl.read_parquet(path, columns=["block_number", "coin", "side", "oid", "px", "sz"])
     heights = t["block_number"].unique()
     if len(heights) != 1:
         raise ValueError(f"{path}: expected one block_number, found {len(heights)}")
+    return t, int(heights[0])
+
+
+def _parquet_book(t: pl.DataFrame, coin: str) -> list:
     t = t.filter(pl.col("coin") == coin).with_row_index("_row")
     t = t.with_columns(pl.col("px").cast(pl.Float64).alias("_px"))
     books = []
@@ -1845,8 +1855,7 @@ def _parquet_checkpoint(path: Path, coin: str, out: Path) -> tuple[Path, int]:
                 for px, sz, oid in s.select("px", "sz", "oid").iter_rows()
             ]
         )
-    out.write_text(json.dumps([[coin, books]]))
-    return out, int(heights[0])
+    return [coin, books]
 
 
 def _parquet_checkpoint_many(path: Path, coins: list[str], out_dir: Path) -> Path:
@@ -1855,12 +1864,8 @@ def _parquet_checkpoint_many(path: Path, coins: list[str], out_dir: Path) -> Pat
     named by its height."""
     import json
 
-    parts = []
-    height = None
-    with tempfile.TemporaryDirectory() as tmp:
-        for i, coin in enumerate(coins):
-            p, height = _parquet_checkpoint(path, coin, Path(tmp) / f"{i}.json")
-            parts.append(json.loads(p.read_text())[0])
+    rows, height = _parquet_rows(path)
+    parts = [_parquet_book(rows, coin) for coin in coins]
     dest = out_dir / f"{height}_l4_checkpoint.json"
     dest.write_text(json.dumps(parts))
     return dest
