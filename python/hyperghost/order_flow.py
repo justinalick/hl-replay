@@ -76,7 +76,10 @@ def from_replay(replay, depth=5):
     groups = groupby(events, lambda e: (e["ts_ns"], e["height"]))
     for chunk in replay.blocks(depth=depth):
         for b in chunk.iter_rows(named=True):
-            key, rows = next(groups)
+            group = next(groups, None)
+            if group is None:
+                raise ValueError("misaligned block: missing events")
+            key, rows = group
             if key[0] != b["ts_ns"]:
                 raise ValueError("misaligned block")
             adds, cancels = [0, 0], [0, 0]
@@ -106,3 +109,5 @@ def from_replay(replay, depth=5):
                 cancels=cancels,
                 unknown=unknown,
             )
+    if next(groups, None) is not None:
+        raise ValueError("misaligned block: extra events")
