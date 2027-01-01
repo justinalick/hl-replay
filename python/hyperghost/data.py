@@ -933,7 +933,7 @@ class _Http:
                 raise FetchError(f"{url}: the server ignored the Range header (HTTP {resp.status}); "
                                  "range reads are required")
             cr = resp.headers.get("Content-Range") or ""
-            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", cr.strip())
+            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", cr.strip(), re.ASCII | re.IGNORECASE)
             if (not m or (int(m.group(1)), int(m.group(2))) != tuple(byte_range)
                     or (m.group(3) != "*" and int(m.group(3)) <= byte_range[1])):
                 resp.close()
