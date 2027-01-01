@@ -24,6 +24,7 @@ import os
 import random
 import sys
 
+PERPS = ("BTC", "ETH", "SOL")
 BUCKET_NS = 300 * 10**9
 UTC_BUCKETS = "utc_epoch_5min_v1"
 RELATIVE_BUCKETS = "window_relative_5min_v1"
@@ -268,7 +269,7 @@ def report(src, out_json=None):
         r, line = row(coin, [c for c in cells if c["coin"] == coin])
         res["by_coin"][coin] = r
         lines.append(line)
-    perp = [c for c in cells if ":" not in c["coin"]]
+    perp = [c for c in cells if c["coin"] in PERPS]
     r, line = row("**BTC+ETH+SOL**", perp)
     res["pooled"]["perps"] = r
     lines.append(line)
@@ -304,7 +305,7 @@ def report(src, out_json=None):
               f"- Twins placed ahead of the real order's place at the end of the add block: "
               f"{res['pooled']['perps']['ahead_twins']:,}; false fills among them: "
               f"{res['pooled']['perps']['false_fills_ahead']:,}."]
-    pw = [w for w in s["windows"] if ":" not in w["coin"]]
+    pw = [w for w in s["windows"] if w["coin"] in PERPS]
     tot = sum(w["maker_traded_usd"] for w in pw)
     share = {k: sum(w[k] for w in pw) / tot if tot else float("nan") for k in
              ("eligible_traded_usd", "paid_priority_traded_usd", "one_block_traded_usd")}

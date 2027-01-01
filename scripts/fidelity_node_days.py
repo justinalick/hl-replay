@@ -22,7 +22,7 @@ import gzip
 import json
 import random
 
-from fidelity_node import BUCKET_NS, RELATIVE_BUCKETS, UTC_BUCKETS, bucket_basis, load_cells
+from fidelity_node import BUCKET_NS, PERPS, RELATIVE_BUCKETS, UTC_BUCKETS, bucket_basis, load_cells
 
 REPS = 2000
 SEED = 1
@@ -156,10 +156,10 @@ def report(paths, *, legacy_relative=False):
     cells, windows = load(paths, legacy_relative=legacy_relative)
     days = sorted({c["day"] for c in cells})
     coins = sorted({c["coin"] for c in cells})
-    groups = [("BTC+ETH+SOL", lambda c: ":" not in c["coin"])]
+    groups = [("BTC+ETH+SOL", lambda c: c["coin"] in PERPS)]
     groups += [(coin, lambda c, coin=coin: c["coin"] == coin) for coin in coins]
-    groups += [("BTC+ETH+SOL post-only", lambda c: ":" not in c["coin"] and c["tif"] == "alo"),
-               ("BTC+ETH+SOL GTC", lambda c: ":" not in c["coin"] and c["tif"] == "gtc")]
+    groups += [("BTC+ETH+SOL post-only", lambda c: c["coin"] in PERPS and c["tif"] == "alo"),
+               ("BTC+ETH+SOL GTC", lambda c: c["coin"] in PERPS and c["tif"] == "gtc")]
     res = {"bucket_basis": RELATIVE_BUCKETS if legacy_relative else UTC_BUCKETS,
            "days": days, "groups": {}, "maker_share": {}}
     method = ("window-relative five-minute buckets grouped by part, inside each day "
