@@ -544,6 +544,8 @@ struct Twin {
     joint: Queue,
     /// Joint arm with unfilled IOCs: the same, plus what the IOCs gave it.
     joint_ioc: Queue,
+    /// Position among canceled orders at this level, including paid jumps.
+    rank: usize,
     cutoff: usize,
     key: u64,
 }
@@ -655,7 +657,7 @@ impl State {
             order.sort_by_key(|&i| {
                 let px = twins[i].q.px().0;
                 let better = if ioc.side == Side::Bid { px } else { !px };
-                (better, twins[i].key)
+                (better, twins[i].rank)
             });
             let mut pool = ioc.sz.0;
             for i in order {
@@ -682,10 +684,36 @@ impl State {
         }
     }
 
+    /// Insert a canceled order in front of the older twins that still
+    /// see it ahead, before the removal erases that information. Neither
+    /// order IDs nor the order of cancellations imply queue priority.
+    fn rank_cancel(&mut self, e: &Event, reached: &[usize]) -> usize {
+        if e.class != Class::Cancel
+            || !matches!(
+                e.kind,
+                EventKind::Remove {
+                    reason: RemoveReason::Cancel
+                }
+            )
+        {
+            return 0;
+        }
+        let oid = e.oid;
+        let mut rank = self.twins.len();
+        for &i in reached {
+            let t = &mut self.twins[i];
+            if t.joint.has_ahead(oid) || t.joint_ioc.has_ahead(oid) {
+                rank = rank.min(t.rank);
+                t.rank += 1;
+            }
+        }
+        rank
+    }
+
     /// Joint counterfactual: every twin in the batch stays at once, so an
     /// event's flow is shared among them in price-time priority (better
-    /// price first, then lower oid, which is queue order for orders added
-    /// in the data) instead of each twin claiming all of it. Each joint arm
+    /// price first, then the order of the canceled quotes at their
+    /// level) instead of each twin claiming all of it. Each joint arm
     /// keeps its own queue per twin, so a twin that loses a claim keeps its
     /// size for later flow; size owed by a match-time cancel was reserved
     /// from its event's flow when it was recorded.
@@ -708,7 +736,7 @@ impl State {
                 Side::Bid => !q.px().0,
                 Side::Ask => q.px().0,
             };
-            (px, twins[i].key)
+            (px, twins[i].rank)
         });
         let (mut pool, mut pool_ioc) = (flow, flow);
         for i in order {
@@ -782,6 +810,7 @@ impl Observer for State {
                 });
             }
         }
+        let rank = self.rank_cancel(e, &reached);
         self.allocate_jointly(flow, sizes, &reached, b.block);
         for &i in &reached {
             let t = &self.twins[i];
@@ -830,6 +859,7 @@ impl Observer for State {
                             usize::try_from(mix(e.oid) % (takers as u64 + 1)).expect("fits usize");
                         self.by_price.insert(q.side(), q.px(), self.twins.len());
                         self.twins.push(Twin {
+                            rank,
                             joint: q.clone(),
                             joint_ioc: q.clone(),
                             q,

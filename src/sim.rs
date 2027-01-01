@@ -350,6 +350,11 @@ impl Queue {
         Sz(self.ahead)
     }
 
+    /// Whether this historical order still stands ahead of the queue.
+    pub(crate) fn has_ahead(&self, oid: u64) -> bool {
+        self.remaining > 0 && self.ahead_oids.contains(&oid)
+    }
+
     /// Size traded behind this order that waits for match-time cancels of
     /// the orders ahead (see [`Self::on_event`]).
     pub fn owed(&self) -> Sz {
