@@ -72,13 +72,21 @@ pub(super) fn by_time(session: &Session, options: &str, times: Vec<u64>) -> PyRe
         return Ok("[]".into());
     }
     let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
-    let mut stamp = None;
-    let mut reports = Vec::with_capacity(times.len());
+    // A quiet sample has the same book and last event stamp. Keep just
+    // one encoded report, including the undated seed before the first event.
+    let mut previous = String::new();
+    let mut results = String::from("[");
     for time in times {
-        stamp = advance_through_unverified(&mut replay, At::TimeNs(time))
-            .map_err(super::err)?
-            .or(stamp);
-        reports.push(cost_value(replay.book(), session.scale, &request, stamp)?);
+        let stamp =
+            advance_through_unverified(&mut replay, At::TimeNs(time)).map_err(super::err)?;
+        if previous.is_empty() || stamp.is_some() {
+            previous = cost_value(replay.book(), session.scale, &request, stamp)?.to_string();
+        }
+        if results.len() > 1 {
+            results.push(',');
+        }
+        results.push_str(&previous);
     }
-    serde_json::to_string(&reports).map_err(super::err)
+    results.push(']');
+    Ok(results)
 }
