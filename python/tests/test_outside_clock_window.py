@@ -29,6 +29,8 @@ def test_write_times_outside_verified_range_do_not_invalidate_clock(tmp_path):
     assert len(expected[0]) >= 2
     lines[-1].pop("local_time")
     assert read(lines) == expected
+    lines[-1]["local_time"] = 123
+    assert read([*lines, lines[0]]) == expected
     lines[0].pop("local_time")
     with pytest.raises(ValueError, match="no node write time"):
         read(lines)
