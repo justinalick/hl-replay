@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .strategy import integer
+from .strategy import Frame, integer
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,8 @@ class Health:
         raise PermissionError(reason)
 
     def observe(self, frame, clock, ref):
+        if type(frame) is not Frame:
+            self.fail("invalid frame")
         prev = self.frame
         if (frame.market, frame.revision) != (
             self.instrument.symbol,
