@@ -52,8 +52,17 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--checkpoints" => o.checkpoints = Some(val(a)?),
             "--diffs" => o.diffs.push(val(a)?),
             "--fills" => o.fills.push(val(a)?),
-            "--coin" => o.coin = Some(val(a)?),
-            "--market" => o.coin = Some(parse_market(&val(a)?)?.coin),
+            "--coin" | "--market" => {
+                let coin = if a == "--coin" {
+                    val(a)?
+                } else {
+                    parse_market(&val(a)?)?.coin
+                };
+                if o.coin.as_ref().is_some_and(|old| *old != coin) {
+                    return Err("order-latency accepts one market".into());
+                }
+                o.coin = Some(coin);
+            }
             "--sent" => o.sent = Some(val(a)?),
             "--from" => o.from = Some(num(a, val(a)?)?),
             "--to" => o.to = Some(num(a, val(a)?)?),

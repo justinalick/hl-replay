@@ -2000,6 +2000,9 @@ fn parse_prio(args: &[String]) -> Result<Option<PrioArgs>, String> {
             "--help" | "-h" => return Ok(None),
             "--json" => o.json = true,
             "--checkpoints" => o.cks = Some(val()?),
+            "--market" if o.market.is_some() => {
+                return Err("priority-fees accepts one market".into());
+            }
             "--market" => o.market = Some(parse_market(&val()?)?),
             "--markets" => o.markets = Some(val()?),
             "--asset" => {
