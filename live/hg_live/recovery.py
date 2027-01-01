@@ -4,6 +4,7 @@ folding a checkpoint plus its event tail. A disagreement fences the account."""
 import json
 import sqlite3
 from hashlib import sha256
+from itertools import zip_longest
 
 from .journal import Journal, encode
 from .ledger import Ledger
@@ -17,6 +18,18 @@ TABLES = {
     "funds": "time",
     "totals": "id",
 }
+
+
+def _matches(db, copy):
+    # Compare ordered rows in lockstep. The watermark is checked separately
+    # and comparison freshness is deliberately absent from recovery.
+    for table, order in TABLES.items():
+        cols = "id,position,cash" if table == "totals" else "*"
+        sql = f"SELECT {cols} FROM {table} ORDER BY {order}"
+        for actual, expected in zip_longest(db.execute(sql), copy.execute(sql)):
+            if actual != expected:
+                return False
+    return True
 
 
 def state(db):
@@ -148,7 +161,7 @@ def replay_account(account, db):
             ):
                 with scratch.tx() as work:
                     shadow.step(work, p["client"], p["kind"], p["value"])
-        if state(db) != state(copy):
+        if not _matches(db, copy):
             raise ValueError("projection differs from journal")
     finally:
         copy.close()
