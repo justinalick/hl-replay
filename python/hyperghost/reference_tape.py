@@ -20,6 +20,25 @@ class Update:
     kind: str
     value: int
 
+    @property
+    def __deepcopy__(self):
+        # Portfolio.fork can reuse frozen updates with plain scalar fields.
+        # Let copy handle custom objects or subclasses with extra state.
+        if (
+            type(self) is Update
+            and type(self.received) is int
+            and type(self.effective) is int
+            and type(self.value) is int
+            and type(self.market) is str
+            and type(self.kind) is str
+            and len(vars(self)) == 5
+        ):
+            return self._share
+        return None
+
+    def _share(self, memo):
+        return self
+
 
 class ReferenceTape:
     def __init__(self, rows):
