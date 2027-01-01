@@ -306,7 +306,7 @@ def _days(buckets, bucket_s, *, total=math.fsum):
             i = bisect_left(counted, d)
             home[d] = min(counted[max(0, i - 1):i + 1], key=lambda c: abs(c - d))
     # Compensate within each reported day. The bootstrap instead
-    # supplies integer units, which must stay exact through grouping.
+    # accumulates in exact integer units while grouping.
     groups = {d: [] for d in counted}
     for k, x in buckets.items():
         groups[home[k // per]].append(x)
