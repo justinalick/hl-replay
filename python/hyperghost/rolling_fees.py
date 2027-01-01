@@ -43,6 +43,7 @@ class RollingFees:
         self.raw = {}
         self._priority_counters = {}
         self.day = None
+        self._last_ns = None
         self.rows = []
 
     def advance(self, t):
@@ -51,7 +52,7 @@ class RollingFees:
         day = t // DAY
         if self.day is None and any(k >= day for k in self.volume):
             raise ValueError("history includes current or future day")
-        if self.day is not None and day < self.day:
+        if self._last_ns is not None and t < self._last_ns:
             raise ValueError("fee clock reversed")
         if self.day != day:
             self.volume = defaultdict(
@@ -61,6 +62,7 @@ class RollingFees:
             v = sum(self.volume.values())
             self.tier = next(row for row in reversed(self.tiers) if v >= row[0])
             self.day = day
+        self._last_ns = t
         return self.tier
 
     def on_block(self, d):
