@@ -129,7 +129,9 @@ def explain_order(replay, oid, *, cancel_ns=None):
         if e["kind"] == "fill" or e["remove_reason"] == "fill":
             e["executed"] = qty - after
             filled += qty - after
-            if cancel_ns is not None:
+            # A remove after a full fill is only book cleanup. A
+            # terminal remove with residual size is itself a print.
+            if cancel_ns is not None and (e["kind"] == "fill" or qty):
                 e["cancel_relation"] = (
                     "same_clock_tick"
                     if cancel_ns == e["ts_ns"]
