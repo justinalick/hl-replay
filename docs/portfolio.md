@@ -78,6 +78,7 @@ included, so two choices can be compared from one moment.
 
 `portfolio_stress.stress` is a function, not a hook: joint shocks to prices,
 funding, collateral and depth at the current step, without changing the run.
+Call it from `on_clock`, once the block's fills are booked.
 
 ## Where they are simpler than the exchange
 
