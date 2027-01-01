@@ -1870,5 +1870,25 @@ def _parquet_checkpoint_many(path: Path, coins: list[str], out_dir: Path) -> Pat
     rows, height = _parquet_rows(path)
     parts = [_parquet_book(rows, coin) for coin in coins]
     dest = out_dir / f"{height}_l4_checkpoint.json"
-    dest.write_text(json.dumps(parts))
+    content = json.dumps(parts)
+    if dest.exists():
+        previous = dest.read_text()
+        if previous != content:
+            from decimal import Decimal, InvalidOperation
+
+            def units(order):
+                # Keep IDs, market order and FIFO exact. Only the decimal
+                # spelling of price and size may differ between exports.
+                if "limitPx" in order:
+                    for key in ("limitPx", "sz"):
+                        try:
+                            order[key] = Decimal(str(order[key]))
+                        except InvalidOperation as exc:
+                            raise ValueError(f"{path}: invalid {key} at height {height}") from exc
+                return order
+
+            if json.loads(previous, object_hook=units) != json.loads(content, object_hook=units):
+                raise ValueError(f"{path}: conflicting Parquet checkpoints at height {height}")
+    else:
+        dest.write_text(content)
     return dest
