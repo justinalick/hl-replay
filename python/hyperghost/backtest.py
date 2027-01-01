@@ -680,21 +680,32 @@ def _best_of_many(series, seed=0, draws=2000):
     cannot average less. The mean of a finite number of draws can."""
     keys = sorted(set().union(*series))
     n = len(keys)
-    best = max(sum(s.values()) for s in series)
     # Centering on the sample's own average loses one degree of freedom.
     widen = math.sqrt(n / (n - 1))
+    # Each draw takes n buckets. Subtract one copy of each bucket
+    # from its count to center exactly, then widen only the final total.
+    # Binary floats share a power-of-two denominator. Integer units keep
+    # tied draws tied even when products or partial sums would round.
+    scale = max(x.as_integer_ratio()[1] for s in series for x in s.values())
     rows = set()
+    best = -math.inf
     for s in series:
-        m = sum(s.values()) / n
-        rows.add(tuple(widen * (s.get(k, 0.0) - m) for k in keys))
-    rows = sorted(rows)
+        units = []
+        for k in keys:
+            p, q = s.get(k, 0).as_integer_ratio()
+            units.append(p * (scale // q))
+        best = max(best, sum(units))
+        # Counts sum to zero, so a constant shift is the same variant.
+        rows.add(tuple(x - units[0] for x in units))
+    best /= scale
     rng = random.Random(seed)
     tops = []
     for _ in range(draws):
-        w = [0] * n
+        w = [-1] * n
         for i in rng.choices(range(n), k=n):
             w[i] += 1
-        tops.append(max(sum(map(mul, w, r)) for r in rows))
+        top = max(sum(map(mul, w, r)) for r in rows)
+        tops.append(widen * (top / scale))
     luck = 0.0 if len(rows) == 1 else max(0.0, mean(tops))
     return luck, (1 + sum(t >= best for t in tops)) / (draws + 1)
 
