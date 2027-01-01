@@ -149,6 +149,14 @@ class Ledger:
         accounts = {}
         missing = []
         total = Decimal(0)
+        # Group once per snapshot, preserving insertion order within each
+        # account. A tiny ledger needs no temporary buckets.
+        grouped = None
+        if len(self.cash) > 2:
+            grouped = defaultdict(dict)
+            for instrument, units in self.positions.items():
+                if units:
+                    grouped[instrument[:2]][instrument] = units
         for account, categories in self.cash.items():
             currency = account[1]
             rate = 1 if currency == self.reporting else fx.get(currency)
@@ -158,8 +166,9 @@ class Ledger:
                 rate = _price(rate)
             inventory = Decimal(0)
             positions = {}
-            for instrument, units in self.positions.items():
-                if instrument[:2] != account or not units:
+            entries = self.positions if grouped is None else grouped.get(account, {})
+            for instrument, units in entries.items():
+                if grouped is None and (instrument[:2] != account or not units):
                     continue
                 positions[instrument[2]] = units
                 px = marks.get(instrument)
