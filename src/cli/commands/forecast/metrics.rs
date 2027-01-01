@@ -12,7 +12,34 @@ fn squared_error(filled: bool, p: f64) -> f64 {
     (p - f64::from(filled)).powi(2)
 }
 
+// A single threshold has precision equal to prevalence. Weight the two
+// possible errors by their counts so label order cannot change the score.
+pub(super) fn constant(test: &[Row], p: f64) -> Value {
+    let hits = test.iter().filter(|r| r.filled).count();
+    let n = test.len() as f64;
+    let mean = |error: fn(bool, f64) -> f64| {
+        if hits == 0 {
+            error(false, p)
+        } else if hits == test.len() {
+            error(true, p)
+        } else {
+            (hits as f64 * error(true, p) + (test.len() - hits) as f64 * error(false, p)) / n
+        }
+    };
+    json!({
+        "log_loss": mean(loss),
+        "brier": mean(squared_error),
+        "mean_probability": p,
+        "average_precision": (hits > 0).then_some(hits as f64 / n)
+    })
+}
+
 pub(super) fn score(test: &[Row], probabilities: &[f64]) -> Value {
+    if let Some((&p, rest)) = probabilities.split_first()
+        && rest.iter().all(|q| q.to_bits() == p.to_bits())
+    {
+        return constant(test, p);
+    }
     let n = test.len() as f64;
     let mut ranked = Vec::with_capacity(test.len());
     let (mut log_loss, mut brier) = (0.0, 0.0);
@@ -181,6 +208,23 @@ mod tests {
         assert!(negative["average_precision"].is_null());
         assert_eq!(negative["brier"], 0.25);
         assert_eq!(negative["log_loss"], 2.0_f64.ln());
+    }
+
+    #[test]
+    fn constant_control_preserves_the_training_rate_and_ignores_label_order() {
+        let p = 332.5 / 82_846.;
+        let mut rows: Vec<_> = (0..37_735).map(|i| row(i, i < 94)).collect();
+        let predictions = vec![p; rows.len()];
+        let score_a = score(&rows, &predictions);
+        assert_eq!(score_a["mean_probability"], p);
+        assert_eq!(score_a["average_precision"], 94. / 37_735.);
+        rows.reverse();
+        assert_eq!(score_a, score(&rows, &predictions));
+        for filled in [false, true] {
+            let perfect = score(&[row(1, filled)], &[f64::from(filled)]);
+            assert_eq!(perfect["log_loss"], 0.);
+            assert_eq!(perfect["brier"], 0.);
+        }
     }
 
     #[test]
