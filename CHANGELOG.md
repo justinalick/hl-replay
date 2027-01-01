@@ -165,6 +165,11 @@
 
 ### Breaking
 
+- Policy comparisons reject Boolean sizes and limits. Priority reports use the rate charged by the simulator for half- and single-precision inputs. Exact decimal rates no longer depend on the caller’s decimal context. Paired windows share one book read per call.
+- A payment posted while marking another pool now counts toward the first pool’s margin history and liquidation check in the same step. Multi-account ledger snapshots group positions before valuation when prices and exchange rates come from plain dictionaries.
+- Order latency excludes reused identifiers and paired transfers. Intervals and replay floors require continuous chain heights. Fill records outside a selected height range follow the same rules as book changes. Repeated recognized order-log headers are rejected.
+- Order traces keep partial fills on the displayed size grid and omit cancel timing for empty cleanup removals. Holdout scores sum whole fills in tick-lots before currency conversion. Order flow widens narrow array values before arithmetic. Research and holdout inputs reject Boolean array scalars wherever Python booleans are invalid.
+
 - Policy and baseline scheduling require integer block counts. Custom quality adapters need integer nanosecond timestamps. Boolean array scalars cannot stand in for fees, prices of HYPE or priority rates. The live journal rejects incomplete schemas before setup. Inspect an interrupted legacy initialization before reusing its file. Alert rule numbers outside the supported range now raise errors.
 
 - Python order logs reject fractional and boolean IDs and timestamps. Measured reports validate send times before subtracting their origin. Action delays reject boolean flags. Order flow raises ValueError when a stream ends before its partner.
