@@ -218,15 +218,26 @@ def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
     )
     bid, ask = pl.col("bid_px_0"), pl.col("ask_px_0")
     x, y = pl.col("bid_sz_0"), pl.col("ask_sz_0")
-    f = (
-        b.join(flow, on="ts_ns")
-        .sort("block")
-        .with_columns(
-            pl.lit(replay._coin).alias("market"),
-            pl.when(ask > bid).then((bid + ask) / 2).alias("mid"),
-            pl.when(x + y > 0).then((x - y) / (x + y)).alias("imbalance"),
-            pl.col("ts_ns").cast(pl.Int64),
-        )
+    f = b.join(flow, on="ts_ns").sort("block")
+    # Keep twice the midpoint in displayed decimal units until after
+    # subtraction. Equal mids can come from different bid/ask pairs.
+    exact = Context(prec=MAX_PREC)
+    ratio = Context(prec=40)
+    half = Decimal("0.5")
+    totals = {}
+    mids = []
+    for ts, left, right in f.select("ts_ns", bid, ask).iter_rows():
+        if left is None or right is None or right <= left:
+            mids.append(None)
+            continue
+        total = exact.add(Decimal(str(left)), Decimal(str(right)))
+        totals[ts] = total
+        mids.append(float(exact.multiply(total, half)))
+    f = f.with_columns(
+        pl.lit(replay._coin).alias("market"),
+        pl.Series("mid", mids, dtype=pl.Float64),
+        pl.when(x + y > 0).then((x - y) / (x + y)).alias("imbalance"),
+        pl.col("ts_ns").cast(pl.Int64),
     )
     f = f.with_columns(((ask - bid) * 10000 / pl.col("mid")).alias("spread_bps"))
     labels = (
@@ -246,10 +257,15 @@ def tables(replay, *, horizon_ms=1000, tolerance_ms=500, output=None):
             strategy="forward",
             tolerance=tolerance_ns,
         )
-        .with_columns(
-            ((pl.col("future_mid") / pl.col("mid") - 1) * 10000).alias("return_bps")
-        )
     )
+    returns = []
+    for ts, mark in labels.select("ts_ns", "mark_ns").iter_rows():
+        if ts not in totals or mark not in totals:
+            returns.append(None)
+            continue
+        change = exact.subtract(totals[mark], totals[ts])
+        returns.append(float(ratio.divide(exact.multiply(change, 10000), totals[ts])))
+    labels = labels.with_columns(pl.Series("return_bps", returns, dtype=pl.Float64))
     if output:
         path = Path(output)
         path.mkdir(parents=True, exist_ok=False)
