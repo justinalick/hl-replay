@@ -46,6 +46,28 @@ class Event:
             raise ValueError("private events run on the exchange clock")
 
 
+_PLAIN = (int, float, str, bool, bytes, type(None))
+
+
+def _snapshot(event):
+    # A feed or block row normally carries only plain scalar columns.
+    # Copy that flat mapping once. Nested and user-defined payloads can
+    # share mutable references (including cycles), so copy the whole graph.
+    if type(event) is not Event:
+        return deepcopy(event)
+    data = event.data
+    if type(data) is dict:
+        for key, value in data.items():
+            if type(key) is not str or type(value) not in _PLAIN:
+                return deepcopy(event)
+        data = data.copy()
+    elif type(data) not in _PLAIN:
+        return deepcopy(event)
+    if type(event.kind) is not str or type(event.venue) is not str or len(vars(event)) != 5:
+        return deepcopy(event)
+    return Event(event.kind, event.venue, event.recv_ns, data, event.exch_ns)
+
+
 def ticks(venue, feed):
     """Adapt an outside.Feed in recorded receipt order."""
     for row in feed._by_recv.iter_rows(named=True):
@@ -105,7 +127,7 @@ def run(
         if outside:
             return
         heapq.heappush(
-            queue, (event.recv_ns, PRIORITY[event.kind], index, deepcopy(event))
+            queue, (event.recv_ns, PRIORITY[event.kind], index, _snapshot(event))
         )
 
     for event in events:
@@ -124,13 +146,13 @@ def run(
                 if event.kind != "block":
                     inbox.append(event)
                     continue
-                emitted = strategy.on_block(deepcopy(event), tuple(inbox))
+                emitted = strategy.on_block(_snapshot(event), tuple(inbox))
                 inbox = []
             else:
                 fn = getattr(strategy, "on_" + event.kind, None) or getattr(
                     strategy, "on_event", None
                 )
-                emitted = fn(deepcopy(event)) if fn else None
+                emitted = fn(_snapshot(event)) if fn else None
         requests = []
         for child in () if emitted is None else emitted:
             allowed = ("ack", "fill") if private else ("timer", "arrival")
@@ -142,7 +164,7 @@ def run(
                 raise ValueError("invalid or retroactive event")
             push(child)
             if not private:
-                requests.append(deepcopy(child))
+                requests.append(_snapshot(child))
         if not private:
             log.append(Decision(event, tuple(requests)))
     return log
