@@ -165,6 +165,7 @@
 
 ### Breaking
 
+- Bounded own-order searches require a block height on each row. Priority reports reject malformed explicit rates and invalid order IDs in successful statuses for selected orders.
 - Native depth levels require at least one order. The C++ reader also checks strict best-first prices on both sides. A resting order may still have zero lots.
 - Live health checks require a validated strategy frame. Private order, fill, funding and ledger updates require JSON arrays. Recovery refuses a journal without exactly one opening balance.
 - Node archives need aligned diff and fill intervals, matching checkpoints and complete status coverage if supplied. The Oxford mirror requires eight-digit days and one expected filename per hour. It refuses unknown or empty `--only` entries. Archive readers reject ambiguous range metadata, invalid tar checksums and truncated gzip trailers when the final member bytes have arrived.
@@ -189,6 +190,10 @@
 
 ### Fixed
 
+- Queue validation checks each lifetime of a reused order ID and returns book errors for inconsistent fills. The validator and cancellation study count the last lots on a removal marked filled without double-counting a prior fill.
+- Joint cancellation studies follow actual queue order, including priority jumps and the lowest signed bid price. Merged studies keep delayed fills through the last batch of the block and report unpaid lots in the final partial window. A reused order ID starts without its earlier maker label.
+- Placement checks warm up from the first event and keep their full observation interval across repeated input files. Depth comparisons skip depleted levels. The 400 ms window still works at the greatest representable block time. Own-order reports exclude ambiguous orders already present in the starting book.
+- Book integrity checks report broken queue links and overflowing totals in damaged internal state.
 - Live replay can start past empty hours and can use an earlier checkpoint when the newest one is ahead of the last complete plain diff block. Startup handles large heights without overflowing. A checkpoint that disappears during loading can be retried when it returns.
 - A replacement checkpoint can recover from the failing block during seed replay. Repeated blocks after a gap are checked against their own heights. Policy replay checks height order even when two frames have the same time.
 - Hourly node files keep separate final and initial records even if a newline is missing. Splitting status input across reads or shortening a replay window no longer hides missing or out-of-order blocks.
@@ -244,6 +249,9 @@
 
 ### Faster
 
+- Snapshots reuse level counts and queue heads. Rank queries at either end of a level avoid a prefix scan. An improving quote can skip a search of the price ladder.
+- Queue validation and paid placements use the price index. Paid orders in one phase share a lookup of recent arrivals. A post-only add skips the opposing queues. Placement checks walk backwards from the tail.
+- Joint studies reuse the order of quotes during IOC bursts. Own-order reports validate the replay once when every sample is excluded.
 - Node and live replay read a checkpoint once across markets and compare matching queues without building two snapshots. Native publishing skips encoding when no reader is attached. The Python ring decodes levels and fills a record at a time.
 - Ledger recovery still verifies the entire journal. It skips decoding unrelated events and avoids writing a second copy of the event history during reconstruction.
 - July archive lookups format each requested date once. Oxford status extraction batches accepted records for compression. The mirror limits decompressed reads and skips remote metadata for complete reruns.
