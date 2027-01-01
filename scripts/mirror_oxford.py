@@ -40,7 +40,9 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 RECORD = 18184441
 BASE = f"https://zenodo.org/api/records/{RECORD}/files/"
@@ -124,6 +126,15 @@ def header(h):
     return name, size
 
 
+@contextmanager
+def staged(path):
+    """Publish a single closed file only after the write succeeds."""
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        part = Path(tmp) / path.name
+        yield part
+        os.replace(part, path)
+
+
 def tar_index(name, out):
     """Every member's [name, data offset, size], by walking the headers."""
     path = out / f"{name}.index.json"
@@ -138,7 +149,8 @@ def tar_index(name, out):
         if len(index) % 50 == 0:
             log(f"{name}: indexed {len(index)} members")
         off += 512 + (size + 511) // 512 * 512
-    path.write_text(json.dumps(index))
+    with staged(path) as part:
+        part.write_text(json.dumps(index))
     return index
 
 
@@ -155,11 +167,13 @@ def finish(key, archive, days, saved, out):
     short = {d: n for d in days if (n := sum(m.startswith(d + "/") for m in saved)) != 24}
     if short:
         sys.exit(f"{key}: members per day are not 24: {short}")
-    (out / f"{key}.manifest.json").write_text(json.dumps({
+    manifest = json.dumps({
         "source": {"doi": f"10.5281/zenodo.{RECORD}", "license": "CC-BY-4.0", "archive": archive},
         "days": days,
         "members": saved,
-    }, indent=1, sort_keys=True) + "\n")
+    }, indent=1, sort_keys=True) + "\n"
+    with staged(out / f"{key}.manifest.json") as part:
+        part.write_text(manifest)
     log(f"{key}: done, {len(saved)} members")
 
 
@@ -223,9 +237,10 @@ def mirror_xz(key, days, out, pool, total):
                 path = out / "orders" / m
                 path.parent.mkdir(parents=True, exist_ok=True)
                 h = hashlib.sha256()
-                with open(path, "wb") as fh:
-                    take(size, fh, h)
-                take(padded - size)
+                with staged(path) as part:
+                    with open(part, "wb") as fh:
+                        take(size, fh, h)
+                    take(padded - size)
                 saved[m] = {"bytes": size, "sha256": h.hexdigest()}
             else:
                 take(padded)
