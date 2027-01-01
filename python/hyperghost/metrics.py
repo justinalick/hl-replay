@@ -449,9 +449,14 @@ def _markouts(ev, tob, hs):
 
     # Adapters only have displayed sizes. Subtract their decimal values
     # once per print, independently of the caller's decimal context.
-    exact = Context(prec=MAX_PREC)
+    exact = Context(prec=MAX_PREC, traps=[])
     events = ev.filter(pl.col("kind") == "fill").select(
         "ts_ns", "oid", "side", "px", "size_before", "size_after")
+    # Preserve the displayed Float32 digits before iter_rows widens
+    # them to Python floats. Nonfinite differences propagate as NaN.
+    narrow = [c for c in ("size_before", "size_after") if events.schema[c] == pl.Float32]
+    if narrow:
+        events = events.with_columns(pl.col(narrow).cast(pl.String))
 
     def fills():
         for ts, oid, side, px, before, after in events.iter_rows():
