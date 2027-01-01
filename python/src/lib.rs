@@ -369,9 +369,7 @@ fn load_node(
     }
     let data = reader.read(open(&diffs)?, open(&fills)?).map_err(err)?;
     let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
-    let replay = window.into_replay();
-    let seed = replay.book().clone();
-    drop(replay);
+    let seed = window.into_replay().into_book();
     // The verified replay ends at the last checkpoint compared; blocks
     // after it were never checked, so the session leaves them out too.
     let mut events = data.events;
