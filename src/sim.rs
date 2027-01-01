@@ -236,7 +236,8 @@ pub struct Queue {
 impl Queue {
     /// A virtual order of `sz` joining the back of the level at `px` now.
     pub fn join_back(book: &Book, side: Side, px: Px, sz: Sz) -> Self {
-        Self::from_orders(side, px, sz, book.iter_level_orders(side, px))
+        let (count, orders) = book.counted_level_orders(side, px);
+        Self::from_counted_orders(side, px, sz, count, orders)
     }
 
     /// [`Self::join_back`] for an order that stands in for the historical
@@ -269,6 +270,17 @@ impl Queue {
     }
 
     fn from_orders(side: Side, px: Px, sz: Sz, ahead: impl Iterator<Item = (u64, Sz)>) -> Self {
+        // Filtered and partial queues may be much smaller than the level.
+        Self::from_counted_orders(side, px, sz, 0, ahead)
+    }
+
+    fn from_counted_orders(
+        side: Side,
+        px: Px,
+        sz: Sz,
+        count: usize,
+        ahead: impl Iterator<Item = (u64, Sz)>,
+    ) -> Self {
         let mut q = Self {
             side,
             px,
@@ -289,6 +301,9 @@ impl Queue {
             jumped: 0,
             passed: 0,
         };
+        if count > 3 {
+            q.ahead_oids.reserve(count);
+        }
         for (oid, s) in ahead {
             q.ahead += s.0;
             q.ahead_oids.insert(oid);
