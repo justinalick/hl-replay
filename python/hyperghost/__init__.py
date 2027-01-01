@@ -1842,10 +1842,13 @@ def _parquet_rows(path: Path) -> tuple[pl.DataFrame, int]:
 
 def _parquet_book(t: pl.DataFrame, coin: str) -> list:
     t = t.filter(pl.col("coin") == coin).with_row_index("_row")
-    t = t.with_columns(pl.col("px").cast(pl.Float64).alias("_px"))
+    t = t.with_columns(pl.col("px").cast(pl.Float64).alias("_px"),
+                       pl.col("side").cast(pl.String).str.to_uppercase())
+    if not t["side"].is_in(["B", "BID", "BUY", "A", "ASK"]).fill_null(False).all():
+        raise ValueError(f"{coin}: invalid side in Parquet checkpoint")
     books = []
     for side, best_first in (("B", True), ("A", False)):
-        s = t.filter(pl.col("side").str.slice(0, 1).str.to_uppercase() == side).sort(
+        s = t.filter(pl.col("side").str.slice(0, 1) == side).sort(
             ["_px", "_row"], descending=[best_first, False]
         )
         books.append(
