@@ -45,11 +45,60 @@ class SpotReplay(_Replay):
         )
 
 
+class _Reservations:
+    """Only the live desk's append-only run can reuse the cached holds."""
+
+    def __init__(self):
+        self.desk = None
+        self.stamp = None
+
+    def __reduce__(self):
+        # Never persist a weak reference or carry holds onto a fork.
+        return _Reservations, ()
+
+
 class CashAccount:
     def __init__(self, pair, base, quote):
         if any(type(x) is not int or x < 0 for x in (base, quote)):
             raise ValueError("invalid balance")
         self.pair, self.base, self.quote = pair, base, quote
+        self._reservations = _Reservations()
+
+    def _reserved(self, p, side):
+        from .portfolio import Portfolio
+
+        if not isinstance(p, Portfolio) or not any(h is self for h in p.hooks):
+            return sum(
+                _hold(order, order.lots - p.states[key].filled)
+                for key, order in p.open.items()
+                if order.market == self.pair and order.side == side
+            )
+
+        # Portfolio appends each order once. Every removal or rejection
+        # increases the closed count, and on_block invalidates partial
+        # fills. Otherwise only the newest open orders need a hold.
+        cache = getattr(self, "_reservations", None)
+        if cache is None:  # Restored account predating cached holds.
+            cache = self._reservations = _Reservations()
+        total = len(p.orders)
+        stamp = self.pair, total - len(p.open)
+        if cache.desk is None or cache.desk() is not p or stamp != cache.stamp:
+            from weakref import ref
+
+            cache.desk = ref(p)
+            cache.held = {"bid": 0, "ask": 0}
+            count = len(p.open)
+        else:
+            count = total - cache.seen
+        keys = reversed(p.open)
+        for _ in range(count):
+            key = next(keys)
+            order = p.open[key]
+            if order.market == self.pair:
+                remaining = order.lots - p.states[key].filled
+                cache.held[order.side] += _hold(order, remaining)
+        cache.stamp, cache.seen = stamp, total
+        return cache.held[side]
 
     def before_submit(self, p, r):
         if r.market != self.pair:
@@ -57,15 +106,7 @@ class CashAccount:
         if sum(p.decimals(r.market)) != 8:
             raise ValueError("expected spot grid")
 
-        def hold(x, q):
-            return q * x.price if x.side == "bid" else q
-
-        reserved = sum(
-            hold(x, x.lots - p.states[k].filled)
-            for k, x in p.open.items()
-            if x.market == r.market and x.side == r.side
-        )
-        if reserved + hold(r, positive(r.lots)) > (
+        if self._reserved(p, r.side) + _hold(r, positive(r.lots)) > (
             self.quote if r.side == "bid" else self.base
         ):
             raise Refused("insufficient spot balance")
@@ -73,5 +114,10 @@ class CashAccount:
     def on_block(self, p):
         for f in p.new_fills:
             if f.key.market == self.pair:
+                self._reservations = None
                 self.base += f.signed
                 self.quote -= f.signed * f.price
+
+
+def _hold(order, lots):
+    return lots * order.price if order.side == "bid" else lots
