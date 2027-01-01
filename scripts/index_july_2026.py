@@ -85,7 +85,7 @@ def walk(name, work):
     off = 0
     if rows:
         off = int(rows[-1][1]) + 512 + (int(rows[-1][2]) + 511) // 512 * 512
-    with path.open("a") as out:
+    with path.open("a", encoding="utf-8", newline="\n") as out:
         while True:
             h = get(name, (off, off + 511))
             if not h.strip(b"\0"):
@@ -117,7 +117,7 @@ def first_blocks(work, idx, days):
             head = get(name, (at[0] + 512, at[0] + 512 + min(at[1], 60_000) - 1))
             ts, = struct.unpack_from("<Q", lzma.LZMADecompressor().decompress(head))
             known[key] = f"{ts / 1e9 - t.timestamp():.1f}"
-            with path.open("a") as out:
+            with path.open("a", encoding="utf-8", newline="\n") as out:
                 print(key, known[key], sep="\t", file=out)
         return float(known[key])
 
