@@ -199,6 +199,11 @@ def execute(
                 stop = "gap"
                 break
             t = stamp(row, clock)
+            if t is None and row["kind"] == "book":
+                # The ladder changed, but its position relative to the next
+                # arrival is unknown. Neither side of the update is safe.
+                stop = "untimed_book"
+                break
             if t is None or t < watermark or row["data"].get("bootstrap"):
                 continue
             watermark = t
