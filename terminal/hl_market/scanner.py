@@ -22,6 +22,8 @@ def _comparison(op):
     def compare(value, threshold):
         if isinstance(value, Decimal) and isinstance(threshold, float):
             threshold = Decimal(str(threshold))
+        elif isinstance(value, float) and isinstance(threshold, Decimal):
+            value = Decimal(str(value))
         return op(value, threshold)
 
     return compare
@@ -63,7 +65,23 @@ DEFAULT = [
 CLOCKS = ("auto", "exchange", "receipt")
 
 
+def load_rules(path):
+    if not path:
+        return DEFAULT
+    # Preserve the threshold and cooldown supplied in the JSON file.
+    try:
+        return json.loads(Path(path).read_text(), parse_float=Decimal)
+    except ArithmeticError as exc:
+        raise ValueError("invalid rule number") from exc
+
+
 def number(x):
+    if type(x) is Decimal:
+        # Reject underflow instead of disabling a cooldown or constructing
+        # an unbounded denominator for a duration below the float range.
+        return x.is_finite() and (
+            x.is_zero() or x.copy_abs() <= 10**300 and float(x) != 0
+        )
     return type(x) in (float, int) and abs(x) <= 1e300
 
 
@@ -382,7 +400,7 @@ def markout(db, alert, horizon):
 
 
 def cli(args):
-    rules = json.loads(Path(args.rules).read_text()) if args.rules else DEFAULT
+    rules = load_rules(args.rules)
     with closing(open_db(args.db)) as db:
         if args.forward is not None:
             if args.follow or args.forward <= 0:

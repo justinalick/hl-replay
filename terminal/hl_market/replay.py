@@ -1,8 +1,6 @@
 """Historical playback with bounded browser memory and scanner pre-roll."""
 
-import json
 from contextlib import closing
-from pathlib import Path
 
 from . import scanner, web
 from .store import open_db, read
@@ -109,7 +107,7 @@ class Replay:
 
 
 def run(args):
-    rules = json.loads(Path(args.rules).read_text()) if args.rules else scanner.DEFAULT
+    rules = scanner.load_rules(args.rules)
     web.serve(
         Replay(
             args.db,

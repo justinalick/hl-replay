@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .scanner import CLOCKS, DEFAULT, Scanner
+from .scanner import CLOCKS, DEFAULT, Scanner, load_rules
 from .store import open_db, read
 
 ROOT = Path(__file__).parent
@@ -125,5 +125,5 @@ def register(commands):
 
 
 def run_live(args):
-    rules = json.loads(Path(args.rules).read_text()) if args.rules else DEFAULT
+    rules = load_rules(args.rules)
     serve(Tape(args.db, rules, args.clock, args.suppress_catchup), args.port)
