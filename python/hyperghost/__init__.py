@@ -744,7 +744,7 @@ class Simulation:
       ``checkpoints_compared`` (node data; every simulated block lies in
       ``seed_height + 1 .. verified_to``), ``full_seed_book`` (whether the
       starting book lists every resting order), ``order_statuses``
-      (whether order statuses with any content were given: the loader
+      (whether order statuses with any content were given for every window: the loader
       reports no count of status records, so files that are empty once
       decompressed count as none), and
       ``input_counts``: the ``report`` counters, which describe the input
@@ -1683,7 +1683,7 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
             if seen and r._coin != seen[0]["market"]:
                 raise ValueError(f"every window must be one market: {seen[0]['market']} then {r._coin}")
             h0, t0, h1, t1 = r._first_last()
-            x = {"market": r._coin, "first_height": h0, "first_ts_ns": t0, "last_ts_ns": t1, "report": r.report}
+            x = {"market": r._coin, "report": r.report}
             if node:
                 lo, hi = r._session.node_bounds
                 x["bounds"] = {"seed_height": int(lo), "verified_to": int(hi),
@@ -1695,6 +1695,17 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
             # windows are never in memory together.
             end = copy.copy(r)
             end._session = r._session.without_events()
+            # The evidence in _assumptions, including the priority rate span,
+            # must cover the entire run. Keep the outermost nonempty endpoints.
+            if last:
+                first_height, first_time, last_height, last_time = last[0]._first_last()
+                if first_time is not None:
+                    h0, t0 = first_height, first_time
+                if t1 is None:
+                    h1, t1 = last_height, last_time
+                end._window = h0, t0, h1, t1
+                if node and isinstance(last[0], NodeReplay):
+                    end._statuses_given = end._statuses_given and last[0]._statuses_given
             last[:] = [end]
             yield r
             del r
@@ -1706,8 +1717,6 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
                               cancel_timing, maker_fee, taker_fee, impact, rate, alo_rates, risk, taker,
                               hype_px, flow, seed)
     out = []
-    first = next((x for x in seen if x["first_ts_ns"] is not None), None)
-    t0 = first["first_ts_ns"] if first else None
     counts = {}
     for x in seen:
         for k, n in x["report"].items():
@@ -1716,9 +1725,6 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
         a = last[0]._assumptions(strategy, latency_options, cancel_timing, maker_fee, taker_fee, impact, rate,
                                  alo_rates, risk, raw, taker, hype_px, flow)
         a["loader"] = "simulate_segments"
-        a["window"]["first_ts_ns"] = t0
-        a["window"]["first_time_utc"] = _utc(t0)
-        a["window"]["first_height"] = first["first_height"] if first else None
         v = a["verification"]
         if v["kind"] == "node_checkpoints":
             v["seed_height"] = seen[0]["bounds"]["seed_height"]
@@ -1727,11 +1733,6 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
             v["checked"] += (", and at every seam between two hours the older orders the next one touches "
                              "against the book carried into it")
         v["input_counts"] = dict(counts)
-        t1 = a["window"]["last_ts_ns"]
-        if t0 is not None:
-            a["priority"]["window_vs_cutover"] = (
-                "after" if t0 >= _PRIORITY_FEES_LIVE_NS else
-                "straddles" if t1 >= _PRIORITY_FEES_LIVE_NS else "before")
         a["segments"] = [dict(x["bounds"]) for x in seen]
         out.append(Simulation(raw, a))
     return out

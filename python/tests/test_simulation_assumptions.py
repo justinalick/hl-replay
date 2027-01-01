@@ -282,6 +282,27 @@ def test_full_rates_do_not_claim_complete_coverage(gold, rates):
     assert "counts as unpaid" in c["text"]
 
 
+def test_segment_coverage_includes_the_first_window(gold, tmp_path):
+    fx = hyperghost.node_fixture_paths("xyz:GOLD")
+    start, end = fx.pop("checkpoints")
+    height = 1_260_585_000
+    mid = tmp_path / f"gold_{height}_l4_checkpoint.json.gz"
+    gold.save_l4(mid, "xyz:GOLD", block=height)
+    first = hyperghost.NodeReplay(**{**fx, "statuses": None}, checkpoints=[start, mid], to_block=height)
+    second = hyperghost.NodeReplay(**fx, checkpoints=[mid, end])
+    lines = gzip.decompress(_replica().read_bytes()).splitlines(keepends=True)
+    path = tmp_path / "late_replica_cmds.jsonl.gz"
+    path.write_bytes(gzip.compress(b"".join(lines[100:])))
+    rates = hyperghost.read_replica(str(path), GOLD_ASSET)
+    alone = second.simulate(hyperghost.Strategy(), alo_rates=rates)
+    assert alone.assumptions["priority"]["alo_rates"]["covers_window"] is True
+    sim = hyperghost.simulate_segments([first, second], hyperghost.Strategy(), alo_rates=rates)
+    assert sim.assumptions["priority"]["alo_rates"]["covers_window"] is False
+    assert sim.assumptions["verification"]["order_statuses"] is False
+    assert "priority_rates_partial" in codes(sim)
+    assert "order_types_guessed" in codes(sim)
+
+
 def test_incomplete_rate_map_reports_supplied_but_partial(gold, half_rates):
     sim = gold.simulate(hyperghost.Strategy(), alo_rates=half_rates)
     p = sim.assumptions["priority"]

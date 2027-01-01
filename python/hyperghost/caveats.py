@@ -150,7 +150,7 @@ def caveats(assumptions: dict) -> list[dict]:
     if ver.get("order_statuses") is False:
         out.append(_c(
             "order_types_guessed",
-            "No order statuses were loaded: historical adds of unknown type are taken "
+            "At least one window lacks order statuses. Historical adds of unknown type are taken "
             "as post-only, which sets where they run inside their block.",
         ))
     out.extend(_priority(prio))
