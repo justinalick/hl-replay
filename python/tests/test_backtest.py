@@ -465,7 +465,7 @@ def test_the_first_docs_example_runs_as_a_script(tmp_path):
     assert done.stdout.strip() == code.strip().splitlines()[-1].lstrip("# ")
 
 
-def _made_up(monkeypatch, pnl):
+def _made_up(monkeypatch, pnl, *, fills=1):
     """Replace the runs with made-up PnL: ``pnl(window label, params,
     latency)`` per bucket of 40. Returns the list of runs asked for."""
     asked = []
@@ -482,7 +482,7 @@ def _made_up(monkeypatch, pnl):
             asked.append((w["label"], json.dumps(j["params"], sort_keys=True)))
             at = bounds(w)[1] // 100 * 40
             b = {at + i: x + pnl(w["label"], j["params"], k) for i, x in noise(40, seed=at).items()}
-            rows.append({"window": w["label"], "market": bounds(w)[0], "params": j["params"], "fills": 1,
+            rows.append({"window": w["label"], "market": bounds(w)[0], "params": j["params"], "fills": fills,
                          "blocks": 10, "_intervals": 9, "seconds": 1.0, "unpaid_funding_hours": 0, "_buckets": b})
         return rows
 
@@ -569,7 +569,7 @@ def test_break_even_tells_a_clear_loss_from_an_unclear_result(monkeypatch):
 def test_break_even_says_so_when_nothing_traded_at_the_fastest_delay(monkeypatch):
     """A quoter that is never filled has no profit and no loss to tell from luck."""
     monkeypatch.setattr(sys.modules[__name__], "noise", lambda n, seed=1: dict.fromkeys(range(n), 0.0))
-    _made_up(monkeypatch, lambda w, p, k: 0.0)
+    _made_up(monkeypatch, lambda w, p, k: 0.0, fills=0)
     got = backtest.break_even({"strategy": "x", "latencies": [1, 2], "windows": [{"label": "a"}]})
     assert [(r["verdict"], r["net"]) for r in got["rows"]] == [("no_trades", 0.0)] * 2
     assert got["break_even"] is None and got["clear_to"] is None
