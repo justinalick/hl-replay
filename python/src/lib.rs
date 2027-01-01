@@ -776,8 +776,12 @@ impl Session {
             taker: taker_fee,
         };
         let mut risk = risk.then(risk::Risk::default);
+        let mut heights = Vec::new();
         while let Some(b) = runner.step() {
-            b.map_err(err)?;
+            let block = b.map_err(err)?;
+            // A step appends only this block's fills. Record their chain
+            // heights here so we never have to rescan the event tape.
+            heights.resize(runner.sim().fills().len(), block.height);
             if runner.strategy().err.is_some() {
                 break;
             }
@@ -791,7 +795,7 @@ impl Session {
         if let Some(e) = adapter.err {
             return Err(e);
         }
-        self.sim_result(py, &sim, fees, risk.as_ref(), None)
+        self.sim_result(py, &sim, fees, risk.as_ref(), heights)
     }
 
     /// One observation per eligible add, measured immediately after priority
@@ -1525,7 +1529,7 @@ impl Session {
         sim: &Simulator<'_>,
         fees: Fees,
         risk: Option<&risk::Risk>,
-        fill_heights: Option<&[Option<u64>]>,
+        fill_heights: Vec<Option<u64>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let px = |p: Px| p.0 as f64 / self.px_div;
         let sz = |s: Sz| s.0 as f64 / self.sz_div;
@@ -1537,11 +1541,7 @@ impl Session {
         f.set_item("block", fills.iter().map(|x| x.block).collect::<Vec<_>>())?;
         // Chain height of each fill's block (None for Oxford data): `block`
         // counts only the blocks that touch the coin.
-        let height_col = match fill_heights {
-            Some(h) => h.to_vec(),
-            None => fill_heights_in(sim.replay().events(), 0, fills),
-        };
-        f.set_item("height", height_col)?;
+        f.set_item("height", fill_heights)?;
         f.set_item("ts_ns", fills.iter().map(|x| x.ts_ns).collect::<Vec<_>>())?;
         f.set_item(
             "side",
@@ -2125,35 +2125,6 @@ fn archive_segments(path: PathBuf) -> PyResult<Vec<(u64, u64)>> {
     Ok(a.manifest.segments.iter().map(|s| (s.from, s.to)).collect())
 }
 
-/// Run the `hyperghost` command line on `args` (without the program name)
-/// and return its exit status. The wheel's `hyperghost` command calls this
-/// through `hyperghost.cli.main`. The GIL is released while it runs; a
-/// panic is reported on stderr and gives status 101, as the binary's would.
-/// Chain height of each fill's block (`None` for Oxford data, and for a
-/// fill outside `events`), where `events` are the blocks from index
-/// `first` on: `block` counts only the blocks that touch the coin.
-fn fill_heights_in(
-    events: &[Event],
-    first: u64,
-    fills: &[hyperghost::sim::SimFill],
-) -> Vec<Option<u64>> {
-    let mut heights: Vec<Option<u64>> = Vec::new();
-    let mut at = 0;
-    while let Some(b) = next_block(events, at, first + heights.len() as u64) {
-        heights.push(b.height);
-        at = b.end;
-    }
-    fills
-        .iter()
-        .map(|x| {
-            x.block
-                .checked_sub(first)
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| heights.get(i).copied().flatten())
-        })
-        .collect()
-}
-
 /// The `flow` option of `simulate` and `Live`.
 pub(crate) fn parse_flow(flow: &str) -> PyResult<Flow> {
     match flow {
@@ -2299,9 +2270,9 @@ fn simulate_segments<'py>(
                     Runner::resume(c, s.events.as_slice())
                 }
             };
-            let first = runner.sim().replay().blocks_done();
             while let Some(b) = runner.step() {
-                b.map_err(err)?;
+                let block = b.map_err(err)?;
+                run.heights.resize(runner.sim().fills().len(), block.height);
                 if runner.strategy().err.is_some() {
                     break;
                 }
@@ -2316,9 +2287,6 @@ fn simulate_segments<'py>(
             if let Some(error) = &runner.strategy().err {
                 return Err(error.clone_ref(py));
             }
-            let fills = &runner.sim().fills()[run.heights.len()..];
-            run.heights
-                .extend(fill_heights_in(s.events.as_slice(), first, fills));
             run.carry = Some(
                 runner
                     .suspend()
@@ -2338,11 +2306,15 @@ fn simulate_segments<'py>(
         .map(|run| {
             let c = run.carry.expect("every window was run");
             let sim = Simulator::resume(c.into_sim(), &[]);
-            sess.sim_result(py, &sim, fees, run.risk.as_ref(), Some(&run.heights))
+            sess.sim_result(py, &sim, fees, run.risk.as_ref(), run.heights)
         })
         .collect()
 }
 
+/// Run the `hyperghost` command line on `args` (without the program name)
+/// and return its exit status. The wheel's `hyperghost` command calls this
+/// through `hyperghost.cli.main`. The GIL is released while it runs; a
+/// panic is reported on stderr and gives status 101, as the binary's would.
 #[pyfunction]
 fn _cli(py: Python<'_>, args: Vec<String>) -> i32 {
     py.detach(|| {
