@@ -55,8 +55,7 @@ class Flow:
                     value -= sign * q
             ofi.append(value)
         dt = ts_ns - self.last if self.last is not None else 0
-        self.last, self.prev = ts_ns, sides
-        return dict(
+        result = dict(
             ts_ns=ts_ns,
             ofi=tuple(ofi),
             microprice=micro,
@@ -66,6 +65,9 @@ class Flow:
             cancel_pressure=cancels[1] - cancels[0] if cancels is not None else None,
             unknown_removals=unknown,
         )
+        # Only a complete observation advances the next comparison.
+        self.last, self.prev = ts_ns, sides
+        return result
 
 
 def from_replay(replay, depth=5):
