@@ -586,6 +586,13 @@ impl Session {
         Ok(d)
     }
 
+    /// Bounds of the retained events, which can end before the input does.
+    fn event_bounds(&self) -> Option<(Option<u64>, u64, Option<u64>, u64)> {
+        let first = self.events.first()?;
+        let last = self.events.last()?;
+        Some((first.block, first.ts_ns, last.block, last.ts_ns))
+    }
+
     /// A bounded slice of the joined events, or the entire session.
     #[pyo3(signature=(offset=0, limit=None))]
     fn events<'py>(

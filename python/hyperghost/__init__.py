@@ -826,31 +826,10 @@ class _Replay:
     _loader = ""
     _window: tuple | None = None
 
-    def _event_count(self) -> int:
-        """Number of events in the session, without copying them."""
-        def present(i: int) -> bool:
-            return bool(self._session.events(i, 1)["seq"])
-
-        if not present(0):
-            return 0
-        lo, hi = 0, 1  # present(lo), and hi may be past the end
-        while present(hi):
-            lo, hi = hi, hi * 2
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            lo, hi = (mid, hi) if present(mid) else (lo, mid)
-        return hi
-
     def _first_last(self) -> tuple:
         """(height, ts_ns) of the first and of the last event, or Nones."""
         if self._window is None:
-            n = self._event_count()
-            if n == 0:
-                self._window = (None, None, None, None)
-            else:
-                a = self._session.events(0, 1)
-                b = self._session.events(n - 1, 1)
-                self._window = (a["height"][0], a["ts_ns"][0], b["height"][0], b["ts_ns"][0])
+            self._window = self._session.event_bounds() or (None, None, None, None)
         return self._window
 
     def _assumptions(self, strategy, latency_options, cancel_timing, maker_fee, taker_fee,
