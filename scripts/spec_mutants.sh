@@ -5,9 +5,9 @@
 #   scripts/spec_mutants.sh
 #
 # Each patch in tests/spec/mutants/ breaks one rule of DESIGN.md section 7
-# in src/sim.rs. For each, the script applies it, runs tests/spec.rs, and
+# in the simulator. For each, the script applies it, runs tests/spec.rs, and
 # reverts it. A mutant the spec does not catch, or a patch that no longer
-# applies, fails the script. src/sim.rs must have no local changes.
+# applies, fails the script. Both source files must have no local changes.
 #
 # The generated spec predates post-only priority (the 400 ms window,
 # insertBefore adds, known rates, takers after the fee launch) and does not
@@ -23,9 +23,9 @@ cd "$(dirname "$0")/.."
 
 # Proptest saves each failing case next to the test; a mutant's failures
 # must not land there.
-keep=(src/sim.rs tests/spec.proptest-regressions)
+keep=(src/sim.rs src/price_index.rs tests/spec.proptest-regressions)
 if ! git diff --quiet -- "${keep[@]}"; then
-    echo "src/sim.rs or the proptest regressions have local changes; commit or stash them first" >&2
+    echo "simulator sources or the proptest regressions have local changes; commit or stash them first" >&2
     exit 2
 fi
 export PROPTEST_CASES=4096
