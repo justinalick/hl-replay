@@ -107,8 +107,17 @@ def _export_lock(root):
 
     import fcntl
 
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
-    fd = os.open(path, flags, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    signature = b"hyperghost parquet export lock v1\n"
+    try:
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            raise busy from None
+        created = False
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -118,12 +127,19 @@ def _export_lock(root):
         # A previous owner may have unlinked this inode after our open.
         if not os.path.samestat(entry, os.fstat(fd)):
             raise busy
-        if not stat.S_ISREG(entry.st_mode) or entry.st_size:
+        if not stat.S_ISREG(entry.st_mode):
             raise busy
+        if created:
+            os.write(fd, signature)
+        elif entry.st_size and os.read(fd, len(signature) + 1) != signature:
+            raise busy
+        # An empty file could predate this export or be left by a crash
+        # before the signature write. Lock it without changing or removing it.
         try:
             yield
         finally:
-            path.unlink(missing_ok=True)
+            if created or entry.st_size:
+                path.unlink(missing_ok=True)
     finally:
         os.close(fd)
 
