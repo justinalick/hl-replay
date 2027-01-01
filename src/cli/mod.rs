@@ -510,16 +510,17 @@ fn parse_own(args: &[String]) -> Result<OwnArgs, String> {
                     ));
                 }
                 o.coin = Some(m.coin);
-                o.sz_decimals = m.sz_decimals.or(o.sz_decimals);
+                if let Some(d) = m.sz_decimals {
+                    o.sz_decimals = Some(checked_scale(o.sz_decimals, d)?);
+                }
             }
             "--sz-decimals" => {
                 let v = val(a)?;
-                o.sz_decimals = Some(
-                    u32::try_from(num(a, v)?)
-                        .ok()
-                        .filter(|&d| d <= 6)
-                        .ok_or("--sz-decimals is 0 to 6")?,
-                );
+                let d = u32::try_from(num(a, v)?)
+                    .ok()
+                    .filter(|&d| d <= 6)
+                    .ok_or("--sz-decimals is 0 to 6")?;
+                o.sz_decimals = Some(checked_scale(o.sz_decimals, d)?);
             }
             "--from" => o.from = Some(num(a, val(a)?)?),
             "--to" => o.to = Some(num(a, val(a)?)?),
@@ -761,6 +762,13 @@ struct ExportArgs {
 struct MarketArg {
     coin: String,
     sz_decimals: Option<u32>,
+}
+
+fn checked_scale(old: Option<u32>, new: u32) -> Result<u32, String> {
+    if old.is_some_and(|prior| prior != new) {
+        return Err("conflicting szDecimals for the same market".into());
+    }
+    Ok(new)
 }
 
 fn parse_market(s: &str) -> Result<MarketArg, String> {
@@ -1077,7 +1085,8 @@ fn extract(args: &[String]) -> ExitCode {
                 "--market" => {
                     let m = parse_market(&value("COIN=szDecimals")?).map_err(|e| usage(&e))?;
                     if let Some(d) = m.sz_decimals {
-                        opts.sz_decimals.insert(m.coin.clone(), d);
+                        checked_scale(opts.sz_decimals.insert(m.coin.clone(), d), d)
+                            .map_err(|e| usage(&e))?;
                     }
                     if !opts.coins.contains(&m.coin) {
                         opts.coins.push(m.coin);
@@ -1091,7 +1100,8 @@ fn extract(args: &[String]) -> ExitCode {
                         let n: u32 = n.parse().ok().filter(|&n| n <= 6).ok_or_else(|| {
                             usage(&format!("--sz-decimals: {kv:?}: N must be 0 to 6"))
                         })?;
-                        opts.sz_decimals.insert(c.to_owned(), n);
+                        checked_scale(opts.sz_decimals.insert(c.to_owned(), n), n)
+                            .map_err(|e| usage(&e))?;
                     }
                 }
                 "--diffs" => files[0].extend(list(&value("files")?).into_iter().map(PathBuf::from)),
