@@ -134,3 +134,24 @@ def test_balance_cannot_hide_another_position(coins):
         list(normalize(message, acct, m))
     state["assetPositions"] = []
     assert next(normalize(message, acct, m))["position"] == 0
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["1.25000000000000001", "1e-400", "1e400", "NaN", "Infinity"],
+)
+def test_wire_fee_must_not_round_before_grid_validation(token):
+    wire = json.dumps(msg).replace('"fee": "-0.01"', '"fee": ' + token)
+    trace = []
+    with pytest.raises(ValueError):
+        capture_one(wire, trace)
+    assert [k for k, _ in trace] == ["connecting", "raw", "disconnected"]
+    assert trace[1][1]["wire"] == wire
+
+
+@pytest.mark.parametrize("token", ["-0.01", "-1e-2"])
+def test_exact_numeric_fee_matches_quoted_wire(token):
+    trace = []
+    with pytest.raises(ConnectionError):
+        capture_one(json.dumps(msg).replace('"fee": "-0.01"', '"fee": ' + token), trace)
+    assert trace[2] == ("private", next(normalize(msg, acct, m)))

@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from decimal import Decimal, InvalidOperation
 
 from .strategy import integer, units
 
@@ -117,6 +118,19 @@ def normalize(message, account, instrument):
             )
 
 
+def _wire_float(token):
+    # units() reads the shortest decimal spelling of a native float. On
+    # the wire we can still detect a lost digit before accepting that value.
+    value = float(token)
+    try:
+        exact = Decimal(token)
+        if exact.is_finite() and exact == Decimal(str(value)):
+            return value
+    except InvalidOperation:
+        pass
+    raise ValueError("lossy or nonfinite private feed number")
+
+
 def _unique_fields(pairs):
     row = {}
     for key, value in pairs:
@@ -161,7 +175,12 @@ async def capture(
                 if type(raw) is not str:
                     raise ValueError("binary message")
                 append("raw", {"received": stamp, "wire": raw})
-                message = json.loads(raw, object_pairs_hook=_unique_fields)
+                message = json.loads(
+                    raw,
+                    object_pairs_hook=_unique_fields,
+                    parse_float=_wire_float,
+                    parse_constant=_wire_float,
+                )
                 for event in normalize(message, account, instrument):
                     append("private", event)
     finally:
