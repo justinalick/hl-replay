@@ -26,7 +26,7 @@ class Flow:
         ):
             raise ValueError("clock reversed")
         sides = tuple(
-            tuple((p, q) for p, q in rows[: self.depth]) for rows in (bids, asks)
+            tuple((_widen(p), _widen(q)) for p, q in rows[: self.depth]) for rows in (bids, asks)
         )
         for sign, rows in zip((1, -1), sides):
             if any(
@@ -60,12 +60,26 @@ class Flow:
             ts_ns=ts_ns,
             ofi=tuple(ofi),
             microprice=micro,
-            replenishment_per_s=sum(adds) * 1e9 / dt
+            replenishment_per_s=sum(map(_widen, adds)) * 1e9 / dt
             if adds is not None and dt
             else None,
-            cancel_pressure=cancels[1] - cancels[0] if cancels is not None else None,
+            cancel_pressure=_widen(cancels[1]) - _widen(cancels[0]) if cancels is not None else None,
             unknown_removals=unknown,
         )
+
+
+def _widen(value):
+    # Array scalars can wrap a price move or overflow a weighted quote.
+    # Keep integer ticks exact even above the precision of a float.
+    if type(value) is float or type(value) is int:
+        return value
+    dtype = getattr(value, "dtype", None)
+    kind = getattr(dtype, "kind", None)
+    if kind in ("u", "i"):
+        return int(value)
+    if kind == "f" and dtype.itemsize <= 8:
+        return float(value)
+    return value
 
 
 def from_replay(replay, depth=5):
@@ -100,7 +114,7 @@ def from_replay(replay, depth=5):
             for _, _, book_side, kind, size_after, reason in rows:
                 side = int(book_side == "ask")
                 if kind == "add":
-                    adds[side] += size_after
+                    adds[side] += _widen(size_after)
                 elif kind == "remove":
                     if reason == "cancel":
                         cancels[side] += 1
