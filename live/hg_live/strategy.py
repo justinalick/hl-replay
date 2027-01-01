@@ -129,6 +129,17 @@ def from_poll(poll, market, decimals, epoch, revision, received_ns, verified):
     )
 
 
+def _replay_value(count, places):
+    # Native Context.submit accepts positive grid points below 9e15
+    # with up to 1e-6 unit error. The float must also recover the
+    # intended integer, even when two counts map to the same float.
+    scale = 10**places
+    value = count / scale
+    if count >= 9_000_000_000_000_000 or abs(value * scale - count) > 1e-6:
+        raise ValueError("order cannot be represented in replay units")
+    return value
+
+
 class Replay:
     """Adapter for hyperghost.NodeReplay.simulate. Inject the historical clock."""
 
@@ -156,6 +167,13 @@ class Replay:
             # number only labels the wire payload, which replay discards.
             from .gateway import Instrument
 
+            orders = {}
+            for a in actions:
+                if a.kind == "order":
+                    orders[a.client] = (
+                        _replay_value(a.price, 6 - self.decimals),
+                        _replay_value(abs(a.lots), self.decimals),
+                    )
             Instrument(frame.market, 0, self.decimals, frame.revision).batch(actions)
         for a in actions:
             if a.kind == "cancel":
@@ -165,7 +183,6 @@ class Replay:
                     raise ValueError("client reuse")
                 self.ids[a.client] = ctx.submit(
                     "bid" if a.lots > 0 else "ask",
-                    a.price / 10 ** (6 - self.decimals),
-                    abs(a.lots) / 10**self.decimals,
+                    *orders[a.client],
                     "alo",
                 )
