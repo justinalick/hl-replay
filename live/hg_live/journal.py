@@ -18,6 +18,11 @@ def digest(prev, seq, kind, body):
     return sha256(encode([prev, seq, kind, body]).encode()).hexdigest()
 
 
+def require_transaction(db):
+    if not db.in_transaction:
+        raise RuntimeError("write outside transaction")
+
+
 class Journal:
     def __init__(self, path, account, market):
         self.lock = RLock()
@@ -80,8 +85,7 @@ class Journal:
 
     @staticmethod
     def write(db, kind, event):
-        if not db.in_transaction:
-            raise RuntimeError("write outside transaction")
+        require_transaction(db)
         last = db.execute(
             "SELECT seq,hash FROM events ORDER BY seq DESC LIMIT 1"
         ).fetchone()
@@ -111,6 +115,7 @@ class Journal:
 
     @classmethod
     def fence(cls, db, reason, **detail):
+        require_transaction(db)
         db.execute("UPDATE control SET stopped=1,reason=?,epoch=epoch+1", (reason,))
         # A standalone recorder may not have initialized the ledger yet.
         if db.execute(
