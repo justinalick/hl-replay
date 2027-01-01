@@ -143,8 +143,11 @@ def compare(
     if priority_bps:
         arms += [("repost", 0)] + [("passive", v) for v in priority_bps]
     for arm, rate in arms:
-        if not isfinite(rate) or rate < 0 or round(rate, 4) != rate:
+        if (isinstance(rate, bool) or getattr(getattr(rate, "dtype", None), "kind", None) == "b"
+                or not isfinite(rate) or rate < 0 or round(rate, 4) != rate):
             raise ValueError("invalid priority rate")
+        # Simulate and report the same scalar, including in the break-even calculation.
+        rate = float(rate)
         strategy = Policy(arm)
         sim = replay.simulate(
             strategy,
