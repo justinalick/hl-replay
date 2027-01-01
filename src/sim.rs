@@ -1029,6 +1029,8 @@ struct State {
     outranked: VecDeque<(u64, OrderId)>,
     /// The last batch of the block, while `outranked` is not empty.
     batch: Option<Batch>,
+    /// First and last stream positions of the block being ranked.
+    rank_bounds: (u64, u64),
 }
 
 impl State {
@@ -1055,6 +1057,13 @@ impl State {
         copy
     }
 
+    /// The clock alone may name several heights. Only the ranks from
+    /// events of this block can affect its taker order.
+    fn ranked_here(&self, t: &RankedTaker) -> bool {
+        let (first, last) = self.rank_bounds;
+        (first..=last).contains(&t.last_seq)
+    }
+
     /// Whether this batch's hypothetical GTC and IOC orders run after its
     /// historical takers: from the fees' launch, in a block where a taker
     /// paid one, or in every block when the data does not say.
@@ -1066,7 +1075,8 @@ impl State {
                 || self
                     .ranked
                     .as_ref()
-                    .is_some_and(|r| r.contains_key(&b.ts_ns)))
+                    .and_then(|r| r.get(&b.ts_ns))
+                    .is_some_and(|ts| ts.iter().any(|t| self.ranked_here(t))))
     }
 
     /// Take the paying IOC orders due in this batch, at the start of its
@@ -1081,8 +1091,9 @@ impl State {
             return;
         }
         let takers = self.ranked.as_ref().and_then(|r| r.get(&b.ts_ns));
+        let in_block = || takers.into_iter().flatten().filter(|t| self.ranked_here(t));
         // Paid, but by whom is not known: behind all of them.
-        let unknown = takers.is_none()
+        let unknown = in_block().next().is_none()
             && if self.ranked.is_some() && self.paid.is_none() {
                 false
             } else {
@@ -1105,10 +1116,7 @@ impl State {
                 {
                     after
                 } else {
-                    let after = outranked_until(
-                        takers.into_iter().flatten().map(|t| (t.last_seq, t.rate)),
-                        rate,
-                    );
+                    let after = outranked_until(in_block().map(|t| (t.last_seq, t.rate)), rate);
                     last_rank = Some((rate, after));
                     after
                 };
@@ -1788,6 +1796,18 @@ impl<'a> Simulator<'a> {
     /// Run the next block with the hypothetical orders. `None` at the end of
     /// input and after the first error.
     pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
+        if !self.st.pending.is_empty() {
+            if let Some(ranks) = &self.st.ranked {
+                let events = self.replay.events();
+                let start = self.replay.position();
+                let first = events.get(start)?;
+                if ranks.contains_key(&first.ts_ns) {
+                    let block =
+                        crate::replay::next_block(events, start, self.replay.blocks_done())?;
+                    self.st.rank_bounds = (first.seq, events[block.end - 1].seq);
+                }
+            }
+        }
         self.replay.step_observed(&mut self.st)
     }
 }
