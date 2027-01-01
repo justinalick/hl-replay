@@ -6,7 +6,9 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -83,6 +85,49 @@ def prune(db, cutoff):
         db.execute("DELETE FROM events WHERE recv<?", (cutoff,))
 
 
+@contextmanager
+def _export_lock(root):
+    """Exclude other exporters from cleanup through publication, even across tapes."""
+    path = root.with_name(f".{root.name}.hyperghost-export.lock")
+    busy = FileExistsError(f"export already in progress: {root}")
+    if os.name == "nt":
+        # Delete on last close, including process termination.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY
+        try:
+            fd = os.open(path, flags)
+        except (FileExistsError, PermissionError):
+            if path.exists():
+                raise busy from None
+            raise
+        try:
+            yield
+        finally:
+            os.close(fd)
+        return
+
+    import fcntl
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            entry = path.lstat()
+        except (BlockingIOError, FileNotFoundError):
+            raise busy from None
+        # A previous owner may have unlinked this inode after our open.
+        if not os.path.samestat(entry, os.fstat(fd)):
+            raise busy
+        if not stat.S_ISREG(entry.st_mode) or entry.st_size:
+            raise busy
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
 def export(db, out):
     """Write the tape as Parquet. ``out`` appears only once the export is complete.
 
@@ -90,13 +135,21 @@ def export(db, out):
     last inside it, and the directory is renamed into place. A failure removes the
     staging directory, so a retry to the same path works. A retry also removes
     staging directories that a killed export to the same name left behind.
+    A concurrent export to the same destination raises FileExistsError.
     """
-    import polars as pl
-
     root = Path(out)
     if root.exists():
         raise FileExistsError(f"export destination exists: {root}")
     root.parent.mkdir(parents=True, exist_ok=True)
+    with _export_lock(root):
+        if root.exists():
+            raise FileExistsError(f"export destination exists: {root}")
+        return _export_locked(db, root)
+
+
+def _export_locked(db, root):
+    import polars as pl
+
     # Audit R5e: polars globs such as parent/**/*.parquet also match hidden
     # directories, so remove what a killed export to this name left behind.
     for stale in root.parent.glob(glob.escape(f".{root.name}.partial-") + "*"):

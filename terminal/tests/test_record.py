@@ -293,6 +293,38 @@ def _tape(tmp_path, rows=3):
     return db
 
 
+def test_competing_export_cannot_discard_first_batch(tmp_path, monkeypatch):
+    import polars as pl
+
+    out = tmp_path / "exports" / "out"
+    write = pl.DataFrame.write_parquet
+    competing = False
+    attempts = []
+
+    def overlap(self, *args, **kwargs):
+        nonlocal competing
+        if competing:
+            raise OSError("competing write failed")
+        write(self, *args, **kwargs)
+        if not attempts:
+            competing = True
+            with (
+                closing(store.open_db(tmp_path / "tape")) as other,
+                pytest.raises(OSError) as error,
+            ):
+                store.export(other, out)
+            attempts.append(error.value)
+            competing = False
+
+    monkeypatch.setattr(pl.DataFrame, "write_parquet", overlap)
+    with closing(_tape(tmp_path, rows=10001)) as db:
+        assert store.export(db, out) == 10001
+    assert json.loads((out / "manifest.json").read_text())["rows"] == 10001
+    assert pl.read_parquet(out / "**" / "*.parquet").height == 10001
+    assert isinstance(attempts[0], FileExistsError)
+    assert list(out.parent.iterdir()) == [out]
+
+
 def test_export_has_umask_permissions(tmp_path):
     # Audit R5d: the staged directory must not keep mkdtemp's mode 0700.
     import os
