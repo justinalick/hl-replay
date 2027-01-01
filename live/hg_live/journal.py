@@ -44,19 +44,24 @@ class Journal:
         CREATE INDEX IF NOT EXISTS unprojected ON events(kind) WHERE kind='private';
         CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
           epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
-        INSERT OR IGNORE INTO control VALUES(1,0,1,'boot',0);
         """)
-        db.execute(
-            "INSERT OR IGNORE INTO binding VALUES(1,?,?,1)", (self.account, market)
-        )
-        if tuple(db.execute("SELECT * FROM binding").fetchone()) != (
-            1,
-            self.account,
-            market,
-            1,
-        ):
+        try:
+            # Only an empty store can acquire an owner. Reconstructing a
+            # missing control row could give an old writer its epoch back.
+            with self.tx():
+                binding = db.execute("SELECT * FROM binding").fetchone()
+                control = db.execute("SELECT * FROM control").fetchone()
+                if binding is None and not db.execute("SELECT 1 FROM events LIMIT 1").fetchone():
+                    if control is None:
+                        db.execute("INSERT INTO control VALUES(1,0,1,'boot',0)")
+                    elif tuple(control) != (1, 0, 1, "boot", 0):
+                        raise ValueError("journal missing binding")
+                    db.execute("INSERT INTO binding VALUES(1,?,?,1)", (self.account, market))
+                elif not binding or not control or tuple(binding) != (1, self.account, market, 1):
+                    raise ValueError("journal scope or schema")
+        except BaseException:
             db.close()
-            raise ValueError("journal scope or schema")
+            raise
 
     def initialize(self, schema):
         # sqlite3.executescript implicitly commits a pending transaction.
