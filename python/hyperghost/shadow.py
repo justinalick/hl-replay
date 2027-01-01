@@ -112,11 +112,17 @@ def parity(replay, path):
             makers = takers = 0
             for i, r in enumerate(chain((first,), map(json.loads, f))):
                 if (
-                    schema not in (1, 2)
+                    not isinstance(r, dict)
+                    or type(r.get("schema")) is not int
+                    or schema not in (1, 2)
                     or r["schema"] != schema
-                    or not r["valid"]
-                    or r["intent"] != order
+                    or r.get("valid") is not True
+                    or r.get("intent") != order
+                    or type(r.get("depth")) is not int
+                    or r["depth"] <= 0
+                    or not isinstance(r.get("head"), list)
                     or not r["head"]
+                    or type(r["head"][0]) is not int
                     or r["head"][0] < prev
                 ):
                     error = {"state": "invalid", "row": i}
@@ -128,8 +134,10 @@ def parity(replay, path):
                 outcome = r.get("outcome")
                 if schema == 2:
                     if (
-                        r.get("sequence") != i
+                        type(r.get("sequence")) is not int
+                        or r["sequence"] != i
                         or r.get("offsets") != [makers, takers]
+                        or any(type(n) is not int for n in r["offsets"])
                         or not outcome
                         or (makers and outcome["taker_fills"])
                     ):
