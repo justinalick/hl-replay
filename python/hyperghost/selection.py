@@ -144,7 +144,11 @@ def audit(
     """Signed maker markouts in quote units. Exact-position arm has no simulated clock."""
     if not isinstance(include_trace, bool):
         raise ValueError("include_trace must be a boolean")
-    if isinstance(count, bool) or isinstance(seed, bool):
+
+    def flag(value):
+        return isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b"
+
+    if flag(count) or flag(seed):
         raise ValueError("expected integer count and seed")
     try:
         count, seed = index(count), index(seed)
@@ -152,7 +156,7 @@ def audit(
         raise ValueError("expected integer count and seed") from exc
     if not 0 <= seed < 2**64 or not 0 < count < 2**64:
         raise ValueError("expected an unsigned seed and a positive sample count")
-    if isinstance(fee_bps, (bool, str, bytes)) or not isfinite(fee_bps):
+    if flag(fee_bps) or isinstance(fee_bps, (str, bytes)) or not isfinite(fee_bps):
         raise ValueError("expected a finite fee in basis points")
     fee_bps = float(fee_bps)
     if isinstance(horizons, (str, bytes)):
