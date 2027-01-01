@@ -7,7 +7,7 @@
 //! [`Runner`](crate::strategy::Runner) at several latencies to price each
 //! extra block.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::Book;
 use crate::event::{Class, Event, EventKind, RemoveReason, Side};
@@ -65,9 +65,8 @@ struct Waiting {
 
 #[derive(Default)]
 struct PxSeen {
-    existed: bool,
-    filled: bool,
-    canceled: bool,
+    opening: u32,
+    filled: u32,
 }
 
 #[derive(Default)]
@@ -76,6 +75,8 @@ struct ReactState {
     waiting: Vec<Waiting>,
     /// Per (side, price) touched in this block.
     seen: FxHashMap<(usize, i64), PxSeen>,
+    /// Live order ids added since the last block boundary.
+    added: FxHashSet<u64>,
     fill_side: [bool; 2],
     /// Reactions found in this block: index into `waiting`.
     hit: Vec<usize>,
@@ -108,21 +109,25 @@ impl Observer for ReactState {
     fn on_event(&mut self, book: &Book, e: &Event) {
         let key = (si(e.side), e.px.0);
         let seen = self.seen.entry(key).or_insert_with(|| PxSeen {
-            existed: book.level(e.side, e.px).is_some(),
-            ..PxSeen::default()
+            opening: book.level(e.side, e.px).map_or(0, |level| level.count),
+            filled: 0,
         });
         match e.kind {
-            EventKind::Remove {
-                reason: RemoveReason::Fill,
+            EventKind::Add { .. } => {
+                self.added.insert(e.oid);
             }
-            | EventKind::Fill { .. } => {
-                seen.filled = true;
-                self.fill_side[key.0] = true;
+            EventKind::Remove { reason } => {
+                let added = self.added.remove(&e.oid);
+                if reason == RemoveReason::Fill {
+                    self.fill_side[key.0] = true;
+                    // Only orders resting at the start can clear the opening level.
+                    if !added {
+                        seen.filled += 1;
+                    }
+                }
             }
-            // A trade followed by any non-fill removal, including a
-            // system cancel, does not establish that fills swept the level.
-            EventKind::Remove { .. } => seen.canceled = true,
-            _ => {}
+            EventKind::Fill { .. } => self.fill_side[key.0] = true,
+            EventKind::Resize { .. } => {}
         }
         // An owner action at a waiting price is a reaction.
         let owner = matches!(
@@ -167,13 +172,7 @@ impl Observer for ReactState {
             let mut swept: Vec<Px> = self
                 .seen
                 .iter()
-                .filter(|&(&(ks, px), v)| {
-                    ks == s
-                        && v.existed
-                        && v.filled
-                        && !v.canceled
-                        && book.level(side, Px(px)).is_none()
-                })
+                .filter(|&(&(ks, _), v)| ks == s && v.opening != 0 && v.filled == v.opening)
                 .map(|(&(_, px), _)| Px(px))
                 .collect();
             let sweep = !swept.is_empty();
@@ -192,6 +191,7 @@ impl Observer for ReactState {
             });
         }
         self.seen.clear();
+        self.added.clear();
         self.fill_side = [false; 2];
         self.hit = hit;
         self.hit.clear();
@@ -422,6 +422,55 @@ pub fn markout_sums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_same_block_cancel_does_not_disqualify_filled_opening_orders() {
+        let mut book = Book::default();
+        book.add(1, Side::Bid, Px(100), Sz(1), None).unwrap();
+        let add = Event {
+            ts_ns: 1,
+            block: None,
+            seq: 0,
+            oid: 2,
+            side: Side::Bid,
+            px: Px(100),
+            kind: EventKind::Add {
+                sz: Sz(1),
+                insert_before: None,
+            },
+            class: Class::Maker,
+        };
+        for (canceled, filled, expected) in [(2, 1, 1), (1, 2, 0)] {
+            let cancel = Event {
+                seq: 1,
+                oid: canceled,
+                kind: EventKind::Remove {
+                    reason: RemoveReason::SystemCancel(1),
+                },
+                class: Class::Taker,
+                ..add
+            };
+            let fill = Event {
+                seq: 2,
+                oid: filled,
+                kind: EventKind::Fill {
+                    before: Sz(1),
+                    after: Sz(0),
+                },
+                ..cancel
+            };
+            let remove = Event {
+                seq: 3,
+                kind: EventKind::Remove {
+                    reason: RemoveReason::Fill,
+                },
+                ..fill
+            };
+            let d = reaction_delays(book.clone(), &[add, cancel, fill, remove]).unwrap();
+            assert_eq!(d.sweeps[0][0], expected);
+            assert_eq!(d.placebo[0][0], 0);
+        }
+    }
 
     #[test]
     fn a_partial_fill_then_a_nontrade_removal_is_not_a_sweep() {
