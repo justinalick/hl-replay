@@ -1,7 +1,7 @@
 """Streaming displayed-depth overlap and maker-side realized markouts."""
 
 from collections import defaultdict, deque
-from decimal import Decimal
+from decimal import Decimal, getcontext, localcontext
 from math import isfinite
 
 from .markouts import Print, Stats
@@ -136,6 +136,15 @@ class Market:
                                 s[key + "_kept"] += p * min(size, now.get(p, 0))
 
     def step(self, row, clock):
+        # Keep the usual working precision for notional buckets, midpoints
+        # and fees even when the embedding application rounds more heavily.
+        if getcontext().prec < 28:
+            with localcontext() as context:
+                context.prec = 28
+                return self._step(row, clock)
+        return self._step(row, clock)
+
+    def _step(self, row, clock):
         kind, data = row["kind"], row["data"]
         if kind == "gap":
             self.reset("gaps")
@@ -255,7 +264,9 @@ class Market:
                 else ratio(s["delay"], n * MS),
             }
             if self.marks:
-                out.update(self.marks[h].report())
+                with localcontext() as context:
+                    context.prec = max(28, context.prec)
+                    out.update(self.marks[h].report())
             else:
                 out["band_bps"] = self.band
                 for side in ("bids", "asks"):
