@@ -393,6 +393,10 @@ def markout(db, alert, horizon):
             return None
         if t is None:
             continue
+        # Receipt stamps need no payload. A pre-target watermark cannot
+        # exclude any candidate at or after the target. Still honor gaps.
+        if field == "recv" and t * MS < target:
+            continue
         data = json.loads(payload)
         t = stamp({field: t, "data": data}, field)
         if t < watermark or data.get("bootstrap"):
