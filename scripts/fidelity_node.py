@@ -166,6 +166,8 @@ def boot(cells, num, den, reps=2000, seed=1):
                 d += c[den]
         if d:
             vals.append(n / d)
+    if not vals:
+        return (float("nan"), float("nan"))
     vals.sort()
     return (vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1])
 
@@ -192,12 +194,19 @@ def clock_boot(cells, num, den, reps=2000, seed=1):
         n, d = map(sum, zip(*rng.choices(buckets, k=len(buckets))))
         if d:
             vals.append(n / d)
+    if not vals:
+        return (float("nan"), float("nan"))
     vals.sort()
     return (vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1])
 
 
 def pct(x):
-    return f"{100 * x:.1f}%"
+    return "n/a" if x != x else f"{100 * x:.1f}%"
+
+
+def with_interval(value, bounds):
+    lo, hi = bounds
+    return pct(value) if lo != lo else f"{pct(value)} [{100 * lo:.1f}, {100 * hi:.1f}]"
 
 
 def report(src, out_json=None):
@@ -210,8 +219,7 @@ def report(src, out_json=None):
     draw = clock_boot if basis == UTC_BUCKETS else boot
 
     def ci(cs, num, den):
-        lo, hi = draw(cs, num, den)
-        return f"{pct(ratio(cs, num, den))} [{100 * lo:.1f}, {100 * hi:.1f}]"
+        return with_interval(ratio(cs, num, den), draw(cs, num, den))
 
     bucket_description = ("five-minute UTC clock buckets of add time, shared by all coins and parts"
                           if basis == UTC_BUCKETS else
@@ -298,7 +306,7 @@ def report(src, out_json=None):
               f"{res['pooled']['perps']['false_fills_ahead']:,}."]
     pw = [w for w in s["windows"] if ":" not in w["coin"]]
     tot = sum(w["maker_traded_usd"] for w in pw)
-    share = {k: sum(w[k] for w in pw) / tot for k in
+    share = {k: sum(w[k] for w in pw) / tot if tot else float("nan") for k in
              ("eligible_traded_usd", "paid_priority_traded_usd", "one_block_traded_usd")}
     res["maker_traded_share"] = share
     lines += [f"- Share of all maker fill notional: held-out-eligible orders {pct(share['eligible_traded_usd'])}, "

@@ -118,7 +118,7 @@ def summary(cells):
         d = draws(cells, key)
         r[name + "_ci"] = interval(
             ratio(sum(x[0] for x in rep), sum(x[1] for x in rep)) for rep in zip(*d.values())
-        )
+        ) if len({(c["day"], c["clock"]) for c in cells}) > len(d) else [float("nan")] * 2
     # How much one five-minute bucket carries.
     by = {}
     for c in cells:
@@ -137,8 +137,10 @@ def difference(cells, first, last):
     d = draws(cells, "twin")
     a, b = (ratio(sum(c["twin"] for c in cells if c["day"] == x),
                   sum(c["real"] for c in cells if c["day"] == x)) for x in (first, last))
-    return {"points": b - a,
-            "ci": interval(ratio(*y) - ratio(*x) for x, y in zip(d[first], d[last]))}
+    bounds = interval(ratio(*y) - ratio(*x) for x, y in zip(d[first], d[last]))
+    if any(len({c["clock"] for c in cells if c["day"] == day}) < 2 for day in (first, last)):
+        bounds = [float("nan")] * 2
+    return {"points": b - a, "ci": bounds}
 
 
 def pct(x):
@@ -187,8 +189,10 @@ def report(paths, *, legacy_relative=False):
     for name, g in res["groups"].items():
         if "difference" in g:
             x = g["difference"]
-            out.append(f"| {name} | {100 * x['points']:+.1f} "
-                       f"[{100 * x['ci'][0]:+.1f}, {100 * x['ci'][1]:+.1f}] |")
+            points, (lo, hi) = x["points"], x["ci"]
+            label = "n/a" if points != points else f"{100 * points:+.1f}"
+            bounds = "" if lo != lo else f" [{100 * lo:+.1f}, {100 * hi:+.1f}]"
+            out.append(f"| {name} | {label}{bounds} |")
     out += ["", "## How much one five-minute bucket carries", "",
             "| Orders | Day | Buckets | Largest bucket's share of real fills | Fill recall without it |",
             "|---|---|---:|---:|---:|"]
