@@ -184,6 +184,7 @@ class ShadowLimits:
 
     def reserve(self, client, strategy, lots, *, cut):
         """Atomically check and reserve. Caller must retire stale cuts."""
+        _integer(cut)  # A rounded watermark can compare equal to a later cut.
         intent = Order(client, None, strategy, lots, "pending")
         with self._lock:
             if self._current is None or cut != self._cut:
