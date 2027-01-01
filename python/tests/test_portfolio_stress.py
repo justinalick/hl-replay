@@ -4,6 +4,10 @@ from hyperghost.portfolio_stress import Shock, stress
 from hyperghost.portfolio_margin import Margin
 
 
+def test_one_offline_symbol_is_one_market():
+    assert Shock(offline="BTC").offline == ("BTC",)
+
+
 def test_joint_scenario_leaves_actual_account_intact():
     a = Margin(
         {"pool": 200},
