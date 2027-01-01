@@ -118,7 +118,7 @@ use crate::event::{Class, Event, EventKind, Side};
 use crate::node::{self, Checkpoint, LiveDecoder, NodeReader, PaidTaker};
 use crate::num::{Px, Scale, Sz};
 use crate::sim::{
-    Flow, PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_end, event_sizes,
+    Flow, PRIORITY_FEES_LIVE_NS, Queue, RankedTaker, Tif, alo_window_open, event_sizes,
     ioc_lead_blocks, lots_offered, note_block_time, outbid_tail, outranked_until, priority_key,
 };
 use crate::source::height_in_name;
@@ -2873,7 +2873,7 @@ impl Live {
             return;
         }
         let (ts, young) = (self.head_ts, &mut self.young[k]);
-        while young.front().is_some_and(|&(t, _)| alo_window_end(t) <= ts) {
+        while young.front().is_some_and(|&(t, _)| !alo_window_open(t, ts)) {
             young.pop_front();
         }
         young.extend(
@@ -3138,7 +3138,7 @@ impl Live {
             if v.rate > 0 {
                 let young: FxHashMap<u64, u64> = self.young[v.market]
                     .iter()
-                    .filter(|&&(t, _)| alo_window_end(t) > ts)
+                    .filter(|&&(t, _)| alo_window_open(t, ts))
                     .map(|&(t, o)| (o, t))
                     .collect();
                 // An order whose block's rates were not read may have paid
