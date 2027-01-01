@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Python strategy callbacks reject boolean order identifiers, prices and quantities. Simulation rejects boolean fees, priority rates, reference prices, latencies and seeds, and caps post-only priority rates at 100%. Measured delays require whole sample timestamps and block counts. Rolling fee cuts must be chronological even within one day. Backtest reports check replay bounds and funding timestamps.
+
 - CLI reports reject mixed directory and explicit file inputs and conflicting market selections or size precision. Research source and option JSON must contain objects with unique fields and finite numbers. MCP tools now reject extra arguments and values outside their published schemas. Refreshing a changed MCP window successfully expires its previous ID.
 - The terminal recorder refuses to initialize a nonempty database without a recognized tape schema. An explicit empty market filter now matches no markets. Execution requires a buy or sell side and a valid integer sequence when supplied. Invalid feed collections break continuity. Inexact numeric context amounts are recorded as decimal strings.
 - The offline OMS requires persistent journal and throttle files, integer writer epochs and integer lot counts. Use Ledger.step for local actions and ingest venue outcomes as evidence. Malformed transfer addresses and lot counts in the replay tail now block restart. A verified checkpoint remains the baseline for earlier events. Every restart begins inhibited.
@@ -195,6 +197,8 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- Simulation records the fees, block delays and seeds it used and applies priority leads before saturating arrival blocks. Backtests preserve small fees when inventory offsets cash. Execution traces identify late cancel misses on rejected and expired orders. Shadow comparisons use accepted maker ticks, check reported liquidity roles and validate snapshot flags and depth.
 
 - CLI commands find the checkpoints of extracted archives. Execution reports signal failed stdout writes and concurrent calls keep their own help context. Forecast JSON identifies the scale and checkpoint coverage. Holdout excludes off-book pairs identified by either leg and refuses conflicting order variants. MCP loads refresh changed files, resolve a full stream name once and retain the requested simulation settings in results.
 - Terminal alerts now respect decimal thresholds and fractional cooldowns. Market reports use a consistent snapshot across pages and distinguish exact prices. A native close with no usable time occupies its block slot without supplying a price. A scheduled exchange-clock sweep stops at an untimed book. Event reports sum offsetting trades before rounding. Failed exports release their read snapshots.
@@ -260,6 +264,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- The simulator compacts batched replacements once per phase, reuses repeated priority rankings, skips idle maker work and collects fill heights during replay. Repeated seed sweeps reuse measured delay summaries. Fee accounting groups volume by scale, and execution traces copy fill fields once. Small batches and mixed-rate workloads can see less benefit or run slightly slower.
 
 - Forecast fitting reuses accepted losses and shuffles labels without copying full rows. Holdout sweeps traverse marketable levels once and decode opening status objects directly. Fill review preserves original records without cloning them. Short MCP queue histories retain only the requested prefix.
 - Historical replay skips warmup for markets with no applicable rules. Scheduled execution reuses live queue changes within one read transaction. Terminal reports reuse endpoint price maps and print amounts. Tape pages are decoded while reading rows to reduce peak memory.
