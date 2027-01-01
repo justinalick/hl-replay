@@ -99,6 +99,8 @@ def _decode(message, recv, coins):
         return []
     data = message["data"]
     result = []
+    if channel == "trades" and not isinstance(data, list):
+        raise MalformedFrame("expected a trade array")
     for row in data if channel == "trades" else [data]:
         c = row["coin"]
         if c not in coins:
@@ -113,9 +115,14 @@ def _decode(message, recv, coins):
                 "tid": integer(row["tid"]),
             }
         elif channel == "l2Book":
-            bids, asks = row["levels"]
+            sides = row["levels"]
+            if not isinstance(sides, list) or len(sides) != 2:
+                raise MalformedFrame("expected two book sides")
+            bids, asks = sides
 
             def levels(side):
+                if not isinstance(side, list):
+                    raise MalformedFrame("expected a book level array")
                 return [[positive(x["px"]), positive(x["sz"])] for x in side]
 
             body = {"bids": levels(bids), "asks": levels(asks)}
