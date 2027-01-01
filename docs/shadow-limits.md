@@ -18,7 +18,9 @@ execution that one source reported with the wrong size: the limits stay
 blocked even after every source agrees on the corrected one.
 
 Call reserve("unique-client", "maker", 5, cut=42) before accepting a
-shadow intent. True reserves five buy lots atomically across threads.
+shadow intent. Pass the integer watermark of the current cut. A float
+or boolean raises `ValueError`, even if it compares equal to that integer.
+True reserves five buy lots atomically across threads.
 Negative lots sell. False means a limit would be breached. A buy is checked
 against the maximum and a sell against the minimum, so an account already
 past its limit can still reserve the order that reduces it. A reservation
