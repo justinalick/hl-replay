@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import chain
 
-from .account import Reconciliation, _integer, _key
+from .account import Reconciliation, _executions, _integer, _key
 
 
 @dataclass(frozen=True)
@@ -39,13 +39,6 @@ def _conflicts(old, new):
     )
 
 
-def _executions(fills):
-    totals = {}
-    for fill in fills:
-        totals[fill.oid] = totals.get(fill.oid, 0) + abs(fill.lots)
-    return totals
-
-
 class InhibitAudit:
     """Ordered monotonic timestamps, one writer, complete cumulative account cuts."""
 
@@ -69,6 +62,14 @@ class InhibitAudit:
         self._suspect_fills = set()
         self._dispositions = {}
         self._clear = None
+
+    def _remember_pending(self, order, executed):
+        # A larger estimate from another source or a later cut cannot
+        # relax a previously observed pending limit.
+        limit = abs(order.remaining) + executed
+        self._pending_limits[order.client] = min(
+            limit, self._pending_limits.get(order.client, limit)
+        )
 
     def _advance(self, now):
         if _integer(now) < self._last:
@@ -116,13 +117,19 @@ class InhibitAudit:
         if view.cut >= prev.cut:
             self._suspect_fills.update(view.fills)
             self._suspect_fills.update(report.disputed_fills)
+            paired = set()
+            for _, order, prior in report.disputed_pending:
+                self._remember_pending(order, prior)
+                paired.add(order)
             for order in chain(view.orders, report.disputed_orders):
-                if order.state == "pending" and order.client not in self._pending_limits:
+                # Also handle legacy disputes without source totals. A
+                # matching local row still needs its own independent bound.
+                if order.state == "pending" and (
+                    order not in paired or orders.get(order.client) == order
+                ):
                     if executed is None:
                         executed = _executions(view.fills)
-                    self._pending_limits[order.client] = (
-                        abs(order.remaining) + executed.get(order.oid, 0)
-                    )
+                    self._remember_pending(order, executed.get(order.oid, 0))
                 history = self._suspect.setdefault(order.client, {})
                 # A proposed clean resolution must match the evidence. A bad
                 # proposal should still allow a later correction.

@@ -125,6 +125,34 @@ def test_an_order_sent_after_the_stop_is_reported_even_when_clear():
     assert result.post_inhibit_orders == (late,)
 
 
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("other_leaves, clears", [(None, True), (5, True), (4, False)])
+def test_remote_pending_leaves_use_their_own_executions(swap, other_leaves, clears):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, 0)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    first = Fill("first", "v", 3)
+    pending = replace(bid, state="pending", remaining=2)
+    partial = replace(start, cut=2, orders=(pending,), fills=(first,), position=3)
+    other = replace(empty, cut=2)
+    if other_leaves is not None:
+        other = replace(other, orders=(replace(pending, remaining=other_leaves),))
+    sources = (other, partial) if swap else (partial, other)
+    assert audit.observe(2, journal.reconcile(2, start.balances, *sources)).issues
+
+    last = Fill("last", "v", 2)
+    done = replace(bid, remaining=0, state="filled")
+    for event in (first, last, done):
+        journal.ingest(*scope, event)
+    final = replace(start, cut=3, orders=(done,), fills=(first, last), position=5)
+    proof = audit.observe(3, journal.reconcile(3, start.balances, final, final))
+    if clears:
+        assert proof.cleared_ns == 3 and not proof.issues
+    else:
+        assert proof.cleared_ns is None and "pending quantity exceeded" in proof.issues
+
+
 def test_disputed_new_order_cannot_disappear_on_recovery():
     empty = replace(start, orders=())
     audit = InhibitAudit(0, Reconciliation(empty, ()))
@@ -203,6 +231,31 @@ def test_remote_only_execution_must_be_recovered_before_clearance(source):
     proof = replace(remote, cut=4, orders=(done,))
     result = audit.observe(4, rebuilt.reconcile(4, start.balances, proof, proof))
     assert result.cleared_ns == 4 and result.post_inhibit_fills == (fill,)
+
+
+@pytest.mark.parametrize("oms_lots, venue_lots", [(5, 7), (7, 5)])
+@pytest.mark.parametrize("filled", [5, 7])
+def test_disputed_pending_limits_must_all_hold(oms_lots, venue_lots, filled):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, 0)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    pending = replace(bid, oid=None, state="pending", remaining=oms_lots)
+    oms = replace(start, cut=2, orders=(pending,))
+    venue = replace(oms, orders=(replace(pending, remaining=venue_lots),))
+    assert audit.observe(2, journal.reconcile(2, start.balances, oms, venue)).issues
+
+    hit = Fill("t", "v", filled)
+    done = replace(bid, remaining=0, state="filled")
+    for event in (hit, done):
+        journal.ingest(*scope, event)
+    final = replace(start, cut=3, orders=(done,), fills=(hit,), position=filled)
+    proof = audit.observe(3, journal.reconcile(3, start.balances, final, final))
+    if filled == 5:
+        assert proof.cleared_ns == 3
+    else:
+        assert proof.cleared_ns is None and proof.unresolved == ("bid",)
+        assert "pending quantity exceeded" in proof.issues
 
 
 def test_unrelated_remote_snapshot_does_not_add_order_history():
