@@ -171,6 +171,11 @@ jobs:
         if: ${{ !cancelled() }}
       - run: pytest -q python/tests
         if: ${{ !cancelled() }}
+      # The rehearsal workflow is path-filtered. Exercise its pure Python
+      # strategy adapter when the replay engine or bindings change too.
+      - name: Rehearsal strategy matches the installed replay engine
+        run: PYTHONPATH=live pytest -q live/tests/test_core.py
+        if: ${{ !cancelled() }}
       # The MCP server (mcp/) runs on the bindings just built.
       - run: cmp LICENSE-MIT mcp/licenses/LICENSE-MIT && cmp LICENSE-APACHE mcp/licenses/LICENSE-APACHE
         if: ${{ !cancelled() }}

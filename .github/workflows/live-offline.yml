@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'live/**'
+      - 'tests/fixtures/node_hip3/**'  # live/tests/test_ledger.py
       - '.github/workflows/live-offline.yml'
   push:
     branches: [main]
     paths:
       - 'live/**'
+      - 'tests/fixtures/node_hip3/**'  # live/tests/test_ledger.py
       - '.github/workflows/live-offline.yml'
 permissions:
   contents: read
