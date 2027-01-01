@@ -927,6 +927,15 @@ class _Http:
                 resp.close()
                 raise FetchError(f"{url}: the server ignored the Range header (HTTP {resp.status}); "
                                  "range reads are required")
+            # Message.get returns only the first occurrence of a field.
+            if hasattr(resp.headers, "get_all"):
+                if len(resp.headers.get_all("Content-Range", [])) > 1:
+                    resp.close()
+                    raise FetchError(f"{url}: multiple Content-Range headers")
+                lengths = resp.headers.get_all("Content-Length", [])
+                if len({v.strip().lstrip("0") for v in lengths}) > 1:
+                    resp.close()
+                    raise FetchError(f"{url}: conflicting Content-Length headers")
             cr = resp.headers.get("Content-Range") or ""
             m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", cr.strip())
             if (not m or (int(m.group(1)), int(m.group(2))) != tuple(byte_range)

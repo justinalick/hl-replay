@@ -47,6 +47,12 @@ def get(name, byte_range=None):
                 if r.status != 206:
                     raise SystemExit(f"{name}: no range support")
                 first, last = byte_range
+                if hasattr(r.headers, "get_all"):
+                    if len(r.headers.get_all("Content-Range", [])) > 1:
+                        raise SystemExit(f"{name}: multiple Content-Range headers")
+                    lengths = r.headers.get_all("Content-Length", [])
+                    if len({v.strip().lstrip("0") for v in lengths}) > 1:
+                        raise SystemExit(f"{name}: conflicting Content-Length headers")
                 value = r.headers.get("Content-Range") or ""
                 match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", value.strip(), re.I | re.ASCII)
                 if (not match or (int(match[1]), int(match[2])) != byte_range
