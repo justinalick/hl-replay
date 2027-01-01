@@ -178,8 +178,8 @@
 
 ### Fixed
 
-- After an unbound cancellation, `ShadowLimits` keeps the disputed pending side and quantity to check late executions.
-- At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. The liquidator rechecks pool health even when an order was refused. Dead-man expiry also withdraws pending cancellations after a fill.
+- After an unbound cancellation, `ShadowLimits` keeps the disputed pending side and quantity to check late executions. Exposure and withdrawal checks include orders awaiting cancellation.
+- At a liquidation cut every breached pool blocks discretionary orders before the first liquidation callback. The liquidator rechecks health between legs and pools even when an order was refused. Dead-man expiry also withdraws pending cancellations after a fill.
 - `FrameGuard` keeps wall-clock observations made during silence across a rollback. A portfolio fork carries the trace of its own active orders and their submission times.
 - Rolling fee history accepts its own exact fractional volumes. Exit costs preserve fees at low decimal precision. Holdout markouts retain half ticks on wide price grids.
 - Multi-window quote feeds allow quiet checkpoints between active windows. A trace keeps order state separate across portfolios and records submission before cancellation even when an earlier hook cancels immediately.
@@ -196,7 +196,7 @@
 
 ### Changed results
 
-- The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. The historical study has not been rerun.
+- The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. Sizing waits for a positive bid and ask. The historical study has not been rerun.
 - Equal queue depths share a fill-curve bin. Cohort recovery includes exact 50% and 90% ties. Lead-lag correlation is undefined when either return series is constant.
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
