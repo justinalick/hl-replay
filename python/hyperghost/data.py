@@ -42,6 +42,7 @@ import shutil
 import struct
 import tempfile
 import zlib
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -1067,14 +1068,20 @@ class _GzipOut:
     def __init__(self, path, level):
         self.fh = open(path, "wb")
         # mtime=0 and no filename make the bytes deterministic.
-        self.gz = gzip.GzipFile(filename="", mode="wb", fileobj=self.fh, mtime=0, compresslevel=level)
+        try:
+            self.gz = gzip.GzipFile(filename="", mode="wb", fileobj=self.fh, mtime=0, compresslevel=level)
+        except BaseException:
+            self.fh.close()
+            raise
 
     def write(self, b):
         self.gz.write(b)
 
     def close(self):
-        self.gz.close()
-        self.fh.close()
+        try:
+            self.gz.close()
+        finally:
+            self.fh.close()
 
 
 def _sha256(path):
@@ -1132,9 +1139,7 @@ class _XzTar:
 
 def _stream_statuses(http, url, member, seconds, out_path, level):
     """Stream the coin's status archive to the hour's member and keep the window."""
-    out = _GzipOut(out_path, level)
-    body = http.open(url)
-    try:
+    with closing(_GzipOut(out_path, level)) as out, closing(http.open(url)) as body:
         tar = _XzTar(body)
         while True:
             h = tar.take(512)
@@ -1187,9 +1192,6 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
             if remaining == 0:
                 gz.check_end(member)
                 raise FetchError(f"member {member} ended before the window was covered")
-    finally:
-        body.close()
-        out.close()
 
 
 def _other_coin(line, want):
@@ -1228,9 +1230,7 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
     tell a fill past the window from one inside it.
     """
     start, size = _find_tar_member(http, url, member)
-    src = _Member(http, url, start, size)
-    out = _GzipOut(out_path, level)
-    try:
+    with closing(_Member(http, url, start, size)) as src, closing(_GzipOut(out_path, level)) as out:
         gz = _Gz(size, member)
         buf = b""
         res = {"records": 0, "twap": 0, "fills": {}, "late": set(), "offset": start, "size": size}
@@ -1278,9 +1278,6 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
                 out.write(json.dumps(kept, separators=(",", ":")).encode() + b"\n")
                 res["records"] += 1
         return res
-    finally:
-        src.close()
-        out.close()
 
 
 def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fills, late, out_path, level):
@@ -1294,8 +1291,6 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
     window follows it before the stop: the cut then moves back to it.
     """
     start, size = _find_tar_member(http, url, member)
-    src = _Member(http, url, start, size)
-    out = _GzipOut(out_path, level)
     stats = {"new": 0, "remove": 0, "update": 0, "non_monotone": 0, "last_new": 0}
     seen_new, preexisting = set(), set()
 
@@ -1310,7 +1305,7 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
         stats[kind] += 1
         out.write(kept + b"\n")
 
-    try:
+    with closing(_Member(http, url, start, size)) as src, closing(_GzipOut(out_path, level)) as out:
         gz = _Gz(size, member)
         buf = b""
         want = b'"coin":"' + coin.encode() + b'"'
@@ -1364,7 +1359,6 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
                     emit(kept, kind, oid)
         if pending is not None:
             stop = "update"
-        out.close()
         return {
             "records": stats["new"] + stats["remove"] + stats["update"],
             "by_kind": {k: stats[k] for k in ("new", "remove", "update")},
@@ -1375,6 +1369,3 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
             "offset": start,
             "size": size,
         }
-    finally:
-        src.close()
-        out.close()
