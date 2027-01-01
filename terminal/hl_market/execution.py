@@ -82,7 +82,7 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
         or not 0 <= event["recv"] - first["recv"] <= tolerance
     ):
         raise ValueError("stale book at decision")
-    return at, first, decision
+    return event["seq"], first, decision
 
 
 def execute(
@@ -184,7 +184,9 @@ def execute(
         i += 1
 
     inv.observe(quote)
-    if not lag and (execution_policy == "asof" or stamp(quote, clock) == decision):
+    # An earlier book can share the decision's timestamp. Only a decision
+    # made on the close itself can use that close immediately under "next".
+    if not lag and (execution_policy == "asof" or quote["seq"] == at):
         attempt()
     watermark = decision
     stop = None
