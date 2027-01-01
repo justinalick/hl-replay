@@ -152,11 +152,12 @@ class Replay:
         actions = decide(self.policy, frame, state)
         self.trace.append((frame, state, actions))
         if actions:
-            # Shadow validates the entire decision before dispatch. The asset
-            # number only labels the wire payload, which replay discards.
+            # Check the whole decision before submitting its first leg.
+            # Asset numbers only label wire orders, which replay never sends.
             from .gateway import Instrument
 
-            Instrument(frame.market, 0, self.decimals, frame.revision).batch(actions)
+            instrument = Instrument(frame.market, 0, self.decimals, frame.revision)
+            instrument.validate_decision(actions)
         for a in actions:
             if a.kind == "cancel":
                 ctx.cancel(self.ids[a.client])

@@ -26,12 +26,23 @@ class Instrument:
             raise ValueError("perp definition")
         integer(self.revision, 1)
 
-    def order(self, intent):
+    def _order_price(self, intent):
         if intent.kind != "order" or abs(intent.lots) * intent.price < 10_000_000:
             raise ValueError("minimum perp notional")
         p = decimal(intent.price, 6 - self.sz_decimals)
         if "." in p and len(p.replace(".", "").lstrip("0")) > 5:
             raise ValueError("price precision")
+        return p
+
+    def validate_decision(self, actions):
+        """Replay gets nonempty, unique-client tuples from strategy.decide."""
+        if all(a.kind == "cancel" for a in actions):
+            return
+        for action in actions:
+            self._order_price(action)
+
+    def order(self, intent):
+        p = self._order_price(intent)
         return dict(
             a=self.asset,
             b=intent.lots > 0,
