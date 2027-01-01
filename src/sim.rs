@@ -2567,6 +2567,7 @@ struct Twin {
     filled_out: bool,
 }
 fn check_twins(
+    index: &mut PriceIndex<u64>,
     twins: &mut FxHashMap<u64, Twin>,
     retired: &mut Vec<(u64, Twin)>,
     v: &mut Validation,
@@ -2591,8 +2592,11 @@ fn check_twins(
     for (_, t) in retired.drain(..) {
         v.anomalies += t.q.anomalies();
     }
-    twins.retain(|_, t| {
+    twins.retain(|oid, t| {
         if t.removed {
+            if t.filled_out && t.q.remaining > 0 {
+                index.remove(t.q.side, t.q.px, *oid);
+            }
             v.anomalies += t.q.anomalies();
         }
         !t.removed
@@ -2618,11 +2622,14 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
     };
     let mut book = start.clone();
     let mut twins: FxHashMap<u64, Twin> = FxHashMap::default();
+    let mut index = PriceIndex::default();
+    let mut reached = Vec::new();
     for side in [Side::Bid, Side::Ask] {
         for (px, _) in start.levels_best_first(side) {
             for (oid, sz) in start.iter_level_orders(side, px) {
                 if sz.0 > 0 && traded.contains(&oid) {
                     let (_, q) = Queue::in_place_of(start, oid, sz).expect("resting");
+                    index.insert(side, px, oid);
                     twins.insert(oid, twin(q));
                 }
             }
@@ -2639,16 +2646,21 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
                 t.got += t.q.on_event(&book, e);
             }
         }
-        for t in twins.values_mut() {
-            // A filled twin may still collect size owed to it later in the
-            // same block; a canceled one stops at its cancel.
-            if !t.removed || t.filled_out {
-                t.got += t.q.on_event(&book, e);
+        // The same price and crossing rules as the simulator. Filled
+        // queues can retire from the index before their block is checked.
+        let (traded_lots, left) = event_sizes(&book, e);
+        reached.clear();
+        index.reached(e, traded_lots, |oid| reached.push(oid));
+        for &oid in &reached {
+            let t = twins.get_mut(&oid).expect("indexed twin");
+            t.got += t.q.on_flow(e, traded_lots, left, None);
+            if t.q.remaining == 0
+                || (oid == e.oid
+                    && matches!(e.kind, EventKind::Remove { reason } if reason != RemoveReason::Fill))
+            {
+                index.remove(t.q.side, t.q.px, oid);
             }
         }
-        // A terminal removal can carry the final trade itself. A separate
-        // remove after a fill to zero contributes nothing.
-        let traded_lots = event_sizes(&book, e).0;
         book.apply(e)?;
         if traded_lots > 0 {
             if let Some(t) = twins.get_mut(&e.oid) {
@@ -2662,10 +2674,12 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
                 // A previous lifetime can still be owed lots until the
                 // end of this block. Preserve its independent verdict.
                 if let Some(old) = twins.remove(&e.oid) {
+                    index.remove(old.q.side, old.q.px, e.oid);
                     retired.push((e.oid, old));
                 }
                 if sz.0 > 0 && adds.contains(&i) {
                     let (_, q) = Queue::in_place_of(&book, e.oid, sz).expect("just added");
+                    index.insert(e.side, e.px, e.oid);
                     twins.insert(e.oid, twin(q));
                 }
             }
@@ -2682,6 +2696,7 @@ pub fn validate_queue_model(start: &Book, events: &[Event]) -> Result<Validation
         let next = events.get(i + 1);
         if next.is_none_or(|n| n.ts_ns != e.ts_ns || n.block != e.block) {
             check_twins(
+                &mut index,
                 &mut twins,
                 &mut retired,
                 &mut v,
