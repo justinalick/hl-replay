@@ -125,3 +125,31 @@ def test_all_breached_pools_are_fenced_before_the_first_order_callback():
     )
     liq.on_clock(desk)
     assert set(liq.pending) == {Key("X", 0), Key("Y", 0)}
+
+
+@pytest.mark.parametrize("was_breached", [False, True])
+def test_submission_cash_post_changes_next_pool_assessment(was_breached):
+    from hyperghost.portfolio import Request
+
+    margin = Margin(
+        {"a": 0, "b": 0}, {"X": "a", "Y": "b"},
+        {m: [(0, 10)] for m in "XY"}, {"X": 100, "Y": 100},
+    )
+    margin.post("X", -9800)
+    if was_breached:
+        margin.post("Y", -9800)
+    liq = Liquidator(margin, {m: (80, 120) for m in "XY"})
+
+    def submit(market, side, price, lots, tif, *, owner):
+        liq.before_submit(desk, Request(market, side, price, lots, tif, owner))
+        if market == "X":
+            margin.post("Y", 9800 if was_breached else -9800)
+        return Key(market, 0)
+
+    desk = NS(
+        positions={"X": 100, "Y": 100}, open={}, ts_ns=1, new_fills=[],
+        withdraw_all=lambda m: None, submit=submit,
+    )
+    liq.on_clock(desk)
+    assert (Key("Y", 0) in liq.pending) == (not was_breached)
+    assert ("b" in liq.blocked) == (not was_breached)
