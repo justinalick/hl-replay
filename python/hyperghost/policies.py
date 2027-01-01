@@ -25,6 +25,33 @@ def compare(
     priority_bps=(),
 ):
     """Decision and deadline are zero-based coin-active block indices."""
+    return _compare(
+        replay, lambda: replay.top_of_book(), side=side, size=size, limit=limit,
+        start=start, deadline=deadline, latency=latency, slices=slices,
+        maker_bps=maker_bps, taker_bps=taker_bps, impact=impact, rates=rates,
+        priority_bps=priority_bps,
+    )
+
+
+def _compare(
+    replay,
+    book,
+    /,
+    *,
+    side,
+    size,
+    limit,
+    start,
+    deadline,
+    latency=1,
+    slices=2,
+    maker_bps=0,
+    taker_bps=0,
+    impact=True,
+    rates=None,
+    priority_bps=(),
+):
+    """Decision and deadline are zero-based coin-active block indices."""
     for name, value in (("size", size), ("limit", limit),
                         ("start", start), ("deadline", deadline), ("latency", latency),
                         ("maker_bps", maker_bps), ("taker_bps", taker_bps)):
@@ -49,7 +76,7 @@ def compare(
         raise ValueError("slices must be a positive integer") from exc
     # The extra repost window depends on the rates, even for an empty iterator.
     priority_bps = () if priority_bps is None else tuple(priority_bps)
-    b = replay.top_of_book()
+    b = book()
     if (
         side not in ("buy", "sell")
         or not all(isfinite(x) and x > 0 for x in (size, limit))
@@ -275,7 +302,15 @@ def paired(replay, windows, *, contrasts=False, **options):
     # Otherwise zip below drops paid arms after a one-shot iterable runs out.
     if "priority_bps" in options and options["priority_bps"] is not None:
         options["priority_bps"] = tuple(options["priority_bps"])
-    runs = [compare(replay, start=a, deadline=b, **options) for a, b in windows]
+    # The replay is immutable across arms and windows. Keep the frame
+    # local to this comparison and avoid decoding it for an empty input.
+    from functools import cache
+
+    @cache
+    def book():
+        return replay.top_of_book()
+
+    runs = [_compare(replay, book, start=a, deadline=b, **options) for a, b in windows]
     if not runs:
         raise ValueError("no windows")
     summary = []
