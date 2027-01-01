@@ -1115,23 +1115,49 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _xz_chunks(chunks, name):
+    """Yield nonempty chunks across XZ streams. Check EOF only on exhaustion."""
+    import lzma
+
+    xz = lzma.LZMADecompressor()
+    padding = 0
+    for chunk in chunks:
+        while chunk:
+            if xz.eof:
+                # XZ stream padding is a multiple of four zero bytes.
+                rest = chunk.lstrip(b"\0")
+                padding += len(chunk) - len(rest)
+                if not rest:
+                    break
+                if padding % 4:
+                    raise FetchError(f"{name}: invalid xz padding")
+                padding = 0
+                chunk = rest
+                xz = lzma.LZMADecompressor()
+            while True:
+                out = xz.decompress(chunk, max_length=_CHUNK)
+                if out:
+                    yield out
+                if xz.eof or xz.needs_input:
+                    break
+                chunk = b""  # drain buffered input before the next read
+            chunk = xz.unused_data
+    if not xz.eof or padding % 4:
+        raise FetchError(f"{name}: xz member is truncated")
+
+
 class _XzTar:
     """Decompressed bytes of a streamed .tar.xz, read on demand."""
 
     def __init__(self, body):
-        import lzma
-
-        self.body = body
-        self.xz = lzma.LZMADecompressor()
+        self.chunks = _xz_chunks(iter(body.read, b""), "order statuses")
         self.buf = bytearray()
 
     def _fill(self):
-        if self.xz.eof:
+        chunk = next(self.chunks, None)
+        if chunk is None:
             return False
-        chunk = self.body.read()
-        if not chunk:
-            return False
-        self.buf += self.xz.decompress(chunk)
+        self.buf += chunk
         return True
 
     def take(self, n):
