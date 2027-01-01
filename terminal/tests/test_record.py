@@ -293,6 +293,20 @@ def _tape(tmp_path, rows=3):
     return db
 
 
+def test_export_preserves_unrelated_empty_lock_path(tmp_path):
+    import os
+
+    lock = tmp_path / ".out.hyperghost-export.lock"
+    lock.touch()
+    with closing(_tape(tmp_path)) as db:
+        if os.name == "nt":
+            with pytest.raises(FileExistsError):
+                store.export(db, tmp_path / "out")
+        else:
+            assert store.export(db, tmp_path / "out") == 3
+    assert lock.read_bytes() == b""
+
+
 def test_competing_export_cannot_discard_first_batch(tmp_path, monkeypatch):
     import polars as pl
 
