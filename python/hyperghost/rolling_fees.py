@@ -83,11 +83,23 @@ class RollingFees:
             if delta:
                 paid = Fraction(delta, 100 * 10 ** sum(d.decimals(m)))
                 charges.append((m, paid))
+        # Each market has one scale for the whole cut. Keep weighted
+        # notionals in ticks times lots until combining like scales.
         fills = []
+        scales = {}
+        weighted = {}
         for f in d.new_fills:
             m = f.key.market
-            usd = Fraction(f.price * f.lots, 10 ** sum(d.decimals(m)))
-            fills.append((f, usd, usd * 1000000 * self.weights.get(m, 1)))
+            if m not in scales:
+                scales[m] = 10 ** sum(d.decimals(m))
+            scale = scales[m]
+            raw = f.price * f.lots
+            fills.append((f, Fraction(raw, scale)))
+            weighted[scale] = weighted.get(scale, 0) + raw * self.weights.get(m, 1)
+        if fills:
+            volume = sum(
+                Fraction(raw * 1000000, scale) for scale, raw in weighted.items()
+            )
 
         _, maker, taker = self.advance(d.ts_ns)
         self._priority_counters.update(counters)
@@ -96,8 +108,9 @@ class RollingFees:
         for m, paid in charges:
             self.priority += paid
             self.rows.append((d.ts_ns, m, "priority", paid))
-        for f, usd, volume in fills:
+        if fills:
+            self.volume[self.day] += volume
+        for f, usd in fills:
             charge = usd * (maker if f.liquidity == "maker" else taker)
             self.trading += charge
-            self.volume[self.day] += volume
             self.rows.append((d.ts_ns, f.key, f.liquidity, charge))
