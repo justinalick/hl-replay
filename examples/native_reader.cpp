@@ -89,8 +89,17 @@ void read_block(Block &b, std::vector<unsigned char> &buf) {
     in.p += name;
     b.bids.resize(bids);
     b.asks.resize(asks);
-    for (auto side : {&b.bids, &b.asks})
-        for (auto &l : *side) l = {in.price(), in.take(8), in.u32()};
+    for (auto side : {&b.bids, &b.asks}) {
+        const bool bid = side == &b.bids;
+        for (std::size_t i = 0; i < side->size(); ++i) {
+            auto &level = (*side)[i];
+            level = {in.price(), in.take(8), in.u32()};
+            if (i) {
+                const auto previous = (*side)[i-1].price;
+                require(bid ? previous > level.price : previous < level.price);
+            }
+        }
+    }
     b.fills.resize(fills);
     for (auto &f : b.fills) {
         const auto oid = in.take(8), ask = in.take(1);
