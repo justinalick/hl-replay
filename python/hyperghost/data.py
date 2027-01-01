@@ -1292,11 +1292,16 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
     stats = {"new": 0, "remove": 0, "update": 0, "non_monotone": 0, "last_new": 0}
     seen_new, preexisting = set(), set()
 
+    max_new = 0
+
     def emit(kept, kind, oid):
+        nonlocal max_new
         if kind == "new":
-            if oid <= stats["last_new"]:
+            # A triggered order can join last with an older oid.
+            if oid <= max_new:
                 stats["non_monotone"] += 1
-            stats["last_new"] = max(stats["last_new"], oid)
+            max_new = max(max_new, oid)
+            stats["last_new"] = oid
             seen_new.add(oid)
         elif oid not in seen_new:
             preexisting.add(oid)

@@ -334,12 +334,13 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
         stop = "update"
     stats = {"new": 0, "remove": 0, "update": 0, "non_monotone_new_oids": 0}
     seen_new, preexisting = set(), set()
-    last_new = 0
+    max_new = last_new = 0
     for _, kind, oid in items:
         if kind == "new":
-            if oid <= last_new:
+            if oid <= max_new:
                 stats["non_monotone_new_oids"] += 1
-            last_new = max(last_new, oid)
+            max_new = max(max_new, oid)
+            last_new = oid
             seen_new.add(oid)
         elif oid not in seen_new:
             preexisting.add(oid)
@@ -465,7 +466,10 @@ def main():
     # A diff with no status or trade in the window means the window ended
     # there. If that happens long before the cutoff, data is missing
     # instead, and the extract would be silently short: refuse it.
-    last_open = opens.get(stats["last_new_oid"], 0)
+    # A triggered order joins with its older oid at status 9, even
+    # when the original open predates the window.
+    last_open = next((f[0] for f in map(RECORD.unpack, reversed(statuses))
+                      if f[7] == stats["last_new_oid"] and f[3] in (1, 9)), 0)
     if cutoff - last_open > LATE_CUT_NS:
         sys.exit(f"diffs stop at a {stop} {(cutoff - last_open) / 1e9:.1f} s before the cutoff; "
                  f"last new oid {stats['last_new_oid']}")
