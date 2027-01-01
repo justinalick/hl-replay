@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from operator import index
-from os import PathLike
+from os import PathLike, fsdecode
 import sys
 import tempfile
 from pathlib import Path
@@ -1413,7 +1413,7 @@ class NodeReplay(_Replay):
         heights: list[int] | None = None,
         to_block: int | None = None,
     ) -> None:
-        self._diffs = [str(p) for p in _paths(diffs)]
+        self._diffs = [fsdecode(p) for p in _paths(diffs)]
         self._coin = coin
         cks = [Path(c) for c in checkpoints]
         if any(c.suffix == ".parquet" for c in cks):
@@ -1433,12 +1433,12 @@ class NodeReplay(_Replay):
                                 raise ValueError(f"{c}: checkpoint height {height} disagrees with {hs[i]}")
                         hs[i] = height
                 self._session = load_node(
-                    _paths(diffs), _paths(fills), cks, coin, sz_decimals,
+                    self._diffs, _paths(fills), cks, coin, sz_decimals,
                     _paths(statuses), _heights(hs, cks), to_block,
                 )
         else:
             self._session = load_node(
-                _paths(diffs), _paths(fills), cks, coin, sz_decimals,
+                self._diffs, _paths(fills), cks, coin, sz_decimals,
                 _paths(statuses), heights, to_block,
             )
         self._statuses_given = self._session.statuses_given
