@@ -18,7 +18,19 @@ BUCKET = 30_000 * MS
 # Leave room for price × size and many prints, independent of caller precision.
 MARKET_CONTEXT = Context(prec=50)
 
-OPS = {">": operator.gt, "<": operator.lt, ">=": operator.ge, "<=": operator.le}
+def _comparison(op):
+    def compare(value, threshold):
+        if isinstance(value, Decimal) and isinstance(threshold, float):
+            threshold = Decimal(str(threshold))
+        return op(value, threshold)
+
+    return compare
+
+
+OPS = {
+    ">": _comparison(operator.gt), "<": _comparison(operator.lt),
+    ">=": _comparison(operator.ge), "<=": _comparison(operator.le),
+}
 METRICS = {
     "book": {
         "spread_bps",
@@ -158,14 +170,18 @@ class Market:
             # Preserve the original freshness time and previously emitted alerts.
             updated = {
                 **values,
-                "volume_30s": float(self.vol),
-                "delta_30s": float(self.delta),
+                "volume_30s": self.vol,
+                "delta_30s": self.delta,
             }
             if stamp // BUCKET != t // BUCKET:
                 updated.pop("volume_multiple", None)
             self.latest["trade"] = (stamp, updated)
 
     def update(self, e):
+        return {k: float(v) for k, v in self._measure(e).items()}
+
+    def _measure(self, e):
+        # Keep decimal amounts through both single and mixed conditions.
         with localcontext(MARKET_CONTEXT):
             return self._update(e)
 
@@ -200,9 +216,9 @@ class Market:
             self.vol += amount
             self.delta += signed
             m = {
-                "trade_usd": float(amount),
-                "volume_30s": float(self.vol),
-                "delta_30s": float(self.delta),
+                "trade_usd": amount,
+                "volume_30s": self.vol,
+                "delta_30s": self.delta,
             }
             slot = t // BUCKET
             last = self.buckets[-1][0] if self.buckets else slot - 1
@@ -219,7 +235,7 @@ class Market:
                         v for _, v in list(self.buckets)[:-1]
                     )
                 if self.volume_base > 0:
-                    m["volume_multiple"] = float(self.buckets[-1][1] / self.volume_base)
+                    m["volume_multiple"] = self.buckets[-1][1] / self.volume_base
         elif k == "context":
             if d.get("openInterest") is not None:
                 value = float(d["openInterest"])
@@ -266,7 +282,7 @@ class Scanner:
             # Late public packets cannot be applied to an already evaluated window.
             return []
         state.last = t
-        changed = state.update({**e, "time_ns": t})
+        changed = state._measure({**e, "time_ns": t})
         catching = (
             source == "node-live"
             and observed is not None
@@ -304,7 +320,7 @@ class Scanner:
                         "catchup": catching,
                         "coin": c,
                         "rule": r["name"],
-                        "values": values,
+                        "values": {k: float(v) for k, v in values.items()},
                     }
                 )
         return alerts
