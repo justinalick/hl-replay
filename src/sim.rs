@@ -1430,6 +1430,21 @@ impl<'a> Simulator<'a> {
         own_rate: u64,
         rates: Arc<FxHashMap<u64, u64>>,
     ) -> Self {
+        // A replay can already be between blocks. Recover the recent
+        // placements still visible in this window before tracking new ones.
+        if self.st.prio.is_none() {
+            let applied = &self.replay.events()[..self.replay.position()];
+            if let Some(last) = applied.last() {
+                for e in applied.iter().rev() {
+                    if last.ts_ns.saturating_sub(e.ts_ns) >= ALO_PRIORITY_WINDOW_NS {
+                        break;
+                    }
+                    if matches!(e.kind, EventKind::Add { .. }) {
+                        self.st.young.push_front((e.ts_ns, e.oid));
+                    }
+                }
+            }
+        }
         self.st.prio = Some((own_rate, rates));
         self
     }
