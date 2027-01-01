@@ -29,6 +29,9 @@ def _executions(fills):
     return totals
 
 
+_PENDING_STATES = ("pending", "cancel_pending")
+
+
 @dataclass(frozen=True)
 class Order:
     client: str
@@ -128,7 +131,11 @@ class Reconciliation:
         if not self.issues and (self.disputed_orders or self.disputed_fills or pending):
             raise ValueError("disputed evidence requires an issue")
         for source, order, lots in pending:
-            if source not in ("oms", "venue") or order.state != "pending" or _integer(lots) < 0:
+            if (
+                source not in ("oms", "venue")
+                or order.state not in _PENDING_STATES
+                or _integer(lots) < 0
+            ):
                 raise ValueError("invalid disputed pending evidence")
 
     @property
@@ -295,7 +302,7 @@ class DropCopy:
             # A matching pending row can still have different fills. Count
             # the whole source history, including trades shared with us.
             if disputed_history:
-                pending = [o for o in snap.orders if o.state == "pending"]
+                pending = [o for o in snap.orders if o.state in _PENDING_STATES]
                 if pending:
                     executed = _executions(snap.fills)
                     disputed_pending.extend(

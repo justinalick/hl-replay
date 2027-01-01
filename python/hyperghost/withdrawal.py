@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import chain
 
-from .account import Reconciliation, _executions, _integer, _key
+from .account import Reconciliation, _PENDING_STATES, _executions, _integer, _key
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class InhibitAudit:
         prior = _executions(self._baseline.fills)
         self._pending_limits = {
             o.client: abs(o.remaining) + prior.get(o.oid, 0)
-            for o in self._baseline.orders if o.state == "pending"
+            for o in self._baseline.orders if o.state in _PENDING_STATES
         }
         self._suspect_fills = set()
         self._dispositions = {}
@@ -124,7 +124,7 @@ class InhibitAudit:
             for order in chain(view.orders, report.disputed_orders):
                 # Also handle legacy disputes without source totals. A
                 # matching local row still needs its own independent bound.
-                if order.state == "pending" and (
+                if order.state in _PENDING_STATES and (
                     order not in paired or orders.get(order.client) == order
                 ):
                     if executed is None:

@@ -127,13 +127,14 @@ def test_an_order_sent_after_the_stop_is_reported_even_when_clear():
 
 @pytest.mark.parametrize("swap", [False, True])
 @pytest.mark.parametrize("other_leaves, clears", [(None, True), (5, True), (4, False)])
-def test_remote_pending_leaves_use_their_own_executions(swap, other_leaves, clears):
+@pytest.mark.parametrize("state", ["pending", "cancel_pending"])
+def test_remote_pending_leaves_use_their_own_executions(swap, other_leaves, clears, state):
     scope = (start.account, start.market)
     journal = DropCopy(*scope, 0)
     empty = replace(start, orders=())
     audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
     first = Fill("first", "v", 3)
-    pending = replace(bid, state="pending", remaining=2)
+    pending = replace(bid, state=state, remaining=2)
     partial = replace(start, cut=2, orders=(pending,), fills=(first,), position=3)
     other = replace(empty, cut=2)
     if other_leaves is not None:
@@ -235,12 +236,13 @@ def test_remote_only_execution_must_be_recovered_before_clearance(source):
 
 @pytest.mark.parametrize("oms_lots, venue_lots", [(5, 7), (7, 5)])
 @pytest.mark.parametrize("filled", [5, 7])
-def test_disputed_pending_limits_must_all_hold(oms_lots, venue_lots, filled):
+@pytest.mark.parametrize("state", ["pending", "cancel_pending"])
+def test_disputed_pending_limits_must_all_hold(oms_lots, venue_lots, filled, state):
     scope = (start.account, start.market)
     journal = DropCopy(*scope, 0)
     empty = replace(start, orders=())
     audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
-    pending = replace(bid, oid=None, state="pending", remaining=oms_lots)
+    pending = replace(bid, oid=None, state=state, remaining=oms_lots)
     oms = replace(start, cut=2, orders=(pending,))
     venue = replace(oms, orders=(replace(pending, remaining=venue_lots),))
     assert audit.observe(2, journal.reconcile(2, start.balances, oms, venue)).issues
