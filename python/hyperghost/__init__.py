@@ -1664,11 +1664,7 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
     last = []
 
     def each():
-        source = iter(windows)
-        while True:
-            r = next(source, None)
-            if r is None:
-                return
+        for r in windows:
             node = isinstance(r, NodeReplay)
             if not node and not isinstance(r, OxfordReplay):
                 raise TypeError(f"windows must be NodeReplay objects or joined hours, not {type(r).__name__}")
