@@ -152,8 +152,13 @@ class Ledger:
         # Group once per snapshot, preserving insertion order within each
         # account. A tiny ledger needs no temporary buckets.
         grouped = None
-        # A custom price lookup can post a trade for a later account.
-        if len(self.cash) > 2 and type(marks) is dict and type(fx) is dict:
+        # Both a lookup and converting its result can post a trade
+        # for a later account. Only group inert, ordinary price data.
+        def plain(prices):
+            types = (int, float, str, Decimal, type(None))
+            return type(prices) is dict and all(type(v) in types for v in prices.values())
+
+        if len(self.cash) > 2 and plain(marks) and plain(fx):
             grouped = defaultdict(dict)
             for instrument, units in self.positions.items():
                 if units:
