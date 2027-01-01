@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from decimal import Decimal
 from math import isfinite
 from operator import index
 
@@ -134,6 +135,13 @@ def compare(
     if priority_bps:
         arms += [("repost", 0)] + [("passive", v) for v in priority_bps]
     for arm, rate in arms:
+        if isinstance(rate, Decimal) and rate.is_finite():
+            # round(Decimal, 4) uses the caller's precision and traps.
+            # Only nonzero digits below the four-place grid matter.
+            _, digits, exponent = rate.as_tuple()
+            if exponent < -4 and any(digits[exponent + 4:]):
+                raise ValueError("invalid priority rate")
+            rate = float(rate)
         if (isinstance(rate, bool) or getattr(getattr(rate, "dtype", None), "kind", None) == "b"
                 or not isfinite(rate) or rate < 0 or round(rate, 4) != rate):
             raise ValueError("invalid priority rate")
