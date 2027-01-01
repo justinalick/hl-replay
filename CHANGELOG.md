@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Fill and intent exports must use monetary values without underscores. `basis.Book.proceeds` requires nonnegative whole contract counts and a positive FX rate. Its proceeds and fees now stay rational for decimal, string and float rates.
+- The July importer rejects a reversal of block numbers or event times within a chunk. It previously missed some restarts and could include rows outside the requested time window.
 - `Delays` settings are read-only so saved parameters always match the native model. To adjust them, edit the result of `to_dict()` and pass it to `Delays.from_dict()`.
 - Live request IDs must be nonempty strings. Use the same string to charge and complete a request. This prevents SQLite from treating a boolean or integer as another request’s ID.
 - Event replay counts every callback output toward `max_events`, including requests and replies beyond the cutoff. In portfolio and unwind stress tests, a string in `offline` now refers to one market or venue. Pass a list for multiple outages.
@@ -180,6 +182,9 @@
 
 ### Fixed
 
+- Execution review keeps the forward mark for fills in the opening millisecond of a replay. It calculates signed differences before rounding so an execution at the decimal midpoint has zero effective spread.
+- July batch downloads preserve good markets when another requested market has no book diffs. Remove incorrect older missing-hour notes to retry those markets. Overlapping fetches now stage their notes separately.
+- The Oxford reader and fixture extractor use the trade’s own time when another timestamp appears in nested metadata. A nested future time could cut the stream short.
 - Decimal fills at an inventory limit could leave the strategy quoting on the capped side. Trigger callbacks can now cancel or rearm exits without losing the new exit or raising a missing-key error. A callback error that stops the desk leaves the group retired, even if the trigger has no recorded result.
 - Segmented simulations reject a missing window even after a valid one. Quiet windows return a typed empty top of book, and sparse chunks keep numeric columns when a level is absent throughout the chunk.
 - Delay constants supplied as integer scalars now round-trip through JSON. Policy comparisons use the same priority rates for iterators, Series and lists.
@@ -217,6 +222,7 @@
 
 ### Faster
 
+- Hedge replay now tracks depletion only at consumed prices. A partial snapshot no longer copies every untouched price seen earlier in the tape.
 - Replay window metadata now reads the first and last retained events directly from the native session. This avoids exporting event columns repeatedly to locate the last row.
 - Funding keeps one upcoming fill and skips fill reconstruction when no payment falls in the replay.
 - Order lifetimes and cancel-to-fill statistics skip the opening order book. Both use only the recorded events.
