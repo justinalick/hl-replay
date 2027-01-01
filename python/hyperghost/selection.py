@@ -71,7 +71,11 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
         # before conversion so a wide price cannot hide a small move.
         pnl = sign * (mids[j] - 2 * p) * q
         acc["marked"] += q * p
-        acc["gross"] += pnl
+        # A fractional allocation, even one with zero profit, must not
+        # turn the integer subtotal into a float before timing is netted.
+        if isinstance(pnl, float) and pnl.is_integer():
+            pnl = int(pnl)
+        acc["partial_gross" if isinstance(pnl, float) else "gross"] += pnl
         acc["profit"] += max(0, pnl)
         acc["loss"] += max(0, -pnl)
         i = bisect_left(times, t)
@@ -125,12 +129,14 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
         row = result[name] = {"lots": g["lots"]}
         for key in ("quote", "marked", "missing_quote", "decomposed_quote"):
             row[key] = g[key] / div
-        for key in ("gross", "profit", "loss"):
+        gross = g["gross"] + g["partial_gross"]
+        row["gross"] = gross / (2 * div) if g["marked"] else None
+        for key in ("profit", "loss"):
             row[key] = g[key] / (2 * div) if g["marked"] else None
         for key in ("entry", "within", "drift"):
             row[key] = g[key] / (2 * div) if g["decomposed_quote"] else None
         row["fees"] = row["marked"] / 10000 * fee_bps if g["marked"] else None
-        row["gross_bps"] = 5000 * g["gross"] / g["marked"] if g["marked"] else None
+        row["gross_bps"] = 5000 * gross / g["marked"] if g["marked"] else None
     for key in ("profit", "loss"):
         result["missed_" + key + "_share"] = (
             groups["missed"][key] / groups["actual"][key]
@@ -138,10 +144,13 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
             else None
         )
     if model == "predicted" and not any(g["missing_quote"] for g in groups.values()):
+        sim, captured = groups["sim_matched"], groups["captured"]
+        timing = sim["gross"] - captured["gross"]
+        timing += sim["partial_gross"] - captured["partial_gross"]
         result["gross_error"] = {
-            "timing": (groups["sim_matched"]["gross"] - groups["captured"]["gross"]) / (2 * div),
-            "excess": groups["excess"]["gross"] / (2 * div),
-            "omission": -groups["missed"]["gross"] / (2 * div),
+            "timing": timing / (2 * div),
+            "excess": result["excess"]["gross"] or 0.0,
+            "omission": -(result["missed"]["gross"] or 0.0),
         }
     return result
 
