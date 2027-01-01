@@ -95,3 +95,23 @@ def test_a_late_block_holds_back_the_blocks_after_it(monkeypatch):
     assert [e.recv_ns for e in events[10:14]] == [seen[13] + 1] * 4
     run(events[:50], Order())
     assert Order.stamps == stamps[:50]
+
+
+def test_exchange_output_past_cutoff_cannot_exhaust_an_unbounded_generator():
+    def exchange(event):
+        yield Event("ack", "X", 12, exch_ns=10)
+        yield Event("fill", "X", 13, exch_ns=10)
+        pytest.fail("continued consuming exchange output after the budget")
+
+    with pytest.raises(ValueError, match="event budget"):
+        run([Event("arrival", "X", 10, exch_ns=10)], Example(),
+            exchange=exchange, until_ns=10, max_events=2)
+
+
+def test_block_requests_past_cutoff_still_have_a_budget():
+    class Block:
+        def on_block(self, event, inbox):
+            yield Event("timer", "desk", 11)
+
+    with pytest.raises(ValueError, match="event budget"):
+        run([Event("block", "HL", 10)], Block(), mode="block", until_ns=10, max_events=1)
