@@ -103,6 +103,16 @@ def interval(vals):
     return [v[int(0.025 * len(v))], v[int(0.975 * len(v)) - 1]]
 
 
+def supports_interval(cells):
+    # Draw all clock buckets, but a second bucket with no actual fills
+    # cannot establish variation in the denominator of a recall estimate.
+    by_day = {}
+    for c in cells:
+        if c["real"]:
+            by_day.setdefault(c["day"], set()).add(c["clock"])
+    return any(len(clocks) >= 2 for clocks in by_day.values())
+
+
 def summary(cells):
     real = sum(c["real"] for c in cells)
     r = {
@@ -113,12 +123,13 @@ def summary(cells):
         "false_fills": sum(c["false_fills"] for c in cells),
         "order_recall": ratio(sum(c["twin_traded"] for c in cells), sum(c["traded"] for c in cells)),
     }
+    supported = supports_interval(cells)
     for name, key in MEASURES:
         r[name] = ratio(sum(c[key] for c in cells), real)
         d = draws(cells, key)
         r[name + "_ci"] = interval(
             ratio(sum(x[0] for x in rep), sum(x[1] for x in rep)) for rep in zip(*d.values())
-        ) if len({(c["day"], c["clock"]) for c in cells}) > len(d) else [float("nan")] * 2
+        ) if supported else [float("nan")] * 2
     # How much one five-minute bucket carries.
     by = {}
     for c in cells:
@@ -138,7 +149,7 @@ def difference(cells, first, last):
     a, b = (ratio(sum(c["twin"] for c in cells if c["day"] == x),
                   sum(c["real"] for c in cells if c["day"] == x)) for x in (first, last))
     bounds = interval(ratio(*y) - ratio(*x) for x, y in zip(d[first], d[last]))
-    if any(len({c["clock"] for c in cells if c["day"] == day}) < 2 for day in (first, last)):
+    if not all(supports_interval(c for c in cells if c["day"] == day) for day in (first, last)):
         bounds = [float("nan")] * 2
     return {"points": b - a, "ci": bounds}
 
