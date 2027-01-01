@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from operator import index
+from types import MappingProxyType
 
 from ._hyperghost import NativeDelays as _NativeDelays
 
@@ -43,7 +44,8 @@ class Delays:
     run replays the same few moments.
 
     :meth:`to_dict` gives plain JSON, which ``simulate`` also takes as
-    ``latency``, so delays fit in a sweep config.
+    ``latency``, so delays fit in a sweep config. Settings are read-only.
+    To change a delay, edit a copy from :meth:`to_dict` and call :meth:`from_dict`.
     """
 
     def __init__(self, samples=(), *, run_ms: float = 30_000, cancel: int | None = None,
@@ -57,12 +59,24 @@ class Delays:
             out.append((int(sent), action, int(blocks)))
         if not run_ms > 0 or run_ms > 1e12:
             raise ValueError("run_ms must be positive")
-        self.samples = out
-        self.run_ms = float(run_ms)
+        self._samples = tuple(out)
+        self._run_ms = float(run_ms)
         # Normalize integer-like values once for both Rust and JSON.
         constants = (cancel, alo, taker)
-        self.constant = {a: None if k is None else index(k) for a, k in zip(ACTIONS, constants)}
+        self._constant = MappingProxyType({a: None if k is None else index(k) for a, k in zip(ACTIONS, constants)})
         self._native = _NativeDelays(out, max(1, round(self.run_ms * 1e6)), **self.constant)
+
+    @property
+    def samples(self):
+        return self._samples
+
+    @property
+    def constant(self):
+        return self._constant
+
+    @property
+    def run_ms(self):
+        return self._run_ms
 
     @classmethod
     def from_report(cls, report: dict, **kwargs) -> "Delays":
