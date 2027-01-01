@@ -44,7 +44,9 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
         if target > times[-1] or j < 0 or mids[j] is None:
             acc["missing_quote"] += p * q / div
             return
-        pnl = sign * (mids[j] / 2 - p) * q / div
+        # Native marks are integer bid + ask. Subtract in half-ticks
+        # before conversion so a wide price cannot hide a small move.
+        pnl = sign * (mids[j] - 2 * p) * q / (2 * div)
         acc["marked"] += q * p / div
         acc["gross"] += pnl
         acc["fees"] += q * p / div * fee_bps / 10000
@@ -52,7 +54,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
         acc["loss"] += max(0, -pnl)
         i = bisect_left(times, t)
         if i and mids[i - 1] and mids[i]:
-            acc["entry"] += sign * (mids[i - 1] / 2 - p) * q / div
+            acc["entry"] += sign * (mids[i - 1] - 2 * p) * q / (2 * div)
             acc["within"] += sign * (mids[i] - mids[i - 1]) * q / (2 * div)
             acc["drift"] += sign * (mids[j] - mids[i]) * q / (2 * div)
             acc["decomposed_quote"] += q * p / div
