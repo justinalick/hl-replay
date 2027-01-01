@@ -165,6 +165,7 @@
 
 ### Breaking
 
+- The terminal recorder refuses to initialize a nonempty database without a recognized tape schema. An explicit empty market filter now matches no markets. Execution requires a buy or sell side and a valid integer sequence when supplied. Invalid feed collections break continuity. Inexact numeric context amounts are recorded as decimal strings.
 - The offline OMS requires persistent journal and throttle files, integer writer epochs and integer lot counts. Use Ledger.step for local actions and ingest venue outcomes as evidence. Malformed transfer addresses and lot counts in the replay tail now block restart. A verified checkpoint remains the baseline for earlier events. Every restart begins inhibited.
 - Segmented simulations require consistent price and size decimals and at least one strategy. Scalar book queries reject boolean heights. Depth survival requires integer counts. Empty time batches validate the same cost options as nonempty batches.
 - Python live readers reject nonfinite or unrepresentable durations and perpetual size decimals above six. Market fee quotes reject nonfinite rates and splits. Portfolio replacements outside native integer ranges fail before admission hooks run.
@@ -194,6 +195,7 @@
 
 ### Fixed
 
+- Terminal alerts now respect decimal thresholds and fractional cooldowns. Market reports use a consistent snapshot across pages and distinguish exact prices. A native close with no usable time occupies its block slot without supplying a price. A scheduled exchange-clock sweep stops at an untimed book. Event reports sum offsetting trades before rounding. Failed exports release their read snapshots.
 - An old rehearsal could affect a newer writer during history retrieval, cancellation or policy evaluation. Each operation now checks ownership before changing the account. A failed checkpoint revokes clearance. Repeated account cuts compare the original reports, and the ledger applies the recorded values even if the caller reuses a message. Feed capture refuses amounts that lose precision in decoding.
 - Segmented simulations propagate strategy errors on the final block and in quiet windows. Verification reports retain the last checkpoint height and final resting order count. A strategy hook is resolved once per invocation.
 - Event chunks retain all rows when a caller extends a delivered frame. IDs, priority references and timestamps use unsigned columns throughout a recording when they exceed the signed range. The first event chunk scans IDs to determine these types.
@@ -257,6 +259,7 @@
 
 ### Faster
 
+- Historical replay skips warmup for markets with no applicable rules. Scheduled execution reuses live queue changes within one read transaction. Terminal reports reuse endpoint price maps and print amounts. Tape pages are decoded while reading rows to reduce peak memory.
 - The offline OMS looks up unapplied fills through a partial index, reads outstanding cancellations in one query and reuses repeated amounts within a fill frame. Restart compares ordered rows without copying both projections into Python lists. Recovery lookups can read committed orders during a write.
 - Cost samples reuse encoded results through quiet intervals and at repeated heights. Distinct heights can cost slightly more. Block clocks read event boundaries without rebuilding the book.
 - Extraction shares one Parquet read across markets. Event iteration stops after a short final batch without constructing an empty frame.
