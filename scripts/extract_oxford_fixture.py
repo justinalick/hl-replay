@@ -157,7 +157,45 @@ def stream_statuses(coin, date, hour, seconds):
     if MIRROR:
         return statuses_from(Local(MIRROR / "orders" / member).stdout, seconds)
     p = curl(url)
-    xz = lzma.LZMADecompressor()
+    try:
+        return read_status_tar(xz_blocks(p.stdout), member, seconds)
+    finally:
+        p.kill()
+        p.wait()
+
+
+def xz_blocks(source):
+    """Drain buffered output and continue through padded XZ stream boundaries."""
+    decoder = lzma.LZMADecompressor()
+    padding = 0
+    while True:
+        chunk = source.read(CHUNK)
+        if not chunk:
+            if not decoder.eof or padding % 4:
+                sys.exit("truncated status xz stream")
+            return
+        while chunk:
+            if decoder.eof:
+                rest = chunk.lstrip(b"\0")
+                padding += len(chunk) - len(rest)
+                if not rest:
+                    break
+                if padding % 4:
+                    sys.exit("invalid status xz padding")
+                padding = 0
+                chunk = rest
+                decoder = lzma.LZMADecompressor()
+            while True:
+                block = decoder.decompress(chunk, max_length=CHUNK)
+                if block:
+                    yield block
+                if decoder.eof or decoder.needs_input:
+                    break
+                chunk = b""
+            chunk = decoder.unused_data
+
+
+def read_status_tar(blocks, member, seconds):
     tarbuf = b""
     gz = None
     remaining = 0
@@ -167,10 +205,10 @@ def stream_statuses(coin, date, hour, seconds):
     prev_ts = 0
     done = False
     while not done:
-        chunk = p.stdout.read(CHUNK)
+        chunk = next(blocks, None)
         if not chunk:
             sys.exit("status stream ended before the window was covered")
-        tarbuf += xz.decompress(chunk)
+        tarbuf += chunk
         while not done:
             if gz is None:
                 if len(tarbuf) < 512:
@@ -186,10 +224,9 @@ def stream_statuses(coin, date, hour, seconds):
                     while len(tarbuf) < skip:
                         skip -= len(tarbuf)
                         tarbuf = b""
-                        more = p.stdout.read(CHUNK)
-                        if not more:
+                        tarbuf = next(blocks, None)
+                        if not tarbuf:
                             sys.exit(f"member {member} not found")
-                        tarbuf = xz.decompress(more)
                     tarbuf = tarbuf[skip:]
                     continue
             take = tarbuf[:remaining]
@@ -221,8 +258,6 @@ def stream_statuses(coin, date, hour, seconds):
                 sys.exit("member ended before the window was covered")
             if not take:
                 break
-    p.kill()
-    p.wait()
     return kept, t_first, cutoff, opens
 
 
