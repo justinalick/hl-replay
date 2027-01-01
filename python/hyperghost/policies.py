@@ -30,6 +30,17 @@ def compare(
             raise ValueError(f"{name} must be numeric, not a boolean")
     if isinstance(slices, bool):
         raise ValueError("slices must be a positive integer")
+    # Snapshot integer-like clocks before arithmetic. A fixed-width
+    # (deadline - latency - start) * i can wrap and merge slice times.
+    def block(name, value):
+        try:
+            return index(value)
+        except TypeError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+
+    start = block("start", start)
+    deadline = block("deadline", deadline)
+    latency = block("latency", latency)
     try:
         slices = index(slices)
     except TypeError as exc:
