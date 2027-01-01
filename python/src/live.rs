@@ -14,6 +14,14 @@ fn err(e: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
 
+fn duration(name: &str, value: f64, floor: f64) -> PyResult<Duration> {
+    let invalid = || PyValueError::new_err(format!("{name} must be finite and representable"));
+    if !value.is_finite() {
+        return Err(invalid());
+    }
+    Duration::try_from_secs_f64(value.max(floor)).map_err(|_| invalid())
+}
+
 fn pow10(d: u32) -> f64 {
     10f64.powi(i32::try_from(d).unwrap_or(0))
 }
@@ -127,9 +135,13 @@ impl NativeLive {
         let mut cfg = LiveConfig::new(root, checkpoints, &ms);
         cfg.statuses = statuses;
         cfg.info_server = info_server;
-        cfg.snapshot_every = Duration::from_secs_f64(snapshot_every_s.max(1.0));
+        cfg.snapshot_every = duration("snapshot_every_s", snapshot_every_s, 1.0)?;
+        // Snapshot pruning retains three intervals.
+        if cfg.snapshot_every.checked_mul(3).is_none() {
+            return Err(PyValueError::new_err("snapshot_every_s is too large"));
+        }
         cfg.max_unverified = max_unverified;
-        cfg.stall = Duration::from_secs_f64(stall_s.max(0.0));
+        cfg.stall = duration("stall_s", stall_s, 0.0)?;
         cfg.watch = watch;
         cfg.prune_snapshots = !keep_snapshots;
         cfg.priority = replica_cmds.map(|dir| PriorityFeed::new(dir, &asset_ids));
@@ -244,10 +256,10 @@ impl NativeLive {
 
     /// Wait up to `timeout_s` for the node to write (see `Live::wait`);
     /// true if woken by a change. Releases the GIL while waiting.
-    fn wait(&mut self, py: Python<'_>, timeout_s: f64) -> bool {
-        let t = Duration::from_secs_f64(timeout_s.max(0.0));
+    fn wait(&mut self, py: Python<'_>, timeout_s: f64) -> PyResult<bool> {
+        let t = duration("timeout_s", timeout_s, 0.0)?;
         let w = self.inner.waiter();
-        py.detach(|| w.wait(t))
+        Ok(py.detach(|| w.wait(t)))
     }
 
     /// True when watching the node's directories for changes.
