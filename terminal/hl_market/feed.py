@@ -236,15 +236,21 @@ def capture(
 def snapshot(db, coins):
     for coin in coins:
         data = info({"type": "l2Book", "coin": coin})
+        if not isinstance(data, dict) or "coin" not in data:
+            raise MalformedFrame("malformed snapshot market")
         if data["coin"] != coin:
             raise ValueError("snapshot market mismatch")
         t = max(
             now(), db.execute("SELECT coalesce(max(recv),0) FROM events").fetchone()[0]
         )
+        try:
+            book = decode({"channel": "l2Book", "data": data}, t, coins)
+        except KeyError as exc:
+            raise MalformedFrame(f"malformed snapshot, missing {exc}") from exc
         append(
             db,
             [
                 (coin, "gap", t, None, {"reason": "isolated HTTP snapshot"}),
-                *decode({"channel": "l2Book", "data": data}, t, coins),
+                *book,
             ],
         )
