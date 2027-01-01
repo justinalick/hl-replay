@@ -51,12 +51,12 @@ class Bid(hyperghost.Strategy):
 bid = Bid()
 fills = replay.simulate(bid, latency=2).fills
 size, price, block = fills["sz"].sum(), fills["px"][0], fills["height"][0]
-print(f"{bid.ahead} SOL ahead at entry")
+print(f"{bid.ahead} SOL ahead at the first block close while resting")
 print(f"filled {size:.2f} SOL at {price} in block {block}")
 ```
 
 ```text
-548.39 SOL ahead at entry
+548.39 SOL ahead at the first block close while resting
 filled 10.00 SOL at 53.862 in block 1260150340
 ```
 
