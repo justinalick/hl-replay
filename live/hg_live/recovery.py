@@ -97,8 +97,13 @@ def replay_account(account, db):
                 if rows:
                     markers = ",".join("?" for _ in rows[0])
                     copy.executemany(f"INSERT INTO {table} VALUES({markers})", rows)
+        # Journal.verify covers every event, including raw wire messages.
+        # Only the following rows are inputs to the ledger projection.
         for event in db.execute(
-            "SELECT kind,body FROM events WHERE seq>? ORDER BY seq", (start,)
+            """SELECT kind,body FROM events WHERE seq>?
+               AND kind IN ('opening','reserved','evidence','transition')
+               ORDER BY seq""",
+            (start,),
         ):
             kind, p = event[0], json.loads(event[1])
             if kind == "opening":
