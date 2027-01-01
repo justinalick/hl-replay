@@ -76,27 +76,36 @@ def monitor(
     markets = {}
     cursor = 0
     while True:
-        end = snapshot(db)
-        changed = False
-        while rows := store.read(db, cursor, end, coin):
-            for row in rows:
-                symbol = row["coin"]
-                if symbol not in markets:
-                    markets[symbol] = quality.Market(
-                        metric,
-                        horizons,
-                        tolerance_ms,
-                        fee_bps,
-                        band_bps,
-                        mark_policy=mark_policy,
-                        max_quote_age_ms=max_quote_age_ms,
-                        block_ms=block_ms,
-                        bootstrap_reps=bootstrap_reps,
-                    )
-                markets[symbol].step(row, field)
-            cursor = rows[-1]["seq"]
-            changed = True
-        cursor = end
+        # Pin all pages of one batch across concurrent retention. Leave
+        # caller transactions alone and release our snapshot before yielding.
+        own_snapshot = not db.in_transaction
+        if own_snapshot:
+            db.execute("BEGIN")
+        try:
+            end = snapshot(db)
+            changed = False
+            while rows := store.read(db, cursor, end, coin):
+                for row in rows:
+                    symbol = row["coin"]
+                    if symbol not in markets:
+                        markets[symbol] = quality.Market(
+                            metric,
+                            horizons,
+                            tolerance_ms,
+                            fee_bps,
+                            band_bps,
+                            mark_policy=mark_policy,
+                            max_quote_age_ms=max_quote_age_ms,
+                            block_ms=block_ms,
+                            bootstrap_reps=bootstrap_reps,
+                        )
+                    markets[symbol].step(row, field)
+                cursor = rows[-1]["seq"]
+                changed = True
+            cursor = end
+        finally:
+            if own_snapshot:
+                db.rollback()
         if changed:
             results = [
                 dict(**info, through_seq=end, coin=c, **r)
