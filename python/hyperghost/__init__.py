@@ -1221,6 +1221,17 @@ class OwnOrders:
         self.warnings: list[str] = list(raw["warnings"])
 
 
+def _sent_integer(value, column):
+    """Preserve integer text and whole numbers without rounding clock or order IDs."""
+    try:
+        n = int(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"{column} must be an integer") from exc
+    if isinstance(value, bool) or (not isinstance(value, str) and value != n):
+        raise ValueError(f"{column} must be an integer")
+    return n
+
+
 def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
     """Send times as ``(oid, sent_ns, cancel_sent_ns)`` rows."""
     if sent is None:
@@ -1230,14 +1241,16 @@ def _sent_rows(sent) -> list[tuple[int, int, int | None]]:
         return read_sent_csv(Path(sent).read_text(encoding="utf-8"))
     if isinstance(sent, pl.DataFrame):
         c = sent["cancel_sent_ns"] if "cancel_sent_ns" in sent.columns else [None] * len(sent)
-        return [(int(o), int(n), None if x is None else int(x))
+        return [(_sent_integer(o, "oid"), _sent_integer(n, "sent_ns"),
+                 None if x is None else _sent_integer(x, "cancel_sent_ns"))
                 for o, n, x in zip(sent["oid"], sent["sent_ns"], c)]
     out = []
     for oid, v in sent.items():
         if isinstance(v, (tuple, list)):
-            out.append((int(oid), int(v[0]), None if len(v) < 2 or v[1] is None else int(v[1])))
+            out.append((_sent_integer(oid, "oid"), _sent_integer(v[0], "sent_ns"),
+                        None if len(v) < 2 or v[1] is None else _sent_integer(v[1], "cancel_sent_ns")))
         else:
-            out.append((int(oid), int(v), None))
+            out.append((_sent_integer(oid, "oid"), _sent_integer(v, "sent_ns"), None))
     return out
 
 
@@ -1253,7 +1266,7 @@ def _log_csv(sent) -> str:
     for r in rows:
         if "oid" not in r or "sent_ns" not in r:
             raise ValueError("each order needs 'oid' and 'sent_ns'")
-        lines.append(",".join("" if r.get(c) is None else str(r[c] if c == "tif" else int(r[c]))
+        lines.append(",".join("" if r.get(c) is None else str(r[c] if c == "tif" else _sent_integer(r[c], c))
                               for c in _LOG_COLUMNS))
     return "\n".join(lines) + "\n"
 
