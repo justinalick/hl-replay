@@ -48,14 +48,22 @@ pub(super) fn series(session: &Session, options: &str, blocks: Vec<u64>) -> PyRe
         value["event_age_blocks"] = json!(stamp.and_then(|s| s.height).map(|h| target - h));
         value["seeded"] = json!(stamp.is_none());
 
-        // Duplicate requests share a report until serialization.
+        // Encode each distinct height once. A repeated request needs only
+        // the report index, and each decoded row remains independent.
         for &(index, _) in group {
             indices[index] = reports.len();
         }
-        reports.push(value);
+        reports.push(value.to_string());
     }
-    let results: Vec<_> = indices.into_iter().map(|i| &reports[i]).collect();
-    serde_json::to_string(&results).map_err(super::err)
+    let mut results = String::from("[");
+    for (row, i) in indices.into_iter().enumerate() {
+        if row != 0 {
+            results.push(',');
+        }
+        results.push_str(&reports[i]);
+    }
+    results.push(']');
+    Ok(results)
 }
 
 /// Quality samples are already in clock order, including duplicate times
