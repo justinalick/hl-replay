@@ -90,9 +90,9 @@ pub struct AloRates {
     pub orders: FxHashMap<u64, AloOrder>,
     /// Block lines read.
     pub blocks: u64,
-    /// First and last block time read, ns.
+    /// Earliest block time read, ns.
     pub first_ts_ns: Option<u64>,
-    /// Last block time read, ns.
+    /// Latest block time read, ns.
     pub last_ts_ns: Option<u64>,
     /// Post-only orders on the chosen assets that did not rest (rejected,
     /// or an error status), skipped.
@@ -344,8 +344,9 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
     let l: Line<'_> = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let ts = parse_time(l.abci_block.time)?;
     out.blocks += 1;
-    out.first_ts_ns.get_or_insert(ts);
-    out.last_ts_ns = Some(ts);
+    // A later file may repeat part of a previous file after a restart.
+    out.first_ts_ns = Some(out.first_ts_ns.map_or(ts, |t| t.min(ts)));
+    out.last_ts_ns = Some(out.last_ts_ns.map_or(ts, |t| t.max(ts)));
     if l.abci_block.signed_action_bundles.len() != l.resps.full.len() {
         return Err("bundles and responses differ in number".into());
     }
