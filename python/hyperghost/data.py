@@ -1145,16 +1145,29 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
         rec = b""
         st = {"records": 0, "opens": {}, "entered": {}, "entries": set(), "terminal": set(), "t_first": None, "cutoff": None}
         prev_ts = 0
+
+        def write_run(start, end):
+            if start == end:
+                return
+            if level == 0:
+                # Stored DEFLATE blocks depend on the size of each write.
+                for i in range(start, end, _RECORD.size):
+                    out.write(rec[i:i + _RECORD.size])
+            else:
+                out.write(memoryview(rec)[start:end])
+
         while True:
             take = tar.some(min(remaining, _CHUNK))
             if not take:
                 raise FetchError(f"{url}: stream ended before the window was covered")
             remaining -= len(take)
             rec += gz.feed(take)
-            n = len(rec) // _RECORD.size
-            for i in range(n):
-                raw = rec[i * _RECORD.size:(i + 1) * _RECORD.size]
-                f = _RECORD.unpack(raw)
+            # Compress consecutive accepted records in one write, retaining
+            # only the partial record between input chunks.
+            start = 0
+            end = len(rec) - len(rec) % _RECORD.size
+            for i in range(0, end, _RECORD.size):
+                f = _RECORD.unpack_from(rec, i)
                 ts, status, sz, oid = f[0], f[3], f[6], f[7]
                 if ts < prev_ts:
                     raise FetchError("order statuses are not sorted by ts; the window cut would be wrong")
@@ -1163,12 +1176,11 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                     st["t_first"] = ts
                     st["cutoff"] = ts + int(seconds * 1e9)
                 if ts >= st["cutoff"]:
-                    out.close()
+                    write_run(start, i)
                     return st
                 if status == 1:
                     st["opens"][oid] = ts
                 if status not in _REJECTED:
-                    out.write(raw)
                     st["records"] += 1
                     # What the window holds, to find where the diffs leave it.
                     if status in (1, 9):
@@ -1176,7 +1188,11 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                         st["entered"][oid] = ts
                     elif status != 5 or sz & ((1 << 29) - 1) == 0:  # a partial fill is not the end
                         st["terminal"].add(oid)
-            rec = rec[n * _RECORD.size:]
+                else:
+                    write_run(start, i)
+                    start = i + _RECORD.size
+            write_run(start, end)
+            rec = rec[end:]
             if remaining == 0:
                 gz.check_end(member)
                 raise FetchError(f"member {member} ended before the window was covered")
