@@ -181,22 +181,36 @@ pub struct NodeFiles {
 }
 
 impl NodeFiles {
-    fn read_checkpoints(&self, m: &Market) -> Result<Vec<Checkpoint>, SourceError> {
+    fn read_checkpoints(
+        &self,
+        markets: &[(&str, Scale)],
+    ) -> Result<Vec<Vec<Checkpoint>>, SourceError> {
+        if markets.is_empty() {
+            return Ok(Vec::new());
+        }
         if let Some(h) = &self.heights {
             if h.len() != self.checkpoints.len() {
                 return Err(missing("give one height per checkpoint"));
             }
         }
-        let mut cks = Vec::with_capacity(self.checkpoints.len());
+        let mut cks: Vec<Vec<Checkpoint>> = markets
+            .iter()
+            .map(|_| Vec::with_capacity(self.checkpoints.len()))
+            .collect();
         for (i, p) in self.checkpoints.iter().enumerate() {
             let h = self
                 .heights
                 .as_ref()
                 .map(|h| h[i])
                 .or_else(|| height_in_name(p));
-            cks.push(node::read_checkpoint_file(p, &m.coin, m.scale, h)?);
+            let loaded = node::read_checkpoints(node::open(p)?, markets, h)?;
+            for (slot, checkpoint) in cks.iter_mut().zip(loaded) {
+                slot.push(checkpoint);
+            }
         }
-        cks.sort_by_key(|c| c.height);
+        for slot in &mut cks {
+            slot.sort_by_key(|c| c.height);
+        }
         Ok(cks)
     }
 }
@@ -249,10 +263,12 @@ impl Source for NodeFiles {
         if self.diffs.is_empty() || self.fills.is_empty() {
             return Err(missing("node data needs diff files and fill files"));
         }
-        let mut cks = Vec::with_capacity(ms.len());
-        for m in ms {
-            cks.push(pick(self.read_checkpoints(m)?, w)?);
-        }
+        let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
+        let mut cks = self
+            .read_checkpoints(&coins)?
+            .into_iter()
+            .map(|set| pick(set, w))
+            .collect::<Result<Vec<_>, _>>()?;
         // One reader for all markets: start after the earliest seed.
         let start = cks.iter().map(|c| c[0].height + 1).min();
         if cks.iter().any(|c| Some(c[0].height + 1) != start) {
@@ -266,7 +282,6 @@ impl Source for NodeFiles {
         // blocks (node issue 136) still loads; differing copies or a gap
         // are errors.
         let from = start.unwrap_or(0);
-        let coins: Vec<(&str, Scale)> = ms.iter().map(|m| (m.coin.as_str(), m.scale)).collect();
         let mut beyond: Vec<u64> = Vec::new();
         let last = |cks: &[Vec<Checkpoint>]| {
             w.to_block

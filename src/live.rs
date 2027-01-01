@@ -3344,12 +3344,10 @@ impl Live {
         std::thread::spawn(move || {
             placement::keep_to(cpus);
             let was = stamp(&path);
-            let r: Result<Vec<Checkpoint>, String> = markets
-                .iter()
-                .map(|(c, s)| {
-                    node::read_checkpoint_file(&path, c, *s, Some(h)).map_err(|e| e.to_string())
-                })
-                .collect();
+            let coins: Vec<_> = markets.iter().map(|(c, s)| (c.as_str(), *s)).collect();
+            let r = node::open(&path)
+                .and_then(|reader| node::read_checkpoints(reader, &coins, Some(h)))
+                .map_err(|e| e.to_string());
             let _ = tx.send((h, path, was, r));
             if let Some(w) = wake {
                 let _ = w.try_send(());

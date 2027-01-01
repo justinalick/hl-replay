@@ -768,11 +768,22 @@ pub(crate) fn count_resting(path: &Path, height: u64) -> Result<Vec<(String, u64
 /// Returns [`NodeError`] if the input is not one of the two formats, the
 /// coin is missing, or a value does not parse at `scale`.
 pub fn read_checkpoint(
-    mut reader: impl Read,
+    reader: impl Read,
     coin: &str,
     scale: Scale,
     height: Option<u64>,
 ) -> Result<Checkpoint, NodeError> {
+    let mut one = read_checkpoints(reader, &[(coin, scale)], height)?;
+    Ok(one.remove(0))
+}
+
+/// Decode one file generation for the entire requested market list.
+/// Each market still uses its own scale and its own output slot.
+pub(crate) fn read_checkpoints(
+    mut reader: impl Read,
+    markets: &[(&str, Scale)],
+    height: Option<u64>,
+) -> Result<Vec<Checkpoint>, NodeError> {
     const F: &str = "checkpoint";
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
@@ -791,6 +802,19 @@ pub fn read_checkpoint(
             ));
         }
     };
+    markets
+        .iter()
+        .map(|&(coin, scale)| checkpoint_for(&books, coin, scale, h))
+        .collect()
+}
+
+fn checkpoint_for(
+    books: &[(&str, &RawValue)],
+    coin: &str,
+    scale: Scale,
+    h: u64,
+) -> Result<Checkpoint, NodeError> {
+    const F: &str = "checkpoint";
     let raw = books
         .iter()
         .find(|(c, _)| *c == coin)
