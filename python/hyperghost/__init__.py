@@ -1223,11 +1223,13 @@ class OwnOrders:
 
 def _sent_integer(value, column):
     """Preserve integer text and whole numbers without rounding clock or order IDs."""
+    if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+        raise ValueError(f"{column} must be an integer")
     try:
         n = int(value)
     except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError(f"{column} must be an integer") from exc
-    if isinstance(value, bool) or (not isinstance(value, str) and value != n):
+    if not isinstance(value, str) and value != n:
         raise ValueError(f"{column} must be an integer")
     return n
 
