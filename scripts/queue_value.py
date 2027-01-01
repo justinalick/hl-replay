@@ -238,10 +238,13 @@ def cmd_pooled(a):
             for h, hn in enumerate(HORIZONS)
         }
         if coin != "pooled":
-            out["per_day"][coin] = {
-                d: float(sb_value(per_h(arr[i], 1), FRONT) - sb_value(per_h(arr[i], 1), BACK))
-                for i, d in enumerate(names)
-            }
+            daily = out["per_day"][coin] = {}
+            for day, row in zip(names, arr):
+                observed = per_h(row, 1)
+                front = observed[:, :, FRONT, 0].sum(axis=(1, 2))
+                back = observed[:, :, BACK, 0].sum(axis=(1, 2))
+                daily[day] = (float(sb_value(observed, FRONT) - sb_value(observed, BACK))
+                              if front.all() and back.all() else None)
     adj = m9.holm(np.array(ps))
     for k, p in zip(keys, adj):
         out["primary"][k]["p_holm"] = float(p)
@@ -307,7 +310,7 @@ def report(out):
     print("| coin | " + " | ".join(days) + " |")
     print("|---|" + "---|" * len(days))
     for coin, v in out["per_day"].items():
-        print(f"| {coin} | " + " | ".join(f"{v[d]:+.2f}" if d in v else "n/a" for d in days) + " |")
+        print(f"| {coin} | " + " | ".join(f"{v[d]:+.2f}" if v.get(d) is not None else "n/a" for d in days) + " |")
 
 
 # ------------------------------------------------------------------ coverage
