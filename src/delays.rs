@@ -179,9 +179,29 @@ impl Delays {
         match &self.by_action[action as usize] {
             Source::Constant(k) => *k,
             Source::Measured(v) => {
-                let mut ks: Vec<_> = v.iter().map(|s| s.1).collect();
-                ks.sort_unstable();
-                ks[nearest_rank(p, ks.len()) - 1]
+                let index = nearest_rank(p, v.len()) - 1;
+                let values = v.iter().map(|s| s.1);
+                // Endpoint ranks need no scratch buffer. For other ranks
+                // partition a copy to preserve the time order used by draw.
+                if index == 0 {
+                    return values.min().unwrap();
+                }
+                if index == v.len() - 1 {
+                    return values.max().unwrap();
+                }
+                // Short logs fit in a small stack buffer. Sorting these
+                // also avoids the overhead of partitioning tiny slices.
+                let mut short = [NonZeroU64::MIN; 16];
+                if v.len() <= short.len() {
+                    let ks = &mut short[..v.len()];
+                    for (out, value) in ks.iter_mut().zip(values) {
+                        *out = value;
+                    }
+                    ks.sort_unstable();
+                    return ks[index];
+                }
+                let mut ks: Vec<_> = values.collect();
+                *ks.select_nth_unstable(index).1
             }
         }
     }
