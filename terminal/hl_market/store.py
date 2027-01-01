@@ -28,14 +28,30 @@ def open_db(path, write=False):
     db = sqlite3.connect(
         uri + ("?mode=rwc" if write else "?mode=ro"), uri=True, timeout=10
     )
-    if write:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
-        with db:
-            db.execute("INSERT OR IGNORE INTO metadata VALUES('schema','1')")
-    if db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone() != ("1",):
+    try:
+        if write:
+            # Check ownership before journal_mode or DDL can change an
+            # unrelated database or a tape from a different schema version.
+            names = {
+                row[0] for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
+                )
+            }
+            if names and (
+                not {"events", "metadata"} <= names
+                or db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
+                != ("1",)
+            ):
+                raise ValueError("unsupported tape")
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+                db.execute("INSERT OR IGNORE INTO metadata VALUES('schema','1')")
+        elif db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone() != ("1",):
+            raise ValueError("unsupported tape")
+    except BaseException:
         db.close()
-        raise ValueError("unsupported tape")
+        raise
     return db
 
 
