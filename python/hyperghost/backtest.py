@@ -25,6 +25,7 @@ See docs/backtest.md.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -421,7 +422,7 @@ def _run(job, *, cache=_CACHE):
         r = kit._load(job["window"])
         cache[key] = (r, None if isinstance(r, dict) else _marks(r))
     r, marks = cache[key]
-    strategy = kit._strategy_class(job["strategy"])(**job["params"])
+    strategy = kit._strategy_class(job["strategy"])(**deepcopy(job["params"]))
     if marks is None:  # an archive: stream it, one interval in memory
         from . import data
         ts, mids = [], []
