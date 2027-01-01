@@ -88,6 +88,9 @@ pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
     beta[0] = ((positives + 0.5) / (n - positives + 0.5)).ln();
 
     // Damped Newton steps on total log loss + half the squared slope norm.
+    // The accepted line-search candidate is the next iteration's starting
+    // point. Reuse its loss instead of scanning every training row again.
+    let mut accepted_loss = None;
     for _ in 0..30 {
         let mut grad = *beta;
         grad[0] = 0.;
@@ -109,11 +112,13 @@ pub(super) fn fit(train: &[Row], n_features: usize) -> Model {
         if dot(&grad, &step) < 1e-9 {
             break;
         }
-        let current = loss(&data, beta);
+        let current = accepted_loss.unwrap_or_else(|| loss(&data, beta));
         let mut rate = 1.;
         loop {
             let next = std::array::from_fn(|i| beta[i] - rate * step[i]);
-            if loss(&data, &next) <= current {
+            let candidate = loss(&data, &next);
+            if candidate <= current {
+                accepted_loss = Some(candidate);
                 *beta = next;
                 break;
             }
