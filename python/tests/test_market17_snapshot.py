@@ -64,3 +64,18 @@ def test_custom_lookup_can_post_a_close_before_valuing_a_later_account(source):
     point = ledger.snapshot(2, marks, fx)
     assert point.equity == 1
     assert not point.accounts[z[:2]]["positions"]
+
+
+def test_plain_mapping_can_contain_a_price_that_posts_a_close():
+    z = ("Z", "USD", "BTC")
+    ledger = Ledger("USD", {("X", "EUR"): 0, ("Y", "USD"): 0, z[:2]: 0})
+    ledger.trade("z", 1, z, 1, 100)
+
+    class Price:
+        def __str__(self):
+            ledger.trade("close", 2, z, -1, 101)
+            return "1"
+
+    point = ledger.snapshot(2, {z: 101}, {"EUR": Price()})
+    assert point.equity == 1
+    assert not point.accounts[z[:2]]["positions"]
