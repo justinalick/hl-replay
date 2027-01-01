@@ -355,20 +355,7 @@ pub fn scan_window<S: BuildHasher>(
             // A node restart can repeat a window block after the upper bound.
             Ok(l) if !heights.contains(&l.block_number) => continue,
             Ok(l) => l,
-            Err(_)
-                if {
-                    // A typed field outside the window may be unusable.
-                    // Only skip a complete record with an unambiguous height.
-                    #[derive(Deserialize)]
-                    struct Height {
-                        block_number: u64,
-                    }
-                    serde_json::from_str::<Height>(line)
-                        .is_ok_and(|row| !heights.contains(&row.block_number))
-                } =>
-            {
-                continue;
-            }
+            Err(_) if outside_window(line, heights) => continue,
             // Cut off mid-write: the file's last line, no newline yet.
             Err(_) if !complete => break,
             Err(e) => return Err(rec(e.to_string())),
@@ -434,9 +421,19 @@ pub fn scan_window<S: BuildHasher>(
         s.local_ns.clear();
     }
     if let Some(fills) = fills {
-        scan_fills(&mut s, fills, coin, oids)?;
+        scan_fills(&mut s, fills, coin, oids, heights)?;
     }
     Ok(s)
+}
+
+// A typed field outside the window may be unusable. Only skip a
+// complete record with an unambiguous height.
+fn outside_window(line: &str, heights: &RangeInclusive<u64>) -> bool {
+    #[derive(Deserialize)]
+    struct Height {
+        block_number: u64,
+    }
+    serde_json::from_str::<Height>(line).is_ok_and(|row| !heights.contains(&row.block_number))
 }
 
 /// The fills half of [`scan`]: which of `oids` traded in which block.
@@ -445,6 +442,7 @@ fn scan_fills<S: BuildHasher>(
     mut fills: Box<dyn BufRead>,
     coin: &str,
     oids: &HashSet<u64, S>,
+    heights: &RangeInclusive<u64>,
 ) -> Result<(), NodeError> {
     let (mut buf, mut i) = (String::new(), 0usize);
     while let Some(complete) = next_line(&mut fills, &mut buf)? {
@@ -455,6 +453,7 @@ fn scan_fills<S: BuildHasher>(
         }
         let l: FillLine = match serde_json::from_str(line) {
             Ok(l) => l,
+            Err(_) if outside_window(line, heights) => continue,
             Err(_) if !complete => break,
             Err(e) => {
                 return Err(NodeError::Record {
