@@ -75,13 +75,17 @@ class Watchdog:
                 self.j.fence(db, "watchdog", at=now_ns if type(now_ns) is int else None)
             epoch = db.execute("SELECT epoch FROM control").fetchone()[0]
             outstanding = []
-            for client, oid in db.execute(
-                "SELECT client,oid FROM orders WHERE leaves!=0"
-            ):
-                row = db.execute(
-                    "SELECT oid FROM sweep WHERE client=? AND epoch=?", (client, epoch)
-                ).fetchone()
-                if row is None or row[0] != oid:
+            # A sweep before the first acknowledgement has a NULL oid.
+            # Distinguish it from a client absent from this epoch's sweep.
+            rows = db.execute(
+                """SELECT o.client,o.oid,s.client,s.oid
+                   FROM orders o LEFT JOIN sweep s
+                   ON s.client=o.client AND s.epoch=?
+                   WHERE o.leaves!=0""",
+                (epoch,),
+            ).fetchall()
+            for client, oid, previous, prior_oid in rows:
+                if previous is None or prior_oid != oid:
                     self.j.write(
                         db,
                         "cancel_requested",
