@@ -1211,17 +1211,37 @@ impl<'a> Simulator<'a> {
     /// Simulate on a replay nobody checked: hand-built events in tests,
     /// or data from a source hyperghost cannot reconcile. Fills on such a
     /// replay are only as good as its events. Wraps a replay that has not
-    /// started yet, or that is between blocks.
+    /// started yet, or that is between blocks. Use the applied blocks of
+    /// this window to estimate IOC lead time. Across windows use
+    /// [`Self::resume`] to keep the full interval history.
     #[must_use]
     pub fn unverified(replay: Replay<'a>, cfg: SimConfig) -> Self {
+        // Match note_block_time without replaying the book or reading any
+        // future events. Equal times at different heights are distinct blocks.
+        let mut times = VecDeque::with_capacity(INTERVALS + 1);
+        let mut later = None;
+        for e in replay.events()[..replay.position()].iter().rev() {
+            let key = (e.ts_ns, e.block);
+            if later != Some(key) {
+                times.push_front(e.ts_ns);
+                if times.len() == INTERVALS + 1 {
+                    break;
+                }
+                later = Some(key);
+            }
+        }
+        // Immediately after Replay::resume the clock is known even if the
+        // new window is empty. Measured delays use that clock.
+        if times.is_empty() {
+            times.extend(replay.last_time_ns());
+        }
         Self {
             replay,
             st: State {
                 cfg,
                 placement_fees: Some(0),
                 taker_fees: Some(0),
-                // All it will hold, so that the replay never allocates.
-                times: VecDeque::with_capacity(INTERVALS + 1),
+                times,
                 ..State::default()
             },
         }

@@ -401,6 +401,11 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// The time of the last completed block, even just after resuming.
+    pub(crate) fn last_time_ns(&self) -> Option<u64> {
+        self.prev.map(|(ts, _)| ts)
+    }
+
     /// Number of blocks applied so far (the index of the next block).
     pub fn blocks_done(&self) -> u64 {
         self.next_index
