@@ -134,25 +134,25 @@ def _fill_positions(sim):
 def _funding(ts, mids, sim, rates, market):
     """Funding payments of one run, or, without rates, the hours it held a
     position into: (payments, hours)."""
-    at, held = [], []
-    for b, _, position in _fill_positions(sim):
-        at.append(ts[b])
-        held.append(position)
-
-    def before(t):
-        k = bisect_left(at, t)
-        return held[k - 1] if k else 0.0
-
     table = None if rates is None else _rates(rates, market)
     paid, hours = [], []
     if not ts:
         return paid, hours
+    # Both fills and payments arrive in time order. Keep one lookahead
+    # instead of saving a timestamp and position for every fill.
+    fills = _fill_positions(sim)
+    upcoming = None
+    pos = 0.0
     for h in range(ts[0] // _HOUR_NS, ts[-1] // _HOUR_NS + 1):
         row = None if table is None else table.get(h)
         t = h * _HOUR_NS if row is None else row[0]
         if not ts[0] < t <= ts[-1]:
             continue
-        pos = before(t)
+        if upcoming is None:
+            upcoming = next(fills, None)
+        while upcoming is not None and ts[upcoming[0]] < t:
+            pos = upcoming[2]
+            upcoming = next(fills, None)
         if not pos:
             continue
         hours.append(t)
