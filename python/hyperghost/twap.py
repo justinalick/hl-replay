@@ -26,6 +26,7 @@ class Twap:
         self.refused = []
         self.canceled = False
         self.filled = self.slot = 0
+        self._prior_fills = 0
 
     @property
     def remaining(self):
@@ -70,7 +71,9 @@ class Twap:
         if self.start_ns is None:
             return
         if self.children:
-            self.filled = sum(d.states[k].filled for k in self.children)
+            # Only one IOC can be in flight. Earlier children were final
+            # when we submitted the latest one, even if we cancel mid-slice.
+            self.filled = self._prior_fills + d.states[self.children[-1]].filled
         if (
             self.canceled
             or self.market not in d.updated
@@ -99,4 +102,5 @@ class Twap:
             except Refused as exc:
                 self.refused.append((d.ts_ns, size, str(exc)))
             else:
+                self._prior_fills = self.filled
                 self.children.append(key)
