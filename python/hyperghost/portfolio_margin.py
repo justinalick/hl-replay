@@ -71,7 +71,7 @@ class Margin:
         self.cash[self.pools[m]] += delta
 
     def health(self, d, pool, extra=None):
-        equity = self.cash[pool]
+        marked = 0
         initial = maintenance = Fraction()
         for m, a in self.pools.items():
             if a != pool:
@@ -87,7 +87,7 @@ class Margin:
             if not q and not orders:
                 continue
             px = self.price(m, d.ts_ns)
-            equity += q * px
+            marked += q * px
             im, mm = requirements(abs(q) * px, self.tiers[m])
             maintenance += mm
             # Both sides can execute. Bound the position by its two
@@ -100,7 +100,8 @@ class Margin:
                 loss += sum(max(0, sign * (limit - px)) * n for limit, n in legs)
                 im = max(im, requirements(abs(position) * px, self.tiers[m])[0])
             initial += im + loss
-        return Health(equity, initial, maintenance)
+        # A mark callback can post funding for this cut.
+        return Health(self.cash[pool] + marked, initial, maintenance)
 
     def before_submit(self, d, r):
         m = r.market
