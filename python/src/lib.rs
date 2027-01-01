@@ -2311,18 +2311,19 @@ fn simulate_segments<'py>(
                         .map_err(PyValueError::new_err)?;
                 }
             }
+            // A failed final callback (or on_start on a quiet window)
+            // leaves no events, so suspension alone cannot detect it.
+            if let Some(error) = &runner.strategy().err {
+                return Err(error.clone_ref(py));
+            }
             let fills = &runner.sim().fills()[run.heights.len()..];
             run.heights
                 .extend(fill_heights_in(s.events.as_slice(), first, fills));
-            run.carry = Some(match runner.suspend() {
-                Ok(c) => c,
-                Err(r) => {
-                    let (_, adapter) = (*r).into_parts();
-                    return Err(adapter
-                        .err
-                        .unwrap_or_else(|| PyRuntimeError::new_err("a window ended early")));
-                }
-            });
+            run.carry = Some(
+                runner
+                    .suspend()
+                    .map_err(|_| PyRuntimeError::new_err("a window ended early"))?,
+            );
         }
         // The next window is loaded before this function sees it: let go of
         // this one's events first.
