@@ -36,6 +36,7 @@ class RepairLog:
           corrected TEXT, invalid INTEGER DEFAULT 0, pending INTEGER DEFAULT 0,
           PRIMARY KEY(gen,kind,name));
         CREATE INDEX IF NOT EXISTS windows ON derived(gen,last,first);
+        CREATE INDEX IF NOT EXISTS view_order ON derived(gen,last,kind,name);
         CREATE TABLE IF NOT EXISTS incidents(
           gen TEXT, checkpoint INTEGER, first INTEGER, last INTEGER, detected INTEGER,
           done INTEGER DEFAULT 0, PRIMARY KEY(gen,detected));
@@ -163,20 +164,26 @@ class RepairLog:
             return i
 
     def view(self, gen):
-        """Yield original evidence, invalidation, pending and publishable value."""
-        for (
-            kind,
-            key,
-            start,
-            end,
-            original,
-            corrected,
-            invalid,
-            pending,
-        ) in self.db.execute(
-            "SELECT kind,name,first,last,original,corrected,invalid,pending FROM derived WHERE gen=? ORDER BY last,kind,name",
-            (gen,),
-        ):
+        """Yield original evidence, invalidation, pending and publishable value.
+
+        Membership is fixed at first iteration. Each row reflects the latest
+        committed repair state at its own read, not a whole-generation snapshot.
+        """
+        # Derived rows are append-only except for the repair fields. An open
+        # cursor across yields would block a writer or serve pre-fence values.
+        limit = self.db.execute("SELECT max(rowid) FROM derived").fetchone()[0]
+        after = (-1, "", "")
+        while True:
+            row = self.db.execute(
+                """SELECT kind,name,first,last,original,corrected,invalid,pending
+                FROM derived WHERE gen=? AND (last,kind,name)>(?,?,?) AND rowid<=?
+                ORDER BY last,kind,name LIMIT 1""",
+                (gen, *after, limit),
+            ).fetchone()
+            if row is None:
+                return
+            kind, key, start, end, original, corrected, invalid, pending = row
+            after = (end, kind, key)
             source = json.loads(original)
             value = None if pending else json.loads(corrected if invalid else original)
             yield (
