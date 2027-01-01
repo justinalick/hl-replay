@@ -111,12 +111,15 @@ fn interval(days: &Days) -> Result<Value, String> {
         }
         ratios.push(sample.ratio()?);
     }
-    ratios.sort_unstable_by(f64::total_cmp);
-    let percentile = |p: usize| ratios[(p * DRAWS).div_ceil(1000) - 1];
+    // Only two ranks are reported. After selecting the upper endpoint
+    // its entire lower partition is available for the second selection.
+    let rank = |p: usize| (p * DRAWS).div_ceil(1000) - 1;
+    let (lower, hi, _) = ratios.select_nth_unstable_by(rank(975), f64::total_cmp);
+    let (_, lo, _) = lower.select_nth_unstable_by(rank(25), f64::total_cmp);
     Ok(json!({
         "hours": total.hours, "days": dates.len(),
         "actual_usd": total.actual, "predicted_usd": total.predicted,
-        "ratio": total.ratio()?, "interval_95": [percentile(25), percentile(975)]
+        "ratio": total.ratio()?, "interval_95": [*lo, *hi]
     }))
 }
 
