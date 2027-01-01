@@ -193,7 +193,10 @@ impl Arm {
 }
 
 fn side_balanced_bps(by_side: &[Vec<Markout>; 2], h: usize) -> Option<f64> {
-    Some(f64::midpoint(by_side[0][h].bps()?, by_side[1][h].bps()?))
+    Some(f64::midpoint(
+        by_side[0].get(h)?.bps()?,
+        by_side[1].get(h)?.bps()?,
+    ))
 }
 
 /// Sums of one arm over a span of time, by side.
