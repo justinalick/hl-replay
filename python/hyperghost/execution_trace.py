@@ -25,6 +25,12 @@ class _ActiveOrders(WeakKeyDictionary):
         return result
 
 
+class _Orders(dict):
+    # Matching happens once per portfolio timestamp. Remember an early
+    # flush so a burst of cancels does not rescan all orders each time.
+    matched_ns = None
+
+
 class Trace:
     def __init__(self, depth=5):
         self.rows = []
@@ -35,7 +41,7 @@ class Trace:
 
     def record(self, d, k, event, fills=()):
         s = d.states[k]
-        active = self._active.setdefault(d, {})
+        active = self._active.setdefault(d, _Orders())
         sent, old = active.get(k, (d.ts_ns, None))
         req = d.orders[k]
         reason = s.status
@@ -84,17 +90,33 @@ class Trace:
         # An earlier on_submit hook can cancel this order before our own
         # submission callback runs. Record both at the current cut.
         self.on_submit(d, k)
+        # An earlier on_block hook may cancel a newly resting order.
+        # Flush the just-matched cut before recording the cancel request.
+        if self._active[d].matched_ns != d.ts_ns:
+            self._transitions(d, retire=False)
         self.record(d, k, "cancel")
 
     def on_block(self, d):
+        self._transitions(d, retire=True)
+
+    def _transitions(self, d, *, retire):
+        active = self._active.get(d)
+        if not active:
+            return
+        active.matched_ns = d.ts_ns
         fills = {}
         for f in d.new_fills:
             fills.setdefault(f.key, []).append(f)
-        active = self._active.get(d, {})
         for k, (_, old) in list(active.items()):
-            if old != d.states[k] or k in fills:
-                self.record(d, k, "transition", fills.get(k, ()))
-            if k not in d.open and k not in d._pending_cancels:
+            state = d.states[k]
+            if old != state:
+                # A later withdrawal can change status on the same cut.
+                # Attach executions only when cumulative fills advance.
+                legs = fills.get(k, ()) if old.filled != state.filled else ()
+                self.record(d, k, "transition", legs)
+            # A nested withdrawal can close an order before its cancel
+            # callback runs. Keep its original clock until on_block.
+            if retire and k not in d.open and k not in d._pending_cancels:
                 del active[k]
 
     def write(self, stream):
