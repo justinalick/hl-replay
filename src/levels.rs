@@ -66,8 +66,13 @@ impl<V> SortedLevels<V> {
         let k = self.key(px);
         // Search from the best end first: most lookups are near the touch.
         let n = self.v.len();
-        if n > 0 && self.v[n - 1].0 == k {
-            return Ok(n - 1);
+        if n > 0 {
+            let best = self.v[n - 1].0;
+            match k.cmp(&best) {
+                std::cmp::Ordering::Equal => return Ok(n - 1),
+                std::cmp::Ordering::Greater => return Err(n),
+                std::cmp::Ordering::Less => {}
+            }
         }
         self.v.binary_search_by_key(&k, |e| e.0)
     }
@@ -165,6 +170,26 @@ mod tests {
                 assert_eq!(levels.get(px), None);
             }
             assert_eq!(levels.best(), None);
+        }
+    }
+
+    #[test]
+    fn a_better_price_goes_past_the_best_entry_without_displacing_it() {
+        for side in [Side::Bid, Side::Ask] {
+            let mut levels = SortedLevels::with_capacity(side, 3);
+            let better = Px(if side == Side::Bid {
+                i64::MAX
+            } else {
+                i64::MIN
+            });
+            levels.get_or_insert_with(Px(0), || 1);
+            assert_eq!(levels.find(better), Err(1));
+            assert_eq!(levels.remove(better), None);
+            levels.get_or_insert_with(better, || 2);
+            assert_eq!(levels.best(), Some(better));
+            assert_eq!(levels.get_or_insert_with(better, || 3), &2);
+            assert_eq!(levels.remove(better), Some(2));
+            assert_eq!(levels.best(), Some(Px(0)));
         }
     }
 
