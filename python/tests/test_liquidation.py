@@ -6,6 +6,32 @@ from hyperghost.portfolio import Key
 from hyperghost.portfolio_margin import Margin
 
 
+def test_clock_hook_before_liquidator_cannot_enter_a_breached_pool():
+    import hyperghost as hg
+    from hyperghost.portfolio import Portfolio, Refused
+
+    class Early:
+        tried = False
+
+        def on_clock(self, desk):
+            if mark["BTC"] == 650000:
+                self.tried = True
+                with pytest.raises(Refused, match="liquidation"):
+                    desk.submit("BTC", "ask", 850000, 20, "ioc")
+
+    mark = {"BTC": 900000}
+    margin = Margin({"pool": 20000000}, {"BTC": "pool"}, {"BTC": [(0, 10)]}, mark)
+    liq = Liquidator(margin, {"BTC": (850000, 950000)}, threshold=1)
+    early = Early()
+    desk = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], hooks=[margin, early, liq])
+    assert desk.step()
+    desk.submit("BTC", "bid", 950000, 100, "ioc")
+    assert desk.step() and desk.positions["BTC"] == 100
+    mark["BTC"] = 650000
+    assert desk.step()
+    assert early.tried and len(liq.attempts) == 1
+
+
 def test_partial_then_cooldown_sweep_and_slippage():
     a = Margin({"c": 0}, {"X": "c"}, {"X": [(0, 10)]}, {"X": 100})
     a.post("X", -9800)

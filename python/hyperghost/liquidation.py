@@ -38,6 +38,7 @@ class Liquidator:
             raise ValueError("liquidation limits required for each market")
         self.threshold = positive(threshold)
         self.cooldown = positive(cooldown)
+        self._assessed_at = None
         self.until = -1
         self.blocked = set()
         self.attempts = []
@@ -51,8 +52,15 @@ class Liquidator:
         if self._sending is not None and r == self._sending:
             self._sending = None
             return
-        if self.margin.pools.get(r.market) in self.blocked:
+        pool = self.margin.pools.get(r.market)
+        if pool in self.blocked:
             raise Refused("pool in liquidation")
+        # A strategy's on_clock may precede ours. At a new cut, check
+        # current maintenance before admitting even a reducing order.
+        if self._assessed_at != d.ts_ns and r.market in self.margin.pools:
+            health = self.margin.health(d, pool)
+            if health.equity < health.maintenance:
+                raise Refused("pool in liquidation")
 
     def on_clock(self, d):
         for f in d.new_fills:
@@ -125,3 +133,4 @@ class Liquidator:
                 health = assess(pool)
                 if health is None:
                     break
+        self._assessed_at = d.ts_ns
