@@ -574,6 +574,19 @@ impl Book {
         self.walk_orders(self.levels_ref(side).get(px).map_or(NIL, |l| l.head))
     }
 
+    /// Read both the count and the queue head in one price lookup.
+    pub(crate) fn counted_level_orders(
+        &self,
+        side: Side,
+        px: Px,
+    ) -> (usize, impl Iterator<Item = SnapOrder> + '_) {
+        let (count, head) = self
+            .levels_ref(side)
+            .get(px)
+            .map_or((0, NIL), |l| (l.count as usize, l.head));
+        (count, self.walk_orders(head))
+    }
+
     fn walk_orders(&self, mut slot: u32) -> impl Iterator<Item = SnapOrder> + '_ {
         std::iter::from_fn(move || {
             if slot == NIL {
