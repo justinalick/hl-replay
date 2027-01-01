@@ -266,6 +266,8 @@ def delay_range(data, make_strategy, delays, *, runs: int = 100, seed: int = 0, 
     more than delay luck does, or in another direction, and nothing here
     says by how much.
     """
+    from operator import index
+
     import polars as pl
 
     if isinstance(delays, dict):
@@ -274,8 +276,16 @@ def delay_range(data, make_strategy, delays, *, runs: int = 100, seed: int = 0, 
         raise TypeError("delays must be a hyperghost.Delays")
     if not delays.is_random:
         raise ValueError("every delay is constant, so every run would be the same: give measured samples")
-    if int(runs) < 2:
+    if isinstance(runs, bool) or isinstance(seed, bool):
+        raise TypeError("runs and seed must be integers")
+    try:
+        runs, seed = index(runs), index(seed)
+    except TypeError as exc:
+        raise TypeError("runs and seed must be integers") from exc
+    if runs < 2:
         raise ValueError("runs must be at least 2")
+    if seed < 0 or seed + runs > 2**64:
+        raise ValueError("every seed must fit an unsigned 64-bit integer")
     taken = {"latency", "seed"} & options.keys()
     if taken:
         raise TypeError(f"delay_range sets {', '.join(sorted(taken))} itself")
@@ -291,14 +301,16 @@ def delay_range(data, make_strategy, delays, *, runs: int = 100, seed: int = 0, 
         return sim
 
     rows = []
-    for s in range(int(seed), int(seed) + int(runs)):
+    for s in range(seed, seed + runs):
         p = one(delays, s).pnl
         rows.append({"seed": s, **{k: float(p[k]) for k in ("net", "gross", "fees", "position")},
                      "fills": int(p["fills"])})
     net = sorted(r["net"] for r in rows)
     n = len(net)
     rank = lambda pct: net[max(1, -(-pct * n // 100)) - 1]
-    return {"runs": pl.DataFrame(rows),
+    # Do not infer a signed seed column from only the first hundred rows.
+    schema = {"seed": pl.UInt64} if seed + runs > 2**63 else None
+    return {"runs": pl.DataFrame(rows, schema_overrides=schema),
             "net": {"mean": sum(net) / n, "min": net[0], "p5": rank(5), "p50": rank(50),
                     "p95": rank(95), "max": net[-1]},
             "losing": sum(x < 0 for x in net) / n,
