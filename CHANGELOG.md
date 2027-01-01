@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Policy and baseline scheduling require integer block counts. Custom quality adapters need integer nanosecond timestamps. Boolean array scalars cannot stand in for fees, prices of HYPE or priority rates. The live journal rejects incomplete schemas before setup. Inspect an interrupted legacy initialization before reusing its file. Alert rule numbers outside the supported range now raise errors.
+
 - Python order logs reject fractional and boolean IDs and timestamps. Measured reports validate send times before subtracting their origin. Action delays reject boolean flags. Order flow raises ValueError when a stream ends before its partner.
 
 - Queue fill curves require a positive integer bin count and a numeric horizon. Markouts reject text in place of numeric durations. Hourly study reports check the recorded hour and, for markouts, the coin and horizon grid. The order outcome report rejects duplicate scores for a model, horizon, coin and day.
@@ -203,6 +205,8 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- A second run after a replay error reports the original failure. Priority reports and empty clips cannot use a partially applied block. Missing toxicity horizons return no estimate. The live ledger checks for a revised account report even if a credit arrives during reconciliation. Terminal commands preserve JSON rule thresholds and cooldowns. July progress rows use LF while readers retain existing complete CRLF rows.
 
 - Delay samples and order logs keep each observation even when a source reuses one dictionary. Delay reports accept one-pass order iterators. Malformed market tiers raise ValueError consistently.
 
@@ -271,6 +275,8 @@
 - MCP reports `ahead_at_first_close` and `first_close_block` for the first block close where the order still rests. The old `ahead_at_entry` key remains an alias for that first observation.
 
 ### Changed results
+
+- Simulations attached to a warmed replay recover recent arrivals and intervals from the current window. Use Simulator::resume for continuity across windows. Detailed paid taker ranks now respect event ranges when heights share a timestamp. Fixed-width numbers no longer wrap in priority fees, policy schedules or research arithmetic. Archived trade quantities and L4 queue sizes are independent of the caller’s decimal precision.
 
 - Order flow combines changes in displayed decimal sizes before rounding. Tiny residuals can disappear or reappear. Backtests preserve small gains between offsetting markets in a shared time bucket, which can change the selected strategy.
 
