@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Direct margin calculations now require the same ordered leverage tiers as a margin account. A later fee or funding debit can invalidate an order before placement, even if an earlier hook approved it.
+- Reference CSV files must include the update columns and each row must match its header width. Malformed quoting and unquoted thousands separators can no longer silently change a price.
 - With paid priority enabled, every episode needs a finite, nonnegative queue measurement, including episodes that end before the repost.
 - Competition stops dispatch if a strategy advances or stops the shared portfolio while collecting quotes. Use a separate fork to run a scenario inside a callback.
 - Fill and intent exports must use monetary values without underscores. `basis.Book.proceeds` requires nonnegative whole contract counts and a positive FX rate. Its proceeds and fees now stay rational for decimal, string and float rates.
@@ -184,6 +186,9 @@
 
 ### Fixed
 
+- Empty order status inputs now count as absent for both spot and perpetual recordings. A real status block with no events still counts as coverage.
+- Margin and stress calculations include actual payments received with the current marks. Stress exits skip levels with no remaining lots.
+- Market quality preserves streamed reference prices and closures, and computes basis in the supplied units before rounding.
 - Competition delivers intervening fills even after skipped portfolio updates. Forks taken during a callback cannot inherit ownership of orders submitted later.
 - Empty order books keep the populated schema. Queue curves with more bins than observations retain distinct depth ranks.
 - Markouts, forward returns and signed taker volume use displayed decimal prices and sizes before converting differences to floats. This keeps balanced flow and flat returns at zero while preserving small changes.
@@ -231,6 +236,7 @@
 
 ### Faster
 
+- Fixed-clock quality samples share a forward replay. Forked portfolios share immutable reference updates. Spot orders reuse reservations across bursts. Cross-margin checks group working orders for standard dictionary marks.
 - Queue placement retains less snapshot data. Survival estimates skip sorts beyond the horizon. Competition groups live orders once per round.
 - First-outcome labels use an order index for same-block removals. Cancellation statistics and signed flow track histories for traded IDs only.
 - Venue withdrawals check pending instructions when they are fewer than historical orders. Mixed gateway batches check client flags with a single index per reply.
