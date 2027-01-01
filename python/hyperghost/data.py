@@ -991,9 +991,19 @@ class _Body:
 def _tar_header(h):
     if len(h) < 512:
         raise FetchError("truncated tar header")
-    name = h[:100].rstrip(b"\0").decode()
-    size = int(h[124:136].rstrip(b"\0 ") or b"0", 8)
-    return name, size
+    # Decode just this block, including the checksum and ustar path
+    # prefix. The July index reader treats ValueError as a wrong offset.
+    import tarfile
+
+    try:
+        info = tarfile.TarInfo.frombuf(h, "utf-8", "surrogateescape")
+    except tarfile.EOFHeaderError:
+        return "", 0
+    except tarfile.HeaderError as e:
+        raise ValueError(f"invalid tar header: {e}") from e
+    if info.size < 0:
+        raise ValueError("negative tar member size")
+    return info.name, info.size
 
 
 def _find_tar_member(http, url, member):
