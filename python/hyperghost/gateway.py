@@ -129,9 +129,13 @@ def simulate(budget: Budget, accounts, batches, until):
             live = opened[b.account]
             outcomes = []
             if not b.payload_error:
+                # Index these flags once per reply. Scanning the captured
+                # tuples for every client is quadratic on mixed batches.
+                errors = set(b.errors) if b.errors else ()
+                restricted = set(b.restricted) if b.restricted else ()
                 for c in b.clients:
                     key = (b.account, c)
-                    if c in b.errors:
+                    if c in errors:
                         status = "rejected"
                     elif b.action == "cancel":
                         if c in live:
@@ -144,7 +148,7 @@ def simulate(budget: Budget, accounts, batches, until):
                     elif c in live:
                         status = "duplicate"
                     elif len(live) >= accounts[b.account].capacity or (
-                        c in b.restricted and len(live) >= 1000
+                        len(live) >= 1000 and c in restricted
                     ):
                         status = "open_limit"
                     else:
