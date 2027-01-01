@@ -4,7 +4,7 @@ from dataclasses import asdict
 from uuid import uuid4
 
 from .risk import reserve
-from .strategy import State, decide
+from .strategy import State, decide, integer
 
 
 def _check_session(db, generation, receipt):
@@ -20,7 +20,7 @@ class Shadow:
     def __init__(self, book, health, limits, signer, throttle, epoch, clock):
         self.book, self.j = book, book.j
         self.health, self.limits, self.signer = health, limits, signer
-        self.throttle, self.epoch, self.clock = throttle, epoch, clock
+        self.throttle, self.epoch, self.clock = throttle, integer(epoch), clock
         if (
             signer.j is not self.j
             or signer.instrument != health.instrument
@@ -28,18 +28,29 @@ class Shadow:
         ):
             raise ValueError("incompatible services")
 
+    def _active(self, db):
+        return db.execute(
+            "SELECT 1 FROM control WHERE epoch=? AND stopped=0", (self.epoch,)
+        ).fetchone() is not None
+
     def run(self, policy, budget):
         try:
             return self._run(policy, budget)
         except Exception as exc:
-            self.health.frame = None
-            self.j.stop(type(exc).__name__)
+            # A delayed worker must not revoke a newer recovery epoch.
+            with self.j.tx() as db:
+                if self._active(db):
+                    self.health.frame = None
+                    self.j.fence(db, type(exc).__name__)
             raise
 
     def _run(self, policy, budget):
         clock, ref = self.clock()
-        frame = self.health.check(clock, ref)
+        # Use the same epoch-scoped stop for failures at all three checks.
+        frame = self.health._validate(clock, ref)
         with self.j.tx() as db:
+            if not self._active(db):
+                raise PermissionError("fenced writer")
             snap = self.book.snapshot(db)
             verified = db.execute("SELECT verified_ns FROM totals").fetchone()[0]
             version = db.execute("SELECT version FROM control").fetchone()[0]
@@ -47,15 +58,16 @@ class Shadow:
                 snap["position"], tuple(row[0] for row in snap["working"]), version
             )
         batch = decide(policy, frame, state)
-        self.j.append(
-            "decision",
-            dict(
-                frame=asdict(frame),
-                state=asdict(state),
-                budget=asdict(budget),
-                intents=[asdict(a) for a in batch],
-            ),
+        event = dict(
+            frame=asdict(frame),
+            state=asdict(state),
+            budget=asdict(budget),
+            intents=[asdict(a) for a in batch],
         )
+        with self.j.tx() as db:
+            if not self._active(db):
+                raise PermissionError("fenced writer")
+            self.j.write(db, "decision", event)
         if not batch:
             return None
         wire = self.signer.instrument.batch(batch)
