@@ -65,6 +65,12 @@ pub(super) fn by_time(session: &Session, options: &str, times: Vec<u64>) -> PyRe
         return Err(PyValueError::new_err("sample times must be ordered"));
     }
     let request = tools::parse(options)?;
+    if times.is_empty() {
+        request
+            .validate(session.scale)
+            .map_err(PyValueError::new_err)?;
+        return Ok("[]".into());
+    }
     let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
     let mut stamp = None;
     let mut reports = Vec::with_capacity(times.len());
