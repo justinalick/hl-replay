@@ -164,25 +164,29 @@ class Feed:
         market = None
         end = None
         last_stamp = last_seen = 0
-        for r in ([replay] if hasattr(replay, "simulate") else replay):
-            if frames and r._coin != market:
+        windows = [replay] if hasattr(replay, "simulate") else replay
+        for i, r in enumerate(windows):
+            if i and r._coin != market:
                 raise ValueError(f"a replay feed must cover one market: {market} then {r._coin}")
             market = r._coin
             bounds = r._session.node_bounds
             seed, stop = bounds if bounds is not None else (None, None)
-            if frames and seed != end:
+            if i and seed != end:
                 raise ValueError("a replay feed needs consecutive windows meeting at a common checkpoint")
             end = stop
             stamps, seen = _clock(r, block_seen)
-            if stamps:
-                if stamps[0] < last_stamp:
-                    raise ValueError("a replay feed needs consecutive windows in block time order")
-                # The node clock is monotone inside each file. A late write
-                # must also hold back the start of the next file, or sorting
-                # on receipt can expose a later block before its predecessor.
-                if seen[0] < last_seen:
-                    seen = [max(t, last_seen) for t in seen]
-                last_stamp, last_seen = stamps[-1], max(stamps[-1], seen[-1])
+            # A quiet window still connects the surrounding checkpoints,
+            # but there is no book change to publish as a quote.
+            if not stamps:
+                continue
+            if stamps[0] < last_stamp:
+                raise ValueError("a replay feed needs consecutive windows in block time order")
+            # The node clock is monotone inside each file. A late write
+            # must also hold back the start of the next file, or sorting
+            # on receipt can expose a later block before its predecessor.
+            if seen[0] < last_seen:
+                seen = [max(t, last_seen) for t in seen]
+            last_stamp, last_seen = stamps[-1], max(stamps[-1], seen[-1])
             top = r.top_of_book()
             frames.append(pl.DataFrame({
                 "exch_ns": stamps, "recv_ns": seen,
@@ -190,7 +194,7 @@ class Feed:
                 "bid_sz": top["bid_sz_0"], "ask_sz": top["ask_sz_0"],
             }))
         if not frames:
-            raise ValueError("no windows")
+            raise ValueError("no windows with replayed blocks")
         feed = cls(pl.concat(frames))
         feed._discrete = True
         return feed
