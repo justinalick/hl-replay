@@ -24,7 +24,8 @@ Layout:
     <out>/trades/<date>/<H>.gz               all coins, as in the archive
 
 Every saved member's SHA-256 goes into <out>/<archive>.manifest.json, written
-last, so an archive with a manifest is complete and is skipped on a rerun.
+last. A rerun skips archives whose manifest matches the requested days
+and whose members still have the recorded sizes. It does not rehash them.
 Requires Python 3.9+ and curl.
 
     nice -n 19 scripts/mirror_oxford.py --plan --out /data/oxford --connections 24
@@ -163,15 +164,41 @@ def finish(key, archive, days, saved, out):
     log(f"{key}: done, {len(saved)} members")
 
 
+def has_size(path, size):
+    try:
+        return path.stat().st_size == size
+    except FileNotFoundError:
+        return False
+
+
+def complete(key, days, out):
+    """Check the requested hours before spending time on metadata or ranges."""
+    root = out / ("orders" if key in XZ else key)
+    if key in XZ:
+        pattern = key.split("_")[0] + "_{:02}.data.gz"
+    else:
+        pattern = "ex{}.gz" if key == "book_diffs" else "{}.gz"
+    try:
+        manifest = json.loads((out / f"{key}.manifest.json").read_text())
+        if manifest["days"] != days:
+            return False
+        for day in days:
+            for hour in range(24):
+                name = f"{day}/{pattern.format(hour)}"
+                if not has_size(root / name, manifest["members"][name]["bytes"]):
+                    return False
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return False
+    log(f"{key}: already complete")
+    return True
+
+
 def mirror_tar(key, days, out, pool):
     archive = TARS[key]
-    if (out / f"{key}.manifest.json").exists():
-        log(f"{key}: already complete")
-        return
     chosen = [(m, start, size) for m, start, size in tar_index(archive, out)
               if size and m.partition("/")[0] in days]
     todo = [(out / key / m, start, size) for m, start, size in chosen
-            if not (out / key / m).exists()]
+            if not has_size(out / key / m, size)]
     fetch(archive, todo, pool)
     saved = {m: {"bytes": size, "sha256": sha(out / key / m)} for m, _, size in chosen}
     finish(key, archive, days, saved, out)
@@ -179,11 +206,8 @@ def mirror_tar(key, days, out, pool):
 
 def mirror_xz(key, days, out, pool, total):
     archive = XZ[key]
-    if (out / f"{key}.manifest.json").exists():
-        log(f"{key}: already complete")
-        return
     local = out / archive
-    if not local.exists():
+    if not has_size(local, total):
         fetch(archive, [(local, 0, total)], pool)
     log(f"{key}: extracting the chosen days")
     saved = {}
@@ -246,7 +270,8 @@ def main():
     days = sorted(PLAN_DAYS if a.plan else a.days.split(","))
     keys = a.only.split(",") if a.only else [*TARS, *XZ]
     a.out.mkdir(parents=True, exist_ok=True)
-    total = sizes()
+    keys = [k for k in dict.fromkeys(keys) if not complete(k, days, a.out)]
+    total = sizes() if any(k in XZ for k in keys) else {}
     with ThreadPoolExecutor(a.connections) as pool:
         # The tar header walks are slow but light: they run beside the xz
         # downloads, which go one archive at a time.
