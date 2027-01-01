@@ -17,6 +17,11 @@ Conflicting venue IDs require rebuilding from verified records. So does an
 execution that one source reported with the wrong size: the limits stay
 blocked even after every source agrees on the corrected one.
 
+An unbound pending order seen only in a disputed report still bounds the
+quantity that can execute after cancellation and late binding. For bound
+pending orders, the guard can apply the same check when the report supplies
+that source's cumulative fills. A later estimate cannot raise this bound.
+
 Call reserve("unique-client", "maker", 5, cut=42) before accepting a
 shadow intent. True reserves five buy lots atomically across threads.
 Negative lots sell. False means a limit would be breached. A buy is checked

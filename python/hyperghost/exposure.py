@@ -52,6 +52,7 @@ class ShadowLimits:
         self._disputed_fills = set()
         self._known = set()
         self._reserved_lots = {}
+        self._pending_caps = {}
         self._cut = -1
         self._accepted = -1
         self._clear_cut()
@@ -65,12 +66,23 @@ class ShadowLimits:
         with self._lock:
             self._clear_cut()
 
+    def _remember_cap(self, order, executed):
+        cap = abs(order.remaining) + executed
+        previous = self._pending_caps.get(order.client, cap)
+        self._pending_caps[order.client] = min(previous, cap)
+
     def _remember_dispute(self, report):
         view = report.observed
         # A disputed cut can reveal risk but cannot retire it. Keep
         # one example per identity even across many partial fills.
         remote = getattr(report, "disputed_orders", ())
+        # An unbound pending instruction has no associated executions.
+        # For a bound one only use an explicit same-source execution total.
+        for _, order, executed in getattr(report, "disputed_pending", ()):
+            self._remember_cap(order, executed)
         for o in chain(view.orders, remote):
+            if o.oid is None and o.state == "pending":
+                self._remember_cap(o, 0)
             self._known.add(o.client)
             if o.remaining:
                 identity = o.client, o.oid, o.strategy, o.remaining > 0
@@ -114,17 +126,18 @@ class ShadowLimits:
                     raise ValueError("reservation identity conflict")
         # The journal may never have seen the original reservation. Charge
         # cumulative executions and live leaves against it even after ack.
-        if self._reserved_lots:
+        if self._reserved_lots or self._pending_caps:
             available = {}
             for order in view.orders:
                 limit = self._reserved_lots.get(order.client)
-                if limit is None:
+                cap = self._pending_caps.get(order.client)
+                if limit is not None:
+                    if order.remaining * limit < 0 or (order.oid, limit < 0) in sides:
+                        raise ValueError("reservation identity conflict")
+                    cap = abs(limit) if cap is None else min(cap, abs(limit))
+                if cap is None:
                     continue
-                # A canceled reservation can bind to a venue ID later.
-                # Its sign must survive removal from the pending map.
-                if order.remaining * limit < 0 or (order.oid, limit < 0) in sides:
-                    raise ValueError("reservation identity conflict")
-                left = abs(limit) - abs(order.remaining)
+                left = cap - abs(order.remaining)
                 if left < 0:
                     raise ValueError("order exceeds reservation")
                 if order.oid is not None:
