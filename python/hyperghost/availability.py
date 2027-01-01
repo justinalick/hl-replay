@@ -6,7 +6,8 @@ import gzip
 import json
 import re
 from datetime import datetime
-from decimal import Decimal
+from decimal import MAX_PREC, Context, Decimal
+from fractions import Fraction
 
 # Match node::parse_time_ns. A trailing Z belongs to fractional timestamps.
 _NODE_TIME = re.compile(
@@ -105,6 +106,7 @@ def score(first, last, limit_ns, ages, tape, *, rejected=(), desk=None):
         for row in totals.values():
             row.update(desk_fills=0, desk_notional=Decimal(0), unknown_desk_blocks=0)
     seen = {}, {}
+    exact = Context(prec=MAX_PREC)
     worst = None
     start = None
     rejected = set(rejected)
@@ -146,9 +148,11 @@ def score(first, last, limit_ns, ages, tape, *, rejected=(), desk=None):
                         raise ValueError("conflicting execution")
                     continue
                 seen[i][trade] = event
+                notional = exact.multiply(event[1], event[2])
+                field = "desk_notional" if i else "notional"
                 for row in targets:
                     row["desk_fills" if i else "trades"] += 1
-                    row["desk_notional" if i else "notional"] += event[1] * event[2]
+                    row[field] = exact.add(row[field], notional)
     total = totals["total"]
     for row in totals.values():
         for metric in list(row):
@@ -158,7 +162,7 @@ def score(first, last, limit_ns, ages, tape, *, rejected=(), desk=None):
                 "unknown_desk_blocks" if metric.startswith("desk") else "unknown_blocks"
             ]
             row[metric + "_share"] = (
-                float(row[metric] / total[metric])
+                float(Fraction(row[metric]) / Fraction(total[metric]))
                 if total[metric] and (metric == "blocks" or not missing)
                 else None
             )

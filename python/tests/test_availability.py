@@ -131,3 +131,16 @@ def test_trace_matches_recorded_block_time_even_with_one_node_stream_missing(
     trace.write_text(json.dumps(row))
     with pytest.raises(ValueError, match="mismatched"):
         main()
+
+
+def test_notional_and_shares_ignore_callers_decimal_precision():
+    from decimal import localcontext
+
+    tape = {1: [("a", "123.45", "2.5")], 2: [("b", "0.01", "0.5")]}
+    with localcontext() as ctx:
+        ctx.prec = 3
+        report = score(1, 2, 5, {1: 5, 2: 0}, tape, desk=tape)
+    for name in ("notional", "desk_notional"):
+        assert report["total"][name] == Decimal("308.630")
+        assert report["stale"][name] == Decimal("308.625")
+        assert report["stale"][name + "_share"] == float(Decimal("308.625") / Decimal("308.630"))
