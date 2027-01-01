@@ -274,11 +274,12 @@ struct Resps<'a> {
     full: Vec<(&'a str, Vec<&'a RawValue>)>,
 }
 
-/// `p` of a grouping `{"p": N}`; 0 for `"na"` and anything else.
-fn grouping_rate(g: Option<&serde_json::Value>) -> u64 {
-    g.and_then(|g| g.get("p"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0)
+/// An absent priority rate is unpaid. A malformed explicit rate is unknown.
+fn grouping_rate(g: Option<&serde_json::Value>) -> Result<u64, String> {
+    let Some(p) = g.and_then(|g| g.get("p")) else {
+        return Ok(0);
+    };
+    p.as_u64().ok_or_else(|| "invalid priority rate".into())
 }
 
 /// Oids of the order statuses in an action response, one per order, `None`
@@ -365,7 +366,10 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                 "order" => {
                     let a: Action =
                         serde_json::from_str(sa.action.get()).map_err(|e| e.to_string())?;
-                    (a.orders, grouping_rate(a.grouping.as_ref()), false)
+                    if !a.orders.iter().any(|o| assets.contains(&o.a)) {
+                        continue;
+                    }
+                    (a.orders, grouping_rate(a.grouping.as_ref())?, false)
                 }
                 // A batch modify carries no grouping, so pays no rate
                 // (the docs support priority on order actions only).
@@ -384,7 +388,7 @@ pub(crate) fn read_block(line: &str, assets: &[u32], out: &mut AloRates) -> Resu
                 }
                 _ => continue,
             };
-            if !orders.iter().any(|o| assets.contains(&o.a)) {
+            if modify && !orders.iter().any(|o| assets.contains(&o.a)) {
                 continue;
             }
             if !modify && !orders.iter().all(OrderReq::is_alo) {
