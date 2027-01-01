@@ -1915,10 +1915,10 @@ impl State {
         };
         let o = self.orders[new];
         let mut level: Vec<usize> = self
-            .resting
+            .by_price
+            .level(o.side, o.px)
             .iter()
             .map(|r| r.0 as usize)
-            .filter(|&r| (self.orders[r].side, self.orders[r].px) == (o.side, o.px))
             .collect();
         level.sort_unstable_by_key(|&r| std::cmp::Reverse(self.rested_at[r]));
         let shared = self.cfg.impact || self.cfg.flow == Flow::Shared;
