@@ -187,30 +187,35 @@ def mirror_xz(key, days, out, pool, total):
         fetch(archive, [(local, 0, total)], pool)
     log(f"{key}: extracting the chosen days")
     saved = {}
-    xz = lzma.LZMADecompressor()
-    buf = bytearray()
     with open(local, "rb") as src:
-        def fill(n):
-            while len(buf) < n:
-                chunk = src.read(1 << 22)
-                if not chunk:
-                    return False
-                buf.extend(xz.decompress(chunk))
-            return True
+        chunks = xz_chunks(src)
+        buf = bytearray()
 
         def take(n, sink=None, h=None):
             while n:
-                if not buf and not fill(1):
-                    sys.exit(f"{key}: archive ends inside a member")
+                if not buf:
+                    buf.extend(next(chunks, b""))
+                    if not buf:
+                        sys.exit(f"{key}: archive ends inside a member")
                 k = min(n, len(buf))
                 if sink:
-                    sink.write(buf[:k])
-                    h.update(buf[:k])
+                    chunk = buf[:k]
+                    sink.write(chunk)
+                    h.update(chunk)
                 del buf[:k]
                 n -= k
 
         last = max(days)
-        while fill(512):
+        while True:
+            while len(buf) < 512:
+                chunk = next(chunks, None)
+                if chunk is None:
+                    break
+                buf.extend(chunk)
+            if not buf:
+                break
+            if len(buf) < 512:
+                sys.exit(f"{key}: archive ends inside a tar header")
             m, size = header(bytes(buf[:512]))
             del buf[:512]
             if not m:
@@ -231,6 +236,34 @@ def mirror_xz(key, days, out, pool, total):
                 take(padded)
     finish(key, archive, days, saved, out)
     local.unlink()
+
+
+def xz_chunks(src):
+    """Follow even padded XZ streams, bounding the decoded bytes per read."""
+    decoder = lzma.LZMADecompressor()
+    padding = 0
+    for chunk in iter(lambda: src.read(1 << 16), b""):
+        while chunk:
+            if decoder.eof:
+                rest = chunk.lstrip(b"\0")
+                padding += len(chunk) - len(rest)
+                if not rest:
+                    break
+                if padding % 4:
+                    sys.exit("invalid XZ stream padding")
+                padding = 0
+                chunk = rest
+                decoder = lzma.LZMADecompressor()
+            while True:
+                out = decoder.decompress(chunk, max_length=1 << 18)
+                if out:
+                    yield out
+                if decoder.eof or decoder.needs_input:
+                    break
+                chunk = b""
+            chunk = decoder.unused_data
+    if not decoder.eof or padding % 4:
+        sys.exit("incomplete XZ stream")
 
 
 def main():
