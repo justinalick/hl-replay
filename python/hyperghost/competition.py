@@ -1,6 +1,8 @@
 """Run strategy callbacks against a single shared Portfolio.
 
 All callbacks get isolated immutable views of the same market cut.
+Each player receives its fills since the previous call, including any
+intervening cuts skipped by the competition.
 Intents are collected before dispatch. Participant order breaks ties,
 rotating each timestamp by default. Shared native liquidity and margin
 hooks arbitrate competition. Participants never trade with each other:
@@ -56,6 +58,7 @@ class Competition:
         self.results = []
         self.positions = {k: {} for k, _ in self.players}
         self._last = None
+        self._next_fill = 0
         # An owner label can also belong to a hook or another dispatcher.
         # Only keys issued by this competition grant access.
         self._owners = {}
@@ -85,6 +88,25 @@ class Competition:
             (m, d.observed[m], tuple(map(tuple, d.depth(m, self.depth))))
             for m in sorted(d.observed)
         )
+        # A strategy may act less frequently than the portfolio steps.
+        # Account for every owned execution before retiring terminal keys.
+        executions = {}
+        if self._owners:
+            for i in range(self._next_fill, len(d.fills)):
+                f = d.fills[i]
+                owner = self._owners.get(f.key)
+                if owner is not None:
+                    executions.setdefault(owner, []).append(f)
+                    pos = self.positions[owner]
+                    m = f.key.market
+                    pos[m] = pos.get(m, 0) + f.signed
+        self._next_fill = len(d.fills)
+        # A skipped fill can precede settlement. Settlement is terminal,
+        # and flattens offsetting participant inventories as well.
+        for market in d.settled_markets:
+            for pos in self.positions.values():
+                if market in pos:
+                    pos[market] = 0
         actions = []
         offset = self.round % len(self.players) if self.rotate else 0
         self.round += 1
@@ -92,16 +114,8 @@ class Competition:
             own = tuple(
                 (k, r, d.states[k]) for k, r in d.open.items() if self._owners.get(k) == name
             )
-            fills = tuple(f for f in d.new_fills if self._owners.get(f.key) == name)
+            fills = tuple(executions.get(name, ()))
             pos = self.positions[name]
-            # Settlement has no fill. Even offsetting participant positions
-            # must be flattened before building the next strategy view.
-            for market in d.settled_markets:
-                if market in pos:
-                    pos[market] = 0
-            for f in fills:
-                m = f.key.market
-                pos[m] = pos.get(m, 0) + f.signed
             view = View(d.ts_ns, books, own, fills, tuple(sorted(pos.items())))
             for a in fn(view):
                 if isinstance(a, Cancel):
