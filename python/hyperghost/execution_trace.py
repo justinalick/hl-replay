@@ -62,10 +62,15 @@ class Trace:
         self.seen[k] = s
 
     def on_submit(self, d, k):
-        self.sent[k] = d.ts_ns
-        self.record(d, k, "submit")
+        if k not in self.sent:
+            self.sent[k] = d.ts_ns
+            self.record(d, k, "submit")
 
     def on_cancel(self, d, k):
+        # An earlier on_submit hook can cancel this order before our own
+        # submission callback runs. Record both at the current cut.
+        if k not in self.sent:
+            self.on_submit(d, k)
         self.record(d, k, "cancel")
 
     def on_block(self, d):
