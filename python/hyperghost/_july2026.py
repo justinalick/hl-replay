@@ -56,7 +56,8 @@ _BLOCK_NUMBER = re.compile(rb'"block_number":(\d+)')
 # The ten coins together have a book diff in nearly every block (0.07 s each).
 # More blocks than this without one were lost when the node restarted.
 MAX_BLOCKS_APART = 100
-_BLOCK_TIME = re.compile(rb'"(?:block_time|time)":"([^"]+)"')
+# Match the first timestamp on each line and consume through its newline.
+_BLOCK_TIME = re.compile(rb'"(?:block_time|time)":"([^"]+)".*\n')
 # A window edge this close to the edge of a file is moved to it (see `pick`).
 EDGE_NS = 10 * 10**9
 
@@ -215,33 +216,43 @@ def _lines(chunks):
         yield rest + b"\n"
 
 
-def _time_of(line, time_ns, error):
-    m = _BLOCK_TIME.search(line)
-    if not m:
-        raise error(f"a line without a block time: {line[:120]!r}")
-    return time_ns(m.group(1).decode())
-
-
 def _until(blocks, begin, cutoff, time_ns, error, seen):
     """The lines from `begin` to `cutoff` of a time-ordered stream: whole
     blocks of the chain are kept or dropped. ``seen`` gets the first and last
-    time read."""
+    time read. Check one row after reaching the cutoff when available,
+    even if the cutoff row happens to end a chunk. A short fetch cannot
+    validate the unread remainder of the hour."""
     for text in blocks:
-        first = _time_of(text[:text.index(b"\n")], time_ns, error)
-        last = _time_of(text[text.rfind(b"\n", 0, -1) + 1:], time_ns, error)
-        if first < seen.get("last", 0) or last < first:
+        confirming = seen.get("last", 0) >= cutoff
+        if confirming:
+            text = text[:text.index(b"\n") + 1]
+        times = _BLOCK_TIME.findall(text)
+        if len(times) != text.count(b"\n"):
+            raise error("a line without a block time")
+        first, last = time_ns(times[0].decode()), time_ns(times[-1].decode())
+        # UTC ISO timestamps sort as bytes. Confirm apparent reversals in
+        # nanoseconds because trailing fractional zeros can vary on ties.
+        prev = times[0]
+        for stamp in times:
+            if stamp < prev and time_ns(stamp.decode()) < time_ns(prev.decode()):
+                raise error("lines go back in time inside a chunk: the dataset's node may have restarted. "
+                            "Pick another hour")
+            prev = stamp
+        if first < seen.get("last", 0):
             raise error("lines go back in time: the dataset's node restarted in this hour and wrote some blocks "
                         "twice. Pick another hour")
         seen.setdefault("first", first)
         seen["last"] = last
+        if confirming:
+            return
         if last < begin:
             continue
         if first >= begin and last < cutoff:
             yield text
             continue
-        yield b"".join(line for line in text.splitlines(keepends=True)
-                       if begin <= _time_of(line, time_ns, error) < cutoff)
-        if last >= cutoff:
+        yield b"".join(line for line, stamp in zip(text.splitlines(keepends=True), times)
+                       if begin <= time_ns(stamp.decode()) < cutoff)
+        if last >= cutoff and len(times) > 1 and time_ns(times[-2].decode()) >= cutoff:
             return
 
 
