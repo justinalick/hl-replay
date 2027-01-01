@@ -448,8 +448,11 @@ impl Report {
         let estimate = |stat: &dyn Fn(&Span) -> Option<f64>| {
             let value = stat(&all)?;
             let values = left_out.iter().map(stat).collect::<Option<Vec<f64>>>()?;
-            let mean = values.iter().sum::<f64>() / n as f64;
-            let squares: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
+            // Center before summing. A repeated fractional value can
+            // otherwise acquire a nonzero standard error from rounding.
+            let origin = values[0];
+            let mean = values.iter().map(|v| v - origin).sum::<f64>() / n as f64;
+            let squares: f64 = values.iter().map(|v| (v - origin - mean).powi(2)).sum();
             let se = ((n - 1) as f64 / n as f64 * squares).sqrt();
             let half = t975(n - 1) * se;
             Some(Estimate {
