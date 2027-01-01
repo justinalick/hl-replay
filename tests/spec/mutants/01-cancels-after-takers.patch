@@ -1,13 +1,11 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index 1dfa32b..754cacc 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -654,7 +654,7 @@ impl Observer for State {
-                 for &a in &alos {
-                     self.run_order_action(book, b, a);
-                 }
--                if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
-+                if self.cfg.cancel_timing == CancelTiming::AfterTakers {
-                     self.run_cancels(b);
-                 }
-             }
+@@ -2322,6 +2322,7 @@
+ impl Observer for State {
+     fn on_phase(&mut self, book: &Book, b: &Batch, phase: Class) {
+         self.block = b.block;
++        self.cfg.cancel_timing = CancelTiming::AfterTakers;
+         if self.pending.is_empty() {
+             return;
+         }

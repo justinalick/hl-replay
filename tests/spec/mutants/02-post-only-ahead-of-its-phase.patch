@@ -1,19 +1,20 @@
 diff --git a/src/sim.rs b/src/sim.rs
-index f5caa3f..0f43d98 100644
 --- a/src/sim.rs
 +++ b/src/sim.rs
-@@ -1081,11 +1081,13 @@ impl Observer for State {
-             }
-         };
+@@ -2354,3 +2354,3 @@
          match phase {
 -            Class::Cancel => {
-+            Class::Maker => {
++            Class::Maker | Class::Cancel => {
                  let alos = self.take_due(b, is(true));
-                 for &a in &alos {
-                     self.run_order_action(book, b, a);
-                 }
-+            }
-+            Class::Cancel => {
+@@ -2360,3 +2360,5 @@
                  if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
-                     self.run_cancels(b);
+-                    self.run_cancels(b);
++                    if phase == Class::Cancel {
++                        self.run_cancels(b);
++                    }
                  }
+@@ -2371,3 +2373,3 @@
+             // batch's historical takers instead (`on_batch_end`).
+-            Class::Lead | Class::Maker => {}
++            Class::Lead => {}
+         }
