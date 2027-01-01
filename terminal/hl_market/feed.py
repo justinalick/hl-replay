@@ -193,9 +193,12 @@ def capture(
                 pending = {(c, ch) for c in coins for ch in channels}
                 start = time.monotonic()
                 while not stop():
-                    if pending and time.monotonic() - start > 20:
-                        raise TimeoutError("subscription acknowledgement missing")
-                    msg = json.loads(ws.recv(timeout=45))
+                    timeout = 45
+                    if pending:
+                        timeout = 20 - (time.monotonic() - start)
+                        if timeout <= 0:
+                            raise TimeoutError("subscription acknowledgement missing")
+                    msg = json.loads(ws.recv(timeout=timeout))
                     try:
                         if msg["channel"] == "subscriptionResponse":
                             sub = msg["data"]["subscription"]

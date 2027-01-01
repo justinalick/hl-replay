@@ -322,3 +322,29 @@ def test_export_removes_stale_partials_of_its_name(tmp_path):
         assert store.export(db, exports / "out") == 3
     assert sorted(p.name for p in exports.iterdir()) == [".other.partial-busy", "out"]
     assert pl.scan_parquet(exports / "out" / "**" / "*.parquet").collect().height == 3
+
+
+def test_subscription_wait_uses_remaining_deadline(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    waits = []
+
+    class Socket:
+        def send(self, _):
+            pass
+
+        def recv(self, timeout):
+            waits.append(timeout)
+            if len(waits) == 3:
+                raise TimeoutError
+            channel = ("trades", "activeAssetCtx")[len(waits) - 1]
+            return json.dumps({
+                "channel": "subscriptionResponse",
+                "data": {"subscription": {"coin": "BTC", "type": channel}},
+            })
+
+    monkeypatch.setattr(feed, "connect", lambda *a, **kw: nullcontext(Socket()))
+    monkeypatch.setattr(feed.time, "monotonic", lambda: 10 * len(waits))
+    with closing(store.open_db(tmp_path / "tape", True)) as db:
+        feed.capture(db, ["BTC"], lite=True, stop=lambda: len(waits) == 3)
+    assert waits == [20, 10, 45]
