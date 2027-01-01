@@ -30,6 +30,8 @@ def compare(
         slices = index(slices)
     except TypeError as exc:
         raise ValueError("slices must be a positive integer") from exc
+    # The extra repost window depends on the rates, even for an empty iterator.
+    priority_bps = () if priority_bps is None else tuple(priority_bps)
     b = replay.top_of_book()
     if (
         side not in ("buy", "sell")
