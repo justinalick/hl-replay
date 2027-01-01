@@ -85,7 +85,8 @@ function applyBlock(b, show) {
     if (fill) {
       flashes.set(key, { kind: "fill", at: now });
     } else if (kind === KIND.ADD) {
-      if (flashes.get(key)?.kind !== "fill") flashes.set(key, { kind: "add", at: now });
+      const prior = flashes.get(key);
+      if (prior?.kind !== "fill" || now - prior.at >= FLASH_MS) flashes.set(key, { kind: "add", at: now });
     } else if (kind !== KIND.RESIZE) {
       if (!flashes.has(key) || now - flashes.get(key).at > 50) flashes.set(key, { kind: "cancel", at: now });
     }
@@ -196,6 +197,12 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
+  // Expire even offscreen flashes before selecting rows. An expired fill
+  // must not displace a resting level for one more frame.
+  const now = performance.now();
+  for (const [key, f] of flashes) {
+    if (now - f.at >= FLASH_MS) flashes.delete(key);
+  }
   const asks = topLevels(1, ROWS_PER_SIDE), bids = topLevels(0, ROWS_PER_SIDE);
   const rows = ROWS_PER_SIDE * 2 + 1;
   const rowH = h / rows;
@@ -203,7 +210,6 @@ function draw() {
   const barMax = w - priceW - 12;
   const maxSz = Math.max(1, ...asks.map((l) => l[1]), ...bids.map((l) => l[1]));
   const scale = (s) => (Math.sqrt(s) / Math.sqrt(maxSz)) * barMax;
-  const now = performance.now();
   ctx.font = `${Math.max(11, Math.min(14, rowH * 0.62))}px system-ui, sans-serif`;
   ctx.textBaseline = "middle";
 
@@ -212,22 +218,19 @@ function draw() {
     const f = flashes.get(key);
     if (f) {
       const age = now - f.at;
-      if (age > FLASH_MS) flashes.delete(key);
-      else {
-        const fade = reduceMotion ? 1 : 1 - age / FLASH_MS;
-        if (f.kind === "fill") {
-          // Trades light the whole row: a run of lit rows is a sweep.
-          ctx.globalAlpha = 0.6 * fade;
-          ctx.fillStyle = C.fill;
-          ctx.fillRect(0, y + 1, w, rowH - 2);
-        } else {
-          // Adds and cancels are constant; mark them in a narrow strip only.
-          ctx.globalAlpha = fade;
-          ctx.fillStyle = f.kind === "add" ? (side === 0 ? C.bid : C.ask) : C.cancel;
-          ctx.fillRect(0, y + 3, 4, rowH - 6);
-        }
-        ctx.globalAlpha = 1;
+      const fade = reduceMotion ? 1 : 1 - age / FLASH_MS;
+      if (f.kind === "fill") {
+        // Trades light the whole row: a run of lit rows is a sweep.
+        ctx.globalAlpha = 0.6 * fade;
+        ctx.fillStyle = C.fill;
+        ctx.fillRect(0, y + 1, w, rowH - 2);
+      } else {
+        // Adds and cancels are constant; mark them in a narrow strip only.
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = f.kind === "add" ? (side === 0 ? C.bid : C.ask) : C.cancel;
+        ctx.fillRect(0, y + 3, 4, rowH - 6);
       }
+      ctx.globalAlpha = 1;
     }
     ctx.fillStyle = side === 0 ? C.bid : C.ask;
     ctx.globalAlpha = 0.85;

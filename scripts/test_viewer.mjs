@@ -31,8 +31,8 @@ const document = {
 };
 const source = readFileSync(new URL("../viewer/viewer.js", import.meta.url), "utf8");
 // A viewer for a reader who asked for reduced motion, or one who did not.
-const open = reduceMotion => runInNewContext(source + `
-  ({ load(data) { clip = data; reset(); }, applyBlock, draw, fmtPx, fmtSz, fmtTime, updateText, seek, stepOnce })
+const open = (reduceMotion, performance = globalThis.performance) => runInNewContext(source + `
+  ({ load(data) { clip = data; reset(); }, applyBlock, draw, flashes, FLASH_MS, fmtPx, fmtSz, fmtTime, updateText, seek, stepOnce })
 `, {
   document, performance, window: {}, matchMedia: () => ({ matches: reduceMotion }),
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -91,6 +91,41 @@ function clipOf(init, blocks) {
 }
 const bundled = JSON.parse(readFileSync(new URL("../viewer/clip.json", import.meta.url), "utf8"));
 const blocks = bundled.blocks.end.length;
+
+// A swept row stays visible only during the flash. Even prices beyond
+// the displayed rows must expire, including orders removed by a cancel.
+let wallTime = 0;
+const sweep = open(false, { now: () => wallTime });
+sweep.load(clipOf({
+  bids: [[-1, 1, 1], [-2, 1, 1]],
+  asks: Array.from({ length: 18 }, (_, i) => [i + 1, 1, 1]),
+}, [[
+  [0, -1, KIND.CANCEL, -1, CLASS.CANCEL],
+  [0, -2, KIND.FILLREMOVE, -1, CLASS.TAKER],
+  [1, 1, KIND.FILLREMOVE, -1, CLASS.TAKER],
+  [1, 18, KIND.FILLREMOVE, -1, CLASS.TAKER],
+  [1, 19, KIND.ADD, 1, CLASS.MAKER],
+], [
+  [1, 18, KIND.ADD, 1, CLASS.MAKER],
+]]));
+sweep.stepOnce();
+wallTime = sweep.FLASH_MS - 1;
+labels.length = 0;
+sweep.draw();
+assert.ok(labels.includes("101") && !labels.includes("117"));
+assert.equal(sweep.flashes.size, 5);
+wallTime += 2;
+labels.length = 0;
+sweep.draw();
+assert.ok(!labels.includes("101") && labels.includes("117"), "restore row 17 on the first expired frame");
+assert.equal(sweep.flashes.size, 0, "expire offscreen and canceled rows");
+
+// If the page skipped frames, an expired fill must not suppress a new add.
+sweep.seek(1);
+wallTime += sweep.FLASH_MS + 1;
+sweep.stepOnce();
+sweep.draw();
+assert.equal(sweep.flashes.get("1:18")?.kind, "add");
 
 // The exchange runs TWAP slices and scheduled cancels at the head of a block
 // (Class::Lead in src/event.rs). A slice's fills are fills and a scheduled
