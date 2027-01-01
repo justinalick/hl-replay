@@ -229,9 +229,15 @@ pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
     let pd = scale.px_decimals;
     let sd = scale.sz_decimals;
     let vwap = (filled > 0).then_some(gross as f64 / filled as f64);
-    let cost = |reference: Option<f64>| {
-        vwap.zip(reference)
-            .map(|(v, m)| 10000. * sign as f64 * (v - m) / m)
+    let cost = |reference2: Option<i128>| {
+        // Subtract notionals in half ticks before rounding. Doubled prices
+        // and filled lots each fit u64, so their product fits u128. On an
+        // uncrossed book buys pay at least either reference and sells at most.
+        let base = reference2?.unsigned_abs() * filled.unsigned_abs();
+        (base > 0).then(|| {
+            let shortfall = (2 * gross.unsigned_abs()).abs_diff(base);
+            10_000. * shortfall as f64 / base as f64
+        })
     };
     let bands: Vec<_> = curve
         .into_iter()
@@ -244,7 +250,47 @@ pub fn walk(book: &Book, scale: Scale, r: &Request) -> Result<Value, String> {
         "quote":decimal(gross,6),"fee_quote":gross as f64/1e10*r.fee_bps,"fee_bps":r.fee_bps,
         "mid":mid2.map(|m|decimal(5*m,pd+1)),"touch":touch.map(|v|decimal(v,pd)),
         "last":last.map(|v|decimal(v,pd)),"vwap":vwap.map(|v|v/10u64.pow(pd) as f64),
-        "cost_mid_bps":cost(mid2.map(|m|m as f64/2.)),"cost_touch_bps":cost(touch.map(|p|p as f64)),
+        "cost_mid_bps":cost(mid2),"cost_touch_bps":cost(touch.map(|p|2*p)),
         "capacity_from_mid":mid2.map(|_|bands)}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_level_cost_preserves_half_ticks_at_wide_prices() {
+        // All four prices fit exactly in f64. The midpoint and both VWAPs
+        // fall between adjacent floats. Each walk costs $1 vs touch, $2 vs mid.
+        let book = r#"{"market":"X","sz_decimals":6,
+            "bids":[["4503599627370498","1"],["4503599627370497","1"]],
+            "asks":[["4503599627370499","1"],["4503599627370500","1"]]}"#;
+        for side in ["sell", "buy"] {
+            let request = serde_json::from_value(json!({"side": side, "size": "2"})).unwrap();
+            let report = snapshot(book, &request).unwrap();
+            assert_eq!(report["mid"], "4503599627370498.5");
+            for (reference, field, expected) in
+                [("touch", "cost_touch_bps", 1.), ("mid", "cost_mid_bps", 2.)]
+            {
+                let px = report[reference].as_str().unwrap().parse::<f64>().unwrap();
+                let cost = report[field].as_f64().unwrap() * 2. * px / 10_000.;
+                assert!((cost - expected).abs() < 1e-12, "{report}");
+            }
+        }
+    }
+
+    #[test]
+    fn doubled_reference_notional_can_exceed_i128() {
+        let book = r#"{"market":"X","sz_decimals":6,
+            "bids":[["9223372036854775806","1"]],
+            "asks":[["9223372036854775807","18446744073709.551615"]]}"#;
+        let request = serde_json::from_value(json!({
+            "side": "buy", "size": "18446744073709.551615"
+        }))
+        .unwrap();
+        let report = snapshot(book, &request).unwrap();
+        assert_eq!(report["cost_touch_bps"], 0.);
+        assert!(report["cost_mid_bps"].as_f64().unwrap() > 0.);
+    }
 }
