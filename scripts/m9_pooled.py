@@ -117,20 +117,31 @@ def wild_t(days, stat, rng, b):
     d = float(stat(total))
     loo = stat(total - days)
     pseudo = n * d - (n - 1) * loo
-    se = pseudo.std(ddof=1) / np.sqrt(n)
-    c = pseudo - pseudo.mean()
-    w = WEBB[rng.integers(0, 6, size=(b, n))]
-    x = w * c
-    tstar = np.abs(x.mean(1) / (x.std(1, ddof=1) / np.sqrt(n)))
-    q = float(np.nanpercentile(tstar, 95))
-    if not (np.isfinite(d) and np.isfinite(se) and se > 0 and np.all(np.isfinite(loo))):
+    # Consume the same weights even for unavailable estimates so later
+    # tests keep their seeded draws. The mean of identical floats can round
+    # away from them, so std alone cannot establish variation.
+    draws = rng.integers(0, 6, size=(b, n))
+    reason = "zero or undefined standard error"
+    se = pseudo.std(ddof=1) / np.sqrt(n) if n > 1 else np.nan
+    valid = (np.isfinite(d) and np.isfinite(se) and se > 0 and
+             np.all(np.isfinite(loo)) and np.any(pseudo != pseudo[0]))
+    if valid:
+        x = WEBB[draws] * (pseudo - pseudo.mean())
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tstar = np.abs(x.mean(1) / (x.std(1, ddof=1) / np.sqrt(n)))
+            q = float(np.percentile(tstar, 95))
+        # A studentized draw can be infinite (notably for two days).
+        # Keep it in the tail. Never publish a nonfinite critical value.
+        valid = np.isfinite(q)
+        reason = "undefined bootstrap critical value"
+    if not valid:
         # No inference is defined: a zero or undefined standard error would
         # make every bootstrap draw "smaller" and give the smallest p by
         # construction. Report the estimate alone, and why.
         return {
             "value": float(d) if np.isfinite(d) else None, "lo": None, "hi": None, "p": None,
             "se": None, "mde_80": None, "leave_one_day_out": None,
-            "status": "no inference: zero or undefined standard error",
+            "status": f"no inference: {reason}",
         }
     t_obs = abs(d / se)
     p = float((1 + np.sum(tstar >= t_obs)) / (b + 1))
