@@ -218,6 +218,16 @@ fn a_fill_stamped_one_block_early_fails() {
     let oid = joined.events[i].oid;
     joined.events[i].ts_ns = joined.events[i - 1].ts_ns;
     let err = replay_oxford(&joined, &f.statuses, f.scale).unwrap_err();
+    assert_eq!((err.check, err.oid), ("every fill has a trade", Some(oid)));
+
+    // Even if the paired trade carries the same wrong timestamp, the
+    // empty resting order still exposes the misplaced block boundary.
+    let trade = joined.events[..i]
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Fill { .. }))
+        .count();
+    joined.trades[trade].ts_ns = joined.events[i].ts_ns;
+    let err = replay_oxford(&joined, &f.statuses, f.scale).unwrap_err();
     println!("{err}");
     assert_eq!(
         (err.check, err.oid),
