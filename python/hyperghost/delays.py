@@ -61,8 +61,13 @@ class Delays:
         def measured(value, name):
             # Retain whole values in numeric exports and integer text.
             # Flooring a positive delay can move a cancellation ahead of a fill.
-            n = int(value)
-            if isinstance(value, bool) or (not isinstance(value, str) and n != value):
+            if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+                raise ValueError(f"{name} must be an integer")
+            try:
+                n = int(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{name} must be an integer") from exc
+            if not isinstance(value, str) and n != value:
                 raise ValueError(f"{name} must be an integer")
             return n
 
