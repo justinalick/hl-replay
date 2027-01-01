@@ -808,7 +808,8 @@ def split_archive(path, parts: int) -> list[dict]:
     if isinstance(parts, bool) or not isinstance(parts, int) or not 1 <= parts <= n:
         raise ValueError(f"parts must be between 1 and {n}, the archive's checkpoint intervals")
     on_disk = {Path(p).name for p in paths["diffs"]}
-    span = [(f["from"], f["to"]) for f in m["files"] if f["stream"] == "diffs" and Path(f["path"]).name in on_disk]
+    span = sorted((f["from"], f["to"]) for f in m["files"]
+                  if f["stream"] == "diffs" and Path(f["path"]).name in on_disk)
     cut = [i * n // parts for i in range(parts + 1)]
     return [{"label": f"{m['market']} {span[a][0]}..{span[b - 1][1]}", "archive": os.fspath(path),
              "blocks": [span[a][0], span[b - 1][1]]} for a, b in zip(cut, cut[1:])]
