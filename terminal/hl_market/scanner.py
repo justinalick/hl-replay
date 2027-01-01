@@ -324,7 +324,13 @@ def markout(db, alert, horizon):
         if "time_ns" in alert
         else alert.get("time_ms", alert["recv"]) * MS
     )
-    target = start + horizon * 1000 * MS
+    # Do not add a float duration to an epoch-sized nanosecond stamp.
+    # Round the opening bound up and the inclusive closing bound down.
+    seconds = Decimal(str(horizon)) if isinstance(horizon, float) else horizon
+    n, d = seconds.as_integer_ratio()
+    whole, fraction = divmod(n * 1000 * MS, d)
+    target = start + whole + bool(fraction)
+    deadline = start + whole + 5000 * MS
     field = "exchange_ms" if alert.get("clock") == "exchange" else "recv"
     # Match Scanner.step's per-market clock, including intervening trades.
     watermark = start
@@ -341,7 +347,7 @@ def markout(db, alert, horizon):
         if t < watermark or data.get("bootstrap"):
             continue
         watermark = t
-        if t > target + 5000 * MS:
+        if t > deadline:
             return None
         if kind == "book" and t >= target:
             future = book_values(data)
