@@ -30,16 +30,24 @@ def state(db):
 
 def checkpoint(book):
     with book.j.tx() as db:
-        raw = encode(state(db))
-        replay(book, db)
-        db.execute("""CREATE TABLE IF NOT EXISTS checkpoint(
-            id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER, hash TEXT, payload TEXT)""")
-        seq = book.j.write(db, "checkpoint", dict(sha=sha256(raw.encode()).hexdigest()))
-        digest = db.execute("SELECT hash FROM events WHERE seq=?", (seq,)).fetchone()[0]
-        db.execute(
-            "INSERT OR REPLACE INTO checkpoint VALUES(1,?,?,?)", (seq, digest, raw)
-        )
-        return seq
+        try:
+            raw = encode(state(db))
+            replay(book, db)
+        except Exception as exc:
+            # Revoke clearance under the same writer lock, then propagate
+            # the verification error only once the stop has committed.
+            book.j.fence(db, "checkpoint verification failed")
+            failure = exc
+        else:
+            db.execute("""CREATE TABLE IF NOT EXISTS checkpoint(
+                id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER, hash TEXT, payload TEXT)""")
+            seq = book.j.write(db, "checkpoint", dict(sha=sha256(raw.encode()).hexdigest()))
+            digest = db.execute("SELECT hash FROM events WHERE seq=?", (seq,)).fetchone()[0]
+            db.execute(
+                "INSERT OR REPLACE INTO checkpoint VALUES(1,?,?,?)", (seq, digest, raw)
+            )
+            return seq
+    raise failure
 
 
 def replay(book, db):
