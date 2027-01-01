@@ -588,6 +588,21 @@ impl Checkpoint {
         }
     }
 
+    /// Compare queues directly in the common case. Keep the full snapshot
+    /// diagnostic for the first differing level on a mismatch.
+    pub(crate) fn difference(&self, book: &Book) -> Option<String> {
+        for (side, expected) in [(Side::Bid, &self.bids), (Side::Ask, &self.asks)] {
+            let actual = book.levels_best_first(side).flat_map(|(px, _)| {
+                book.iter_level_orders(side, px)
+                    .map(move |(oid, sz)| (px, oid, sz))
+            });
+            if !actual.eq(expected.iter().map(|o| (o.px, o.oid, o.sz))) {
+                return book.snapshot().diff(&self.snapshot());
+            }
+        }
+        None
+    }
+
     /// A book holding these orders, with room for `orders` live orders and
     /// `levels` levels per side.
     ///
@@ -2672,7 +2687,7 @@ pub fn verified_replay<'a>(
         }
         book.check_structure()
             .map_err(|err| violation("structure", None, None, err))?;
-        if let Some(d) = book.snapshot().diff(&c.snapshot()) {
+        if let Some(d) = c.difference(&book) {
             return Err(violation(
                 "checkpoint",
                 None,

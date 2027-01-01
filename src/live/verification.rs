@@ -103,7 +103,7 @@ fn compare(
                 return Verdict::ReplayError(format!("re-applying to block {height}: {err}"));
             }
         }
-        if let Some(diff) = book.snapshot().diff(&checkpoints[k].snapshot()) {
+        if let Some(diff) = checkpoints[k].difference(book) {
             let coin = &markets[k].0;
             return Verdict::Mismatch(
                 format!("{coin}: book after block {height} differs from the checkpoint: {diff}"),
