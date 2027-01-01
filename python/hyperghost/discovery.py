@@ -73,7 +73,10 @@ def lead_lag(leader, follower, lags, *, step, max_age):
                     pairs.append((x, y))
         n = len(pairs)
         corr = None
-        if n >= 2:
+        # A constant nonzero return can round away from its computed mean,
+        # giving two flat series a spurious perfect correlation.
+        if (n >= 2 and any(x != pairs[0][0] for x, _ in pairs)
+                and any(y != pairs[0][1] for _, y in pairs)):
             a = sum(x for x, y in pairs) / n
             b = sum(y for x, y in pairs) / n
             scale = sqrt(
