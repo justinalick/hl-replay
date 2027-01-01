@@ -471,17 +471,27 @@ fn scan_fills<S: BuildHasher>(
         }
         // Either leg can identify a transfer away from the book, even
         // when the other leg's order is the only one in the send log.
+        // Some JSON adapters quote numeric trade IDs on just one leg.
+        fn trade_id(value: &RawValue) -> &str {
+            let raw = value.get();
+            let digits = raw.trim_matches('"');
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                digits
+            } else {
+                raw
+            }
+        }
         let transfers: FxHashSet<_> = l
             .events
             .iter()
             .filter(|(_, f)| f.coin == coin && crate::node::known_transfer(f.dir))
-            .filter_map(|(_, f)| f.tid.map(RawValue::get))
+            .filter_map(|(_, f)| f.tid.map(trade_id))
             .collect();
         for (_, f) in l.events {
             if f.coin != coin
                 || !oids.contains(&f.oid)
                 || crate::node::known_transfer(f.dir)
-                || f.tid.is_some_and(|tid| transfers.contains(tid.get()))
+                || f.tid.is_some_and(|tid| transfers.contains(trade_id(tid)))
             {
                 continue;
             }
