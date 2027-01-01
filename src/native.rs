@@ -484,6 +484,12 @@ impl Publisher {
         }
         self.buf.clear();
         if let Some(f) = frame {
+            // A turn may just have accepted the first client. Without one,
+            // still reject invalid blocks but skip building the wire image.
+            if self.peers.is_empty() {
+                f.size()?;
+                return Ok(false);
+            }
             if let Err(e) = f.encode(&mut self.buf) {
                 self.reset();
                 return Err(e);
@@ -527,6 +533,30 @@ mod tests {
         let mut got = [0; 10];
         rx.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"ghijklmnop");
+    }
+
+    #[test]
+    fn unattached_publisher_validates_without_allocating_a_packet() {
+        let mut publisher = Publisher::new(1, LIMIT);
+        let mut frame = Frame {
+            revision: 1,
+            coin: "SOL".into(),
+            height: 8,
+            fills: vec![(1, true, 100, 1); 1000],
+            ..Frame::default()
+        };
+        publisher.service(Some(&frame)).unwrap();
+        assert_eq!(publisher.buf.capacity(), 0);
+        frame.fills[999].3 = 0;
+        assert!(publisher.service(Some(&frame)).is_err());
+
+        // The first peer starts at the next complete block.
+        let (tx, rx) = UnixStream::pair().unwrap();
+        publisher.attach(tx).unwrap();
+        frame.height = 10;
+        frame.fills.clear();
+        publisher.service(Some(&frame)).unwrap();
+        assert_eq!(Reader::new(rx).read().unwrap(), &frame);
     }
 
     #[test]
