@@ -86,6 +86,14 @@ class Inventory:
                 if k in self.debt and (oid is not None or source):
                     self.debt[k] = min(amount, self.debt[k])
             self.visible.append((p, q, orders))
+        if source == "node-live" and self.visible:
+            # A missing ID inside the recorded depth has left the queue.
+            # A later order with the same ID starts with fresh capacity.
+            edge = self.visible[-1][0]
+            for price, oid in list(self.debt):
+                in_view = price <= edge if self.side == "ask" else price >= edge
+                if in_view and oid is not None and oid not in self.levels.get(price, {}):
+                    del self.debt[price, oid]
 
     def sweep(self, qty, limit, model, spent):
         for p, q, orders in self.visible:
