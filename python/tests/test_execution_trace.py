@@ -5,6 +5,26 @@ from hyperghost.portfolio import Portfolio
 from hyperghost.execution_trace import Trace
 
 
+def test_immediate_cancel_during_submission_is_traced_in_order():
+    class Cancel:
+        def on_submit(self, desk, key):
+            desk.cancel(key)
+
+    replay = hg.OxfordReplay(*hg.fixture_paths())
+    for trace_first in (False, True):
+        trace = Trace()
+        hooks = [trace, Cancel()] if trace_first else [Cancel(), trace]
+        desk = Portfolio([replay], hooks=hooks)
+        assert desk.step()
+        key = desk.submit("BTC", "bid", 500000, 100)
+        assert [row["event"] for row in trace.rows] == ["submit", "cancel"]
+        assert trace.rows[1]["reason"] == "cancel_requested"
+        assert trace.rows[1]["elapsed_ns"] == 0
+        assert trace.rows[1]["before"] == trace.rows[0]["after"]
+        assert desk.step()
+        assert trace.rows[-1]["after"] == desk.states[key]._asdict()
+
+
 def test_explain_rejections_fills_and_cancellation():
     tr = Trace()
     p = Portfolio([hg.OxfordReplay(*hg.fixture_paths())], hooks=[tr])
