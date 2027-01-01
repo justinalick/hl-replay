@@ -685,7 +685,12 @@ impl Book {
                     px.0, n.oid
                 ));
             }
-            total += n.sz.0;
+            total = total.checked_add(n.sz.0).ok_or_else(|| {
+                format!(
+                    "{side:?} px {}: order size sum overflow at oid {}",
+                    px.0, n.oid
+                )
+            })?;
             count += 1;
             zero_sized += usize::from(n.sz.0 == 0);
             prev = s;
@@ -920,6 +925,21 @@ mod tests {
         let mut b = healthy(); // the count of emptied orders drifts
         b.corrupt_for_test();
         assert!(broken(&b).contains("the book counts 1"), "{}", broken(&b));
+    }
+
+    #[test]
+    fn checks_report_an_overflowing_order_sum() {
+        let mut b = Book::default();
+        b.add(1, Side::Ask, Px(5), Sz(u64::MAX - 1), None).unwrap();
+        b.add(2, Side::Ask, Px(5), Sz(1), None).unwrap();
+        b.check_structure().unwrap();
+        // A corrupted total can agree modulo 2^64 with the wrong sizes.
+        let slot = b.index[&2] as usize;
+        b.nodes[slot].sz = Sz(3);
+        b.asks.get_mut(Px(5)).unwrap().total = 1;
+        let err = b.check_structure().unwrap_err();
+        assert!(err.contains("overflow"), "{err}");
+        assert_eq!(b.check_levels(&[(Side::Ask, Px(5))]), Err(err));
     }
 
     #[test]
