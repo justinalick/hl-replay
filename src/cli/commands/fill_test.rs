@@ -58,7 +58,7 @@ fn make(args: &[String]) -> Result<(), String> {
         fs::File::create_new(&path)
             .and_then(|mut f| f.write_all(text.as_bytes()))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        println!("{}", path.display());
+        reportln!("{}", path.display());
     }
     Ok(())
 }
@@ -74,7 +74,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             };
             let dir = Path::new(dir);
             let (market, orders) = (read(&dir.join(FILES[0]))?, read(&dir.join(FILES[1]))?);
-            print!(
+            report!(
                 "{}",
                 fill_test::simulate(&market, &orders, first).map_err(|e| e.to_string())?
             );
@@ -84,7 +84,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             let (orders, answers) = (read(&dir.join(FILES[1]))?, read(&dir.join(FILES[2]))?);
             let score = fill_test::score(&answers, &orders, &read(Path::new(fills))?)
                 .map_err(|e| format!("{fills}: {e}"))?;
-            println!("{:#}", score.to_json());
+            reportln!("{:#}", score.to_json());
         }
         _ => return Err("choose fill-test make, run or score".into()),
     }

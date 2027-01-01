@@ -186,6 +186,6 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         }
         result["reconstruction"] = detail;
     }
-    println!("{result}");
+    reportln!("{result}");
     Ok(true)
 }

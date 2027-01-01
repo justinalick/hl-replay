@@ -276,7 +276,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let suite: Suite = serde_json::from_str(vectors).map_err(|e| e.to_string())?;
     match args {
         [s] if s == "--vectors" => {
-            print!("{vectors}");
+            report!("{vectors}");
             Ok(true)
         }
         [s] if s == "--json" => {
@@ -288,7 +288,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                 }
             }
             let (ok, report) = compare(&suite, &results);
-            println!("{}", json!({"schema": suite.schema, "results": results}));
+            reportln!("{}", json!({"schema": suite.schema, "results": results}));
             if !ok {
                 eprintln!("{report}");
             }
@@ -308,7 +308,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                 return Err(format!("expected matching results schema {}", suite.schema));
             }
             let (ok, report) = compare(&suite, &submission.results);
-            println!("{report}");
+            reportln!("{report}");
             Ok(ok)
         }
         _ => trace::run(&suite, &format!("v{}", suite.schema), args),
