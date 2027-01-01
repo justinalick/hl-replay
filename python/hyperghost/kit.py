@@ -29,6 +29,7 @@ import importlib
 import itertools
 import json
 import os
+from fractions import Fraction
 from pathlib import Path
 
 import hyperghost
@@ -50,12 +51,17 @@ class _Quoter(hyperghost.Strategy):
         self.size = float(size)
         self.requote = int(requote)
         self.side_of: dict[int, str] = {}
+        self._held = Fraction(0)
         self.position = 0.0
         self.calls = 0
 
     def _book_fills(self, ctx):
         for oid, _px, sz, _liq in ctx.fills:
-            self.position += sz if self.side_of.get(oid) == "bid" else -sz
+            # A binary rounding error at the limit can enable another quote.
+            size = Fraction(str(sz))
+            self._held += size if self.side_of.get(oid) == "bid" else -size
+        if ctx.fills:
+            self.position = float(self._held)
 
     def quotes(self, ctx):  # (bid_px or None, ask_px or None)
         raise NotImplementedError
