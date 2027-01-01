@@ -184,13 +184,14 @@ class Exchange:
                 # Only positive changes replenish consumed depth. A decrease
                 # removes available size first. Missing truncated levels retain
                 # their depletion until a full snapshot clears them.
-                after = getattr(q, side)
-                new = {}
-                for price, size in after.items():
-                    prior, unused = available.get(price, (0, 0))
-                    new[price] = (size, max(0, unused + size - prior))
-                if not q.complete:
-                    new = {**available, **new}
+                # Untouched levels always have their full displayed size.
+                # Update truncated snapshots in place to avoid copying history.
+                new = {} if q.complete else available
+                if available:
+                    for price, size in getattr(q, side).items():
+                        if price in available:
+                            prior, unused = available[price]
+                            new[price] = (size, max(0, unused + size - prior))
                 self._left[name, side] = new
             self._books[name] = event
             return ()
@@ -212,10 +213,12 @@ class Exchange:
             sign = 1 if left > 0 else -1
             side = "asks" if left > 0 else "bids"
             available = self._left[name, side]
-            for px in sorted(getattr(snapshot.data, side), reverse=sign < 0):
+            levels = getattr(snapshot.data, side)
+            for px in sorted(levels, reverse=sign < 0):
                 if not left or sign * (px - r.limit) > 0:
                     break
-                shown, unused = available[px]
+                shown = levels[px]
+                _, unused = available.get(px, (shown, shown))
                 take = min(abs(left) // v.lot, unused)
                 if not take:
                     continue
