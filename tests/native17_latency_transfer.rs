@@ -27,7 +27,14 @@ fn either_leg_can_identify_a_transfer_even_when_only_one_oid_is_tracked() {
         json!(["a",{"coin":"SOL","oid":4,"crossed":true,"tid":30,"dir":"Open Long"}]),
         json!(["b",{"coin":"BTC","oid":9,"crossed":false,"tid":30,"dir":"Net Child Vaults"}]),
     ];
-    for _ in 0..2 {
+    // The latency reader also accepts IDs quoted by JSON adapters.
+    // Only the SOL pair should match, regardless of which leg is quoted.
+    for i in 0..4 {
+        if i == 2 {
+            events[1][1]["tid"] = json!("10");
+            events[3][1]["tid"] = json!("20");
+            events[6][1]["tid"] = json!("30");
+        }
         let fills = json!({"block_number":2,"events":events}).to_string();
         let data = scan(
             diffs.as_bytes(),
