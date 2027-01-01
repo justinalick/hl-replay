@@ -49,14 +49,16 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
     if div == int(div):
         div = int(div)
 
-    def credit(bucket, q, p, sign, t, ratio=None):
+    def credit(bucket, q, p, sign, t, ratio=None, *, lots=0):
         if not q:
             return
         # Keep whole fills in tick-lots (half-tick-lots for gains)
         # through aggregation. Dividing each print separately can turn
         # an offsetting trade or a split twin fill into a fictitious gain.
         acc = groups[bucket]
-        acc["lots"] += q
+        # Proportional shares can be fractional at the print level.
+        # Count the matched and residual lots once per order instead.
+        acc["lots"] += q if ratio is None else lots
         acc["quote"] += p * q
         target = t + horizon_ns
         j = (
@@ -124,6 +126,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
                     o["sign"],
                     t,
                     (q * cap, o[source]) if allocation == "proportional" else None,
+                    lots=cap if oid not in seen else 0,
                 )
                 credit(
                     "missed" if source == "actual" else "excess",
@@ -132,6 +135,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps, *, columns=None
                     o["sign"],
                     t,
                     (q * (o[source] - cap), o[source]) if allocation == "proportional" else None,
+                    lots=(o[source] - cap) if oid not in seen else 0,
                 )
             seen[oid] += q
     result = {}
