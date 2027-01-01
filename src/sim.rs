@@ -1872,31 +1872,42 @@ impl State {
             }
             Action::Cancel(_) => false,
         });
-        for &a in &takers {
-            self.run_order_action(book, b, a);
+        if !takers.is_empty() {
+            self.run_order_actions(book, b, &takers);
         }
     }
 
-    /// Run a place or a modify of the phase being run.
-    fn run_order_action(&mut self, book: &Book, b: &Batch, a: Action) {
-        let id = match a {
-            Action::Place(id) => id,
-            Action::Modify { old, new } => {
-                if self.orders[old.0 as usize].status != Status::Resting {
-                    self.orders[old.0 as usize].cancel_missed = true;
-                    self.orders[new.0 as usize].status = Status::NotModified;
-                    self.orders[new.0 as usize].live_block = b.block;
-                    return;
+    /// Retire each replaced order from its queue and price index
+    /// immediately. No maker fills run inside this phase, so move surviving
+    /// slots just once, including those of replacements modified again.
+    fn run_order_actions(&mut self, book: &Book, b: &Batch, actions: &[Action]) {
+        let mut first = usize::MAX;
+        for &action in actions {
+            let id = match action {
+                Action::Place(id) => id,
+                Action::Modify { old, new } => {
+                    let Some(slot) = self.cancel_slot(old) else {
+                        self.orders[new.0 as usize].status = Status::NotModified;
+                        self.orders[new.0 as usize].live_block = b.block;
+                        continue;
+                    };
+                    if actions.len() == 1 {
+                        self.remove_slot(slot);
+                    } else {
+                        first = first.min(slot);
+                    }
+                    new
                 }
-                self.apply_cancel(old);
-                new
+                Action::Cancel(_) => continue,
+            };
+            if self.orders[id.0 as usize].tif == Tif::Alo {
+                self.place_alo(book, b, id);
+            } else {
+                self.place_taker(book, b, id);
             }
-            Action::Cancel(_) => return,
-        };
-        if self.orders[id.0 as usize].tif == Tif::Alo {
-            self.place_alo(book, b, id);
-        } else {
-            self.place_taker(book, b, id);
+        }
+        if first != usize::MAX {
+            self.compact_resting(first);
         }
     }
 
@@ -2347,13 +2358,17 @@ impl State {
         Some(self.slots[id.0 as usize])
     }
 
-    /// A modify must finish removing the old order before placing the new one.
+    /// Remove a single order and repair the slots that moved.
     fn apply_cancel(&mut self, id: OrderId) {
         if let Some(slot) = self.cancel_slot(id) {
-            self.resting.remove(slot);
-            for (i, r) in self.resting.iter().enumerate().skip(slot) {
-                self.slots[r.0 as usize] = i;
-            }
+            self.remove_slot(slot);
+        }
+    }
+
+    fn remove_slot(&mut self, slot: usize) {
+        self.resting.remove(slot);
+        for (i, r) in self.resting.iter().enumerate().skip(slot) {
+            self.slots[r.0 as usize] = i;
         }
     }
 
@@ -2371,6 +2386,10 @@ impl State {
                 }
             }
         }
+        self.compact_resting(first);
+    }
+
+    fn compact_resting(&mut self, first: usize) {
         let mut keep = first;
         for i in first..self.resting.len() {
             let id = self.resting[i];
@@ -2400,8 +2419,8 @@ impl Observer for State {
                 }
                 _ => false,
             });
-            for &a in &first {
-                self.run_order_action(book, b, a);
+            if !first.is_empty() {
+                self.run_order_actions(book, b, &first);
             }
             self.recent_adds.take();
         }
@@ -2420,8 +2439,8 @@ impl Observer for State {
         match phase {
             Class::Cancel => {
                 let alos = self.take_due(b, is(true));
-                for &a in &alos {
-                    self.run_order_action(book, b, a);
+                if !alos.is_empty() {
+                    self.run_order_actions(book, b, &alos);
                 }
                 self.recent_adds.take();
                 if self.cfg.cancel_timing == CancelTiming::BeforeTakers {
