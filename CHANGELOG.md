@@ -165,6 +165,7 @@
 
 ### Breaking
 
+- The offline OMS requires persistent journal and throttle files, integer writer epochs and integer lot counts. Use Ledger.step for local actions and ingest venue outcomes as evidence. Malformed transfer addresses and lot counts in the replay tail now block restart. A verified checkpoint remains the baseline for earlier events. Every restart begins inhibited.
 - Segmented simulations require consistent price and size decimals and at least one strategy. Scalar book queries reject boolean heights. Depth survival requires integer counts. Empty time batches validate the same cost options as nonempty batches.
 - Python live readers reject nonfinite or unrepresentable durations and perpetual size decimals above six. Market fee quotes reject nonfinite rates and splits. Portfolio replacements outside native integer ranges fail before admission hooks run.
 - Parquet checkpoints require valid sides for selected orders, unsigned integral heights and agreement with any explicit height list. Extraction rejects conflicting selected books at the same height.
@@ -193,6 +194,7 @@
 
 ### Fixed
 
+- An old rehearsal could affect a newer writer during history retrieval, cancellation or policy evaluation. Each operation now checks ownership before changing the account. A failed checkpoint revokes clearance. Repeated account cuts compare the original reports, and the ledger applies the recorded values even if the caller reuses a message. Feed capture refuses amounts that lose precision in decoding.
 - Segmented simulations propagate strategy errors on the final block and in quiet windows. Verification reports retain the last checkpoint height and final resting order count. A strategy hook is resolved once per invocation.
 - Event chunks retain all rows when a caller extends a delivered frame. IDs, priority references and timestamps use unsigned columns throughout a recording when they exceed the signed range. The first event chunk scans IDs to determine these types.
 - Scalar snapshots use the exact height checked against the verified range. Cost requests accept small on-grid floats that Python prints in scientific notation. Node clocks reuse the diff paths resolved on load and ignore missing receipt times after the verified end.
@@ -255,6 +257,7 @@
 
 ### Faster
 
+- The offline OMS looks up unapplied fills through a partial index, reads outstanding cancellations in one query and reuses repeated amounts within a fill frame. Restart compares ordered rows without copying both projections into Python lists. Recovery lookups can read committed orders during a write.
 - Cost samples reuse encoded results through quiet intervals and at repeated heights. Distinct heights can cost slightly more. Block clocks read event boundaries without rebuilding the book.
 - Extraction shares one Parquet read across markets. Event iteration stops after a short final batch without constructing an empty frame.
 - Snapshots reuse level counts and queue heads. Rank queries at either end of a level avoid a prefix scan. An improving quote can skip a search of the price ladder.
