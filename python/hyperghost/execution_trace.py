@@ -24,7 +24,11 @@ class Trace:
         old = self.seen.get(k)
         req = d.orders[k]
         reason = s.status
-        if s.status == "rejected":
+        if s.cancel_missed and old and not old.cancel_missed and old.status == s.status:
+            # A later cancel response can change just this bit while
+            # the terminal order status stays rejected or expired.
+            reason = "cancel_missed"
+        elif s.status == "rejected":
             reason = (
                 "grid_or_minimum"
                 if event == "submit"
@@ -34,8 +38,6 @@ class Trace:
             )
         elif s.status == "expired":
             reason = "ioc_residual"
-        elif s.cancel_missed and (old is None or not old.cancel_missed):
-            reason = "cancel_missed"
         elif fills:
             reason = "execution"
         elif event == "cancel":
