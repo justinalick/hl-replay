@@ -59,7 +59,7 @@ class InhibitAudit:
         self._ack = None
         self._submissions = {}
         self._suspect = {}
-        self._terminal_sides = {}
+        self._terminal_sides = set()
         # Bound pending orders report leaves after earlier executions.
         prior = _executions(self._baseline.fills)
         self._pending_limits = {
@@ -146,17 +146,18 @@ class InhibitAudit:
         sides = {(f.oid, f.lots > 0) for f in view.fills}
         conflicts = set()
         # A terminal acknowledgment may precede its venue ID. Keep the
-        # earlier side across clean cuts so a later fill must still agree.
-        for client, positive in self._terminal_sides.items():
+        # sides from every source across clean cuts so a later fill must
+        # still agree with all of them.
+        for client, positive in self._terminal_sides:
             current = orders.get(client)
             if current and (current.oid, not positive) in sides:
                 conflicts.add(client)
-        terminal_sides = {}
+        terminal_sides = set()
         suspect = chain.from_iterable(rows.values() for rows in self._suspect.values())
         for o in chain(prev.orders, suspect):
             current = orders.get(o.client)
             if current and not current.remaining and o.remaining:
-                terminal_sides[o.client] = o.remaining > 0
+                terminal_sides.add((o.client, o.remaining > 0))
             if current and (
                 _conflicts(o, current)
                 or (o.remaining and (current.oid, o.remaining < 0) in sides)

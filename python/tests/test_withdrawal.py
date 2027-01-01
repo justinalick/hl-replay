@@ -319,3 +319,30 @@ def test_terminal_execution_cannot_reverse_earlier_side(lots, disputed):
         assert proof.cleared_ns is None
         assert proof.unresolved == ("bid",)
         assert proof.working_lots is None
+
+
+@pytest.mark.parametrize("oms_lots", [5, -5])
+def test_both_disputed_sides_survive_a_cancel_before_binding(oms_lots):
+    scope = (start.account, start.market)
+    journal = DropCopy(*scope, 0)
+    empty = replace(start, orders=())
+    audit = InhibitAudit(0, journal.reconcile(1, start.balances, empty, empty))
+    pending = replace(bid, oid=None, state="pending", remaining=oms_lots)
+    oms = replace(start, cut=2, orders=(pending,))
+    venue = replace(oms, orders=(replace(pending, remaining=-oms_lots),))
+    assert audit.observe(2, journal.reconcile(2, start.balances, oms, venue)).issues
+
+    canceled = replace(pending, state="canceled", remaining=0)
+    journal.ingest(*scope, canceled)
+    agreed = replace(start, cut=3, orders=(canceled,))
+    audit.observe(3, journal.reconcile(3, start.balances, agreed, agreed))
+
+    hit = Fill("t", "v", 1)
+    bound = replace(canceled, oid="v")
+    for event in (hit, bound):
+        journal.ingest(*scope, event)
+    final = replace(start, cut=4, orders=(bound,), fills=(hit,), position=1)
+    report = journal.reconcile(4, start.balances, final, final)
+    assert report.ready
+    proof = audit.observe(4, report)
+    assert proof.cleared_ns is None and proof.unresolved == ("bid",)
