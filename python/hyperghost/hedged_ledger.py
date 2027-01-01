@@ -152,7 +152,8 @@ class Ledger:
         # Group once per snapshot, preserving insertion order within each
         # account. A tiny ledger needs no temporary buckets.
         grouped = None
-        if len(self.cash) > 2:
+        # A custom price lookup can post a trade for a later account.
+        if len(self.cash) > 2 and type(marks) is dict and type(fx) is dict:
             grouped = defaultdict(dict)
             for instrument, units in self.positions.items():
                 if units:
