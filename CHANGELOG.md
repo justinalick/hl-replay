@@ -165,6 +165,9 @@
 
 ### Breaking
 
+- Segmented simulations require consistent price and size decimals and at least one strategy. Scalar book queries reject boolean heights. Depth survival requires integer counts. Empty time batches validate the same cost options as nonempty batches.
+- Python live readers reject nonfinite or unrepresentable durations and perpetual size decimals above six. Market fee quotes reject nonfinite rates and splits. Portfolio replacements outside native integer ranges fail before admission hooks run.
+- Parquet checkpoints require valid sides for selected orders, unsigned integral heights and agreement with any explicit height list. Extraction rejects conflicting selected books at the same height.
 - Bounded own-order searches require a block height on each row. Priority reports reject malformed explicit rates and invalid order IDs in successful statuses for selected orders.
 - Native depth levels require at least one order. The C++ reader also checks strict best-first prices on both sides. A resting order may still have zero lots.
 - Live health checks require a validated strategy frame. Private order, fill, funding and ledger updates require JSON arrays. Recovery refuses a journal without exactly one opening balance.
@@ -190,6 +193,9 @@
 
 ### Fixed
 
+- Segmented simulations propagate strategy errors on the final block and in quiet windows. Verification reports retain the last checkpoint height and final resting order count. A strategy hook is resolved once per invocation.
+- Event chunks retain all rows when a caller extends a delivered frame. IDs, priority references and timestamps use unsigned columns throughout a recording when they exceed the signed range. The first event chunk scans IDs to determine these types.
+- Scalar snapshots use the exact height checked against the verified range. Cost requests accept small on-grid floats that Python prints in scientific notation. Node clocks reuse the diff paths resolved on load and ignore missing receipt times after the verified end.
 - Queue validation checks each lifetime of a reused order ID and returns book errors for inconsistent fills. The validator and cancellation study count the last lots on a removal marked filled without double-counting a prior fill.
 - Joint cancellation studies follow actual queue order, including priority jumps and the lowest signed bid price. Merged studies keep delayed fills through the last batch of the block and report unpaid lots in the final partial window. A reused order ID starts without its earlier maker label.
 - Placement checks warm up from the first event and keep their full observation interval across repeated input files. Depth comparisons skip depleted levels. The 400 ms window still works at the greatest representable block time. Own-order reports exclude ambiguous orders already present in the starting book.
@@ -249,6 +255,8 @@
 
 ### Faster
 
+- Cost samples reuse encoded results through quiet intervals and at repeated heights. Distinct heights can cost slightly more. Block clocks read event boundaries without rebuilding the book.
+- Extraction shares one Parquet read across markets. Event iteration stops after a short final batch without constructing an empty frame.
 - Snapshots reuse level counts and queue heads. Rank queries at either end of a level avoid a prefix scan. An improving quote can skip a search of the price ladder.
 - Queue validation and paid placements use the price index. Paid orders in one phase share a lookup of recent arrivals. A post-only add skips the opposing queues. Placement checks walk backwards from the tail.
 - Joint studies reuse the order of quotes during IOC bursts. Own-order reports validate the replay once when every sample is excluded.
