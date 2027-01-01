@@ -46,6 +46,9 @@ def compare(
         raise ValueError(
             "invalid intent or insufficient time for cancellation and fallback"
         )
+    if not isfinite(maker_bps) or not isfinite(taker_bps):
+        raise ValueError("expected finite policy fees")
+    maker_bps, taker_bps = float(maker_bps), float(taker_bps)
     if priority_bps and rates is None:
         raise ValueError("priority requires verified replica rates")
     sign = 1 if side == "buy" else -1
@@ -214,6 +217,9 @@ def compare(
         "start": start,
         "deadline": deadline,
         "latency": latency,
+        "slices": slices,
+        "maker_bps": maker_bps,
+        "taker_bps": taker_bps,
         "impact": impact,
         "rows": rows,
     }
