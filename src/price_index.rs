@@ -31,6 +31,15 @@ impl<K> Default for PriceIndex<K> {
 }
 
 impl<K: Copy + Eq> PriceIndex<K> {
+    /// Queues at one exact level, in no particular order.
+    pub(crate) fn level(&self, side: Side, px: Px) -> &[K] {
+        let levels = match side {
+            Side::Bid => &self.bids,
+            Side::Ask => &self.asks,
+        };
+        levels.get(&px).map_or(&[], Vec::as_slice)
+    }
+
     fn side(&mut self, side: Side) -> &mut BTreeMap<Px, Vec<K>> {
         match side {
             Side::Bid => &mut self.bids,

@@ -2111,6 +2111,9 @@ impl State {
         hidden: Option<u64>,
     ) -> u64 {
         let mut got = 0;
+        // The historical orders taken here can only be ahead of or
+        // behind a resting order at this exact level.
+        let resting = self.by_price.level(side, px);
         for (oid, s) in book.iter_level_orders(side, px) {
             if Some(oid) == hidden {
                 continue;
@@ -2121,7 +2124,7 @@ impl State {
             }
             got += f;
             *self.taken.entry(oid).or_default() += f;
-            for &r in &self.resting {
+            for &r in resting {
                 if let Some(q) = self.queues[r.0 as usize].as_mut() {
                     q.deplete(oid, f);
                 }
@@ -4023,6 +4026,24 @@ mod tests {
             assert!(s.step().is_none());
             assert!(s.suspend().is_none());
         }
+    }
+
+    #[test]
+    fn impact_sweep_depletes_every_queue_at_each_taken_level() {
+        let mut e = Ev(Vec::new());
+        e.add(10, 1, ASK, 100, 2);
+        e.add(10, 2, ASK, 100, 3);
+        e.add(10, 3, ASK, 101, 4);
+        e.add(10, 4, ASK, 102, 5);
+        let mut s = impact_sim(&e.0);
+        let makers = [100, 101, 102, 101].map(|px| s.submit(ASK, Px(px), Sz(1), Tif::Alo));
+        let buyer = s.submit(BID, Px(102), Sz(6), Tif::Ioc);
+        step(&mut s);
+        assert_eq!(s.order(buyer).filled, Sz(6));
+        assert_eq!(
+            makers.map(|id| s.queue_position(id).unwrap().ahead),
+            [Sz(0), Sz(3), Sz(5), Sz(3)]
+        );
     }
 
     #[test]
