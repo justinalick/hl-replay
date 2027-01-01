@@ -652,6 +652,13 @@ def _rate_units(name: str, bps: float) -> int:
     if bps < 0:
         raise ValueError(f"{name} must not be negative")
     try:
+        # Fixed-width scalars can wrap or round before Python sees the
+        # scaled rate. Promote them to the corresponding Python scalar.
+        kind = getattr(getattr(bps, "dtype", None), "kind", None)
+        if kind in ("i", "u"):
+            bps = int(bps)
+        elif kind == "f" and bps.dtype.itemsize < 8:
+            bps = float(bps)
         rate = round(bps * 10_000)
     except (ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must be finite and representable") from exc
