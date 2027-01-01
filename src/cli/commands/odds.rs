@@ -130,7 +130,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             if let Some(p) = models.bad_fill_score(&h.x, h.age_ns, s) {
                 bad.add(p, h.markout_bps[i] < 0.0);
                 scored.push((p, h.markout_bps[i] < 0.0));
-                hits.push(json!({"fill": row, "ts_ns": h.ts_ns, "horizon_s": s, "bad_fill_score": p, "markout_bps": h.markout_bps[i]}));
+                if detail {
+                    hits.push(json!({"fill": row, "ts_ns": h.ts_ns, "horizon_s": s, "bad_fill_score": p, "markout_bps": h.markout_bps[i]}));
+                }
             }
         }
         let (mut fill, mut removed) = (Score::default(), Score::default());
@@ -140,7 +142,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                 let gone = matches!(o.first, First::Cancel(t) | First::Other(t) if t <= ns);
                 fill.add(p.fill, filled);
                 removed.add(p.removed, gone);
-                placed.push(json!({"order": row, "ts_ns": o.ts_ns, "horizon_s": s, "fill": p.fill, "removed": p.removed, "filled_first": filled, "removed_first": gone}));
+                if detail {
+                    placed.push(json!({"order": row, "ts_ns": o.ts_ns, "horizon_s": s, "fill": p.fill, "removed": p.removed, "filled_first": filled, "removed_first": gone}));
+                }
             }
         }
         // The score's level is off outside July 2026, so nothing here calls it
