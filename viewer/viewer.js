@@ -41,7 +41,10 @@ function fmtTime(ms) {
   return d.toISOString().slice(11, 23);
 }
 
+let ladderChanged = true;
+
 function reset() {
+  ladderChanged = true;
   book = [new Map(), new Map()];
   for (const [side, rows] of [[0, clip.init.bids], [1, clip.init.asks]]) {
     for (const [px, total, count] of rows) book[side].set(px, [total, count]);
@@ -63,6 +66,7 @@ function showPhases(phase) {
 
 // Apply one block; when `show` is set, record flashes, the tape and phase counts.
 function applyBlock(b, show) {
+  ladderChanged = true;
   const ev = clip.ev;
   const start = b === 0 ? 0 : clip.blocks.end[b - 1];
   const end = clip.blocks.end[b];
@@ -186,9 +190,18 @@ function topLevels(side, n) {
 const canvas = $("ladder");
 const ctx = canvas.getContext("2d");
 
+let lastWidth, lastHeight, lastDpr;
+
 function draw() {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
+  // Keep checking for resizes, but skip both sorts and the repaint when
+  // the ladder is unchanged and there are no flashes left to fade.
+  if (!ladderChanged && !flashes.size && w === lastWidth && h === lastHeight && dpr === lastDpr) return;
+  ladderChanged = false;
+  lastWidth = w;
+  lastHeight = h;
+  lastDpr = dpr;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
