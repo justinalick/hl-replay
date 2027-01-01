@@ -76,6 +76,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
             s => return Err(format!("unexpected argument {s:?}")),
         }
     }
+    if (o.dir.is_some() && (!o.fills.is_empty() || !o.diffs.is_empty()))
+        || (o.dir.is_none() && o.checkpoints.is_some())
+    {
+        return Err("choose a node data directory or explicit files, with --checkpoints only in directory mode".into());
+    }
     Ok(o)
 }
 
