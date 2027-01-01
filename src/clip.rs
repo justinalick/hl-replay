@@ -130,7 +130,8 @@ impl Clip {
     ///
     /// # Errors
     ///
-    /// Reusing an already failed replay for another step returns a clip limit error.
+    /// Reusing an already failed replay returns a clip limit error, even
+    /// if the requested interval has no blocks.
     /// Returns replay failures or [`ReplayError::ClipLimit`] for decreasing
     /// timestamps, block offsets or event indices beyond `u32`, or prices,
     /// deltas or level totals outside the browser's exact integer range.
@@ -145,6 +146,11 @@ impl Clip {
         from_ns: u64,
         to_ns: u64,
     ) -> Result<Self, ReplayError> {
+        // A failed replay may contain a partially applied block. An
+        // empty clip would publish that state without stepping again.
+        if replay.is_failed() {
+            return Err(ReplayError::ClipLimit("replay already failed"));
+        }
         let events = replay.events();
         // Skip to the first block at or after `from_ns`.
         while let Some(e) = events.get(replay.position()) {
