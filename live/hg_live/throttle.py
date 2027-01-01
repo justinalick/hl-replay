@@ -8,7 +8,15 @@ from .feed import address
 from .strategy import integer
 
 
+def _check_key(key):
+    # SQLite TEXT affinity would otherwise let True or 1 complete "1".
+    if type(key) is not str or not key:
+        raise ValueError("request id must be a nonempty string")
+
+
 class Throttle:
+    """Request IDs are nonempty strings, unique for the life of the database."""
+
     def __init__(self, path, weight=1200, reserve=50, slots=100, cancel_slots=5):
         self.lock = Lock()
         self.weight = integer(weight, 1)
@@ -49,8 +57,7 @@ class Throttle:
         account = address(account)
         n = integer(n, 1)
         integer(now_ms, 1)
-        if not key:
-            raise ValueError("request id")
+        _check_key(key)
         emergency = kind in ("cancel", "cancelByCloid", "scheduleCancel")
         db = self.db
         with self.lock:
@@ -81,10 +88,12 @@ class Throttle:
                     0 if emergency else self.cancel_slots
                 ) or weight + cost > self.weight - (0 if emergency else self.reserve):
                     raise PermissionError("reserved capacity")
-                db.execute(
-                    "INSERT INTO requests VALUES(?,?,?,1,?)",
+                if not db.execute(
+                    """INSERT INTO requests VALUES(?,?,?,1,?)
+                    ON CONFLICT(id) DO NOTHING""",
                     (key, now_ms, cost, account),
-                )
+                ).rowcount:
+                    raise ValueError("duplicate request id")
                 db.execute("UPDATE quota SET used=used+? WHERE account=?", (n, account))
                 db.execute("COMMIT")
             except BaseException:
@@ -104,6 +113,7 @@ class Throttle:
             self.completed(account, key)
 
     def completed(self, account, key):
+        _check_key(key)
         with self.lock:
             if not self.db.execute(
                 """UPDATE requests SET pending=0
