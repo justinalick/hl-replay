@@ -65,11 +65,18 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
             o = attempts[oid]
             if source == "actual" or model == "predicted":
                 cap = min(o["actual"], o[model])
-                matched = (
-                    min(q, max(0, cap - seen[oid]))
-                    if allocation == "fifo"
-                    else q * cap / o[source]
-                )
+                if allocation == "fifo":
+                    matched = min(q, max(0, cap - seen[oid]))
+                    remainder = q - matched
+                else:
+                    # Compute each share from its own integer numerator.
+                    # Subtracting a rounded match can erase a one-lot tail.
+                    def share(lots):
+                        units, part = divmod(q * lots, o[source])
+                        return units if not part else q * lots / o[source]
+
+                    matched = share(cap)
+                    remainder = share(o[source] - cap)
                 credit(source, q, p, o["sign"], t)
                 credit(
                     "captured" if source == "actual" else "sim_matched",
@@ -80,7 +87,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
                 )
                 credit(
                     "missed" if source == "actual" else "excess",
-                    q - matched,
+                    remainder,
                     p,
                     o["sign"],
                     t,
