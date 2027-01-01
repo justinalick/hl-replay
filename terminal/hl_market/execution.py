@@ -10,6 +10,8 @@ from .timing import MS, stamp
 
 def walk(data, side, quantity, limit=None):
     """Single snapshot walk retained for callers of the original Python API."""
+    if side not in ("buy", "sell"):
+        raise ValueError("invalid side")
     positive(quantity)
     if limit is not None:
         positive(limit)
