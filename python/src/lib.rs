@@ -1253,12 +1253,38 @@ impl Commands {
     }
 }
 
+// Python booleans convert to both integer order IDs and floating-point
+// order amounts. Refuse them before an action can reserve a replacement ID.
+fn action_amount(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "price and size cannot be bool",
+        ));
+    }
+    value.extract()
+}
+
+fn action_id(value: &Bound<'_, PyAny>) -> PyResult<u32> {
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "order_id cannot be bool",
+        ));
+    }
+    value.extract()
+}
+
 #[pymethods]
 impl Context {
     /// Submit an order: side "bid" or "ask", price and size in coin units,
     /// tif "alo", "gtc" or "ioc". Returns its order id.
     #[pyo3(signature = (side, px, sz, tif = "alo"))]
-    fn submit(&self, side: &str, px: f64, sz: f64, tif: &str) -> PyResult<u32> {
+    fn submit(
+        &self,
+        side: &str,
+        #[pyo3(from_py_with = action_amount)] px: f64,
+        #[pyo3(from_py_with = action_amount)] sz: f64,
+        tif: &str,
+    ) -> PyResult<u32> {
         let mut commands = self.commands()?;
         let side = match side {
             "bid" => Side::Bid,
@@ -1279,7 +1305,7 @@ impl Context {
     }
 
     /// Cancel an order.
-    fn cancel(&self, order_id: u32) -> PyResult<()> {
+    fn cancel(&self, #[pyo3(from_py_with = action_id)] order_id: u32) -> PyResult<()> {
         let mut commands = self.commands()?;
         let id = commands.known(order_id)?;
         commands.actions.push(PyAction::Cancel(id));
@@ -1289,7 +1315,12 @@ impl Context {
     /// Modify an order: cancel it and place a replacement of the same side
     /// and tif at `px` for `sz`, which goes to the back of its level.
     /// Returns the replacement's order id.
-    fn modify(&self, order_id: u32, px: f64, sz: f64) -> PyResult<u32> {
+    fn modify(
+        &self,
+        #[pyo3(from_py_with = action_id)] order_id: u32,
+        #[pyo3(from_py_with = action_amount)] px: f64,
+        #[pyo3(from_py_with = action_amount)] sz: f64,
+    ) -> PyResult<u32> {
         let mut commands = self.commands()?;
         let old = commands.known(order_id)?;
         let px = Px(i64::try_from(units(px, self.px_div, "price")?).map_err(err)?);
