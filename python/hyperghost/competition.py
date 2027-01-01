@@ -1,8 +1,8 @@
 """Run strategy callbacks against a single shared Portfolio.
 
 All callbacks get isolated immutable views of the same market cut.
-Each player receives its fills since the previous call, including any
-intervening cuts skipped by the competition.
+Each player receives its fills since its previous view, even when the
+competition skips cuts or an earlier strategy interrupts a round.
 Intents are collected before dispatch. Participant order breaks ties,
 rotating each timestamp by default. Shared native liquidity and margin
 hooks arbitrate competition. Participants never trade with each other:
@@ -59,6 +59,7 @@ class Competition:
         self.positions = {k: {} for k, _ in self.players}
         self._last = None
         self._next_fill = 0
+        self._unseen = {}
         # An owner label can also belong to a hook or another dispatcher.
         # Only keys issued by this competition grant access.
         self._owners = {}
@@ -98,13 +99,12 @@ class Competition:
         )
         # A strategy may act less frequently than the portfolio steps.
         # Account for every owned execution before retiring terminal keys.
-        executions = {}
         if self._owners:
             for i in range(self._next_fill, len(d.fills)):
                 f = d.fills[i]
                 owner = self._owners.get(f.key)
                 if owner is not None:
-                    executions.setdefault(owner, []).append(f)
+                    self._unseen.setdefault(owner, []).append(f)
                     pos = self.positions[owner]
                     m = f.key.market
                     pos[m] = pos.get(m, 0) + f.signed
@@ -129,7 +129,9 @@ class Competition:
                 for key in orders.get(name, ())
                 if (request := d.open.get(key)) is not None
             )
-            fills = tuple(executions.get(name, ()))
+            # Once this view is handed to the player, only unvisited
+            # players need to retain their fills if the round aborts.
+            fills = tuple(self._unseen.pop(name, ()))
             pos = self.positions[name]
             view = View(d.ts_ns, books, own, fills, tuple(sorted(pos.items())))
             for a in fn(view):
