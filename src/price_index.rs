@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, EventKind, Side};
+use crate::event::{Class, Event, EventKind, Side};
 use crate::num::Px;
 
 /// Keys of tracked queues by side and price. The order of the keys at one
@@ -89,12 +89,57 @@ impl<K: Copy + Eq> PriceIndex<K> {
         } else if let Some(l) = own.get(&e.px) {
             all(l);
         }
-        // Whether a crossing add takes is the queue's rule, not this one's.
-        if matches!(e.kind, EventKind::Add { .. }) {
+        // Queue::on_flow only takes opposite-side lots from taker adds.
+        // A maker can still jump a queue at its own price above.
+        if e.class == Class::Taker && matches!(e.kind, EventKind::Add { .. }) {
             match e.side {
                 Side::Bid => other.range(..=e.px).for_each(|(_, l)| all(l)),
                 Side::Ask => other.range(e.px..).for_each(|(_, l)| all(l)),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::num::Sz;
+
+    #[test]
+    fn a_maker_add_only_visits_queues_at_its_own_level() {
+        for side in [Side::Bid, Side::Ask] {
+            let other = if side == Side::Bid {
+                Side::Ask
+            } else {
+                Side::Bid
+            };
+            let mut index = PriceIndex::default();
+            index.insert(side, Px(0), 0);
+            index.insert(other, Px(0), 1);
+            index.insert(other, Px(i64::MAX), 2);
+            index.insert(other, Px(i64::MIN), 3);
+            let mut e = Event {
+                ts_ns: 1,
+                block: None,
+                seq: 0,
+                oid: 10,
+                side,
+                px: Px(0),
+                kind: EventKind::Add {
+                    sz: Sz(1),
+                    insert_before: Some(3),
+                },
+                class: Class::Maker,
+            };
+            let visited = |e: &Event| {
+                let mut seen = Vec::new();
+                index.reached(e, 0, |id| seen.push(id));
+                seen.sort_unstable();
+                seen
+            };
+            assert_eq!(visited(&e), [0]);
+            e.class = Class::Taker;
+            assert_eq!(visited(&e), [0, 1, if side == Side::Bid { 3 } else { 2 }]);
         }
     }
 }
