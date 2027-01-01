@@ -793,10 +793,10 @@ impl Observer for State {
             }
         }
         match e.kind {
-            EventKind::Fill { before, after } => self.fills.push(Fill {
+            EventKind::Fill { .. } if sizes.0 > 0 => self.fills.push(Fill {
                 side: e.side,
                 px: e.px,
-                lots: before.0 - after.0,
+                lots: sizes.0,
                 ts_ns: e.ts_ns,
                 block: b.block,
                 arms: if self.post_only.contains(&e.oid) {
