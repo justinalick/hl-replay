@@ -142,7 +142,7 @@ def simulate_order(
     """Simulate one hypothetical order against the verified replay.
 
     Returns its status, fills (block, price, size, maker or taker), size
-    ahead in the queue when it went live, PnL marked to the final mid, and
+    ahead at the first block close where it still rests, PnL marked to the final mid, and
     the model's caveats. Orders Hyperliquid rejects (5 significant figures,
     decimals, $10 minimum) come back with status 'rejected'.
 

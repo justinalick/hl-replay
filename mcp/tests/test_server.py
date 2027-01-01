@@ -77,7 +77,9 @@ def test_simulate_joins_the_bid_and_fills(store):
     assert o["price"] == r["book_at_decision"]["best_bid"]
     assert o["live_block"] == 101
     assert o["status"] == "filled" and o["filled"] == pytest.approx(0.001)
-    # It joined the back of the level: the whole level was ahead of it.
+    queue = r["queue"]
+    assert queue["first_close_block"] == 101
+    assert queue["ahead_at_first_close"] == queue["ahead_at_entry"]
     assert r["queue"]["ahead_at_entry"] == pytest.approx(r["book_at_decision"]["bid_size"])
     assert sum(f["size"] for f in r["fills"]) == pytest.approx(0.001)
     assert all(f["liquidity"] == "maker" for f in r["fills"])
@@ -94,6 +96,8 @@ def test_rejects_what_hyperliquid_rejects(store):
     # 0.0001 BTC at ~90,000 is about $9, under the $10 minimum.
     r = store.simulate_order("btc_20251201_00", side="bid", size=0.0001, after_block=100)
     assert r["order"]["status"] == "rejected"
+    assert r["queue"]["first_close_block"] is None
+    assert r["queue"]["ahead_at_first_close"] is None
     with pytest.raises(Refused, match="multiple"):
         store.simulate_order("btc_20251201_00", side="bid", size=0.001, price=90291.05, after_block=100)
 

@@ -242,10 +242,14 @@ class Store:
             },
             "book_at_decision": s.decision,
             "queue": {
-                "ahead_at_entry": q[0]["ahead"] if q else None,
+                "ahead_at_first_close": q[0]["ahead"] if q else None,
+                "first_close_block": q[0]["block"] if q else None,
+                "ahead_at_entry": q[0]["ahead"] if q else None,  # Legacy alias.
                 "blocks_resting": len(q),
                 "ahead_min": min(x["ahead"] for x in q) if q else None,
-                "note": "Size ahead at the order's price, from the exact L4 queue. A lower bound: see the invisible-queue caveat.",
+                "note": "Size ahead at the first block close with the order still resting. "
+                        "ahead_at_entry is a legacy alias for ahead_at_first_close. Both are null "
+                        "if the order never rests at a close. A lower bound due to invisible orders.",
             },
             "fills": fills,
             "pnl": sim.pnl,
