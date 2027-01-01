@@ -40,3 +40,19 @@ def test_review_preserves_submillisecond_target_at_epoch():
                 px="100", sz="1", fee="0", feeToken="USDC")
     report = hyperghost.review([fill], replay=Tape(), horizon_ms=0.000123, tolerance_ms=0)
     assert report["groups"][0]["marks"][0]["future_mid"] == 101
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_selection_preserves_half_tick_at_large_price(sign):
+    price = 2**52
+    trade = [[1, 1, price, 2, 0]]
+    trace = {
+        "marks": [[0, 2 * price + 1], [1, 2 * price + 2], [1000001, 2 * price + 3]],
+        "divisor": 1.0,
+        "orders": [dict(oid=1, excluded=False, actual=2, predicted=2, sign=sign)],
+        "actual": trade,
+        "predicted": trade,
+    }
+    row = _score(trace, 1, "fifo", "after", "predicted", 0)["actual"]
+    assert row["gross"] == 3 * sign
+    assert row["entry"] == row["within"] == row["drift"] == sign
