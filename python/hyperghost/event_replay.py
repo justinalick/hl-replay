@@ -93,11 +93,11 @@ def run(
     queue = []
     seq = count()
 
-    def push(event, *, requested=False):
+    def push(event, *, source=False):
         outside = until_ns is not None and event.recv_ns > until_ns
-        # Strategy requests stay in the decision log past the cutoff.
-        # Charge them to the same budget even when they skip the heap.
-        if outside and not requested:
+        # Skip source rows beyond the window. Charge every callback
+        # output, including requests retained only in the decision log.
+        if outside and source:
             return
         index = next(seq)
         if index >= max_events:
@@ -109,7 +109,7 @@ def run(
         )
 
     for event in events:
-        push(event)
+        push(event, source=True)
     log = []
     inbox = []
     while queue:
@@ -140,7 +140,7 @@ def run(
                 or (child.kind == "timer" and child.recv_ns == now)
             ):
                 raise ValueError("invalid or retroactive event")
-            push(child, requested=not private)
+            push(child)
             if not private:
                 requests.append(deepcopy(child))
         if not private:
