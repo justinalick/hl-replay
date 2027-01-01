@@ -748,14 +748,22 @@ def _best_of_many(series, seed=0, draws=2000):
     best /= scale
     # The most common return is now zero. For quiet paths gather just
     # the counts that can contribute, keeping every bucket in the draw.
-    dense, sparse = [], []
+    dense, sparse, single = [], [], []
+    flat = False
     for row in rows:
         keep = [i for i, x in enumerate(row) if x]
-        if 2 <= len(keep) < n // 2:
+        if not keep:
+            flat = True
+        elif len(keep) == 1:
+            single.append((keep[0], row[keep[0]]))
+        elif len(keep) < n // 2:
             take = itemgetter(*keep)
             sparse.append((take, take(row)))
         else:
             dense.append(row)
+    # When every training path is constant all centered draws are zero.
+    if flat and len(rows) == 1:
+        return 0.0, 1.0 if best <= 0 else 1 / (draws + 1)
     indices = list(range(n))
     dot = getattr(math, "sumprod", lambda a, b: sum(map(mul, a, b)))
     rng = random.Random(seed)
@@ -765,6 +773,10 @@ def _best_of_many(series, seed=0, draws=2000):
         for i in rng.choices(indices, k=n):
             w[i] += 1
         top = max((dot(w, r) for r in dense), default=-math.inf)
+        if flat:
+            top = max(0, top)
+        for i, x in single:
+            top = max(top, w[i] * x)
         for take, row in sparse:
             top = max(top, dot(take(w), row))
         tops.append(widen * (top / scale))
