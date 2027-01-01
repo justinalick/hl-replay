@@ -66,6 +66,17 @@ def test_impossible_ownership():
         stress(10, venues, [replace(primary, own=Depth({99: 11}, {}))], **params)
 
 
+def test_cost_and_tail_keep_fees_at_low_decimal_precision():
+    from decimal import localcontext
+
+    done = stress(10, venues, [primary, backup], **params)[-1]
+    with localcontext() as context:
+        context.prec = 3
+        assert done.cost == Decimal("14.0594")
+        report = tails([(1, done), (2, done)], quantile=0.5, minimum=2)
+        assert report[10, 10]["completed_cost_quantile"] == done.cost
+
+
 def test_completed_cost_rank_at_decimal_boundary():
     done = stress(10, venues, [primary, backup], retries=[3, 4], **params)[-1]
     data = [(i, replace(done, slippage=i, fees=Decimal(0))) for i in range(1, 301)]
