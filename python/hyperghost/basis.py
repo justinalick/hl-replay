@@ -121,6 +121,7 @@ class Book:
         if remaining:
             raise ValueError("insufficient displayed depth")
         fees = amount * _q(self.fee_ppm) / 1000000 + contracts * _q(self.per_contract)
+        fx = _positive(fx)
         return ((-amount if buy else amount) - fees) * fx, fees * fx
 
 
