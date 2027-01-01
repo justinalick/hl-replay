@@ -62,7 +62,9 @@ class Window:
 def _iso(ts_ns: int | None) -> str | None:
     if ts_ns is None:
         return None
-    t = datetime.fromtimestamp(ts_ns / 1e9, tz=timezone.utc)
+    # Floating seconds can advance a sub-millisecond event into the next block time.
+    seconds, nanos = divmod(ts_ns, 1_000_000_000)
+    t = datetime.fromtimestamp(seconds, tz=timezone.utc).replace(microsecond=nanos // 1_000)
     return t.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
