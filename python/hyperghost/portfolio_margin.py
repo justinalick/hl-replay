@@ -40,7 +40,24 @@ def _requirements(current, peak, tiers):
     return Fraction(peak, lev), mm
 
 
+def _validate_tiers(tiers):
+    if (
+        not tiers
+        or tiers[0][0] != 0
+        or any(type(f) is not int or type(l) is not int or l <= 0 for f, l in tiers)
+        or any(f >= g or l < k for (f, l), (g, k) in zip(tiers, tiers[1:]))
+    ):
+        raise ValueError("invalid leverage tiers")
+
+
 def requirements(notional, tiers):
+    """Return exact initial and maintenance margin for one notional.
+
+    Supply (floor, leverage) pairs starting at zero with strictly increasing
+    floors and positive, nonincreasing leverage. Both values are integers.
+    """
+    tiers = tuple((f, l) for f, l in tiers)
+    _validate_tiers(tiers)
     return _requirements(notional, notional, tiers)
 
 
@@ -56,14 +73,7 @@ class Margin:
         ):
             raise ValueError("invalid collateral pools")
         for m in self.pools:
-            t = self.tiers[m]
-            if (
-                not t
-                or t[0][0] != 0
-                or any(type(f) is not int or type(l) is not int or l <= 0 for f, l in t)
-                or any(f >= g or l < k for (f, l), (g, k) in zip(t, t[1:]))
-            ):
-                raise ValueError("invalid leverage tiers")
+            _validate_tiers(self.tiers[m])
         self.marks = marks
         self.history = []
 
