@@ -134,9 +134,11 @@ def explain_order(replay, oid, *, cancel_ns=None):
     if any(r["kind"] == "add" for r in rows[1:]):
         raise ValueError("ambiguous order generation")
     first = rows[0]
-    prior = replay.book_at(time_ns=first["ts_ns"] - 1)
-    live = dict(zip(prior["oid"], prior["sz"]))
-    qty = live.get(oid, 0)
+    qty = 0
+    if first["kind"] != "add":
+        prior = replay.book_at(time_ns=first["ts_ns"] - 1)
+        live = dict(zip(prior["oid"], prior["sz"]))
+        qty = live.get(oid, 0)
     filled = 0
     for e in rows:
         after = e["size_after"] or 0
@@ -154,8 +156,16 @@ def explain_order(replay, oid, *, cancel_ns=None):
                     )
                 )
         qty = after
-        q = replay.book_at(time_ns=e["ts_ns"]).filter(pl.col("oid") == oid)
-        e["ahead_end_of_timestamp"] = q["size_ahead"][0] if len(q) else None
+    # The last event of each timestamp tells us whether the order
+    # survives. Only surviving orders need a queue snapshot.
+    stamp = ahead = None
+    for e in reversed(rows):
+        if stamp != e["ts_ns"]:
+            stamp, ahead = e["ts_ns"], None
+            if e["size_after"]:
+                q = replay.book_at(time_ns=stamp).filter(pl.col("oid") == oid)
+                ahead = q["size_ahead"][0] if len(q) else None
+        e["ahead_end_of_timestamp"] = ahead
     return {
         "market": replay._coin,
         "matched": True,
