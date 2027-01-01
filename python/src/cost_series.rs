@@ -57,3 +57,22 @@ pub(super) fn series(session: &Session, options: &str, blocks: Vec<u64>) -> PyRe
     let results: Vec<_> = indices.into_iter().map(|i| &reports[i]).collect();
     serde_json::to_string(&results).map_err(super::err)
 }
+
+/// Quality samples are already in clock order, including duplicate times
+/// on short windows. Keep the last event stamp through quiet intervals.
+pub(super) fn by_time(session: &Session, options: &str, times: Vec<u64>) -> PyResult<String> {
+    if !times.is_sorted() {
+        return Err(PyValueError::new_err("sample times must be ordered"));
+    }
+    let request = tools::parse(options)?;
+    let mut replay = Replay::new(session.seed.clone(), &session.events, session.cfg);
+    let mut stamp = None;
+    let mut reports = Vec::with_capacity(times.len());
+    for time in times {
+        stamp = advance_through_unverified(&mut replay, At::TimeNs(time))
+            .map_err(super::err)?
+            .or(stamp);
+        reports.push(cost_value(replay.book(), session.scale, &request, stamp)?);
+    }
+    serde_json::to_string(&reports).map_err(super::err)
+}

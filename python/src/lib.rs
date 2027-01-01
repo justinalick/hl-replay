@@ -487,6 +487,10 @@ impl Session {
         self.node_bounds
     }
 
+    fn cost_times_json(&self, py: Python<'_>, options: &str, times: Vec<u64>) -> PyResult<String> {
+        py.detach(|| cost_series::by_time(self, options, times))
+    }
+
     fn cost_series_json(
         &self,
         py: Python<'_>,
