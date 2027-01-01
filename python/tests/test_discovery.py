@@ -43,3 +43,12 @@ def test_decimal_break_even_is_not_an_executable_edge():
     # Only the second quote clears the stated round-trip cost.
     assert windows(buy, sell, size=1, cost=0.2, max_age=1) == [(1, 2)]
     assert windows(buy, sell, size=1, cost=0.2, max_age=1, latency=1) == []
+
+
+def test_constant_nonzero_returns_have_no_correlation():
+    # Each mid is exactly three percent of the previous mid. The three
+    # identical returns can differ from their floating-point mean.
+    flat_returns = series([999999.5, 29999.5, 899.5, 26.5])
+    other = series([100, 102, 101, 103])
+    for a, b in ((flat_returns, flat_returns), (flat_returns, other), (other, flat_returns)):
+        assert lead_lag(a, b, [0], step=1, max_age=0)[0] == (3, None)
