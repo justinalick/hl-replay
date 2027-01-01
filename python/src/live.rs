@@ -120,6 +120,11 @@ impl NativeLive {
         hype_px: Option<f64>,
         flow: &str,
     ) -> PyResult<Self> {
+        if let Some((coin, _)) = markets.iter().find(|(_, d)| *d > 6) {
+            return Err(PyValueError::new_err(format!(
+                "{coin} sz_decimals must be 0 to 6"
+            )));
+        }
         let ms: Vec<(&str, Scale)> = markets
             .iter()
             .map(|(c, d)| (c.as_str(), Scale::perp(*d)))
