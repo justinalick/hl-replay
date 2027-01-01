@@ -906,6 +906,11 @@ fn due<'a>(s: &mut Sub, live: &'a Live, cache: &mut Cache<'a>, t: &Tick, out: &m
             s.upto = live.head().map(|h| h.0);
         }
         Topic::Queue { coin, oid } => {
+            // The book only changes on a new head or a reseed. A new
+            // subscription or a reset above still needs its first value.
+            if !t.moved && s.last.is_some() {
+                return;
+            }
             if let Some(d) = queue_value(live, coin, *oid, cache) {
                 let key = queue_key(&d);
                 if s.last.as_ref() != Some(&key) {
@@ -1020,5 +1025,81 @@ fn request<'a>(c: &mut Client, live: &'a Live, cache: &mut Cache<'a>, text: &str
             }
             c.subs.push(sub);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::LiveConfig;
+    use std::fs;
+
+    #[test]
+    fn idle_queue_skips_lookup_but_initial_and_reset_send() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ck = root.join("ck");
+        fs::create_dir(&ck).unwrap();
+        fs::write(
+            ck.join("123456.json"),
+            r#"[["SOL",[[{"coin":"SOL","side":"B","limitPx":"10","sz":"1","oid":1}],[]]]]"#,
+        )
+        .unwrap();
+        for stream in ["fills", "raw_book_diffs"] {
+            let dir = root.join(format!("node_{stream}_by_block/hourly/20261216"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("19"),
+                b"{\"block_time\":\"2026-12-16T19:16:31.000\",\"block_number\":123457,\"events\":[]}\n",
+            )
+            .unwrap();
+        }
+        let mut cfg = LiveConfig::new(root, &ck, &[("SOL", Scale::perp(2))]);
+        cfg.watch = false;
+        let mut live = Live::open(cfg).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while live.book("SOL").is_none() {
+            let p = live.poll().unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "{:?} {:?}",
+                live.health(),
+                p.notes
+            );
+            std::thread::yield_now();
+        }
+
+        let mut sub = Sub {
+            topic: Topic::Queue {
+                coin: "SOL".into(),
+                oid: 1,
+            },
+            upto: None,
+            last: None,
+        };
+        let mut tick = Tick {
+            moved: false,
+            serving: true,
+            reseeded: false,
+            status: None,
+        };
+        let mut turn = |tick: &Tick| {
+            let mut cache = Cache::default();
+            let mut out = vec![];
+            due(&mut sub, &live, &mut cache, tick, &mut out);
+            (cache.queues.len(), out.len())
+        };
+        assert_eq!(turn(&tick), (1, 1)); // initial request
+        assert_eq!(turn(&tick), (0, 0)); // no index on an idle turn
+        tick.moved = true;
+        assert_eq!(turn(&tick), (1, 0)); // checked, position unchanged
+        tick.moved = false;
+        tick.reseeded = true;
+        assert_eq!(turn(&tick), (1, 1)); // same-height reseed
+        tick.reseeded = false;
+        tick.serving = false;
+        assert_eq!(turn(&tick), (0, 0));
+        tick.serving = true;
+        assert_eq!(turn(&tick), (1, 1)); // resumed without a new head
     }
 }
