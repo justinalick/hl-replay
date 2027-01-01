@@ -89,3 +89,16 @@ def test_captured_resting_orders_and_rejections_survive_buffer_reuse():
     report = simulate(Budget("test"), desk, [batch], 5)
     assert report["open"]["desk"] == {"old"}
     assert report["results"][0].outcomes == (("a", "rejected"),)
+
+
+def test_bare_client_name_cannot_turn_into_a_batch_of_characters():
+    import pytest
+
+    with pytest.raises(ValueError, match="collection"):
+        Account(resting="old")
+    for field in ("clients", "restricted", "errors"):
+        with pytest.raises(ValueError, match="collection"):
+            replace(orders, **{field: "ab"})
+    report = simulate(Budget("test"), a, [replace(orders, clients=["ab"])], 5)
+    assert report["used"] == {"desk": 1}
+    assert report["open"]["desk"] == {"old", "ab"}

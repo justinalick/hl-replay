@@ -8,6 +8,12 @@ from dataclasses import dataclass
 from itertools import count
 
 
+def _clients(values):
+    if isinstance(values, (str, bytes)):
+        raise ValueError("expected a collection of client names")
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class Budget:
     version: str
@@ -37,7 +43,7 @@ class Account:
     resting: tuple[str, ...] = ()
 
     def __post_init__(self):
-        object.__setattr__(self, "resting", tuple(self.resting))
+        object.__setattr__(self, "resting", _clients(self.resting))
 
 
 @dataclass(frozen=True)
@@ -55,7 +61,7 @@ class Batch:
     def __post_init__(self):
         # Adapters may reuse their buffers before the replay sorts arrivals.
         for name in ("clients", "errors", "restricted"):
-            object.__setattr__(self, name, tuple(getattr(self, name)))
+            object.__setattr__(self, name, _clients(getattr(self, name)))
 
 
 @dataclass(frozen=True)
