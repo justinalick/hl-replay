@@ -200,8 +200,11 @@ fn aggregate(records: Vec<Value>, intents: Option<&str>) -> Result<Value, String
             id(&v, "tid")?,
             id(&v, "oid")?,
         );
-        if let Some(old) = seen.insert(identity, v.clone()) {
-            if old != v {
+        // Keep the original row for exact duplicate checks without cloning
+        // its entire JSON object on every fill.
+        let slot = seen.entry(identity);
+        if let std::collections::hash_map::Entry::Occupied(old) = &slot {
+            if old.get() != &v {
                 return Err(format!("conflicting duplicate at row {line}"));
             }
             duplicates.push(line);
@@ -235,6 +238,7 @@ fn aggregate(records: Vec<Value>, intents: Option<&str>) -> Result<Value, String
             _ => return Err(format!("invalid crossed flag at row {line}")),
         }
         group.rows.push(line);
+        slot.or_insert(v);
     }
     let mut output = vec![];
     for ((coin, buy, _), g) in groups {
