@@ -424,6 +424,15 @@ impl NodeDir {
     ///
     /// [`SourceError`] when a stream is missing or a file cannot be read.
     pub fn files(&self, w: Window) -> Result<NodeFiles, SourceError> {
+        self.discover(w, true)
+    }
+
+    #[cfg(feature = "cli")]
+    pub(crate) fn latency_files(&self, w: Window) -> Result<NodeFiles, SourceError> {
+        self.discover(w, false)
+    }
+
+    fn discover(&self, w: Window, for_replay: bool) -> Result<NodeFiles, SourceError> {
         let listed: Vec<PathBuf> = std::fs::read_dir(&self.checkpoints)
             .map_err(|e| crate::node::io_at(&self.checkpoints, e))?
             .collect::<Result<Vec<_>, _>>()?
@@ -483,7 +492,7 @@ impl NodeDir {
             // it.
             (diffs, fills, statuses) = (found.diffs, found.fills, found.statuses);
         }
-        if diffs.is_empty() || fills.is_empty() {
+        if diffs.is_empty() || (for_replay && fills.is_empty()) {
             return Err(missing(format!(
                 "{}: no raw book diffs or fills found (run the node with \
                  --write-raw-book-diffs --write-fills --batch-by-block)",
@@ -494,12 +503,19 @@ impl NodeDir {
             // The seed decides the first block needed; the asked end, or
             // the last checkpoint, the last.
             let heights = || checkpoints.iter().filter_map(|p| height_in_name(p));
-            let first = match w.from_block {
-                Some(f) => heights().filter(|&h| h < f).max(),
-                None => heights().next(),
-            }
-            .and_then(|h| h.checked_add(1));
-            let last = w.to_block.or_else(|| heights().max());
+            let (first, last) = if for_replay {
+                let first = match w.from_block {
+                    Some(f) => heights().filter(|&h| h < f).max(),
+                    None => heights().next(),
+                }
+                .and_then(|h| h.checked_add(1));
+                (first, w.to_block.or_else(|| heights().max()))
+            } else {
+                // Latency measurements need neither a seed nor a closing
+                // checkpoint. Keep open bounds open even on a recording
+                // that has checkpoints for only part of its history.
+                (w.from_block, w.to_block)
+            };
             diffs = near_window(diffs, first, last)?;
             fills = near_window(fills, first, last)?;
             statuses = near_window(statuses, first, last)?;
@@ -817,5 +833,29 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn latency_discovery_ignores_checkpoint_bounds() {
+        let root = tempfile::tempdir().unwrap();
+        let hours = root
+            .path()
+            .join("node_raw_book_diffs_by_block/hourly/20261216");
+        std::fs::create_dir_all(&hours).unwrap();
+        std::fs::write(root.path().join("100000.json"), "[]").unwrap();
+        for hour in 0..3 {
+            let height = 100_001 + hour * 100;
+            std::fs::write(
+                hours.join(hour.to_string()),
+                format!(r#"{{"block_number":{height}}}"#),
+            )
+            .unwrap();
+        }
+        let dir = NodeDir::new(root.path(), root.path());
+        let inputs = dir.latency_files(Window::default()).unwrap();
+        assert_eq!(inputs.diffs.len(), 3);
+        assert_eq!(inputs.fills.len(), 0);
+        assert!(dir.files(Window::default()).is_err());
     }
 }
