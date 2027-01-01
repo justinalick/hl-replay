@@ -13,6 +13,16 @@ def report(cut, *orders):
     )
 
 
+@pytest.mark.parametrize("current, other", [(1, True), (2**60, float(2**60 - 1))])
+def test_reservation_requires_exact_integer_watermark(current, other):
+    guard = ShadowLimits("desk", "SOL", 10, 5)
+    guard.refresh(report(current))
+    with pytest.raises(ValueError, match="integer"):
+        guard.reserve("bid", "mm", 5, cut=other)
+    assert guard.exposure().gross_working == 0
+    assert guard.reserve("bid", "mm", 5, cut=current)
+
+
 @pytest.mark.parametrize("remote", [True, False])
 def test_revised_cut_retains_risk_until_explicit_resolution(remote):
     guard = ShadowLimits("desk", "SOL", 10, 5)
