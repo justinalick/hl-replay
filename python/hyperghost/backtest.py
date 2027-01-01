@@ -308,7 +308,11 @@ def _judge(buckets, bucket_s):
     b, size = buckets, bucket_s
     # Neighboring buckets that move together make the interval too narrow:
     # use longer ones until they do not, while enough are left.
-    while len(b) > 2 and _lag1(b) > 2 / math.sqrt(len(b)):
+    correlated = False
+    while len(b) > 2:
+        correlated = _lag1(b) > 2 / math.sqrt(len(b))
+        if not correlated:
+            break
         wider = _merge(buckets, 2 * size // bucket_s)
         if len(wider) < _MIN_BUCKETS:
             break
@@ -335,7 +339,6 @@ def _judge(buckets, bucket_s):
         return out
     half = _t975(len(b) - 1) * stdev(b.values()) * math.sqrt(len(b))
     out["low"], out["high"] = net - half, net + half
-    correlated = _lag1(b) > 2 / math.sqrt(len(b))
     if correlated:
         out["verdict"] = "too_short"
         out["text"] = ("Neighboring stretches of time still move together at the longest length this window "
