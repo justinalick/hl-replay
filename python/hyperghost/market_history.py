@@ -142,7 +142,9 @@ class History:
         if current is None:
             return "unknown"
         # record() keeps the first receipt, so a later receipt is the same rule.
-        if current != replace(expected, seen_ns=current.seen_ns):
+        if expected.seen_ns != current.seen_ns:
+            expected = replace(expected, seen_ns=current.seen_ns)
+        if current != expected:
             return "definition_changed"
         return None if current.state == "open" else current.state
 
