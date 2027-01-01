@@ -1,5 +1,7 @@
 """Causal taker sweeps. No order submission or amendments to the tape."""
 
+from decimal import getcontext, localcontext
+from functools import wraps
 from math import isfinite
 
 from .depletion import MODELS, Inventory, Scenario, dec
@@ -8,6 +10,21 @@ from .store import read
 from .timing import MS, stamp
 
 
+def _working_precision(func):
+    @wraps(func)
+    def run(*args, **kwargs):
+        if getcontext().prec >= 28:
+            return func(*args, **kwargs)
+        # A caller may use a narrow display precision. Preserve its traps
+        # but keep enough working digits for slice quantities and cash.
+        with localcontext() as ctx:
+            ctx.prec = 28
+            return func(*args, **kwargs)
+
+    return run
+
+
+@_working_precision
 def walk(data, side, quantity, limit=None):
     """Single snapshot walk retained for callers of the original Python API."""
     if side not in ("buy", "sell"):
@@ -89,6 +106,7 @@ def arrival(db, coin, clock, end, at_seq, tolerance):
     return event["seq"], first, decision
 
 
+@_working_precision
 def execute(
     db,
     coin,
