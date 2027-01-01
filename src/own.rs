@@ -82,7 +82,8 @@ struct DiffEvent<'a> {
 
 /// The oids of `coin` placed by any of `users` in node raw book diffs
 /// (`--batch-by-block` lines), in blocks `from..=to` (either end open
-/// when `None`). Addresses are compared without regard to case.
+/// when `None`). A bounded read requires block numbers. Addresses are
+/// compared without regard to case.
 ///
 /// # Errors
 ///
@@ -124,6 +125,12 @@ pub fn oids_of_users(
             if to.is_some_and(|t| b > t) {
                 continue; // not `break`: a restarted node can rewind (node #136)
             }
+        } else if from.is_some() || to.is_some() {
+            return Err(NodeError::Record {
+                file: "diffs",
+                line: i,
+                msg: "a block range requires block_number".into(),
+            });
         }
         for e in l.events {
             if e.coin == coin && users.iter().any(|u| u.trim().eq_ignore_ascii_case(e.user)) {
