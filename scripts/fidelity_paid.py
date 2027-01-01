@@ -174,7 +174,7 @@ def boot(cells, num, den, reps=2000, seed=1):
         n, d = by.get((c["label"], c["bucket"]), (0.0, 0.0))
         by[(c["label"], c["bucket"])] = (n + c[num], d + c[den])
     keys = sorted(by)
-    if len(keys) < 2:
+    if sum(d > 0 for _, d in by.values()) < 2:
         return None
     rng = random.Random(seed)
     vals = []
@@ -202,7 +202,7 @@ def clock_boot(cells, num, den, reps=2000, seed=1):
         b[0] += c[num]
         b[1] += c[den]
     buckets = [by[k] for k in sorted(by)]
-    if len(buckets) < 2:
+    if sum(d > 0 for _, d in buckets) < 2:
         return None
     rng = random.Random(seed)
     vals = []
