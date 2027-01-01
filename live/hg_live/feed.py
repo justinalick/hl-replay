@@ -37,6 +37,12 @@ def lots(row, places, field="sz"):
     return integer(units(row[field], places)) * (1 if row["side"] == "B" else -1)
 
 
+def _rows(rows):
+    if type(rows) is not list:
+        raise ValueError("expected private event array")
+    return rows
+
+
 def normalize(message, account, instrument):
     """Scope orderUpdates to the dedicated connection. Keep uncommon ledger
     events intact for independent review instead of guessing cash deltas."""
@@ -68,7 +74,7 @@ def normalize(message, account, instrument):
         )
         return
     if ch == "userNonFundingLedgerUpdates":
-        for row in data["nonFundingLedgerUpdates"]:
+        for row in _rows(data["nonFundingLedgerUpdates"]):
             yield dict(
                 kind="ledger",
                 tx=row["hash"],
@@ -81,7 +87,7 @@ def normalize(message, account, instrument):
         if ch == "orderUpdates"
         else data["fills" if ch == "userFills" else "fundings"]
     )
-    for event in rows:
+    for event in _rows(rows):
         row = event["order"] if ch == "orderUpdates" else event
         if row["coin"] != instrument.symbol:
             raise ValueError("unexpected market on dedicated account")
