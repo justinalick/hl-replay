@@ -107,3 +107,25 @@ def test_decimal_queue_ties_do_not_depend_on_order_partition(tmp_path, native):
 
     result = metrics.queue_fill_curve(replay if native else Wrapper(), horizon_ms=500, bins=5)
     assert result.select("ahead_min", "orders").rows() == [(0.0, 2), (0.1, 1), (0.3, 2)]
+
+
+def test_frame_tail_depth_tracks_priority_resize_and_level_reuse():
+    import polars as pl
+
+    book = metrics._QueueBook(pl.DataFrame(
+        {"side": ["bid"], "px": [10.0], "sz": [0.1], "oid": [1]}))
+    book.apply("add", 2, "bid", 10.0, 0.2)
+    assert book.ahead(2) == 0.1
+    book.apply("add", 3, "bid", 10.0, 0.3, 2)
+    assert book.ahead(3) == 0.1
+    assert book.ahead(2) == 0.4
+    book.apply("resize", 1, "bid", 10.0, 0.4)
+    book.apply("fill", 3, "bid", 10.0, 0.1)
+    book.apply("remove", 2, "bid", 10.0, None)
+    book.apply("add", 4, "bid", 10.0, 0.2)
+    assert book.ahead(4) == 0.5
+    for oid in (3, 4, 1):
+        book.apply("remove", oid, "bid", 10.0, None)
+    assert not book.totals
+    book.apply("add", 1, "bid", 10.0, 0.2)
+    assert book.ahead(1) == 0.0
