@@ -1,6 +1,8 @@
 """Read-only overlapping history recovery. Never infer a complete account
 cut from fill history alone. The caller supplies a throttled info client."""
 
+import json
+
 from .feed import normalize
 from .journal import encode
 from .strategy import integer
@@ -28,16 +30,22 @@ def recover_fills(book, instrument, query, anchor, until, *, page_size=2000):
             endTime=until,
             aggregateByTime=False,
         )
-        rows = query(request)
+        rows = query(request.copy())
         with j.tx() as db:
             if not db.execute(
                 "SELECT 1 FROM control WHERE stopped=1 AND epoch=?", (epoch,)
             ).fetchone():
                 raise PermissionError("backfill superseded")
-            j.write(db, "backfill", dict(request=request, rows=rows))
-        if type(rows) is not list or len(rows) > page_size:
+            seq = j.write(db, "backfill", dict(request=request, rows=rows))
+            body = db.execute("SELECT body FROM events WHERE seq=?", (seq,)).fetchone()[0]
+        # The client may reuse its dictionaries while we ingest the page.
+        # Project the same values we retained, including the overlap check.
+        if type(rows) is not list:
             raise ValueError("malformed history")
-        rows = sorted(rows, key=lambda x: integer(x["time"]))
+        rows = json.loads(body)["rows"]
+        if len(rows) > page_size:
+            raise ValueError("malformed history")
+        rows.sort(key=lambda x: integer(x["time"]))
         if any(not cursor <= row["time"] <= until for row in rows):
             raise ValueError("out-of-window evidence")
         # Freeze the raw boundary before the next query. A short page alone
