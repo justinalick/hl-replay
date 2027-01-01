@@ -311,3 +311,38 @@ def test_matching_partial_execution_can_retire_canceled_reservation():
     view = report(2, Order("c", "v", "mm", 0, "canceled")).observed
     guard.refresh(Reconciliation(replace(view, position=2, fills=(Fill("t", "v", -2),)), ()))
     assert guard.exposure().gross_working == 0
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("reversed_side", [True, False])
+def test_disputed_leaves_keep_their_side_through_an_unbound_cancel(side, reversed_side):
+    from hyperghost.account import DropCopy
+
+    scope = ("desk", "SOL")
+    guard = ShadowLimits(*scope, 10, 30)
+    journal = DropCopy(*scope, 4)
+    view = report(1).observed
+    pending = Order("id", None, "mm", 5 * side, "pending")
+    oms = replace(view, orders=(pending,))
+    guard.refresh(journal.reconcile(1, view.balances, oms, view))
+
+    canceled = replace(pending, remaining=0, state="canceled")
+    journal.ingest(*scope, canceled)
+    view = replace(view, cut=2, orders=(canceled,))
+    guard.refresh(journal.reconcile(2, view.balances, view, view))
+
+    hit = Fill("trade", "v", -side if reversed_side else side)
+    bound = replace(canceled, oid="v")
+    for event in (hit, bound):
+        journal.ingest(*scope, event)
+    view = replace(view, cut=3, position=4 + hit.lots, orders=(bound,), fills=(hit,))
+    result = journal.reconcile(3, view.balances, view, view)
+    assert result.ready  # Only the OMS saw the original direction.
+    if reversed_side:
+        with pytest.raises(ValueError, match="identity"):
+            guard.refresh(result)
+        with pytest.raises(RuntimeError, match="unknown"):
+            guard.reserve("next", "mm", 1, cut=3)
+    else:
+        guard.refresh(result)
+        assert guard.exposure().confirmed == 4 + side
