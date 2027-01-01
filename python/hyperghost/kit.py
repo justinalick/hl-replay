@@ -39,16 +39,35 @@ __all__ = ["JoinTouch", "InventorySkew", "PassiveThenCross", "BASELINES", "decom
            "sweep"]
 
 
+def _strategy_blocks(value, name):
+    """Keep whole numeric exports, without truncating the declared cadence."""
+    from operator import index
+
+    error = f"{name} must be a positive integer"
+    if isinstance(value, bool) or getattr(getattr(value, "dtype", None), "kind", None) == "b":
+        raise ValueError(error)
+    try:
+        count = index(value)
+    except TypeError:
+        try:
+            count = int(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(error) from exc
+        if not isinstance(value, str) and value != count:
+            raise ValueError(error)
+    if count < 1:
+        raise ValueError(error)
+    return count
+
+
 class _Quoter(hyperghost.Strategy):
     """Track own orders and position; subclasses choose the quotes."""
 
     def __init__(self, size: float, requote: int = 1):
         if not size > 0:
             raise ValueError("size must be positive")
-        if int(requote) < 1:
-            raise ValueError("requote must be at least 1 block")
         self.size = float(size)
-        self.requote = int(requote)
+        self.requote = _strategy_blocks(requote, "requote")
         self.side_of: dict[int, str] = {}
         self.position = 0.0
         self.calls = 0
@@ -139,9 +158,10 @@ class PassiveThenCross(hyperghost.Strategy):
     def __init__(self, side: str, size: float, limit: float, patience: int = 50):
         if side not in ("buy", "sell"):
             raise ValueError("side must be 'buy' or 'sell'")
-        if not (size > 0 and limit > 0) or int(patience) < 1:
-            raise ValueError("size and limit must be positive, patience at least 1 block")
-        self.side, self.size, self.limit, self.patience = side, float(size), float(limit), int(patience)
+        if not (size > 0 and limit > 0):
+            raise ValueError("size and limit must be positive")
+        self.side, self.size, self.limit = side, float(size), float(limit)
+        self.patience = _strategy_blocks(patience, "patience")
         self.left = float(size)
         self.calls = 0
         self.cancelled = False
