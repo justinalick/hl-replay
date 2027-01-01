@@ -82,18 +82,21 @@ def read(db, after=0, until=None, coin=None, limit=4096):
     rows = db.execute(
         f"SELECT {FIELDS} FROM events WHERE {where} ORDER BY seq LIMIT ?",
         [*args, limit],
-    ).fetchall()
-    return [
-        {
-            "seq": i,
-            "coin": c,
-            "kind": k,
-            "recv": r,
-            "exchange_ms": t,
-            "data": json.loads(p),
-        }
-        for i, c, k, r, t, p in rows
-    ]
+    )
+    try:
+        return [
+            {
+                "seq": i,
+                "coin": c,
+                "kind": k,
+                "recv": r,
+                "exchange_ms": t,
+                "data": json.loads(p),
+            }
+            for i, c, k, r, t, p in rows
+        ]
+    finally:
+        rows.close()
 
 
 def prune(db, cutoff):
