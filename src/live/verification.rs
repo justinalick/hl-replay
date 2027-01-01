@@ -313,6 +313,33 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_seed_keeps_later_recoverable_checkpoints() {
+        let (_dir, mut live) = setup();
+        finish(&mut live);
+        live.stop("waiting".into(), 11, &mut vec![]);
+        append(&mut live, 13);
+        append(&mut live, 14);
+        // The checkpoint incorrectly includes the add from 12. Replaying
+        // that block fails, but a seed at 12 can still replay 13 and 14.
+        let mut wrong = checkpoint(12);
+        wrong.height = 11;
+        let mut notes = vec![];
+        live.seed(11, &[wrong], &mut notes);
+        assert!(live.book("SOL").is_none());
+        assert!(matches!(live.health(), Health::Resyncing { need: 12, .. }));
+        let (tx, rx) = std::sync::mpsc::channel();
+        live.loading = Some(rx);
+        tx.send((12, "12.json".into(), None, Ok(vec![checkpoint(12)])))
+            .unwrap();
+        live.receive_checkpoint(&mut notes);
+        assert_eq!(live.health(), &Health::Serving { verified: 12 });
+        assert_eq!(
+            live.book("SOL").unwrap().snapshot(),
+            checkpoint(14).snapshot()
+        );
+    }
+
+    #[test]
     fn delayed_seed_cannot_skip_an_evicted_block() {
         check_delayed_seed(15);
     }
