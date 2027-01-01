@@ -294,10 +294,14 @@ def report(src, out_json=None):
             "| | Orders | Traded | Real fills (USD) | Fill recall | Exact place | Twin / exact | Over-fill | False fills | Same queue place |",
             "|---|---:|---:|---:|---|---|---|---:|---:|---:|"]
 
+    def shown(r, key):
+        bounds = r[key + "_ci"]
+        return pct(r[key]) + (f" [{100 * bounds[0]:.1f}, {100 * bounds[1]:.1f}]" if bounds else "")
+
     def line(name, cs):
         r = stats(cs, draw)
-        out.append(f"| {name} | {r['orders']:,.0f} | {r['traded']:,.0f} | {r['real']:,.0f} | {ci(cs, 'twin', 'real', draw)} | "
-                   f"{ci(cs, 'exact', 'real', draw)} | {ci(cs, 'twin', 'exact', draw)} | {pct(r['over'])} | "
+        out.append(f"| {name} | {r['orders']:,.0f} | {r['traded']:,.0f} | {r['real']:,.0f} | {shown(r, 'recall')} | "
+                   f"{shown(r, 'exact')} | {shown(r, 'of_exact')} | {pct(r['over'])} | "
                    f"{r['false_fills']:,.0f} of {r['orders'] - r['traded']:,.0f} | {pct(r['same_place'])} |")
         return r
 
@@ -313,13 +317,13 @@ def report(src, out_json=None):
     out += ["", "## Controls: the same orders with another fee, perps", "",
             "| Twin pays | Fill recall, went ahead | Fill recall, all that paid | Over-fill, all that paid | False fills | Queue ahead, twin / real |",
             "|---|---|---|---:|---:|---:|"]
-    j, p = of(perps, "jumped"), of(perps, *PAID)
-    sp = stats(p, draw)
+    j = res["groups"]["jumped"]
+    sp = stats(of(perps, *PAID), draw)
     res["groups"]["all_paid"] = sp
-    out += [f"| nothing | {ci(j, 'zero', 'real', draw)} | {ci(p, 'zero', 'real', draw)} | - | - | {queue(sp['zero_queue_ratio'])} |",
-            f"| what the order paid | {ci(j, 'twin', 'real', draw)} | {ci(p, 'twin', 'real', draw)} | {pct(sp['over'])} | "
+    out += [f"| nothing | {shown(j, 'zero')} | {shown(sp, 'zero')} | - | - | {queue(sp['zero_queue_ratio'])} |",
+            f"| what the order paid | {shown(j, 'recall')} | {shown(sp, 'recall')} | {pct(sp['over'])} | "
             f"{sp['false_fills']:,.0f} | {queue(sp['queue_ratio'])} |",
-            f"| 100 bp | {ci(j, 'top', 'real', draw)} | {ci(p, 'top', 'real', draw)} | {pct(sp['top_over'])} | "
+            f"| 100 bp | {shown(j, 'top')} | {shown(sp, 'top')} | {pct(sp['top_over'])} | "
             f"{sp['top_false_fills']:,.0f} | - |", ""]
 
     for t, order in TABLES.items():
