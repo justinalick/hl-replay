@@ -716,12 +716,14 @@ struct Placed<'r> {
 
 impl Observer for Placed<'_> {
     fn on_event(&mut self, book: &Book, e: &Event) {
+        // A replay may begin with trades or cancellations of seed orders.
+        let first = *self.first_ts_ns.get_or_insert(e.ts_ns);
         let EventKind::Add { insert_before, .. } = e.kind else {
             return;
         };
         while let Some(&(t, o)) = self.young.front() {
             // Kept to the end of the uncut window, which is never earlier.
-            if t.saturating_add(ALO_PRIORITY_WINDOW_NS) > e.ts_ns {
+            if e.ts_ns.saturating_sub(t) < ALO_PRIORITY_WINDOW_NS {
                 break;
             }
             // The id can have returned since this queue entry was made.
@@ -730,8 +732,7 @@ impl Observer for Placed<'_> {
             }
             self.young.pop_front();
         }
-        let first = *self.first_ts_ns.get_or_insert(e.ts_ns);
-        let ages_known = e.ts_ns >= first.saturating_add(ALO_PRIORITY_WINDOW_NS);
+        let ages_known = e.ts_ns.saturating_sub(first) >= ALO_PRIORITY_WINDOW_NS;
         if let Some(o) = self.rates.orders.get(&e.oid).filter(|_| ages_known) {
             if o.rate == 0 {
                 self.out.unpaid_jumped += u64::from(insert_before.is_some());
