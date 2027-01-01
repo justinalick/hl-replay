@@ -639,6 +639,44 @@ _NODE_STREAMS = ("diffs", "fills", "statuses")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
+def _node_files(manifest, name):
+    """Check the one-to-one mapping between intervals, checkpoints and files."""
+    by = {stream: [] for stream in (*_NODE_STREAMS, "checkpoint")}
+    paths = {"manifest.json"}
+    try:
+        lo, hi = manifest["from_block"], manifest["to_block"]
+        if type(lo) is not int or type(hi) is not int or lo > hi:
+            raise ValueError("invalid block bounds")
+        for f in manifest["files"]:
+            path = f["path"]
+            if not isinstance(path, str) or not _SAFE_NAME.fullmatch(path):
+                raise ValueError(f"unsafe path {path!r}")
+            if path in paths:
+                raise ValueError(f"repeated or reserved path {path!r}")
+            paths.add(path)
+            stream = f["stream"]
+            keys = ("height",) if stream == "checkpoint" else ("from", "to")
+            if any(type(f[key]) is not int for key in keys):
+                raise ValueError(f"invalid block number for {path}")
+            by[stream].append(f)
+        for stream, rows in by.items():
+            key = "height" if stream == "checkpoint" else "from"
+            rows.sort(key=lambda f: f[key])
+        heights = [f["height"] for f in by["checkpoint"]]
+        if (len(heights) < 2 or heights[0] != lo - 1 or heights[-1] != hi
+                or any(a >= b for a, b in zip(heights, heights[1:]))):
+            raise ValueError("checkpoints do not bound the archive")
+        expected = [(a + 1, b) for a, b in zip(heights, heights[1:])]
+        for stream in _NODE_STREAMS:
+            if stream == "statuses" and not by[stream]:
+                continue
+            if [(f["from"], f["to"]) for f in by[stream]] != expected:
+                raise ValueError(f"{stream} do not cover the checkpoint intervals exactly once")
+    except (KeyError, ValueError, TypeError) as e:
+        raise FetchError(f"{name}/manifest.json has an invalid archive layout: {e}") from e
+    return [f for rows in by.values() for f in rows]
+
+
 def fetch_node(
     market: str,
     day: str,
@@ -661,7 +699,8 @@ def fetch_node(
 
     ``blocks=(first, last)`` fetches only the checkpoint intervals that
     cover those blocks (an interval is 10,000 blocks, about 12 minutes),
-    plus the checkpoints that bound them. ``base_url`` is a mirror: an
+    plus the checkpoints that bound them. The entire manifest layout is
+    checked first. Files are returned in block order. ``base_url`` is a mirror: an
     ``https://`` URL or a local directory holding ``<market>-<day>/``
     archives as ``scripts/build_dataset.py`` writes them.
 
@@ -690,13 +729,15 @@ def fetch_node(
         raise FetchError(f"no archive {name} at {src}: {e}") from e
     except ValueError as e:
         raise FetchError(f"{name}/manifest.json at {src} is not JSON ({e})") from e
+    if not isinstance(m, dict):
+        raise FetchError(f"{name}/manifest.json must be an object")
     if m.get("format") not in (_NODE_FORMAT, _OLD_NODE_FORMAT) or m.get("version") != 1:
         raise FetchError(f"{name}/manifest.json is format {m.get('format')!r} version {m.get('version')!r}; "
                          f"this hyperghost reads {_NODE_FORMAT!r} version 1: upgrade hyperghost")
     if m.get("market") != market or m.get("day") != day:
         raise FetchError(f"{name}/manifest.json describes {m.get('market')!r} on {m.get('day')!r}, "
                          f"not {market!r} on {day!r}")
-    files = m["files"]
+    files = _node_files(m, name)
     lo, hi = m["from_block"], m["to_block"]
     if blocks is not None:
         a, b = blocks
@@ -710,9 +751,6 @@ def fetch_node(
     out.mkdir(parents=True, exist_ok=True)
     for f in files:
         rel = f["path"]
-        # A bare file name only: no separators, no drive ("C:x" on Windows), no dot files.
-        if not isinstance(rel, str) or not _SAFE_NAME.fullmatch(rel):
-            raise FetchError(f"{name}/manifest.json names an unsafe path {rel!r}")
         target = out / rel
         if target.exists() and target.stat().st_size == f["bytes"] and _sha256(target) == f["sha256"]:
             continue

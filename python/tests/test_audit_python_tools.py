@@ -249,6 +249,11 @@ def test_a_failed_fetch_leaves_no_part_file(tmp_path):
               "sha256": data._sha256(p)},
              {"stream": "fills", "path": "missing.jsonl.gz", "from": SEED + 1, "to": END, "bytes": 1,
               "sha256": "0" * 64}]
+    # Supply a complete interval so this reaches the missing fills file.
+    for height, checkpoint in zip((SEED, END), fx["checkpoints"]):
+        cp = Path(checkpoint)
+        files.append({"stream": "checkpoint", "path": cp.name, "height": height,
+                      "bytes": cp.stat().st_size, "sha256": data._sha256(cp)})
     (d / "manifest.json").write_text(json.dumps(
         {"format": "hyperghost-dataset", "version": 1, "market": "SOL", "day": "2026-12-16",
          "from_block": SEED + 1, "to_block": END, "sz_decimals": 2, "files": files}))
