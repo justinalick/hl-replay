@@ -55,6 +55,17 @@ class Tape:
             return (b.bid + b.ask) / (a.bid + a.ask) - 1
 
 
+def _next_sample(tape, t, step, age):
+    """Advance a failed comparison on its original grid."""
+    for sample in (t - step, t):
+        i = bisect_right(tape.times, sample)
+        if not i or sample - tape.times[i - 1] > age:
+            # This endpoint cannot be fresh before the next receipt.
+            # The overlap bound guarantees one at or after sample.
+            return t + ((tape.times[i] - sample + step - 1) // step) * step
+    return t + step
+
+
 def lead_lag(leader, follower, lags, *, step, max_age):
     if type(step) is not int or step <= 0 or type(max_age) is not int or max_age < 0:
         raise ValueError("invalid time grid")
@@ -66,11 +77,18 @@ def lead_lag(leader, follower, lags, *, step, max_age):
         if leader.rows and follower.rows:
             begin = max(leader.times[0], follower.times[0] - lag)
             end = min(leader.times[-1], follower.times[-1] - lag)
-            for t in range((begin // step + 1) * step, end + 1, step):
+            t = (begin // step + 1) * step
+            while t <= end:
                 x = leader.change(t, step, max_age)
+                if x is None:
+                    t = _next_sample(leader, t, step, max_age)
+                    continue
                 y = follower.change(t + lag, step, max_age)
-                if x is not None and y is not None:
-                    pairs.append((x, y))
+                if y is None:
+                    t = _next_sample(follower, t + lag, step, max_age) - lag
+                    continue
+                pairs.append((x, y))
+                t += step
         n = len(pairs)
         corr = None
         # A constant nonzero return can round away from its computed mean,
