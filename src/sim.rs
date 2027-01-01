@@ -1750,7 +1750,19 @@ impl<'a> Simulator<'a> {
             Action::Place(id) | Action::Modify { new: id, .. } => Some(id),
             Action::Cancel(_) => None,
         });
-        self.st.resting.iter().copied().chain(pending)
+        // A replay error can stop a batch between ranking and execution.
+        // After withdrawal, a delayed IOC is no longer open.
+        let delayed = self
+            .st
+            .outranked
+            .iter()
+            .filter_map(|&(_, id)| (self.order(id).status == Status::Pending).then_some(id));
+        self.st
+            .resting
+            .iter()
+            .copied()
+            .chain(pending)
+            .chain(delayed)
     }
 
     /// Every fill so far, in time order.
@@ -3867,6 +3879,35 @@ mod tests {
         run(5, r, 3);
         run(0, r, 3); // pays nothing: after a block's takers when one paid
         run(1_000, [Some(50), None, Some(5)], 5); // behind the unknown one
+    }
+
+    #[test]
+    fn interrupted_ranked_ioc_remains_open_until_withdrawal() {
+        let t = PRIORITY_FEES_LIVE_NS;
+        for oid in [1, 2] {
+            let mut e = Ev(Vec::new());
+            e.add(t, 1, ASK, 100, 5);
+            e.add(t + 1, oid, ASK, 100, 5);
+            e.0[1].class = Class::Taker;
+            let mut s = sim(&e.0, 1, CancelTiming::BeforeTakers)
+                .with_paid_takers([t + 1])
+                .with_taker_priority(1, []);
+            step(&mut s);
+            let id = s.submit(BID, Px(100), Sz(1), Tif::Ioc);
+            let result = s.step().unwrap();
+            if oid == 1 {
+                // A duplicate oid interrupts the batch before the IOC runs.
+                assert!(result.is_err());
+                assert_eq!(s.order(id).status, Status::Pending);
+                assert_eq!(s.open_orders().collect::<Vec<_>>(), [id]);
+                s.withdraw_all();
+                assert_eq!(s.order(id).status, Status::Canceled);
+            } else {
+                result.unwrap();
+                assert_eq!(s.order(id).status, Status::Filled);
+            }
+            assert_eq!(s.open_orders().count(), 0);
+        }
     }
 
     #[test]
