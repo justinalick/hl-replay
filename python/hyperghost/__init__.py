@@ -647,8 +647,21 @@ class Strategy:
         """Called after every block."""
 
 
+def _fee_inputs(maker_fee, taker_fee, hype_px):
+    # Resolve each numeric input once, before callbacks can change it.
+    def number(name, value):
+        if isinstance(value, (bool, str, bytes, bytearray)):
+            raise TypeError(f"{name} must be numeric")
+        return float(value)
+
+    return (number("maker_fee", maker_fee), number("taker_fee", taker_fee),
+            None if hype_px is None else number("hype_px", hype_px))
+
+
 def _rate_units(name: str, bps: float) -> int:
     """A rate in bp as the exchange's units of 10^-8."""
+    if isinstance(bps, bool):
+        raise TypeError(f"{name} must be numeric")
     if bps < 0:
         raise ValueError(f"{name} must not be negative")
     try:
@@ -1054,6 +1067,7 @@ class _Replay:
         """
         if not isinstance(risk, bool):
             raise TypeError("risk must be a bool")
+        maker_fee, taker_fee, hype_px = _fee_inputs(maker_fee, taker_fee, hype_px)
         rate = _rate_units("alo_rate_bps", alo_rate_bps)
         taker = _rate_units("taker_rate_bps", taker_rate_bps)
         blocks, delays = _split_latency(latency)
@@ -1658,6 +1672,7 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
 
     if not isinstance(risk, bool):
         raise TypeError("risk must be a bool")
+    maker_fee, taker_fee, hype_px = _fee_inputs(maker_fee, taker_fee, hype_px)
     rate = _rate_units("alo_rate_bps", alo_rate_bps)
     taker = _rate_units("taker_rate_bps", taker_rate_bps)
     seen = []
