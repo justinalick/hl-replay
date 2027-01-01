@@ -2248,6 +2248,13 @@ fn simulate_segments<'py>(
                     "node windows and joined hours cannot be one run",
                 ));
             }
+            // The carried orders and strategy use the first window's units,
+            // even when the seam has no book levels to compare.
+            if prev.scale != s.scale {
+                return Err(PyValueError::new_err(
+                    "all windows must use the same price and size decimals",
+                ));
+            }
             if bounds.0 != end.1 {
                 return Err(PyValueError::new_err(if s.node_bounds.is_some() {
                     format!(
