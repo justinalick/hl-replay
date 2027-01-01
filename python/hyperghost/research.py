@@ -306,20 +306,28 @@ def quality(replay, *, budget, reference=(), max_age_ms=1000, multiplier=1, samp
         ref_times.append(t)
         # A streaming adapter may reuse one mapping for every row.
         quotes.append({"px": r.get("px"), "closed": r.get("closed")})
+    def price(value):
+        # Expand integer ticks before comparison and weighted arithmetic.
+        # Decimal and floating-point prices keep their own representation.
+        return index(value) if hasattr(value, "__index__") else value
+
+    def prices(column):
+        return map(price, column) if column.dtype == pl.Object else column
+
     top = replay.top_of_book()
     if isinstance(top, pl.DataFrame):
         if top.height < 2:
             raise ValueError("insufficient history")
         ticks = top["ts_ns"]
         first, last = ticks[0], ticks[-1]
-        intervals = zip(ticks, ticks.slice(1), top["bid_px_0"], top["ask_px_0"])
+        intervals = zip(ticks, ticks.slice(1), prices(top["bid_px_0"]), prices(top["ask_px_0"]))
     else:
         # Adapters can carry metadata that has no Polars representation.
         rows = top.to_dicts()
         if len(rows) < 2:
             raise ValueError("insufficient history")
         first, last = rows[0]["ts_ns"], rows[-1]["ts_ns"]
-        intervals = ((a["ts_ns"], b["ts_ns"], a["bid_px_0"], a["ask_px_0"])
+        intervals = ((a["ts_ns"], b["ts_ns"], price(a["bid_px_0"]), price(a["ask_px_0"]))
                      for a, b in zip(rows, rows[1:]))  # noqa: RUF007 - Python 3.9
     durations = Counter()
     spread = 0
