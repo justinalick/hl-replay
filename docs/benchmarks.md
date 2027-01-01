@@ -330,3 +330,27 @@ What this shows:
 The fill counts in this table were rerun on 2026-12-25 with hyperghost 0.11.0, after the node reader's class fix of 2026-12-24 ([corrections](corrections.md)): all four are unchanged, and whole and segmented runs still give the same fills. Memory and time are from the earlier run and do not depend on the fix.
 
 These archives are not distributed. To run it on your own data: build an archive with `scripts/build_dataset.py` from your node's files ([build and share an archive](build-an-archive.md)), then run `python3 scripts/bench_segments.py <archive dir>`.
+
+## Compare two Python builds offline
+
+Build both wheels with the same compiler and profile. In an environment with
+their runtime dependencies installed, use separate empty target directories.
+
+```sh
+python -m pip install --no-deps --target base path/to/base.whl
+python -m pip install --no-deps --target candidate path/to/candidate.whl
+python scripts/bench_paired.py base candidate --pairs 5 --max-slowdown 0.15 > results.json
+```
+
+Each pair runs the SOL replay, queue observations, cohort survival and a
+fractional-weight quote search in fresh processes. The script alternates
+the order of the builds, limits Polars and Rayon to one thread each and
+warms each operation once. It records wall and CPU times, then checks the
+output digests across builds and repetitions. SOL depths are compared in
+lots and cohort survival to twelve decimal places.
+
+The script reports the median paired CPU ratio. With the options above it
+exits unsuccessfully if any output differs or at least four of five pairs
+for one workload exceed a 15% slowdown. Omit `--max-slowdown` to check
+only the outputs. Repeat timing failures on an idle host. These fixtures
+do not measure production feed throughput or tail latency.
