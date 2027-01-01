@@ -1033,13 +1033,17 @@ class _Member:
 class _Gz:
     """Incremental gunzip that tells a truncated member from a finished one."""
 
-    def __init__(self):
+    def __init__(self, size=None, member="gzip"):
+        self.remaining = size
+        self.member = member
         self.d = zlib.decompressobj(16 + zlib.MAX_WBITS)
 
     def feed(self, b):
         # One tar entry may contain several gzip members, including a
         # boundary exactly between reads. Check the final member at EOF.
         # Zero padding after a member is not another one, as in gzip.
+        if self.remaining is not None:
+            self.remaining -= len(b)
         parts = []
         while b:
             if self.d.eof:
@@ -1049,6 +1053,9 @@ class _Gz:
                 self.d = zlib.decompressobj(16 + zlib.MAX_WBITS)
             parts.append(self.d.decompress(b))
             b = self.d.unused_data
+        # A window may stop in this chunk, without another read at EOF.
+        if self.remaining == 0:
+            self.check_end(self.member)
         return b"".join(parts)
 
     def check_end(self, what):
@@ -1140,7 +1147,7 @@ def _stream_statuses(http, url, member, seconds, out_path, level):
                 break
             if not tar.skip((size + 511) // 512 * 512):
                 raise FetchError(f"{url}: archive ended before member {member}")
-        gz = _Gz()
+        gz = _Gz(size, member)
         remaining = size
         rec = b""
         st = {"records": 0, "opens": {}, "entered": {}, "entries": set(), "terminal": set(), "t_first": None, "cutoff": None}
@@ -1224,7 +1231,7 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
     src = _Member(http, url, start, size)
     out = _GzipOut(out_path, level)
     try:
-        gz = _Gz()
+        gz = _Gz(size, member)
         buf = b""
         res = {"records": 0, "twap": 0, "fills": {}, "late": set(), "offset": start, "size": size}
         want = b'"coin":"' + coin.encode() + b'"'
@@ -1304,7 +1311,7 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
         out.write(kept + b"\n")
 
     try:
-        gz = _Gz()
+        gz = _Gz(size, member)
         buf = b""
         want = b'"coin":"' + coin.encode() + b'"'
         updates = {}
