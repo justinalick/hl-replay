@@ -34,7 +34,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
     if div == int(div):
         div = int(div)
 
-    def credit(bucket, q, p, sign, t):
+    def credit(bucket, q, p, sign, t, ratio=None):
         if not q:
             return
         # Keep whole fills in tick-lots (half-tick-lots for gains)
@@ -58,9 +58,16 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
         acc["marked"] += q * p
         # A fractional allocation, even one with zero profit, must not
         # turn the integer subtotal into a float before timing is netted.
-        if isinstance(pnl, float) and pnl.is_integer():
-            pnl = int(pnl)
-        acc["partial_gross" if isinstance(pnl, float) else "gross"] += pnl
+        if ratio is None:
+            acc["gross"] += pnl
+        else:
+            numerator, denominator = ratio
+            # Multiply by the half-tick move before rounding a fractional
+            # share. Keep the large integral component out of float sums.
+            whole, part = divmod(sign * (mids[j] - 2 * p) * numerator, denominator)
+            acc["gross"] += whole
+            if part:
+                acc["partial_gross"] += part / denominator
         acc["profit"] += max(0, pnl)
         acc["loss"] += max(0, -pnl)
         i = bisect_left(times, t)
@@ -90,6 +97,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
                     p,
                     o["sign"],
                     t,
+                    (q * cap, o[source]) if allocation == "proportional" else None,
                 )
                 credit(
                     "missed" if source == "actual" else "excess",
@@ -97,6 +105,7 @@ def _score(trace, horizon_ms, allocation, clock, model, fee_bps):
                     p,
                     o["sign"],
                     t,
+                    (q * (o[source] - cap), o[source]) if allocation == "proportional" else None,
                 )
             seen[oid] += q
         if any(seen[i] != o[source] for i, o in attempts.items()):
