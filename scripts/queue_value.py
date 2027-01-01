@@ -359,10 +359,16 @@ def cmd_coverage(a):
                 c = rng.multinomial(MINUTES_PER_DAY, np.full(len(pop), 1 / len(pop)), size=10)
                 days = cov_shift(c @ pop, rng.normal(0, sd_day, size=10))
                 e = m9.wild_t(days, cov_stat, rng, a.boot)
+                if e["lo"] is None:
+                    continue
                 hits += e["lo"] <= truth <= e["hi"]
                 widths.append(e["hi"] - e["lo"])
-            res["designs"][f"day_share_{share:.1f}"] = {
-                "coverage": hits / a.reps, "median_width_bps": float(np.median(widths))}
+            if not widths:
+                sys.exit(f"{hn}, day share {share}: no valid replications for coverage")
+            design = {"coverage": hits / len(widths), "median_width_bps": float(np.median(widths))}
+            if len(widths) < a.reps:
+                design["failed_reps"] = a.reps - len(widths)
+            res["designs"][f"day_share_{share:.1f}"] = design
             print(hn, share, res["designs"][f"day_share_{share:.1f}"], file=sys.stderr, flush=True)
         res["worst_case_coverage"] = min(d["coverage"] for d in res["designs"].values())
         result["horizons"][hn] = res
