@@ -23,7 +23,18 @@ def info(query):
         headers={"Content-Type": "application/json"},
     )
     with urlopen(req, timeout=15) as response:
-        return json.load(response)
+        return json.load(response, parse_float=_amount)
+
+
+def _amount(text):
+    # Keep ordinary numeric fields unchanged. An inexact float would
+    # round an amount before positive() or numeric() can validate it.
+    try:
+        exact = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError("invalid numeric field") from exc
+    value = float(text)
+    return value if Decimal(str(value)) == exact else exact
 
 
 def markets(coins=None, dex=None, all_dex=False):
@@ -124,9 +135,11 @@ def _decode(message, recv, coins):
                 k: row["ctx"].get(k)
                 for k in ("funding", "openInterest", "oraclePx", "markPx", "midPx")
             }
-            for v in body.values():
+            for key, v in body.items():
                 if v is not None:
                     numeric(v)
+                    if isinstance(v, Decimal):
+                        body[key] = str(v)
         ts = integer(row["time"]) if channel != "activeAssetCtx" else None
         if ts is not None and ts > 8640000000000000:
             raise ValueError("timestamp outside supported date range")
@@ -199,7 +212,7 @@ def capture(
                         if timeout <= 0:
                             raise TimeoutError("subscription acknowledgement missing")
                     try:
-                        msg = json.loads(ws.recv(timeout=timeout))
+                        msg = json.loads(ws.recv(timeout=timeout), parse_float=_amount)
                     except TimeoutError as exc:
                         if pending:
                             raise TimeoutError("subscription acknowledgement missing") from exc
