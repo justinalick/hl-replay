@@ -258,23 +258,32 @@ class Scanner:
         )
         if catching and self.suppress:
             return []
-        values = {
-            key: v
-            for timestamp, m in state.latest.values()
-            if t - timestamp <= 5000 * MS
-            for key, v in m.items()
-        }
+        values = None
         alerts = []
         for r in self.rules:
             if r.get("coins") and c not in r["coins"]:
                 continue
             if t < state.cool.get(r["name"], 0):
                 continue
-            if not any(key in changed for key, _, _ in r["all"]):
+            conditions = r["all"]
+            # A single condition must refer to the current event. Avoid
+            # assembling the whole market snapshot for a rejected rule.
+            if len(conditions) == 1:
+                key, op, threshold = conditions[0]
+                if key not in changed or not OPS[op](changed[key], threshold):
+                    continue
+            elif not any(key in changed for key, _, _ in conditions):
                 continue
-            if all(
+            if values is None:
+                values = {
+                    key: v
+                    for timestamp, m in state.latest.values()
+                    if t - timestamp <= 5000 * MS
+                    for key, v in m.items()
+                }
+            if len(conditions) == 1 or all(
                 key in values and OPS[op](values[key], threshold)
-                for key, op, threshold in r["all"]
+                for key, op, threshold in conditions
             ):
                 # Integer ceiling keeps even fractional nanoseconds independent
                 # of the caller's Decimal precision and rounding mode.
