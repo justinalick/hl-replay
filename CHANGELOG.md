@@ -165,6 +165,8 @@
 
 ### Breaking
 
+- Python order logs reject fractional and boolean IDs and timestamps. Measured reports validate send times before subtracting their origin. Action delays reject boolean flags. Order flow raises ValueError when a stream ends before its partner.
+
 - Queue fill curves require a positive integer bin count and a numeric horizon. Markouts reject text in place of numeric durations. Hourly study reports check the recorded hour and, for markouts, the coin and horizon grid. The order outcome report rejects duplicate scores for a model, horizon, coin and day.
 
 - Markout horizons require whole blocks. Research reports require a boolean to include private order traces. Holdout samples, fee inputs, delay seeds and policy clocks reject ambiguous values. Archive sweeps and walk-forward backtests reject windows that disagree with the replayed checkpoints. For first-block fills, segmented PnL attribution needs the opening midpoint when no replay is supplied.
@@ -201,6 +203,8 @@
 - `DropCopy` reports a conflict if an acknowledgment increases the absolute quantity left on the same client order. Withdrawal checks retain disputed sides and use each source's own prior fills to bound the quantity still pending.
 
 ### Fixed
+
+- Delay samples and order logs keep each observation even when a source reuses one dictionary. Delay reports accept one-pass order iterators. Malformed market tiers raise ValueError consistently.
 
 - Forecast fitting keeps near-constant features below the scaling threshold. Backtests distinguish flat trading from no fills and name the bucket duration used for inference. Metric tables preserve order identifiers and timestamps across the full unsigned range.
 - Study reports count filled order lifetimes separately when an identifier is reused. They leave a boundary midpoint at zero if its own block lacks a two-sided quote. An absent side-balanced horizon returns no estimate. Sparse recall and secondary study tables keep available point estimates when intervals cannot be computed.
@@ -268,6 +272,8 @@
 
 ### Changed results
 
+- Order flow combines changes in displayed decimal sizes before rounding. Tiny residuals can disappear or reappear. Backtests preserve small gains between offsetting markets in a shared time bucket, which can change the selected strategy.
+
 - Walk-forward comparisons count tied bootstrap draws correctly. Constant delete-one estimates no longer gain spurious variance from rounding. An undefined bootstrap cutoff no longer yields a numeric significance claim. Node recall totals labeled BTC, ETH and SOL exclude other markets. Historical queue bands now use exact lot counts.
 
 - Bad-fill features now use the age at the previous block close. The old calculation included the wait for the fill block. On the SOL fixture, 628 of 722 scores changed and the mean fell from 0.434668 to 0.434536. The [July coefficients and published results](docs/order-outcomes.md) still reflect the original age convention. The first-block spread calculation now uses the opening book, which can move value between spread and markout without changing net PnL.
@@ -277,6 +283,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Python replay moves the verified seed, releases discarded event storage and computes marks without building full tables. Quality reports and order flow read fewer columns. Delay lookups, queue joins and simulator forks copy less data. Extending both histories while a parent is alive can cost more. Bootstrap grouping uses fewer temporary integers and skips redundant work for constant and single-change paths.
 
 - Study jackknives combine prefixes and suffixes in linear time. Reordered sums can change the last digits. Benchmarks select the two bootstrap endpoints directly. Node reports reuse intervals, forecasts score constant probabilities from counts, and sparse walk-forward resampling skips zero contributions.
 
