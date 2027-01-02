@@ -88,6 +88,8 @@ class GzipDecoder:
     def decompress(self, chunk):
         if self.remaining is not None:
             self.remaining -= len(chunk)
+            if self.remaining < 0:
+                sys.exit("compressed data exceeds tar member size")
         parts = []
         while chunk:
             if self.decoder.eof:
@@ -478,6 +480,9 @@ def stream_trades(coin, date, hour, t_first, cutoff):
         chunk = p.stdout.read(CHUNK)
         if not chunk and not gz.eof:
             sys.exit("trades: gzip member is truncated")
+        if not chunk and gz.remaining:
+            # One complete gzip stream can be only a prefix of the hour.
+            sys.exit(f"trades: short read, missing {gz.remaining} bytes")
         if not chunk:
             if not buf:
                 break  # the member ended inside the window or the lookahead
