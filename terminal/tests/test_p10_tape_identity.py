@@ -39,3 +39,30 @@ def test_append_preserves_identity(tmp_path, viewer):
         store.append(db, [("BTC", "gap", 3, None, {})])
     rows = tape.api("/data", {"coin": ["BTC"]})["events"]
     assert len(rows) == (3 if viewer is web.Tape else 2)
+
+
+def test_rejected_swap_cannot_poison_restored_view(tmp_path, monkeypatch):
+    a, b, path = tmp_path / "a", tmp_path / "b", tmp_path / "current"
+    record(a, 10)
+    record(b, 20)
+    try:
+        path.symlink_to(a)
+    except OSError as exc:
+        pytest.skip(str(exc))
+    tape = web.Tape(path)
+    original = web.open_db
+
+    def rotate(p):
+        path.unlink()
+        path.symlink_to(b)
+        return original(p)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web, "open_db", rotate)
+        with pytest.raises(ValueError, match="tape changed"):
+            tape.data("BTC", 0)
+    path.unlink()
+    path.symlink_to(a)
+    with pytest.raises(ValueError, match="tape changed"):
+        tape.data("BTC", 0)
+    assert web.Tape(path).data("BTC", 0)["events"]

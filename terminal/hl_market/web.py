@@ -27,16 +27,21 @@ def same_tape(method):
     def checked(self, *args, **kwargs):
         def verify():
             try:
-                if os.path.samestat(self.identity, Path(self.path).stat()):
+                identity = self.identity
+                if identity is not None and os.path.samestat(identity, Path(self.path).stat()):
                     return
             except FileNotFoundError:
                 pass
+            # A rejected read may already have advanced the shared scanner.
+            # Never resume that viewer, even if the old path is restored.
+            self.identity = None
             raise ValueError("tape changed, restart the viewer")
 
         verify()
-        result = method(self, *args, **kwargs)
-        verify()
-        return result
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            verify()
 
     return checked
 
