@@ -21,6 +21,7 @@ class Shadow:
         self.book, self.j = book, book.j
         self.health, self.limits, self.signer = health, limits, signer
         self.throttle, self.epoch, self.clock = throttle, integer(epoch), clock
+        self._health_epoch = health.epoch
         if (
             signer.j is not self.j
             or signer.instrument != health.instrument
@@ -37,10 +38,13 @@ class Shadow:
         try:
             return self._run(policy, budget)
         except BaseException as exc:
-            self.health.frame = None
-            # A delayed failure must not revoke the successor's fresh cut.
+            # A delayed writer may still reference a reader that has
+            # explicitly reseeded since it last held account authority.
+            if self.health.epoch == self._health_epoch:
+                self.health.frame = None
             with self.j.tx() as db:
                 if self._active(db):
+                    self.health.frame = None
                     self.j.fence(db, type(exc).__name__)
             raise
 
@@ -52,6 +56,7 @@ class Shadow:
         clock, ref = self.clock()
         with self.j.tx() as db:
             self._require_owner(db)
+            self._health_epoch = self.health.epoch
             # Let run() stop only this epoch after rollback.
             frame = self.health._validate(clock, ref)
             snap = self.book.snapshot(db)
@@ -103,6 +108,7 @@ class Shadow:
         ):
             receipt = self.signer.rehearse(batch, self.epoch, wall, expiry, clock.mono)
             with self.j.tx() as db:
+                self._require_owner(db)
                 _check_session(db, generation, receipt)
                 now, ref = self.clock()
                 if self.health._validate(now, ref) != frame:
