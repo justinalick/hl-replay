@@ -586,7 +586,10 @@ def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout
         why = _refusal(t, 3600)
         if why:
             return "left out", {c: why for c in coins}
-        want = [c for c in coins if not _note(dest, c, t).exists()]
+        # Like local_hours, prefer a published directory to an old note.
+        # A single-hour repair may have restored the files since the note.
+        want = [c for c in coins if not _note(dest, c, t).exists()
+                or (dest / _names(c, t, 3600)[0]).is_dir()]
         faults = {c: json.loads(_note(dest, c, t).read_text(encoding="utf-8"))["reason"]
                   for c in coins if c not in want}
         had = all((dest / _names(c, t, 3600)[0]).exists() for c in want)
