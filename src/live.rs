@@ -2636,6 +2636,16 @@ impl Live {
             }
             let p = self.poll()?;
             if p.blocks == 0 && p.notes.is_empty() {
+                // Without a watcher there is no wake between full chunks
+                // of startup history. Check the next chunk before sleeping.
+                if self.watch.is_none()
+                    && self
+                        .tails
+                        .iter()
+                        .any(|t| t.growing && t.next.is_none() && t.read_state == ReadState::Budget)
+                {
+                    continue;
+                }
                 let left = until.map_or(Duration::MAX, |u| {
                     u.saturating_duration_since(Instant::now())
                 });
@@ -4874,40 +4884,6 @@ mod seek_tests {
     }
 
     #[test]
-    fn plain_prefix_scan_yields_and_wakes_but_fresh_snapshots_jump() {
-        let dir = tempfile::tempdir().unwrap();
-        let day = dir.path().join("20270101");
-        std::fs::create_dir(&day).unwrap();
-        let row = |h, size| {
-            format!(
-                "{{\"block_number\":{h},\"block_time\":\"t\",\"events\":[{}]}}\n",
-                " ".repeat(size)
-            )
-        };
-        let text = row(100, READ_CHUNK) + &row(101, 0) + &row(102, 0);
-        std::fs::write(day.join("9"), text).unwrap();
-        for fresh in [false, true] {
-            let mut tail = Tail::new(Stream::Diffs, dir.path().to_owned());
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            tail.archive_wake = Some(tx);
-            tail.jump_to = fresh.then_some(102);
-            tail.seek(102).unwrap();
-            let mut trouble = vec![];
-            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-                .unwrap();
-            if !fresh {
-                assert!(tail.out.is_empty());
-                assert!(tail.read_state == ReadState::Budget);
-                rx.try_recv().unwrap();
-                tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
-                    .unwrap();
-            }
-            assert!(trouble.is_empty());
-            assert_eq!(tail.pop().unwrap().block, 102);
-        }
-    }
-
-    #[test]
     fn line_before_lands_just_before_the_block() {
         use std::fmt::Write as _;
         let p = std::env::temp_dir().join(format!("hyperghost-seek-{}", std::process::id()));
@@ -5046,6 +5022,40 @@ mod seek_tests {
             .unwrap();
         assert_eq!(tail.pop().unwrap().block, 111);
         assert!(trouble.is_empty());
+    }
+
+    #[test]
+    fn plain_prefix_scan_yields_and_wakes_but_fresh_snapshots_jump() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let row = |h, size| {
+            format!(
+                "{{\"block_number\":{h},\"block_time\":\"t\",\"events\":[{}]}}\n",
+                " ".repeat(size)
+            )
+        };
+        let text = row(100, READ_CHUNK) + &row(101, 0) + &row(102, 0);
+        std::fs::write(day.join("9"), text).unwrap();
+        for fresh in [false, true] {
+            let mut tail = Tail::new(Stream::Diffs, dir.path().to_owned());
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            tail.archive_wake = Some(tx);
+            tail.jump_to = fresh.then_some(102);
+            tail.seek(102).unwrap();
+            let mut trouble = vec![];
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            if !fresh {
+                assert!(tail.out.is_empty());
+                assert!(tail.read_state == ReadState::Budget);
+                rx.try_recv().unwrap();
+                tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                    .unwrap();
+            }
+            assert!(trouble.is_empty());
+            assert_eq!(tail.pop().unwrap().block, 102);
+        }
     }
 
     #[test]

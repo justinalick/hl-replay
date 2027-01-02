@@ -71,3 +71,32 @@ fn deep_restart_inside_the_selected_hour() {
         startup(false, changed);
     }
 }
+
+#[test]
+fn polling_run_does_not_sleep_between_startup_chunks() {
+    let root = tempfile::tempdir().unwrap();
+    let ck = root.path().join("ck");
+    fs::create_dir(&ck).unwrap();
+    fs::write(ck.join("123456.json"), r#"[["SOL",[[],[]]]]"#).unwrap();
+    let prefix = " ".repeat(13 << 20);
+    let data = format!(
+        "{{\"block_number\":123456,\"block_time\":\"2027-01-01T09:59:56\",\"events\":[]}}{prefix}\n\
+         {{\"block_number\":123457,\"block_time\":\"2027-01-01T09:59:57\",\"events\":[]}}\n"
+    );
+    for stream in ["fills", "raw_book_diffs"] {
+        let day = root
+            .path()
+            .join(format!("node_{stream}_by_block/hourly/20270101"));
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("9"), &data).unwrap();
+    }
+    let mut cfg = LiveConfig::new(root.path(), &ck, &[("SOL", Scale::perp(2))]);
+    cfg.watch = false;
+    cfg.poll_every = Duration::from_secs(30);
+    let mut live = Live::open(cfg).unwrap();
+    live.run(Some(Instant::now() + Duration::from_secs(5)), |_, p| {
+        p.blocks == 0
+    })
+    .unwrap();
+    assert_eq!(live.head().map(|h| h.0), Some(123_457));
+}
