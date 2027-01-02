@@ -155,6 +155,12 @@ def hour_files(rec: Path, stream: str):
     return sorted(rec.glob(f"{stream}_*.jsonl.zst"), key=key)
 
 
+# Standard node header. Fall back to parsing other layouts in full.
+_BLOCK_HEADER = re.compile(
+    rb'^\{\s*"local_time":\s*"[^"\\]*",\s*"block_time":\s*"[^"\\]*",\s*"block_number":\s*(\d+)\s*,'
+)
+
+
 def lines(rec, stream, lo, hi):
     """Yield parsed lines with lo < block_number <= hi, in order, once each."""
     last = lo
@@ -163,7 +169,17 @@ def lines(rec, stream, lo, hi):
         p = subprocess.Popen(["zstd", "-dcq", str(f)], stdout=subprocess.PIPE)
         try:
             for raw in p.stdout:
-                d = json.loads(raw)
+                header = _BLOCK_HEADER.match(raw)
+                if header and not lo < int(header[1]) <= hi and raw.endswith(b"\n"):
+                    continue
+                try:
+                    d = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    # A snapshot of a live hour can end mid-write. Only a
+                    # trailing fragment after the requested window is optional.
+                    if last == hi and not raw.endswith(b"\n"):
+                        continue
+                    raise SystemExit(f"{f.name}: incomplete or invalid JSON row") from exc
                 b = d["block_number"]
                 if not lo < b <= hi:
                     continue
