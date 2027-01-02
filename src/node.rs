@@ -1545,6 +1545,25 @@ impl NodeReader {
         Ok(all.swap_remove(0))
     }
 
+    /// Like [`Self::read`], also returning the heights corresponding to
+    /// [`NodeData::paid_taker_blocks`]. Several heights may share one clock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn read_with_paid_heights(
+        &self,
+        diffs: impl BufRead,
+        fills: impl BufRead,
+    ) -> Result<(NodeData, Vec<u64>), NodeError> {
+        if self.coins.is_empty() {
+            return Err(rec("diffs", 0, "read needs at least one coin"));
+        }
+        let mut heights = Vec::new();
+        let mut all = self.read_tracking(diffs, fills, Some(&mut heights))?;
+        Ok((all.swap_remove(0), heights))
+    }
+
     /// [`Self::read`] for every coin of [`Self::many`], in the order given
     /// (repeats dropped), from one pass over the files.
     ///
@@ -1555,6 +1574,15 @@ impl NodeReader {
         &self,
         diffs: impl BufRead,
         fills: impl BufRead,
+    ) -> Result<Vec<NodeData>, NodeError> {
+        self.read_tracking(diffs, fills, None)
+    }
+
+    fn read_tracking(
+        &self,
+        diffs: impl BufRead,
+        fills: impl BufRead,
+        mut paid_heights: Option<&mut Vec<u64>>,
     ) -> Result<Vec<NodeData>, NodeError> {
         let mut states: Vec<State<'_>> = self
             .coins
@@ -1645,6 +1673,11 @@ impl NodeReader {
                          diffs (same hours, --batch-by-block), or trades read as resizes"
                     ),
                 ));
+            }
+            if let Some(heights) = paid_heights.as_mut() {
+                if states[0].paid_block {
+                    heights.push(b);
+                }
             }
             block_diffs(&mut states, &self.index, &l, b, ts, makers, i + 1)?;
             if self.to == Some(b) {
