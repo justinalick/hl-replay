@@ -108,7 +108,7 @@ impl Pnl {
         let mut p = Self::default();
         for f in fills {
             p = p
-                .with_fill(f, side_of(f.id), fees, divisors)
+                .with_fill(f, side_of(f.id), fees, None, divisors)
                 .expect("fill count and position fit");
         }
         p
@@ -130,7 +130,9 @@ impl Pnl {
         let divisors = checked_divisors(fees, scale)?;
         let mut p = Self::default();
         for f in fills {
-            p = p.with_fill(f, side_of(f.id), fees, divisors)?.checked()?;
+            p = p
+                .with_fill(f, side_of(f.id), fees, None, divisors)?
+                .checked()?;
         }
         Ok(p)
     }
@@ -153,7 +155,9 @@ impl Pnl {
             return Err("expected unmarked inventory");
         }
         let divisors = checked_divisors(fees, scale)?;
-        *self = self.with_fill(fill, side, fees, divisors)?.checked()?;
+        *self = self
+            .with_fill(fill, side, fees, None, divisors)?
+            .checked()?;
         Ok(())
     }
 
@@ -164,6 +168,7 @@ impl Pnl {
         fill: &SimFill,
         side: Side,
         fees: Fees,
+        deployer: Option<Fees>,
         (px_div, sz_div): (f64, f64),
     ) -> Result<Self, &'static str> {
         let lots = i128::from(fill.sz.0);
@@ -181,6 +186,9 @@ impl Pnl {
         self.position = i64::try_from(i128::from(self.position) + delta)
             .map_err(|_| "position exceeds signed lot range")?;
         self.fees += notional * fees.rate(fill.liquidity);
+        if let Some(rates) = deployer {
+            self.deployer_fees += notional * rates.rate(fill.liquidity);
+        }
         match fill.liquidity {
             Liquidity::Maker => self.maker_notional += notional,
             Liquidity::Taker => self.taker_notional += notional,
@@ -207,28 +215,38 @@ impl Pnl {
     /// Profit of `fills` on `market`, for a user whose normal fee rates are
     /// `base`: the market's HIP-3 deployer share is added to the fees and
     /// also reported on its own in [`Self::deployer_fees`]
-    /// ([`Market::fees`]).
+    /// ([`Market::fees`]). The fill stream is consumed once.
     ///
     /// # Panics
     ///
     /// Panics if the position leaves the `i64` range.
-    #[allow(clippy::cast_precision_loss)]
     pub fn of_fills_on<'f>(
-        fills: impl IntoIterator<Item = &'f SimFill> + Clone,
+        fills: impl IntoIterator<Item = &'f SimFill>,
         side_of: impl Fn(OrderId) -> Side,
         base: Fees,
         market: &Market,
     ) -> Self {
         let split = market.fees(base);
-        let mut p = Self::of_fills(fills.clone(), side_of, split.total, market.scale);
-        let px_div = pow10(market.scale.px_decimals);
-        let sz_div = pow10(market.scale.sz_decimals);
-        p.deployer_fees = fills
-            .into_iter()
-            .map(|f| {
-                f.px.0 as f64 / px_div * (f.sz.0 as f64 / sz_div) * split.deployer.rate(f.liquidity)
-            })
-            .sum();
+        let divisors = (
+            pow10(market.scale.px_decimals),
+            pow10(market.scale.sz_decimals),
+        );
+        let mut p = Self {
+            // Retain the identity of the previous floating-point sum.
+            deployer_fees: -0.0,
+            ..Self::default()
+        };
+        for fill in fills {
+            p = p
+                .with_fill(
+                    fill,
+                    side_of(fill.id),
+                    split.total,
+                    Some(split.deployer),
+                    divisors,
+                )
+                .expect("fill count and position fit");
+        }
         p
     }
 
