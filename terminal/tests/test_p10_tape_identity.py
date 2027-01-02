@@ -66,3 +66,29 @@ def test_rejected_swap_cannot_poison_restored_view(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="tape changed"):
         tape.data("BTC", 0)
     assert web.Tape(path).data("BTC", 0)["events"]
+
+
+def test_final_identity_check_still_owns_scanner(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "a"
+    record(path, 10)
+    tape = web.Tape(path)
+    original = web.os.path.samestat
+    probes = []
+
+    def peer():
+        if tape.lock.acquire(blocking=False):
+            tape.lock.release()
+            return True
+        return False
+
+    def verify(a, b):
+        if a is tape.identity:
+            probes.append(pool.submit(peer).result(timeout=5))
+        return original(a, b)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(web.os.path, "samestat", verify)
+        tape.data("BTC", 0)
+    assert probes and not probes[-1]

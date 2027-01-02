@@ -3,7 +3,7 @@
 import json
 import os
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,11 +37,15 @@ def same_tape(method):
             self.identity = None
             raise ValueError("tape changed, restart the viewer")
 
-        verify()
-        try:
-            return method(self, *args, **kwargs)
-        finally:
+        # A second live request must not see scanner updates until the
+        # first request has either verified its read or retired the tape.
+        # Replay requests have no shared live scanner.
+        with getattr(self, "lock", nullcontext()):
             verify()
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                verify()
 
     return checked
 
@@ -54,7 +58,7 @@ class Tape:
         self.engine = Scanner(rules, clock, suppress_catchup)
         self.alerts = []
         self.cursor = 0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         with closing(open_db(path)) as db:
             self.coins = [
                 r[0]
