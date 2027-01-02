@@ -172,6 +172,10 @@ class Portfolio:
     def submit(self, market, side, price, lots, tif="alo", *, owner="default"):
         if market not in self.observed or self.stopped:
             raise RuntimeError("market unavailable")
+        # Single-element arrays compare equal to labels, but the native
+        # cursor rejects them. A replacement hook may already cancel orders.
+        if not isinstance(side, str) or not isinstance(tif, str):
+            raise TypeError("side and tif must be strings")
         if (
             side not in ("bid", "ask")
             or tif not in ("alo", "ioc", "gtc")
