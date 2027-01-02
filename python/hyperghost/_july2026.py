@@ -457,6 +457,17 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
             return _until((b for s in src for b in _lines(s)), lo, hi, d._time_ns, d.DatasetError,
                           seen.setdefault(kind, {}))
 
+        def status_chunks(src):
+            # A record may span decompression chunks, but the next hour's
+            # independent member cannot complete a partial record.
+            for member in src:
+                size = 0
+                for chunk in member:
+                    size += len(chunk)
+                    yield chunk
+                if size % _RECORD_BYTES:
+                    raise d.DatasetError("the order-status member does not hold whole 70-byte records")
+
         def omit(c, error):
             if faults is None:
                 raise error
@@ -469,7 +480,7 @@ def fetch_window(coins, t, minutes, dest, base_url, timeout, compresslevel, max_
         for c in downloaded_with:
             try:
                 status[c] = stream(first_file, [c], lambda src, outs, c=c: _statuses(
-                    (x for s in src for x in s), lo, hi, outs[c], d.DatasetError))
+                    status_chunks(src), lo, hi, outs[c], d.DatasetError))
                 if not rejected:
                     covers(first_file, status[c])
             except d.DatasetError as e:
