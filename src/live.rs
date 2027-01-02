@@ -1734,6 +1734,7 @@ struct PollHints {
 #[derive(PartialEq, Eq)]
 enum ReadState {
     Probe,
+    Budget,
     Drained,
 }
 
