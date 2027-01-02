@@ -2487,7 +2487,11 @@ impl Live {
         // barriers before returning an I/O error, even on the same tail.
         read_result?;
         self.join(&mut p, single)?;
-        self.check_stall(&mut p.notes);
+        // A bounded read may have left the very next block on disk.
+        // Only diagnose a wait after a poll that made no block progress.
+        if p.blocks == 0 {
+            self.check_stall(&mut p.notes);
+        }
         self.try_checkpoint(&mut p.notes);
         Ok(p)
     }
