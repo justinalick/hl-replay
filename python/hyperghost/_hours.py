@@ -162,7 +162,11 @@ def bounds(spec):
     have = [x["manifest"] for x in _july2026.local_hours(*_spec(spec)) if x["paths"]]
     if not have:
         raise ValueError(f"window {spec.get('label')!r}: the dataset has none of its hours")
-    return _july2026.check_coin(spec["july_2026"]), have[0]["first_block"], have[-1]["last_block"]
+    # A restart can put a later stretch at lower block heights. Holdout
+    # checks must cover all stretches, including both sides of a rewind.
+    first = min(m["first_block"] for m in have)
+    last = max(m["last_block"] for m in have)
+    return _july2026.check_coin(spec["july_2026"]), first, last
 
 
 def files_sha256(spec) -> str:
