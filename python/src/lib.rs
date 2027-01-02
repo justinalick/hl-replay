@@ -1672,7 +1672,24 @@ impl Session {
                 .collect::<Vec<_>>(),
         )?;
         f.set_item("px", fills.iter().map(|x| px(x.px)).collect::<Vec<_>>())?;
-        f.set_item("sz", fills.iter().map(|x| sz(x.sz)).collect::<Vec<_>>())?;
+        // At large sizes the shortest decimal spelling of a float may
+        // differ from the original lot count. Keep those counts for
+        // funding and marks without changing the public fill columns.
+        let mut large = Vec::new();
+        let sizes = fills
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                if x.sz.0 >= 1 << 52 {
+                    large.push((i, x.sz.0));
+                }
+                sz(x.sz)
+            })
+            .collect::<Vec<_>>();
+        f.set_item("sz", sizes)?;
+        if !large.is_empty() {
+            out.set_item("_large_fills", (self.scale.sz_decimals, large))?;
+        }
         f.set_item(
             "liquidity",
             fills

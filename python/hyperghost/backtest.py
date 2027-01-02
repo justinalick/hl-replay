@@ -148,9 +148,21 @@ def _fill_positions(sim):
     # Fills expose decimal lots as floats. Sum their decimal values so a
     # round trip ends flat even when its legs are large or split many ways.
     exact, pos = Context(prec=MAX_PREC), Decimal(0)
-    for b, side, sz in zip(sim.fills["block"], sim.fills["side"], sim.fills["sz"]):
+    decimals, large = getattr(sim, "_large_fills", None) or (0, ())
+    counts = iter(large)
+    next_large = next(counts, None)
+    fills = zip(sim.fills["block"], sim.fills["side"], sim.fills["sz"])
+    for i, (b, side, sz) in enumerate(fills):
         q = sz if side == "bid" else -sz
-        pos = exact.add(pos, Decimal(str(q)))
+        if next_large is not None and i == next_large[0]:
+            # A large fill can lose a lot when converted to a display
+            # float. Retain the simulator's float for the cash leg.
+            lots = next_large[1] if side == "bid" else -next_large[1]
+            delta = Decimal(f"{lots}e-{decimals}")
+            next_large = next(counts, None)
+        else:
+            delta = Decimal(str(q))
+        pos = exact.add(pos, delta)
         yield b, q, float(pos)
 
 
