@@ -588,10 +588,21 @@ def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout
             return "left out", {c: why for c in coins}
         # Like local_hours, prefer a published directory to an old note.
         # A single-hour repair may have restored the files since the note.
-        want = [c for c in coins if not _note(dest, c, t).exists()
-                or (dest / _names(c, t, 3600)[0]).is_dir()]
-        faults = {c: json.loads(_note(dest, c, t).read_text(encoding="utf-8"))["reason"]
-                  for c in coins if c not in want}
+        base = base_url if base_url.endswith("/") else base_url + "/"
+        want, faults = [], {}
+        for c in coins:
+            identity = {"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
+                        "hour": f"{t:%Y-%m-%dT%H:%MZ}", "base_url": base}
+            if not (dest / _names(c, t, 3600)[0]).is_dir():
+                try:
+                    note = json.loads(_note(dest, c, t).read_text(encoding="utf-8"))
+                except (FileNotFoundError, ValueError):
+                    note = None
+                if (isinstance(note, dict) and isinstance(note.get("reason"), str)
+                        and all(note.get(k) == v for k, v in identity.items())):
+                    faults[c] = note["reason"]
+                    continue
+            want.append(c)
         had = all((dest / _names(c, t, 3600)[0]).exists() for c in want)
         for wait in (*_WAITS, None):
             found = {}
@@ -616,7 +627,7 @@ def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout
             with tempfile.TemporaryDirectory(prefix=".missing.", dir=dest) as stage:
                 tmp = Path(stage) / note.name
                 tmp.write_text(json.dumps({"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
-                                           "hour": f"{t:%Y-%m-%dT%H:%MZ}", "reason": reason}, indent=2) + "\n",
+                                           "hour": f"{t:%Y-%m-%dT%H:%MZ}", "base_url": base, "reason": reason}, indent=2) + "\n",
                                encoding="utf-8")
                 os.replace(tmp, note)
         faults.update(found)
