@@ -65,16 +65,23 @@ pub(super) fn trace(
     let ids = fidelity::sample(&pool.eligible, seed, count.min(pool.eligible.len()));
     let mut predicted = Vec::new();
     let opts = HoldoutOpts {
-        paid_takers: s.paid.as_deref().cloned(),
+        paid_takers: None,
         replay: s.cfg,
         assume_window_adds_paid: false,
         first_in_block: false,
         alo_rates: None,
         twin_rate: None,
     };
-    let hs = fidelity::holdout_observed(&s.seed, &s.events, &ids, &opts, |oid, f| {
-        predicted.push((oid, f.ts_ns, f.px.0, f.sz.0, f.block));
-    })
+    let hs = fidelity::holdout_observed_with_heights(
+        &s.seed,
+        &s.events,
+        &ids,
+        &opts,
+        s.paid.as_ref().map(|_| s.paid_heights.as_slice()),
+        |oid, f| {
+            predicted.push((oid, f.ts_ns, f.px.0, f.sz.0, f.block));
+        },
+    )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let orders:Vec<_>=hs.iter().map(|h|json!({"oid":h.oid,"actual":h.filled.0,"predicted":h.twin_filled.0,"exact":h.exact_filled.0,
         "sign":if h.side==Side::Bid{1}else{-1},"ahead":h.ahead_at_add.0,"excluded":h.excluded,"tif":format!("{:?}",h.tif),"fate":format!("{:?}",h.fate),"status":format!("{:?}",h.twin_status)})).collect();

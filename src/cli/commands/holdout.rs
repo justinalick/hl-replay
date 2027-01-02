@@ -22,7 +22,7 @@ use hyperghost::fidelity::{self, Fate, HeldOut, HoldoutOpts};
 use hyperghost::node::verified_replay;
 use hyperghost::replay::ReplayConfig;
 use hyperghost::sim::Tif;
-use hyperghost::source::{Loaded, Market, Source, Window};
+use hyperghost::source::{Loaded, Market, Window};
 use serde_json::{Value, json};
 
 fn score(rows: &[HeldOut], tif: Tif) -> Result<Value, String> {
@@ -108,7 +108,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if files.statuses.is_empty() {
         return Err("holdout needs recorded order statuses".into());
     }
-    let loaded = files.load(&market, w).map_err(|e| e.to_string())?;
+    let (loaded, paid_heights) = files
+        .load_with_paid_heights(&market, w)
+        .map_err(|e| e.to_string())?;
     crate::cli::warn_beyond_data(&loaded);
     let Loaded::Node { data, checkpoints } = loaded else {
         return Err("expected node recording".into());
@@ -125,15 +127,18 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .len();
     let candidates = fidelity::candidates(events);
     let options = HoldoutOpts {
-        paid_takers: Some(data.paid_taker_blocks.clone()),
-        assume_window_adds_paid: false,
-        first_in_block: false,
-        alo_rates: None,
-        twin_rate: None,
         replay: replay.config(),
+        ..HoldoutOpts::default()
     };
-    let rows = fidelity::holdout_with(replay.book(), events, &candidates.eligible, &options)
-        .map_err(|_| "could not replay held-out orders")?;
+    let rows = fidelity::holdout_observed_with_heights(
+        replay.book(),
+        events,
+        &candidates.eligible,
+        &options,
+        Some(&paid_heights),
+        |_, _| {},
+    )
+    .map_err(|_| "could not replay held-out orders")?;
     if rows.len() != candidates.eligible.len() {
         return Err("incomplete holdout".into());
     }

@@ -427,6 +427,7 @@ pub struct HoldoutOpts {
     /// Block times of blocks where a historical taker paid a priority fee
     /// (`NodeData::paid_taker_blocks`), for [`Simulator::with_paid_takers`].
     /// `None`: not known, the simulator's conservative default.
+    /// For heights that share a timestamp, use [`holdout_observed_with_heights`].
     pub paid_takers: Option<Vec<u64>>,
     /// [`Simulator::assume_window_adds_paid`]: every same-level add inside
     /// the post-only priority window goes ahead of the twin (the
@@ -480,6 +481,23 @@ pub fn holdout_observed(
     opts: &HoldoutOpts,
     observe: impl FnMut(u64, &crate::sim::SimFill),
 ) -> Result<Vec<HeldOut>, ReplayError> {
+    holdout_observed_with_heights(start, events, oids, opts, None, observe)
+}
+
+/// Like [`holdout_observed`], with optional paid-taker heights to distinguish
+/// node blocks sharing a timestamp. When supplied, these take precedence over
+/// [`HoldoutOpts::paid_takers`], including when the slice is empty.
+///
+/// # Errors
+/// As for [`holdout_with`].
+pub fn holdout_observed_with_heights(
+    start: &Book,
+    events: &[Event],
+    oids: &[u64],
+    opts: &HoldoutOpts,
+    paid_heights: Option<&[u64]>,
+    observe: impl FnMut(u64, &crate::sim::SimFill),
+) -> Result<Vec<HeldOut>, ReplayError> {
     let blocks = block_of_events(events);
     let set: FxHashSet<u64> = oids.iter().copied().collect();
     let truth = truths(start, events, &blocks, &set)
@@ -509,7 +527,9 @@ pub fn holdout_observed(
             ..SimConfig::default()
         },
     );
-    if let Some(p) = &opts.paid_takers {
+    if let Some(heights) = paid_heights {
+        sim = sim.with_paid_taker_heights(heights.iter().copied());
+    } else if let Some(p) = &opts.paid_takers {
         sim = sim.with_paid_takers(p.iter().copied());
     }
     if opts.assume_window_adds_paid {
