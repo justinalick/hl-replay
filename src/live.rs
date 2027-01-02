@@ -1279,22 +1279,9 @@ fn line_before(f: &mut File, from: u64) -> io::Result<u64> {
     Ok(lo)
 }
 
-/// The same ascending-height assumption as `line_before`. An unfinished
-/// final line might itself be a complete block when the file rolls over.
-fn may_overlap(path: &Path, from: u64) -> io::Result<bool> {
-    if !growing(path) {
-        return Ok(true);
-    }
-    Ok(tail_block(path, true)?.is_none_or(|last| last >= from))
-}
-
 /// The last newline-terminated block in a growing file. Walk backward
 /// past the partial tail and the last record without buffering either.
 fn last_complete_block(p: &Path) -> io::Result<Option<u64>> {
-    tail_block(p, false)
-}
-
-fn tail_block(p: &Path, require_final_newline: bool) -> io::Result<Option<u64>> {
     let mut f = match File::open(p) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1308,9 +1295,6 @@ fn tail_block(p: &Path, require_final_newline: bool) -> io::Result<Option<u64>> 
         end -= n as u64;
         f.seek(io::SeekFrom::Start(end))?;
         f.read_exact(&mut buf[..n])?;
-        if require_final_newline && !complete && buf[n - 1] != b'\n' {
-            return Ok(None);
-        }
         for i in memchr::memrchr_iter(b'\n', &buf[..n]) {
             if complete {
                 return block_at(&mut f, end + i as u64 + 1);
@@ -1334,6 +1318,22 @@ fn near_last_block(p: &Path) -> io::Result<Option<u64>> {
     let mut f = File::open(p)?;
     let at = line_before(&mut f, u64::MAX)?;
     block_at(&mut f, at)
+}
+
+/// A rollover may repeat a block from the preceding hour. A compressed
+/// file or a partial final line cannot be ruled out by the last full line.
+fn may_overlap(path: &Path, from: u64) -> io::Result<bool> {
+    if !growing(path) {
+        return Ok(true);
+    }
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    file.seek(io::SeekFrom::End(-1))?;
+    let mut end = [0];
+    file.read_exact(&mut end)?;
+    Ok(end != [b'\n'] || last_complete_block(path)?.is_none_or(|last| last >= from))
 }
 
 /// Whether the node may still append to this file (it is not compressed).
@@ -4738,7 +4738,7 @@ mod seek_tests {
         let root = tmp.path();
         let ck = root.join("ck");
         std::fs::create_dir(&ck).unwrap();
-        let line = |h, sec| {
+        let record = |h, sec| {
             format!(r#"{{"block_time":"2027-01-01T09:59:{sec}","block_number":{h},"events":[]}}"#)
                 + "\n"
         };
@@ -4747,8 +4747,9 @@ mod seek_tests {
             for stream in ["fills", "raw_book_diffs"] {
                 let day = root.join(format!("node_{stream}_by_block/hourly/20270101"));
                 std::fs::create_dir_all(&day).unwrap();
-                std::fs::write(day.join("9"), line(123_456, 57) + &line(123_457, 58)).unwrap();
-                std::fs::write(day.join("10"), line(123_457, sec) + &line(123_458, 59)).unwrap();
+                std::fs::write(day.join("9"), record(123_456, 57) + &record(123_457, 58)).unwrap();
+                std::fs::write(day.join("10"), record(123_457, sec) + &record(123_458, 59))
+                    .unwrap();
             }
             let mut cfg = LiveConfig::new(root, &ck, &[("SOL", Scale::perp(2))]);
             cfg.watch = false;
