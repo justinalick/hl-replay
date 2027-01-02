@@ -189,12 +189,15 @@ def build(rec: Path, out: Path, coins, lo, hi, day):
             raise SystemExit(f"{c} is on the {EXCLUDE_ENV} list and is never published")
     if lo % INTERVAL or hi % INTERVAL or hi <= lo:
         raise SystemExit("--from and --to must be checkpoint heights (multiples of 10000), from < to")
+    have = {s for s, _ in STREAMS if hour_files(rec, s)}
+    for required in ("diffs", "fills"):
+        if required not in have:
+            raise SystemExit(f"missing {required} stream")
     dirs = {c: out / f"{slug(c).lower()}-{day}" for c in coins}
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=False)
     ps = {c: Pseudonyms(never_addr) for c in coins}
     files = {c: [] for c in coins}
-    have = {s for s, _ in STREAMS if hour_files(rec, s)}
     for stream, name in STREAMS:
         if stream not in have:
             continue
