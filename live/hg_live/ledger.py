@@ -50,6 +50,11 @@ DISPOSITIONS = {
 }
 
 
+def check_post_only(event):
+    if event.get("crossed", False) is not False:
+        raise ValueError("taker execution on post-only order")
+
+
 def _manifest(rows):
     digest = sha256(b"hg-live-executions-v1\n")
     count = 0
@@ -183,8 +188,7 @@ class Ledger:
             event = json.loads(trade["body"])
             # Every reservation is post-only. Orphan executions become
             # attributable to that order only once its venue ID is bound.
-            if event.get("crossed", False) is not False:
-                raise ValueError("taker execution on post-only order")
+            check_post_only(event)
             if (event["price"] - row["price"]) * row["qty"] > 0:
                 raise ValueError("execution outside reserved limit")
             self._transition(db, row["client"], "fill", event["qty"])

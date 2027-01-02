@@ -47,3 +47,33 @@ def test_post_only_fill_evidence(tmp_path, crossed, fill_first):
             market=market.symbol, complete=True, cut=6, executions=execution_summary([fill]),
         )
         assert book.reconcile(6, 10, view, view.copy()) is not crossed
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("crossed", [True, False, None])
+def test_replay_of_precheck_execution(tmp_path, monkeypatch, saved, crossed):
+    from hg_live import ledger
+    from hg_live.recovery import Recovery, checkpoint
+
+    with closing(Journal(tmp_path / "j", "0x" + "a" * 40, "SOL")) as j:
+        book = Ledger(j)
+        order = Intent("0x" + "b" * 32, 1, 100, 100, "maker")
+        with j.tx() as db:
+            book.reserve(db, order)
+        assert book.ingest(dict(kind="status", client=order.client, oid=1, status="open", leaves=1))
+        fill = dict(kind="fill", oid=1, trade=1, qty=1, price=100, token="USDC", pnl=0, fee=1)
+        if crossed is not None:
+            fill["crossed"] = crossed
+        # Build a journal as written before post-only validation.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(ledger, "check_post_only", lambda event: None)
+            assert book.ingest(fill)
+            if saved:
+                checkpoint(book)
+        if crossed:
+            with pytest.raises(ValueError, match="disputed history|post-only"):
+                Recovery(book)
+            assert j.db.execute("SELECT stopped FROM control").fetchone()[0]
+        else:
+            Recovery(book)
+            assert book.snapshot(j.db)["position"] == 1

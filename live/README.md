@@ -56,6 +56,8 @@ Use `tests/test_runtime.py` as a complete offline example. Create a Ledger and R
 
 The comparison checks position, realized cash, working orders, and an order-independent count and digest of all normalized execution fields, keyed by order and trade ID. The local scan is linear in history and runs before acquiring the SQLite writer lock. Concurrent projection changes require a new cut. The comparison cannot establish the provenance or completeness of supplied data or validate margin and liquidation rules. Clock and reference callbacks must be nonblocking read-only operations because dispatch samples them under the writer lock.
 
+Recovery checks post-only executions in stored checkpoints and later events. An older journal with a taker fill applied to a reservation now stops recovery. Preserve the journal and reconcile the order and execution against independent records before rebuilding. Legacy fills without a maker or taker flag retain their original interpretation.
+
 For an independent process on a prepared rehearsal database, run `python -m hg_live.watchdog "$JOURNAL" "$ACCOUNT" SOL`. Supply monotonic heartbeats from the owner. Failure to establish a current schedule, expired data, contradictory execution evidence, or an old epoch must inhibit opening risk. Investigate disputed history and rebuild from independently verified records. Never edit the tables to clear a stop. Never use a rehearsal as evidence that real orders were withdrawn.
 
 ## Release limits
