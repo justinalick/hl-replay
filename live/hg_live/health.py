@@ -25,7 +25,8 @@ class Reference:
 class Health:
     def __init__(self, instrument, age, silence, max_blocks, tolerance, sync_age, stop):
         # Different journal connections can hand off this same reader.
-        # Serialize ownership and publication with stale-writer cleanup.
+        # Serialize writer claims with stale cleanup. The feed producer
+        # still serializes observe, fail and reseed with desk calls.
         self._handoff = Lock()
         self._last_writer = None
         self.instrument = instrument
@@ -63,8 +64,7 @@ class Health:
             or frame.verified < prev.verified
         ):
             self.fail("gap")
-        with self._handoff:
-            self.epoch, self.frame = frame.epoch, frame
+        self.epoch, self.frame = frame.epoch, frame
         return self.check(clock, ref)
 
     def check(self, clock, ref):
