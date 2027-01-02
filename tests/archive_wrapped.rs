@@ -21,11 +21,14 @@ fn archive_filters_wrapped_and_bare_statuses_without_rewriting_them() {
         r#"["0x1", {"status":"open","order":{"coin":"SOL","oid":1,"tif":"Alo"}}]"#,
         r#"{"status":"canceled","order":{"coin":"SOL","oid":1}}"#,
         r#"["open",{"coin":"SOL","oid":2}]"#,
+        r#"["0x3",{"status":"open","order":[null,"SOL",4,null,false]}]"#,
+        r#"["0x4",["open",[null,"SOL",5]]]"#,
+        r#"["canceled",[null,"SOL",5,null,false]]"#,
     ];
     let drop = r#"["0x2",{"status":"open","order":{"coin":"BTC","oid":3}}]"#;
     fs::write(
         &statuses,
-        line(&[keep[0], drop, keep[1], keep[2]].join(",")),
+        line(&[keep[0], drop, keep[1], keep[2], keep[3], keep[4], keep[5]].join(",")),
     )
     .unwrap();
     let input = Input {
@@ -52,9 +55,9 @@ fn archive_filters_wrapped_and_bare_statuses_without_rewriting_them() {
     let out = dir.join("out");
     let m = extract(&input, &options, &out).unwrap();
     let entry = m.segments[0].statuses.as_ref().unwrap();
-    assert_eq!(entry.events, 3);
+    assert_eq!(entry.events, 6);
     let mut contents = String::new();
-    hyperghost::node::open(&out.join(&entry.path))
+    hyperghost::node::open(out.join(&entry.path))
         .unwrap()
         .read_to_string(&mut contents)
         .unwrap();
