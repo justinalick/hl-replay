@@ -24,3 +24,12 @@ def test_reserving_on_received_tick_cannot_remove_private_depth(sign, reserve):
     engine(fresh[0])
     retry, _ = route("b", 4, sign * 2, px, px, venues, {"X": fresh[1]})
     assert engine(retry[0])[0].data.remaining == sign
+
+
+def test_two_observations_from_an_unchanged_book_are_independent():
+    book = Depth({99: 3}, {100: 3})
+    private, first = book.events("X", 1, 2)
+    later, second = book.events("X", 3, 4)
+    first.data.asks[100] -= 2
+    first.data.bids.clear()
+    assert second.data == private.data == later.data == book == Depth({99: 3}, {100: 3})
