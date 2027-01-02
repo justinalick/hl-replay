@@ -71,7 +71,7 @@ pub enum BookError {
         /// Event `after`.
         after: Sz,
     },
-    /// The order slab is full or the level would exceed `u64::MAX` lots.
+    /// The order slab is full or a lot total would exceed `u64::MAX`.
     Capacity,
 }
 
@@ -105,7 +105,7 @@ impl fmt::Display for BookError {
                     before.0, after.0, tracked.0
                 )
             }
-            Self::Capacity => write!(f, "order slab full or price level size overflow"),
+            Self::Capacity => write!(f, "order slab full or lot total overflow"),
         }
     }
 }
