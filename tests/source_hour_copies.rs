@@ -57,11 +57,11 @@ fn compression_copies_do_not_displace_the_previous_or_next_hour() {
         };
         fs::write(&paths[0], line(123_456) + &repeated(8)).unwrap();
         gzip(&paths[4], &(line(123_459) + &repeated(10)));
-        let files = NodeFiles {
+        let explicit = NodeFiles {
             diffs: paths.to_vec(),
             ..dir.files(w).unwrap()
         };
-        for source in [&files as &dyn Source, &dir] {
+        for source in [&explicit as &dyn Source, &dir] {
             let result = source.load_many(&markets, w);
             if conflict.is_some() {
                 let err = result.unwrap_err().to_string();
