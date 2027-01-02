@@ -71,6 +71,9 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS unprojected ON events(kind) WHERE kind='private';
                 """)
                 db.execute("""
+                CREATE INDEX IF NOT EXISTS comparison_events ON events(seq) WHERE kind='comparison';
+                """)
+                db.execute("""
                 CREATE TABLE IF NOT EXISTS control(id INTEGER PRIMARY KEY CHECK(id=1),
                   epoch INTEGER, stopped INTEGER, reason TEXT, version INTEGER);
                 """)
