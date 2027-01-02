@@ -367,7 +367,7 @@ def main():
                 ap.error(f"unknown archive {key!r} in --only")
     if bool(a.days) == a.plan:
         sys.exit("give exactly one of --days and --plan")
-    days = sorted(PLAN_DAYS if a.plan else a.days.split(","))
+    days = sorted(PLAN_DAYS if a.plan else set(a.days.split(",")))
     keys = a.only.split(",") if a.only else [*TARS, *XZ]
     a.out.mkdir(parents=True, exist_ok=True)
     keys = [k for k in dict.fromkeys(keys) if not complete(k, days, a.out)]
