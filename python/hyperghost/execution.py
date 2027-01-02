@@ -71,6 +71,7 @@ def review(
     report, records = report
     from bisect import bisect_left
     from decimal import Context, Decimal, localcontext
+    from functools import lru_cache
 
     from .research import _duration_ns
 
@@ -79,17 +80,29 @@ def review(
     if not horizon_ns:
         raise ValueError("invalid clock constraints")
     b = replay.top_of_book()
-    times = b["ts_ns"].to_list()
+    times = b["ts_ns"]
+    # For a few fills on a long tape, bisect the Series directly rather
+    # than boxing every timestamp. Dense searches benefit from a list.
+    if len(times) <= 2048 * len(records):
+        times = times.to_list()
 
-    def mark(i, target):
-        if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ns:
-            return None
-        bid, ask = b["bid_px_0"][i], b["ask_px_0"][i]
+    bids, asks = b["bid_px_0"], b["ask_px_0"]
+
+    # One order may have many legs in the same block. Reuse their
+    # midpoints, while testing each leg's tolerance independently.
+    @lru_cache(maxsize=16)
+    def midpoint(i):
+        bid, ask = bids[i], asks[i]
         if not (bid and ask and ask > bid):
             return None
         # Retain the decimal midpoint through subtraction. A float average
         # can give opposite nonzero spreads to fills exactly at the mid.
         return (Decimal(str(bid)) + Decimal(str(ask))) / 2
+
+    def mark(i, target):
+        if not 0 <= i < len(times) or abs(times[i] - target) > tolerance_ns:
+            return None
+        return midpoint(i)
 
     # Native fill prices have at most 12 decimal places and magnitude
     # 10**12. Leave room for both tape prices and the basis point ratio.
@@ -106,7 +119,7 @@ def review(
                 before = after = None
                 # A userFills millisecond can contain the first block even if it
                 # starts before that block. Keep the pre-fill cutoff strictly at t.
-                if t is not None and times and t + 1_000_000 > times[0] and t <= times[-1]:
+                if t is not None and len(times) and t + 1_000_000 > times[0] and t <= times[-1]:
                     before = mark(bisect_left(times, t) - 1, t)
                     target = t + horizon_ns
                     after = mark(bisect_left(times, target), target)
