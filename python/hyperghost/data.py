@@ -1152,6 +1152,7 @@ class _Gz:
 
 class _GzipOut:
     def __init__(self, path, level):
+        self.lines = bytearray() if level else None
         self.fh = open(path, "wb")
         # mtime=0 and no filename make the bytes deterministic.
         try:
@@ -1163,11 +1164,22 @@ class _GzipOut:
     def write(self, b):
         self.gz.write(b)
 
+    def write_line(self, line):
+        # Level 0 stored blocks depend on the original write boundaries.
+        if self.lines is None:
+            self.gz.write(line + b"\n")
+            return
+        self.lines.extend(line)
+        self.lines.append(10)
+        if len(self.lines) >= _CHUNK:
+            batch, self.lines = self.lines, bytearray()
+            self.write(batch)
+
     def close(self):
-        try:
-            self.gz.close()
-        finally:
-            self.fh.close()
+        with closing(self.fh), closing(self.gz):
+            if self.lines:
+                batch, self.lines = self.lines, None
+                self.write(batch)
 
 
 def _sha256(path):
@@ -1409,7 +1421,7 @@ def _stream_trades(http, url, member, coin, cutoff, out_path, level):
                 res["twap"] += any(s["twap_id"] is not None for s in r["side_info"])
                 oid = _maker_oid(r)
                 res["fills"][oid] = res["fills"].get(oid, 0) + 1
-                out.write(json.dumps(kept, separators=(",", ":")).encode() + b"\n")
+                out.write_line(json.dumps(kept, separators=(",", ":")).encode())
                 res["records"] += 1
         return res
 
@@ -1442,7 +1454,7 @@ def _stream_diffs(http, url, member, coin, max_open_oid, entries, terminal, fill
         elif oid not in seen_new:
             preexisting.add(oid)
         stats[kind] += 1
-        out.write(kept + b"\n")
+        out.write_line(kept)
 
     with closing(_Member(http, url, start, size)) as src, closing(_GzipOut(out_path, level)) as out:
         gz = _Gz(size, member)
