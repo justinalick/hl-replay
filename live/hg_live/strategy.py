@@ -157,8 +157,17 @@ class Replay:
         frame, state = self.observe(ctx)
         # Quiet heights may have no callback. Active heights must advance
         # even when both the exchange timestamp and the quotes are tied.
-        if self.trace and frame.height <= self.trace[-1][0].height:
-            raise ValueError("wrong replay frame height")
+        if self.trace:
+            prev = self.trace[-1][0]
+            if frame.height <= prev.height:
+                raise ValueError("wrong replay frame height")
+            # The client map belongs to one instrument and feed generation.
+            if (
+                frame.market != prev.market
+                or frame.revision != prev.revision
+                or frame.epoch != prev.epoch
+            ):
+                raise ValueError("wrong replay frame generation")
         if frame.exchange_ns != ctx.ts_ns or (frame.bid, frame.ask) != (
             units(ctx.best_bid, 6 - self.decimals),
             units(ctx.best_ask, 6 - self.decimals),
