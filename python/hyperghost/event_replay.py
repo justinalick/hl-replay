@@ -112,6 +112,7 @@ def run(
         raise ValueError("invalid replay settings")
     if until_ns is not None and (type(until_ns) is not int or until_ns < 0):
         raise ValueError("invalid end time")
+    tape = []
     queue = []
     seq = count()
 
@@ -126,16 +127,25 @@ def run(
             raise ValueError("replay event budget exhausted")
         if outside:
             return
-        heapq.heappush(
-            queue, (event.recv_ns, PRIORITY[event.kind], index, _snapshot(event))
-        )
+        entry = event.recv_ns, PRIORITY[event.kind], index, _snapshot(event)
+        if source:
+            tape.append(entry)
+        else:
+            heapq.heappush(queue, entry)
 
     for event in events:
         push(event, source=True)
+    # Source rows are fixed and often already in receipt order. Pop from
+    # the end, competing only with the heap of pending callback outputs.
+    # Unique sequence numbers keep payloads out of all comparisons.
+    tape.sort(reverse=True)
     log = []
     inbox = []
-    while queue:
-        now, _, _, event = heapq.heappop(queue)
+    while tape or queue:
+        if tape and (not queue or tape[-1] < queue[0]):
+            now, _, _, event = tape.pop()
+        else:
+            now, _, _, event = heapq.heappop(queue)
         private = event.kind in ("arrival", "depth")
         if private:
             if exchange is None:
