@@ -228,11 +228,25 @@ def _until(blocks, begin, cutoff, time_ns, error, seen):
     time read. Check one row after reaching the cutoff when available,
     even if the cutoff row happens to end a chunk. A short fetch cannot
     validate the unread remainder of the hour."""
+    # Use whole seconds for a quick comparison regardless of fractional precision.
+    edge = datetime.fromtimestamp(cutoff // 10**9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S").encode()
     for text in blocks:
         confirming = seen.get("last", 0) >= cutoff
         if confirming:
             text = text[:text.index(b"\n") + 1]
         times = _BLOCK_TIME.findall(text)
+        # A decoder may already have returned rows beyond the one
+        # confirmation. Ignore those rows just as we would in a new chunk.
+        if not confirming and times and max(times) >= edge:
+            for i, stamp in enumerate(times):
+                if stamp >= edge and time_ns(stamp.decode()) >= cutoff:
+                    # Slice physical rows first. A missing timestamp on the
+                    # confirmation must not borrow one from a later row.
+                    rows = text.split(b"\n", i + 2)
+                    if len(rows) == i + 3:
+                        text = b"\n".join(rows[:-1]) + b"\n"
+                        times = _BLOCK_TIME.findall(text)
+                    break
         if len(times) != text.count(b"\n"):
             raise error("a line without a block time")
         first, last = time_ns(times[0].decode()), time_ns(times[-1].decode())
