@@ -242,6 +242,11 @@
 
 ### Fixed
 
+- July replay verifies the window and hashes each compressed member once per iteration. It rechecks file identity after native reads. Keep files stable during replay. Missing-hour notes from another mirror or an older download without a source no longer suppress a retry. Sweep and backtest results keep the hashes from preflight and reject a changed July hour or seam before simulation. Archive block pairs must be positive integer heights in order.
+- MCP reloads track rotating directories by the requested stem and recheck files after building the summary. Different directory aliases can keep separate copies in memory. Queue results include the horizon. Direct Python callers can edit returned notes and reconciliation fields without changing later results.
+- Terminal viewers reject replacement tapes until restarted. The live selector picks up newly recorded markets. Live responses and offline scans each use one SQLite snapshot so retention between reads cannot silently remove events.
+- The wheel CLI handles byte paths and returns status 2 for arguments outside UTF-8. When stdout fails, `check` reports an I/O failure and `fill-test make` finishes generating the files before listing them. Odds reports include size precision, seed height and checkpoint coverage.
+
 - Node downloads add `heights` to replay paths. Slice them alongside `checkpoints` when selecting a subset. Downloads validate the full manifest before caching it and reject floating-point and boolean block bounds. The dataset builder requires diffs and fills, checks for conflicting restart copies even in later hours and reports decoder failures. It now decompresses all supplied hours and hashes selected blocks. Supply only the relevant hours as complete zstd files. A final partial JSON line after the window is allowed.
 - July short downloads check the same confirmation row whichever way XZ chunks arrive. The index builder handles split timestamps and retries short declared ranges and HTTP date delays. Oxford downloads finish checking fully read XZ archives with a known length. The mirror reuses repeated day selections and handles a peer removing a shared download.
 
@@ -318,6 +323,8 @@
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
 
 ### Faster
+
+- Detailed odds reports reuse collected rows. Concurrent MCP book requests share depth calculations per window and format level names once per page. Terminal scanners skip symbols excluded by every rule. The live viewer uses indexed market lookups.
 
 - July diff routing shares a coin lookup across markets and skipped windows release the previous tape sooner. A single market can be slower with the extra timestamp check. Oxford batches small gzip writes at nonzero compression levels, using up to 64 KiB of batch storage per writer.
 
