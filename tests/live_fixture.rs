@@ -1266,6 +1266,13 @@ fn pruning_never_deletes_a_file_it_did_not_write() {
 /// given, in turn, with the fixture checkpoint at that height in the info
 /// server's `[height, books]` shape.
 fn fake_info_server(heights: Vec<u64>) -> (String, std::thread::JoinHandle<()>) {
+    info_server_before_reply(heights, || {})
+}
+
+fn info_server_before_reply(
+    heights: Vec<u64>,
+    before_reply: impl Fn() + Send + 'static,
+) -> (String, std::thread::JoinHandle<()>) {
     use std::io::Read as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -1291,11 +1298,43 @@ fn fake_info_server(heights: Vec<u64>) -> (String, std::thread::JoinHandle<()>) 
                 .read_to_string(&mut books)
                 .unwrap();
             fs::write(out, format!("[{h}, {books}]")).unwrap();
+            before_reply();
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnull")
                 .unwrap();
         }
     });
     (addr, server)
+}
+
+#[test]
+fn overlapping_info_requests_keep_their_own_snapshots() {
+    use hyperghost::live::info_snapshot;
+    let _guard = watchdog("overlapping snapshots");
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().to_owned();
+    // The first snapshot is complete on disk, but its HTTP reply is still
+    // pending when another view requests and publishes the second snapshot.
+    let (addr, server) = info_server_before_reply(vec![SEED], move || {
+        let (other, worker) = fake_info_server(vec![END]);
+        let second = info_snapshot(&other, &shared).unwrap();
+        worker.join().unwrap();
+        assert_eq!(second, shared.join(format!("{END}.l4_snapshot.json")));
+    });
+    let first = info_snapshot(&addr, dir.path());
+    server.join().unwrap();
+    assert_eq!(
+        first.unwrap(),
+        dir.path().join(format!("{SEED}.l4_snapshot.json"))
+    );
+    for height in [SEED, END] {
+        let path = dir.path().join(format!("{height}.l4_snapshot.json"));
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .starts_with(&format!("[{height},"))
+        );
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 /// Append blocks `from..=to` of both streams whole, with no reader.
