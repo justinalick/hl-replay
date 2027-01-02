@@ -53,3 +53,32 @@ def test_interrupted_note_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         fetch(tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("winner", ["identical", "different", "longer", "missing"])
+def test_denied_replace_requires_identical_published_note(tmp_path, monkeypatch, winner):
+    monkeypatch.setattr(_july2026, "fetch_window", missing)
+    denied = PermissionError("concurrent replacement denied")
+
+    def lose_race(src, dst):
+        if winner == "identical":
+            dst.write_bytes(src.read_bytes())
+        elif winner == "longer":
+            dst.write_bytes(src.read_bytes() + b"x")
+        elif winner == "different":
+            dst.write_bytes(b'{"reason":"other"}')
+        raise denied
+
+    monkeypatch.setattr(_july2026.os, "replace", lose_race)
+    if winner == "identical":
+        result = fetch(tmp_path)
+        assert result["left_out"] == [{"hour": START, "coin": "BTC", "reason": "lost blocks"}]
+        assert fetch(tmp_path)["fetched"] == 0
+    else:
+        with pytest.raises(PermissionError) as error:
+            fetch(tmp_path)
+        assert error.value is denied
+    assert not list(tmp_path.glob(".missing.*"))
+    if winner == "different":
+        note, = tmp_path.iterdir()
+        assert note.read_bytes() == b'{"reason":"other"}'

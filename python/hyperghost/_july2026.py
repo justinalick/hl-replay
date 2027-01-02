@@ -615,7 +615,19 @@ def fetch_hours(coins, start, hours, dest, parallel, progress, base_url, timeout
                 tmp.write_text(json.dumps({"schema": d.SCHEMA, "written_by": WRITER, "coin": c,
                                            "hour": f"{t:%Y-%m-%dT%H:%MZ}", "reason": reason}, indent=2) + "\n",
                                encoding="utf-8")
-                os.replace(tmp, note)
+                try:
+                    os.replace(tmp, note)
+                except PermissionError:
+                    # Windows can deny a concurrent replacement. Accept a
+                    # winner only if it published exactly our complete note.
+                    try:
+                        expected = tmp.read_bytes()
+                        with note.open("rb") as published:
+                            matches = published.read(len(expected) + 1) == expected
+                    except OSError:
+                        matches = False
+                    if not matches:
+                        raise
         faults.update(found)
         return "had" if had and not found else "fetched", faults
 
