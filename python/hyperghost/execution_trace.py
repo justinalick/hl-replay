@@ -100,6 +100,10 @@ class Trace:
             self._transitions(d, retire=False)
         self.record(d, k, "cancel")
 
+    def _after_withdrawal(self, d):
+        # Keep submission clocks for any enclosing cancel callbacks.
+        self._transitions(d, retire=False)
+
     def on_block(self, d):
         self._transitions(d, retire=True)
 

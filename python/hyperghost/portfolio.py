@@ -229,6 +229,16 @@ class Portfolio:
             if key.market == market:
                 self._refresh(key)
 
+        # Post-match withdrawals (including Liquidator.on_clock) can be
+        # the last action on a tape. Before matching, on_block will see
+        # the withdrawal together with the new market observations.
+        if self._accounting or self._cut_complete:
+            try:
+                self._notify("_after_withdrawal")
+            except Exception:
+                self.stopped = True
+                raise
+
     def cancel(self, key):
         if self.stopped or key not in self.open:
             raise ValueError("order unavailable")
