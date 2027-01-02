@@ -1497,6 +1497,10 @@ impl<'a> Simulator<'a> {
     /// ignored with it; an add the data places in front of an order ahead
     /// (`insertBefore`) still goes ahead. The fee itself is charged
     /// whether or not the order fills; [`Self::alo_priority_fees`] sums it.
+    ///
+    /// A replacement map applies to future adds even for orders already
+    /// resting, without revisiting past decisions. Orders resting before
+    /// priority was enabled paid zero.
     #[must_use]
     pub fn with_alo_priority(self, own_rate: u64, rates: FxHashMap<u64, u64>) -> Self {
         self.with_shared_alo_priority(own_rate, Arc::new(rates))
@@ -1522,6 +1526,14 @@ impl<'a> Simulator<'a> {
                     }
                 }
             }
+        }
+        for id in &self.st.resting {
+            let q = self.st.queues[id.0 as usize]
+                .as_mut()
+                .expect("resting orders have a queue");
+            let paid = q.prio.as_ref().map_or(0, |(rate, _)| *rate);
+            q.all_paid = false;
+            q.set_rates(Some((paid, Arc::clone(&rates))));
         }
         self.st.prio = Some((own_rate, rates));
         self
