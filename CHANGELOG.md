@@ -168,22 +168,15 @@
 - Maker markouts and order lifetimes keep partial fills on the displayed size grid. Proportional holdout reports count matched and unmatched lots once per order.
 - Quality reports reject backward book timestamps. Equal timestamps remain valid. Negative, infinite and Boolean quotes no longer count as valid coverage. Wide floating quotes preserve their spread without overflowing during time weighting.
 - Oxford fixture windows include conditional orders only when they enter the book and check coverage against the final entry time. The direct extractor accepts concatenated XZ streams. Node archive downloads require an integer perpetual size scale from zero through six before replacing cached files.
-
 - Policy comparisons reject Boolean sizes and limits. Priority reports use the rate charged by the simulator for half- and single-precision inputs. Exact decimal rates no longer depend on the caller’s decimal context. Paired windows share one book read per call.
 - A payment posted while marking another pool now counts toward the first pool’s margin history and liquidation check in the same step. Multi-account ledger snapshots group positions before valuation when prices and exchange rates come from plain dictionaries.
 - Order latency excludes reused identifiers and paired transfers. Intervals and replay floors require continuous chain heights. Fill records outside a selected height range follow the same rules as book changes. Repeated recognized order-log headers are rejected.
 - Order traces keep partial fills on the displayed size grid and omit cancel timing for empty cleanup removals. Holdout scores sum whole fills in tick-lots before currency conversion. Order flow widens narrow array values before arithmetic. Research and holdout inputs reject Boolean array scalars wherever Python booleans are invalid.
-
 - Policy and baseline scheduling require integer block counts. Custom quality adapters need integer nanosecond timestamps. Boolean array scalars cannot stand in for fees, prices of HYPE or priority rates. The live journal rejects incomplete schemas before setup. Inspect an interrupted legacy initialization before reusing its file. Alert rule numbers outside the supported range now raise errors.
-
 - Python order logs reject fractional and boolean IDs and timestamps. Measured reports validate send times before subtracting their origin. Action delays reject boolean flags. Order flow raises ValueError when a stream ends before its partner.
-
 - Queue fill curves require a positive integer bin count and a numeric horizon. Markouts reject text in place of numeric durations. Hourly study reports check the recorded hour and, for markouts, the coin and horizon grid. The order outcome report rejects duplicate scores for a model, horizon, coin and day.
-
 - Markout horizons require whole blocks. Research reports require a boolean to include private order traces. Holdout samples, fee inputs, delay seeds and policy clocks reject ambiguous values. Archive sweeps and walk-forward backtests reject windows that disagree with the replayed checkpoints. For first-block fills, segmented PnL attribution needs the opening midpoint when no replay is supplied.
-
 - Python strategy callbacks reject boolean order identifiers, prices and quantities. Simulation rejects boolean fees, priority rates, reference prices, latencies and seeds, and caps post-only priority rates at 100%. Measured delays require whole sample timestamps and block counts. Rolling fee cuts must be chronological even within one day. Backtest reports check replay bounds and funding timestamps.
-
 - CLI reports reject mixed directory and explicit file inputs and conflicting market selections or size precision. Research source and option JSON must contain objects with unique fields and finite numbers. MCP tools now reject extra arguments and values outside their published schemas. Refreshing a changed MCP window successfully expires its previous ID.
 - The terminal recorder refuses to initialize a nonempty database without a recognized tape schema. An explicit empty market filter now matches no markets. Execution requires a buy or sell side and a valid integer sequence when supplied. Invalid feed collections break continuity. Inexact numeric context amounts are recorded as decimal strings.
 - The offline OMS requires persistent journal and throttle files, integer writer epochs and integer lot counts. Use Ledger.step for local actions and ingest venue outcomes as evidence. Malformed transfer addresses and lot counts in the replay tail now block restart. A verified checkpoint remains the baseline for earlier events. Every restart begins inhibited.
@@ -216,16 +209,11 @@
 ### Fixed
 
 - A second run after a replay error reports the original failure. Priority reports and empty clips cannot use a partially applied block. Missing toxicity horizons return no estimate. The live ledger checks for a revised account report even if a credit arrives during reconciliation. Terminal commands preserve JSON rule thresholds and cooldowns. July progress rows use LF while readers retain existing complete CRLF rows.
-
 - Delay samples and order logs keep each observation even when a source reuses one dictionary. Delay reports accept one-pass order iterators. Malformed market tiers raise ValueError consistently.
-
 - Forecast fitting keeps near-constant features below the scaling threshold. Backtests distinguish flat trading from no fills and name the bucket duration used for inference. Metric tables preserve order identifiers and timestamps across the full unsigned range.
 - Study reports count filled order lifetimes separately when an identifier is reused. They leave a boundary midpoint at zero if its own block lacks a two-sided quote. An absent side-balanced horizon returns no estimate. Sparse recall and secondary study tables keep available point estimates when intervals cannot be computed.
-
 - Research runs isolate nested strategy settings, order archive intervals by block and check replay windows before attributing PnL. Holdout reports identify observation boundaries and preserve small unmatched quantities. Policy reports record their slice counts and fee settings. Archive reports retain the fingerprint of the selected paths. Forecast models reject coefficients that overflow their working precision or the bound on clipped scores.
-
 - Simulation records the fees, block delays and seeds it used and applies priority leads before saturating arrival blocks. Backtests preserve small fees when inventory offsets cash. Execution traces identify late cancel misses on rejected and expired orders. Shadow comparisons use accepted maker ticks, check reported liquidity roles and validate snapshot flags and depth.
-
 - CLI commands find the checkpoints of extracted archives. Execution reports signal failed stdout writes and concurrent calls keep their own help context. Forecast JSON identifies the scale and checkpoint coverage. Holdout excludes off-book pairs identified by either leg and refuses conflicting order variants. MCP loads refresh changed files, resolve a full stream name once and retain the requested simulation settings in results.
 - Terminal alerts now respect decimal thresholds and fractional cooldowns. Market reports use a consistent snapshot across pages and distinguish exact prices. A native close with no usable time occupies its block slot without supplying a price. A scheduled exchange-clock sweep stops at an untimed book. Event reports sum offsetting trades before rounding. Failed exports release their read snapshots.
 - An old rehearsal could affect a newer writer during history retrieval, cancellation or policy evaluation. Each operation now checks ownership before changing the account. A failed checkpoint revokes clearance. Repeated account cuts compare the original reports, and the ledger applies the recorded values even if the caller reuses a message. Feed capture refuses amounts that lose precision in decoding.
@@ -250,7 +238,6 @@
 - A failed order callback stops the portfolio even if another hook catches the error. A replacement can no longer slip through after a failed cancellation stops the desk.
 - Execution traces record a match before a cancellation requested by an accounting hook at the same time. A later withdrawal on that cut keeps the execution count unchanged.
 - After a replay error interrupts a batch, `Simulator::open_orders` includes immediate-or-cancel orders still waiting for their turn behind paid takers.
-
 - Execution review keeps the forward mark for fills in the opening millisecond of a replay. It calculates signed differences before rounding so an execution at the decimal midpoint has zero effective spread.
 - July batch downloads preserve good markets when another requested market has no book diffs. Remove incorrect older missing-hour notes to retry those markets. Overlapping fetches now stage their notes separately.
 - The Oxford reader and fixture extractor use the trade’s own time when another timestamp appears in nested metadata. A nested future time could cut the stream short.
@@ -286,13 +273,9 @@
 ### Changed results
 
 - Simulations attached to a warmed replay recover recent arrivals and intervals from the current window. Use Simulator::resume for continuity across windows. Detailed paid taker ranks now respect event ranges when heights share a timestamp. Fixed-width numbers no longer wrap in priority fees, policy schedules or research arithmetic. Archived trade quantities and L4 queue sizes are independent of the caller’s decimal precision.
-
 - Order flow combines changes in displayed decimal sizes before rounding. Tiny residuals can disappear or reappear. Backtests preserve small gains between offsetting markets in a shared time bucket, which can change the selected strategy.
-
 - Walk-forward comparisons count tied bootstrap draws correctly. Constant delete-one estimates no longer gain spurious variance from rounding. An undefined bootstrap cutoff no longer yields a numeric significance claim. Node recall totals labeled BTC, ETH and SOL exclude other markets. Historical queue bands now use exact lot counts.
-
 - Bad-fill features now use the age at the previous block close. The old calculation included the wait for the fill block. On the SOL fixture, 628 of 722 scores changed and the mean fell from 0.434668 to 0.434536. The [July coefficients and published results](docs/order-outcomes.md) still reflect the original age convention. The first-block spread calculation now uses the opening book, which can move value between spread and markout without changing net PnL.
-
 - The latency study counts a sweep when fills remove every order present at the start of the block. A new order added or canceled during that block no longer masks the sweep. Fixed-notional quotes round half-lot ties up at the initial midpoint even for wide decimal scales. Sizing waits for a positive bid and ask. The historical study has not been rerun.
 - Equal queue depths share a fill-curve bin. Cohort recovery includes exact 50% and 90% ties. Lead-lag correlation is undefined when either return series is constant.
 - Measured delays wrap consistently even when the recording ends at the largest representable timestamp.
@@ -300,13 +283,9 @@
 ### Faster
 
 - Python replay moves the verified seed, releases discarded event storage and computes marks without building full tables. Quality reports and order flow read fewer columns. Delay lookups, queue joins and simulator forks copy less data. Extending both histories while a parent is alive can cost more. Bootstrap grouping uses fewer temporary integers and skips redundant work for constant and single-change paths.
-
 - Study jackknives combine prefixes and suffixes in linear time. Reordered sums can change the last digits. Benchmarks select the two bootstrap endpoints directly. Node reports reuse intervals, forecasts score constant probabilities from counts, and sparse walk-forward resampling skips zero contributions.
-
 - Prediction rows reuse queue positions within a book snapshot. Scoring resolves feature positions once, and holdout breakdowns reuse verified totals and midpoint columns. Order histories avoid repeated book reconstruction, receipt grids skip stale periods and backtest intervals avoid repeating a correlation calculation.
-
 - The simulator compacts batched replacements once per phase, reuses repeated priority rankings, skips idle maker work and collects fill heights during replay. Repeated seed sweeps reuse measured delay summaries. Fee accounting groups volume by scale, and execution traces copy fill fields once. Small batches and mixed-rate workloads can see less benefit or run slightly slower.
-
 - Forecast fitting reuses accepted losses and shuffles labels without copying full rows. Holdout sweeps traverse marketable levels once and decode opening status objects directly. Fill review preserves original records without cloning them. Short MCP queue histories retain only the requested prefix.
 - Historical replay skips warmup for markets with no applicable rules. Scheduled execution reuses live queue changes within one read transaction. Terminal reports reuse endpoint price maps and print amounts. Tape pages are decoded while reading rows to reduce peak memory.
 - The offline OMS looks up unapplied fills through a partial index, reads outstanding cancellations in one query and reuses repeated amounts within a fill frame. Restart compares ordered rows without copying both projections into Python lists. Recovery lookups can read committed orders during a write.
@@ -323,7 +302,6 @@
 - First-outcome labels use an order index for same-block removals. Cancellation statistics and signed flow track histories for traded IDs only.
 - Venue withdrawals check pending instructions when they are fewer than historical orders. Mixed gateway batches check client flags with a single index per reply.
 - Admission reuses the expected market definition at equal receipt times. Clock checks reuse the time bounds calculated for a new frame and still check again at decision time.
-
 - Hedge replay now tracks depletion only at consumed prices. A partial snapshot no longer copies every untouched price seen earlier in the tape.
 - Replay window metadata now reads the first and last retained events directly from the native session. This avoids exporting event columns repeatedly to locate the last row.
 - Funding keeps one upcoming fill and skips fill reconstruction when no payment falls in the replay.
