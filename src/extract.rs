@@ -699,7 +699,10 @@ pub fn extract(
     let (seed, ends) = plan(&cks, o)?;
     let from = cks[seed].0 + 1;
     let heights: Vec<u64> = ends.iter().map(|&i| cks[i].0).collect();
-    fs::create_dir_all(out.join("checkpoints"))?;
+    // Two extracts can both observe an empty destination while planning.
+    // Claim the checkpoints directory before opening any shared file.
+    fs::create_dir_all(out)?;
+    fs::create_dir(out.join("checkpoints"))?;
 
     let mut streams = vec![Stream::Diffs, Stream::Fills];
     if !input.statuses.is_empty() {
