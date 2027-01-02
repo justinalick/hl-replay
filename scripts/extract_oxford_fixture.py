@@ -44,12 +44,14 @@ import gzip
 import hashlib
 import json
 import lzma
+import os
 import shutil
 import struct
 import subprocess
 import sys
 import re
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 RECORD = struct.Struct("<QIBBBIIQIiBBBBBBBII")  # SCHEMA.md section 1
@@ -111,19 +113,6 @@ class GzipDecoder:
         return self.decoder.eof
 
 
-class Local:
-    """A local member file with the interface of a curl process."""
-
-    def __init__(self, path):
-        self.stdout = open(path, "rb")
-
-    def kill(self):
-        self.stdout.close()
-
-    def wait(self):
-        return 0
-
-
 def curl(url, byte_range=None):
     cmd = ["curl", "-sSfL", "--retry", "3"]
     if byte_range:
@@ -159,6 +148,29 @@ def find_tar_member(url, member, max_hops=800):
     sys.exit(f"member {member} not found in {url}")
 
 
+@contextmanager
+def transfer(url, byte_range=None):
+    """A cutoff or a decode error can leave curl blocked on its pipe."""
+    p = curl(url) if byte_range is None else curl(url, byte_range)
+    try:
+        with p.stdout as source:
+            yield source
+    finally:
+        p.kill()
+        p.wait()
+
+
+@contextmanager
+def member_stream(url, folder, member):
+    if MIRROR:
+        with (MIRROR / folder / member).open("rb") as source:
+            yield source, None, os.fstat(source.fileno()).st_size
+    else:
+        start, size = find_tar_member(url, member)
+        with transfer(url, (start, start + size - 1)) as source:
+            yield source, start, size
+
+
 def stream_statuses(coin, date, hour, seconds):
     """Return (window records, first ts, cutoff ts, open-oid -> ts)."""
     url = BASE + f"{coin.lower()}_orders_202512.tar.xz/content"
@@ -166,13 +178,9 @@ def stream_statuses(coin, date, hour, seconds):
     if MIRROR:
         path = MIRROR / "orders" / member
         with path.open("rb") as fh:
-            return statuses_from(fh, seconds, path.stat().st_size)
-    p = curl(url)
-    try:
-        return read_status_tar(xz_blocks(p.stdout), member, seconds)
-    finally:
-        p.kill()
-        p.wait()
+            return statuses_from(fh, seconds, os.fstat(fh.fileno()).st_size)
+    with transfer(url) as source:
+        return read_status_tar(xz_blocks(source), member, seconds)
 
 
 def xz_blocks(source):
@@ -360,13 +368,12 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     follows it before the stop: then the cut moves back to it. Returns why
     the stream stopped.
     """
+    with member_stream(DIFFS_TAR, "book_diffs", f"{date}/ex{hour}.gz") as (source, start, size):
+        return read_diffs(source, start, size, coin, max_open_oid, window)
+
+
+def read_diffs(source, start, size, coin, max_open_oid, window):
     entries, terminal, fills, late = window
-    if MIRROR:
-        path = MIRROR / "book_diffs" / date / f"ex{hour}.gz"
-        start, size, p = None, path.stat().st_size, Local(path)
-    else:
-        start, size = find_tar_member(DIFFS_TAR, f"{date}/ex{hour}.gz")
-        p = curl(DIFFS_TAR, (start, start + size - 1))
     gz = GzipDecoder(size)
     buf = b""
     items = []  # (line kept, kind, oid) of the coin, in stream order
@@ -375,7 +382,7 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
     candidate = None  # first unmatched update since the last dated diff
     stop = None
     while stop is None:
-        chunk = p.stdout.read(CHUNK)
+        chunk = source.read(CHUNK)
         if not chunk and not gz.eof:
             sys.exit("diffs: gzip member is truncated")
         if not chunk:
@@ -417,8 +424,6 @@ def stream_diffs(coin, date, hour, max_open_oid, window):
                 del r["user"]
                 kept = json.dumps(r, separators=(",", ":")).encode()
             items.append((kept, kind, oid))
-    p.kill()
-    p.wait()
     if candidate is not None:
         items = items[:candidate]
         stop = "update"
@@ -462,12 +467,11 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     after the cutoff, which tell a fill past the window from one inside it.
     """
     url = BASE + f"trades_{date[:4]}_{date[4:6]}.tar/content"
-    if MIRROR:
-        path = MIRROR / "trades" / date / f"{hour}.gz"
-        start, size, p = None, path.stat().st_size, Local(path)
-    else:
-        start, size = find_tar_member(url, f"{date}/{hour}.gz")
-        p = curl(url, (start, start + size - 1))
+    with member_stream(url, "trades", f"{date}/{hour}.gz") as (source, start, size):
+        return read_trades(source, start, size, coin, cutoff)
+
+
+def read_trades(source, start, size, coin, cutoff):
     gz = GzipDecoder(size)
     buf = b""
     out = []
@@ -477,7 +481,7 @@ def stream_trades(coin, date, hour, t_first, cutoff):
     late = set()
     done = False
     while not done:
-        chunk = p.stdout.read(CHUNK)
+        chunk = source.read(CHUNK)
         if not chunk and not gz.eof:
             sys.exit("trades: gzip member is truncated")
         if not chunk and gz.remaining:
@@ -522,8 +526,6 @@ def stream_trades(coin, date, hour, t_first, cutoff):
             kept["side_info"] = [{k: s[k] for k in SIDE_INFO_KEYS} for s in r["side_info"]]
             twap += any(s["twap_id"] is not None for s in r["side_info"])
             out.append(json.dumps(kept, separators=(",", ":")).encode())
-    p.kill()
-    p.wait()
     return out, twap, late, (start, size)
 
 
