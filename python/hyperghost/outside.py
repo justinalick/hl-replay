@@ -167,7 +167,8 @@ class Feed:
     def from_replay(cls, replay, *, block_seen: str | float = "node") -> Feed:
         """The best bid and ask of another Hyperliquid market, one row per
         block that touches it: a ``NodeReplay``, an ``OxfordReplay``, or
-        consecutive windows of one market. ``block_seen`` is as in
+        consecutive windows of one market. For multiple Oxford windows,
+        use one verified July stretch. ``block_seen`` is as in
         :func:`simulate`. A hedge on it fills at the worse of the quotes
         after the last block stamped before it arrives and after the next
         one, since the data does not say where in a block it would land."""
@@ -181,8 +182,10 @@ class Feed:
                 raise ValueError(f"a replay feed must cover one market: {market} then {r._coin}")
             market = r._coin
             bounds = r._session.node_bounds
+            if bounds is None:
+                bounds = getattr(r, "_joined_bounds", None)
             seed, stop = bounds if bounds is not None else (None, None)
-            if i and seed != end:
+            if i and (seed is None or seed != end):
                 raise ValueError("a replay feed needs consecutive windows meeting at a common checkpoint")
             end = stop
             stamps, seen = _clock(r, block_seen)

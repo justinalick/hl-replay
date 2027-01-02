@@ -1739,7 +1739,8 @@ def simulate_segments(
 
     Hours of the July 2026 dataset can be run the same way:
     :func:`hyperghost.data.july_2026_stretches` yields them already joined
-    and checked. An :class:`OxfordReplay` you loaded yourself cannot be a
+    and checked. Use consecutive windows from one iteration of a single
+    stretch. An :class:`OxfordReplay` you loaded yourself cannot be a
     window, since nothing shows that two of them meet.
 
     A gap is never crossed silently: if a window does not start at the
@@ -1770,12 +1771,18 @@ def _segments(windows, runs, *, cancel_timing="before_takers", maker_fee=0.0, ta
     last = []
 
     def each():
+        previous = None
         for r in windows:
             node = isinstance(r, NodeReplay)
             if not node and not isinstance(r, OxfordReplay):
                 raise TypeError(f"windows must be NodeReplay objects or joined hours, not {type(r).__name__}")
             if seen and r._coin != seen[0]["market"]:
                 raise ValueError(f"every window must be one market: {seen[0]['market']} then {r._coin}")
+            joined = getattr(r, "_joined_bounds", None)
+            if joined is not None and previous is not None:
+                if joined[0] != previous:
+                    raise ValueError("window does not continue the same stretch of hours")
+            previous = joined[1] if joined is not None else None
             h0, t0, h1, t1 = r._first_last()
             x = {"market": r._coin, "report": r.report}
             if node:

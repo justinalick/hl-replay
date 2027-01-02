@@ -42,10 +42,14 @@ class Stretch:
         if self._first is None:
             raise RuntimeError("a stretch can be iterated over once: ask for the stretches again")
         session, self._first = self._first, None
+        # Window ordinals restart in every group. Share a lightweight
+        # identity only across windows verified in this one continuous run.
+        chain = object()
         end = self._i + self._count
         while True:
             r = hyperghost.OxfordReplay.__new__(hyperghost.OxfordReplay)
             r._coin, r._session, r._loader = self.market, session, "data.july_2026_stretches"
+            r._joined_bounds = (chain, self._i), (chain, self._i + 1)
             before = session.without_events()
             del session
             self.hours += [_name(x["hour"]) for x in self._all[self._i]]
