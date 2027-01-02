@@ -58,7 +58,9 @@
 //! its own, one per stream: [`Live::poll`] returns without new blocks until
 //! it is done. A damaged hour is an error from `poll` once every block
 //! before it is served, and is checked again by later polls. The hour is
-//! decoded twice in all, the second time as it is read. A
+//! decoded twice in all, the second time as it is read. Startup checks
+//! the preceding nonempty hour for overlapping blocks too. A compressed
+//! predecessor requires both passes even when there is no overlap. A
 //! reseed from a checkpoint reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
@@ -749,15 +751,23 @@ impl Tail {
     /// Start reading at the hourly file holding block `from`.
     fn seek(&mut self, from: u64) -> io::Result<()> {
         let files = hourly(&self.dir)?;
+        // A restart can repeat a window block across the hour boundary.
+        // Keep one nonempty neighbour as NodeDir does, so the first copy
+        // participates in duplicate and conflict checks. For a compressed
+        // neighbour this requires checking and reading that hour too.
         let mut pick = None;
+        let mut previous = None;
         for (i, f) in files.iter().enumerate() {
             match first_block(f)? {
-                Some(b) if b <= from => pick = Some(i),
+                Some(b) if b <= from => previous = pick.replace(i),
                 Some(_) => break,
                 None => {}
             }
         }
-        let pick = pick.unwrap_or(0);
+        let pick = match previous {
+            Some(i) if may_overlap(&files[i], from)? => i,
+            _ => pick.unwrap_or(0),
+        };
         self.start = from;
         self.next = None;
         self.hashes.clear();
@@ -771,14 +781,6 @@ impl Tail {
         self.retry = None;
         if let Some(p) = files.get(pick) {
             self.open(p.clone())?;
-            if self.growing {
-                // Skip to near `from` instead of reading the hour from its
-                // top (an all-coin hour of diffs is gigabytes).
-                let mut f = File::open(p)?;
-                let at = line_before(&mut f, from)?;
-                f.seek(io::SeekFrom::Start(at))?;
-                self.src = Some(Box::new(f));
-            }
         } else {
             self.path = None;
             self.src = None;
@@ -788,8 +790,14 @@ impl Tail {
 
     fn open(&mut self, p: PathBuf) -> io::Result<()> {
         let growing = growing(&p);
-        let file = File::open(&p)?;
+        let mut file = File::open(&p)?;
         if growing {
+            // Until we reach the requested block, seek near it in both
+            // the neighbour and the selected hour (each can be gigabytes).
+            if self.next.is_none() && self.start > 0 {
+                let at = line_before(&mut file, self.start)?;
+                file.seek(io::SeekFrom::Start(at))?;
+            }
             self.src = Some(Box::new(file));
         } else {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -1310,6 +1318,22 @@ fn near_last_block(p: &Path) -> io::Result<Option<u64>> {
     let mut f = File::open(p)?;
     let at = line_before(&mut f, u64::MAX)?;
     block_at(&mut f, at)
+}
+
+/// A rollover may repeat a block from the preceding hour. A compressed
+/// file or a partial final line cannot be ruled out by the last full line.
+fn may_overlap(path: &Path, from: u64) -> io::Result<bool> {
+    if !growing(path) {
+        return Ok(true);
+    }
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    file.seek(io::SeekFrom::End(-1))?;
+    let mut end = [0];
+    file.read_exact(&mut end)?;
+    Ok(end[0] != b'\n' || last_complete_block(path)?.is_none_or(|last| last >= from))
 }
 
 /// Whether the node may still append to this file (it is not compressed).
@@ -4706,6 +4730,73 @@ mod seek_tests {
             );
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn seek_checks_repeated_blocks_across_hours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ck = root.join("ck");
+        std::fs::create_dir(&ck).unwrap();
+        let record = |h, sec| {
+            format!(r#"{{"block_time":"2027-01-01T09:59:{sec}","block_number":{h},"events":[]}}"#)
+                + "\n"
+        };
+        for (sec, seed) in [(59, 123_456), (58, 123_456), (59, 123_457)] {
+            std::fs::write(ck.join(format!("{seed}.json")), r#"[["SOL",[[],[]]]]"#).unwrap();
+            for stream in ["fills", "raw_book_diffs"] {
+                let day = root.join(format!("node_{stream}_by_block/hourly/20270101"));
+                std::fs::create_dir_all(&day).unwrap();
+                std::fs::write(day.join("9"), record(123_456, 57) + &record(123_457, 58)).unwrap();
+                std::fs::write(day.join("10"), record(123_457, sec) + &record(123_458, 59))
+                    .unwrap();
+            }
+            let mut cfg = LiveConfig::new(root, &ck, &[("SOL", Scale::perp(2))]);
+            cfg.watch = false;
+            let mut live = Live::open(cfg).unwrap();
+            live.poll().unwrap();
+            assert_eq!(live.head().unwrap().0, 123_458);
+            if sec == 59 && seed == 123_456 {
+                assert!(matches!(
+                    live.health(),
+                    Health::Resyncing { need: 123_457, .. }
+                ));
+                assert!(live.loading.is_none());
+            } else {
+                assert!(live.loading.is_some());
+            }
+            for (_, counts) in live.stream_counts() {
+                assert_eq!(counts.duplicates, u64::from(seed == 123_456));
+                assert_eq!(counts.received, 123_458 - seed);
+            }
+        }
+    }
+
+    #[test]
+    fn seek_detects_a_rewind_from_before_the_window_after_a_compressed_hour() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = tmp.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let line = |h, sec| {
+            format!(r#"{{"block_time":"2027-01-01T09:59:{sec}","block_number":{h},"events":[]}}"#)
+                + "\n"
+        };
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all((line(110, 57) + &line(111, 58)).as_bytes())
+            .unwrap();
+        std::fs::write(day.join("9.gz"), z.finish().unwrap()).unwrap();
+        std::fs::write(day.join("10"), line(110, 57) + &line(111, 59)).unwrap();
+        let mut tail = Tail::new(Stream::Fills, tmp.path().to_owned());
+        tail.seek(111).unwrap();
+        let mut trouble = vec![];
+        let start = Instant::now();
+        while tail.archive.is_some() || tail.path.as_deref() != Some(&day.join("10")) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tail.poll(usize::MAX, false, &mut vec![], &mut trouble)
+                .unwrap();
+            std::thread::yield_now();
+        }
+        assert!(matches!(&trouble[..], [Trouble::Conflict(111)]));
     }
 
     #[test]
