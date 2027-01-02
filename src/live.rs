@@ -58,10 +58,11 @@
 //! its own, one per stream: [`Live::poll`] returns without new blocks until
 //! it is done. A damaged hour is an error from `poll` once every block
 //! before it is served, and is checked again by later polls. The hour is
-//! decoded twice in all, the second time as it is read. Startup checks
-//! the preceding nonempty hour for overlapping blocks too. A compressed
-//! predecessor requires both passes even when there is no overlap. A
-//! reseed from a checkpoint reads no file again.
+//! normally decoded twice, the second time as it is read. Startup also
+//! checks the preceding nonempty hour for overlapping blocks. When
+//! seeking into the latest growing hour, the validator can retain a
+//! predecessor suffix under 1 MiB to avoid a second pass over that file.
+//! A reseed reads no file again.
 //!
 //! A stall (one stream behind the others, or no new block, for
 //! [`LiveConfig::stall`]) is reported ([`Note::Stall`]) and the book
@@ -680,7 +681,7 @@ struct Tail {
     dir: PathBuf,
     path: Option<PathBuf>,
     src: Option<Box<dyn Read>>,
-    archive: Option<Receiver<io::Result<File>>>,
+    archive: Option<Receiver<io::Result<CheckedHour>>>,
     /// A damaged hour, reported once every line before it was taken.
     archive_error: Option<io::Error>,
     /// The hour to check again after that report: it may be repaired.
@@ -754,7 +755,7 @@ impl Tail {
         // A restart can repeat a window block across the hour boundary.
         // Keep one nonempty neighbour as NodeDir does, so the first copy
         // participates in duplicate and conflict checks. For a compressed
-        // neighbour this requires checking and reading that hour too.
+        // neighbour check for overlap during validation.
         let mut pick = None;
         let mut previous = None;
         for (i, f) in files.iter().enumerate() {
@@ -764,6 +765,10 @@ impl Tail {
                 None => {}
             }
         }
+        // A compressed latest hour can require the highest skipped block
+        // for checkpoint recovery. Only discard a predecessor's prefix
+        // when the selected hour is the last file and is already growing.
+        let plain_latest = pick.is_some_and(|i| i + 1 == files.len() && growing(&files[i]));
         let pick = match previous {
             Some(i) if may_overlap(&files[i], from)? => i,
             _ => pick.unwrap_or(0),
@@ -780,7 +785,10 @@ impl Tail {
         self.archive_error = None;
         self.retry = None;
         if let Some(p) = files.get(pick) {
-            self.open(p.clone())?;
+            self.open_hour(
+                p.clone(),
+                (plain_latest && previous == Some(pick)).then_some(from),
+            )?;
         } else {
             self.path = None;
             self.src = None;
@@ -789,6 +797,10 @@ impl Tail {
     }
 
     fn open(&mut self, p: PathBuf) -> io::Result<()> {
+        self.open_hour(p, None)
+    }
+
+    fn open_hour(&mut self, p: PathBuf, predecessor_from: Option<u64>) -> io::Result<()> {
         let growing = growing(&p);
         let mut file = File::open(&p)?;
         if growing {
@@ -808,7 +820,7 @@ impl Tail {
                 .name("validate-hour".into())
                 .spawn(move || {
                     placement::keep_to(cpus);
-                    let result = check_hour(file, &name, || {});
+                    let result = check_hour(file, &name, predecessor_from, || {});
                     let _ = tx.send(result);
                     if let Some(w) = wake {
                         let _ = w.try_send(());
@@ -869,7 +881,12 @@ impl Tail {
                         self.last_line = now;
                         return Ok(());
                     }
-                    Ok(Ok(file)) => {
+                    Ok(Ok(CheckedHour::Suffix(bytes))) => {
+                        // The worker consumed the skipped records on our behalf.
+                        self.last_line = now;
+                        self.src = Some(Box::new(io::Cursor::new(bytes)));
+                    }
+                    Ok(Ok(CheckedHour::Replay(file))) => {
                         let path = self.path.as_deref().expect("the hour checked");
                         self.src = Some(decode_hour(file, path)?);
                     }
@@ -1066,15 +1083,27 @@ impl Tail {
     }
 }
 
+enum CheckedHour {
+    Replay(File),
+    /// Highest skipped record, then all bytes we cannot discard.
+    Suffix(Vec<u8>),
+}
+
 /// Decode a finished compressed hour to its end ([`node::open`] checks every
 /// gzip CRC and every zstd frame and its checksum), then hand it back
-/// rewound, to be decoded again as it is read. Nothing is unpacked to disk.
+/// rewound or return the relevant bytes directly for a predecessor.
+/// Nothing is unpacked to disk.
 ///
 /// The check and the read use one open file (audit R4b), so the bytes served
 /// are the bytes checked even if the path is replaced meanwhile. A file
 /// changed in place under us is not guarded. `between` runs after the check
 /// (tests).
-fn check_hour(mut f: File, p: &Path, between: impl FnOnce()) -> io::Result<File> {
+fn check_hour(
+    mut f: File,
+    p: &Path,
+    predecessor_from: Option<u64>,
+    between: impl FnOnce(),
+) -> io::Result<CheckedHour> {
     let context = |e: io::Error| {
         let msg = e.to_string();
         let shown = p.display().to_string();
@@ -1091,16 +1120,64 @@ fn check_hour(mut f: File, p: &Path, between: impl FnOnce()) -> io::Result<File>
     {
         // A clone shares the file offset: finish with it before rewinding.
         let mut r = decode_hour(f.try_clone()?, p).map_err(context)?;
+        if let Some(from) = predecessor_from {
+            if let Some(bytes) = predecessor_suffix(&mut r, from).map_err(context)? {
+                return Ok(CheckedHour::Suffix(bytes));
+            }
+        }
+        // A possible overlap still needs the rest of every frame checked.
         io::copy(&mut r, &mut io::sink()).map_err(context)?;
     }
     between();
     f.seek(io::SeekFrom::Start(0))?;
-    Ok(f)
+    Ok(CheckedHour::Replay(f))
 }
 
-fn decode_hour(f: File, p: &Path) -> io::Result<Box<dyn Read>> {
+/// Discard only records `Tail::line` would ignore, using the same Head
+/// schema. Preserve malformed and unterminated records for normal handling.
+/// A long line or suffix falls back to replay. Only return bytes after
+/// reaching EOF, including all frame and checksum checks.
+fn predecessor_suffix(mut r: impl io::BufRead, from: u64) -> io::Result<Option<Vec<u8>>> {
+    const LIMIT: usize = 1 << 20;
+    // Keep the highest skipped record for startup recovery. The newest
+    // hour may have changed since the checkpoint was selected, and can
+    // start with a rewind that would hide the true end of this hour.
+    let mut peak = Vec::new();
+    let mut highest = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = r.by_ref().take(LIMIT as u64).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(Some(peak));
+        }
+        if n == LIMIT {
+            return Ok(None);
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if let Ok(h) = serde_json::from_slice::<Head<'_>>(&line) {
+            if h.block_number < from {
+                if highest.is_none_or(|old| h.block_number > old) {
+                    highest = Some(h.block_number);
+                    std::mem::swap(&mut peak, &mut line);
+                }
+                continue;
+            }
+        }
+        if peak.len() + n >= LIMIT {
+            return Ok(None);
+        }
+        peak.extend_from_slice(&line);
+        r.take((LIMIT - peak.len()) as u64).read_to_end(&mut peak)?;
+        return Ok((peak.len() < LIMIT).then_some(peak));
+    }
+}
+
+fn decode_hour(f: File, p: &Path) -> io::Result<Box<dyn io::BufRead>> {
     match node::open_file(f, p) {
-        Ok(r) => Ok(Box::new(r)),
+        Ok(r) => Ok(r),
         Err(node::NodeError::Io(e)) => Err(e),
         Err(e @ node::NodeError::Record { .. }) => Err(io::Error::other(e.to_string())),
     }
@@ -4559,6 +4636,78 @@ mod tests {
     }
 
     #[test]
+    fn predecessor_keeps_the_first_relevant_line_and_all_later_bytes() {
+        let low = br#"{"events":[{"block_number":101}],"block_number":99,"block_time":"t"}"#;
+        let high = br#"{"events":[{"block_number":1}],"block_number":100,"block_time":"t"}"#;
+        let prefix = [low.as_slice(), b"\r\n \n"].concat();
+        for tail in [
+            vec![],
+            low.to_vec(),
+            high.to_vec(),
+            [high.as_slice(), b"\n", low].concat(),
+            b"broken\n".to_vec(),
+            b"partial".to_vec(),
+            br#"{"block_number":1,"events":[]}"#.to_vec(),
+        ] {
+            let bytes = [prefix.as_slice(), &tail].concat();
+            let rest = if tail == low { &[][..] } else { &tail };
+            let expected = [low.as_slice(), b"\r\n", rest].concat();
+            let reader = io::BufReader::with_capacity(7, bytes.as_slice());
+            assert_eq!(predecessor_suffix(reader, 100).unwrap().unwrap(), expected);
+        }
+        // A plain successor can arrive between startup discovery and
+        // seek. A rewind must not erase the greatest skipped height.
+        let rewind = [low.as_slice(), b"\n", high, b"\n", low].concat();
+        assert_eq!(
+            predecessor_suffix(rewind.as_slice(), 101).unwrap().unwrap(),
+            [high.as_slice(), b"\n"].concat()
+        );
+        for start in [b"".as_slice(), b"broken\n"] {
+            let mut long = start.to_vec();
+            long.resize(1 << 20, b' ');
+            assert!(predecessor_suffix(long.as_slice(), 100).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn only_a_growing_latest_hour_allows_discarding_the_predecessor_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("20270101");
+        std::fs::create_dir(&day).unwrap();
+        let row = b"{\"block_number\":1,\"block_time\":\"t\",\"events\":[]}\n";
+        std::fs::write(day.join("9.gz"), gz(row)).unwrap();
+        let checked = || {
+            let mut tail = Tail::new(Stream::Fills, dir.path().to_owned());
+            tail.seek(2).unwrap();
+            assert_eq!(tail.path.unwrap(), day.join("9.gz"));
+            tail.archive
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap()
+        };
+        std::fs::write(day.join("10"), row).unwrap();
+        assert!(matches!(checked(), CheckedHour::Suffix(bytes) if bytes == row));
+        std::fs::remove_file(day.join("10")).unwrap();
+        std::fs::write(day.join("10.gz"), gz(row)).unwrap();
+        assert!(matches!(checked(), CheckedHour::Replay(_)));
+    }
+
+    #[test]
+    fn predecessor_checks_every_gzip_member_even_when_skipping_or_buffering() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("16.gz");
+        let row = b"{\"block_number\":1,\"block_time\":\"t\",\"events\":[]}\n";
+        let mut broken = gz(row);
+        let crc = broken.len() - 8;
+        broken[crc] ^= 1;
+        std::fs::write(&p, [gz(row), broken].concat()).unwrap();
+        for from in [1, 2] {
+            assert!(check_hour(File::open(&p).unwrap(), &p, Some(from), || {}).is_err());
+        }
+    }
+
+    #[test]
     fn a_checked_hour_serves_the_bytes_it_checked() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("16.gz");
@@ -4569,16 +4718,18 @@ mod tests {
         bad[n - 8] ^= 0xff; // the CRC
         let swap = dir.path().join("swap.gz");
         std::fs::write(&swap, &bad).unwrap();
-        let f = check_hour(File::open(&p).unwrap(), &p, || {
+        let CheckedHour::Replay(f) = check_hour(File::open(&p).unwrap(), &p, None, || {
             std::fs::rename(&swap, &p).unwrap();
         })
-        .unwrap();
+        .unwrap() else {
+            panic!("expected replay")
+        };
         let mut r = decode_hour(f, &p).unwrap();
         let mut got = Vec::new();
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, good);
         // And a damaged hour is refused before any of it is read.
-        assert!(check_hour(File::open(&p).unwrap(), &p, || {}).is_err());
+        assert!(check_hour(File::open(&p).unwrap(), &p, None, || {}).is_err());
     }
 }
 
