@@ -63,8 +63,8 @@ impl MarketCursor {
         }
         let replay = Replay::new(session.seed.clone(), &[], session.cfg);
         let mut sim = Simulator::unverified(replay, cfg).with_order_rules(session.scale);
-        if let Some(p) = &session.paid {
-            sim = sim.with_paid_takers(p.iter().copied());
+        if session.paid.is_some() {
+            sim = sim.with_paid_taker_heights(session.paid_heights.iter().copied());
         }
         if let Some(r) = &alo_rates {
             sim = sim.with_alo_priority(alo_rate, r.inner.rate_map());

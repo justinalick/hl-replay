@@ -1043,10 +1043,12 @@ struct State {
     /// When set, orders that break Hyperliquid's order rules are rejected
     /// on submission ([`Simulator::with_order_rules`]).
     rules: Option<Scale>,
-    /// Block times of the blocks where a historical taker paid a priority
+    /// Times or, when `paid_by_height` is set, heights with a historical priority
     /// fee ([`Simulator::with_paid_takers`]). `None`: unknown.
     /// Forks share both histories until a later window adds entries.
     paid: Option<Arc<FxHashSet<u64>>>,
+    paid_by_height: bool,
+    current_height: Option<u64>,
     /// [`Simulator::with_taker_priority`]: the takers that paid, by block
     /// time. `None`: not given.
     ranked: Option<Arc<RankedByTime>>,
@@ -1106,8 +1108,16 @@ impl State {
     fn takers_go_last(&self, b: &Batch) -> bool {
         // Ranked arrivals also establish payment, even when a resumed
         // window only supplied detailed ranks and no block summary.
+        let key = if self.paid_by_height {
+            self.current_height
+        } else {
+            Some(b.ts_ns)
+        };
         b.ts_ns >= PRIORITY_FEES_LIVE_NS
-            && (self.paid.as_ref().is_none_or(|p| p.contains(&b.ts_ns))
+            && (self
+                .paid
+                .as_ref()
+                .is_none_or(|p| key.is_none_or(|k| p.contains(&k)))
                 || self
                     .ranked
                     .as_ref()
@@ -1214,11 +1224,24 @@ impl SimCarry {
     /// the next window ([`Simulator::with_paid_takers`]). Adding to a
     /// simulator that was never told which takers paid starts the set.
     pub fn add_paid_takers(&mut self, block_times: impl IntoIterator<Item = u64>) {
+        if self.st.paid_by_height {
+            self.st.paid = None;
+            self.st.paid_by_height = false;
+        }
         let paid = self.st.paid.get_or_insert_with(Arc::default);
         let mut times = block_times.into_iter().peekable();
         if times.peek().is_some() {
             Arc::make_mut(paid).extend(times);
         }
+    }
+
+    /// Replace the paid heights for a new node window. Its sequence
+    /// numbers may restart at zero, so also discard the previous ranks.
+    /// Supply any new ranks with [`Self::add_ranked_takers`] afterwards.
+    pub fn replace_paid_taker_heights(&mut self, heights: impl IntoIterator<Item = u64>) {
+        self.st.paid_by_height = true;
+        self.st.paid = Some(Arc::new(heights.into_iter().collect()));
+        self.st.ranked = None;
     }
 
     /// Add the takers of the next window that paid, for a simulator given
@@ -1368,7 +1391,17 @@ impl<'a> Simulator<'a> {
     /// them in every block from the launch: the conservative bound.
     #[must_use]
     pub fn with_paid_takers(mut self, block_times: impl IntoIterator<Item = u64>) -> Self {
+        self.st.paid_by_height = false;
         self.st.paid = Some(Arc::new(block_times.into_iter().collect()));
+        self
+    }
+
+    /// As [`Self::with_paid_takers`], keyed by node height to separate
+    /// blocks with identical timestamps. Without heights assume payment.
+    #[must_use]
+    pub fn with_paid_taker_heights(mut self, heights: impl IntoIterator<Item = u64>) -> Self {
+        self.st.paid_by_height = true;
+        self.st.paid = Some(Arc::new(heights.into_iter().collect()));
         self
     }
 
@@ -1905,6 +1938,9 @@ impl<'a> Simulator<'a> {
     /// input and after the first error.
     pub fn step(&mut self) -> Option<Result<Block, ReplayError>> {
         if !self.st.pending.is_empty() {
+            if self.st.paid_by_height {
+                self.st.current_height = self.replay.events().get(self.replay.position())?.block;
+            }
             if let Some(ranks) = &self.st.ranked {
                 let events = self.replay.events();
                 let start = self.replay.position();

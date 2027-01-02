@@ -97,6 +97,7 @@ struct Session {
     paid: Option<Arc<Vec<u64>>>,
     /// The takers that paid, in the same data.
     paid_takers: Arc<Vec<PaidTaker>>,
+    paid_heights: Arc<Vec<u64>>,
     seed: Book,
     cfg: ReplayConfig,
     scale: Scale,
@@ -162,6 +163,7 @@ fn oxford_session(
         events: Arc::new(joined.events),
         paid: None,
         paid_takers: Arc::default(),
+        paid_heights: Arc::default(),
         seed,
         cfg: ReplayConfig::default(),
         scale,
@@ -367,7 +369,9 @@ fn load_node(
     if let Some(st) = statuses {
         reader = reader.statuses(open(&st)?).map_err(err)?;
     }
-    let data = reader.read(open(&diffs)?, open(&fills)?).map_err(err)?;
+    let (mut data, mut paid_heights) = reader
+        .read_with_paid_heights(open(&diffs)?, open(&fills)?)
+        .map_err(err)?;
     let (window, r) = node::verified_replay(&data, &cks, ReplayConfig::default()).map_err(err)?;
     let seed = window.into_replay().into_book();
     // The verified replay ends at the last checkpoint compared; blocks
@@ -376,8 +380,18 @@ fn load_node(
     let kept = events.partition_point(|e| e.block.is_some_and(|b| b <= r.verified_to));
     if kept < events.len() {
         events.truncate(kept);
+        // Ranks refer to window-local event sequence numbers.
+        data.paid_takers.retain(|p| p.last_seq < kept as u64);
+        data.paid_takers.shrink_to_fit();
         // Do not charge sweep preflight for a discarded archive suffix.
         events.shrink_to_fit();
+    }
+    let covered = paid_heights.partition_point(|h| *h <= r.verified_to);
+    if covered < paid_heights.len() {
+        paid_heights.truncate(covered);
+        data.paid_taker_blocks.truncate(covered);
+        paid_heights.shrink_to_fit();
+        data.paid_taker_blocks.shrink_to_fit();
     }
     Ok(Session {
         seams: None,
@@ -386,6 +400,7 @@ fn load_node(
         statuses_given: reader.has_status_lines(),
         paid: Some(Arc::new(data.paid_taker_blocks)),
         paid_takers: Arc::new(data.paid_takers),
+        paid_heights: Arc::new(paid_heights),
         events: Arc::new(events),
         seed,
         cfg: ReplayConfig {
@@ -439,6 +454,7 @@ impl Session {
     fn node_buffer_bytes(&self) -> usize {
         self.seed.heap_bytes()
             + self.events.capacity() * size_of::<Event>()
+            + self.paid_heights.capacity() * size_of::<u64>()
             + self.paid_takers.capacity() * size_of::<PaidTaker>()
             + self
                 .paid
@@ -481,6 +497,7 @@ impl Session {
             events: Arc::default(),
             paid: self.paid.as_ref().map(|_| Arc::default()),
             paid_takers: Arc::default(),
+            paid_heights: Arc::default(),
             seed: Book::with_capacity(0, 0),
             cfg: self.cfg,
             scale: self.scale,
@@ -1623,7 +1640,7 @@ impl Session {
             None => sim,
         };
         let sim = match &self.paid {
-            Some(p) => sim.with_paid_takers(p.iter().copied()),
+            Some(_) => sim.with_paid_taker_heights(self.paid_heights.iter().copied()),
             None => sim,
         };
         let sim = match &alo_rates {
@@ -2391,8 +2408,9 @@ fn simulate_segments<'py>(
                     },
                 ),
                 Some(mut c) => {
-                    if let Some(p) = &s.paid {
-                        c.sim_mut().add_paid_takers(p.iter().copied());
+                    if s.paid.is_some() {
+                        c.sim_mut()
+                            .replace_paid_taker_heights(s.paid_heights.iter().copied());
                     }
                     if taker_rate > 0 {
                         c.sim_mut()
