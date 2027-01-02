@@ -165,6 +165,9 @@
 
 ### Breaking
 
+- When a node directory contains both a plain hour and its compressed copy, window checks now include every copy in the neighbouring hours. Replays can reject conflicts that the old scan missed.
+- Archive sweeps verify the declared hashes of the selected files before reporting provenance. Refetch the affected blocks if a partial refresh left stale files. Concurrent node fetches can report a conflicting revision and require a retry.
+- A failed live snapshot request now delays even short periodic and catch-up requests until the retry deadline. Unix snapshot lists record file identity so a replacement can survive cleanup. Older readers can leave these new entries on disk.
 - Live strategy replay rejects changes of market, instrument revision or feed epoch during a run. Receipt time and the verified checkpoint cannot go backward. Start a new replay after a reset. If fills arrive while either quote is missing, supply the keyword argument `on_unquoted_fills` to `Replay` to update the account from that block's context. Without it, replay stops before a decision can use stale inventory.
 - Shadow checks keep elapsed quote age across clock corrections. An expired quote can now stop a rehearsal even if the latest wall-clock sample alone would accept it. A superseded writer leaves an explicitly reseeded reader intact.
 - Directory discovery skips `.tmp` node hours and checkpoints until publication. Explicit paths still work. Live startup checks the preceding nonempty hour for overlapping blocks. A conflict can prevent serving. A compressed predecessor adds verification and decoding time.
