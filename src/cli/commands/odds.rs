@@ -164,7 +164,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         report["removed_first"][&key] = removed.report();
     }
     if detail {
-        report["rows"] = json!({"orders": placed, "fills": hits});
+        // Move the detail rows into the report. Re-serializing via json!
+        // would clone every order and fill while both arrays are still live.
+        report["rows"]["orders"] = Value::Array(placed);
+        report["rows"]["fills"] = Value::Array(hits);
     }
     reportln!("{report}");
     Ok(true)
