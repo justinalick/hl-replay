@@ -221,11 +221,10 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
     {bucket number: PnL}, quiet buckets included."""
     if not ts:
         return {}
-    flow = {}  # block -> (position, cash) after the last fill
-    balance = 0.0
-    for (b, q, position), px in zip(_fill_positions(sim), sim.fills["px"]):
-        balance -= q * px
-        flow[b] = position, balance
+    # Simulator fills arrive in block order. Stream the running position
+    # and cash instead of keeping a balance for every traded block.
+    fills = zip(_fill_positions(sim), sim.fills["px"])
+    upcoming = next(fills, None)
     # Like the simulator, value gross inventory before deducting fees.
     # Combining fees with a large offsetting cash balance can erase them.
     fees = _fees_by_block(sim)
@@ -237,12 +236,16 @@ def _buckets(ts, mids, sim, payments, bucket_ns):
         if k != key:
             out[key] += value - before
             before, key = value, k
-        if i in flow:
-            pos, cash = flow[i]
+        while upcoming is not None and upcoming[0][0] == i:
+            (_, q, pos), px = upcoming
+            cash -= q * px
+            upcoming = next(fills, None)
         charged += fees.get(i, 0.0)
         if pos and mids[i] is None:
             raise ValueError(f"no mid at block {i}: cannot mark the position")
         value = cash + (pos * mids[i] if pos else 0.0) - charged
+    if upcoming is not None:
+        raise ValueError("fill block out of order or outside the simulation window")
     out[key] += value - before
     # The path is rebuilt here from the fills: it must end where the simulator did.
     net = _net(sim)
