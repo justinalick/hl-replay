@@ -373,6 +373,12 @@ async function change() {
           new URLSearchParams({ coin: el("coin").value, after: cursor }),
       );
       if (token !== version) return;
+      for (const coin of data.coins) {
+        if (!meta.coins.includes(coin)) {
+          meta.coins.push(coin);
+          cell(el("coin"), "option", coin);
+        }
+      }
       if (resume) {
         tape = resume;
         resume = null;
