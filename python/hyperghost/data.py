@@ -743,7 +743,16 @@ def fetch_node(
     files = _node_files(m, name)
     lo, hi = m["from_block"], m["to_block"]
     if blocks is not None:
+        from operator import index
+
         a, b = blocks
+        try:
+            if any(isinstance(x, bool) or getattr(getattr(x, "dtype", None), "kind", None) == "b"
+                   for x in (a, b)):
+                raise TypeError
+            a, b = index(a), index(b)
+        except TypeError as exc:
+            raise ValueError("blocks must contain two integer heights") from exc
         if not (lo <= a <= b <= hi):
             raise ValueError(f"blocks={blocks!r} is outside the archive, which holds {lo}..={hi}")
         keep = [f for f in files if f["stream"] != "checkpoint" and f["from"] <= b and f["to"] >= a]
