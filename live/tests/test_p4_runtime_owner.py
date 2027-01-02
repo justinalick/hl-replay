@@ -17,7 +17,8 @@ from hg_live.watchdog import Watchdog
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_active_successor_keeps_validated_reader(tmp_path, late):
+@pytest.mark.parametrize("successor_first", [False, True])
+def test_active_successor_keeps_reader(tmp_path, late, successor_first):
     with closing(Journal(tmp_path / "j", "0x" + "1" * 40, "SOL")) as j:
         book = Ledger(j)
         instrument = Instrument("SOL", 2, 2, 1)
@@ -43,9 +44,14 @@ def test_active_successor_keeps_validated_reader(tmp_path, late):
 
         previous = arm(1)
         old = None if late else desk(previous)
+        if old is not None:
+            health.observe(frame, clock, ref)
+            assert old.run(idle, budget) is None
         current = desk(arm(2))
-        health.observe(frame, clock, ref)
-        assert current.run(idle, budget) is None
+        if late:
+            health.observe(frame, clock, ref)
+        if successor_first:
+            assert current.run(idle, budget) is None
         if late:
             old = desk(previous)
         with pytest.raises(PermissionError, match="superseded writer"):
@@ -53,7 +59,8 @@ def test_active_successor_keeps_validated_reader(tmp_path, late):
         assert health.frame == frame
         assert current.run(idle, budget) is None
         assert j.db.execute("SELECT stopped FROM control").fetchone()[0] == 0
-        assert j.db.execute("SELECT count(*) FROM events WHERE kind='decision'").fetchone()[0] == 2
+        count = j.db.execute("SELECT count(*) FROM events WHERE kind='decision'").fetchone()[0]
+        assert count == 1 + int(not late) + int(successor_first)
 
 
 def test_current_clock_failure_clears_reader_reused_from_another_journal(tmp_path):

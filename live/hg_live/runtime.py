@@ -28,6 +28,11 @@ class Shadow:
             or health.instrument.symbol != self.j.market
         ):
             raise ValueError("incompatible services")
+        # Claim the shared reader before the first clock sample. A desk
+        # constructed late for a retired epoch must not take it back.
+        with self.j.lock:
+            if self._active(self.j.db):
+                self.health._last_writer = (self.j.database, self.epoch)
 
     def _active(self, db):
         return db.execute(
@@ -41,7 +46,7 @@ class Shadow:
             # A delayed writer may still reference a reader that has
             # explicitly reseeded since it last held account authority.
             # Even without a reader reset, a newer writer may have
-            # already validated this generation for its own decisions.
+            # already claimed the reader for its own decisions.
             if (
                 self.health.epoch == self._health_epoch
                 and self.health._last_writer in (None, (self.j.database, self.epoch))
