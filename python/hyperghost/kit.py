@@ -170,16 +170,22 @@ class PassiveThenCross(hyperghost.Strategy):
         self.side, self.size, self.limit = side, float(size), float(limit)
         self.patience = _strategy_blocks(patience, "patience")
         self.left = float(size)
+        self._remaining = None
         self.calls = 0
         self.cancelled = False
         self.crossed = False
 
     def on_block(self, ctx):
-        for _oid, _px, sz, _liq in ctx.fills:
-            self.left -= sz
+        # Match the accepted parent, including near-grid inputs such
+        # as 0.1 + 0.2. All fills here belong to the same intent.
+        if self._remaining is None:
+            self._remaining, divisor = ctx._size_units(self.size)
+            self._scale = int(divisor)
+        self._remaining -= ctx._filled_lots
+        self.left = self._remaining / self._scale
         self.calls += 1
         book_side = "bid" if self.side == "buy" else "ask"
-        if self.left <= 1e-12 or self.crossed:
+        if self._remaining <= 0 or self.crossed:
             return
         if self.calls == 1:
             touch = ctx.best_bid if self.side == "buy" else ctx.best_ask
@@ -198,7 +204,9 @@ class PassiveThenCross(hyperghost.Strategy):
             for oid in list(ctx.resting):
                 ctx.cancel(oid)
         elif not ctx.open:  # the cancel has landed: nothing of ours rests or is on its way
-            ctx.submit(book_side, self.limit, round(self.left, 10), "ioc")
+            if ctx._size_units(self.left)[0] != self._remaining:
+                raise ValueError("cannot submit the remaining lot count exactly")
+            ctx.submit(book_side, self.limit, self.left, "ioc")
             self.crossed = True
 
 
