@@ -1347,8 +1347,26 @@ impl Commands {
 
 // Python booleans convert to both integer order IDs and floating-point
 // order amounts. Refuse them before an action can reserve a replacement ID.
+fn action_flag(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+
+    if value.is_instance_of::<PyBool>() {
+        return Ok(true);
+    }
+    if value.is_exact_instance_of::<PyFloat>() || value.is_exact_instance_of::<PyInt>() {
+        return Ok(false);
+    }
+    // NumPy scalars and zero-dimensional arrays can convert to numbers.
+    if let Some(dtype) = value.getattr_opt("dtype")?
+        && let Some(kind) = dtype.getattr_opt("kind")?
+    {
+        return kind.eq("b");
+    }
+    Ok(false)
+}
+
 fn action_amount(value: &Bound<'_, PyAny>) -> PyResult<f64> {
-    if value.is_instance_of::<pyo3::types::PyBool>() {
+    if action_flag(value)? {
         return Err(pyo3::exceptions::PyTypeError::new_err(
             "price and size cannot be bool",
         ));
@@ -1357,7 +1375,7 @@ fn action_amount(value: &Bound<'_, PyAny>) -> PyResult<f64> {
 }
 
 fn action_id(value: &Bound<'_, PyAny>) -> PyResult<u32> {
-    if value.is_instance_of::<pyo3::types::PyBool>() {
+    if action_flag(value)? {
         return Err(pyo3::exceptions::PyTypeError::new_err(
             "order_id cannot be bool",
         ));
