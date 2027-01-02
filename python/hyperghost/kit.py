@@ -461,6 +461,14 @@ def _resolved(spec, role, *, bounds=None, archive=None):
         m, paths = archive if archive is not None else _archive_paths(spec["archive"], spec.get("blocks"))
         used = {Path(x).name for k in ("diffs", "fills", "statuses", "checkpoints") for x in (paths[k] or [])}
         pairs = sorted((f["path"], f.get("sha256")) for f in m["files"] if f["path"] in used)
+        # A partial fetch stores the whole manifest. Older intervals can
+        # still replay cleanly even when they are from another revision.
+        from .data import _sha256
+
+        for name, expected in pairs:
+            path = Path(spec["archive"]) / name
+            if expected is not None and _sha256(path) != expected:
+                raise ValueError(f"archive SHA-256 mismatch for {path}: fetch these blocks again")
         out["files_sha256"] = hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
     return out
 

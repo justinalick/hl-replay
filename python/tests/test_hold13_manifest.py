@@ -1,4 +1,5 @@
 """A report cannot identify files using a manifest read after the run."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,7 +19,10 @@ def test_archive_provenance_precedes_the_simulation(tmp_path, monkeypatch, sweep
     def change_after_read(*args, **kwargs):
         rows = original(*args, **kwargs)
         data = json.loads(manifest.read_text())
-        data["files"][0]["sha256"] = "a" * 64
+        # Add a real digest to the initially unhashed fixture. A bogus
+        # digest now fails verification instead of naming a new revision.
+        entry = data["files"][0]
+        entry["sha256"] = hashlib.sha256((manifest.parent / entry["path"]).read_bytes()).hexdigest()
         manifest.write_text(json.dumps(data))
         return rows
 
