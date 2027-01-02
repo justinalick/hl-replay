@@ -261,6 +261,33 @@ impl Source for NodeFiles {
     }
 
     fn load_many(&self, ms: &[Market], w: Window) -> Result<Vec<Loaded>, SourceError> {
+        self.load_tracking(ms, w, None)
+    }
+}
+
+impl NodeFiles {
+    /// Load one market with the block heights of its paid takers, aligned
+    /// with [`NodeData::paid_taker_blocks`] even when block times coincide.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Source::load`].
+    pub fn load_with_paid_heights(
+        &self,
+        market: &Market,
+        w: Window,
+    ) -> Result<(Loaded, Vec<u64>), SourceError> {
+        let mut heights = Vec::new();
+        let mut all = self.load_tracking(std::slice::from_ref(market), w, Some(&mut heights))?;
+        Ok((all.swap_remove(0), heights))
+    }
+
+    fn load_tracking(
+        &self,
+        ms: &[Market],
+        w: Window,
+        mut paid_heights: Option<&mut Vec<u64>>,
+    ) -> Result<Vec<Loaded>, SourceError> {
         if self.diffs.is_empty() || self.fills.is_empty() {
             return Err(missing("node data needs diff files and fill files"));
         }
@@ -307,7 +334,13 @@ impl Source for NodeFiles {
                 if let Some(st) = statuses.as_mut() {
                     reader = reader.statuses(st)?;
                 }
-                reader.read_many(&mut diffs, &mut fills)
+                if let Some(heights) = paid_heights.as_deref_mut() {
+                    let (data, paid) = reader.read_with_paid_heights(&mut diffs, &mut fills)?;
+                    *heights = paid;
+                    Ok(vec![data])
+                } else {
+                    reader.read_many(&mut diffs, &mut fills)
+                }
             })();
             let err = match read {
                 Ok(data) => {

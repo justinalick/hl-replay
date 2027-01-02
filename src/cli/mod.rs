@@ -685,7 +685,7 @@ fn own_oids(
 
 fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
     use hyperghost::own;
-    use hyperghost::source::{Loaded, Source, Window};
+    use hyperghost::source::Window;
 
     let o = parse_own(args).map_err(OwnErr::Usage)?;
     let coin = o
@@ -719,12 +719,10 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
             .map_err(|e| OwnErr::Fail(format!("reading diffs: {e}")))?;
         Some(scan.chain_clock(None))
     };
-    let loaded = files.load(&market, w).map_err(|e| fail(&e))?;
+    let (loaded, paid) = files
+        .load_with_paid_heights(&market, w)
+        .map_err(|e| fail(&e))?;
     warn_beyond_data(&loaded);
-    let paid = match &loaded {
-        Loaded::Node { data, .. } => Some(data.paid_taker_blocks.clone()),
-        Loaded::Oxford { .. } => None,
-    };
     let window = loaded
         .verify(hyperghost::replay::ReplayConfig::default())
         .map_err(|v| {
@@ -732,13 +730,13 @@ fn own_orders_run(args: &[String]) -> Result<(), OwnErr> {
                 "the data did not verify, so nothing is reported: {v}"
             ))
         })?;
-    let report = own::own_orders(
+    let report = own::own_orders_with_paid_heights(
         window,
         market.scale,
         &oids,
         &sent,
         clock.as_ref(),
-        paid.as_deref(),
+        Some(&paid),
         own::OwnConfig { max_k: o.max_k },
     )
     .map_err(|e| fail(&e))?;

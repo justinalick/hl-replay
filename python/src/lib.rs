@@ -579,7 +579,7 @@ impl Session {
                 )
             })
             .collect();
-        let rep = hyperghost::own::own_orders_unverified(
+        let rep = hyperghost::own::own_orders_unverified_with_paid_heights(
             &self.seed,
             &self.events,
             self.cfg,
@@ -587,7 +587,7 @@ impl Session {
             &oids,
             &sent,
             clock.as_ref(),
-            self.paid.as_deref().map(Vec::as_slice),
+            self.paid.as_ref().map(|_| self.paid_heights.as_slice()),
             hyperghost::own::OwnConfig {
                 max_k: max_k.max(1),
             },
