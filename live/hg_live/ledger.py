@@ -181,6 +181,10 @@ class Ledger:
             (oid,),
         ).fetchall():
             event = json.loads(trade["body"])
+            # Every reservation is post-only. Orphan executions become
+            # attributable to that order only once its venue ID is bound.
+            if event.get("crossed", False) is not False:
+                raise ValueError("taker execution on post-only order")
             if (event["price"] - row["price"]) * row["qty"] > 0:
                 raise ValueError("execution outside reserved limit")
             self._transition(db, row["client"], "fill", event["qty"])
