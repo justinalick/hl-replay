@@ -866,6 +866,14 @@ def _latency_options(blocks, delays, seed):
     }
 
 
+def _id_widths(replay):
+    # An order arriving late or removed early can widen the first
+    # chunk or the last snapshot. Scan the tape once per recording.
+    if not hasattr(replay, "_wide_ids"):
+        replay._wide_ids = getattr(replay._session, "_wide_event_ids", (False, False))
+    return replay._wide_ids
+
+
 class _Replay:
     """Shared by :class:`NodeReplay` and :class:`OxfordReplay`."""
 
@@ -978,13 +986,6 @@ class _Replay:
         """Reconciliation counts."""
         return dict(self._session.report())
 
-    def _id_widths(self):
-        # An order arriving late or removed early can widen the first
-        # chunk or the last snapshot. Scan the tape once per recording.
-        if not hasattr(self, "_wide_ids"):
-            self._wide_ids = getattr(self._session, "_wide_event_ids", (False, False))
-        return self._wide_ids
-
     def event_chunks(self, size: int = 16384) -> Iterator[pl.DataFrame]:
         """Yield bounded column batches from the native session in event order.
 
@@ -999,7 +1000,7 @@ class _Replay:
             # Batches this long are built from bytes, and those of a long
             # recording repay an import of NumPy together, as one table does.
             _numpy(self._session.report().get("events", 0))
-        oid, ahead = self._id_widths()
+        oid, ahead = _id_widths(self)
         types = {
             "height": pl.UInt64, "size_before": pl.Float64,
             "size_after": pl.Float64, "remove_reason": pl.String,
@@ -1212,7 +1213,7 @@ class _Replay:
         cols, _height, _ts = self._session.book_at(block, time_ns)
         # IDs present only in the seed and never touched remain in every
         # snapshot. Let Polars infer their width if the tape is narrow.
-        wide, _ = self._id_widths()
+        wide, _ = _id_widths(self)
         if not cols["oid"]:
             return pl.DataFrame(schema={
                 "side": pl.String, "px": pl.Float64, "sz": pl.Float64,
