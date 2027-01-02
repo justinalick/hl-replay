@@ -233,6 +233,9 @@ class Portfolio:
         if self.stopped or key not in self.open:
             raise ValueError("order unavailable")
         self._require_matched()
+        # Key equality alone aliases False and True to orders zero and one.
+        if isinstance(key.id, bool) or getattr(getattr(key.id, "dtype", None), "kind", None) == "b":
+            raise TypeError("boolean order id")
         self._books[key.market].cancel(key.id)
         # A single successful cancel is final. With multiple requests
         # the first success still leaves a miss to observe.
