@@ -165,6 +165,11 @@
 
 ### Breaking
 
+- Rebuild the Python extension for node replay. Paid taker priority now follows block height when timestamps tie. Feeds and outside simulations carry the receipt time of a quiet final block across windows. Overlapping node windows now report overlap explicitly.
+- Multi-market replay retains timestamp ordering after a heightless block even when reconstructed from its component replays.
+- Join July windows from the same verified stretch in one iteration. Independent iterations can reuse local window numbers across a gap. Early blocks still report under the first requested day, but funding and delay calculations use their actual times.
+- Restarting from an existing live checkpoint scans plain hour prefixes in bounded reads to detect earlier conflicting blocks after a rewind. This can increase startup time on large files. A fresh info-server snapshot still uses fast seeking and assumes the skipped prefix is ordered.
+
 - Backtest funding and interval marks preserve native lot counts when displayed fill sizes lose precision. Rebuild the Python extension to pick up this correction. Bucket calculations reject out-of-order or out-of-window fills.
 - Hedge ledger postings, valuations and attribution retain small amounts under narrow decimal precision. Explicit rounding traps still apply. Untrapped overflow now uses at least the default exponent range and raises if still out of range. Inexact underflow beyond the working range also raises. Price callbacks cannot post future events, revise already valued accounts or positions, add keys during iteration or nest snapshots.
 - Portfolio cancellations reject Boolean order IDs. Margin admission and history reflect withdrawals during mark lookups. Stress uses shocked prices for custom price sources as well as ordinary marks.
