@@ -2334,6 +2334,15 @@ fn simulate_segments<'py>(
                     "all windows must use the same price and size decimals",
                 ));
             }
+            if s.node_bounds.is_some() && bounds.0 < end.1 {
+                return Err(PyValueError::new_err(format!(
+                    "window {} starts at checkpoint {} but window {windows} ended at {}: \
+                     overlapping or out-of-order node windows",
+                    windows + 1,
+                    bounds.0,
+                    end.1
+                )));
+            }
             if bounds.0 != end.1 {
                 return Err(PyValueError::new_err(if s.node_bounds.is_some() {
                     format!(
