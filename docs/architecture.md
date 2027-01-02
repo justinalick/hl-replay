@@ -95,7 +95,7 @@ An arrow means "relies on". Modules that import each other share a red box. An a
 
 <!-- rust: written by scripts/make_architecture.py -->
 
-43 modules with 209 direct imports between them, drawn as 48 arrows.
+43 modules with 210 direct imports between them, drawn as 49 arrows.
 
 ```mermaid
 flowchart TB
@@ -170,6 +170,7 @@ flowchart TB
   m_node_oxford_reconcile_sim --> m_price_index
   m_node_oxford_reconcile_sim --> m_replay
   m_node_oxford_reconcile_sim --> m_unpack
+  m_order_latency_own --> m_check_source
   m_order_latency_own --> m_fidelity
   m_predict --> m_study
   m_price_index --> m_event
@@ -294,7 +295,6 @@ flowchart TB
   p_availability -.-> package
   p_backtest --> p__hours
   p_backtest --> p__july2026
-  p_backtest -.-> p_data
   p_backtest --> package
   p_backtest --> p_kit
   p_cli --> native
@@ -328,6 +328,8 @@ flowchart TB
   p_portfolio --> native
   p_portfolio_margin --> p_portfolio
   p_portfolio_stress --> p_portfolio
+  p_research --> p_execution
+  p_research --> package
   p_selection --> p_execution
   p_selection -.-> package
   p_selection --> p_research
