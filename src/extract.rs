@@ -800,14 +800,23 @@ fn not_reached(first: u64, from: u64, short: Option<&Shortfall>) -> ExtractError
 }
 
 fn write_manifest(dir: &Path, m: &Manifest) -> Result<(), ExtractError> {
-    let tmp = dir.join(format!("{MANIFEST}.tmp"));
-    let mut f = BufWriter::new(File::create(&tmp)?);
+    // Concurrent record calls need independent files until the rename.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".hyperghost-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        // Match File::create, subject to umask.
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = builder.tempfile_in(dir)?;
+    let mut f = BufWriter::new(tmp.as_file_mut());
     serde_json::to_writer_pretty(&mut f, m).map_err(|e| invalid(e.to_string()))?;
     f.write_all(b"\n")?;
     f.into_inner()
         .map_err(io::IntoInnerError::into_error)?
         .sync_all()?;
-    fs::rename(tmp, dir.join(MANIFEST))?;
+    tmp.persist(dir.join(MANIFEST)).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -1064,8 +1073,12 @@ impl Archive {
     ///
     /// [`ExtractError::Io`] when the manifest cannot be written.
     pub fn record(&mut self, verified: Vec<Verified>) -> Result<(), ExtractError> {
-        self.manifest.verified = verified;
-        write_manifest(&self.dir, &self.manifest)
+        let prior = std::mem::replace(&mut self.manifest.verified, verified);
+        if let Err(e) = write_manifest(&self.dir, &self.manifest) {
+            self.manifest.verified = prior;
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
