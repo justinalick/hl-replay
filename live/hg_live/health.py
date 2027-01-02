@@ -22,6 +22,9 @@ class Reference:
 
 
 class Health:
+    # Writer epochs are local to a journal.
+    _last_writer = None
+
     def __init__(self, instrument, age, silence, max_blocks, tolerance, sync_age, stop):
         self.instrument = instrument
         self.age = integer(age, 1)

@@ -40,7 +40,12 @@ class Shadow:
         except BaseException as exc:
             # A delayed writer may still reference a reader that has
             # explicitly reseeded since it last held account authority.
-            if self.health.epoch == self._health_epoch:
+            # Even without a reader reset, a newer writer may have
+            # already validated this generation for its own decisions.
+            if (
+                self.health.epoch == self._health_epoch
+                and self.health._last_writer in (None, (self.j.database, self.epoch))
+            ):
                 self.health.frame = None
             with self.j.tx() as db:
                 if self._active(db):
@@ -59,6 +64,7 @@ class Shadow:
             self._health_epoch = self.health.epoch
             # Let run() stop only this epoch after rollback.
             frame = self.health._validate(clock, ref)
+            self.health._last_writer = (self.j.database, self.epoch)
             snap = self.book.snapshot(db)
             verified = db.execute("SELECT verified_ns FROM totals").fetchone()[0]
             version = db.execute("SELECT version FROM control").fetchone()[0]
