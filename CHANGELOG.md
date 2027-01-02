@@ -165,7 +165,7 @@
 
 ### Breaking
 
-- Live probes reject boolean prices and sizes, as simulated submissions do. Live shadow journals validate depth and serializability before placing probes. Parity accepts the live side aliases and treats zero latency as one chain block. An obsolete writer no longer clears a quote validated by its successor.
+- Live probes reject boolean prices and sizes, as simulated submissions do. Live shadow journals validate depth and serializability before placing probes. Parity accepts the live side aliases and treats zero latency as one chain block. An obsolete writer no longer clears a quote claimed by its successor.
 - A feed generation retains its tightest upper clock bound for detecting future quotes. Replay observers must provide nondecreasing integer account versions in a run.
 - A first filled status without execution history prevents drop-copy clearance. Shadow limits reject reassignment of a disputed terminal venue ID to another client.
 - Pending simulated orders keep their delay settings across initially empty replay windows and their configured priority rates across rate changes. A simulated hedge exchange no longer advances its clock on an invalid arrival.
